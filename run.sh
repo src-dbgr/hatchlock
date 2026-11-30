@@ -1,3 +1,3 @@
 #!/bin/sh
-java -cp target/manager-0.0.1-SNAPSHOT.jar com.sam.key.manager.Generator
-trap 'sleep infinity' EXIT
+# Argon2id needs 1 GiB (up to 2 GiB for tokens with raised parameters)
+exec java -Xmx3g -jar "$(dirname "$0")/target/seed-perm-pw-mgr.jar"

@@ -1,66 +1,90 @@
-![Index Generation](misc/logo.jpg "Masked PW and Index Generation")
+![Logo](misc/logo.jpg "Seed Perm PW Mgr")
 
-# Interactive Permutation PW Manager
+# Seed Perm PW Mgr
 
-> ## The current version is in a beta phase, but the basic functionality is in place, feel free to test it. I am happy about any feedback
+A password generator that stores **no secrets**. You remember one master
+passphrase; for every website the program creates a strong random password and
+a **token**. Keep the tokens anywhere – they are useless without the master
+passphrase. Master passphrase + token give you the password again, offline,
+on any machine.
 
-Since I was annoyed of constant PW changes and maintenance, I was pointed towards PW managers. However, in many cases, I simply do not understand what these PW Managers are doing exactly and where my PWs are actually stored and how secure it is to pass my passwords to some external host. I decided to try to build something myself to have an idea about the combinatorics involved. I came up with the following project.
+- **Argon2id** (RFC 9106, 1 GiB memory) makes every guess of the master passphrase expensive
+- **HKDF-SHA-512** derives an independent password per token
+- Passwords are **exactly uniformly** distributed (rejection sampling); strength is computed exactly
+- **No offline oracle:** a stolen token does not let anyone test master guesses
+- **Post-quantum:** no public-key cryptography; 512-bit keys keep 256 bits against Grover's algorithm
+- Tokens have a version, a checksum against typos and tamper-resistant parameters
+- Everything runs locally; no network, no files written
 
-- Simple password generation and PW retrieval manager.
-- Passwords are randomly generated with CSPRNG within a provided length range.
-- PW encryption based on AES 256 GCM cipher. Internal chained alphabet permutation of distinct and separate seed values.
-- With each PW the generator creates encrypted token - These token need to be stored somewhere since they are crutial for PW retrieval.
-- PW retrieval happens by passing the token in combination with the secret permutation seed and the secret pin number.
-- No memorization of multiple passwords, simply store the resulted token somewhere and memorize your secret seed + secret pin
-- Max PW length 62 characters
-- Recommendation to use PWs with length > 20 characters
-- Multiple PW generation and retrieval options available
-- Everything runs on your local machine
+How and why it works: see [DESIGN.md](DESIGN.md).
 
-## Prerequisites
+## Requirements
 
-- Maven
-- Java v11
+- Java 21 or newer
+- Maven (to build)
 
-#### Execute Clean Build:
+## Build and run
 
-> `mvn clean install`
+```sh
+mvn clean verify
+./run.sh            # Windows: run.bat or run.ps1
+```
 
-##### Attention - some features, such as color change of output text, do not work within CMD prompt (Vulnerable to screen shot hacks)
+or directly: `java -Xmx3g -jar target/seed-perm-pw-mgr.jar`
 
-- Execute `run.bat` or `run.sh`
-- Or alternatively
-  Then navigate to:
-  `<your drive path>\manager\target`
+Argon2id uses 1 GiB of memory per key derivation (up to 2 GiB for tokens with
+raised parameters), hence `-Xmx3g`.
 
-Execute in PowerShell:
-`java -cp manager-0.0.1-SNAPSHOT.jar com.sam.key.manager.Generator`
+## Usage
 
-## Example PW Generation with Custom Seed Number & Custom PIN
+```
+1  Generate new passwords
+2  Show the password of a token
+3  Show the password of a legacy token (old format, for migration)
+```
 
-Execute `run.bat` within project by double click on it, this will open the following terminal.
-![Menu](misc/01_pw_generation_token_menu.jpg "Menu")
+**Generate:** choose length (default 32), character classes (`l`ower,
+`u`pper, `d`igits, `s`ymbols; default all) and how many passwords. The
+program shows the strength in bits, asks for the master passphrase twice and
+prints a token and a password for each.
 
-> Note: Choose strong secret Password [Chars and numbers] and Pin [numbers] values for good protection
+```
+Password strength: 208 bits (104 bits against a quantum computer using Grover search)
+Token:    spm1:AQAQAAACBLRfEJ_6n_iJyCOqFa4xkKy3cRhQhI4m0Fj4BzgBvYortN28ggfHCNJ5RmSvXe5UxlnnbukJjTEwroQ1ly6-ro4gD57BcIg
+Password: ********************************
+```
 
-![Menu](misc/02_pw_generation_token.jpg "Menu")
+Store the token (it is not secret). Line breaks inside a token do not matter.
 
-## Memorize the given Password and Pin number.
+**Retrieve:** paste the token, enter the master passphrase. A mistyped token
+is detected by its checksum. A mistyped master passphrase gives a *different*
+password instead of an error – this is intentional, see
+[DESIGN.md, section 3](DESIGN.md#3-why-no-ciphertext-is-stored-no-offline-oracle).
 
-- Note down the Token! (In later implementations this could be improved to be stored in a local db or csv etc.)
+**Rotate a password:** generate a new one; the master passphrase stays the same.
 
-  > NOTE: The value can be signed!
-  >
+## Choosing the master passphrase
 
-  Pass an integer without comma `,` or dot `.`
-- **Max Value** for the Seed and Pin is: `9,223,372,036,854,775,807`
-- **MIN Value** for the Seed and Pin is: `-9,223,372,036,854,775,808`
+Use at least 6 randomly chosen words (e.g. with dice and the EFF diceware
+list). Everything depends on this one secret.
 
-## Retrieve PW With Indexes Array & Custom Password & Custom PIN (Password and PIN need to be the Same as have been used for the PW / Token generation)
+## Migrating from the old version
 
-![Index Generation](misc/03_pw_retrieve_token.jpg "Copy and Paste Content into Text Editor")
+Tokens of the old format (password + PIN) can still be read with option 3.
+Log in with the shown password, change it to a newly generated one (option 1)
+and keep the new token.
 
-## Run SonarQube local analysis
+## Development
 
-- start a local SonarQube, a Docker container for instance
-- `mvn clean verify sonar:sonar   -Dsonar.projectKey=<project key>    -Dsonar.host.url=http://localhost:9000   -Dsonar.login=<login-token> -DskipTests`
+```sh
+mvn verify          # tests incl. RFC test vectors, known answers and a chi-square uniformity test
+```
+
+| Package | Responsibility |
+|---|---|
+| `crypto` | Argon2id, HKDF, secret handling |
+| `password` | character classes, policy and exact entropy, uniform encoding |
+| `token` | token model and versioned text format |
+| `cli` | dialogs and terminal I/O, no cryptography |
+| `legacy` | read-only support for the old token format |
+| `PasswordManager` | combines the above: generate and derive |
