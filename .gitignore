@@ -1,4 +1,8 @@
+target/
 nottracked/*
-target/*
 .idea/sonarlint/*
-!target/*.jar
+web/node_modules/
+web/dist/
+.claude/worktrees/
+*.db
+*.db-journal

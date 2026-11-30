@@ -1,2 +1,4 @@
-java -cp target\manager-0.0.1-SNAPSHOT.jar com.sam.key.manager.Generator
+@echo off
+REM The program restarts itself with the memory-hardening JVM flags (see HardenedJvm)
+java -jar "%~dp0target\seed-perm-pw-mgr.jar"
 pause
