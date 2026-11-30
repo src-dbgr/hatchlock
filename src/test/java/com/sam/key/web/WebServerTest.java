@@ -100,11 +100,11 @@ class WebServerTest {
     void fullLifeCycle() throws Exception {
         assertEquals("UNINITIALIZED", json(get("/api/state", true)).get("state").asText());
         assertEquals(409, get("/api/entries", true).statusCode(), "no vault yet is not 'locked'");
-        assertEquals(409, postRaw("/api/unlock", MASTER).statusCode());
-        assertEquals(400, postRaw("/api/vault", "too short").statusCode());
+        assertEquals(409, unlock("/api/unlock", null, MASTER).statusCode());
+        assertEquals(400, unlock("/api/vault", null, "too short").statusCode());
 
-        assertEquals(204, postRaw("/api/vault", MASTER).statusCode());
-        assertEquals(409, postRaw("/api/vault", MASTER).statusCode());
+        assertEquals(204, unlock("/api/vault", null, MASTER).statusCode());
+        assertEquals(409, unlock("/api/vault", null, MASTER).statusCode());
         assertEquals("UNLOCKED", json(get("/api/state", true)).get("state").asText());
 
         HttpResponse<String> created = postJson("/api/entries",
@@ -137,8 +137,8 @@ class WebServerTest {
         assertEquals(204, postRaw("/api/lock", "").statusCode());
         assertEquals(423, get("/api/entries", true).statusCode());
         assertEquals(423, postRaw("/api/entries/" + id + "/password", "").statusCode());
-        assertEquals(401, postRaw("/api/unlock", MASTER + "x").statusCode());
-        assertEquals(204, postRaw("/api/unlock", MASTER).statusCode());
+        assertEquals(401, unlock("/api/unlock", null, MASTER + "x").statusCode());
+        assertEquals(204, unlock("/api/unlock", null, MASTER).statusCode());
 
         assertEquals(204, send("DELETE", "/api/entries/" + id, null).statusCode());
         assertEquals(404, postRaw("/api/entries/" + id + "/password", "").statusCode());
@@ -147,7 +147,7 @@ class WebServerTest {
 
     @Test
     void importValidatesTheToken() throws Exception {
-        postRaw("/api/vault", MASTER);
+        unlock("/api/vault", null, MASTER);
         assertEquals(400, postJson("/api/entries/import", "{\"site\":\"x\",\"url\":\"\",\"username\":\"\",\"notes\":\"\",\"token\":\"spm1:broken\"}").statusCode());
         String validToken = json(postJson("/api/entries", "{\"site\":\"a\",\"url\":\"\",\"username\":\"\",\"notes\":\"\",\"policy\":{\"length\":20,\"classes\":\"luds\"}}"))
                 .get("token").asText();
@@ -156,14 +156,14 @@ class WebServerTest {
 
     @Test
     void invalidInputIsRejectedWithA400() throws Exception {
-        postRaw("/api/vault", MASTER);
+        unlock("/api/vault", null, MASTER);
         assertEquals(400, postJson("/api/entries", "{\"site\":\"\",\"policy\":{\"length\":20,\"classes\":\"luds\"}}").statusCode(), "site required");
         assertEquals(400, postJson("/api/entries", "{\"site\":\"x\",\"policy\":{\"length\":4,\"classes\":\"luds\"}}").statusCode(), "too short");
         assertEquals(400, postJson("/api/entries", "{\"site\":\"x\",\"policy\":{\"length\":20,\"classes\":\"q\"}}").statusCode(), "unknown class");
         assertEquals(400, postJson("/api/entries", "{\"site\":\"x\",\"evil\":1,\"policy\":{\"length\":20,\"classes\":\"l\"}}").statusCode(), "unknown field");
         assertEquals(400, postJson("/api/entries", "not json").statusCode());
         assertEquals(413, postJson("/api/entries", "{\"site\":\"" + "x".repeat(70_000) + "\"}").statusCode());
-        assertEquals(400, postRaw("/api/unlock", new byte[]{(byte) 0xC3}).statusCode(), "invalid UTF-8");
+        assertEquals(400, postRaw("/api/unlock", new byte[]{0, 0, (byte) 0xC3}).statusCode(), "invalid UTF-8");
         assertEquals(404, get("/api/nope", true).statusCode());
     }
 
@@ -175,7 +175,7 @@ class WebServerTest {
         assertEquals(415, jsonPassphrase.statusCode());
         assertEquals(com.sam.key.vault.VaultService.State.UNINITIALIZED, vault.state());
 
-        postRaw("/api/vault", MASTER);
+        unlock("/api/vault", null, MASTER);
         HttpResponse<String> textEntry = client.send(HttpRequest.newBuilder(URI.create(base + "/api/entries"))
                 .header("Authorization", "Bearer " + token).header("Content-Type", "text/plain")
                 .POST(HttpRequest.BodyPublishers.ofString("{\"site\":\"x\",\"policy\":{\"length\":20,\"classes\":\"l\"}}")).build(),
@@ -197,6 +197,68 @@ class WebServerTest {
     }
 
     @Test
+    void keyFileProtectedVaultOverHttp() throws Exception {
+        HttpResponse<String> generated = postRaw("/api/keyfile/new", "");
+        assertEquals(200, generated.statusCode());
+        String keyText = generated.body().strip();
+        assertTrue(keyText.startsWith("spmk1:") && keyText.length() == 54, keyText);
+        assertNotEquals(keyText, postRaw("/api/keyfile/new", "").body().strip(), "random every time");
+
+        assertFalse(json(get("/api/state", true)).get("keyFile").get("required").asBoolean());
+        assertEquals(204, unlock("/api/vault", keyText, MASTER).statusCode());
+        assertTrue(json(get("/api/state", true)).get("keyFile").get("required").asBoolean());
+        assertFalse(json(get("/api/state", true)).get("keyFile").get("preloaded").asBoolean());
+        postRaw("/api/lock", "");
+
+        HttpResponse<String> missing = unlock("/api/unlock", null, MASTER);
+        assertEquals(400, missing.statusCode());
+        assertEquals("KEY_FILE_REQUIRED", json(missing).get("reason").asText());
+        String otherKey = postRaw("/api/keyfile/new", "").body();
+        HttpResponse<String> wrongKey = unlock("/api/unlock", otherKey, MASTER);
+        assertEquals(401, wrongKey.statusCode());
+        assertEquals("WRONG_KEY_FILE", json(wrongKey).get("reason").asText());
+        HttpResponse<String> wrongMaster = unlock("/api/unlock", keyText, MASTER + "x");
+        assertEquals(401, wrongMaster.statusCode());
+        assertEquals("WRONG_MASTER", json(wrongMaster).get("reason").asText());
+        assertEquals(400, unlock("/api/unlock", "spmk1:broken", MASTER).statusCode());
+        assertEquals(204, unlock("/api/unlock", keyText, MASTER).statusCode());
+
+        assertEquals(204, send("DELETE", "/api/vault/keyfile", null).statusCode());
+        assertFalse(json(get("/api/state", true)).get("keyFile").get("required").asBoolean());
+        assertEquals(409, send("DELETE", "/api/vault/keyfile", null).statusCode(), "nothing to remove");
+        assertEquals(204, putKeyFile(keyText).statusCode());
+        assertTrue(json(get("/api/state", true)).get("keyFile").get("required").asBoolean());
+        assertEquals(400, putKeyFile("not a key file").statusCode());
+
+        postRaw("/api/lock", "");
+        assertEquals(423, putKeyFile(keyText).statusCode());
+    }
+
+    @Test
+    void preloadedKeyFileIsUsedWhenTheRequestHasNone(@org.junit.jupiter.api.io.TempDir Path dir) throws Exception {
+        Path keyPath = dir.resolve("vault.key");
+        try (com.sam.key.crypto.KeyFile keyFile = com.sam.key.crypto.KeyFile.generate(new SecureRandom())) {
+            keyFile.write(keyPath);
+        }
+        server.close();
+        server = WebServer.start(vault, new SecureRandom(), 600, "/web-test", keyPath);
+        base = "http://127.0.0.1:" + server.port();
+        token = server.launchUrl().substring(server.launchUrl().indexOf("#token=") + 7);
+
+        assertTrue(json(get("/api/state", true)).get("keyFile").get("preloaded").asBoolean());
+        assertEquals(204, unlock("/api/vault", null, MASTER).statusCode());
+        assertTrue(vault.requiresKeyFile());
+        postRaw("/api/lock", "");
+        assertEquals(204, unlock("/api/unlock", null, MASTER).statusCode());
+    }
+
+    private HttpResponse<String> putKeyFile(String text) throws Exception {
+        return client.send(HttpRequest.newBuilder(URI.create(base + "/api/vault/keyfile"))
+                .header("Authorization", "Bearer " + token).header("Content-Type", "application/octet-stream")
+                .PUT(HttpRequest.BodyPublishers.ofString(text)).build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    @Test
     void policyStrength() throws Exception {
         JsonNode strength = json(postJson("/api/policy", "{\"length\":32,\"classes\":\"luds\"}"));
         assertEquals(207.7, strength.get("entropyBits").asDouble());
@@ -208,7 +270,7 @@ class WebServerTest {
 
     @Test
     void quitLocksAndStopsTheServer() throws Exception {
-        postRaw("/api/vault", MASTER);
+        unlock("/api/vault", null, MASTER);
         assertEquals(204, postRaw("/api/quit", "").statusCode());
         assertDoesNotThrow(() -> CompletableFuture.runAsync(() -> {
             try {
@@ -226,7 +288,7 @@ class WebServerTest {
         server = WebServer.start(vault, new SecureRandom(), 1, "/web-test");
         token = server.launchUrl().substring(server.launchUrl().indexOf("#token=") + 7);
         base = "http://127.0.0.1:" + server.port();
-        postRaw("/api/vault", MASTER);
+        unlock("/api/vault", null, MASTER);
         assertEquals(com.sam.key.vault.VaultService.State.UNLOCKED, vault.state());
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
         while (vault.state() == com.sam.key.vault.VaultService.State.UNLOCKED && System.nanoTime() < deadline) {
@@ -256,6 +318,18 @@ class WebServerTest {
             request.header("Authorization", "Bearer " + token);
         }
         return client.send(request.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    /** Sends the unlock frame of docs/API.md: 2-byte key file length, key file text, passphrase. */
+    private HttpResponse<String> unlock(String path, String keyText, String passphrase) throws Exception {
+        byte[] key = keyText == null ? new byte[0] : keyText.getBytes(US_ASCII);
+        byte[] pass = passphrase.getBytes(UTF_8);
+        byte[] frame = new byte[2 + key.length + pass.length];
+        frame[0] = (byte) (key.length >>> 8);
+        frame[1] = (byte) key.length;
+        System.arraycopy(key, 0, frame, 2, key.length);
+        System.arraycopy(pass, 0, frame, 2 + key.length, pass.length);
+        return postRaw(path, frame);
     }
 
     private HttpResponse<String> postRaw(String path, String body) throws Exception {

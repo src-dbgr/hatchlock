@@ -7,6 +7,7 @@ import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -55,13 +56,14 @@ public final class WebServer implements AutoCloseable {
     private volatile long lastActivityNanos = System.nanoTime();
     private volatile boolean shuttingDown = false;
 
-    private WebServer(VaultService vault, SecureRandom random, int idleLockSeconds, String staticRoot) throws IOException {
+    private WebServer(VaultService vault, SecureRandom random, int idleLockSeconds, String staticRoot,
+                      Path preloadedKeyFile) throws IOException {
         this.vault = vault;
         this.idleLockSeconds = idleLockSeconds;
         this.server = HttpServer.create(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 0);
         this.token = new SessionToken(random);
         this.guard = new RequestGuard(server.getAddress().getPort(), token);
-        this.api = new ApiHandler(vault, idleLockSeconds, this::shutdownSoon);
+        this.api = new ApiHandler(vault, idleLockSeconds, this::shutdownSoon, random, preloadedKeyFile);
         this.files = new StaticHandler(staticRoot);
         this.executor = Executors.newFixedThreadPool(THREADS, runnable -> new Thread(runnable, "http"));
         this.scheduler = Executors.newSingleThreadScheduledExecutor(runnable -> {
@@ -73,12 +75,21 @@ public final class WebServer implements AutoCloseable {
         server.setExecutor(executor);
     }
 
-    public static WebServer start(VaultService vault, SecureRandom random, int idleLockSeconds) throws IOException {
-        return start(vault, random, idleLockSeconds, STATIC_ROOT);
+    /**
+     * @param preloadedKeyFile key file given at start (--keyfile), used when a request brings none; may be null
+     */
+    public static WebServer start(VaultService vault, SecureRandom random, int idleLockSeconds, Path preloadedKeyFile)
+            throws IOException {
+        return start(vault, random, idleLockSeconds, STATIC_ROOT, preloadedKeyFile);
     }
 
     static WebServer start(VaultService vault, SecureRandom random, int idleLockSeconds, String staticRoot) throws IOException {
-        WebServer webServer = new WebServer(vault, random, idleLockSeconds, staticRoot);
+        return start(vault, random, idleLockSeconds, staticRoot, null);
+    }
+
+    static WebServer start(VaultService vault, SecureRandom random, int idleLockSeconds, String staticRoot,
+                           Path preloadedKeyFile) throws IOException {
+        WebServer webServer = new WebServer(vault, random, idleLockSeconds, staticRoot, preloadedKeyFile);
         webServer.server.start();
         long checkSeconds = Math.max(1, Math.min(5, idleLockSeconds));
         webServer.scheduler.scheduleAtFixedRate(webServer::lockIfIdle, checkSeconds, checkSeconds, TimeUnit.SECONDS);

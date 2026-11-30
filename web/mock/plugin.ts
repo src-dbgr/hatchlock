@@ -1,7 +1,8 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Plugin } from "vite";
 import { entropyBits } from "./entropy.ts";
-import { HttpError, MockVault, validatePolicy } from "./vault.ts";
+import { parseUnlockFrame } from "../src/lib/unlockFrame.ts";
+import { DEV_KEY_FILE, HttpError, MockVault, newKeyFileText, validatePolicy } from "./vault.ts";
 
 /**
  * In-memory mock of docs/API.md as a Vite dev-server middleware.
@@ -11,7 +12,9 @@ import { HttpError, MockVault, validatePolicy } from "./vault.ts";
  *   MOCK_TOKEN  session token to accept (default "dev")
  *   MOCK_STATE  uninitialized (default) | locked | unlocked – locked/unlocked come with sample entries
  *   MOCK_IDLE   idleLockSeconds (default 600)
- * Sample master passphrase for MOCK_STATE=locked: "correct horse battery staple"
+ *   MOCK_KEYFILE  required | preloaded – sample vault is protected with DEV_KEY_FILE
+ *               (preloaded = as if started with --keyfile); implies MOCK_STATE=locked if unset
+ * Sample master passphrase: "correct horse battery staple"
  */
 export function mockApi(): Plugin {
   return {
@@ -21,9 +24,12 @@ export function mockApi(): Plugin {
       const token = process.env.MOCK_TOKEN ?? "dev";
       const idle = Number(process.env.MOCK_IDLE ?? 600);
       const vault = new MockVault(Number.isFinite(idle) && idle > 0 ? idle : 600, 12);
-      const initial = (process.env.MOCK_STATE ?? "uninitialized").toLowerCase();
+      const keyFileMode = (process.env.MOCK_KEYFILE ?? "").toLowerCase();
+      const withKeyFile = keyFileMode === "required" || keyFileMode === "preloaded";
+      const initial = (process.env.MOCK_STATE ?? (withKeyFile ? "locked" : "uninitialized")).toLowerCase();
       if (initial === "locked" || initial === "unlocked") {
         vault.seed("correct horse battery staple", initial === "unlocked");
+        if (withKeyFile) vault.setSeedKeyFile(DEV_KEY_FILE, keyFileMode === "preloaded");
       }
       let lastRequest = Date.now();
       let quit = false;
@@ -34,7 +40,7 @@ export function mockApi(): Plugin {
         const address = server.httpServer?.address();
         const port = typeof address === "object" && address ? address.port : 5173;
         server.config.logger.info(
-          `\n  Mock API active (state: ${vault.state}). Open http://127.0.0.1:${port}/#token=${token}\n`,
+          `\n  Mock API active (state: ${vault.state}${withKeyFile ? `, key file ${keyFileMode}` : ""}). Open http://127.0.0.1:${port}/#token=${token}\n`,
         );
       };
 
@@ -47,7 +53,7 @@ export function mockApi(): Plugin {
           return;
         }
         void handle(req, res, url).catch((err: unknown) => {
-          if (err instanceof HttpError) return sendError(res, err.status, err.message);
+          if (err instanceof HttpError) return sendError(res, err.status, err.message, err.reason);
           server.config.logger.error(`mock api: ${String(err)}`);
           sendError(res, 500, "internal error");
         });
@@ -66,18 +72,44 @@ export function mockApi(): Plugin {
         const body = await readBody(req);
         const path = url.pathname;
         const route = `${method} ${path}`;
+        checkContentType(route, req.headers["content-type"], body.length);
 
         if (route === "GET /api/state") return sendJson(res, 200, vault.info());
-        if (route === "POST /api/vault") {
-          await delay(1500);
-          vault.createVault(body.toString("utf8"));
+        if (route === "POST /api/vault" || route === "POST /api/unlock") {
+          let frame;
+          try {
+            frame = parseUnlockFrame(body);
+          } catch {
+            throw new HttpError(400, "invalid unlock body");
+          }
+          const keyFile = Buffer.from(frame.keyFile).toString("ascii");
+          const master = Buffer.from(frame.passphrase).toString("utf8");
           body.fill(0);
+          await delay(route === "POST /api/vault" ? 1500 : 1000);
+          if (route === "POST /api/vault") vault.createVault(master, keyFile);
+          else vault.unlock(master, keyFile);
           return sendEmpty(res);
         }
-        if (route === "POST /api/unlock") {
-          await delay(1000);
-          vault.unlock(body.toString("utf8"));
+        if (route === "POST /api/keyfile/new") {
+          securityHeaders(res);
+          res.statusCode = 200;
+          res.setHeader("Content-Type", "text/plain; charset=utf-8");
+          res.end(newKeyFileText());
+          return;
+        }
+        if (route === "PUT /api/vault/keyfile") {
+          if (vault.state === "UNINITIALIZED") throw new HttpError(409, "vault does not exist yet");
+          vault.requireUnlocked();
+          const text = body.toString("ascii").trim();
           body.fill(0);
+          await delay(1500); // re-encryption needs the master key derivation
+          vault.protectWithKeyFile(text);
+          return sendEmpty(res);
+        }
+        if (route === "DELETE /api/vault/keyfile") {
+          if (vault.state === "UNINITIALIZED") throw new HttpError(409, "vault does not exist yet");
+          await delay(1500);
+          vault.removeKeyFile();
           return sendEmpty(res);
         }
         if (route === "POST /api/lock") {
@@ -183,6 +215,18 @@ function sendEmpty(res: ServerResponse): void {
   res.end();
 }
 
-function sendError(res: ServerResponse, status: number, message: string): void {
-  sendJson(res, status, { error: message });
+function sendError(res: ServerResponse, status: number, message: string, reason: string | null = null): void {
+  sendJson(res, status, reason === null ? { error: message } : { error: message, reason });
+}
+
+const OCTET_ROUTES = new Set(["POST /api/vault", "POST /api/unlock", "PUT /api/vault/keyfile"]);
+
+/** 415 like the real server: octet-stream for secrets, JSON for JSON endpoints with a body. */
+function checkContentType(route: string, header: string | undefined, bodyLength: number): void {
+  const type = (header ?? "").split(";")[0]!.trim().toLowerCase();
+  if (OCTET_ROUTES.has(route)) {
+    if (type !== "application/octet-stream") throw new HttpError(415, "expected application/octet-stream");
+  } else if (bodyLength > 0 && type !== "application/json") {
+    throw new HttpError(415, "expected application/json");
+  }
 }

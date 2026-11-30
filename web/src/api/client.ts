@@ -7,6 +7,7 @@ import type {
   PolicyStrength,
   StateInfo,
 } from "./types";
+import { buildUnlockFrame } from "../lib/unlockFrame";
 
 /** How the UI should react to a failed request. */
 export type ErrorKind =
@@ -21,14 +22,34 @@ export type ErrorKind =
 export class ApiError extends Error {
   readonly status: number;
   readonly kind: ErrorKind;
+  /** Machine-readable `reason` from the error body, if any (e.g. "WRONG_KEY_FILE"). */
+  readonly reason: string | null;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, reason: string | null = null) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.kind = kindForStatus(status);
+    this.reason = reason;
   }
 }
+
+export type UnlockFailure = "keyFileRequired" | "wrongKeyFile" | "wrongMaster";
+
+/** Maps the unlock error reasons; a 401 without a reason counts as a wrong passphrase. */
+export function unlockFailure(err: unknown): UnlockFailure | null {
+  if (!(err instanceof ApiError)) return null;
+  if (err.reason === "KEY_FILE_REQUIRED") return "keyFileRequired";
+  if (err.reason === "WRONG_KEY_FILE") return "wrongKeyFile";
+  if (err.reason === "WRONG_MASTER" || err.status === 401) return "wrongMaster";
+  return null;
+}
+
+export const UNLOCK_FAILURE_MESSAGES: Record<UnlockFailure, string> = {
+  keyFileRequired: "This vault needs its key file",
+  wrongKeyFile: "Wrong key file",
+  wrongMaster: "Wrong master passphrase",
+};
 
 export function kindForStatus(status: number): ErrorKind {
   switch (status) {
@@ -71,16 +92,18 @@ function fallbackMessage(status: number): string {
 /** Reads `{"error": "..."}` from an error response; never throws. */
 async function errorFromResponse(res: Response): Promise<ApiError> {
   let message = "";
+  let reason: string | null = null;
   try {
     const body: unknown = await res.json();
-    if (body !== null && typeof body === "object" && "error" in body) {
-      const value = (body as { error: unknown }).error;
-      if (typeof value === "string") message = value;
+    if (body !== null && typeof body === "object") {
+      const { error, reason: r } = body as { error?: unknown; reason?: unknown };
+      if (typeof error === "string") message = error;
+      if (typeof r === "string") reason = r;
     }
   } catch {
     // not JSON: use the fallback below
   }
-  return new ApiError(res.status, message.trim() || fallbackMessage(res.status));
+  return new ApiError(res.status, message.trim() || fallbackMessage(res.status), reason);
 }
 
 let sessionToken: string | null = null;
@@ -129,14 +152,18 @@ async function json<T>(res: Response): Promise<T> {
   return (await res.json()) as T;
 }
 
-/** Sends a passphrase as raw UTF-8 bytes and wipes the byte copy afterwards. */
-async function postSecret(path: string, passphrase: string): Promise<void> {
-  const bytes = new TextEncoder().encode(passphrase);
+/** Sends secret bytes and wipes them afterwards (also on failure). */
+async function sendSecret(method: string, path: string, bytes: Uint8Array<ArrayBuffer>): Promise<Response> {
   try {
-    await request("POST", path, { kind: "bytes", value: bytes });
+    return await request(method, path, { kind: "bytes", value: bytes });
   } finally {
     bytes.fill(0);
   }
+}
+
+/** Sends the unlock frame (docs/API.md "Unlock body"). The caller zeroes `keyFile`. */
+async function postUnlockFrame(path: string, passphrase: string, keyFile: Uint8Array | null): Promise<void> {
+  await sendSecret("POST", path, buildUnlockFrame(passphrase, keyFile));
 }
 
 const entryPath = (id: string): string => `/api/entries/${encodeURIComponent(id)}`;
@@ -144,9 +171,24 @@ const entryPath = (id: string): string => `/api/entries/${encodeURIComponent(id)
 export const api = {
   state: async (): Promise<StateInfo> => json<StateInfo>(await request("GET", "/api/state")),
 
-  createVault: (passphrase: string): Promise<void> => postSecret("/api/vault", passphrase),
+  /** `keyFile`: trimmed key file text bytes, or null for none. */
+  createVault: (passphrase: string, keyFile: Uint8Array | null = null): Promise<void> =>
+    postUnlockFrame("/api/vault", passphrase, keyFile),
 
-  unlock: (passphrase: string): Promise<void> => postSecret("/api/unlock", passphrase),
+  unlock: (passphrase: string, keyFile: Uint8Array | null = null): Promise<void> =>
+    postUnlockFrame("/api/unlock", passphrase, keyFile),
+
+  /** Generates a new key file text. Does not change the vault. */
+  newKeyFile: async (): Promise<string> => (await request("POST", "/api/keyfile/new")).text(),
+
+  /** Protects the vault with this key file (replaces an existing one). The bytes are zeroed. */
+  setKeyFile: async (keyFile: Uint8Array<ArrayBuffer>): Promise<void> => {
+    await sendSecret("PUT", "/api/vault/keyfile", keyFile);
+  },
+
+  removeKeyFile: async (): Promise<void> => {
+    await request("DELETE", "/api/vault/keyfile");
+  },
 
   lock: async (): Promise<void> => {
     await request("POST", "/api/lock");

@@ -1,6 +1,7 @@
 package com.sam.key.web;
 
 import com.sam.key.crypto.KdfParameters;
+import com.sam.key.crypto.KeyFile;
 import com.sam.key.crypto.MasterPassphrase;
 import com.sam.key.crypto.Secret;
 import com.sam.key.password.CharacterClass;
@@ -11,14 +12,19 @@ import com.sam.key.token.Token;
 import com.sam.key.token.TokenCodec;
 import com.sam.key.vault.Entry;
 import com.sam.key.vault.EntryDraft;
+import com.sam.key.vault.KeyFileRequiredException;
 import com.sam.key.vault.VaultCorruptedException;
 import com.sam.key.vault.VaultService;
 import com.sam.key.vault.VaultStorageException;
+import com.sam.key.vault.WrongKeyFileException;
 import com.sam.key.vault.WrongMasterException;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
 
 import java.io.IOException;
+import java.nio.file.Path;
+import java.security.SecureRandom;
+import java.util.Arrays;
 import java.util.List;
 import java.util.NoSuchElementException;
 import java.util.UUID;
@@ -41,11 +47,16 @@ final class ApiHandler implements HttpHandler {
     private final VaultService vault;
     private final int idleLockSeconds;
     private final Runnable onQuit;
+    private final SecureRandom random;
+    /** key file given with --keyfile at start, re-read for every unlock; null if none */
+    private final Path preloadedKeyFile;
 
-    ApiHandler(VaultService vault, int idleLockSeconds, Runnable onQuit) {
+    ApiHandler(VaultService vault, int idleLockSeconds, Runnable onQuit, SecureRandom random, Path preloadedKeyFile) {
         this.vault = vault;
         this.idleLockSeconds = idleLockSeconds;
         this.onQuit = onQuit;
+        this.random = random;
+        this.preloadedKeyFile = preloadedKeyFile;
     }
 
     // ---- request and response bodies (see docs/API.md) ----
@@ -78,7 +89,10 @@ final class ApiHandler implements HttpHandler {
     record KdfDto(int memoryMiB, int iterations, int parallelism) {
     }
 
-    record StateDto(String state, KdfDto kdf, int idleLockSeconds, int minMasterLength) {
+    record KeyFileDto(boolean required, boolean preloaded) {
+    }
+
+    record StateDto(String state, KdfDto kdf, int idleLockSeconds, int minMasterLength, KeyFileDto keyFile) {
     }
 
     record StrengthDto(double entropyBits, double groverBits, boolean recommended) {
@@ -109,7 +123,11 @@ final class ApiHandler implements HttpHandler {
         } catch (Http.UnsupportedMediaTypeException e) {
             Http.sendError(exchange, 415, e.getMessage());
         } catch (WrongMasterException e) {
-            Http.sendError(exchange, 401, "Wrong master passphrase");
+            Http.sendError(exchange, 401, "Wrong master passphrase", "WRONG_MASTER");
+        } catch (WrongKeyFileException e) {
+            Http.sendError(exchange, 401, "Wrong key file", "WRONG_KEY_FILE");
+        } catch (KeyFileRequiredException e) {
+            Http.sendError(exchange, 400, "This vault needs its key file", "KEY_FILE_REQUIRED");
         } catch (InvalidTokenException e) {
             Http.sendError(exchange, 400, e.getMessage());
         } catch (NoSuchElementException e) {
@@ -135,7 +153,7 @@ final class ApiHandler implements HttpHandler {
     }
 
     private void route(HttpExchange exchange, String method, String path)
-            throws IOException, WrongMasterException, InvalidTokenException {
+            throws IOException, WrongMasterException, WrongKeyFileException, InvalidTokenException {
         switch (method + " " + path) {
             case "GET /api/state" -> Http.sendJson(exchange, 200, state());
             case "POST /api/vault" -> createVault(exchange);
@@ -153,6 +171,13 @@ final class ApiHandler implements HttpHandler {
             case "POST /api/entries" -> createEntry(exchange);
             case "POST /api/entries/import" -> importEntry(exchange);
             case "POST /api/policy" -> strength(exchange);
+            case "POST /api/keyfile/new" -> newKeyFile(exchange);
+            case "PUT /api/vault/keyfile" -> enableKeyFile(exchange);
+            case "DELETE /api/vault/keyfile" -> {
+                requireUnlocked();
+                vault.disableKeyFile();
+                Http.sendNoContent(exchange);
+            }
             default -> routeEntry(exchange, method, path);
         }
     }
@@ -184,7 +209,8 @@ final class ApiHandler implements HttpHandler {
         KdfParameters kdf = vault.kdfParameters();
         return new StateDto(vault.state().name(),
                 new KdfDto(kdf.memoryKiB() / 1024, kdf.iterations(), kdf.parallelism()),
-                idleLockSeconds, MasterPassphrase.MIN_CHARACTERS);
+                idleLockSeconds, MasterPassphrase.MIN_CHARACTERS,
+                new KeyFileDto(vault.requiresKeyFile(), preloadedKeyFile != null));
     }
 
     private void createVault(HttpExchange exchange) throws IOException {
@@ -192,20 +218,38 @@ final class ApiHandler implements HttpHandler {
             Http.sendError(exchange, 409, "The vault already exists");
             return;
         }
-        try (Secret master = readPassphrase(exchange)) {
-            MasterPassphrase.requireStrongEnough(master);
-            vault.create(master);
+        try (UnlockRequest request = readUnlockRequest(exchange)) {
+            MasterPassphrase.requireStrongEnough(request.master());
+            vault.create(request.master(), request.keyFile());
         }
         Http.sendNoContent(exchange);
     }
 
-    private void unlock(HttpExchange exchange) throws IOException, WrongMasterException {
+    private void unlock(HttpExchange exchange) throws IOException, WrongMasterException, WrongKeyFileException {
         if (vault.state() == VaultService.State.UNINITIALIZED) {
             Http.sendError(exchange, 409, "The vault does not exist yet");
             return;
         }
-        try (Secret master = readPassphrase(exchange)) {
-            vault.unlock(master);
+        try (UnlockRequest request = readUnlockRequest(exchange)) {
+            vault.unlock(request.master(), request.keyFile());
+        }
+        Http.sendNoContent(exchange);
+    }
+
+    private void newKeyFile(HttpExchange exchange) throws IOException {
+        try (KeyFile keyFile = KeyFile.generate(random)) {
+            Http.send(exchange, 200, "text/plain; charset=utf-8", keyFile.encode()); // the byte[] is wiped
+        }
+    }
+
+    private void enableKeyFile(HttpExchange exchange) throws IOException {
+        requireUnlocked();
+        Http.requireContentType(exchange, "application/octet-stream");
+        byte[] text = Http.readBody(exchange);
+        try (KeyFile keyFile = KeyFile.parse(text)) {
+            vault.enableKeyFile(keyFile);
+        } finally {
+            Arrays.fill(text, (byte) 0);
         }
         Http.sendNoContent(exchange);
     }
@@ -262,14 +306,59 @@ final class ApiHandler implements HttpHandler {
 
     // ---- helpers ----
 
-    /** The passphrase arrives as raw UTF-8 bytes (not JSON), so it never becomes a String. */
-    private static Secret readPassphrase(HttpExchange exchange) throws IOException {
-        Http.requireContentType(exchange, "application/octet-stream");
-        byte[] body = Http.readBody(exchange); // wiped by fromUtf8Passphrase
-        if (body.length == 0) {
-            throw new IllegalArgumentException("The master passphrase is required");
+    /** Master passphrase and optional key file of a create or unlock request. */
+    private record UnlockRequest(Secret master, KeyFile keyFile) implements AutoCloseable {
+        @Override
+        public void close() {
+            master.close();
+            if (keyFile != null) {
+                keyFile.close();
+            }
         }
-        return Secret.fromUtf8Passphrase(body);
+    }
+
+    /**
+     * Parses the unlock frame of docs/API.md: 2-byte length n, n bytes key file text, then the
+     * passphrase. Raw bytes, never Strings; every buffer is wiped. Without a key file in the
+     * request, the key file given at start (--keyfile) is used, if any.
+     */
+    private UnlockRequest readUnlockRequest(HttpExchange exchange) throws IOException {
+        Http.requireContentType(exchange, "application/octet-stream");
+        byte[] body = Http.readBody(exchange);
+        byte[] keyText = null;
+        byte[] passphrase = null;
+        try {
+            if (body.length < 2) {
+                throw new IllegalArgumentException("The master passphrase is required");
+            }
+            int keyLength = ((body[0] & 0xFF) << 8) | (body[1] & 0xFF);
+            if (keyLength > body.length - 2) {
+                throw new IllegalArgumentException("Malformed request");
+            }
+            keyText = Arrays.copyOfRange(body, 2, 2 + keyLength);
+            passphrase = Arrays.copyOfRange(body, 2 + keyLength, body.length);
+            if (passphrase.length == 0) {
+                throw new IllegalArgumentException("The master passphrase is required");
+            }
+            KeyFile keyFile = keyLength > 0 ? KeyFile.parse(keyText)
+                    : preloadedKeyFile != null ? KeyFile.read(preloadedKeyFile) : null;
+            try {
+                return new UnlockRequest(Secret.fromUtf8Passphrase(passphrase), keyFile); // wipes passphrase
+            } catch (RuntimeException e) {
+                if (keyFile != null) {
+                    keyFile.close();
+                }
+                throw e;
+            }
+        } finally {
+            Arrays.fill(body, (byte) 0);
+            if (keyText != null) {
+                Arrays.fill(keyText, (byte) 0);
+            }
+            if (passphrase != null) {
+                Arrays.fill(passphrase, (byte) 0);
+            }
+        }
     }
 
     private void requireUnlocked() {

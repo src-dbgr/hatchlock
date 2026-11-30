@@ -95,19 +95,62 @@ Field limits: `site` 1–200 characters (required); `url` ≤ 2000; `username` �
 { "state": "UNINITIALIZED" | "LOCKED" | "UNLOCKED",
   "kdf": { "memoryMiB": 1024, "iterations": 2, "parallelism": 4 },
   "idleLockSeconds": 600,
-  "minMasterLength": 12 }
+  "minMasterLength": 12,
+  "keyFile": { "required": false, "preloaded": false } }
+```
+- `keyFile.required`: the vault is protected with a key file. Always `false`
+  for an uninitialized vault.
+- `keyFile.preloaded`: the app was started with `--keyfile <file>`. The server
+  then uses that file whenever a request does not bring its own, so the
+  frontend does not need to ask for it.
+
+### Unlock body (used by `POST /api/vault` and `POST /api/unlock`)
+
+`Content-Type: application/octet-stream`. This is a small binary frame rather
+than JSON, so the server never turns secrets into strings:
+
+```
+2 bytes   length n of the key file text (unsigned, big endian; 0 = no key file)
+n bytes   key file text, ASCII (the content of the .key file, e.g. "spmk1:…")
+rest      master passphrase, UTF-8
 ```
 
+The frontend reads a chosen key file with `File.arrayBuffer()`, removes
+surrounding whitespace, builds the frame in a `Uint8Array`, and overwrites the
+buffers with zeros after sending.
+
 ### `POST /api/vault` – create the vault
-Body: the master passphrase as **raw UTF-8 bytes**,
-`Content-Type: application/octet-stream` (not JSON, so the server never parses it
-into a string). The frontend asks for it twice and compares the two locally.
-→ `204` (vault created and unlocked) · `400` too short · `409` exists.
-Argon2id takes about 1.5 s.
+Body: unlock body (key file optional). The frontend asks for the passphrase
+twice and compares the two locally. If the user chose a key file, the
+frontend gets it from `POST /api/keyfile/new` first and lets the user save it.
+→ `204` (vault created and unlocked) · `400` too short / invalid key file ·
+`409` exists. Argon2id takes about 1.5 s.
 
 ### `POST /api/unlock`
-Body: raw UTF-8 passphrase, `application/octet-stream`.
-→ `204` · `401` wrong passphrase · `409` no vault yet. Takes about 1.5 s.
+Body: unlock body.
+→ `204`
+· `400 {"error": "This vault needs its key file", "reason": "KEY_FILE_REQUIRED"}`
+· `401 {"error": "Wrong key file", "reason": "WRONG_KEY_FILE"}`
+· `401 {"error": "Wrong master passphrase", "reason": "WRONG_MASTER"}`
+· `409` no vault yet.
+Takes about 1.5 s.
+
+### `POST /api/keyfile/new` – generate a key file
+No body. → `200`, `text/plain`, body = a new random key file text
+(`spmk1:` + 48 characters, followed by a line break). This does **not** change
+the vault. The frontend offers it as a download named `seed-perm.key`
+(`Blob` + `<a download>`), shows the text for a paper backup, and drops it from
+memory afterwards.
+
+### `PUT /api/vault/keyfile` – protect the vault with a key file
+Vault must be unlocked. Body: the key file text as raw bytes,
+`application/octet-stream`. Re-encrypts the vault for this key file, which
+replaces an existing one. **No password changes.** → `204` · `400` invalid key
+file · `423` locked.
+
+### `DELETE /api/vault/keyfile` – remove key file protection
+Vault must be unlocked. Re-encrypts the vault without a key file. No password
+changes. → `204` · `409` the vault has no key file · `423` locked.
 
 ### `POST /api/lock` → `204`
 ### `POST /api/quit` → `204`, then the server stops. The frontend shows a "closed, you can close this tab" screen.

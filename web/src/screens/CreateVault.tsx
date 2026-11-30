@@ -1,9 +1,12 @@
 import { useId, useRef, useState, type FormEvent } from "react";
 import { api, ApiError } from "../api/client";
 import { Brand } from "../components/Brand";
+import { ChevronIcon, ShieldIcon } from "../components/Icons";
+import { KeyFileExplainer, KeyFileSetup } from "../components/KeyFile";
 import { PassphraseInput } from "../components/PassphraseInput";
 import { useApp } from "../context";
 import { countCodePoints, countWords } from "../lib/text";
+import { keyFileBytesFromText } from "../lib/unlockFrame";
 
 const RECOMMENDED_WORDS = 6;
 
@@ -24,6 +27,11 @@ export function CreateVault({ onCreated }: { onCreated: () => void }) {
   const [stats, setStats] = useState<Stats>(EMPTY);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Key file (optional): section open, key file in use, confirmed key text (null until "saved").
+  const [keyOpen, setKeyOpen] = useState(false);
+  const [useKeyFile, setUseKeyFile] = useState(false);
+  const [keyText, setKeyText] = useState<string | null>(null);
+  const keySectionId = useId();
   const hintId = useId();
   const errorId = useId();
   const min = info.minMasterLength;
@@ -56,8 +64,13 @@ export function CreateVault({ onCreated }: { onCreated: () => void }) {
       setStats((s) => ({ ...s, matches: false, confirmTouched: false }));
       return;
     }
+    if (useKeyFile && keyText === null) {
+      setError("Save the key file and tick “I have saved the key file” first.");
+      return;
+    }
     setBusy(true);
-    const sending = api.createVault(a);
+    const keyBytes = useKeyFile && keyText !== null ? keyFileBytesFromText(keyText) : null;
+    const sending = api.createVault(a, keyBytes);
     clearInputs();
     try {
       await sending;
@@ -70,6 +83,8 @@ export function CreateVault({ onCreated }: { onCreated: () => void }) {
       } else {
         handleError(err);
       }
+    } finally {
+      keyBytes?.fill(0);
     }
   };
 
@@ -118,12 +133,45 @@ export function CreateVault({ onCreated }: { onCreated: () => void }) {
           <p className="field-hint" aria-live="polite">
             {stats.confirmTouched ? (stats.matches ? "Passphrases match." : "Passphrases do not match yet.") : " "}
           </p>
+          <section className={`keyfile-section${keyOpen ? " is-open" : ""}`}>
+            <button
+              type="button"
+              className="disclosure"
+              aria-expanded={keyOpen}
+              aria-controls={keySectionId}
+              onClick={() => setKeyOpen((o) => !o)}
+            >
+              <ShieldIcon />
+              <span className="disclosure-label">Add a key file (optional)</span>
+              {useKeyFile ? <span className="badge">On</span> : null}
+              <ChevronIcon className="disclosure-chevron" />
+            </button>
+            <div id={keySectionId} className="keyfile-body" hidden={!keyOpen}>
+              <KeyFileExplainer />
+              {useKeyFile ? (
+                <>
+                  <KeyFileSetup onReady={setKeyText} disabled={busy} />
+                  <button type="button" className="button button-sm button-ghost" onClick={() => setUseKeyFile(false)} disabled={busy}>
+                    Don’t use a key file
+                  </button>
+                </>
+              ) : (
+                <button type="button" className="button button-sm" onClick={() => setUseKeyFile(true)} disabled={busy}>
+                  Create key file
+                </button>
+              )}
+            </div>
+          </section>
           {error ? (
             <p id={errorId} className="form-error" role="alert">
               {error}
             </p>
           ) : null}
-          <button type="submit" className="button button-primary button-block" disabled={busy}>
+          <button
+            type="submit"
+            className="button button-primary button-block"
+            disabled={busy || (useKeyFile && keyText === null)}
+          >
             {busy ? <span className="spinner" aria-hidden="true" /> : null}
             {busy ? "Creating vault…" : "Create vault"}
           </button>

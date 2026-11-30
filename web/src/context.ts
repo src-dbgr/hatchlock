@@ -12,6 +12,8 @@ export interface AppServices {
   handleError: (err: unknown) => void;
   lock: (reason: "manual" | "idle") => Promise<void>;
   quit: () => Promise<void>;
+  /** Re-reads GET /api/state without changing the screen. */
+  refreshInfo: () => Promise<void>;
 }
 
 export const AppContext = createContext<AppServices | null>(null);

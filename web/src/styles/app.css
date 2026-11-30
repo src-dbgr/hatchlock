@@ -922,3 +922,177 @@
     display: none;
   }
 }
+
+/* Key file */
+.keyfile-section {
+  margin: 4px 0 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-sunken);
+}
+
+.disclosure {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  font-size: 14px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.disclosure > .icon:first-child {
+  color: var(--accent);
+}
+
+.disclosure-label {
+  flex: 1;
+}
+
+.disclosure-chevron {
+  color: var(--text-muted);
+  transition: transform 160ms ease;
+}
+
+.keyfile-section.is-open .disclosure-chevron {
+  transform: rotate(180deg);
+}
+
+.keyfile-body {
+  display: grid;
+  gap: 12px;
+  justify-items: start;
+  padding: 0 12px 14px;
+}
+
+.badge {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--success-soft);
+  color: var(--success);
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.keyfile-explainer {
+  display: grid;
+  gap: 6px;
+  font-size: 13.5px;
+  color: var(--text-muted);
+}
+
+.learn-more summary {
+  width: fit-content;
+  color: var(--accent);
+  font-weight: 550;
+  cursor: pointer;
+}
+
+.learn-more p {
+  margin-top: 6px;
+}
+
+.keyfile-setup {
+  display: grid;
+  gap: 10px;
+  width: 100%;
+}
+
+.keyfile-text {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+}
+
+.keyfile-text code {
+  font-size: 13px;
+  word-break: break-all;
+  user-select: all;
+}
+
+.keyfile-text-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.check-confirm {
+  font-weight: 550;
+}
+
+.keyfile-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: -4px 0 14px;
+  color: var(--success);
+}
+
+.file-input {
+  padding: 6px;
+  font-size: 13.5px;
+  cursor: pointer;
+}
+
+.file-input::file-selector-button {
+  margin-right: 10px;
+  padding: 6px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--bg-sunken);
+  color: var(--text);
+  font: inherit;
+  font-weight: 550;
+  cursor: pointer;
+}
+
+.security-status {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin-bottom: 14px;
+  padding: 12px 14px;
+  border-radius: var(--radius);
+  background: var(--accent-soft);
+  color: var(--accent-soft-text);
+}
+
+.security-status.is-on {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.security-status .icon {
+  width: 22px;
+  height: 22px;
+  margin-top: 1px;
+}
+
+.security-status p {
+  margin-top: 2px;
+}
+
+.dialog .keyfile-explainer,
+.dialog .keyfile-note,
+.dialog-lead,
+.dialog .keyfile-setup + p,
+.dialog .warning {
+  margin-bottom: 12px;
+}
+
+.dialog .keyfile-note {
+  margin-top: 0;
+}
+
+.dialog .keyfile-setup {
+  margin-bottom: 10px;
+}

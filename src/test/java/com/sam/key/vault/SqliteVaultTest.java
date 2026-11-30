@@ -385,7 +385,7 @@ class SqliteVaultTest {
         vault.password(entry.id()).close();
 
         List<Secret> secrets = vault.secretsForTest();
-        assertEquals(3, secrets.size(), "master copy, vault key, one foreign key");
+        assertEquals(4, secrets.size(), "master copy, vault key, record key, one foreign key");
         List<byte[]> raw = secrets.stream().map(Secret::bytes).toList();
         for (byte[] bytes : raw) {
             assertFalse(allZero(bytes));

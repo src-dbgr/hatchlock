@@ -15,5 +15,5 @@
     "noEmit": true,
     "allowImportingTsExtensions": true
   },
-  "include": ["vite.config.ts", "vitest.config.ts", "mock"]
+  "include": ["vite.config.ts", "vitest.config.ts", "mock", "src/lib/unlockFrame.ts"]
 }

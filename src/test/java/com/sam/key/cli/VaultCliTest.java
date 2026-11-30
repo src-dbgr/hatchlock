@@ -35,7 +35,7 @@ class VaultCliTest {
     /** Runs "spm <args>" with the given terminal input. */
     private ScriptedTerminal spm(String commandLine, String... input) {
         ScriptedTerminal terminal = new ScriptedTerminal(input);
-        int exit = new VaultCli(terminal, vault).run(Arguments.parse(commandLine.split(" ")));
+        int exit = new VaultCli(terminal, vault, new SecureRandom()).run(Arguments.parse(commandLine.split(" ")));
         assertEquals(terminal.errors.isEmpty() ? VaultCli.OK : VaultCli.FAILED, exit, terminal.errors.toString());
         return terminal;
     }
@@ -177,7 +177,7 @@ class VaultCliTest {
                 super.secret(label, value, isMasked);
             }
         };
-        new VaultCli(masked, vault).run(Arguments.parse(new String[]{"get", "github"}));
+        new VaultCli(masked, vault, new SecureRandom()).run(Arguments.parse(new String[]{"get", "github"}));
         assertEquals(1, masked.secrets.size());
     }
 
@@ -189,6 +189,45 @@ class VaultCliTest {
         assertFalse(spm("get", MASTER).errors.isEmpty());
         assertFalse(spm("nonsense").errors.isEmpty());
         assertEquals("Input ended unexpectedly.", spm("list").errors.getFirst());
+    }
+
+    @Test
+    void keyFileWorkflowChangesNoPassword() {
+        init();
+        String password = spm("add github.com --show", MASTER).secrets.getFirst();
+        Path key = dir.resolve("usb").resolve("vault.key");
+
+        assertTrue(spm("keyfile").output.getFirst().startsWith("This vault has no key file"));
+        spm("keyfile new " + key);
+        assertTrue(key.toFile().exists());
+        assertTrue(spm("keyfile new " + key).errors.getFirst().contains("already exists"), "never overwritten");
+
+        spm("keyfile on " + key, MASTER);
+        assertTrue(vault.requiresKeyFile());
+        assertTrue(spm("keyfile").output.getFirst().startsWith("This vault is protected with a key file"));
+
+        assertEquals("This vault is protected with a key file. Add --keyfile <file>.", spm("get github").errors.getFirst());
+        assertEquals(password, spm("get github --show --keyfile " + key, MASTER).secrets.getFirst(), "same password");
+
+        Path other = dir.resolve("other.key");
+        spm("keyfile new " + other);
+        assertEquals("Wrong key file - it does not belong to this vault.",
+                spm("get github --keyfile " + other, MASTER).errors.getFirst());
+
+        spm("keyfile off --keyfile " + key, MASTER);
+        assertFalse(vault.requiresKeyFile());
+        assertEquals(password, spm("get github --show", MASTER).secrets.getFirst());
+    }
+
+    @Test
+    void initWithKeyFile() {
+        Path key = dir.resolve("vault.key");
+        spm("keyfile new " + key);
+        spm("init --keyfile " + key, MASTER, MASTER);
+        assertTrue(vault.requiresKeyFile());
+        spm("add a.example --keyfile " + key, MASTER);
+        assertEquals(2, spm("list --keyfile " + key, MASTER).output.size());
+        assertFalse(spm("init --keyfile " + dir.resolve("missing.key"), MASTER, MASTER).errors.isEmpty());
     }
 
     @Test

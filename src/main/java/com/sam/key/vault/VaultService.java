@@ -1,6 +1,7 @@
 package com.sam.key.vault;
 
 import com.sam.key.crypto.KdfParameters;
+import com.sam.key.crypto.KeyFile;
 import com.sam.key.crypto.Secret;
 import com.sam.key.password.Password;
 import com.sam.key.password.PasswordPolicy;
@@ -26,18 +27,51 @@ public interface VaultService {
     /** Argon2id parameters of the vault ({@link KdfParameters#DEFAULT} before it is created). */
     KdfParameters kdfParameters();
 
-    /**
-     * Creates the vault and leaves it unlocked. The caller keeps ownership of {@code master}
-     * and closes it; the implementation copies what it needs.
-     *
-     * @throws IllegalStateException if the vault already exists
-     */
-    void create(Secret master);
+    /** True if the vault records are protected with a key file (see {@link KeyFile}). */
+    boolean requiresKeyFile();
 
     /**
-     * @throws WrongMasterException if the passphrase does not open the vault
+     * Creates the vault and leaves it unlocked. The caller keeps ownership of {@code master}
+     * and {@code keyFile} and closes them; the implementation copies what it needs.
+     *
+     * @param keyFile optional second factor, null for none
+     * @throws IllegalStateException if the vault already exists
      */
-    void unlock(Secret master) throws WrongMasterException;
+    void create(Secret master, KeyFile keyFile);
+
+    default void create(Secret master) {
+        create(master, null);
+    }
+
+    /**
+     * @param keyFile the vault's key file; ignored if the vault has none, null if not available
+     * @throws KeyFileRequiredException if the vault needs a key file and none is given
+     * @throws WrongKeyFileException    if the key file does not belong to this vault
+     * @throws WrongMasterException     if the passphrase does not open the vault
+     */
+    void unlock(Secret master, KeyFile keyFile) throws WrongMasterException, WrongKeyFileException;
+
+    default void unlock(Secret master) throws WrongMasterException {
+        try {
+            unlock(master, null);
+        } catch (WrongKeyFileException e) {
+            throw new IllegalStateException("unreachable without key file", e);
+        }
+    }
+
+    /**
+     * Protects the vault records with {@code keyFile}, replacing a previous key file. All
+     * records are re-encrypted in one transaction; no password changes.
+     */
+    void enableKeyFile(KeyFile keyFile);
+
+    /**
+     * Removes the key file protection; the records are re-encrypted with the vault key alone.
+     * No password changes.
+     *
+     * @throws IllegalStateException if the vault has no key file
+     */
+    void disableKeyFile();
 
     /** Wipes all keys and decrypted data from memory. Idempotent. */
     void lock();

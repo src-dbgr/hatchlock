@@ -85,6 +85,11 @@ final class Http {
         sendJson(exchange, status, Map.of("error", message));
     }
 
+    /** Error with a machine-readable reason, e.g. WRONG_KEY_FILE (see docs/API.md). */
+    static void sendError(HttpExchange exchange, int status, String message, String reason) throws IOException {
+        sendJson(exchange, status, Map.of("error", message, "reason", reason));
+    }
+
     static void sendNoContent(HttpExchange exchange) throws IOException {
         securityHeaders(exchange.getResponseHeaders());
         exchange.sendResponseHeaders(204, -1);

@@ -3,13 +3,16 @@ package com.sam.key.web;
 import com.sam.key.FastTestKdf;
 import com.sam.key.PasswordManager;
 import com.sam.key.crypto.KdfParameters;
+import com.sam.key.crypto.KeyFile;
 import com.sam.key.crypto.Secret;
 import com.sam.key.password.Password;
 import com.sam.key.password.PasswordPolicy;
 import com.sam.key.token.Token;
 import com.sam.key.vault.Entry;
 import com.sam.key.vault.EntryDraft;
+import com.sam.key.vault.KeyFileRequiredException;
 import com.sam.key.vault.VaultService;
+import com.sam.key.vault.WrongKeyFileException;
 import com.sam.key.vault.WrongMasterException;
 
 import java.security.SecureRandom;
@@ -34,6 +37,7 @@ final class InMemoryVault implements VaultService {
     private final Map<UUID, Entry> entries = new LinkedHashMap<>();
     private final byte[] salt = new byte[Token.SALT_LENGTH];
     private byte[] masterBytes;
+    private byte[] keyFileId;
     private Secret unlockedMaster;
 
     InMemoryVault() {
@@ -54,20 +58,49 @@ final class InMemoryVault implements VaultService {
     }
 
     @Override
-    public synchronized void create(Secret master) {
+    public synchronized boolean requiresKeyFile() {
+        return keyFileId != null;
+    }
+
+    @Override
+    public synchronized void create(Secret master, KeyFile keyFile) {
         if (masterBytes != null) {
             throw new IllegalStateException("exists");
         }
         masterBytes = master.bytes().clone();
+        keyFileId = keyFile == null ? null : keyFile.id();
         unlockedMaster = Secret.wrap(master.bytes().clone());
     }
 
     @Override
-    public synchronized void unlock(Secret master) throws WrongMasterException {
+    public synchronized void unlock(Secret master, KeyFile keyFile) throws WrongMasterException, WrongKeyFileException {
+        if (keyFileId != null) {
+            if (keyFile == null) {
+                throw new KeyFileRequiredException();
+            }
+            if (!Arrays.equals(keyFileId, keyFile.id())) {
+                throw new WrongKeyFileException();
+            }
+        }
         if (!Arrays.equals(masterBytes, master.bytes())) {
             throw new WrongMasterException();
         }
         unlockedMaster = Secret.wrap(master.bytes().clone());
+    }
+
+    @Override
+    public synchronized void enableKeyFile(KeyFile keyFile) {
+        requireUnlocked();
+        keyFileId = keyFile.id();
+    }
+
+    @Override
+    public synchronized void disableKeyFile() {
+        requireUnlocked();
+        if (keyFileId == null) {
+            throw new IllegalStateException("The vault has no key file");
+        }
+        keyFileId = null;
     }
 
     @Override

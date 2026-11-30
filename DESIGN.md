@@ -131,10 +131,11 @@ together with its token. Then master guesses can be verified, at the cost of
 one Argon2id evaluation each. This is the reason for the high memory cost and
 why the master passphrase must be strong (section 6).
 
-**Note on the vault (section 9):** the encrypted vault deliberately trades this
-property for private metadata. A stolen vault database *does* allow offline
-checks of the master passphrase, slowed down by Argon2id. Tokens kept outside
-the vault keep the property described here.
+**Note on the vault (section 9):** without a key file, the encrypted vault
+deliberately trades this property for private metadata. A stolen vault
+database *does* allow offline checks of the master passphrase, slowed down by
+Argon2id. With the optional key file (section 9.3), it does not. Tokens kept
+outside the vault keep the property described here.
 
 ## 4. Quantum computers
 
@@ -341,7 +342,48 @@ record     = version || nonce || ciphertext || tag
 * **No AES:** no AES key schedule lives in JCE or BouncyCastle objects that
   cannot be wiped. Against quantum attackers the record keys keep 256 bits.
 
-### 9.3 One instance at a time
+### 9.3 Optional key file
+
+A key file holds 256 random bits, stored as text:
+`spmk1:` + base64url(key ‖ first 4 bytes of SHA-256(key)), 54 characters. The
+text is short enough to print, and the checksum catches typos. The key file
+protects the **records**, not the passwords:
+
+```
+RK = HKDF-Expand( HKDF-Extract(salt = key file, IKM = VK), "…/vault/record-key", 64 )
+```
+
+Check record, manifest and entries are sealed under `RK` instead of `VK`.
+Passwords are still derived from `VK` (sections 2 and 9.1).
+
+* **Stolen vault file without the key file:** no record can be verified,
+  because every check needs `RK`, which needs the key file. Offline guessing
+  of the master passphrase is impossible, whatever the computing power, and
+  2²⁵⁶ key files cannot be searched either (2¹²⁸ even with Grover).
+* **Turning it on, replacing it, turning it off** re-encrypts the check
+  record, all entries and a new manifest in one SQLite transaction. No
+  password changes.
+
+  This is why the key file is mixed in *after* Argon2id rather than as
+  Argon2's secret input: there, it would change `VK` and with it every
+  password.
+* **Wrong or missing key file is reported as such.** The database stores a
+  64-bit id of the key file (SHA-512 with its own label). From a 256-bit
+  random key that reveals nothing usable.
+
+  Removing the id from the file is no downgrade: the records are still sealed
+  under `RK`, so the unlock fails.
+* **What it does not cover.** If someone has a token *and* the matching
+  website password, for example from a website breach, they can test master
+  guesses offline, as described in section 3. Tokens inside the vault are
+  encrypted, so this needs a token kept outside the vault.
+* **Browser.** In the browser app a chosen key file passes through JavaScript,
+  just like the master passphrase (section 10). Starting the app with
+  `--keyfile <file>` keeps the key file in the JVM.
+* **Schema.** Version 3 adds `key_file_id`. Version 2 vaults are migrated when
+  opened; their data stays untouched.
+
+### 9.4 One instance at a time
 
 The web app and the command line (`spm get`, `spm add`, …) are two clients of
 the same vault. While a process uses a vault file it holds an exclusive
@@ -351,7 +393,7 @@ manifest generation and overwrite each other's manifest, and the next unlock
 would report tampering. The operating system releases the lock when the
 process ends, including after a crash.
 
-### 9.4 Rollback and deletion
+### 9.5 Rollback and deletion
 
 The record encryption binds each record to its id, but on its own that would
 not catch an attacker who writes an *older* valid record back, or deletes
@@ -371,7 +413,7 @@ Rolling back the **whole file** (records and manifest together) cannot be
 detected without state stored outside the file, which is out of scope. Keep
 backups where an attacker cannot replace them silently.
 
-### 9.5 The deliberate offline oracle
+### 9.6 The deliberate offline oracle
 
 Encrypted metadata means that a stolen database lets an attacker check guesses
 of the master passphrase offline, because each guess either verifies the tag
@@ -381,6 +423,9 @@ rests on the strength of the master passphrase (section 6). A vault check
 record makes "wrong master" a clear error instead of a silently wrong vault.
 
 Tokens alone (outside the vault, section 3) still give no oracle.
+
+**With a key file (section 9.3) this oracle disappears**, because without the
+key file no record can be checked.
 
 ## 10. Local web app
 

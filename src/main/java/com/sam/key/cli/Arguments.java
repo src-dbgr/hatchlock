@@ -15,7 +15,7 @@ import java.util.Set;
 public final class Arguments {
 
     /** Options that take a value, e.g. {@code --user sam}. */
-    static final Set<String> VALUE_OPTIONS = Set.of("--vault", "--user", "--url", "--notes", "--length", "--classes", "--previous");
+    static final Set<String> VALUE_OPTIONS = Set.of("--vault", "--keyfile", "--user", "--url", "--notes", "--length", "--classes", "--previous");
     /** Options without a value. */
     static final Set<String> FLAGS = Set.of("--show", "--yes", "--no-browser", "--help", "--cli");
 

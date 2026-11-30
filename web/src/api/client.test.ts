@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { api, ApiError, kindForStatus, setSessionToken } from "./client";
+import { api, ApiError, kindForStatus, setSessionToken, UNLOCK_FAILURE_MESSAGES, unlockFailure } from "./client";
 
 type FetchArgs = [input: string, init: RequestInit];
 
@@ -32,17 +32,60 @@ describe("api client", () => {
     expect(init.cache).toBe("no-store");
   });
 
-  it("posts the passphrase as raw UTF-8 bytes and wipes the copy", async () => {
-    const fetch = mockFetch(new Response(null, { status: 204 }));
-    await api.unlock("pässwörd 🔑");
+  it("posts the unlock frame as octet-stream and wipes it after sending", async () => {
+    let sent: number[] = [];
+    const fetch = vi.fn(async (_url: string, init: RequestInit) => {
+      sent = [...(init.body as Uint8Array)]; // snapshot before the client zeroes it
+      return new Response(null, { status: 204 });
+    });
+    vi.stubGlobal("fetch", fetch);
+    const key = new TextEncoder().encode("spmk1:abc");
+    await api.unlock("pässwörd 🔑", key);
     const [url, init] = fetch.mock.calls[0]!;
     expect(url).toBe("/api/unlock");
     expect(init.method).toBe("POST");
     expect(new Headers(init.headers).get("Content-Type")).toBe("application/octet-stream");
-    const body = init.body as Uint8Array;
-    expect(body).toBeInstanceOf(Uint8Array);
-    expect(body.every((b) => b === 0)).toBe(true); // wiped after sending
-    expect(body.length).toBe(new TextEncoder().encode("pässwörd 🔑").length);
+    const pass = new TextEncoder().encode("pässwörd 🔑");
+    expect(sent).toEqual([0, 9, ...key, ...pass]);
+    expect((init.body as Uint8Array).every((b) => b === 0)).toBe(true); // wiped after sending
+  });
+
+  it("sends a zero-length key file prefix without a key file", async () => {
+    let sent: number[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init: RequestInit) => {
+        sent = [...(init.body as Uint8Array)];
+        return new Response(null, { status: 204 });
+      }),
+    );
+    await api.createVault("abc");
+    expect(sent).toEqual([0, 0, 0x61, 0x62, 0x63]);
+  });
+
+  it("reads the error reason and maps unlock failures", async () => {
+    mockFetch(jsonResponse(401, { error: "Wrong key file", reason: "WRONG_KEY_FILE" }));
+    const err = await api.unlock("x").catch((e: unknown) => e);
+    expect((err as ApiError).reason).toBe("WRONG_KEY_FILE");
+    expect(unlockFailure(err)).toBe("wrongKeyFile");
+    expect(unlockFailure(new ApiError(401, "m", "WRONG_MASTER"))).toBe("wrongMaster");
+    expect(unlockFailure(new ApiError(401, "m"))).toBe("wrongMaster");
+    expect(unlockFailure(new ApiError(400, "m", "KEY_FILE_REQUIRED"))).toBe("keyFileRequired");
+    expect(unlockFailure(new ApiError(400, "too short"))).toBeNull();
+    expect(unlockFailure(new Error("x"))).toBeNull();
+    expect(UNLOCK_FAILURE_MESSAGES.wrongKeyFile).toBe("Wrong key file");
+    expect(UNLOCK_FAILURE_MESSAGES.wrongMaster).toBe("Wrong master passphrase");
+  });
+
+  it("puts the key file as raw bytes and wipes them", async () => {
+    const fetch = mockFetch(new Response(null, { status: 204 }));
+    const bytes = new TextEncoder().encode("spmk1:abc");
+    await api.setKeyFile(bytes);
+    const [url, init] = fetch.mock.calls[0]!;
+    expect(url).toBe("/api/vault/keyfile");
+    expect(init.method).toBe("PUT");
+    expect(new Headers(init.headers).get("Content-Type")).toBe("application/octet-stream");
+    expect(bytes.every((b) => b === 0)).toBe(true);
   });
 
   it("maps 401 to wrongPassphrase with the server message", async () => {

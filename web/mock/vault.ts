@@ -31,9 +31,24 @@ export class HttpError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    readonly reason: string | null = null,
   ) {
     super(message);
   }
+}
+
+/** Fixed key file for MOCK_KEYFILE=required|preloaded (dev only, not a secret). */
+export const DEV_KEY_FILE = "spmk1:DEVDEVDEVDEVDEVDEVDEVDEVDEVDEVDEVDEVDEVDEVDEVDEV";
+
+const KEY_FILE_PATTERN = /^spmk1:[A-Za-z0-9_-]{48}$/;
+
+export function newKeyFileText(): string {
+  return `spmk1:${randomBytes(36).toString("base64url")}\n`;
+}
+
+function validKeyFile(text: string): string {
+  if (!KEY_FILE_PATTERN.test(text)) throw new HttpError(400, "invalid key file");
+  return text;
 }
 
 const ALPHABETS: Record<string, string> = {
@@ -86,6 +101,10 @@ function newToken(): string {
 export class MockVault {
   state: "UNINITIALIZED" | "LOCKED" | "UNLOCKED" = "UNINITIALIZED";
   private master: string | null = null;
+  /** Key file text protecting the vault, or null. */
+  private keyFile: string | null = null;
+  /** Simulates `--keyfile <file>` on the start command. */
+  preloadedKeyFile: string | null = null;
   private entries = new Map<string, StoredEntry>();
 
   constructor(
@@ -117,29 +136,52 @@ export class MockVault {
       kdf: { memoryMiB: 1024, iterations: 2, parallelism: 4 },
       idleLockSeconds: this.idleLockSeconds,
       minMasterLength: this.minMasterLength,
+      keyFile: { required: this.keyFile !== null, preloaded: this.preloadedKeyFile !== null },
     };
   }
 
-  createVault(master: string): void {
+  setSeedKeyFile(text: string, preloaded: boolean): void {
+    this.keyFile = text;
+    this.preloadedKeyFile = preloaded ? text : null;
+  }
+
+  createVault(master: string, keyFile: string): void {
     if (this.state !== "UNINITIALIZED") throw new HttpError(409, "vault already exists");
     if ([...master.normalize("NFC")].length < this.minMasterLength) {
       throw new HttpError(400, `master passphrase must have at least ${this.minMasterLength} characters`);
     }
+    this.keyFile = keyFile === "" ? null : validKeyFile(keyFile);
     this.master = master.normalize("NFC");
     this.state = "UNLOCKED";
   }
 
-  unlock(master: string): void {
+  unlock(master: string, keyFileFromRequest: string): void {
     if (this.state === "UNINITIALIZED") throw new HttpError(409, "vault does not exist yet");
-    if (master.normalize("NFC") !== this.master) throw new HttpError(401, "wrong master passphrase");
+    const keyFile = keyFileFromRequest !== "" ? keyFileFromRequest : (this.preloadedKeyFile ?? "");
+    if (this.keyFile !== null) {
+      if (keyFile === "") throw new HttpError(400, "This vault needs its key file", "KEY_FILE_REQUIRED");
+      if (keyFile !== this.keyFile) throw new HttpError(401, "Wrong key file", "WRONG_KEY_FILE");
+    }
+    if (master.normalize("NFC") !== this.master) throw new HttpError(401, "Wrong master passphrase", "WRONG_MASTER");
     this.state = "UNLOCKED";
+  }
+
+  protectWithKeyFile(text: string): void {
+    this.requireUnlocked();
+    this.keyFile = validKeyFile(text);
+  }
+
+  removeKeyFile(): void {
+    this.requireUnlocked();
+    if (this.keyFile === null) throw new HttpError(409, "the vault has no key file");
+    this.keyFile = null;
   }
 
   lock(): void {
     if (this.state === "UNLOCKED") this.state = "LOCKED";
   }
 
-  private requireUnlocked(): void {
+  requireUnlocked(): void {
     if (this.state === "UNINITIALIZED") throw new HttpError(409, "vault does not exist yet");
     if (this.state !== "UNLOCKED") throw new HttpError(423, "vault is locked");
   }

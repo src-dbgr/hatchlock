@@ -23,6 +23,11 @@ type Screen =
 
 const token = bootstrapToken(browserTokenEnv());
 setSessionToken(token);
+// A token can also arrive by a same-document hash change (link opened in an existing tab): strip it too.
+window.addEventListener("hashchange", () => {
+  const next = bootstrapToken(browserTokenEnv());
+  if (next !== null) setSessionToken(next);
+});
 
 function screenFor(info: StateInfo, notice: string | null = null): Screen {
   switch (info.state) {
@@ -132,9 +137,17 @@ export function App() {
     setScreen({ kind: "closed" });
   }, [clipboard, handleError]);
 
+  const refreshInfo = useCallback(async () => {
+    try {
+      setInfo(await api.state());
+    } catch (err) {
+      handleError(err);
+    }
+  }, [handleError]);
+
   const services = useMemo<AppServices | null>(
-    () => (info === null ? null : { info, clipboard, notify, handleError, lock, quit }),
-    [info, clipboard, notify, handleError, lock, quit],
+    () => (info === null ? null : { info, clipboard, notify, handleError, lock, quit, refreshInfo }),
+    [info, clipboard, notify, handleError, lock, quit, refreshInfo],
   );
 
   return (

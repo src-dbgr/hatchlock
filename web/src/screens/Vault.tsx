@@ -5,7 +5,8 @@ import { Brand } from "../components/Brand";
 import { ConfirmDialog } from "../components/Dialog";
 import { AddEntryDialog, EditEntryDialog, ImportDialog, RotateDialog } from "../components/EntryDialogs";
 import { EntryCard, type EntryAction } from "../components/EntryCard";
-import { ImportIcon, KeyIcon, LockIcon, PlusIcon, PowerIcon, SearchIcon } from "../components/Icons";
+import { ImportIcon, KeyIcon, LockIcon, PlusIcon, PowerIcon, SearchIcon, ShieldIcon } from "../components/Icons";
+import { SecurityDialog } from "../components/SecurityDialog";
 import { useApp } from "../context";
 import { formatDuration } from "../lib/format";
 import { compareEntries, filterEntries } from "../lib/search";
@@ -15,6 +16,7 @@ type DialogState =
   | { kind: "add" }
   | { kind: "import" }
   | { kind: "quit" }
+  | { kind: "security" }
   | { kind: EntryAction; entry: Entry }
   | null;
 
@@ -96,6 +98,9 @@ export function Vault() {
         <div className="topbar-inner">
           <Brand />
           <div className="topbar-actions">
+            <button type="button" className="button button-ghost" onClick={() => setDialog({ kind: "security" })}>
+              <ShieldIcon /> <span>Security</span>
+            </button>
             <button type="button" className="button button-ghost" onClick={() => void lock("manual")}>
               <LockIcon /> <span>Lock</span>
             </button>
@@ -199,6 +204,7 @@ export function Vault() {
           </p>
         </ConfirmDialog>
       ) : null}
+      {dialog?.kind === "security" ? <SecurityDialog onClose={closeDialog} /> : null}
       {dialog?.kind === "quit" ? (
         <ConfirmDialog title="Quit the app?" confirmLabel="Quit" onClose={closeDialog} onConfirm={quit}>
           <p>The local server stops and the vault is locked. To use it again, start the app from the command line.</p>

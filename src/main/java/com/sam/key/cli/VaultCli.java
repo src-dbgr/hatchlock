@@ -1,5 +1,6 @@
 package com.sam.key.cli;
 
+import com.sam.key.crypto.KeyFile;
 import com.sam.key.crypto.Secret;
 import com.sam.key.password.CharacterClass;
 import com.sam.key.password.Password;
@@ -8,11 +9,15 @@ import com.sam.key.token.InvalidTokenException;
 import com.sam.key.token.TokenCodec;
 import com.sam.key.vault.Entry;
 import com.sam.key.vault.EntryDraft;
+import com.sam.key.vault.KeyFileRequiredException;
 import com.sam.key.vault.VaultCorruptedException;
 import com.sam.key.vault.VaultService;
 import com.sam.key.vault.VaultStorageException;
+import com.sam.key.vault.WrongKeyFileException;
 import com.sam.key.vault.WrongMasterException;
 
+import java.nio.file.Path;
+import java.security.SecureRandom;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
@@ -30,6 +35,7 @@ import java.util.NoSuchElementException;
  *   spm rotate &lt;search&gt; [options]    new password, the old one goes into the history
  *   spm rm &lt;search&gt;                  delete an entry
  *   spm import &lt;site&gt; &lt;token&gt;        entry for an existing spm1: token
+ *   spm keyfile [new|on|off] ...     optional key file (second factor)
  * </pre>
  * Every command that reads entries asks for the master passphrase, since the entries are
  * encrypted. Contains no cryptography.
@@ -43,14 +49,19 @@ public final class VaultCli {
 
     private final Terminal terminal;
     private final VaultService vault;
+    private final SecureRandom random;
+    /** --keyfile of the current command, null if not given */
+    private Path keyFilePath;
 
-    public VaultCli(Terminal terminal, VaultService vault) {
+    public VaultCli(Terminal terminal, VaultService vault, SecureRandom random) {
         this.terminal = terminal;
         this.vault = vault;
+        this.random = random;
     }
 
     /** Runs one command and returns the exit code. */
     public int run(Arguments args) {
+        keyFilePath = args.value("--keyfile").map(Path::of).orElse(null);
         try {
             switch (args.command()) {
                 case "init" -> init();
@@ -60,11 +71,16 @@ public final class VaultCli {
                 case "rotate" -> rotate(args);
                 case "rm" -> remove(args);
                 case "import" -> importToken(args);
+                case "keyfile" -> keyFile(args);
                 default -> throw new IllegalArgumentException("Unknown command \"" + args.command() + "\" - see --help");
             }
             return OK;
         } catch (WrongMasterException e) {
             terminal.error("Wrong master passphrase.");
+        } catch (WrongKeyFileException e) {
+            terminal.error("Wrong key file - it does not belong to this vault.");
+        } catch (KeyFileRequiredException e) {
+            terminal.error("This vault is protected with a key file. Add --keyfile <file>.");
         } catch (VaultCorruptedException e) {
             terminal.error("The vault data failed its integrity check - it may have been tampered with.");
         } catch (VaultStorageException e) {
@@ -87,14 +103,16 @@ public final class VaultCli {
         }
         Prompts.requireHeapFor(vault.kdfParameters());
         terminal.info("Choose your master passphrase. It cannot be recovered - several random words are best.");
-        try (Secret master = Prompts.newMaster(terminal)) {
+        try (KeyFile keyFile = keyFilePath == null ? null : KeyFile.read(keyFilePath);
+             Secret master = Prompts.newMaster(terminal)) {
             terminal.info("Creating the vault (Argon2id, " + vault.kdfParameters().memoryKiB() / 1024 + " MiB) ...");
-            vault.create(master);
+            vault.create(master, keyFile);
         }
-        terminal.info("Vault created. Add an entry with: spm add <site> --user <name>");
+        terminal.info("Vault created" + (keyFilePath == null ? "." : ", protected with the key file " + keyFilePath + "."));
+        terminal.info("Add an entry with: spm add <site> --user <name>");
     }
 
-    private void list(String search) throws WrongMasterException {
+    private void list(String search) throws WrongMasterException, WrongKeyFileException {
         unlock();
         List<Entry> entries = matching(search);
         if (entries.isEmpty()) {
@@ -111,7 +129,7 @@ public final class VaultCli {
         }
     }
 
-    private void get(Arguments args) throws WrongMasterException {
+    private void get(Arguments args) throws WrongMasterException, WrongKeyFileException {
         unlock();
         Entry entry = select(requireSearch(args));
         int previous = args.intValue("--previous", -1);
@@ -124,7 +142,7 @@ public final class VaultCli {
         }
     }
 
-    private void add(Arguments args) throws WrongMasterException {
+    private void add(Arguments args) throws WrongMasterException, WrongKeyFileException {
         String site = args.positional().isEmpty() ? terminal.readLine("Site:") : args.rest();
         EntryDraft draft = new EntryDraft(site, args.value("--url").orElse(""),
                 args.value("--user").orElse(""), args.value("--notes").orElse(""));
@@ -136,7 +154,7 @@ public final class VaultCli {
         showPassword(entry, args);
     }
 
-    private void rotate(Arguments args) throws WrongMasterException {
+    private void rotate(Arguments args) throws WrongMasterException, WrongKeyFileException {
         unlock();
         Entry entry = select(requireSearch(args));
         PasswordPolicy policy = policy(args, entry.token().policy());
@@ -150,7 +168,7 @@ public final class VaultCli {
         showPassword(rotated, args);
     }
 
-    private void remove(Arguments args) throws WrongMasterException {
+    private void remove(Arguments args) throws WrongMasterException, WrongKeyFileException {
         unlock();
         Entry entry = select(requireSearch(args));
         if (!confirmed(args, "Delete " + entry.draft().site() + " permanently? [y/N]:")) {
@@ -161,7 +179,7 @@ public final class VaultCli {
         terminal.info("Deleted " + entry.draft().site() + ".");
     }
 
-    private void importToken(Arguments args) throws WrongMasterException, InvalidTokenException {
+    private void importToken(Arguments args) throws WrongMasterException, WrongKeyFileException, InvalidTokenException {
         if (args.positional().size() != 2) {
             throw new IllegalArgumentException("Usage: spm import <site> <token>");
         }
@@ -173,9 +191,61 @@ public final class VaultCli {
         terminal.info("Imported " + entry.draft().site() + ".");
     }
 
+    /**
+     * The optional key file: a second secret in a file. With it, a stolen vault file is
+     * useless on its own. Turning it on or off changes no password.
+     */
+    private void keyFile(Arguments args) throws WrongMasterException, WrongKeyFileException {
+        String action = args.positional().isEmpty() ? "" : args.positional().getFirst();
+        switch (action) {
+            case "" -> {
+                if (vault.state() == VaultService.State.UNINITIALIZED) {
+                    throw new IllegalStateException("There is no vault yet. Create one with: spm init");
+                }
+                terminal.info(vault.requiresKeyFile()
+                        ? "This vault is protected with a key file. Open it with --keyfile <file>."
+                        : "This vault has no key file. Add one with: spm keyfile new <file>, then spm keyfile on <file>");
+                terminal.info("A key file is a second secret kept in a file, e.g. on a USB stick. With it, a stolen vault");
+                terminal.info("file is useless on its own - nobody can test guesses of your master passphrase without it.");
+                terminal.info("Without the key file you cannot open the vault, so keep a backup. Passwords never change.");
+            }
+            case "new" -> {
+                Path file = Path.of(requireFileArgument(args, "spm keyfile new <file>"));
+                try (KeyFile created = KeyFile.generate(random)) {
+                    created.write(file);
+                }
+                terminal.info("Key file written to " + file + " (readable only by you).");
+                terminal.warning("Keep a backup of it (second USB stick or a printout). Without it a protected vault cannot be opened.");
+                terminal.info("Protect the vault with it: spm keyfile on " + file);
+            }
+            case "on" -> {
+                Path file = Path.of(requireFileArgument(args, "spm keyfile on <file>"));
+                try (KeyFile keyFile = KeyFile.read(file)) {
+                    unlock();
+                    vault.enableKeyFile(keyFile);
+                }
+                terminal.info("The vault is now protected with " + file + ". No password changed.");
+                terminal.info("From now on open it with --keyfile " + file);
+            }
+            case "off" -> {
+                unlock();
+                vault.disableKeyFile();
+                terminal.info("Key file protection removed. No password changed; the master passphrase alone opens the vault.");
+            }
+            default -> throw new IllegalArgumentException("Usage: spm keyfile [new <file> | on <file> | off]");
+        }
+    }
+
+    private static String requireFileArgument(Arguments args, String usage) {
+        if (args.positional().size() != 2) {
+            throw new IllegalArgumentException("Usage: " + usage);
+        }
+        return args.positional().get(1);
+    }
+
     // ---- helpers ----
 
-    private void unlock() throws WrongMasterException {
+    private void unlock() throws WrongMasterException, WrongKeyFileException {
         switch (vault.state()) {
             case UNINITIALIZED -> throw new IllegalStateException("There is no vault yet. Create one with: spm init");
             case UNLOCKED -> {
@@ -183,8 +253,12 @@ public final class VaultCli {
             }
             case LOCKED -> {
                 Prompts.requireHeapFor(vault.kdfParameters());
-                try (Secret master = Prompts.master(terminal)) {
-                    vault.unlock(master);
+                if (vault.requiresKeyFile() && keyFilePath == null) {
+                    throw new KeyFileRequiredException();
+                }
+                try (KeyFile keyFile = vault.requiresKeyFile() ? KeyFile.read(keyFilePath) : null;
+                     Secret master = Prompts.master(terminal)) {
+                    vault.unlock(master, keyFile);
                 }
             }
         }

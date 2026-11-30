@@ -6,11 +6,19 @@ export interface KdfParams {
   parallelism: number;
 }
 
+export interface KeyFileState {
+  /** The vault is protected with a key file. */
+  required: boolean;
+  /** The app was started with --keyfile; the server supplies it when a request has none. */
+  preloaded: boolean;
+}
+
 export interface StateInfo {
   state: VaultState;
   kdf: KdfParams;
   idleLockSeconds: number;
   minMasterLength: number;
+  keyFile: KeyFileState;
 }
 
 /** Non-empty subset of "luds" (lower, upper, digits, symbols). */

@@ -77,6 +77,23 @@ symbols, adjust *Length* and *Characters* when creating the entry (for
 example 20 characters without symbols). The app shows the resulting strength
 and warns below 128 bits.
 
+## Optional: key file (second factor)
+
+A key file is a second secret stored as a small file, for example on a USB
+stick. **You decide** whether to use one:
+
+| | Without key file | With key file |
+|---|---|---|
+| To open the vault | master passphrase | master passphrase **and** key file |
+| Someone steals `vault.db` | can guess the master passphrase offline (each guess costs 1 GiB of memory) | **useless on its own:** without the key file not a single guess can be checked, regardless of the computing power |
+| You lose the key file | – | the vault cannot be opened, so **keep a backup** |
+| Your passwords | – | unchanged: turning the key file on or off never changes a password |
+
+Turn it on when you create the vault, or later under **Security** in the
+browser app (`spm keyfile on <file>` on the command line). Keep a backup: a
+second USB stick, or print the key text (`spmk1:` and 48 characters). If the
+app should find the key file by itself, start it with `--keyfile <file>`.
+
 ## The vault in the browser
 
 | Action | What happens |
@@ -86,6 +103,7 @@ and warns below 128 bits.
 | **New password** | Replaces the password. The last five previous passwords stay available. |
 | **Edit / Delete** | Changes site, username, URL and notes, or removes the entry. |
 | **Import token** | Adds an `spm1:` token created with `spm token`. |
+| **Security** | Shows whether a key file protects the vault; add, replace or remove it. |
 | **Lock / Quit** | Lock wipes all keys from memory. Quit also stops the app. |
 
 ## The vault on the command line
@@ -107,6 +125,15 @@ spm rm github                             # delete the entry
 master passphrase and locks the vault when it is done. `spm --help` lists all
 commands and options.
 
+With a key file:
+
+```sh
+spm keyfile new /Volumes/USB/vault.key     # create a key file (never overwrites)
+spm keyfile on /Volumes/USB/vault.key      # protect the vault with it
+spm get github --keyfile /Volumes/USB/vault.key
+spm keyfile off --keyfile /Volumes/USB/vault.key
+```
+
 **One instance at a time:** quit the browser app before using `spm` commands,
 and the other way round. A second instance refuses to open the vault instead of
 risking damage.
@@ -116,6 +143,8 @@ risking damage.
 - **Back up `~/.seed-perm-pw-mgr/vault.db`.** Without this file the passwords
   cannot be restored, even with the master passphrase. The file is encrypted,
   so a backup on a USB stick or in the cloud is fine.
+- **With a key file, back it up too, but separately from the vault**
+  (otherwise a thief gets both).
 - **New computer:** install Seed Perm, copy `vault.db` to the same place
   (or start with `--vault <file>`) and open it with your master passphrase.
 - **Several computers:** copying the file is fine, but use **one copy as the
@@ -170,7 +199,7 @@ every choice is in **[DESIGN.md](DESIGN.md)**.
 
 | Threat | Protection |
 |---|---|
-| Someone steals the vault file | Everything is encrypted. Each guess of the master passphrase costs one Argon2id run with 1 GiB of memory. |
+| Someone steals the vault file | Everything is encrypted. Each guess of the master passphrase costs one Argon2id run with 1 GiB of memory. With a key file, guessing is impossible without it. |
 | Someone tampers with the vault file | Each entry is authenticated, and a manifest detects modified, rolled-back or deleted entries. |
 | A malicious website while the app runs | The app listens only on `127.0.0.1`, needs a secret session token, checks `Host` and `Origin`, and uses a strict CSP. |
 | Secrets lingering in memory | Secrets are never Java `String`s and are wiped after use. A non-moving garbage collector never copies them, and heap and core dumps are blocked. |
@@ -178,8 +207,8 @@ every choice is in **[DESIGN.md](DESIGN.md)**.
 
 **Limits**, all documented in DESIGN.md:
 
-- **A weak master passphrase falls.** A stolen vault file allows offline
-  guessing, and Argon2id only makes each guess expensive.
+- **A weak master passphrase falls** if someone steals the vault file and you
+  use no key file. Argon2id only makes each guess expensive.
 - **In the browser,** the master passphrase and shown passwords become
   JavaScript strings that cannot be wiped. The `spm` commands avoid the
   browser entirely.
