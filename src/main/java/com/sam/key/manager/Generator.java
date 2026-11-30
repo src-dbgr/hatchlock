@@ -58,9 +58,7 @@ public class Generator {
     static final int OBFUSCATION_ARRAY_SIZE = 100;
     private static final int SHUFFLE_THRESHOLD = 5;
     private static final String DEFAULT_ERR = "Issue occurred";
-    private static final String CONTINUE_WITH_DEFAULT_INVOCATION = "Masking input not supported.. Continue with default Invocation";
     private static final int BYTE = 8;
-    private static final String TEST = "test";
     private static final String CREATE_PASSWORDS = " - Create Passwords - ";
     private static final String RETRIEVE_PASSWORD = " - Retrieve Password ";
     private static final Logger log = LoggerFactory.getLogger(Generator.class);
@@ -76,8 +74,13 @@ public class Generator {
     MessageDigest sha3Instance;
     char[] alphabet;
     char[] initialAlphabet = {'i', 'g', 'r', '.', 'u', '$', '&', 'G', '+', 'W', '9', 'C', 'Q', ':', 'w', 'o', 'j', 'L', 'y', 'A', 'O', 'v', 'U', 'Y', 'S', 'z', 'E', 'f', '*', '2', '=', '4', '%', 'B', 'K', 'T', 'm', '@', '!', 'h', 'V', '/', '1', 'l', 'X', '(', '_', 'J', ')', '5', 'a', 'q', 'k', '[', '?', '=', '-', 'n', 'P', 's', '3', 'Z', 'N', 'M', '#', 'R', 'p', ']', '0', '7', 'D', 'x', '8', 't', '6', 'e', 'H', ';', 'I', 'F', 'd', 'b', 'c'};
+    /**
+     * Unshuffled alphabet the PIN-dependent permutation is always derived from.
+     * Keeping it separate from {@link #referenceAlphabet} makes every call
+     * independent of earlier calls on the same instance.
+     */
+    char[] baseAlphabet = initialAlphabet;
     char[] referenceAlphabet = initialAlphabet;
-    private boolean randomized = false;
 
     public Generator(String filteredCharacters) {
         List<Character> characters = new String(referenceAlphabet)
@@ -93,15 +96,23 @@ public class Generator {
     }
 
     public static void main(String[] args) {
-        Generator g = new Generator();
         AnsiConsole.systemInstall();
-        g.printAnsi(ansi().eraseScreen().bg(GREEN).fg(WHITE).a(pwMgr).reset());
-        g.printAnsi(ansi().eraseScreen().bg(GREEN).fg(WHITE).a(pwMgr).reset());
-        g.printCLICommands();
-        BufferedReader br = new BufferedReader(new InputStreamReader(System.in));
-        int option = g.readOption(args.length > 0 && args[0] != null && args[0].equals(TEST) ? null : br);
-        ConsoleReader cr = new ConsoleReader();
-        g.callToAction(br, cr, option);
+        new Generator().run(System.in, System.console());
+    }
+
+    void run(InputStream in, Console console) {
+        printAnsi(ansi().eraseScreen().bg(GREEN).fg(WHITE).a(pwMgr).reset());
+        printCLICommands();
+        BufferedReader br = new BufferedReader(new InputStreamReader(in, UTF_8));
+        ConsoleReader cr = new ConsoleReader(console, br);
+        int option;
+        try {
+            option = readOption(br);
+        } catch (IllegalArgumentException e) {
+            printError(e.getMessage());
+            return;
+        }
+        callToAction(br, cr, option);
     }
 
     char[] toCharArray(List<Character> list) {
@@ -117,6 +128,7 @@ public class Generator {
     }
 
     public Generator setReferenceAlphabet(char[] referenceAlphabet) {
+        this.baseAlphabet = referenceAlphabet;
         this.referenceAlphabet = referenceAlphabet;
         return this;
     }
@@ -124,6 +136,9 @@ public class Generator {
     int readOption(BufferedReader br) {
         try {
             String input = br.readLine();
+            if (input == null) {
+                return -1;
+            }
             input = input.trim();
             if (!input.matches("\\d+")) {
                 throw new IllegalArgumentException("Input is not a valid integer: " + input);
@@ -194,92 +209,59 @@ public class Generator {
         return pwdConverted;
     }
 
-    void alphabetSeedRequest(BufferedReader br, char[] pin) {
-        if (pin == null && br != null) {
-            log.info(CONTINUE_WITH_DEFAULT_INVOCATION);
-            alphabetSeedRequestOnNull(br);
+    /**
+     * Derives the PIN-dependent reference alphabet. Always starts from
+     * {@link #baseAlphabet}, so the result depends only on the PIN and not on
+     * earlier calls on this instance.
+     */
+    void shuffleAlphabetByPin(char[] pin) {
+        if (pin == null) {
+            throw new IllegalArgumentException("PIN is missing");
         }
-        shuffleAlphabetByPin(pin);
-    }
-
-    private void shuffleAlphabetByPin(char[] pin) {
-        long seed = convertCharToLong(pin);
-        if (!randomized) {
-            referenceAlphabet = randomizeAlphabet(seed, referenceAlphabet);
-            randomized = !randomized;
-        }
-    }
-
-    void alphabetSeedRequestOnNull(BufferedReader br) {
-        try {
-            printAnsi(ansi().fg(GREEN).a("Enter Seed: ").reset());
-            String seedS = br.readLine();
-            long seed = Long.parseLong(seedS);
-            referenceAlphabet = randomizeAlphabet(seed, referenceAlphabet);
-        } catch (IOException e) {
-            log.error(DEFAULT_ERR, e);
-        }
+        referenceAlphabet = randomizeAlphabet(convertCharToLong(pin), baseAlphabet);
     }
 
     void interactivePWRetrieve(boolean hidden, ConsoleReader cr, BufferedReader br) {
-        char[] pwd = retrievePwd(cr);
-        String pass = String.valueOf(pwd);
-        char[] readPin = null;
-        String token = null;
         try {
+            char[] pwd = retrievePwd(cr);
+            String pass = String.valueOf(pwd);
             printAnsi(ansi().fg(GREEN).a("Enter Token:").reset());
-            token = br.readLine();
+            String token = br.readLine();
             printAnsi(ansi().fg(GREEN).a(ENTER_PIN).reset());
-            readPin = cr.readPassword();
-            long pin = Long.parseLong(new String(readPin));
+            long pin = Long.parseLong(new String(cr.readPassword()).trim());
+            String pw = providePwFromToken(pass, pin, token);
             if (hidden) {
-                printHidden(providePwFromToken(pass, pin, token, br));
+                printHidden(pw);
             } else {
-                printNormal(providePwFromToken(pass, pin, token, br));
+                printNormal(pw);
             }
         } catch (Exception e) {
-            if (e instanceof NullPointerException && readPin == null) {
-                log.info(CONTINUE_WITH_DEFAULT_INVOCATION);
-                interactivePWRetrieveOnNull(br, hidden, token);
-            } else {
-                log.error(DEFAULT_ERR + " on retrieving PW. Make sure your token is correct, has no line breaks or empty space. Check Stack Trace for Details: ", e);
-                throw new RuntimeException(e);
-            }
+            log.debug("PW retrieval failed", e);
+            printError("Could not retrieve password. Check password, PIN and token "
+                    + "(token must be complete, without line breaks or spaces).");
         }
     }
 
-    String providePwFromToken(String encryptionPw, long pin, String token, BufferedReader br) {
-        String pw = "";
+    /**
+     * @throws IllegalArgumentException if password, PIN or token do not match
+     */
+    String providePwFromToken(String encryptionPw, long pin, String token) {
+        String decryptedToken;
         try {
-            char[] pinArr = Long.toString(pin).toCharArray();
-            token = AesGcmPw.decrypt(token, encryptionPw);
-            alphabetSeedRequest(br, pinArr);
-            int[] indexes = provideClearDecodedIndexes(decoder, token, pin, encryptionPw);
-            pw = generateByIndexes(indexes, pin);
+            decryptedToken = AesGcmPw.decrypt(token, encryptionPw);
         } catch (Exception e) {
-            e.printStackTrace();
+            throw new IllegalArgumentException("Token could not be decrypted: wrong password or corrupted token", e);
         }
-        return pw;
+        shuffleAlphabetByPin(Long.toString(pin).toCharArray());
+        int[] indexes = provideClearDecodedIndexes(decoder, decryptedToken, pin, encryptionPw);
+        return generateByIndexes(indexes, pin);
     }
 
+    /**
+     * @throws IllegalArgumentException if password, PIN or token do not match
+     */
     public String getPWfromToken(String pass, long pin, String token) {
-        return providePwFromToken(pass, pin, token, null);
-    }
-
-    void interactivePWRetrieveOnNull(BufferedReader br, boolean hidden, String token) {
-        try {
-            printAnsi(ansi().fg(GREEN).a(ENTER_PIN).reset());
-            String pin = br.readLine();
-            long seed = Long.parseLong(pin);
-            int[] indexes = provideClearDecodedIndexes(decoder, token, seed);
-            if (hidden) {
-                printHidden(generateByIndexes(indexes, seed));
-            } else {
-                printNormal(generateByIndexes(indexes, seed));
-            }
-        } catch (IOException e) {
-            log.error(DEFAULT_ERR, e);
-        }
+        return providePwFromToken(pass, pin, token);
     }
 
     void interactiveTokenGenerationHidden(BufferedReader br, ConsoleReader cr) {
@@ -299,43 +281,24 @@ public class Generator {
     }
 
     void interactiveGenerator(boolean anonymous, boolean hidden, BufferedReader br, ConsoleReader cr) {
-        char[] pwd = retrievePwd(cr);
-        String encryptionPw = String.valueOf(pwd);
-        char[] readPin = null;
-        int min = -1;
-        int max = -1;
-        int numPws = -1;
         try {
+            char[] pwd = retrievePwd(cr);
+            String encryptionPw = String.valueOf(pwd);
             printAnsi(ansi().fg(GREEN).a("Enter minimal PW character length:").reset());
-            min = Integer.parseInt(br.readLine());
+            int min = Integer.parseInt(br.readLine().trim());
             printAnsi(ansi().fg(GREEN).a("Enter max PW character length:").reset());
-            max = Integer.parseInt(br.readLine());
+            int max = Integer.parseInt(br.readLine().trim());
             printAnsi(ansi().fg(GREEN).a("Enter number of Passwords to be created:").reset());
-            numPws = Integer.parseInt(br.readLine());
+            int numPws = Integer.parseInt(br.readLine().trim());
             printAnsi(ansi().fg(GREEN).a(ENTER_PIN).reset());
-            readPin = cr.readPassword();
-            alphabetSeedRequest(br, readPin);
-            long pin = Long.parseLong(new String(readPin));
+            String pinInput = new String(cr.readPassword()).trim();
+            long pin = Long.parseLong(pinInput);
+            // Derive the alphabet from the canonical PIN form, exactly as retrieval does
+            shuffleAlphabetByPin(Long.toString(pin).toCharArray());
             printMultipleRandomPWs(min, max, numPws, pin, anonymous, hidden, encryptionPw);
         } catch (Exception e) {
-            if (e instanceof NullPointerException && readPin == null) {
-                log.info(CONTINUE_WITH_DEFAULT_INVOCATION);
-                interactiveGeneratorOnNull(br, min, max, numPws, anonymous, hidden, encryptionPw);
-            } else {
-                log.error("Error occurred on interactive PW generation, check Stack Trace for Details: ", e);
-                System.exit(-1);
-            }
-        }
-    }
-
-    void interactiveGeneratorOnNull(BufferedReader br, int min, int max, int numPws, boolean anonymous, boolean hidden, String encryptionPw) {
-        try {
-            printAnsi(ansi().fg(GREEN).a(ENTER_PIN).reset());
-            String pin = br.readLine();
-            long seed = Long.parseLong(pin);
-            printMultipleRandomPWs(min, max, numPws, seed, anonymous, hidden, encryptionPw);
-        } catch (IOException e) {
-            log.error(DEFAULT_ERR, e);
+            log.debug("PW generation failed", e);
+            printError("Could not generate passwords: " + e.getMessage());
         }
     }
 
@@ -448,6 +411,9 @@ public class Generator {
         alphabet = randomizeAlphabet(pin, referenceAlphabet);
         StringBuilder pw = new StringBuilder();
         for (int index : indexes) {
+            if (index < 0 || index >= alphabet.length) {
+                throw new IllegalArgumentException("Token does not match PIN / password");
+            }
             pw.append(alphabet[index]);
         }
         printAnsi(ansi().fg(GREEN).a("\nPW: ").reset());
@@ -491,9 +457,8 @@ public class Generator {
         return clearObfuscatedIndexes(obfuscatedIndexes, pin, encryptionPw);
     }
 
-    int[] provideClearDecodedIndexes(Decoder d, String encodedIndexes, long pin) {
-        int[] obfuscatedIndexes = base64Decoding(encodedIndexes, d);
-        return clearObfuscatedIndexes(obfuscatedIndexes, pin, null);
+    void printError(String message) {
+        printAnsi(ansi().fg(RED).a(message).reset());
     }
 
     void printHidden(String message) {
@@ -566,21 +531,25 @@ public class Generator {
         return obfuscatedIndexes;
     }
 
+    /**
+     * @throws IllegalArgumentException if the token cannot be decoded with the given PIN / password
+     */
     int[] clearObfuscatedIndexes(int[] obfuscatedIndexes, long pin, String encryptionPw) {
-        try {
-            int shiftValue = provideShiftValue(pin + (encryptionPw != null ? transformPwToHashedLong(encryptionPw) : 0));
-            int lengthIndex = unShiftValue(obfuscatedIndexes[0], shiftValue);
-            int length = unShiftValue(obfuscatedIndexes[lengthIndex], shiftValue);
-            int start = unShiftValue(obfuscatedIndexes[1], shiftValue);
-            int[] clearIndexes = new int[length];
-            for (int i = 0; i < clearIndexes.length; i++) {
-                clearIndexes[i] = unShiftValue(obfuscatedIndexes[(i + start)], shiftValue);
-            }
-            return clearIndexes;
-        } catch (Exception e) {
-            log.error("Issue clearing obfuscated Indexes ", e);
+        if (obfuscatedIndexes.length != OBFUSCATION_ARRAY_SIZE) {
+            throw new IllegalArgumentException("Token has an unexpected format");
         }
-        return new int[0];
+        int shiftValue = provideShiftValue(pin + transformPwToHashedLong(encryptionPw));
+        int lengthIndex = unShiftValue(obfuscatedIndexes[0], shiftValue);
+        int length = unShiftValue(obfuscatedIndexes[lengthIndex], shiftValue);
+        int start = unShiftValue(obfuscatedIndexes[1], shiftValue);
+        if (start < RESERVED_ARRAY_INDEXES || length == 0 || start + length > OBFUSCATION_ARRAY_SIZE) {
+            throw new IllegalArgumentException("Token does not match PIN / password");
+        }
+        int[] clearIndexes = new int[length];
+        for (int i = 0; i < clearIndexes.length; i++) {
+            clearIndexes[i] = unShiftValue(obfuscatedIndexes[(i + start)], shiftValue);
+        }
+        return clearIndexes;
     }
 
     int[] provideRemainingIndexes(int pwStartIndex, int pwLength) {
@@ -707,24 +676,45 @@ public class Generator {
         return sha3Instance;
     }
 
-    // Wrap Console in order to ease testing and for separation of concerns
+    /**
+     * Wraps {@link Console} to ease testing. Falls back to the given reader when no
+     * console is attached (e.g. when started from an IDE); input is then visible.
+     */
     static class ConsoleReader {
         private final Console c;
+        private final BufferedReader fallback;
+        private boolean warned = false;
 
-        ConsoleReader(Console c) {
+        ConsoleReader(Console c, BufferedReader fallback) {
             this.c = c;
-        }
-
-        public ConsoleReader() {
-            this(System.console());
+            this.fallback = fallback;
         }
 
         public char[] readPassword() {
-            return c.readPassword();
+            if (c != null) {
+                return c.readPassword();
+            }
+            if (!warned) {
+                System.out.println(ansi().fg(YELLOW).a("No console available - input will be visible!").reset()); //NOSONAR
+                warned = true;
+            }
+            try {
+                String line = fallback.readLine();
+                if (line == null) {
+                    throw new IllegalStateException("No more input available");
+                }
+                return line.toCharArray();
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
         }
 
         public char[] readPassword(String msg) {
-            return c.readPassword(msg);
+            if (c != null) {
+                return c.readPassword(msg);
+            }
+            System.out.println(msg); //NOSONAR
+            return readPassword();
         }
 
     }

@@ -8,6 +8,9 @@ import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
 import java.io.BufferedReader;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
 import java.io.IOException;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
@@ -26,6 +29,9 @@ public class GeneratorTest {
     static final int NO_PWS = 10;
     static final int MIN_PW_LENGTH = 20;
     static final int MAX_PW_LENGTH = 30;
+    // created with password "1" and PIN 12345 by an earlier version
+    static final String KNOWN_TOKEN = "qBGMZI4xpnq7SOD+mAemA2/4syKwN8g7yiWgWk5zJRQEzaP5zKuVqHB2mCCo5diEsHzG0Z6IMYOOVQV4Gm86q0Luo/bPqD9vy1bG6g67ltWls6kJijC87RyXl7WJsZp7MCNv53UZRkOINBAAPNxNdYDvB2rAqIL61FDooLLMNiNZPGbydGmlE8xvFfa+XbisT9O/NDLLYt3sO06PNsqNwuLApcSOjQYOwYyt2sSHoLcm9q5Rodfsah0Fp7Jm5CAIUAUyS7ifE6NT6Sbpz2qFjFuUmA3ZHiu1Hb2ykiofvYsplgWgirJ6MnSwlB846/DFOS5rHgXpE971hOWwMiBm6Ay4wRjEE9tJNhOLkAlfTvLBCDmCOiShUbMbowIPVw9SSZGBEl4cJh0OyHhhTzBHPBGozEhElVDT/4pLDciPaEhu0Y2ms2zADbQz17bSwu0v+0JZjwFP3mTtfITonAgpj+aW0lgRC4AdBgndky0EFuI+JfwuM5bw4Uhzb7K3d2bT7/YZztd40z5kwQVMNrAUHyXkCG+/tkIrY+U543oH5GJ01W/N6BHqHZ+GJLJJVvjzK2cdaMZLaxlZVPyJ1Bklq3twg94RQAPZBzooJdN/tUdDaNsurAX+55eLYixwS2jsanufVc1PR6RYTsJHX9JKWOWvDZz1HnvEnvNklO0lXd6NeXh2S36ZuxaK8LJFLMk+0qK7oj2GajbVfvlVJm2XwWkasnu7/+Y1RjPeNjPsrsIXpEIJFCPZNIETzjDvG8GNIiKa3s9+zcbIc9Z1m/pcmVOpvEdI7JL3IBO+LnoNQjWKVTDNswj/gqeM6nuNOK/pD8TNIZHZCQhI9R1C9OztbSrjE4xooZ7u";
+    static final String KNOWN_PW = ")sc8l[vD$jGIRZUY5(;[";
     Generator g;
 
     @BeforeEach
@@ -99,8 +105,33 @@ public class GeneratorTest {
     }
 
     @Test
-    void mainExceptionTest() {
-        assertThrows(NullPointerException.class, () -> Generator.main(new String[]{"test"}));
+    void runWithUnknownOptionTest() {
+        assertDoesNotThrow(() -> g.run(new ByteArrayInputStream("6\n".getBytes()), null));
+    }
+
+    @Test
+    void runWithInvalidOptionTest() {
+        assertDoesNotThrow(() -> g.run(new ByteArrayInputStream("abc\n".getBytes()), null));
+    }
+
+    @Test
+    void runWithoutInputTest() {
+        assertDoesNotThrow(() -> g.run(new ByteArrayInputStream(new byte[0]), null));
+    }
+
+    @Test
+    void runRetrieveWithoutConsoleTest() {
+        // option 5 (retrieve visible) - password, token and pin are read from stdin when no console is attached
+        String input = "5\n1\n" + KNOWN_TOKEN + "\n" + PIN + "\n";
+        PrintStream original = System.out;
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try {
+            System.setOut(new PrintStream(out));
+            g.run(new ByteArrayInputStream(input.getBytes()), null);
+        } finally {
+            System.setOut(original);
+        }
+        assertTrue(out.toString().contains(KNOWN_PW));
     }
 
     @Test
@@ -279,41 +310,24 @@ public class GeneratorTest {
     }
 
     @Test
-    void alphabetSeedRequestExceptionTest() throws IOException {
+    void shuffleAlphabetByPinTest() {
         char[] initialAlphabetState = g.referenceAlphabet;
-        assertEquals(initialAlphabetState, g.referenceAlphabet);
-        BufferedReader br = provideBufferedReaderMock();
-        char[] pwd = {'a', 'b', 'c', 'd'};
-        g.alphabetSeedRequest(br, pwd);
+        g.shuffleAlphabetByPin("1234".toCharArray());
         assertNotEquals(initialAlphabetState, g.referenceAlphabet);
     }
 
     @Test
-    void alphabetSeedRequestNullPinTest() throws IOException {
-        char[] initialAlphabetState = g.referenceAlphabet;
-        assertEquals(initialAlphabetState, g.referenceAlphabet);
-        BufferedReader br = provideBufferedReaderMock();
-        char[] pwd = null;
-        assertThrows(NullPointerException.class, () -> g.alphabetSeedRequest(br, pwd));
+    void shuffleAlphabetByPinIsIdempotentTest() {
+        g.shuffleAlphabetByPin("1234".toCharArray());
+        char[] first = g.referenceAlphabet;
+        g.shuffleAlphabetByPin("9999".toCharArray());
+        g.shuffleAlphabetByPin("1234".toCharArray());
+        assertArrayEquals(first, g.referenceAlphabet);
     }
 
     @Test
-    void alphabetSeedRequestNullTest() throws IOException {
-        char[] initialAlphabetState = g.referenceAlphabet;
-        assertEquals(initialAlphabetState, g.referenceAlphabet);
-        BufferedReader br = provideBufferedReaderMock();
-        char[] pwd = {'a', 'b', 'c', 'd'};
-        g.alphabetSeedRequest(br, pwd);
-        assertNotEquals(initialAlphabetState, g.referenceAlphabet);
-    }
-
-    @Test
-    void alphabetSeedRequestOnNullExceptionTest() throws IOException {
-        char[] initialAlphabetState = g.referenceAlphabet;
-        assertEquals(initialAlphabetState, g.referenceAlphabet);
-        BufferedReader br = provideBufferedReaderExceptionMock();
-        g.alphabetSeedRequestOnNull(br);
-        assertEquals(initialAlphabetState, g.referenceAlphabet);
+    void shuffleAlphabetByNullPinTest() {
+        assertThrows(IllegalArgumentException.class, () -> g.shuffleAlphabetByPin(null));
     }
 
     @Test
@@ -382,15 +396,6 @@ public class GeneratorTest {
     }
 
     @Test
-    void interactiveGeneratorOnNullTest() throws IOException {
-        Generator generatorSpy = Mockito.spy(g);
-        BufferedReader br = provideBufferedReaderLongMock();
-        String pw = provideMockPassword(); // just for a quick mock token
-        generatorSpy.interactiveGeneratorOnNull(br, 10, 20, 1, true, false, pw);
-        Mockito.verify(generatorSpy, Mockito.times(1)).interactiveGeneratorOnNull(br, 10, 20, 1, true, false, pw);
-    }
-
-    @Test
     void printCharArrayNullTest() {
         Exception exception = assertThrows(Exception.class, () -> g.printCharArrayToString(null));
         String expectedMessage = "Passed Array is null.";
@@ -426,8 +431,62 @@ public class GeneratorTest {
         assertTrue(stringStringMap.containsKey("pw"));
         String token = stringStringMap.get("token");
         String pw = stringStringMap.get("pw");
-        String decryptedPw = g.providePwFromToken(encryptionPw, pin, token, null);
+        String decryptedPw = g.providePwFromToken(encryptionPw, pin, token);
         assertEquals(pw, decryptedPw);
+    }
+
+    @Test
+    void knownTokenStillDecodesTest() {
+        // guards backwards compatibility: tokens created with earlier versions must yield the same PW
+        assertEquals(KNOWN_PW, new Generator().getPWfromToken("1", PIN, KNOWN_TOKEN));
+    }
+
+    @Test
+    void reusedInstanceYieldsSamePwAsFreshInstanceTest() {
+        String encryptionPw = "master";
+        Map<String, String> a = new Generator().provideTokenAndPw(20, 1234, encryptionPw);
+        Map<String, String> b = new Generator().provideTokenAndPw(20, 9999, encryptionPw);
+
+        Generator reused = new Generator();
+        assertEquals(b.get("pw"), reused.getPWfromToken(encryptionPw, 9999, b.get("token")));
+        assertEquals(a.get("pw"), reused.getPWfromToken(encryptionPw, 1234, a.get("token")));
+
+        Generator generatorReused = new Generator();
+        Map<String, String> c = generatorReused.provideTokenAndPw(20, 1234, encryptionPw);
+        Map<String, String> d = generatorReused.provideTokenAndPw(20, 9999, encryptionPw);
+        assertEquals(c.get("pw"), new Generator().getPWfromToken(encryptionPw, 1234, c.get("token")));
+        assertEquals(d.get("pw"), new Generator().getPWfromToken(encryptionPw, 9999, d.get("token")));
+    }
+
+    @Test
+    void wrongEncryptionPwThrowsTest() {
+        assertThrows(IllegalArgumentException.class, () -> g.getPWfromToken("wrong", PIN, KNOWN_TOKEN));
+    }
+
+    @Test
+    void corruptedTokenThrowsTest() {
+        assertThrows(IllegalArgumentException.class, () -> g.getPWfromToken("1", PIN, "not-a-token"));
+    }
+
+    @Test
+    void wrongPinNeverReturnsEmptyPwTest() {
+        // a wrong PIN either yields a (wrong) PW or a clear error - never a silent empty string
+        for (long pin = 0; pin < 200; pin++) {
+            long p = pin;
+            try {
+                assertFalse(new Generator().getPWfromToken("1", p, KNOWN_TOKEN).isEmpty());
+            } catch (IllegalArgumentException expected) {
+                // ok
+            }
+        }
+    }
+
+    @Test
+    void consoleReaderFallbackTest() throws IOException {
+        BufferedReader br = new BufferedReader(new java.io.StringReader("secret\n"));
+        ConsoleReader cr = new ConsoleReader(null, br);
+        assertArrayEquals("secret".toCharArray(), cr.readPassword());
+        assertThrows(IllegalStateException.class, cr::readPassword);
     }
 
     private BufferedReader provideBufferedReaderMock() throws IOException {
@@ -445,7 +504,7 @@ public class GeneratorTest {
         // min PW Char Length: 20
         // max PW Char Length: 30
         // Pin: 12345
-        String mockToken = "qBGMZI4xpnq7SOD+mAemA2/4syKwN8g7yiWgWk5zJRQEzaP5zKuVqHB2mCCo5diEsHzG0Z6IMYOOVQV4Gm86q0Luo/bPqD9vy1bG6g67ltWls6kJijC87RyXl7WJsZp7MCNv53UZRkOINBAAPNxNdYDvB2rAqIL61FDooLLMNiNZPGbydGmlE8xvFfa+XbisT9O/NDLLYt3sO06PNsqNwuLApcSOjQYOwYyt2sSHoLcm9q5Rodfsah0Fp7Jm5CAIUAUyS7ifE6NT6Sbpz2qFjFuUmA3ZHiu1Hb2ykiofvYsplgWgirJ6MnSwlB846/DFOS5rHgXpE971hOWwMiBm6Ay4wRjEE9tJNhOLkAlfTvLBCDmCOiShUbMbowIPVw9SSZGBEl4cJh0OyHhhTzBHPBGozEhElVDT/4pLDciPaEhu0Y2ms2zADbQz17bSwu0v+0JZjwFP3mTtfITonAgpj+aW0lgRC4AdBgndky0EFuI+JfwuM5bw4Uhzb7K3d2bT7/YZztd40z5kwQVMNrAUHyXkCG+/tkIrY+U543oH5GJ01W/N6BHqHZ+GJLJJVvjzK2cdaMZLaxlZVPyJ1Bklq3twg94RQAPZBzooJdN/tUdDaNsurAX+55eLYixwS2jsanufVc1PR6RYTsJHX9JKWOWvDZz1HnvEnvNklO0lXd6NeXh2S36ZuxaK8LJFLMk+0qK7oj2GajbVfvlVJm2XwWkasnu7/+Y1RjPeNjPsrsIXpEIJFCPZNIETzjDvG8GNIiKa3s9+zcbIc9Z1m/pcmVOpvEdI7JL3IBO+LnoNQjWKVTDNswj/gqeM6nuNOK/pD8TNIZHZCQhI9R1C9OztbSrjE4xooZ7u";
+        String mockToken = KNOWN_TOKEN;
         Mockito.when(brMock.readLine()).thenReturn(mockToken, Integer.toString(PERMUTATION_SEED), Integer.toString(MIN_PW_LENGTH), Integer.toString(MAX_PW_LENGTH), Integer.toString(NO_PWS));
         return brMock;
     }
@@ -454,12 +513,6 @@ public class GeneratorTest {
         BufferedReader brMock = Mockito.mock(BufferedReader.class);
         String mockToken = "SkZlAQLxqELWuJxMrojtHYagiomXsKsKMVZRtYscjtCdaRWt0zvZPZa8yIN3KEZhQblVdyHzJYHhlr9hRtAYMSpBG48n6v809dLdTq75Vxo3sWQqqIHUIllkdbyK6z5t6VSUM6LtBV1E3Wa2BAcMjHJnfTHPKoTskP6msxeWZvy2ZUKwV2zJEIfGvDPm32UQDZW6fqeW7miZQdwzVsosNVvMq0AsKhHAe1EQ8ti+thqK4MC1rr4ppJoIGVudcfAl4vsXD/X4rmvypQdw+nXYqi2MnsGN+CL79vo5qzFgbDX72r9tHolGlWRgr6l3KcdAn8ivkQDRN1NQsOSvQmQDvYaaUWoegNMpE95GMZ691alMJhmC1AQb6P8zbYyn0b/LNMgMzslakyl/nJNimzvuofvgkc3jEWQTnQnBNLdtU5Ctzxt1k89qSryloi6T00gxerULdDO37sh8dcDoQgN5ITFD2cDLuzd6zyw4yGWcuzphX/drrxa95y2QIAzibJTIKMiBo77a9FvYXfuFzvXmMdluDYmJAEi6f9W3uYmtRmOFEUVEcqOg+3JilmDSoDFnW1RCoaUcYTLFMM2U2PPuifRCx2462UN9W9g11jnOPNrCJSVdRdQ1QD6kehJOMCm4IPx7wE0Yxl3/Niy4G/UcEwiv1SaJOMYckeHNaUfjOA33YijxXqO4Kw0rbi0p9HdOCu6a21EJ7fShWHlnFIo6NKI7CRyFm+XToOBZ9XyU9kMVW9e8q/Rft49dIJUu2yxsA1LnaFQolp0Pav+vttJjCRzlKXeUn0aCh97HC+Y0/oFcUKc/F9uqws7RijGK5XDOSJqKvzgbZGXKygzCwQGbKFTbjnc=";
         Mockito.when(brMock.readLine()).thenReturn(mockToken, Integer.toString(PERMUTATION_SEED), Integer.toString(PERMUTATION_SEED), Integer.toString(MIN_PW_LENGTH), Integer.toString(MAX_PW_LENGTH), Integer.toString(NO_PWS));
-        return brMock;
-    }
-
-    private BufferedReader provideBufferedReaderExceptionMock() throws IOException {
-        BufferedReader brMock = Mockito.mock(BufferedReader.class);
-        Mockito.when(brMock.readLine()).thenThrow(IOException.class);
         return brMock;
     }
 
