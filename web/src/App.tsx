@@ -146,9 +146,17 @@ export function App() {
   }, [handleError]);
 
   const services = useMemo<AppServices | null>(
-    () => (info === null ? null : { info, clipboard, notify, handleError, lock, quit, refreshInfo }),
-    [info, clipboard, notify, handleError, lock, quit, refreshInfo],
+    () =>
+      info === null
+        ? null
+        : { info, clipboard, notify, handleError, lock, quit, refreshInfo, reload: () => refresh() },
+    [info, clipboard, notify, handleError, lock, quit, refreshInfo, refresh],
   );
+
+  const vaultName = info?.vault.name;
+  useEffect(() => {
+    document.title = vaultName ? `${vaultName} · Seed Perm` : "Seed Perm";
+  }, [vaultName]);
 
   return (
     <>

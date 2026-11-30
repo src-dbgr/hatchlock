@@ -7,7 +7,10 @@ import com.sam.key.cli.VaultCli;
 import com.sam.key.crypto.KdfParameters;
 import com.sam.key.crypto.Randomness;
 import com.sam.key.legacy.LegacyTokenReader;
+import com.sam.key.crypto.Argon2idKdf;
 import com.sam.key.vault.SqliteVault;
+import com.sam.key.vault.SwitchableVault;
+import com.sam.key.vault.VaultDirectory;
 import com.sam.key.vault.VaultLock;
 import com.sam.key.web.BrowserLauncher;
 import com.sam.key.web.WebServer;
@@ -17,7 +20,7 @@ import java.util.Set;
 
 public final class Main {
 
-    static final Path DEFAULT_VAULT = Path.of(System.getProperty("user.home"), ".seed-perm-pw-mgr", "vault.db");
+    static final Path DEFAULT_DIRECTORY = Path.of(System.getProperty("user.home"), ".seed-perm-pw-mgr");
 
     private static final Set<String> VAULT_COMMANDS = Set.of("init", "list", "get", "add", "rotate", "rm", "import", "keyfile");
 
@@ -51,8 +54,13 @@ public final class Main {
               spm token                   generate tokens, show the password of a token,
                                           read legacy tokens (interactive)
 
+            Several vaults
+              spm vaults                  list the vaults
+              --vault <name>              use another vault, e.g. --vault work (created with spm init
+                                          or in the browser app); default: vault
+              --vault <file>.db           a vault file somewhere else
+
             Options for all commands
-              --vault <file>              vault file (default: ~/.seed-perm-pw-mgr/vault.db)
               --help                      this text
 
             Only one instance can use a vault at a time.
@@ -84,24 +92,39 @@ public final class Main {
 
     private static int run(Arguments arguments) throws Exception {
         String command = arguments.command();
-        Path vaultFile = arguments.value("--vault").map(file -> Path.of(file).toAbsolutePath()).orElse(DEFAULT_VAULT);
         if (command.equals("token")) {
             new TokenTool(ConsoleTerminal.create(), PasswordManager.createDefault(), new LegacyTokenReader(),
                     KdfParameters.DEFAULT).run();
             return 0;
         }
-        if (!command.isEmpty() && !VAULT_COMMANDS.contains(command)) {
+        if (!command.isEmpty() && !command.equals("vaults") && !VAULT_COMMANDS.contains(command)) {
             System.err.println("Unknown command \"" + command + "\"");
             System.err.print(USAGE);
             return 2;
         }
-        try (SqliteVault vault = SqliteVault.open(vaultFile)) {
+        VaultDirectory.Location location;
+        try {
+            location = vaultLocation(arguments.value("--vault").orElse(null));
+        } catch (IllegalArgumentException e) {
+            System.err.println(e.getMessage());
+            return 2;
+        }
+        if (command.equals("vaults")) {
+            listVaults(location);
+            return 0;
+        }
+        try {
             if (command.isEmpty()) {
                 Path keyFile = arguments.value("--keyfile").map(file -> Path.of(file).toAbsolutePath()).orElse(null);
-                runWeb(vault, vaultFile, keyFile, !arguments.flag("--no-browser"));
+                try (SwitchableVault vault = new SwitchableVault(location.directory(), location.name(),
+                        new Argon2idKdf(), Randomness.drbg())) {
+                    runWeb(vault, keyFile, !arguments.flag("--no-browser"));
+                }
                 return 0;
             }
-            return new VaultCli(ConsoleTerminal.create(), vault, Randomness.drbg()).run(arguments);
+            try (SqliteVault vault = SqliteVault.open(location.directory().fileOf(location.name()))) {
+                return new VaultCli(ConsoleTerminal.create(), vault, Randomness.drbg()).run(arguments);
+            }
         } catch (VaultLock.VaultInUseException e) {
             System.err.println(e.getMessage());
             return 1;
@@ -111,10 +134,41 @@ public final class Main {
         }
     }
 
-    private static void runWeb(SqliteVault vault, Path vaultFile, Path keyFile, boolean openBrowser) throws Exception {
+    /**
+     * {@code --vault work} means the vault "work" in the default folder; a path such as
+     * {@code --vault ~/backup/work.db} selects that file (and its folder for switching).
+     */
+    static VaultDirectory.Location vaultLocation(String option) {
+        if (option == null) {
+            return new VaultDirectory.Location(new VaultDirectory(DEFAULT_DIRECTORY), VaultDirectory.DEFAULT_NAME);
+        }
+        if (!option.contains("/") && !option.contains("\\") && !option.endsWith(".db")) {
+            return new VaultDirectory.Location(new VaultDirectory(DEFAULT_DIRECTORY), VaultDirectory.requireValidName(option));
+        }
+        return VaultDirectory.locate(Path.of(option));
+    }
+
+    private static void listVaults(VaultDirectory.Location location) {
+        var names = location.directory().names();
+        System.out.println("Vaults in " + location.directory().path() + ":");
+        if (names.isEmpty()) {
+            System.out.println("  (none yet - start the app or run: spm init)");
+        }
+        for (String name : names) {
+            System.out.println("  " + name);
+        }
+        String example = names.isEmpty() ? "work" : names.getLast();
+        boolean defaultFolder = location.directory().path().equals(DEFAULT_DIRECTORY.toAbsolutePath().normalize());
+        // a bare name always means the default folder, so outside of it the hint needs the path
+        System.out.println("Use one with --vault, e.g. spm list --vault "
+                + (defaultFolder ? example : location.directory().fileOf(example)));
+    }
+
+    private static void runWeb(SwitchableVault vault, Path keyFile, boolean openBrowser) throws Exception {
         try (WebServer server = WebServer.start(vault, Randomness.drbg(), WebServer.DEFAULT_IDLE_LOCK_SECONDS, keyFile)) {
             Runtime.getRuntime().addShutdownHook(new Thread(server::close, "shutdown"));
-            System.out.println("Seed Perm PW Mgr - vault " + vaultFile + (keyFile == null ? "" : ", key file " + keyFile));
+            System.out.println("Seed Perm PW Mgr - vault \"" + vault.currentName() + "\" in " + vault.directory().path()
+                    + (keyFile == null ? "" : ", key file " + keyFile));
             System.out.println("Running on http://127.0.0.1:" + server.port() + " (only reachable from this computer).");
             if (!openBrowser || !BrowserLauncher.open(server.launchUrl())) {
                 System.out.println("Open this address in your browser (it contains your session key, keep it private):");

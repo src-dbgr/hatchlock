@@ -96,8 +96,11 @@ Field limits: `site` 1–200 characters (required); `url` ≤ 2000; `username` �
   "kdf": { "memoryMiB": 1024, "iterations": 2, "parallelism": 4 },
   "idleLockSeconds": 600,
   "minMasterLength": 12,
-  "keyFile": { "required": false, "preloaded": false } }
+  "keyFile": { "required": false, "preloaded": false },
+  "vault": { "name": "vault" } }
 ```
+- `vault.name`: the vault that is currently open (see "Vaults" below). `state`
+  and `keyFile` always refer to this vault.
 - `keyFile.required`: the vault is protected with a key file. Always `false`
   for an uninitialized vault.
 - `keyFile.preloaded`: the app was started with `--keyfile <file>`. The server
@@ -151,6 +154,43 @@ file · `423` locked.
 ### `DELETE /api/vault/keyfile` – remove key file protection
 Vault must be unlocked. Re-encrypts the vault without a key file. No password
 changes. → `204` · `409` the vault has no key file · `423` locked.
+
+### Vaults
+
+Each vault is one file `<name>.db` in the vault directory (default
+`~/.seed-perm-pw-mgr/`), with its own master passphrase and optional key file.
+The app has exactly one vault open at a time. Names are 1–40 characters from
+`a-z`, `0-9`, `-` and `_`, and start with a letter or digit. The first vault
+is called `vault`.
+
+#### `GET /api/vaults`
+```json
+{ "current": "vault",
+  "vaults": [ { "name": "vault" }, { "name": "work" } ],
+  "directory": "/Users/sam/.seed-perm-pw-mgr" }
+```
+`vaults` lists every existing vault in the directory, sorted by name. The
+current vault is included even if it has not been created yet.
+
+#### `POST /api/vaults/open` – switch to another vault
+Body: `{ "name": "work" }`. Locks the current vault (wiping its keys) and
+opens another **existing** vault, which is then `LOCKED`. Opening the current
+vault again does nothing. Allowed in every state. If the vault is unlocked, the frontend
+asks first ("This locks …").
+→ `204`
+· `400` invalid name
+· `404 {"error": "…", "reason": "NO_SUCH_VAULT"}` the vault does not exist
+· `409 {"error": "…", "reason": "VAULT_IN_USE"}` another instance has it open.
+In the 409 case the previous vault stays open.
+
+#### `POST /api/vaults` – start a new vault
+Body: `{ "name": "work" }`. Switches to a vault with this name that does not
+exist yet. The state becomes `UNINITIALIZED`, and the frontend shows the
+"Create vault" screen. Nothing is written until the vault is created with
+`POST /api/vault`, so cancelling leaves no file behind.
+→ `204` · `400` invalid name · `409 {"reason": "VAULT_EXISTS"}` ·
+`409 {"reason": "VAULT_IN_USE"}`, which happens when another instance is
+creating a vault with this name right now.
 
 ### `POST /api/lock` → `204`
 ### `POST /api/quit` → `204`, then the server stops. The frontend shows a "closed, you can close this tab" screen.

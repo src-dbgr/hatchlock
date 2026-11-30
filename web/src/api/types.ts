@@ -19,6 +19,15 @@ export interface StateInfo {
   idleLockSeconds: number;
   minMasterLength: number;
   keyFile: KeyFileState;
+  /** The vault that is currently open; `state` and `keyFile` refer to it. */
+  vault: { name: string };
+}
+
+export interface VaultList {
+  current: string;
+  /** Existing vaults sorted by name; includes the current one even if not created yet. */
+  vaults: { name: string }[];
+  directory: string;
 }
 
 /** Non-empty subset of "luds" (lower, upper, digits, symbols). */

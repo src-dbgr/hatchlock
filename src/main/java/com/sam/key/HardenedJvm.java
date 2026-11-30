@@ -18,6 +18,8 @@ import java.util.List;
  *   <li><b>No attach mechanism:</b> other processes of the same user cannot attach with
  *       jcmd/jmap and take a heap dump.</li>
  *   <li><b>No core dump</b> on a JVM crash, and no shared performance-data file.</li>
+ *   <li><b>Native access</b> is enabled explicitly for the class path (the shaded jar),
+ *       because the SQLite driver loads its native library; Java 24+ would warn otherwise.</li>
  * </ul>
  */
 final class HardenedJvm {
@@ -28,7 +30,9 @@ final class HardenedJvm {
             "-Xmx3g",
             "-XX:+DisableAttachMechanism",
             "-XX:-CreateCoredumpOnCrash",
-            "-XX:-UsePerfData");
+            "-XX:-UsePerfData",
+            // the SQLite driver loads a native library (class path is one unnamed module)
+            "--enable-native-access=ALL-UNNAMED");
 
     private HardenedJvm() {
     }

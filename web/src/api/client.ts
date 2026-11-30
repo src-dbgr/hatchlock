@@ -6,6 +6,7 @@ import type {
   Policy,
   PolicyStrength,
   StateInfo,
+  VaultList,
 } from "./types";
 import { buildUnlockFrame } from "../lib/unlockFrame";
 
@@ -43,6 +44,31 @@ export function unlockFailure(err: unknown): UnlockFailure | null {
   if (err.reason === "WRONG_KEY_FILE") return "wrongKeyFile";
   if (err.reason === "WRONG_MASTER" || err.status === 401) return "wrongMaster";
   return null;
+}
+
+export type VaultFailure = "inUse" | "noSuchVault" | "exists" | "invalidName";
+
+/** Maps errors of POST /api/vaults/open and POST /api/vaults. */
+export function vaultFailure(err: unknown): VaultFailure | null {
+  if (!(err instanceof ApiError)) return null;
+  if (err.reason === "VAULT_IN_USE") return "inUse";
+  if (err.reason === "NO_SUCH_VAULT" || err.status === 404) return "noSuchVault";
+  if (err.reason === "VAULT_EXISTS") return "exists";
+  if (err.status === 400) return "invalidName";
+  return null;
+}
+
+export function vaultFailureMessage(failure: VaultFailure, name: string): string {
+  switch (failure) {
+    case "inUse":
+      return `${name} is open in another instance (browser app or command line).`;
+    case "noSuchVault":
+      return `${name} no longer exists.`;
+    case "exists":
+      return `A vault named ${name} already exists.`;
+    case "invalidName":
+      return `“${name}” is not a valid vault name.`;
+  }
 }
 
 export const UNLOCK_FAILURE_MESSAGES: Record<UnlockFailure, string> = {
@@ -188,6 +214,18 @@ export const api = {
 
   removeKeyFile: async (): Promise<void> => {
     await request("DELETE", "/api/vault/keyfile");
+  },
+
+  listVaults: async (): Promise<VaultList> => json<VaultList>(await request("GET", "/api/vaults")),
+
+  /** Locks the current vault and opens another existing one. */
+  openVault: async (name: string): Promise<void> => {
+    await request("POST", "/api/vaults/open", { kind: "json", value: { name } });
+  },
+
+  /** Switches to a new, not yet created vault (state UNINITIALIZED). */
+  newVault: async (name: string): Promise<void> => {
+    await request("POST", "/api/vaults", { kind: "json", value: { name } });
   },
 
   lock: async (): Promise<void> => {

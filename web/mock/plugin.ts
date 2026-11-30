@@ -2,7 +2,8 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Plugin } from "vite";
 import { entropyBits } from "./entropy.ts";
 import { parseUnlockFrame } from "../src/lib/unlockFrame.ts";
-import { DEV_KEY_FILE, HttpError, MockVault, newKeyFileText, validatePolicy } from "./vault.ts";
+import { DEV_KEY_FILE, HttpError, newKeyFileText, validatePolicy } from "./vault.ts";
+import { VaultDirectory } from "./vaults.ts";
 
 /**
  * In-memory mock of docs/API.md as a Vite dev-server middleware.
@@ -10,10 +11,11 @@ import { DEV_KEY_FILE, HttpError, MockVault, newKeyFileText, validatePolicy } fr
  *
  * Environment variables:
  *   MOCK_TOKEN  session token to accept (default "dev")
- *   MOCK_STATE  uninitialized (default) | locked | unlocked – locked/unlocked come with sample entries
+ *   MOCK_STATE  state of the vault "vault": unlocked (default) | locked | uninitialized
  *   MOCK_IDLE   idleLockSeconds (default 600)
- *   MOCK_KEYFILE  required | preloaded – sample vault is protected with DEV_KEY_FILE
+ *   MOCK_KEYFILE  required | preloaded – "vault" is protected with DEV_KEY_FILE
  *               (preloaded = as if started with --keyfile); implies MOCK_STATE=locked if unset
+ * Further vaults: "work" (locked, key file DEV_KEY_FILE), "busy" (always VAULT_IN_USE).
  * Sample master passphrase: "correct horse battery staple"
  */
 export function mockApi(): Plugin {
@@ -23,14 +25,21 @@ export function mockApi(): Plugin {
     configureServer(server) {
       const token = process.env.MOCK_TOKEN ?? "dev";
       const idle = Number(process.env.MOCK_IDLE ?? 600);
-      const vault = new MockVault(Number.isFinite(idle) && idle > 0 ? idle : 600, 12);
+      const dir = new VaultDirectory(Number.isFinite(idle) && idle > 0 ? idle : 600, 12);
       const keyFileMode = (process.env.MOCK_KEYFILE ?? "").toLowerCase();
       const withKeyFile = keyFileMode === "required" || keyFileMode === "preloaded";
-      const initial = (process.env.MOCK_STATE ?? (withKeyFile ? "locked" : "uninitialized")).toLowerCase();
+      const initial = (process.env.MOCK_STATE ?? (withKeyFile ? "locked" : "unlocked")).toLowerCase();
       if (initial === "locked" || initial === "unlocked") {
-        vault.seed("correct horse battery staple", initial === "unlocked");
-        if (withKeyFile) vault.setSeedKeyFile(DEV_KEY_FILE, keyFileMode === "preloaded");
+        dir.current.seed("correct horse battery staple", initial === "unlocked");
+        if (withKeyFile) dir.current.setSeedKeyFile(DEV_KEY_FILE, keyFileMode === "preloaded");
       }
+      const work = dir.make();
+      work.seed("correct horse battery staple", false);
+      work.setSeedKeyFile(DEV_KEY_FILE, false);
+      dir.add("work", work);
+      const busy = dir.make();
+      busy.seed("correct horse battery staple", false);
+      dir.add("busy", busy);
       let lastRequest = Date.now();
       let quit = false;
 
@@ -40,7 +49,7 @@ export function mockApi(): Plugin {
         const address = server.httpServer?.address();
         const port = typeof address === "object" && address ? address.port : 5173;
         server.config.logger.info(
-          `\n  Mock API active (state: ${vault.state}${withKeyFile ? `, key file ${keyFileMode}` : ""}). Open http://127.0.0.1:${port}/#token=${token}\n`,
+          `\n  Mock API active (vault "${dir.currentName}": ${dir.current.state}${withKeyFile ? `, key file ${keyFileMode}` : ""}). Open http://127.0.0.1:${port}/#token=${token}\n`,
         );
       };
 
@@ -64,6 +73,7 @@ export function mockApi(): Plugin {
         if (method === "OPTIONS") return sendError(res, 403, "forbidden");
         if (req.headers.authorization !== `Bearer ${token}`) return sendError(res, 403, "missing or invalid token");
 
+        const vault = dir.current;
         // Auto-lock after idleLockSeconds without API requests.
         const now = Date.now();
         if (now - lastRequest > vault.idleLockSeconds * 1000) vault.lock();
@@ -74,7 +84,16 @@ export function mockApi(): Plugin {
         const route = `${method} ${path}`;
         checkContentType(route, req.headers["content-type"], body.length);
 
-        if (route === "GET /api/state") return sendJson(res, 200, vault.info());
+        if (route === "GET /api/state") return sendJson(res, 200, dir.info());
+        if (route === "GET /api/vaults") return sendJson(res, 200, dir.list());
+        if (route === "POST /api/vaults/open") {
+          dir.open(parseJson(body));
+          return sendEmpty(res);
+        }
+        if (route === "POST /api/vaults") {
+          dir.create(parseJson(body));
+          return sendEmpty(res);
+        }
         if (route === "POST /api/vault" || route === "POST /api/unlock") {
           let frame;
           try {

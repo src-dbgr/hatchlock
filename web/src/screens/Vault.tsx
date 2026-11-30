@@ -7,6 +7,7 @@ import { AddEntryDialog, EditEntryDialog, ImportDialog, RotateDialog } from "../
 import { EntryCard, type EntryAction } from "../components/EntryCard";
 import { ImportIcon, KeyIcon, LockIcon, PlusIcon, PowerIcon, SearchIcon, ShieldIcon } from "../components/Icons";
 import { SecurityDialog } from "../components/SecurityDialog";
+import { VaultSwitcher } from "../components/VaultSwitcher";
 import { useApp } from "../context";
 import { formatDuration } from "../lib/format";
 import { compareEntries, filterEntries } from "../lib/search";
@@ -98,6 +99,7 @@ export function Vault() {
         <div className="topbar-inner">
           <Brand />
           <div className="topbar-actions">
+            <VaultSwitcher unlocked />
             <button type="button" className="button button-ghost" onClick={() => setDialog({ kind: "security" })}>
               <ShieldIcon /> <span>Security</span>
             </button>

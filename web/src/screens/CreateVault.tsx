@@ -4,6 +4,7 @@ import { Brand } from "../components/Brand";
 import { ChevronIcon, ShieldIcon } from "../components/Icons";
 import { KeyFileExplainer, KeyFileSetup } from "../components/KeyFile";
 import { PassphraseInput } from "../components/PassphraseInput";
+import { VaultSwitcher, type SwitcherHandle } from "../components/VaultSwitcher";
 import { useApp } from "../context";
 import { countCodePoints, countWords } from "../lib/text";
 import { keyFileBytesFromText } from "../lib/unlockFrame";
@@ -32,6 +33,7 @@ export function CreateVault({ onCreated }: { onCreated: () => void }) {
   const [useKeyFile, setUseKeyFile] = useState(false);
   const [keyText, setKeyText] = useState<string | null>(null);
   const keySectionId = useId();
+  const switcher = useRef<SwitcherHandle>(null);
   const hintId = useId();
   const errorId = useId();
   const min = info.minMasterLength;
@@ -95,9 +97,18 @@ export function CreateVault({ onCreated }: { onCreated: () => void }) {
     <main className="auth-page">
       <div className="auth-brand">
         <Brand />
+        <VaultSwitcher unlocked={false} ref={switcher} />
       </div>
       <section className="card auth-card" aria-labelledby="create-title">
-        <h1 id="create-title">Create vault</h1>
+        <h1 id="create-title">
+          Create vault <span className="vault-name">“{info.vault.name}”</span>
+        </h1>
+        <p className="muted small create-back">
+          Nothing is saved until you create it.{" "}
+          <button type="button" className="link-button" onClick={() => switcher.current?.open()} disabled={busy}>
+            Choose another vault
+          </button>
+        </p>
         <p className="muted">
           Choose one master passphrase. It derives every password together with each entry's token – nobody can
           recover it for you, so pick something you will remember.

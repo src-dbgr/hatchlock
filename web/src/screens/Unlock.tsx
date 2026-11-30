@@ -3,6 +3,7 @@ import { api, ApiError, UNLOCK_FAILURE_MESSAGES, unlockFailure } from "../api/cl
 import { Brand } from "../components/Brand";
 import { LockIcon, ShieldIcon } from "../components/Icons";
 import { PassphraseInput } from "../components/PassphraseInput";
+import { VaultSwitcher } from "../components/VaultSwitcher";
 import { useApp } from "../context";
 import { takeTrimmedKeyFile } from "../lib/unlockFrame";
 
@@ -86,12 +87,15 @@ export function Unlock({ notice, onUnlocked, onNoVault }: { notice: string | nul
     <main className="auth-page">
       <div className="auth-brand">
         <Brand />
+        <VaultSwitcher unlocked={false} />
       </div>
       <section className="card auth-card" aria-labelledby="unlock-title">
         <div className="auth-icon">
           <LockIcon />
         </div>
-        <h1 id="unlock-title">Unlock vault</h1>
+        <h1 id="unlock-title">
+          Unlock <span className="vault-name">{info.vault.name}</span>
+        </h1>
         {notice ? (
           <p className="notice" role="status">
             {notice}

@@ -94,6 +94,27 @@ browser app (`spm keyfile on <file>` on the command line). Keep a backup: a
 second USB stick, or print the key text (`spmk1:` and 48 characters). If the
 app should find the key file by itself, start it with `--keyfile <file>`.
 
+## Several vaults
+
+You can keep several vaults, for example one for private and one for work
+accounts. Each has its own master passphrase and optional key file.
+
+- **Browser:** the vault name at the top opens the switcher. It lists all
+  vaults and has **New vault…** at the bottom. Switching locks the current
+  vault first.
+- **Command line:** `spm vaults` lists them. Add `--vault <name>` to any
+  command, for example `spm list --vault work` or `spm init --vault work`.
+
+Every vault is one file `<name>.db` in `~/.seed-perm-pw-mgr/`; the first one
+is called `vault`. A vault can be open in only one instance at a time, but the
+browser app and the command line can use *different* vaults at the same time.
+
+**One key file for several vaults** is fine. The vaults stay independent,
+because each record key also depends on that vault's own key. The browser app
+always creates a *new* key file. To reuse an existing one, use the command
+line: `spm init --vault work --keyfile <file>` for a new vault, or
+`spm keyfile on <file> --vault work` for an existing one.
+
 ## The vault in the browser
 
 | Action | What happens |
@@ -134,19 +155,20 @@ spm get github --keyfile /Volumes/USB/vault.key
 spm keyfile off --keyfile /Volumes/USB/vault.key
 ```
 
-**One instance at a time:** quit the browser app before using `spm` commands,
-and the other way round. A second instance refuses to open the vault instead of
-risking damage.
+**One instance per vault:** while the browser app has a vault open, the `spm`
+commands cannot use *that* vault (other vaults work). A second instance
+refuses to open the vault instead of risking damage.
 
 ## Backup, new computer, sync
 
-- **Back up `~/.seed-perm-pw-mgr/vault.db`.** Without this file the passwords
-  cannot be restored, even with the master passphrase. The file is encrypted,
+- **Back up `~/.seed-perm-pw-mgr/`** (one `.db` file per vault). Without a
+  vault file its passwords cannot be restored, even with the master passphrase. The file is encrypted,
   so a backup on a USB stick or in the cloud is fine.
 - **With a key file, back it up too, but separately from the vault**
   (otherwise a thief gets both).
-- **New computer:** install Seed Perm, copy `vault.db` to the same place
-  (or start with `--vault <file>`) and open it with your master passphrase.
+- **New computer:** install Seed Perm, copy the `.db` files into
+  `~/.seed-perm-pw-mgr/` (or start with `--vault <file>`) and open them with
+  their master passphrases.
 - **Several computers:** copying the file is fine, but use **one copy as the
   master** and copy it only while the app is closed. Changes made on two
   computers cannot be merged; the copy you write last wins.

@@ -1,5 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { api, ApiError, kindForStatus, setSessionToken, UNLOCK_FAILURE_MESSAGES, unlockFailure } from "./client";
+import {
+  api,
+  ApiError,
+  kindForStatus,
+  setSessionToken,
+  UNLOCK_FAILURE_MESSAGES,
+  unlockFailure,
+  vaultFailure,
+  vaultFailureMessage,
+} from "./client";
 
 type FetchArgs = [input: string, init: RequestInit];
 
@@ -131,5 +140,27 @@ describe("api client", () => {
     expect(kindForStatus(403)).toBe("session");
     expect(kindForStatus(404)).toBe("invalid");
     expect(kindForStatus(500)).toBe("other");
+  });
+
+  it("maps the vault reasons", async () => {
+    mockFetch(jsonResponse(409, { error: "in use", reason: "VAULT_IN_USE" }));
+    const err = await api.openVault("work").catch((e: unknown) => e);
+    expect(vaultFailure(err)).toBe("inUse");
+    expect(vaultFailureMessage("inUse", "work")).toBe("work is open in another instance (browser app or command line).");
+    expect(vaultFailure(new ApiError(404, "x", "NO_SUCH_VAULT"))).toBe("noSuchVault");
+    expect(vaultFailure(new ApiError(409, "x", "VAULT_EXISTS"))).toBe("exists");
+    expect(vaultFailure(new ApiError(400, "invalid name"))).toBe("invalidName");
+    expect(vaultFailure(new ApiError(423, "locked"))).toBeNull();
+    expect(vaultFailure(new Error("x"))).toBeNull();
+  });
+
+  it("sends the vault name as JSON", async () => {
+    const fetch = mockFetch(new Response(null, { status: 204 }));
+    await api.newVault("work");
+    const [url, init] = fetch.mock.calls[0]!;
+    expect(url).toBe("/api/vaults");
+    expect(init.method).toBe("POST");
+    expect(new Headers(init.headers).get("Content-Type")).toBe("application/json");
+    expect(JSON.parse(init.body as string)).toEqual({ name: "work" });
   });
 });

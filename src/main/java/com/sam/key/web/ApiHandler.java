@@ -13,6 +13,9 @@ import com.sam.key.token.TokenCodec;
 import com.sam.key.vault.Entry;
 import com.sam.key.vault.EntryDraft;
 import com.sam.key.vault.KeyFileRequiredException;
+import com.sam.key.vault.SwitchableVault;
+import com.sam.key.vault.VaultDirectory;
+import com.sam.key.vault.VaultLock;
 import com.sam.key.vault.VaultCorruptedException;
 import com.sam.key.vault.VaultService;
 import com.sam.key.vault.VaultStorageException;
@@ -50,6 +53,8 @@ final class ApiHandler implements HttpHandler {
     private final SecureRandom random;
     /** key file given with --keyfile at start, re-read for every unlock; null if none */
     private final Path preloadedKeyFile;
+    /** vault selection, if the app manages several vaults; null otherwise */
+    private final SwitchableVault vaults;
 
     ApiHandler(VaultService vault, int idleLockSeconds, Runnable onQuit, SecureRandom random, Path preloadedKeyFile) {
         this.vault = vault;
@@ -57,6 +62,7 @@ final class ApiHandler implements HttpHandler {
         this.onQuit = onQuit;
         this.random = random;
         this.preloadedKeyFile = preloadedKeyFile;
+        this.vaults = vault instanceof SwitchableVault switchable ? switchable : null;
     }
 
     // ---- request and response bodies (see docs/API.md) ----
@@ -92,7 +98,14 @@ final class ApiHandler implements HttpHandler {
     record KeyFileDto(boolean required, boolean preloaded) {
     }
 
-    record StateDto(String state, KdfDto kdf, int idleLockSeconds, int minMasterLength, KeyFileDto keyFile) {
+    record VaultNameDto(String name) {
+    }
+
+    record StateDto(String state, KdfDto kdf, int idleLockSeconds, int minMasterLength, KeyFileDto keyFile,
+                    VaultNameDto vault) {
+    }
+
+    record VaultsDto(String current, List<VaultNameDto> vaults, String directory) {
     }
 
     record StrengthDto(double entropyBits, double groverBits, boolean recommended) {
@@ -173,6 +186,9 @@ final class ApiHandler implements HttpHandler {
             case "POST /api/policy" -> strength(exchange);
             case "POST /api/keyfile/new" -> newKeyFile(exchange);
             case "PUT /api/vault/keyfile" -> enableKeyFile(exchange);
+            case "GET /api/vaults" -> Http.sendJson(exchange, 200, vaultList());
+            case "POST /api/vaults/open" -> switchVault(exchange, false);
+            case "POST /api/vaults" -> switchVault(exchange, true);
             case "DELETE /api/vault/keyfile" -> {
                 requireUnlocked();
                 vault.disableKeyFile();
@@ -210,7 +226,8 @@ final class ApiHandler implements HttpHandler {
         return new StateDto(vault.state().name(),
                 new KdfDto(kdf.memoryKiB() / 1024, kdf.iterations(), kdf.parallelism()),
                 idleLockSeconds, MasterPassphrase.MIN_CHARACTERS,
-                new KeyFileDto(vault.requiresKeyFile(), preloadedKeyFile != null));
+                new KeyFileDto(vault.requiresKeyFile(), preloadedKeyFile != null),
+                new VaultNameDto(vaults == null ? VaultDirectory.DEFAULT_NAME : vaults.currentName()));
     }
 
     private void createVault(HttpExchange exchange) throws IOException {
@@ -234,6 +251,42 @@ final class ApiHandler implements HttpHandler {
             vault.unlock(request.master(), request.keyFile());
         }
         Http.sendNoContent(exchange);
+    }
+
+    private VaultsDto vaultList() {
+        requireVaults();
+        return new VaultsDto(vaults.currentName(), vaults.names().stream().map(VaultNameDto::new).toList(),
+                vaults.directory().path().toString());
+    }
+
+    /** Switches to an existing vault, or ({@code createNew}) to a new one that does not exist yet. */
+    private void switchVault(HttpExchange exchange, boolean createNew) throws IOException {
+        requireVaults();
+        VaultNameDto request = Http.readJson(exchange, VaultNameDto.class);
+        try {
+            if (createNew) {
+                vaults.openNew(request.name());
+            } else {
+                vaults.open(request.name());
+            }
+        } catch (NoSuchElementException e) {
+            Http.sendError(exchange, 404, e.getMessage(), "NO_SUCH_VAULT");
+            return;
+        } catch (VaultLock.VaultInUseException e) {
+            Http.sendError(exchange, 409, request.name() + " is open in another instance (browser app or command line)",
+                    "VAULT_IN_USE");
+            return;
+        } catch (SwitchableVault.VaultExistsException e) {
+            Http.sendError(exchange, 409, e.getMessage(), "VAULT_EXISTS");
+            return;
+        }
+        Http.sendNoContent(exchange);
+    }
+
+    private void requireVaults() {
+        if (vaults == null) {
+            throw new NoSuchElementException("Vault selection is not available");
+        }
     }
 
     private void newKeyFile(HttpExchange exchange) throws IOException {

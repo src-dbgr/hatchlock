@@ -259,6 +259,59 @@ class WebServerTest {
     }
 
     @Test
+    void severalVaultsOverHttp(@org.junit.jupiter.api.io.TempDir Path dir) throws Exception {
+        server.close();
+        try (com.sam.key.vault.SwitchableVault vaults = new com.sam.key.vault.SwitchableVault(
+                new com.sam.key.vault.VaultDirectory(dir), "vault", new com.sam.key.FastTestKdf(), new SecureRandom())) {
+            server = WebServer.start(vaults, new SecureRandom(), 600, "/web-test");
+            base = "http://127.0.0.1:" + server.port();
+            token = server.launchUrl().substring(server.launchUrl().indexOf("#token=") + 7);
+
+            assertEquals("vault", json(get("/api/state", true)).get("vault").get("name").asText());
+            assertEquals(204, unlock("/api/vault", null, MASTER).statusCode());
+
+            assertEquals(204, postJson("/api/vaults", "{\"name\":\"work\"}").statusCode());
+            JsonNode state = json(get("/api/state", true));
+            assertEquals("work", state.get("vault").get("name").asText());
+            assertEquals("UNINITIALIZED", state.get("state").asText());
+            assertEquals(204, unlock("/api/vault", null, "a different master phrase").statusCode());
+
+            JsonNode list = json(get("/api/vaults", true));
+            assertEquals("work", list.get("current").asText());
+            assertEquals(2, list.get("vaults").size());
+            assertEquals(dir.toAbsolutePath().normalize().toString(), list.get("directory").asText());
+
+            assertEquals(204, postJson("/api/vaults/open", "{\"name\":\"vault\"}").statusCode());
+            assertEquals("LOCKED", json(get("/api/state", true)).get("state").asText());
+            assertEquals(401, unlock("/api/unlock", null, "a different master phrase").statusCode());
+
+            HttpResponse<String> missing = postJson("/api/vaults/open", "{\"name\":\"missing\"}");
+            assertEquals(404, missing.statusCode());
+            assertEquals("NO_SUCH_VAULT", json(missing).get("reason").asText());
+            HttpResponse<String> exists = postJson("/api/vaults", "{\"name\":\"work\"}");
+            assertEquals(409, exists.statusCode());
+            assertEquals("VAULT_EXISTS", json(exists).get("reason").asText());
+            assertEquals(400, postJson("/api/vaults/open", "{\"name\":\"../etc\"}").statusCode());
+
+            try (com.sam.key.vault.SqliteVault elsewhere = com.sam.key.vault.SqliteVault.open(
+                    dir.resolve("work.db"), new com.sam.key.FastTestKdf(), new SecureRandom())) {
+                assertNotNull(elsewhere);
+                HttpResponse<String> inUse = postJson("/api/vaults/open", "{\"name\":\"work\"}");
+                assertEquals(409, inUse.statusCode());
+                assertEquals("VAULT_IN_USE", json(inUse).get("reason").asText());
+                assertEquals("vault", json(get("/api/state", true)).get("vault").get("name").asText());
+            }
+            server.close();
+        }
+    }
+
+    @Test
+    void vaultSelectionIsUnavailableForASingleVault() throws Exception {
+        assertEquals(404, get("/api/vaults", true).statusCode());
+        assertEquals("vault", json(get("/api/state", true)).get("vault").get("name").asText());
+    }
+
+    @Test
     void policyStrength() throws Exception {
         JsonNode strength = json(postJson("/api/policy", "{\"length\":32,\"classes\":\"luds\"}"));
         assertEquals(207.7, strength.get("entropyBits").asDouble());

@@ -383,15 +383,31 @@ Passwords are still derived from `VK` (sections 2 and 9.1).
 * **Schema.** Version 3 adds `key_file_id`. Version 2 vaults are migrated when
   opened; their data stays untouched.
 
-### 9.4 One instance at a time
+### 9.4 Several vaults, one instance per vault
 
-The web app and the command line (`spm get`, `spm add`, …) are two clients of
-the same vault. While a process uses a vault file it holds an exclusive
-operating-system lock on `vault.db.lock`. A second instance gets a clear
-message instead of writing concurrently. Two writers would each keep their own
-manifest generation and overwrite each other's manifest, and the next unlock
-would report tampering. The operating system releases the lock when the
-process ends, including after a crash.
+Every vault is a file `<name>.db` in the vault folder, with its own salt,
+master passphrase and optional key file. Names are restricted to `a-z 0-9 - _`
+(1–40 characters), so a name can never become a path.
+
+The web app and the command line (`spm get`, `spm add`, …) are clients of the
+same vaults. While a process uses a vault file, it holds an exclusive
+operating-system lock on `<name>.db.lock`, and a second instance gets a clear
+message instead. Two writers would each keep their own manifest generation and
+overwrite each other's manifest, and the next unlock would report tampering.
+Only the open vault is locked, so different vaults can be used at the same
+time. The operating system releases the lock when the process ends, including
+after a crash.
+
+The web app switches vaults in an order that never leaves the old one half
+open:
+
+1. Open the new file and take its lock. If that fails, nothing has changed.
+2. Lock the old vault, which wipes its keys.
+3. Release the old file.
+
+A new vault writes nothing until it is created with a master passphrase. All
+vaults share one Argon2id block pool, so switching does not cost memory under
+the Epsilon GC.
 
 ### 9.5 Rollback and deletion
 

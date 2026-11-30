@@ -1096,3 +1096,235 @@
 .dialog .keyfile-setup {
   margin-bottom: 10px;
 }
+
+/* Vault switcher */
+.auth-brand {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+}
+
+.switcher {
+  position: relative;
+}
+
+.switcher-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 220px;
+  min-height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  color: var(--text);
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+
+.switcher-button:hover:not(:disabled),
+.switcher-button[aria-expanded="true"] {
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
+}
+
+.switcher-button > .icon:first-child {
+  width: 16px;
+  height: 16px;
+  color: var(--accent);
+}
+
+.switcher-prefix {
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.switcher-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 13px;
+}
+
+.switcher-chevron {
+  width: 14px;
+  height: 14px;
+  color: var(--text-muted);
+  transition: transform 160ms ease;
+}
+
+.switcher-button[aria-expanded="true"] .switcher-chevron {
+  transform: rotate(180deg);
+}
+
+.switcher-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 30;
+  width: max-content;
+  min-width: 220px;
+  max-width: min(320px, calc(100vw - 32px));
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-lg);
+  animation: toast-in 120ms ease-out;
+}
+
+.auth-brand .switcher-popover {
+  right: auto;
+  left: 50%;
+  transform: translateX(-50%);
+  animation: none;
+}
+
+.menu {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: min(50vh, 320px);
+  overflow-y: auto;
+}
+
+.menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--text);
+  font-size: 14px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.menu-item:hover,
+.menu-item:focus-visible {
+  background: var(--bg-hover);
+}
+
+.menu-item:focus-visible {
+  outline-offset: -2px;
+}
+
+.menu-item[aria-checked="true"] {
+  font-weight: 650;
+}
+
+.menu-item-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.menu-item[role="menuitemradio"] .menu-item-label {
+  font-family: var(--font-mono);
+  font-size: 13.5px;
+}
+
+.menu-check {
+  color: var(--accent);
+  width: 16px;
+  height: 16px;
+}
+
+.menu-item .icon {
+  width: 16px;
+  height: 16px;
+}
+
+.menu-loading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.menu-separator {
+  height: 1px;
+  margin: 6px 4px;
+  background: var(--border);
+}
+
+.menu-foot {
+  margin-top: 4px;
+  padding: 6px 10px 4px;
+  border-top: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vault-name {
+  overflow-wrap: anywhere;
+}
+
+.auth-card > .create-back {
+  margin: -2px 0 12px;
+}
+
+.auth-card > .create-back + p {
+  margin-bottom: 20px;
+}
+
+.link-button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-weight: 550;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.link-button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.field-hint-error {
+  color: var(--danger);
+}
+
+.topbar-actions {
+  align-items: center;
+}
+
+.topbar-actions .switcher {
+  margin-right: 4px;
+}
+
+@media (max-width: 560px) {
+  .topbar .brand-name,
+  .topbar .switcher-prefix {
+    display: none;
+  }
+
+  .topbar .switcher-button {
+    max-width: 130px;
+  }
+}
