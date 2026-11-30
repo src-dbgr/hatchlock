@@ -194,29 +194,83 @@ Everything stands or falls with it. Guidance:
   the Grover worst case.
 * The program requires at least 12 characters, which is a floor, not a goal.
 
-## 7. Implementation measures
+## 7. Secrets in memory
 
-* The master passphrase and the key `K` are held in `char[]`/`byte[]` and
-  wiped after use (`Secret`, try-with-resources), as are rejected password
-  candidates. Copies the program cannot wipe remain until garbage collection:
-  the `String` created during Unicode normalisation, the key copy inside the
-  JCE `Mac` (`SecretKeySpec` clones it), the password `String` shown on
-  screen, and the legacy password and PIN. A Java program cannot fully
-  prevent such copies; the defence is not to run the tool on a compromised
-  machine.
-* `GeneratedPassword.toString()` hides the password, so it cannot end up in a
-  log or exception message by accident.
+Goal: **every secret exists exactly once in memory, is overwritten right after
+use, and never ends up in a heap dump, core dump or a copy left behind by the
+garbage collector.** What remains is listed at the end of this section.
+
+### 7.1 Where secrets live
+
+| Secret | Held in | Wiped |
+|---|---|---|
+| master passphrase | `char[]` from the console → `Secret` (NFC, UTF-8 `byte[]`) | input array immediately, `Secret` after Argon2id |
+| Argon2id working memory (1 GiB) | BouncyCastle blocks | by BouncyCastle after every run |
+| key `K` | `Secret` | after the last password of a run |
+| HMAC key blocks (from `K`) | own `Hmac` class | when the HKDF stream is closed |
+| HKDF output block | `Hkdf.ExpandStream` | when the stream is closed |
+| password | `char[]` in `Password` | after it has been shown |
+| legacy password, PIN, plaintext | `char[]` / `byte[]` | after reading |
+
+### 7.2 Measures
+
+* **No `String` for secrets.** Strings are immutable and cannot be wiped.
+  * Passwords stay `char[]` from generation to output. They are written byte
+    by byte straight to the stdout file descriptor, bypassing the buffers of
+    `PrintStream`.
+  * Without a console, stdin is read byte by byte into owned arrays instead of
+    through `BufferedReader`.
+  * UTF-8 encoding and decoding use `CharsetEncoder`/`CharsetDecoder` on owned
+    buffers.
+  * The minimum passphrase length is counted on the normalised UTF-8 bytes.
+  * The legacy PIN is parsed straight from the `char[]`.
+* **Unicode normalisation without a copy.** ASCII and NFC input (which is what
+  keyboards produce) is encoded directly. Only decomposed input passes through
+  `java.text.Normalizer`, whose result is a `String`.
+* **Own HMAC** (`Hmac`, RFC 2104 on BouncyCastle's `SHA512Digest`). The JCE
+  `Mac` copies its key into objects that cannot be cleared. Here the key exists
+  only in the two padded key blocks, which `close()` overwrites. The digest
+  clears its own state on every `doFinal`. Verified with the RFC 4231 test
+  vectors and against BouncyCastle's `HMac`; the known-answer tests show that no
+  password changed.
+* **Non-moving garbage collector.** Copying collectors move live arrays and
+  leave the old copies behind, where no code can reach them. That would also
+  affect the Argon2 blocks, from which `K` follows. `Main` therefore restarts
+  itself, before reading any input, in a JVM with:
+  * `-XX:+UseEpsilonGC`: never collects, never moves. One run allocates at
+    most ~1.1 GiB, measured with 100 passwords of 128 characters, so the heap
+    of 3 GiB is never exhausted.
+  * `-XX:+DisableAttachMechanism`: no `jcmd`/`jmap` heap dump by other
+    processes of the same user (tested: attaching fails).
+  * `-XX:-CreateCoredumpOnCrash` and `-XX:-UsePerfData`: no core dump, no
+    shared performance file.
+
+  The flags are defined only in `HardenedJvm`, so `java -jar` is hardened as
+  well.
+* Library behaviour, checked in the sources:
+  * BouncyCastle clears the Argon2 memory blocks and the BLAKE2b state after
+    use.
+  * The JDK console overwrites its line buffer and the decoder buffer in
+    `readPassword`.
+* `Password.toString()` and `GeneratedPassword.toString()` print `***`.
 * Secrets are never trimmed: surrounding spaces are part of the passphrase,
   with and without a console.
-* The master passphrase minimum counts characters as a user sees them
-  (Unicode code points after NFC), not UTF-16 units.
-* Hidden input via `System.console()`; without a console the program warns
-  that input is visible.
-* "Masked" output prints the password in black on black; it stays in the
-  terminal's scrollback. Clear the terminal afterwards.
-* Dependencies: BouncyCastle (Argon2id, lightweight API only) and
-  commons-math3 (only for reading legacy tokens). The shaded jar contains only
-  the classes actually used.
+
+### 7.3 What remains, and why
+
+* **Decomposed Unicode input** creates one `String` during normalisation.
+  This does not happen with typed input.
+* **Legacy tokens:** the JCE keeps internal copies of the AES and PBKDF2 key.
+  These protect only the obfuscated legacy indexes, on a path meant for
+  one-time migration.
+* **Outside the process:** the terminal emulator (screen content, scrollback),
+  the operating system's terminal buffers, and the clipboard if you copy the
+  password. "Masked" output (black on black) still lands in the scrollback, so
+  clear the terminal afterwards.
+* **Swap:** memory pages may be written to disk. macOS encrypts swap by
+  default; on Linux and Windows use encrypted swap or full-disk encryption.
+* **An attacker already running code as you while the program runs** can read
+  keystrokes or the screen. No program in any language can prevent that.
 
 ## 8. Legacy tokens
 

@@ -6,13 +6,13 @@ import com.sam.key.crypto.KdfParameters;
 import com.sam.key.crypto.Secret;
 import com.sam.key.legacy.LegacyTokenReader;
 import com.sam.key.password.CharacterClass;
+import com.sam.key.password.Password;
 import com.sam.key.password.PasswordPolicy;
 import com.sam.key.token.InvalidTokenException;
 import com.sam.key.token.Token;
 import com.sam.key.token.TokenCodec;
 
 import java.nio.CharBuffer;
-import java.text.Normalizer;
 import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.List;
@@ -78,12 +78,16 @@ public final class Cli {
             terminal.info("Deriving key with Argon2id (" + kdfParameters.memoryKiB() / 1024 + " MiB) ...");
             passwords = manager.generate(master, policy, kdfParameters, count);
         }
-        for (int i = 0; i < passwords.size(); i++) {
-            GeneratedPassword generated = passwords.get(i);
-            terminal.info("");
-            terminal.info("--- Password " + (i + 1) + " of " + passwords.size() + " ---");
-            terminal.info("Token:    " + TokenCodec.encode(generated.token()));
-            terminal.secret("Password:", generated.password(), masked);
+        try {
+            for (int i = 0; i < passwords.size(); i++) {
+                GeneratedPassword generated = passwords.get(i);
+                terminal.info("");
+                terminal.info("--- Password " + (i + 1) + " of " + passwords.size() + " ---");
+                terminal.info("Token:    " + TokenCodec.encode(generated.token()));
+                terminal.secret("Password:", generated.password().characters(), masked);
+            }
+        } finally {
+            passwords.forEach(GeneratedPassword::close);
         }
         terminal.info("");
         terminal.info("Keep the tokens - they are not secret. Master passphrase + token restore the password.");
@@ -106,12 +110,14 @@ public final class Cli {
             }
         }
         boolean masked = readMasked();
-        String password;
+        Password password;
         try (Secret master = Secret.fromPassphrase(terminal.readSecret("Master passphrase:"))) {
             terminal.info("Deriving key with Argon2id (" + token.kdf().memoryKiB() / 1024 + " MiB) ...");
             password = manager.derive(master, token);
         }
-        terminal.secret("Password:", password, masked);
+        try (password) {
+            terminal.secret("Password:", password.characters(), masked);
+        }
         terminal.info("Note: a mistyped master passphrase yields a different password, not an error.");
     }
 
@@ -120,9 +126,8 @@ public final class Cli {
         boolean masked = readMasked();
         char[] password = terminal.readSecret("Legacy password:");
         char[] pin = terminal.readSecret("Legacy PIN:");
-        try {
-            long pinValue = Long.parseLong(new String(pin).strip());
-            terminal.secret("Password:", legacyReader.read(new String(password), pinValue, token), masked);
+        try (Password result = legacyReader.read(password, parsePin(pin), token)) {
+            terminal.secret("Password:", result.characters(), masked);
             terminal.warning("Legacy tokens are weak. Replace this password with a newly generated one (option 1).");
         } catch (NumberFormatException e) {
             terminal.error("The legacy PIN must be a whole number.");
@@ -139,6 +144,19 @@ public final class Cli {
         String input = terminal.readLine("Character classes - l=lower, u=upper, d=digits, s=symbols [luds]:");
         Set<CharacterClass> classes = input.isEmpty() ? defaults.classes() : parseClasses(input);
         return new PasswordPolicy(length, classes);
+    }
+
+    /** Parses the PIN without creating a String from it. */
+    static long parsePin(char[] pin) {
+        int start = 0;
+        int end = pin.length;
+        while (start < end && Character.isWhitespace(pin[start])) {
+            start++;
+        }
+        while (end > start && Character.isWhitespace(pin[end - 1])) {
+            end--;
+        }
+        return Long.parseLong(CharBuffer.wrap(pin), start, end, 10);
     }
 
     static Set<CharacterClass> parseClasses(String input) {
@@ -170,21 +188,33 @@ public final class Cli {
             if (!Arrays.equals(first, second)) {
                 throw new IllegalArgumentException("The passphrases do not match.");
             }
-            if (countCharacters(first) < MIN_MASTER_LENGTH) {
+            Secret master = Secret.fromPassphrase(first);
+            if (countCharacters(master.bytes()) < MIN_MASTER_LENGTH) {
+                master.close();
                 throw new IllegalArgumentException("The master passphrase needs at least " + MIN_MASTER_LENGTH
                         + " characters - better several random words.");
             }
-            return Secret.fromPassphrase(first);
+            return master;
         } finally {
             Arrays.fill(first, '\0');
             Arrays.fill(second, '\0');
         }
     }
 
-    /** Characters as a user sees them: code points after NFC, not UTF-16 units. */
-    static int countCharacters(char[] passphrase) {
-        String normalized = Normalizer.normalize(CharBuffer.wrap(passphrase), Normalizer.Form.NFC);
-        return normalized.codePointCount(0, normalized.length());
+    /**
+     * Characters as a user sees them: Unicode code points of the NFC-normalised
+     * passphrase (not UTF-16 units). Counted on the UTF-8 bytes, so no further copy
+     * of the passphrase is needed: every byte except continuation bytes 10xxxxxx
+     * starts a code point.
+     */
+    static int countCharacters(byte[] utf8) {
+        int count = 0;
+        for (byte b : utf8) {
+            if ((b & 0xC0) != 0x80) {
+                count++;
+            }
+        }
+        return count;
     }
 
     /** Fails early with a clear message instead of an OutOfMemoryError in the middle of Argon2id. */

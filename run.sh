@@ -1,3 +1,3 @@
 #!/bin/sh
-# Argon2id needs 1 GiB (up to 2 GiB for tokens with raised parameters)
-exec java -Xmx3g -jar "$(dirname "$0")/target/seed-perm-pw-mgr.jar"
+# The program restarts itself with the memory-hardening JVM flags (see HardenedJvm)
+exec java -jar "$(dirname "$0")/target/seed-perm-pw-mgr.jar"

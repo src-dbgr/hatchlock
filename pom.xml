@@ -12,10 +12,10 @@
 
     <properties>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-        <maven.compiler.release>21</maven.compiler.release>
+        <maven.compiler.release>25</maven.compiler.release>
         <main.class>com.sam.key.Main</main.class>
 
-        <bouncycastle.version>1.80</bouncycastle.version>
+        <bouncycastle.version>1.87</bouncycastle.version>
         <commons-math3.version>3.6.1</commons-math3.version>
         <junit.jupiter.version>5.11.4</junit.jupiter.version>
 
@@ -75,7 +75,7 @@
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-shade-plugin</artifactId>
-                <version>3.6.0</version>
+                <version>3.6.2</version>
                 <executions>
                     <execution>
                         <phase>package</phase>

@@ -1,8 +1,10 @@
 package com.sam.key.crypto;
 
-import javax.crypto.Mac;
-import javax.crypto.spec.SecretKeySpec;
-import java.security.GeneralSecurityException;
+import org.bouncycastle.crypto.ExtendedDigest;
+import org.bouncycastle.crypto.digests.SHA512Digest;
+
+import java.util.Arrays;
+import java.util.function.Supplier;
 
 /**
  * HKDF (RFC 5869): HMAC-based extract-and-expand key derivation.
@@ -22,70 +24,66 @@ public final class Hkdf {
     /** RFC 5869 limits the output to 255 blocks. */
     static final int MAX_BLOCKS = 255;
 
-    private final String macAlgorithm;
+    private final Supplier<ExtendedDigest> digest;
 
-    Hkdf(String macAlgorithm) {
-        this.macAlgorithm = macAlgorithm;
+    Hkdf(Supplier<ExtendedDigest> digest) {
+        this.digest = digest;
     }
 
     /** HKDF with HMAC-SHA-512: 512-bit blocks, 256-bit security even against Grover's algorithm. */
     public static Hkdf sha512() {
-        return new Hkdf("HmacSHA512");
+        return new Hkdf(SHA512Digest::new);
     }
 
     /** HKDF-Extract: PRK = HMAC(salt, IKM). */
     public byte[] extract(byte[] salt, byte[] inputKeyMaterial) {
-        Mac mac = newMac(salt.length == 0 ? new byte[macLength()] : salt);
-        return mac.doFinal(inputKeyMaterial);
+        ExtendedDigest hash = digest.get();
+        byte[] key = salt.length == 0 ? new byte[hash.getDigestSize()] : salt;
+        try (Hmac hmac = new Hmac(hash, key)) {
+            hmac.update(inputKeyMaterial);
+            return hmac.doFinal();
+        }
     }
 
     /** HKDF-Expand with a fixed output length. */
     public byte[] expand(byte[] prk, byte[] info, int length) {
-        if (length > MAX_BLOCKS * macLength()) {
+        if (length > MAX_BLOCKS * digest.get().getDigestSize()) {
             throw new IllegalArgumentException("HKDF output too long: " + length);
         }
-        ByteSource stream = expandStream(prk, info);
         byte[] output = new byte[length];
-        for (int i = 0; i < length; i++) {
-            output[i] = (byte) stream.nextByte();
+        try (ExpandStream stream = expandStream(prk, info)) {
+            for (int i = 0; i < length; i++) {
+                output[i] = (byte) stream.nextByte();
+            }
         }
         return output;
     }
 
-    /** HKDF-Expand as a lazily computed stream of up to 255 blocks. */
-    public ByteSource expandStream(byte[] prk, byte[] info) {
-        return new ExpandStream(newMac(prk), info.clone());
+    /**
+     * HKDF-Expand as a lazily computed stream of up to 255 blocks. The PRK is copied;
+     * close the stream to wipe the copy and the current output block.
+     */
+    public ExpandStream expandStream(byte[] prk, byte[] info) {
+        return new ExpandStream(new Hmac(digest.get(), prk), info.clone());
     }
 
-    private int macLength() {
-        return newMac(new byte[1]).getMacLength();
-    }
-
-    private Mac newMac(byte[] key) {
-        try {
-            Mac mac = Mac.getInstance(macAlgorithm);
-            mac.init(new SecretKeySpec(key, macAlgorithm));
-            return mac;
-        } catch (GeneralSecurityException e) {
-            throw new IllegalStateException(macAlgorithm + " is not available", e);
-        }
-    }
-
-    private static final class ExpandStream implements ByteSource {
-        private final Mac mac;
+    public static final class ExpandStream implements ByteSource, AutoCloseable {
+        private final Hmac hmac;
         private final byte[] info;
-        private byte[] block = new byte[0];
+        private final byte[] block;
+        private int blockLength = 0;
         private int position = 0;
         private int counter = 0;
 
-        ExpandStream(Mac mac, byte[] info) {
-            this.mac = mac;
+        private ExpandStream(Hmac hmac, byte[] info) {
+            this.hmac = hmac;
             this.info = info;
+            this.block = new byte[hmac.macLength()];
         }
 
         @Override
         public int nextByte() {
-            if (position == block.length) {
+            if (position == blockLength) {
                 nextBlock();
             }
             return block[position++] & 0xFF;
@@ -96,11 +94,18 @@ public final class Hkdf {
                 throw new IllegalStateException("HKDF output exhausted (255 blocks)");
             }
             counter++;
-            mac.update(block);
-            mac.update(info);
-            mac.update((byte) counter);
-            block = mac.doFinal();
+            hmac.update(block, 0, blockLength); // T(i-1), empty for i = 1
+            hmac.update(info);
+            hmac.update((byte) counter);
+            hmac.doFinal(block);
+            blockLength = block.length;
             position = 0;
+        }
+
+        @Override
+        public void close() {
+            hmac.close();
+            Arrays.fill(block, (byte) 0);
         }
     }
 }

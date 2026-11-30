@@ -26,20 +26,20 @@ public class LegacyTokenReaderTest {
     @ParameterizedTest
     @MethodSource("knownTokens")
     void readsTokensOfThePreviousImplementation(String password, long pin, String expected, String token) {
-        assertEquals(expected, reader.read(password, pin, token));
+        assertEquals(expected, new String(reader.read(password.toCharArray(), pin, token).characters()));
     }
 
     @Test
     void surroundingWhitespaceIsIgnored() {
         Arguments first = knownTokens().findFirst().orElseThrow();
         Object[] a = first.get();
-        assertEquals(a[2], reader.read((String) a[0], (Long) a[1], "  " + a[3] + "\n"));
+        assertEquals(a[2], new String(reader.read(((String) a[0]).toCharArray(), (Long) a[1], "  " + a[3] + "\n").characters()));
     }
 
     @Test
     void wrongPasswordIsRejected() {
         Object[] a = knownTokens().findFirst().orElseThrow().get();
-        assertThrows(IllegalArgumentException.class, () -> reader.read("wrong", (Long) a[1], (String) a[3]));
+        assertThrows(IllegalArgumentException.class, () -> reader.read("wrong".toCharArray(), (Long) a[1], (String) a[3]));
     }
 
     @Test
@@ -48,7 +48,7 @@ public class LegacyTokenReaderTest {
         for (long pin = 0; pin < 50; pin++) {
             long p = pin;
             try {
-                assertNotEquals(a[2], reader.read((String) a[0], p, (String) a[3]));
+                assertNotEquals(a[2], new String(reader.read(((String) a[0]).toCharArray(), p, (String) a[3]).characters()));
             } catch (IllegalArgumentException expected) {
                 // a wrong PIN may also be detected
             }
@@ -57,6 +57,6 @@ public class LegacyTokenReaderTest {
 
     @Test
     void garbageIsRejected() {
-        assertThrows(IllegalArgumentException.class, () -> reader.read("1", 12345, "not a token"));
+        assertThrows(IllegalArgumentException.class, () -> reader.read("1".toCharArray(), 12345, "not a token"));
     }
 }

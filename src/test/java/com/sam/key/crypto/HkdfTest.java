@@ -1,5 +1,6 @@
 package com.sam.key.crypto;
 
+import org.bouncycastle.crypto.digests.SHA256Digest;
 import org.bouncycastle.crypto.digests.SHA512Digest;
 import org.bouncycastle.crypto.generators.HKDFBytesGenerator;
 import org.bouncycastle.crypto.params.HKDFParameters;
@@ -15,7 +16,7 @@ class HkdfTest {
     private static final HexFormat HEX = HexFormat.of();
 
     // RFC 5869, Appendix A - the RFC only has SHA-256 vectors; the code path is the same for SHA-512
-    private final Hkdf sha256 = new Hkdf("HmacSHA256");
+    private final Hkdf sha256 = new Hkdf(SHA256Digest::new);
 
     @Test
     void rfc5869TestCase1() {
@@ -54,9 +55,10 @@ class HkdfTest {
         byte[] expected = new byte[length];
         reference.generateBytes(expected, 0, length);
 
-        ByteSource stream = Hkdf.sha512().expandStream(prk, info);
-        for (int i = 0; i < length; i++) {
-            assertEquals(expected[i] & 0xFF, stream.nextByte(), "byte " + i);
+        try (Hkdf.ExpandStream stream = Hkdf.sha512().expandStream(prk, info)) {
+            for (int i = 0; i < length; i++) {
+                assertEquals(expected[i] & 0xFF, stream.nextByte(), "byte " + i);
+            }
         }
         assertArrayEquals(Arrays.copyOf(expected, 1000), Hkdf.sha512().expand(prk, info, 1000));
     }
@@ -69,11 +71,12 @@ class HkdfTest {
 
     @Test
     void streamIsLimitedTo255Blocks() {
-        ByteSource stream = Hkdf.sha512().expandStream(new byte[64], new byte[0]);
-        for (int i = 0; i < 255 * 64; i++) {
-            stream.nextByte();
+        try (Hkdf.ExpandStream stream = Hkdf.sha512().expandStream(new byte[64], new byte[0])) {
+            for (int i = 0; i < 255 * 64; i++) {
+                stream.nextByte();
+            }
+            assertThrows(IllegalStateException.class, stream::nextByte);
         }
-        assertThrows(IllegalStateException.class, stream::nextByte);
         assertThrows(IllegalArgumentException.class, () -> Hkdf.sha512().expand(new byte[64], new byte[0], 255 * 64 + 1));
     }
 }

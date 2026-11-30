@@ -7,13 +7,14 @@ package com.sam.key.cli;
 public interface Terminal {
 
     /**
-     * @return the entered line, never null
+     * @return the entered line without surrounding whitespace, never null
      * @throws EndOfInputException if the input is closed
      */
     String readLine(String prompt);
 
     /**
-     * Reads without echo where possible. The caller wipes the returned array.
+     * Reads without echo where possible and exactly as typed (no trimming).
+     * The caller wipes the returned array.
      *
      * @throws EndOfInputException if the input is closed
      */
@@ -26,10 +27,11 @@ public interface Terminal {
     void error(String message);
 
     /**
-     * Shows a password. If {@code masked}, it is printed invisibly (same foreground
-     * and background colour) and can only be revealed by selecting it.
+     * Shows a password without converting it to a {@link String}. If {@code masked},
+     * it is printed invisibly (same foreground and background colour) and can only
+     * be revealed by selecting it. The array is not modified.
      */
-    void secret(String label, String value, boolean masked);
+    void secret(String label, char[] value, boolean masked);
 
     final class EndOfInputException extends RuntimeException {
         public EndOfInputException() {

@@ -57,7 +57,7 @@ class PasswordEncoderTest {
     void everyPasswordSatisfiesThePolicy() {
         PasswordPolicy policy = new PasswordPolicy(12, EnumSet.allOf(CharacterClass.class));
         for (int i = 0; i < 2_000; i++) {
-            assertTrue(policy.isSatisfiedBy(PasswordEncoder.encode(RANDOM_BYTES, policy).toCharArray()));
+            assertTrue(policy.isSatisfiedBy(PasswordEncoder.encode(RANDOM_BYTES, policy).characters()));
         }
     }
 
@@ -66,9 +66,18 @@ class PasswordEncoderTest {
         PasswordPolicy policy = PasswordPolicy.DEFAULT;
         int[] counter = {0};
         int[] counter2 = {0};
-        String a = PasswordEncoder.encode(() -> (counter[0]++ * 37) & 0xFF, policy);
-        String b = PasswordEncoder.encode(() -> (counter2[0]++ * 37) & 0xFF, policy);
-        assertEquals(a, b);
+        Password a = PasswordEncoder.encode(() -> (counter[0]++ * 37) & 0xFF, policy);
+        Password b = PasswordEncoder.encode(() -> (counter2[0]++ * 37) & 0xFF, policy);
+        assertTrue(a.matches(b.characters()));
         assertEquals(policy.length(), a.length());
+    }
+
+    @Test
+    void passwordIsWipedAndNeverPrinted() {
+        Password password = PasswordEncoder.encode(RANDOM_BYTES, PasswordPolicy.DEFAULT);
+        char[] characters = password.characters();
+        assertFalse(password.toString().contains(new String(characters)));
+        password.close();
+        assertArrayEquals(new char[PasswordPolicy.DEFAULT.length()], characters);
     }
 }

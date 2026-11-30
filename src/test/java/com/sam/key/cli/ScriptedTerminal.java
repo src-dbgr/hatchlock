@@ -48,8 +48,8 @@ final class ScriptedTerminal implements Terminal {
     }
 
     @Override
-    public void secret(String label, String value, boolean masked) {
-        secrets.add(value);
+    public void secret(String label, char[] value, boolean masked) {
+        secrets.add(new String(value));
     }
 
     String tokenFromOutput() {

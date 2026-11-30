@@ -5,6 +5,7 @@ import com.sam.key.crypto.Argon2idKdf;
 import com.sam.key.crypto.KdfParameters;
 import com.sam.key.crypto.Secret;
 import com.sam.key.password.CharacterClass;
+import com.sam.key.password.Password;
 import com.sam.key.password.PasswordPolicy;
 import com.sam.key.token.InvalidTokenException;
 import com.sam.key.token.Token;
@@ -39,7 +40,7 @@ class PasswordManagerTest {
         PasswordManager real = new PasswordManager(new Argon2idKdf(), new SecureRandom());
 
         assertEquals(KAT_TOKEN, TokenCodec.encode(token));
-        assertEquals(KAT_PASSWORD, real.derive(master("correct horse battery staple"), TokenCodec.decode(KAT_TOKEN)));
+        assertEquals(KAT_PASSWORD, text(real.derive(master("correct horse battery staple"), TokenCodec.decode(KAT_TOKEN))));
     }
 
     // Password independently recomputed in Python (hmac/hashlib) from the Argon2id output
@@ -63,20 +64,20 @@ class PasswordManagerTest {
         Token token = new Token(KdfParameters.MINIMUM, filled(32, 0x5a), filled(32, seedByte),
                 new PasswordPolicy(length, EnumSet.allOf(CharacterClass.class)));
         PasswordManager real = new PasswordManager(new Argon2idKdf(), new SecureRandom());
-        assertEquals(expected, real.derive(master("correct horse battery staple"), token));
+        assertEquals(expected, text(real.derive(master("correct horse battery staple"), token)));
     }
 
     @Test
     void generatedPasswordDoesNotPrintThePassword() {
         GeneratedPassword g = manager.generate(master("my master passphrase"), PasswordPolicy.DEFAULT, KdfParameters.MINIMUM, 1).get(0);
-        assertFalse(g.toString().contains(g.password()));
+        assertFalse(g.toString().contains(text(g.password())));
     }
 
     @Test
     void generatedPasswordsCanBeDerivedAgain() {
         List<GeneratedPassword> generated = manager.generate(master("my master passphrase"), PasswordPolicy.DEFAULT, KdfParameters.MINIMUM, 5);
         for (GeneratedPassword g : generated) {
-            assertEquals(g.password(), manager.derive(master("my master passphrase"), g.token()));
+            assertEquals(text(g.password()), text(manager.derive(master("my master passphrase"), g.token())));
         }
     }
 
@@ -89,8 +90,8 @@ class PasswordManagerTest {
         for (GeneratedPassword g : generated) {
             assertArrayEquals(generated.get(0).token().salt(), g.token().salt());
             seeds.add(Arrays.toString(g.token().seed()));
-            passwords.add(g.password());
-            assertTrue(g.token().policy().isSatisfiedBy(g.password().toCharArray()));
+            passwords.add(text(g.password()));
+            assertTrue(g.token().policy().isSatisfiedBy(g.password().characters()));
         }
         assertEquals(20, seeds.size());
         assertEquals(20, passwords.size());
@@ -106,9 +107,9 @@ class PasswordManagerTest {
     @Test
     void wrongMasterYieldsADifferentValidLookingPassword() {
         GeneratedPassword g = manager.generate(master("my master passphrase"), PasswordPolicy.DEFAULT, KdfParameters.MINIMUM, 1).get(0);
-        String wrong = manager.derive(master("my master passphrasf"), g.token());
-        assertNotEquals(g.password(), wrong);
-        assertTrue(g.token().policy().isSatisfiedBy(wrong.toCharArray()), "no oracle: wrong guesses look valid too");
+        Password wrong = manager.derive(master("my master passphrasf"), g.token());
+        assertNotEquals(text(g.password()), text(wrong));
+        assertTrue(g.token().policy().isSatisfiedBy(wrong.characters()), "no oracle: wrong guesses look valid too");
     }
 
     @Test
@@ -121,9 +122,9 @@ class PasswordManagerTest {
                 new Token(KdfParameters.MINIMUM, filled(32, 1), filled(32, 2), new PasswordPolicy(33, EnumSet.allOf(CharacterClass.class))),
                 new Token(KdfParameters.MINIMUM, filled(32, 1), filled(32, 2),
                         new PasswordPolicy(32, EnumSet.of(CharacterClass.LOWERCASE, CharacterClass.UPPERCASE, CharacterClass.DIGITS))));
-        String basePassword = manager.derive(master("my master passphrase"), base);
+        String basePassword = text(manager.derive(master("my master passphrase"), base));
         for (Token variant : variants) {
-            String password = manager.derive(master("my master passphrase"), variant);
+            String password = text(manager.derive(master("my master passphrase"), variant));
             // not just a prefix or a shifted variant: the first characters differ as well
             assertNotEquals(basePassword.substring(0, 8), password.substring(0, 8), variant.toString());
         }
@@ -138,6 +139,19 @@ class PasswordManagerTest {
     @Test
     void defaultManagerUsesA256BitDrbg() {
         assertNotNull(PasswordManager.createDefault());
+    }
+
+    @Test
+    void closingAGeneratedPasswordWipesIt() {
+        GeneratedPassword g = manager.generate(master("my master passphrase"), PasswordPolicy.DEFAULT, KdfParameters.MINIMUM, 1).get(0);
+        char[] characters = g.password().characters();
+        g.close();
+        assertArrayEquals(new char[characters.length], characters);
+    }
+
+    /** Test helper only - production code never turns a password into a String. */
+    private static String text(Password password) {
+        return new String(password.characters());
     }
 
     private static Secret master(String passphrase) {

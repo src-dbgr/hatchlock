@@ -15,13 +15,13 @@ on any machine.
 - **Post-quantum:** no public-key cryptography; 512-bit keys keep 256 bits against Grover's algorithm
 - Tokens have a version, a checksum against typos and tamper-resistant parameters
 - Everything runs locally; no network, no files written
+- Secrets are never `String`s, are wiped after use and never copied by the garbage collector
 
 How and why it works: see [DESIGN.md](DESIGN.md).
 
 ## Requirements
 
-- Java 21 or newer
-- Maven (to build)
+- Java 25 (LTS) and Maven – with [mise](https://mise.jdx.dev): `mise install` in the project folder
 
 ## Build and run
 
@@ -30,10 +30,12 @@ mvn clean verify
 ./run.sh            # Windows: run.bat or run.ps1
 ```
 
-or directly: `java -Xmx3g -jar target/seed-perm-pw-mgr.jar`
+or directly: `java -jar target/seed-perm-pw-mgr.jar`
 
-Argon2id uses 1 GiB of memory per key derivation (up to 2 GiB for tokens with
-raised parameters), hence `-Xmx3g`.
+The program restarts itself in a JVM hardened for secrets: a garbage collector
+that never moves (and so never copies) objects, no heap dumps via attach, no
+core dumps. Argon2id needs 1 GiB of memory per key derivation (up to 2 GiB for
+tokens with raised parameters). Details: [DESIGN.md, section 7](DESIGN.md#7-secrets-in-memory).
 
 ## Usage
 

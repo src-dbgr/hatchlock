@@ -1,19 +1,32 @@
 package com.sam.key.cli;
 
-import java.io.BufferedReader;
+import com.sam.key.crypto.Secret;
+
 import java.io.Console;
+import java.io.FileDescriptor;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.io.PrintStream;
 import java.io.UncheckedIOException;
+import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
+import java.nio.charset.CharsetDecoder;
+import java.nio.charset.CodingErrorAction;
+import java.util.Arrays;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 
 /**
- * Terminal backed by {@link System#console()}. Falls back to plain stdin/stdout
- * (with a warning, since input is then echoed) when no console is attached,
- * e.g. when started from an IDE.
+ * Terminal backed by {@link System#console()}, which reads secrets without echo and
+ * wipes its internal buffers. Without a console (e.g. started from an IDE or with
+ * piped input) it falls back to stdin, with a warning since input is then echoed.
+ * <p>
+ * Secrets never pass through buffered JDK readers or writers, whose buffers cannot
+ * be wiped: stdin is read byte by byte into arrays owned by this class, and
+ * passwords are written byte by byte to the stdout file descriptor.
  */
 public final class ConsoleTerminal implements Terminal {
 
@@ -25,15 +38,22 @@ public final class ConsoleTerminal implements Terminal {
     private static final String HIDDEN = "\u001B[30;40m";
 
     private final Console console;
-    private final BufferedReader in;
+    private final InputStream in;
     private final PrintStream out;
+    private final OutputStream rawOut;
     private final boolean colors;
     private boolean echoWarningShown = false;
 
-    ConsoleTerminal(Console console, InputStream in, PrintStream out, boolean colors) {
+    /**
+     * @param in     unbuffered input, read byte by byte
+     * @param out    for prompts and messages
+     * @param rawOut unbuffered output for passwords; must end up in the same place as {@code out}
+     */
+    ConsoleTerminal(Console console, InputStream in, PrintStream out, OutputStream rawOut, boolean colors) {
         this.console = console;
-        this.in = new BufferedReader(new InputStreamReader(in, UTF_8));
+        this.in = in;
         this.out = out;
+        this.rawOut = rawOut;
         this.colors = colors;
     }
 
@@ -41,25 +61,24 @@ public final class ConsoleTerminal implements Terminal {
     public static ConsoleTerminal create() {
         Console console = System.console();
         boolean colors = console != null && System.getenv("NO_COLOR") == null;
-        return new ConsoleTerminal(console, System.in, System.out, colors);
+        return new ConsoleTerminal(console, new FileInputStream(FileDescriptor.in), System.out,
+                new FileOutputStream(FileDescriptor.out), colors);
     }
 
     @Override
     public String readLine(String prompt) {
-        return readRawLine(prompt).strip();
-    }
-
-    private String readRawLine(String prompt) {
-        out.print(colored(GREEN, prompt) + " ");
-        out.flush();
-        try {
-            String line = in.readLine();
+        if (console != null) {
+            String line = console.readLine("%s ", colored(GREEN, prompt));
             if (line == null) {
                 throw new EndOfInputException();
             }
-            return line;
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
+            return line.strip();
+        }
+        char[] line = readRawLine(prompt);
+        try {
+            return new String(line).strip();
+        } finally {
+            Arrays.fill(line, '\0');
         }
     }
 
@@ -77,7 +96,52 @@ public final class ConsoleTerminal implements Terminal {
             echoWarningShown = true;
         }
         // Never strip secrets: Console.readPassword keeps surrounding spaces, so must the fallback
-        return readRawLine(prompt).toCharArray();
+        return readRawLine(prompt);
+    }
+
+    /** Reads one line byte by byte and decodes it; every intermediate buffer is wiped. */
+    private char[] readRawLine(String prompt) {
+        out.print(colored(GREEN, prompt) + " ");
+        out.flush();
+        byte[] bytes = new byte[256];
+        int length = 0;
+        try {
+            int b;
+            while ((b = in.read()) != -1 && b != '\n') {
+                if (length == bytes.length) {
+                    byte[] larger = Arrays.copyOf(bytes, bytes.length * 2);
+                    Arrays.fill(bytes, (byte) 0);
+                    bytes = larger;
+                }
+                bytes[length++] = (byte) b;
+            }
+            if (b == -1 && length == 0) {
+                throw new EndOfInputException();
+            }
+            if (length > 0 && bytes[length - 1] == '\r') {
+                length--;
+            }
+            return decodeUtf8(bytes, length);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        } finally {
+            Arrays.fill(bytes, (byte) 0);
+        }
+    }
+
+    private static char[] decodeUtf8(byte[] bytes, int length) {
+        CharsetDecoder decoder = UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPLACE)
+                .onUnmappableCharacter(CodingErrorAction.REPLACE);
+        char[] buffer = new char[length]; // UTF-8 never yields more chars than bytes
+        try {
+            CharBuffer chars = CharBuffer.wrap(buffer);
+            decoder.decode(ByteBuffer.wrap(bytes, 0, length), chars, true);
+            decoder.flush(chars);
+            return Arrays.copyOf(buffer, chars.position());
+        } finally {
+            Arrays.fill(buffer, '\0');
+        }
     }
 
     @Override
@@ -96,12 +160,23 @@ public final class ConsoleTerminal implements Terminal {
     }
 
     @Override
-    public void secret(String label, String value, boolean masked) {
+    public void secret(String label, char[] value, boolean masked) {
         if (masked && !colors) {
             warning("This terminal cannot mask output - the password is shown in plain text.");
         }
-        String shown = masked && colors ? HIDDEN + value + RESET : colored(MAGENTA, value);
-        out.println(label + " " + shown);
+        String style = !colors ? "" : masked ? HIDDEN : MAGENTA;
+        out.print(label + " " + style);
+        out.flush();
+        byte[] bytes = Secret.encodeUtf8(value);
+        try {
+            rawOut.write(bytes);
+            rawOut.flush();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        } finally {
+            Arrays.fill(bytes, (byte) 0);
+        }
+        out.println(colors ? RESET : "");
     }
 
     private String colored(String color, String text) {

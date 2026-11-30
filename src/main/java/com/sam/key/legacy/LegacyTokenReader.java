@@ -1,5 +1,7 @@
 package com.sam.key.legacy;
 
+import com.sam.key.crypto.Secret;
+import com.sam.key.password.Password;
 import org.apache.commons.math3.random.MersenneTwister;
 
 import javax.crypto.Cipher;
@@ -11,9 +13,8 @@ import javax.crypto.spec.SecretKeySpec;
 import java.nio.ByteBuffer;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
+import java.util.Arrays;
 import java.util.Base64;
-
-import static java.nio.charset.StandardCharsets.UTF_8;
 
 /**
  * Reads tokens of the old format (before v1) so their passwords can be migrated.
@@ -36,26 +37,49 @@ public final class LegacyTokenReader {
     private static final int PBKDF2_ITERATIONS = 210_000;
 
     /**
+     * @param password the legacy password; not modified
      * @throws IllegalArgumentException if password, PIN or token do not match
      */
-    public String read(String password, long pin, String token) {
-        String obfuscated = decrypt(token.strip(), password);
-        int[] indexes = clearIndexes(parseIndexes(obfuscated), pin, password);
-
-        char[] reference = shuffle(ALPHABET, convertPinToSeed(Long.toString(pin).toCharArray()));
-        char[] alphabet = shuffle(reference, pin);
-        StringBuilder result = new StringBuilder();
-        for (int index : indexes) {
-            if (index < 0 || index >= alphabet.length) {
-                throw new IllegalArgumentException("Token does not match PIN / password");
+    public Password read(char[] password, long pin, String token) {
+        byte[] plaintext = decrypt(token.strip(), password);
+        int[] indexes = null;
+        char[] reference = null;
+        char[] alphabet = null;
+        try {
+            indexes = clearIndexes(parseIndexes(plaintext), pin, password);
+            reference = shuffle(ALPHABET, convertPinToSeed(Long.toString(pin).toCharArray()));
+            alphabet = shuffle(reference, pin);
+            char[] result = new char[indexes.length];
+            for (int i = 0; i < indexes.length; i++) {
+                if (indexes[i] < 0 || indexes[i] >= alphabet.length) {
+                    Arrays.fill(result, '\0');
+                    throw new IllegalArgumentException("Token does not match PIN / password");
+                }
+                result[i] = alphabet[indexes[i]];
             }
-            result.append(alphabet[index]);
+            return new Password(result);
+        } finally {
+            Arrays.fill(plaintext, (byte) 0);
+            if (indexes != null) {
+                Arrays.fill(indexes, 0);
+            }
+            if (reference != null) {
+                Arrays.fill(reference, '\0');
+            }
+            if (alphabet != null) {
+                Arrays.fill(alphabet, '\0');
+            }
         }
-        return result.toString();
     }
 
-    /** AES-256-GCM, key = PBKDF2-HMAC-SHA256(password, salt). Layout: iv(96) || salt(16) || ciphertext. */
-    private static String decrypt(String token, String password) {
+    /**
+     * AES-256-GCM, key = PBKDF2-HMAC-SHA256(password, salt). Layout: iv(96) || salt(16) || ciphertext.
+     * The JCE keeps internal copies of the AES key that cannot be wiped; acceptable for a
+     * migration path whose key protects only the obfuscated legacy indexes.
+     */
+    private static byte[] decrypt(String token, char[] password) {
+        byte[] keyBytes = null;
+        PBEKeySpec spec = null;
         try {
             ByteBuffer buffer = ByteBuffer.wrap(Base64.getDecoder().decode(token));
             byte[] iv = new byte[GCM_IV_BYTES];
@@ -65,31 +89,60 @@ public final class LegacyTokenReader {
             byte[] cipherText = new byte[buffer.remaining()];
             buffer.get(cipherText);
 
-            PBEKeySpec spec = new PBEKeySpec(password.toCharArray(), salt, PBKDF2_ITERATIONS, 256);
-            byte[] keyBytes = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).getEncoded();
-            spec.clearPassword();
+            spec = new PBEKeySpec(password, salt, PBKDF2_ITERATIONS, 256);
+            keyBytes = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).getEncoded();
             SecretKey key = new SecretKeySpec(keyBytes, "AES");
 
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
             cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(GCM_TAG_BITS, iv));
-            return new String(cipher.doFinal(cipherText), UTF_8);
+            return cipher.doFinal(cipherText);
         } catch (GeneralSecurityException | RuntimeException e) {
             throw new IllegalArgumentException("Token could not be decrypted: wrong password or corrupted token", e);
+        } finally {
+            if (spec != null) {
+                spec.clearPassword();
+            }
+            if (keyBytes != null) {
+                Arrays.fill(keyBytes, (byte) 0);
+            }
         }
     }
 
-    /** The plaintext is base64 of the text "[a, b, c, ...]". */
-    private static int[] parseIndexes(String base64) {
-        String text = new String(Base64.getDecoder().decode(base64), UTF_8);
-        String[] parts = text.replaceAll("[\\[\\]\\s]", "").split(",");
-        int[] values = new int[parts.length];
-        for (int i = 0; i < parts.length; i++) {
-            values[i] = Integer.parseInt(parts[i]);
+    /** The plaintext is base64 of the ASCII text "[a, b, c, ...]"; parsed without creating Strings. */
+    private static int[] parseIndexes(byte[] base64) {
+        byte[] text = Base64.getDecoder().decode(base64);
+        try {
+            int count = 0;
+            boolean inNumber = false;
+            for (byte b : text) {
+                boolean digit = b >= '0' && b <= '9';
+                if (digit && !inNumber) {
+                    count++;
+                }
+                inNumber = digit;
+            }
+            int[] values = new int[count];
+            int index = -1;
+            inNumber = false;
+            for (byte b : text) {
+                boolean digit = b >= '0' && b <= '9';
+                if (digit) {
+                    if (!inNumber) {
+                        index++;
+                    }
+                    values[index] = values[index] * 10 + (b - '0');
+                } else if (b != '[' && b != ']' && b != ',' && b != ' ') {
+                    throw new IllegalArgumentException("Token has an unexpected format");
+                }
+                inNumber = digit;
+            }
+            return values;
+        } finally {
+            Arrays.fill(text, (byte) 0);
         }
-        return values;
     }
 
-    private static int[] clearIndexes(int[] obfuscated, long pin, String password) {
+    private static int[] clearIndexes(int[] obfuscated, long pin, char[] password) {
         if (obfuscated.length != OBFUSCATION_ARRAY_SIZE) {
             throw new IllegalArgumentException("Token has an unexpected format");
         }
@@ -128,13 +181,20 @@ public final class LegacyTokenReader {
         return (int) sum;
     }
 
-    /** First 8 bytes of SHA3-512(password), big endian. */
-    private static long passwordToLong(String password) {
+    /** First 8 bytes of SHA3-512(UTF-8(password)), big endian. */
+    private static long passwordToLong(char[] password) {
+        byte[] utf8 = Secret.encodeUtf8(password);
+        byte[] hash = null;
         try {
-            byte[] hash = MessageDigest.getInstance("SHA3-512").digest(password.getBytes(UTF_8));
+            hash = MessageDigest.getInstance("SHA3-512").digest(utf8);
             return ByteBuffer.wrap(hash).getLong();
         } catch (GeneralSecurityException e) {
             throw new IllegalStateException("SHA3-512 is not available", e);
+        } finally {
+            Arrays.fill(utf8, (byte) 0);
+            if (hash != null) {
+                Arrays.fill(hash, (byte) 0);
+            }
         }
     }
 

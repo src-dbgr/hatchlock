@@ -1,0 +1,4 @@
+# Tool versions for this project - used locally (mise install) and in CI (jdx/mise-action)
+[tools]
+java = "temurin-25"
+maven = "3.10.2"

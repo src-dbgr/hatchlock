@@ -2,6 +2,10 @@ package com.sam.key.crypto;
 
 import org.junit.jupiter.api.Test;
 
+import java.text.Normalizer;
+
+import static java.nio.charset.StandardCharsets.UTF_8;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 class SecretAndParametersTest {
@@ -25,6 +29,23 @@ class SecretAndParametersTest {
         secret.close();
         assertArrayEquals(new byte[bytes.length], bytes);
         assertThrows(IllegalStateException.class, secret::bytes);
+    }
+
+    @Test
+    void utf8EncodingMatchesTheJdkForAllKindsOfInput() {
+        for (String s : new String[]{"ascii only", "Pässwört", "€ uro", "🔑 key", "中文"}) {
+            assertArrayEquals(s.getBytes(UTF_8), Secret.encodeUtf8(s.toCharArray()), s);
+        }
+    }
+
+    @Test
+    void asciiNormalizedAndDecomposedInputAllGiveNfcUtf8() {
+        for (String s : new String[]{"plain ascii", "Pässwort", "Pässwort", "🔑 key"}) {
+            String nfc = Normalizer.normalize(s, Normalizer.Form.NFC);
+            try (Secret secret = Secret.fromPassphrase(s.toCharArray())) {
+                assertArrayEquals(nfc.getBytes(UTF_8), secret.bytes(), s);
+            }
+        }
     }
 
     @Test

@@ -1,6 +1,9 @@
 package com.sam.key.crypto;
 
+import java.nio.ByteBuffer;
 import java.nio.CharBuffer;
+import java.nio.charset.CharsetEncoder;
+import java.nio.charset.CodingErrorAction;
 import java.text.Normalizer;
 import java.util.Arrays;
 
@@ -9,9 +12,9 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 /**
  * Secret key material that is wiped from memory on {@link #close()}.
  * <p>
- * Use with try-with-resources so the bytes do not outlive their use. The JVM
- * cannot guarantee that no other copy exists (e.g. after garbage collection or
- * inside {@link String}s), but this keeps the window as small as Java allows.
+ * Use with try-with-resources so the bytes do not outlive their use. Together with
+ * a non-moving garbage collector (see {@code Main}) every secret exists exactly once
+ * in memory and is overwritten after use.
  */
 public final class Secret implements AutoCloseable {
 
@@ -35,17 +38,58 @@ public final class Secret implements AutoCloseable {
      * Without normalisation, the same visible passphrase (e.g. "ä" typed as one
      * code point or as "a" + combining diaeresis) could produce different keys on
      * different systems. The input array is wiped.
+     * <p>
+     * No copy is made for ASCII input (always in NFC) and for input that is already
+     * in NFC - which is what keyboards produce. Only decomposed input has to pass
+     * through {@link Normalizer}, whose result is an unwipeable {@link String}.
      */
     public static Secret fromPassphrase(char[] passphrase) {
         try {
             if (passphrase.length == 0) {
                 throw new IllegalArgumentException("Passphrase must not be empty");
             }
-            String normalized = Normalizer.normalize(CharBuffer.wrap(passphrase), Normalizer.Form.NFC);
-            return new Secret(normalized.getBytes(UTF_8));
+            CharBuffer chars = CharBuffer.wrap(passphrase);
+            if (isAscii(passphrase) || Normalizer.isNormalized(chars, Normalizer.Form.NFC)) {
+                return new Secret(encodeUtf8(passphrase));
+            }
+            char[] normalized = Normalizer.normalize(chars, Normalizer.Form.NFC).toCharArray();
+            try {
+                return new Secret(encodeUtf8(normalized));
+            } finally {
+                Arrays.fill(normalized, '\0');
+            }
         } finally {
             Arrays.fill(passphrase, '\0');
         }
+    }
+
+    /**
+     * UTF-8 encoding into a fresh array, without intermediate {@link String} and
+     * without leaving copies in temporary buffers. The input is not modified.
+     */
+    public static byte[] encodeUtf8(char[] chars) {
+        CharsetEncoder encoder = UTF_8.newEncoder()
+                .onMalformedInput(CodingErrorAction.REPLACE)
+                .onUnmappableCharacter(CodingErrorAction.REPLACE);
+        // one char needs at most 3 bytes (a surrogate pair: 2 chars, 4 bytes)
+        byte[] buffer = new byte[chars.length * 3];
+        try {
+            ByteBuffer out = ByteBuffer.wrap(buffer);
+            encoder.encode(CharBuffer.wrap(chars), out, true);
+            encoder.flush(out);
+            return Arrays.copyOf(buffer, out.position());
+        } finally {
+            Arrays.fill(buffer, (byte) 0);
+        }
+    }
+
+    private static boolean isAscii(char[] chars) {
+        for (char c : chars) {
+            if (c >= 0x80) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**

@@ -29,7 +29,11 @@ public final class PasswordEncoder {
     private PasswordEncoder() {
     }
 
-    public static String encode(ByteSource randomness, PasswordPolicy policy) {
+    /**
+     * Rejected candidates are overwritten in place by the next one, so no copy of
+     * any candidate remains.
+     */
+    public static Password encode(ByteSource randomness, PasswordPolicy policy) {
         char[] alphabet = policy.alphabet();
         char[] candidate = new char[policy.length()];
         try {
@@ -38,9 +42,10 @@ public final class PasswordEncoder {
                     candidate[i] = alphabet[uniformIndex(randomness, alphabet.length)];
                 }
             } while (!policy.isSatisfiedBy(candidate));
-            return new String(candidate);
-        } finally {
+            return new Password(candidate);
+        } catch (RuntimeException e) {
             Arrays.fill(candidate, '\0');
+            throw e;
         }
     }
 

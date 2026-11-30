@@ -122,10 +122,19 @@ class CliTest {
 
     @Test
     void masterLengthCountsCharactersNotUtf16Units() {
-        assertEquals(6, Cli.countCharacters("🔑".repeat(6).toCharArray()), "6 emoji = 12 UTF-16 units");
-        assertEquals(1, Cli.countCharacters("ä".toCharArray()), "a + combining diaeresis = ä");
+        assertEquals(6, Cli.countCharacters("\uD83D\uDD11".repeat(6).getBytes(UTF_8)), "6 emoji = 12 UTF-16 units");
+        try (var normalized = com.sam.key.crypto.Secret.fromPassphrase("a\u0308".toCharArray())) {
+            assertEquals(1, Cli.countCharacters(normalized.bytes()), "a + combining diaeresis = one character after NFC");
+        }
         ScriptedTerminal terminal = run("1", "", "", "", "", "🔑".repeat(6), "🔑".repeat(6));
         assertTrue(terminal.errors.get(0).contains("at least 12 characters"));
+    }
+
+    @Test
+    void parsesPinWithoutString() {
+        assertEquals(12345L, Cli.parsePin(" 12345 ".toCharArray()));
+        assertEquals(-7L, Cli.parsePin("-7".toCharArray()));
+        assertThrows(NumberFormatException.class, () -> Cli.parsePin("12a".toCharArray()));
     }
 
     @Test
@@ -137,15 +146,19 @@ class CliTest {
     @Test
     void consoleTerminalFallsBackToStdinAndWarns() {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
+        // the same stream for messages and raw password output, as on a real terminal
         ConsoleTerminal terminal = new ConsoleTerminal(null,
-                new ByteArrayInputStream("  first line \n correct horse \n".getBytes(UTF_8)), new PrintStream(out, true, UTF_8), false);
+                new ByteArrayInputStream("  first line \r\n correct hörse \n".getBytes(UTF_8)),
+                new PrintStream(out, true, UTF_8), out, false);
 
         assertEquals("first line", terminal.readLine("Prompt:"));
-        assertArrayEquals(" correct horse ".toCharArray(), terminal.readSecret("Secret:"), "secrets keep surrounding spaces, like Console.readPassword");
+        assertArrayEquals(" correct hörse ".toCharArray(), terminal.readSecret("Secret:"),
+                "secrets are decoded as UTF-8 and keep surrounding spaces, like Console.readPassword");
         assertThrows(Terminal.EndOfInputException.class, () -> terminal.readLine("More:"));
-        terminal.secret("Password:", "pw", true);
+        terminal.secret("Password:", "pw!".toCharArray(), true);
 
         String printed = out.toString(UTF_8);
+        assertTrue(printed.contains("Password: pw!" + System.lineSeparator()), "label, raw password and line end in order");
         assertTrue(printed.contains("secret input will be visible"));
         assertTrue(printed.contains("cannot mask output"));
         assertFalse(printed.contains("\u001B["), "no colour codes without a console");

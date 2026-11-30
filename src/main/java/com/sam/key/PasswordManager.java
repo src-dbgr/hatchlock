@@ -5,6 +5,7 @@ import com.sam.key.crypto.Hkdf;
 import com.sam.key.crypto.KdfParameters;
 import com.sam.key.crypto.KeyDerivationFunction;
 import com.sam.key.crypto.Secret;
+import com.sam.key.password.Password;
 import com.sam.key.password.PasswordEncoder;
 import com.sam.key.password.PasswordPolicy;
 import com.sam.key.token.Token;
@@ -60,7 +61,8 @@ public final class PasswordManager {
     }
 
     /**
-     * Generates {@code count} new tokens and their passwords.
+     * Generates {@code count} new tokens and their passwords. The caller closes every
+     * {@link GeneratedPassword} once it has been shown.
      * <p>
      * All tokens of one call share the salt, so Argon2id runs only once. This is safe:
      * the seed alone already makes every password independent.
@@ -84,17 +86,19 @@ public final class PasswordManager {
      * Derives the password of a token. A wrong master passphrase yields a different,
      * equally random-looking password - by design, see the class comment.
      */
-    public String derive(Secret master, Token token) {
+    public Password derive(Secret master, Token token) {
         try (Secret key = kdf.deriveKey(master, token.salt(), token.kdf())) {
             return passwordFor(key, token);
         }
     }
 
-    private static String passwordFor(Secret key, Token token) {
+    private static Password passwordFor(Secret key, Token token) {
         byte[] body = TokenCodec.body(token);
         byte[] info = ByteBuffer.allocate(PASSWORD_LABEL.length + body.length).put(PASSWORD_LABEL).put(body).array();
         // K is already uniformly random, so HKDF-Extract is not needed (RFC 5869, section 3.3)
-        return PasswordEncoder.encode(Hkdf.sha512().expandStream(key.bytes(), info), token.policy());
+        try (Hkdf.ExpandStream stream = Hkdf.sha512().expandStream(key.bytes(), info)) {
+            return PasswordEncoder.encode(stream, token.policy());
+        }
     }
 
     private byte[] randomBytes(int length) {
@@ -103,12 +107,11 @@ public final class PasswordManager {
         return bytes;
     }
 
-    public record GeneratedPassword(Token token, String password) {
+    public record GeneratedPassword(Token token, Password password) implements AutoCloseable {
 
-        /** Never print the password by accident, e.g. in a log statement or an exception. */
         @Override
-        public String toString() {
-            return "GeneratedPassword[token=" + token + ", password=***]";
+        public void close() {
+            password.close();
         }
     }
 }
