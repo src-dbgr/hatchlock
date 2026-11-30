@@ -271,8 +271,8 @@ garbage collector.** What remains is listed at the end of this section.
   a response. Under Epsilon GC those buffers live as long as the process. Avoiding
   this would need our own HTTP implementation with wipeable buffers. Since
   the browser holds the same secrets as unwipeable JavaScript strings anyway
-  (section 10), this is documented rather than fixed. Use `--cli` for the fully
-  hardened path.
+  (section 10), this is documented rather than fixed. The `spm` commands in
+  the terminal are the fully hardened path.
 * **Legacy tokens:** the JCE keeps internal copies of the AES and PBKDF2 key.
   These protect only the obfuscated legacy indexes, on a path meant for
   one-time migration.
@@ -341,7 +341,17 @@ record     = version || nonce || ciphertext || tag
 * **No AES:** no AES key schedule lives in JCE or BouncyCastle objects that
   cannot be wiped. Against quantum attackers the record keys keep 256 bits.
 
-### 9.3 Rollback and deletion
+### 9.3 One instance at a time
+
+The web app and the command line (`spm get`, `spm add`, …) are two clients of
+the same vault. While a process uses a vault file it holds an exclusive
+operating-system lock on `vault.db.lock`. A second instance gets a clear
+message instead of writing concurrently. Two writers would each keep their own
+manifest generation and overwrite each other's manifest, and the next unlock
+would report tampering. The operating system releases the lock when the
+process ends, including after a crash.
+
+### 9.4 Rollback and deletion
 
 The record encryption binds each record to its id, but on its own that would
 not catch an attacker who writes an *older* valid record back, or deletes
@@ -361,7 +371,7 @@ Rolling back the **whole file** (records and manifest together) cannot be
 detected without state stored outside the file, which is out of scope. Keep
 backups where an attacker cannot replace them silently.
 
-### 9.4 The deliberate offline oracle
+### 9.5 The deliberate offline oracle
 
 Encrypted metadata means that a stolen database lets an attacker check guesses
 of the master passphrase offline, because each guess either verifies the tag
@@ -398,5 +408,5 @@ master passphrase and every password that is shown or copied become
 JavaScript strings, which cannot be wiped. The frontend asks for a password
 only on an explicit click, hides a shown password again after 10 s, and clears
 the clipboard after 20 s. The browser process memory is still outside the
-memory hardening of section 7. Use the command line tool (`--cli`) to stay
+memory hardening of section 7. Use the `spm` commands in the terminal to stay
 fully inside the hardened JVM.

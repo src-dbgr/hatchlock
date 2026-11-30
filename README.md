@@ -21,19 +21,118 @@
 
 ---
 
-## Why
+## What it is
 
-Most password managers encrypt your passwords and store them somewhere. Seed
-Perm stores **no passwords at all**. Every password is **derived** when you
-need it, from two things:
+Most password managers encrypt your passwords and store them. Seed Perm stores
+**no passwords at all**. Each password is **derived** when you need it, from:
 
 1. your **master passphrase**, which only you know, and
-2. a **token** per website: random, public data such as
-   `spm1:AQAQAAAC…`.
+2. a **token** per account: random, non-secret data such as `spm1:AQAQAAAC…`.
 
-Without the master passphrase, a token is worthless. Without the token, the
-master passphrase alone gives no website password. There is nothing to sync,
-no server to trust, and no password database that could leak.
+The tokens, together with site, username and notes, live in an encrypted
+**vault file** on your computer. You use the vault in the browser or on the
+command line. Nothing is sent anywhere.
+
+## Quick start
+
+**You need:** Java 25, Maven and Node, plus about 1.5 GB of free memory while
+unlocking. The easiest way to get the exact versions is
+[mise](https://mise.jdx.dev). Tested on macOS; Linux and Windows are expected
+to work.
+
+```sh
+git clone https://github.com/src-dbgr/seed-perm-pw-mgr.git
+cd seed-perm-pw-mgr
+mise install          # Java, Maven and Node as pinned in mise.toml
+mvn clean verify      # build and test (without mise activated: mise x -- mvn clean verify)
+./spm                 # opens the vault in your browser (Windows: spm.cmd)
+```
+
+The first time, you choose your master passphrase and the vault is created. To
+call `spm` from anywhere, add the project folder to your `PATH`.
+
+## How to use it
+
+**1. Choose a strong master passphrase.** Everything depends on it. Take six
+or more **randomly chosen** words, for example with dice and the
+[EFF word list](https://www.eff.org/dice). Self-made sentences are much weaker
+than they look. **There is no recovery:** if you forget the passphrase, your
+passwords are gone.
+
+**2. Move your accounts in, one at a time.** Seed Perm cannot store an
+existing password; it only knows passwords it generated. For each account:
+
+1. create an entry in Seed Perm (*New entry*),
+2. log in to the website and change your password to the generated one.
+
+**3. Daily use.** Open the vault, search, click *Copy*, paste. The vault
+locks itself after 10 minutes without activity.
+
+**4. Change a password** with *New password*. The old one stays under
+*Previous passwords*, so you can still log in while you change it on the
+website.
+
+**Websites with password rules.** If a site limits the length or forbids
+symbols, adjust *Length* and *Characters* when creating the entry (for
+example 20 characters without symbols). The app shows the resulting strength
+and warns below 128 bits.
+
+## The vault in the browser
+
+| Action | What happens |
+|---|---|
+| **New entry** | Site, username, URL and notes, plus length and character classes. A random password is generated. |
+| **Copy / Show** | The password is derived on demand. Shown passwords hide again after 10 s, and the clipboard is cleared after 20 s. |
+| **New password** | Replaces the password. The last five previous passwords stay available. |
+| **Edit / Delete** | Changes site, username, URL and notes, or removes the entry. |
+| **Import token** | Adds an `spm1:` token created with `spm token`. |
+| **Lock / Quit** | Lock wipes all keys from memory. Quit also stops the app. |
+
+## The vault on the command line
+
+The same vault in the terminal. It never touches the browser, so the master
+passphrase and passwords stay inside the hardened JVM:
+
+```sh
+spm init                                  # create the vault (alternative to the browser)
+spm add github.com --user octo-dev        # new entry with a generated password
+spm list git                              # list entries matching "git"
+spm get github                            # show the password (masked; --show for plain text)
+spm rotate github                         # new password; the old one: spm get github --previous 0
+spm rm github                             # delete the entry
+```
+
+`spm add` and `spm rotate` accept `--length <n>` and `--classes <luds>`
+(**l**ower, **u**pper, **d**igits, **s**ymbols). Every command asks for the
+master passphrase and locks the vault when it is done. `spm --help` lists all
+commands and options.
+
+**One instance at a time:** quit the browser app before using `spm` commands,
+and the other way round. A second instance refuses to open the vault instead of
+risking damage.
+
+## Backup, new computer, sync
+
+- **Back up `~/.seed-perm-pw-mgr/vault.db`.** Without this file the passwords
+  cannot be restored, even with the master passphrase. The file is encrypted,
+  so a backup on a USB stick or in the cloud is fine.
+- **New computer:** install Seed Perm, copy `vault.db` to the same place
+  (or start with `--vault <file>`) and open it with your master passphrase.
+- **Several computers:** copying the file is fine, but use **one copy as the
+  master** and copy it only while the app is closed. Changes made on two
+  computers cannot be merged; the copy you write last wins.
+
+## Without a vault: `spm token`
+
+`spm token` generates passwords as tokens that you keep yourself, for example
+on paper or in a text file. It shows the password of such a token, and it reads
+tokens of the old version of this project. A stolen token gives no way to test
+guesses of the master passphrase. The price: a mistyped master passphrase gives
+a different password instead of an error.
+
+**Old version (password + PIN):** read the old token with `spm token`, option
+3. Then log in with the shown password, change it to a new one, and add the
+account to the vault.
 
 ## How it works
 
@@ -50,143 +149,68 @@ no server to trust, and no password database that could leak.
 ```
 
 - **Argon2id** (RFC 9106) turns the passphrase into a key. It is
-  memory-hard: each guess costs 1 GiB of RAM, which makes attacks with GPUs
+  memory-hard: every guess costs 1 GiB of RAM, which makes attacks with GPUs
   and specialised hardware expensive.
 - **HKDF-SHA-512** derives an independent password per token. Knowing one
   password reveals nothing about the others.
-- **Rejection sampling** makes every password exactly uniformly random. The
-  strength shown in bits is computed exactly, not estimated.
+- **Rejection sampling** makes every password exactly uniformly random, and
+  the strength shown in bits is exact.
 
-The full construction, with the reasoning behind every choice, is in
-**[DESIGN.md](DESIGN.md)**.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="misc/architecture-dark.svg">
+  <img src="misc/architecture-light.svg" alt="Architecture: browser and terminal are clients of the vault service in a hardened JVM; the crypto core derives passwords and record keys; vault.db stores only encrypted records" width="100%">
+</picture>
 
-## Features
+Browser and terminal are two clients of the same vault service. Keys exist
+only inside a hardened JVM, and the vault file holds nothing but encrypted
+records, a tamper-evident manifest and public parameters. The reasoning behind
+every choice is in **[DESIGN.md](DESIGN.md)**.
 
-- **Vault in the browser:** entries with site, username, URL and notes;
-  search; copy or show passwords; rotate passwords with history; import
-  tokens. Light and dark theme.
-- **Encrypted vault file** (SQLite). Every entry is authenticated and
-  encrypted, and a manifest detects tampering such as rolled-back or deleted
-  entries.
-- **Command line tool** for generating and restoring passwords without a
-  vault.
-- **Post-quantum:** no public-key cryptography. 512-bit keys keep 256 bits of
-  security against Grover's algorithm.
-- **Hardened memory handling:**
-  - secrets are never Java `String`s,
-  - they are wiped after use,
-  - a non-moving garbage collector means they are never copied,
-  - no heap dumps or core dumps.
-- **Local only:** the app listens on `127.0.0.1` and is protected against
-  CSRF, DNS rebinding, cross-origin access and clickjacking.
-- **Auto-lock** after 10 minutes. Shown passwords hide after 10 s, and the
-  clipboard is cleared after 20 s.
+## Security
 
-## Quick start
-
-Requirements: Java 25, Maven and Node. The easiest way is
-[mise](https://mise.jdx.dev), which installs the exact versions from
-`mise.toml`:
-
-```sh
-git clone https://github.com/src-dbgr/seed-perm-pw-mgr.git
-cd seed-perm-pw-mgr
-mise install
-mvn clean verify      # builds backend + frontend and runs all tests
-./run.sh              # Windows: run.bat
-```
-
-Your browser opens. The first time, choose a master passphrase and create the
-vault. That's it.
-
-## Using the vault
-
-| Action | What happens |
+| Threat | Protection |
 |---|---|
-| **New entry** | Enter site, username, URL and notes, and choose length and character classes. A random password is generated. |
-| **Copy / Show** | The password is derived on demand. Shown passwords hide again after 10 s, and the clipboard is cleared after 20 s. |
-| **New password** | Replaces the password. The previous five stay available while you change it on the website. |
-| **Import token** | Takes over an `spm1:` token created with the command line tool. |
-| **Lock / Quit** | Wipes all keys from memory. Quit also stops the app. |
+| Someone steals the vault file | Everything is encrypted. Each guess of the master passphrase costs one Argon2id run with 1 GiB of memory. |
+| Someone tampers with the vault file | Each entry is authenticated, and a manifest detects modified, rolled-back or deleted entries. |
+| A malicious website while the app runs | The app listens only on `127.0.0.1`, needs a secret session token, checks `Host` and `Origin`, and uses a strict CSP. |
+| Secrets lingering in memory | Secrets are never Java `String`s and are wiped after use. A non-moving garbage collector never copies them, and heap and core dumps are blocked. |
+| Future quantum computers | There is no public-key cryptography; keys keep 256-bit security against Grover's algorithm. |
 
-The vault is stored in `~/.seed-perm-pw-mgr/vault.db`. **Back this file up.**
-Without it (or the tokens it contains), the passwords cannot be restored.
+**Limits**, all documented in DESIGN.md:
 
-Options: `--vault <file>` uses another vault file, `--no-browser` prints the
-address instead of opening the browser, and `--help` lists all options.
-
-## Command line tool
-
-Without a vault, entirely in the terminal:
-
-```sh
-java -jar target/seed-perm-pw-mgr.jar --cli
-```
-
-```
-1  Generate new passwords
-2  Show the password of a token
-3  Show the password of a legacy token (old format, for migration)
-```
-
-You get a token and a password. Keep the token anywhere: it is not secret.
-Token plus master passphrase give the password back, on any machine.
-
-## Security at a glance
-
-| Protected against | How |
-|---|---|
-| Someone steals your tokens | Tokens contain no secret, and every guess of the master passphrase looks equally valid, so there is no way to check guesses offline. |
-| Someone steals your vault file | The contents are encrypted, and every guess costs one Argon2id run with 1 GiB of memory. |
-| Someone tampers with the vault file | Records are authenticated and bound to their entry, and a manifest detects rolled-back or deleted entries. |
-| Malicious websites while the app runs | Session token in a header (not a cookie), strict `Host`/`Origin` checks, no CORS, strict CSP. |
-| Secrets lingering in memory | No `String`s, wiped buffers, a non-moving GC, no heap dumps. |
-| Future quantum computers | No public-key cryptography; 256-bit security remains for keys. |
-
-**Know the limits.** These are documented honestly in DESIGN.md:
-
-- **The master passphrase is everything.** Use six or more randomly chosen
-  words, for example picked with dice from the
-  [EFF word list](https://www.eff.org/dice).
-- **A stolen vault file allows offline guessing** of the master passphrase.
-  Each guess is expensive, but a weak passphrase will fall. Tokens kept
-  outside the vault do not have this weakness.
-- **In the browser,** the passphrase and shown passwords become JavaScript
-  strings that cannot be wiped. For the fully hardened path use `--cli`.
-- **Nothing protects against malware** already running on your computer.
-
-## Migrating from the old version
-
-Tokens created by earlier versions (password + PIN) can still be read with
-`--cli`, option 3. Log in with the shown password, change it to a newly
-generated one, and keep the new token.
+- **A weak master passphrase falls.** A stolen vault file allows offline
+  guessing, and Argon2id only makes each guess expensive.
+- **In the browser,** the master passphrase and shown passwords become
+  JavaScript strings that cannot be wiped. The `spm` commands avoid the
+  browser entirely.
+- **No program protects against malware** already running on your computer.
 
 ## Development
 
 ```sh
-mvn verify                    # everything: Java + frontend, all tests
+mvn verify                    # Java + frontend, all tests
 mvn verify -DskipFrontend     # Java only
 npm --prefix web run dev      # frontend with a mock API → http://127.0.0.1:5173/#token=dev
+python3 misc/architecture.py  # regenerate the architecture diagram
 ```
 
-Tests include:
-- the official test vectors of RFC 9106 (Argon2id), RFC 5869 (HKDF) and
-  RFC 4231 (HMAC),
+The tests include:
+- the official vectors of RFC 9106 (Argon2id), RFC 5869 (HKDF) and RFC 4231
+  (HMAC),
 - known answers recomputed independently in Python,
 - a chi-square test for uniformity,
 - tampering and rollback attacks on the vault,
-- the security rules of the local web server (DNS rebinding, CSRF, path
-  traversal, slow clients),
-- frontend unit tests (vitest).
+- the web server's security rules,
+- frontend unit tests.
 
 ```
 src/main/java/com/sam/key/
 ├── crypto/      Argon2id, HKDF, HMAC, secret handling
 ├── password/    character classes, policy with exact entropy, uniform encoding
 ├── token/       token model and versioned text format
-├── vault/       encrypted SQLite vault, record encryption, manifest
+├── vault/       encrypted SQLite vault, record encryption, manifest, file lock
 ├── web/         local HTTP server: request guard, API, static files
-├── cli/         command line dialogs
+├── cli/         spm commands and token mode
 └── legacy/      read-only support for the old token format
 web/             React + TypeScript frontend (Vite)
 docs/API.md      HTTP API between frontend and backend

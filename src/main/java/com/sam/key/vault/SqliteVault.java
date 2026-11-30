@@ -61,7 +61,7 @@ import static java.nio.charset.StandardCharsets.US_ASCII;
  * records that fail authentication although the master is right throw
  * {@link VaultCorruptedException}.
  */
-public final class SqliteVault implements VaultService {
+public final class SqliteVault implements VaultService, AutoCloseable {
 
     static final byte[] CHECK_AAD = "vault-check".getBytes(US_ASCII);
     static final byte[] CHECK_PLAINTEXT = "seed-perm-pw-mgr vault v1".getBytes(US_ASCII);
@@ -77,6 +77,7 @@ public final class SqliteVault implements VaultService {
     }
 
     private final VaultRepository repository;
+    private final VaultLock fileLock; // null for instances created directly (tests)
     private final KeyDerivationFunction kdf;
     private final SecureRandom random;
 
@@ -96,6 +97,11 @@ public final class SqliteVault implements VaultService {
      * @param random source for salts, seeds and nonces
      */
     public SqliteVault(Path file, KeyDerivationFunction kdf, SecureRandom random) {
+        this(file, kdf, random, null);
+    }
+
+    private SqliteVault(Path file, KeyDerivationFunction kdf, SecureRandom random, VaultLock fileLock) {
+        this.fileLock = fileLock;
         this.repository = new VaultRepository(Objects.requireNonNull(file));
         this.kdf = Objects.requireNonNull(kdf);
         this.random = Objects.requireNonNull(random);
@@ -107,7 +113,32 @@ public final class SqliteVault implements VaultService {
      * (NIST SP 800-90A, 256-bit strength, prediction resistance).
      */
     public static SqliteVault open(Path file) {
-        return new SqliteVault(file, new Argon2idKdf(), Randomness.drbg());
+        return open(file, new Argon2idKdf(), Randomness.drbg());
+    }
+
+    /**
+     * Opens the vault exclusively for this process (see {@link VaultLock}); close it to
+     * release the lock.
+     *
+     * @throws VaultLock.VaultInUseException if another instance has the vault open
+     */
+    public static SqliteVault open(Path file, KeyDerivationFunction kdf, SecureRandom random) {
+        VaultLock lock = VaultLock.acquire(file);
+        try {
+            return new SqliteVault(file, kdf, random, lock);
+        } catch (RuntimeException | Error e) {
+            lock.close();
+            throw e;
+        }
+    }
+
+    /** Locks the vault (wiping all keys) and releases the file lock. */
+    @Override
+    public synchronized void close() {
+        lock();
+        if (fileLock != null) {
+            fileLock.close();
+        }
     }
 
     @Override

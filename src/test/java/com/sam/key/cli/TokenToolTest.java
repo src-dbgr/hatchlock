@@ -16,7 +16,7 @@ import java.util.EnumSet;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
 
-class CliTest {
+class TokenToolTest {
 
     private static final String MASTER = "a long master passphrase";
 
@@ -24,7 +24,7 @@ class CliTest {
 
     private ScriptedTerminal run(String... input) {
         ScriptedTerminal terminal = new ScriptedTerminal(input);
-        new Cli(terminal, manager, new LegacyTokenReader(), KdfParameters.MINIMUM).run();
+        new TokenTool(terminal, manager, new LegacyTokenReader(), KdfParameters.MINIMUM).run();
         return terminal;
     }
 
@@ -134,15 +134,15 @@ class CliTest {
 
     @Test
     void parsesPinWithoutString() {
-        assertEquals(12345L, Cli.parsePin(" 12345 ".toCharArray()));
-        assertEquals(-7L, Cli.parsePin("-7".toCharArray()));
-        assertThrows(NumberFormatException.class, () -> Cli.parsePin("12a".toCharArray()));
+        assertEquals(12345L, TokenTool.parsePin(" 12345 ".toCharArray()));
+        assertEquals(-7L, TokenTool.parsePin("-7".toCharArray()));
+        assertThrows(NumberFormatException.class, () -> TokenTool.parsePin("12a".toCharArray()));
     }
 
     @Test
     void parsesCharacterClassShortcuts() {
-        assertEquals(EnumSet.of(CharacterClass.LOWERCASE, CharacterClass.SYMBOLS), Cli.parseClasses("sL"));
-        assertThrows(IllegalArgumentException.class, () -> Cli.parseClasses("lx"));
+        assertEquals(EnumSet.of(CharacterClass.LOWERCASE, CharacterClass.SYMBOLS), TokenTool.parseClasses("sL"));
+        assertThrows(IllegalArgumentException.class, () -> TokenTool.parseClasses("lx"));
     }
 
     @Test

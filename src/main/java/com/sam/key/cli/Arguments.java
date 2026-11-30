@@ -1,0 +1,96 @@
+package com.sam.key.cli;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+
+/**
+ * Parsed command line: a command, positional arguments and options. Strict: unknown
+ * options and missing option values are errors, never silently ignored.
+ */
+public final class Arguments {
+
+    /** Options that take a value, e.g. {@code --user sam}. */
+    static final Set<String> VALUE_OPTIONS = Set.of("--vault", "--user", "--url", "--notes", "--length", "--classes", "--previous");
+    /** Options without a value. */
+    static final Set<String> FLAGS = Set.of("--show", "--yes", "--no-browser", "--help", "--cli");
+
+    private final String command;
+    private final List<String> positional;
+    private final Map<String, String> values;
+    private final Set<String> flags;
+
+    private Arguments(String command, List<String> positional, Map<String, String> values, Set<String> flags) {
+        this.command = command;
+        this.positional = positional;
+        this.values = values;
+        this.flags = flags;
+    }
+
+    /**
+     * @throws IllegalArgumentException for unknown options or a missing option value
+     */
+    public static Arguments parse(String[] args) {
+        List<String> positional = new ArrayList<>();
+        Map<String, String> values = new HashMap<>();
+        Set<String> flags = new HashSet<>();
+        for (int i = 0; i < args.length; i++) {
+            String arg = args[i];
+            if (VALUE_OPTIONS.contains(arg)) {
+                if (i + 1 >= args.length) {
+                    throw new IllegalArgumentException(arg + " needs a value");
+                }
+                values.put(arg, args[++i]);
+            } else if (FLAGS.contains(arg)) {
+                flags.add(arg);
+            } else if (arg.startsWith("--")) {
+                throw new IllegalArgumentException("Unknown option " + arg);
+            } else {
+                positional.add(arg);
+            }
+        }
+        String command = positional.isEmpty() ? "" : positional.removeFirst();
+        if (flags.contains("--cli") && command.isEmpty()) {
+            command = "token"; // the former interactive tool
+        }
+        return new Arguments(command, List.copyOf(positional), Map.copyOf(values), Set.copyOf(flags));
+    }
+
+    /** The command, "" if none was given (the web app). */
+    public String command() {
+        return command;
+    }
+
+    public List<String> positional() {
+        return positional;
+    }
+
+    /** All positional arguments joined with spaces, e.g. a search query of several words. */
+    public String rest() {
+        return String.join(" ", positional);
+    }
+
+    public Optional<String> value(String option) {
+        return Optional.ofNullable(values.get(option));
+    }
+
+    public boolean flag(String option) {
+        return flags.contains(option);
+    }
+
+    public int intValue(String option, int defaultValue) {
+        String value = values.get(option);
+        if (value == null) {
+            return defaultValue;
+        }
+        try {
+            return Integer.parseInt(value);
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException(option + " needs a whole number, not \"" + value + "\"", e);
+        }
+    }
+}

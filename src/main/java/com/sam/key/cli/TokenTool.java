@@ -3,7 +3,6 @@ package com.sam.key.cli;
 import com.sam.key.PasswordManager;
 import com.sam.key.PasswordManager.GeneratedPassword;
 import com.sam.key.crypto.KdfParameters;
-import com.sam.key.crypto.MasterPassphrase;
 import com.sam.key.crypto.Secret;
 import com.sam.key.legacy.LegacyTokenReader;
 import com.sam.key.password.CharacterClass;
@@ -20,27 +19,20 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * Interactive dialogs. Contains no cryptography - it only collects input, calls
- * {@link PasswordManager} and presents the result.
+ * Interactive dialogs for tokens without a vault ({@code spm token}): generate tokens,
+ * show the password of a token, read legacy tokens. Contains no cryptography - it only
+ * collects input, calls {@link PasswordManager} and presents the result.
  */
-public final class Cli {
+public final class TokenTool {
 
     static final int MAX_PASSWORDS_PER_RUN = 100;
-
-    private static final String BANNER = """
-
-             _____ _____ _____ ____     _____ _____ _____ _____    _____ _ _ _    _____ _____ _____
-            |   __|   __|   __|    \\   |  _  |   __| __  |     |  |  _  | | | |  |     |   __| __  |
-            |__   |   __|   __|  |  |  |   __|   __|    -| | | |  |   __| | | |  | | | |  |  |    -|
-            |_____|_____|_____|____/   |__|  |_____|__|__|_|_|_|  |__|  |_____|  |_|_|_|_____|__|__|
-            """;
 
     private final Terminal terminal;
     private final PasswordManager manager;
     private final LegacyTokenReader legacyReader;
     private final KdfParameters kdfParameters;
 
-    public Cli(Terminal terminal, PasswordManager manager, LegacyTokenReader legacyReader, KdfParameters kdfParameters) {
+    public TokenTool(Terminal terminal, PasswordManager manager, LegacyTokenReader legacyReader, KdfParameters kdfParameters) {
         this.terminal = terminal;
         this.manager = manager;
         this.legacyReader = legacyReader;
@@ -48,7 +40,7 @@ public final class Cli {
     }
 
     public void run() {
-        terminal.info(BANNER);
+        terminal.info("Tokens without a vault");
         terminal.info("1  Generate new passwords");
         terminal.info("2  Show the password of a token");
         terminal.info("3  Show the password of a legacy token (old format, for migration)");
@@ -70,11 +62,11 @@ public final class Cli {
         PasswordPolicy policy = readPolicy();
         int count = readInt("Number of passwords [1]:", 1, 1, MAX_PASSWORDS_PER_RUN);
         boolean masked = readMasked();
-        showStrength(policy);
+        Prompts.showStrength(terminal, policy);
 
-        requireHeapFor(kdfParameters);
+        Prompts.requireHeapFor(kdfParameters);
         List<GeneratedPassword> passwords;
-        try (Secret master = readNewMaster()) {
+        try (Secret master = Prompts.newMaster(terminal)) {
             terminal.info("Deriving key with Argon2id (" + kdfParameters.memoryKiB() / 1024 + " MiB) ...");
             passwords = manager.generate(master, policy, kdfParameters, count);
         }
@@ -101,7 +93,7 @@ public final class Cli {
             terminal.error(e.getMessage());
             return;
         }
-        requireHeapFor(token.kdf());
+        Prompts.requireHeapFor(token.kdf());
         if (token.kdf().costRelativeToDefault() > 1) {
             String answer = terminal.readLine(String.format(
                     "This token needs %.1f times the usual Argon2id work. Continue? [y/N]:", token.kdf().costRelativeToDefault()));
@@ -111,7 +103,7 @@ public final class Cli {
         }
         boolean masked = readMasked();
         Password password;
-        try (Secret master = Secret.fromPassphrase(terminal.readSecret("Master passphrase:"))) {
+        try (Secret master = Prompts.master(terminal)) {
             terminal.info("Deriving key with Argon2id (" + token.kdf().memoryKiB() / 1024 + " MiB) ...");
             password = manager.derive(master, token);
         }
@@ -161,47 +153,6 @@ public final class Cli {
 
     static Set<CharacterClass> parseClasses(String input) {
         return CharacterClass.parse(input);
-    }
-
-    private void showStrength(PasswordPolicy policy) {
-        double bits = policy.entropyBits();
-        terminal.info(String.format("Password strength: %.0f bits (%.0f bits against a quantum computer using Grover search)",
-                bits, bits / 2));
-        if (bits < PasswordPolicy.RECOMMENDED_ENTROPY_BITS) {
-            terminal.warning("Below the recommended " + (int) PasswordPolicy.RECOMMENDED_ENTROPY_BITS
-                    + " bits - use a longer password if the website allows it.");
-        }
-    }
-
-    private Secret readNewMaster() {
-        char[] first = terminal.readSecret("Master passphrase:");
-        char[] second = terminal.readSecret("Repeat master passphrase:");
-        try {
-            if (!Arrays.equals(first, second)) {
-                throw new IllegalArgumentException("The passphrases do not match.");
-            }
-            Secret master = Secret.fromPassphrase(first);
-            try {
-                MasterPassphrase.requireStrongEnough(master);
-            } catch (IllegalArgumentException e) {
-                master.close();
-                throw e;
-            }
-            return master;
-        } finally {
-            Arrays.fill(first, '\0');
-            Arrays.fill(second, '\0');
-        }
-    }
-
-    /** Fails early with a clear message instead of an OutOfMemoryError in the middle of Argon2id. */
-    private void requireHeapFor(KdfParameters parameters) {
-        long required = parameters.requiredHeapBytes();
-        if (Runtime.getRuntime().maxMemory() < required) {
-            long mib = (required + (1 << 20) - 1) >> 20;
-            throw new IllegalArgumentException("Argon2id needs about " + mib + " MiB of Java heap. "
-                    + "Start with e.g. java -Xmx" + ((mib + 1023) / 1024) + "g -jar ...");
-        }
     }
 
     private boolean readMasked() {

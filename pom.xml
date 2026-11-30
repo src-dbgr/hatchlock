@@ -142,8 +142,9 @@
                 <artifactId>maven-surefire-plugin</artifactId>
                 <version>3.5.2</version>
                 <configuration>
-                    <!-- Argon2id tests run with the minimum parameters (64 MiB) -->
-                    <argLine>-Xmx1g</argLine>
+                    <!-- enough for the heap pre-check of the default 1 GiB Argon2id (tests themselves use 64 MiB
+                         or a fast stand-in); a 2 GiB token still exceeds it, which WebServerTest relies on -->
+                    <argLine>-Xmx2g</argLine>
                 </configuration>
             </plugin>
             <plugin>

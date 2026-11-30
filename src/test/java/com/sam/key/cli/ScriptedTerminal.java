@@ -8,7 +8,7 @@ import java.util.List;
 /**
  * Terminal that replays prepared input and records all output.
  */
-final class ScriptedTerminal implements Terminal {
+class ScriptedTerminal implements Terminal {
 
     private final Deque<String> input;
     final List<String> output = new ArrayList<>();
