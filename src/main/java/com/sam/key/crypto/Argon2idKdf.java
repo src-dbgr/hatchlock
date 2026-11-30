@@ -23,6 +23,15 @@ public final class Argon2idKdf implements KeyDerivationFunction {
      */
     static final byte[] ASSOCIATED_DATA = "seed-perm-pw-mgr/v1/argon2id".getBytes(US_ASCII);
 
+    /**
+     * Recycles the 1 KiB memory blocks across runs, so repeated derivations (e.g. unlocking
+     * the vault several times) reuse the same memory instead of allocating it again. This
+     * matters with the non-moving, non-collecting Epsilon GC (see {@code HardenedJvm}).
+     * BouncyCastle zeroises every block before returning it to the pool.
+     */
+    private final Argon2BytesGenerator.BlockPool blockPool = new Argon2BytesGenerator.FixedBlockPool(
+            Argon2BytesGenerator.getBlockCount(KdfParameters.MAX_MEMORY_KIB, KdfParameters.MAX_PARALLELISM));
+
     @Override
     public Secret deriveKey(Secret passphrase, byte[] salt, KdfParameters parameters) {
         Argon2Parameters argon2 = new Argon2Parameters.Builder(Argon2Parameters.ARGON2_id)
@@ -32,6 +41,7 @@ public final class Argon2idKdf implements KeyDerivationFunction {
                 .withMemoryAsKB(parameters.memoryKiB())
                 .withIterations(parameters.iterations())
                 .withParallelism(parameters.parallelism())
+                .withBlockPool(blockPool)
                 .build();
 
         Argon2BytesGenerator generator = new Argon2BytesGenerator();

@@ -122,9 +122,11 @@ class CliTest {
 
     @Test
     void masterLengthCountsCharactersNotUtf16Units() {
-        assertEquals(6, Cli.countCharacters("\uD83D\uDD11".repeat(6).getBytes(UTF_8)), "6 emoji = 12 UTF-16 units");
+        try (var emoji = com.sam.key.crypto.Secret.fromPassphrase("\uD83D\uDD11".repeat(6).toCharArray())) {
+            assertEquals(6, emoji.characterCount(), "6 emoji = 12 UTF-16 units");
+        }
         try (var normalized = com.sam.key.crypto.Secret.fromPassphrase("a\u0308".toCharArray())) {
-            assertEquals(1, Cli.countCharacters(normalized.bytes()), "a + combining diaeresis = one character after NFC");
+            assertEquals(1, normalized.characterCount(), "a + combining diaeresis = one character after NFC");
         }
         ScriptedTerminal terminal = run("1", "", "", "", "", "🔑".repeat(6), "🔑".repeat(6));
         assertTrue(terminal.errors.get(0).contains("at least 12 characters"));

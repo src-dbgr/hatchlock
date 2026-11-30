@@ -1,0 +1,232 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { api } from "../api/client";
+import type { Entry } from "../api/types";
+import { Brand } from "../components/Brand";
+import { ConfirmDialog } from "../components/Dialog";
+import { AddEntryDialog, EditEntryDialog, ImportDialog, RotateDialog } from "../components/EntryDialogs";
+import { EntryCard, type EntryAction } from "../components/EntryCard";
+import { ImportIcon, KeyIcon, LockIcon, PlusIcon, PowerIcon, SearchIcon } from "../components/Icons";
+import { useApp } from "../context";
+import { formatDuration } from "../lib/format";
+import { compareEntries, filterEntries } from "../lib/search";
+import { useIdleTimeout } from "../lib/useIdleTimeout";
+
+type DialogState =
+  | { kind: "add" }
+  | { kind: "import" }
+  | { kind: "quit" }
+  | { kind: EntryAction; entry: Entry }
+  | null;
+
+export function Vault() {
+  const { info, notify, handleError, lock, quit } = useApp();
+  const [entries, setEntries] = useState<Entry[] | null>(null);
+  const [query, setQuery] = useState("");
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [dialog, setDialog] = useState<DialogState>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    api.listEntries().then(
+      (list) => {
+        if (!cancelled) setEntries(list);
+      },
+      (err: unknown) => {
+        if (!cancelled) handleError(err);
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [handleError]);
+
+  useIdleTimeout(
+    info.idleLockSeconds,
+    useCallback(() => void lock("idle"), [lock]),
+  );
+
+  // "/" focuses the search field (unless typing somewhere already).
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const typing = target?.closest("input, textarea, select, [contenteditable], dialog") != null;
+      if (e.key === "/" && !typing && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        searchRef.current?.focus();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  const visible = useMemo(() => (entries ? filterEntries(entries, query) : []), [entries, query]);
+
+  const upsert = (entry: Entry) => {
+    setEntries((list) => [...(list ?? []).filter((e) => e.id !== entry.id), entry].sort(compareEntries));
+  };
+
+  const closeDialog = () => setDialog(null);
+
+  const saved = (message: string) => (entry: Entry) => {
+    upsert(entry);
+    setExpandedId(entry.id);
+    setDialog(null);
+    notify(message, "success");
+    window.setTimeout(() => document.getElementById(`entry-${entry.id}`)?.scrollIntoView({ block: "nearest", behavior: "smooth" }), 50);
+  };
+
+  const remove = async (entry: Entry) => {
+    try {
+      await api.deleteEntry(entry.id);
+      setEntries((list) => (list ?? []).filter((e) => e.id !== entry.id));
+      setDialog(null);
+      notify(`${entry.site} deleted.`, "success");
+    } catch (err) {
+      setDialog(null);
+      handleError(err);
+    }
+  };
+
+  const total = entries?.length ?? 0;
+
+  return (
+    <div className="vault-page">
+      <header className="topbar">
+        <div className="topbar-inner">
+          <Brand />
+          <div className="topbar-actions">
+            <button type="button" className="button button-ghost" onClick={() => void lock("manual")}>
+              <LockIcon /> <span>Lock</span>
+            </button>
+            <button type="button" className="button button-ghost" onClick={() => setDialog({ kind: "quit" })}>
+              <PowerIcon /> <span>Quit</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main className="vault" aria-busy={entries === null}>
+        <div className="vault-head">
+          <h1>
+            Passwords {entries !== null ? <span className="count">{total}</span> : null}
+          </h1>
+          <div className="vault-head-actions">
+            <button type="button" className="button" onClick={() => setDialog({ kind: "import" })}>
+              <ImportIcon /> Import token
+            </button>
+            <button type="button" className="button button-primary" onClick={() => setDialog({ kind: "add" })}>
+              <PlusIcon /> New entry
+            </button>
+          </div>
+        </div>
+
+        {total > 0 ? (
+          <div className="search">
+            <SearchIcon className="search-icon" />
+            <label htmlFor="search" className="sr-only">
+              Search entries
+            </label>
+            <input
+              ref={searchRef}
+              id="search"
+              className="input search-input"
+              type="search"
+              placeholder="Search entries"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") setQuery("");
+              }}
+              autoComplete="off"
+              spellCheck={false}
+            />
+            <kbd className="search-kbd" aria-hidden="true">
+              /
+            </kbd>
+          </div>
+        ) : null}
+
+        {entries === null ? (
+          <ul className="entries" aria-label="Loading entries">
+            {[0, 1, 2].map((i) => (
+              <li key={i} className="entry skeleton" aria-hidden="true" />
+            ))}
+          </ul>
+        ) : total === 0 ? (
+          <EmptyState onAdd={() => setDialog({ kind: "add" })} onImport={() => setDialog({ kind: "import" })} />
+        ) : visible.length === 0 ? (
+          <p className="no-results" role="status">
+            No entries match “{query.trim()}”.
+          </p>
+        ) : (
+          <>
+            {query.trim() !== "" ? (
+              <p className="sr-only" role="status">
+                {visible.length} of {total} entries shown
+              </p>
+            ) : null}
+            <ul className="entries">
+              {visible.map((entry) => (
+                <EntryCard
+                  key={entry.id}
+                  entry={entry}
+                  expanded={expandedId === entry.id}
+                  onToggle={() => setExpandedId((id) => (id === entry.id ? null : entry.id))}
+                  onAction={(kind, e) => setDialog({ kind, entry: e })}
+                />
+              ))}
+            </ul>
+          </>
+        )}
+      </main>
+
+      <footer className="vault-footer muted small">
+        Locks after {formatDuration(info.idleLockSeconds)} without activity · Copied passwords are cleared from the clipboard after 20 s
+      </footer>
+
+      {dialog?.kind === "add" ? <AddEntryDialog onClose={closeDialog} onSaved={saved("Entry created.")} /> : null}
+      {dialog?.kind === "import" ? <ImportDialog onClose={closeDialog} onSaved={saved("Token imported.")} /> : null}
+      {dialog?.kind === "edit" ? <EditEntryDialog entry={dialog.entry} onClose={closeDialog} onSaved={saved("Entry saved.")} /> : null}
+      {dialog?.kind === "rotate" ? (
+        <RotateDialog entry={dialog.entry} onClose={closeDialog} onSaved={saved("New password created. The old one is under Previous passwords.")} />
+      ) : null}
+      {dialog?.kind === "delete" ? (
+        <ConfirmDialog title={`Delete ${dialog.entry.site}?`} confirmLabel="Delete" tone="danger" onClose={closeDialog} onConfirm={() => remove(dialog.entry)}>
+          <p>
+            The entry and its token are removed from the vault, including {dialog.entry.historyCount > 0 ? "all previous passwords" : "its password"}.
+            Without the token, the password cannot be derived again – copy the token first if you might still need it.
+          </p>
+        </ConfirmDialog>
+      ) : null}
+      {dialog?.kind === "quit" ? (
+        <ConfirmDialog title="Quit the app?" confirmLabel="Quit" onClose={closeDialog} onConfirm={quit}>
+          <p>The local server stops and the vault is locked. To use it again, start the app from the command line.</p>
+        </ConfirmDialog>
+      ) : null}
+    </div>
+  );
+}
+
+function EmptyState({ onAdd, onImport }: { onAdd: () => void; onImport: () => void }) {
+  return (
+    <section className="empty card" aria-labelledby="empty-title">
+      <div className="empty-icon">
+        <KeyIcon />
+      </div>
+      <h2 id="empty-title">No entries yet</h2>
+      <p className="muted">
+        Create an entry for each website. The vault stores only a token and the site details – the password is derived
+        from your master passphrase whenever you need it.
+      </p>
+      <div className="empty-actions">
+        <button type="button" className="button button-primary" onClick={onAdd}>
+          <PlusIcon /> New entry
+        </button>
+        <button type="button" className="button" onClick={onImport}>
+          <ImportIcon /> Import token
+        </button>
+      </div>
+    </section>
+  );
+}

@@ -1,0 +1,163 @@
+package com.sam.key.web;
+
+import com.sam.key.FastTestKdf;
+import com.sam.key.PasswordManager;
+import com.sam.key.crypto.KdfParameters;
+import com.sam.key.crypto.Secret;
+import com.sam.key.password.Password;
+import com.sam.key.password.PasswordPolicy;
+import com.sam.key.token.Token;
+import com.sam.key.vault.Entry;
+import com.sam.key.vault.EntryDraft;
+import com.sam.key.vault.VaultService;
+import com.sam.key.vault.WrongMasterException;
+
+import java.security.SecureRandom;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.NoSuchElementException;
+import java.util.UUID;
+
+/**
+ * Test double for the web layer: behaves like the real vault (states, history,
+ * exceptions) but keeps everything in memory and uses a fast KDF.
+ */
+final class InMemoryVault implements VaultService {
+
+    private final PasswordManager manager = new PasswordManager(new FastTestKdf(), new SecureRandom());
+    private final SecureRandom random = new SecureRandom();
+    private final Map<UUID, Entry> entries = new LinkedHashMap<>();
+    private final byte[] salt = new byte[Token.SALT_LENGTH];
+    private byte[] masterBytes;
+    private Secret unlockedMaster;
+
+    InMemoryVault() {
+        random.nextBytes(salt);
+    }
+
+    @Override
+    public synchronized State state() {
+        if (masterBytes == null) {
+            return State.UNINITIALIZED;
+        }
+        return unlockedMaster == null ? State.LOCKED : State.UNLOCKED;
+    }
+
+    @Override
+    public KdfParameters kdfParameters() {
+        return KdfParameters.MINIMUM;
+    }
+
+    @Override
+    public synchronized void create(Secret master) {
+        if (masterBytes != null) {
+            throw new IllegalStateException("exists");
+        }
+        masterBytes = master.bytes().clone();
+        unlockedMaster = Secret.wrap(master.bytes().clone());
+    }
+
+    @Override
+    public synchronized void unlock(Secret master) throws WrongMasterException {
+        if (!Arrays.equals(masterBytes, master.bytes())) {
+            throw new WrongMasterException();
+        }
+        unlockedMaster = Secret.wrap(master.bytes().clone());
+    }
+
+    @Override
+    public synchronized void lock() {
+        if (unlockedMaster != null) {
+            unlockedMaster.close();
+            unlockedMaster = null;
+        }
+    }
+
+    @Override
+    public synchronized List<Entry> entries() {
+        requireUnlocked();
+        return entries.values().stream()
+                .sorted(Comparator.comparing((Entry e) -> e.draft().site().toLowerCase()).thenComparing(e -> e.draft().username()))
+                .toList();
+    }
+
+    @Override
+    public synchronized Entry add(EntryDraft draft, PasswordPolicy policy) {
+        return importToken(draft, newToken(policy));
+    }
+
+    @Override
+    public synchronized Entry importToken(EntryDraft draft, Token token) {
+        requireUnlocked();
+        Instant now = Instant.now();
+        Entry entry = new Entry(UUID.randomUUID(), draft, token, List.of(), now, now);
+        entries.put(entry.id(), entry);
+        return entry;
+    }
+
+    @Override
+    public synchronized Entry update(UUID id, EntryDraft draft) {
+        Entry old = find(id);
+        Entry entry = new Entry(id, draft, old.token(), old.history(), old.created(), Instant.now());
+        entries.put(id, entry);
+        return entry;
+    }
+
+    @Override
+    public synchronized Entry rotate(UUID id, PasswordPolicy policy) {
+        Entry old = find(id);
+        List<Token> history = new ArrayList<>();
+        history.add(old.token());
+        history.addAll(old.history());
+        Entry entry = new Entry(id, old.draft(), newToken(policy),
+                history.subList(0, Math.min(Entry.MAX_HISTORY, history.size())), old.created(), Instant.now());
+        entries.put(id, entry);
+        return entry;
+    }
+
+    @Override
+    public synchronized void delete(UUID id) {
+        find(id);
+        entries.remove(id);
+    }
+
+    @Override
+    public synchronized Password password(UUID id) {
+        return manager.derive(unlockedMaster, find(id).token());
+    }
+
+    @Override
+    public synchronized Password previousPassword(UUID id, int index) {
+        List<Token> history = find(id).history();
+        if (index >= history.size()) {
+            throw new IndexOutOfBoundsException("no such previous password"); // like SqliteVault
+        }
+        return manager.derive(unlockedMaster, history.get(index));
+    }
+
+    private Token newToken(PasswordPolicy policy) {
+        byte[] seed = new byte[Token.SEED_LENGTH];
+        random.nextBytes(seed);
+        return new Token(KdfParameters.MINIMUM, salt, seed, policy);
+    }
+
+    private Entry find(UUID id) {
+        requireUnlocked();
+        Entry entry = entries.get(id);
+        if (entry == null) {
+            throw new NoSuchElementException("Entry not found");
+        }
+        return entry;
+    }
+
+    private void requireUnlocked() {
+        if (state() != State.UNLOCKED) {
+            throw new IllegalStateException("locked");
+        }
+    }
+}

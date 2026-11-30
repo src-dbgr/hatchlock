@@ -131,6 +131,11 @@ together with its token. Then master guesses can be verified, at the cost of
 one Argon2id evaluation each. This is the reason for the high memory cost and
 why the master passphrase must be strong (section 6).
 
+**Note on the vault (section 9):** the encrypted vault deliberately trades this
+property for private metadata. A stolen vault database *does* allow offline
+checks of the master passphrase, slowed down by Argon2id. Tokens kept outside
+the vault keep the property described here.
+
 ## 4. Quantum computers
 
 The construction uses **no public-key cryptography** – nothing that Shor's
@@ -260,6 +265,14 @@ garbage collector.** What remains is listed at the end of this section.
 
 * **Decomposed Unicode input** creates one `String` during normalisation.
   This does not happen with typed input.
+* **Web app:** the JDK HTTP server reads requests through its own buffers. A
+  passphrase sent to the backend can remain there; a security review found it
+  in heap dumps even after locking. The same applies to the password bytes of
+  a response. Under Epsilon GC those buffers live as long as the process. Avoiding
+  this would need our own HTTP implementation with wipeable buffers. Since
+  the browser holds the same secrets as unwipeable JavaScript strings anyway
+  (section 10), this is documented rather than fixed. Use `--cli` for the fully
+  hardened path.
 * **Legacy tokens:** the JCE keeps internal copies of the AES and PBKDF2 key.
   These protect only the obfuscated legacy indexes, on a path meant for
   one-time migration.
@@ -279,3 +292,111 @@ separate PIN) can still be **read** (`LegacyTokenReader`), so their passwords
 can be migrated. The reader reproduces the old algorithm bit for bit, verified
 by tokens created with the old code. Replace those passwords with new ones;
 the legacy format is not developed further.
+
+## 9. Vault (persistence)
+
+The vault stores entries (site, URL, username, notes, current token,
+previous tokens) in a local SQLite database, by default
+`~/.seed-perm-pw-mgr/vault.db`. The directory gets permissions `700` and the
+file `600`. Every query is a prepared statement. `secure_delete` overwrites
+deleted rows.
+
+### 9.1 Keys
+
+```
+VK = Argon2id(master, vault salt, vault parameters)          one run per unlock
+```
+
+Tokens created in the vault use the vault salt and parameters, so their key
+`K` (section 2) **is** `VK`: one Argon2id run unlocks the vault and every
+password. HKDF labels keep the two uses apart
+(`…/v1/password` versus `…/v1/vault/record`). Imported tokens with another
+salt get their own `K`, derived on first use and cached until the vault
+locks. For that reason the master passphrase is kept in a wipeable `Secret`
+while the vault is unlocked. That is no extra exposure, because `VK` alone
+already opens everything. On lock, the master, `VK` and every cached key are
+overwritten.
+
+### 9.2 Record encryption
+
+Each entry is serialised to JSON and encrypted as one record, using only the
+wipeable HKDF/HMAC-SHA-512 from section 7:
+
+```
+nonce      = 32 random bytes, new for every write
+k          = HKDF-Expand(VK, "…/vault/record\0" || nonce, 128)   →  encKey (64) || macKey (64)
+ciphertext = plaintext XOR HKDF-Expand(encKey, "…/vault/keystream", |plaintext|)
+tag        = HMAC-SHA-512(macKey, version || len(id) || id || nonce || ciphertext)
+record     = version || nonce || ciphertext || tag
+```
+
+* **Unique keys:** every record has its own encryption and MAC key, so no
+  keystream is ever reused.
+* **Integrity:** encrypt-then-MAC with HMAC gives IND-CCA (Bellare and
+  Namprempre). The tag is checked in constant time **before** decryption.
+* **Binding:** the entry id is authenticated, so records cannot be swapped
+  between entries.
+* **Key commitment:** a record verifies under only one vault key, unless
+  SHA-512 collides.
+* **No AES:** no AES key schedule lives in JCE or BouncyCastle objects that
+  cannot be wiped. Against quantum attackers the record keys keep 256 bits.
+
+### 9.3 Rollback and deletion
+
+The record encryption binds each record to its id, but on its own that would
+not catch an attacker who writes an *older* valid record back, or deletes
+rows. A **manifest** therefore authenticates the vault as a whole:
+
+```
+manifest = generation (uint64) || entry count || SHA-512( sorted (id || SHA-512(record)) )
+```
+
+It is sealed like a record (aad `vault-manifest`). Every write updates it in
+the same SQLite transaction. On unlock it is verified, and the rows must
+match it exactly. Otherwise the unlock fails, the vault stays locked and every
+key is wiped. Tests cover rolling back one record, deleting a row, inserting a
+row, a row from another vault and a tampered manifest.
+
+Rolling back the **whole file** (records and manifest together) cannot be
+detected without state stored outside the file, which is out of scope. Keep
+backups where an attacker cannot replace them silently.
+
+### 9.4 The deliberate offline oracle
+
+Encrypted metadata means that a stolen database lets an attacker check guesses
+of the master passphrase offline, because each guess either verifies the tag
+or does not. This was a conscious decision: the alternative was a readable
+list of accounts. Each guess costs one Argon2id run on 1 GiB, so security
+rests on the strength of the master passphrase (section 6). A vault check
+record makes "wrong master" a clear error instead of a silently wrong vault.
+
+Tokens alone (outside the vault, section 3) still give no oracle.
+
+## 10. Local web app
+
+The frontend is a static React app inside the jar. The browser talks only to
+the Java backend on `127.0.0.1`. docs/API.md specifies the API.
+
+| Threat | Measure |
+|---|---|
+| Other web pages calling the API (CSRF) | 256-bit session token in an `Authorization` header (never a cookie), constant-time comparison |
+| DNS rebinding | `Host` must be exactly `127.0.0.1:<port>` |
+| Cross-origin reads | `Origin` must be our own; no CORS headers; `OPTIONS` refused |
+| Script injection | strict CSP (`default-src 'none'`, `script-src 'self'`), no inline scripts |
+| Clickjacking | `frame-ancestors 'none'`, `X-Frame-Options: DENY` |
+| Other users on the machine | loopback only, random port; the token never appears in the process list (the browser opens a private `600` redirect file that is deleted again) |
+| Caching | `Cache-Control: no-store` everywhere; passwords only via `POST` |
+| Forgotten open session | auto-lock after 10 minutes without requests; Lock and Quit buttons |
+| Memory | under Epsilon GC the heap only grows. Argon2id reuses its blocks across unlocks, static files are cached, and after **every** request (rejected ones included) the server checks the heap: at 85 % the vault locks and the server stops, instead of failing in the middle of an operation |
+| Slow or many connections (slowloris) | 4 worker threads; incomplete requests are dropped after 10 s; at most 32 connections |
+
+On the Java side the master passphrase arrives as raw bytes (not JSON) and
+passwords leave as raw bytes, so neither becomes a `String` (section 7).
+
+**What the web UI costs.** The browser is not under our control. The typed
+master passphrase and every password that is shown or copied become
+JavaScript strings, which cannot be wiped. The frontend asks for a password
+only on an explicit click, hides a shown password again after 10 s, and clears
+the clipboard after 20 s. The browser process memory is still outside the
+memory hardening of section 7. Use the command line tool (`--cli`) to stay
+fully inside the hardened JVM.

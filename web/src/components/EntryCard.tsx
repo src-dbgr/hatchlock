@@ -1,0 +1,286 @@
+import { useId, useState } from "react";
+import { api } from "../api/client";
+import type { Entry } from "../api/types";
+import { useApp } from "../context";
+import { formatDate, policySummary, safeHttpUrl } from "../lib/format";
+import { useReveal } from "../lib/useReveal";
+import {
+  ChevronIcon,
+  CopyIcon,
+  EditIcon,
+  ExternalIcon,
+  EyeIcon,
+  EyeOffIcon,
+  HistoryIcon,
+  KeyIcon,
+  RotateIcon,
+  TrashIcon,
+  UserIcon,
+} from "./Icons";
+
+export type EntryAction = "edit" | "rotate" | "delete";
+
+interface EntryCardProps {
+  entry: Entry;
+  expanded: boolean;
+  onToggle: () => void;
+  onAction: (action: EntryAction, entry: Entry) => void;
+}
+
+/** "current" or "h0", "h1", … for previous passwords. */
+type PasswordKey = string;
+
+const keyFor = (history?: number): PasswordKey => (history === undefined ? "current" : `h${history}`);
+
+export function EntryCard({ entry, expanded, onToggle, onAction }: EntryCardProps) {
+  const { clipboard, notify, handleError } = useApp();
+  const { revealed, show, hide } = useReveal();
+  const [pending, setPending] = useState<PasswordKey | null>(null);
+  const detailsId = useId();
+  const url = safeHttpUrl(entry.url);
+
+  const copyPassword = async (history?: number) => {
+    const key = keyFor(history);
+    setPending(key);
+    const password = api.password(entry.id, history);
+    password.catch(() => undefined); // handled below
+    try {
+      await clipboard.copySecret(password);
+      notify(history === undefined ? "Password copied. The clipboard clears in 20 s." : "Previous password copied. The clipboard clears in 20 s.", "success");
+    } catch {
+      const apiError = await password.then(
+        () => null,
+        (e: unknown) => e,
+      );
+      if (apiError !== null) handleError(apiError);
+      else notify("Could not copy to the clipboard.", "error");
+    } finally {
+      setPending(null);
+    }
+  };
+
+  const togglePassword = async (history?: number) => {
+    const key = keyFor(history);
+    if (revealed?.key === key) return hide();
+    setPending(key);
+    try {
+      show(key, await api.password(entry.id, history));
+    } catch (err) {
+      handleError(err);
+    } finally {
+      setPending(null);
+    }
+  };
+
+  const copyPlain = async (text: string, what: string) => {
+    try {
+      await clipboard.copyText(text);
+      notify(`${what} copied.`, "success");
+    } catch {
+      notify("Could not copy to the clipboard.", "error");
+    }
+  };
+
+  const shown = (key: PasswordKey) => (revealed?.key === key ? revealed.value : null);
+
+  return (
+    <li id={`entry-${entry.id}`} className={`entry${expanded ? " is-expanded" : ""}`}>
+      <div className="entry-row">
+        <div className="entry-avatar" aria-hidden="true">
+          {initial(entry.site)}
+        </div>
+        <button type="button" className="entry-main" aria-expanded={expanded} aria-controls={detailsId} onClick={onToggle}>
+          <span className="entry-site">{entry.site}</span>
+          <span className="entry-meta">
+            {entry.username ? <span className="entry-user">{entry.username}</span> : null}
+            <span className="entry-policy">{policySummary(entry.policy, entry.entropyBits)}</span>
+            <span className="entry-date">Updated {formatDate(entry.updated)}</span>
+          </span>
+        </button>
+        <div className="entry-quick">
+          <button
+            type="button"
+            className="icon-button"
+            onClick={() => void copyPassword()}
+            disabled={pending === "current"}
+            aria-label={`Copy password for ${entry.site}`}
+            title="Copy password"
+          >
+            {pending === "current" ? <span className="spinner" aria-hidden="true" /> : <KeyIcon />}
+          </button>
+          {entry.username ? (
+            <button
+              type="button"
+              className="icon-button hide-narrow"
+              onClick={() => void copyPlain(entry.username, "Username")}
+              aria-label={`Copy username for ${entry.site}`}
+              title="Copy username"
+            >
+              <UserIcon />
+            </button>
+          ) : null}
+          {url ? (
+            <a
+              className="icon-button hide-narrow"
+              href={url}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label={`Open ${entry.site} in a new tab`}
+              title="Open website"
+            >
+              <ExternalIcon />
+            </a>
+          ) : null}
+          <button
+            type="button"
+            className="icon-button chevron"
+            onClick={onToggle}
+            aria-expanded={expanded}
+            aria-controls={detailsId}
+            aria-label={expanded ? `Hide details for ${entry.site}` : `Show details for ${entry.site}`}
+          >
+            <ChevronIcon />
+          </button>
+        </div>
+      </div>
+
+      <div id={detailsId} className="entry-details" hidden={!expanded}>
+        {expanded ? (
+          <>
+            <dl className="details">
+              <div className="detail">
+                <dt>Password</dt>
+                <dd>
+                  <PasswordValue value={shown("current")} length={entry.policy.length} />
+                  <div className="detail-actions">
+                    <RevealButton shown={shown("current") !== null} busy={pending === "current"} onClick={() => void togglePassword()} />
+                    <button type="button" className="button button-sm" onClick={() => void copyPassword()} disabled={pending === "current"}>
+                      <CopyIcon /> Copy
+                    </button>
+                  </div>
+                </dd>
+              </div>
+              {entry.username ? (
+                <div className="detail">
+                  <dt>Username</dt>
+                  <dd>
+                    <span className="detail-value">{entry.username}</span>
+                    <div className="detail-actions">
+                      <button type="button" className="button button-sm" onClick={() => void copyPlain(entry.username, "Username")}>
+                        <CopyIcon /> Copy
+                      </button>
+                    </div>
+                  </dd>
+                </div>
+              ) : null}
+              {entry.url ? (
+                <div className="detail">
+                  <dt>URL</dt>
+                  <dd>
+                    {url ? (
+                      <a className="detail-value link" href={url} target="_blank" rel="noopener noreferrer">
+                        {entry.url} <ExternalIcon className="icon-inline" />
+                      </a>
+                    ) : (
+                      <span className="detail-value">{entry.url}</span>
+                    )}
+                  </dd>
+                </div>
+              ) : null}
+              {entry.notes ? (
+                <div className="detail">
+                  <dt>Notes</dt>
+                  <dd>
+                    <span className="detail-value notes">{entry.notes}</span>
+                  </dd>
+                </div>
+              ) : null}
+              <div className="detail">
+                <dt>Token</dt>
+                <dd>
+                  <code className="detail-value token">{entry.token}</code>
+                  <div className="detail-actions">
+                    <button type="button" className="button button-sm" onClick={() => void copyPlain(entry.token, "Token")}>
+                      <CopyIcon /> Copy
+                    </button>
+                  </div>
+                </dd>
+              </div>
+              {entry.historyCount > 0 ? (
+                <div className="detail">
+                  <dt>
+                    <HistoryIcon className="icon-inline" /> Previous passwords
+                  </dt>
+                  <dd>
+                    <ol className="history">
+                      {Array.from({ length: entry.historyCount }, (_, i) => {
+                        const key = keyFor(i);
+                        return (
+                          <li key={key}>
+                            <span className="history-label">{i === 0 ? "Most recent" : `${i + 1}. previous`}</span>
+                            <PasswordValue value={shown(key)} length={12} />
+                            <div className="detail-actions">
+                              <RevealButton shown={shown(key) !== null} busy={pending === key} onClick={() => void togglePassword(i)} />
+                              <button type="button" className="button button-sm" onClick={() => void copyPassword(i)} disabled={pending === key}>
+                                <CopyIcon /> Copy
+                              </button>
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ol>
+                  </dd>
+                </div>
+              ) : null}
+            </dl>
+            <div className="entry-footer">
+              <span className="muted small">Created {formatDate(entry.created)}</span>
+              <div className="entry-footer-actions">
+                <button type="button" className="button button-sm" onClick={() => onAction("edit", entry)}>
+                  <EditIcon /> Edit
+                </button>
+                <button type="button" className="button button-sm" onClick={() => onAction("rotate", entry)}>
+                  <RotateIcon /> New password
+                </button>
+                <button type="button" className="button button-sm button-danger-ghost" onClick={() => onAction("delete", entry)}>
+                  <TrashIcon /> Delete
+                </button>
+              </div>
+            </div>
+          </>
+        ) : null}
+      </div>
+    </li>
+  );
+}
+
+function initial(site: string): string {
+  const ch = [...site.replace(/^(https?:\/\/)?(www\.)?/i, "").trim()][0];
+  return ch ? ch.toLocaleUpperCase() : "?";
+}
+
+function PasswordValue({ value, length }: { value: string | null; length: number }) {
+  if (value === null) {
+    return (
+      <span className="detail-value masked" aria-label="Hidden password">
+        {"•".repeat(Math.min(length, 16))}
+      </span>
+    );
+  }
+  return (
+    <span className="detail-value revealed">
+      <code className="password">{value}</code>
+      <span className="reveal-timer" aria-hidden="true" />
+      <span className="sr-only">Hides again in 10 seconds.</span>
+    </span>
+  );
+}
+
+function RevealButton({ shown, busy, onClick }: { shown: boolean; busy: boolean; onClick: () => void }) {
+  return (
+    <button type="button" className="button button-sm" onClick={onClick} disabled={busy} aria-pressed={shown}>
+      {busy ? <span className="spinner" aria-hidden="true" /> : shown ? <EyeOffIcon /> : <EyeIcon />}
+      {shown ? "Hide" : "Show"}
+    </button>
+  );
+}

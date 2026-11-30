@@ -2,7 +2,9 @@ package com.sam.key.crypto;
 
 import java.nio.ByteBuffer;
 import java.nio.CharBuffer;
+import java.nio.charset.CharsetDecoder;
 import java.nio.charset.CharsetEncoder;
+import java.nio.charset.CoderResult;
 import java.nio.charset.CodingErrorAction;
 import java.text.Normalizer;
 import java.util.Arrays;
@@ -61,6 +63,46 @@ public final class Secret implements AutoCloseable {
         } finally {
             Arrays.fill(passphrase, '\0');
         }
+    }
+
+    /**
+     * Like {@link #fromPassphrase(char[])}, for a passphrase received as UTF-8 bytes
+     * (e.g. an HTTP request body). The input array is wiped.
+     *
+     * @throws IllegalArgumentException if the bytes are not valid UTF-8 or empty
+     */
+    public static Secret fromUtf8Passphrase(byte[] utf8) {
+        char[] chars = new char[utf8.length]; // UTF-8 never yields more chars than bytes
+        try {
+            CharsetDecoder decoder = UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT);
+            CharBuffer out = CharBuffer.wrap(chars);
+            CoderResult result = decoder.decode(ByteBuffer.wrap(utf8), out, true);
+            if (result.isError()) {
+                throw new IllegalArgumentException("Passphrase is not valid UTF-8");
+            }
+            decoder.flush(out);
+            return fromPassphrase(Arrays.copyOf(chars, out.position()));
+        } finally {
+            Arrays.fill(chars, '\0');
+            Arrays.fill(utf8, (byte) 0);
+        }
+    }
+
+    /**
+     * Characters as a user sees them: Unicode code points of the normalised passphrase
+     * (not UTF-16 units). Counted on the UTF-8 bytes without a further copy: every byte
+     * except continuation bytes 10xxxxxx starts a code point.
+     */
+    public int characterCount() {
+        int count = 0;
+        for (byte b : bytes()) {
+            if ((b & 0xC0) != 0x80) {
+                count++;
+            }
+        }
+        return count;
     }
 
     /**

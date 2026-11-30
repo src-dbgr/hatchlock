@@ -17,7 +17,12 @@
 
         <bouncycastle.version>1.87</bouncycastle.version>
         <commons-math3.version>3.6.1</commons-math3.version>
+        <jackson.version>2.23.0</jackson.version>
+        <sqlite-jdbc.version>3.54.1.0</sqlite-jdbc.version>
         <junit.jupiter.version>5.11.4</junit.jupiter.version>
+
+        <!-- mvn -DskipFrontend ... builds only the Java part (no npm) -->
+        <skipFrontend>false</skipFrontend>
 
         <sonar.organization>src-dbgr</sonar.organization>
         <sonar.host.url>https://sonarcloud.io</sonar.host.url>
@@ -36,6 +41,18 @@
             <artifactId>commons-math3</artifactId>
             <version>${commons-math3.version}</version>
         </dependency>
+        <!-- JSON for the local web API and the encrypted entry payload (metadata only, never keys or passwords) -->
+        <dependency>
+            <groupId>com.fasterxml.jackson.core</groupId>
+            <artifactId>jackson-databind</artifactId>
+            <version>${jackson.version}</version>
+        </dependency>
+        <!-- Embedded vault database; accessed with prepared statements only -->
+        <dependency>
+            <groupId>org.xerial</groupId>
+            <artifactId>sqlite-jdbc</artifactId>
+            <version>${sqlite-jdbc.version}</version>
+        </dependency>
 
         <dependency>
             <groupId>org.junit.jupiter</groupId>
@@ -47,7 +64,69 @@
 
     <build>
         <finalName>seed-perm-pw-mgr</finalName>
+        <resources>
+            <resource>
+                <directory>src/main/resources</directory>
+            </resource>
+            <!-- the built frontend, served from the class path under /web -->
+            <resource>
+                <directory>web/dist</directory>
+                <targetPath>web</targetPath>
+            </resource>
+        </resources>
         <plugins>
+            <!-- Frontend: npm (from mise) installs the locked dependencies, type-checks, tests and builds web/dist -->
+            <plugin>
+                <groupId>org.codehaus.mojo</groupId>
+                <artifactId>exec-maven-plugin</artifactId>
+                <version>3.8.0</version>
+                <configuration>
+                    <executable>npm</executable>
+                    <workingDirectory>${project.basedir}/web</workingDirectory>
+                    <skip>${skipFrontend}</skip>
+                </configuration>
+                <executions>
+                    <execution>
+                        <id>npm-ci</id>
+                        <phase>initialize</phase>
+                        <goals>
+                            <goal>exec</goal>
+                        </goals>
+                        <configuration>
+                            <arguments>
+                                <argument>ci</argument>
+                                <argument>--no-audit</argument>
+                                <argument>--no-fund</argument>
+                            </arguments>
+                        </configuration>
+                    </execution>
+                    <execution>
+                        <id>npm-build</id>
+                        <phase>generate-resources</phase>
+                        <goals>
+                            <goal>exec</goal>
+                        </goals>
+                        <configuration>
+                            <arguments>
+                                <argument>run</argument>
+                                <argument>build</argument>
+                            </arguments>
+                        </configuration>
+                    </execution>
+                    <execution>
+                        <id>npm-test</id>
+                        <phase>test</phase>
+                        <goals>
+                            <goal>exec</goal>
+                        </goals>
+                        <configuration>
+                            <arguments>
+                                <argument>test</argument>
+                            </arguments>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-compiler-plugin</artifactId>

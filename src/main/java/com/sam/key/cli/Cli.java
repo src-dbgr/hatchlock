@@ -3,6 +3,7 @@ package com.sam.key.cli;
 import com.sam.key.PasswordManager;
 import com.sam.key.PasswordManager.GeneratedPassword;
 import com.sam.key.crypto.KdfParameters;
+import com.sam.key.crypto.MasterPassphrase;
 import com.sam.key.crypto.Secret;
 import com.sam.key.legacy.LegacyTokenReader;
 import com.sam.key.password.CharacterClass;
@@ -24,7 +25,6 @@ import java.util.Set;
  */
 public final class Cli {
 
-    static final int MIN_MASTER_LENGTH = 12;
     static final int MAX_PASSWORDS_PER_RUN = 100;
 
     private static final String BANNER = """
@@ -160,15 +160,7 @@ public final class Cli {
     }
 
     static Set<CharacterClass> parseClasses(String input) {
-        Set<CharacterClass> classes = EnumSet.noneOf(CharacterClass.class);
-        for (char c : input.toLowerCase().toCharArray()) {
-            CharacterClass match = Arrays.stream(CharacterClass.values())
-                    .filter(cc -> cc.shortcut() == c)
-                    .findFirst()
-                    .orElseThrow(() -> new IllegalArgumentException("Unknown character class '" + c + "'"));
-            classes.add(match);
-        }
-        return classes;
+        return CharacterClass.parse(input);
     }
 
     private void showStrength(PasswordPolicy policy) {
@@ -189,32 +181,17 @@ public final class Cli {
                 throw new IllegalArgumentException("The passphrases do not match.");
             }
             Secret master = Secret.fromPassphrase(first);
-            if (countCharacters(master.bytes()) < MIN_MASTER_LENGTH) {
+            try {
+                MasterPassphrase.requireStrongEnough(master);
+            } catch (IllegalArgumentException e) {
                 master.close();
-                throw new IllegalArgumentException("The master passphrase needs at least " + MIN_MASTER_LENGTH
-                        + " characters - better several random words.");
+                throw e;
             }
             return master;
         } finally {
             Arrays.fill(first, '\0');
             Arrays.fill(second, '\0');
         }
-    }
-
-    /**
-     * Characters as a user sees them: Unicode code points of the NFC-normalised
-     * passphrase (not UTF-16 units). Counted on the UTF-8 bytes, so no further copy
-     * of the passphrase is needed: every byte except continuation bytes 10xxxxxx
-     * starts a code point.
-     */
-    static int countCharacters(byte[] utf8) {
-        int count = 0;
-        for (byte b : utf8) {
-            if ((b & 0xC0) != 0x80) {
-                count++;
-            }
-        }
-        return count;
     }
 
     /** Fails early with a clear message instead of an OutOfMemoryError in the middle of Argon2id. */

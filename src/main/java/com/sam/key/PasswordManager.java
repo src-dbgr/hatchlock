@@ -1,6 +1,7 @@
 package com.sam.key;
 
 import com.sam.key.crypto.Argon2idKdf;
+import com.sam.key.crypto.Randomness;
 import com.sam.key.crypto.Hkdf;
 import com.sam.key.crypto.KdfParameters;
 import com.sam.key.crypto.KeyDerivationFunction;
@@ -12,14 +13,11 @@ import com.sam.key.token.Token;
 import com.sam.key.token.TokenCodec;
 
 import java.nio.ByteBuffer;
-import java.security.DrbgParameters;
-import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.List;
 
 import static java.nio.charset.StandardCharsets.US_ASCII;
-import static java.security.DrbgParameters.Capability.PR_AND_RESEED;
 
 /**
  * Generates tokens and derives passwords from master passphrase + token.
@@ -51,13 +49,7 @@ public final class PasswordManager {
      * from the operating system before every request (prediction resistance).
      */
     public static PasswordManager createDefault() {
-        try {
-            SecureRandom drbg = SecureRandom.getInstance("DRBG",
-                    DrbgParameters.instantiation(256, PR_AND_RESEED, "seed-perm-pw-mgr".getBytes(US_ASCII)));
-            return new PasswordManager(new Argon2idKdf(), drbg);
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException("No 256-bit DRBG available", e);
-        }
+        return new PasswordManager(new Argon2idKdf(), Randomness.drbg());
     }
 
     /**
@@ -76,7 +68,7 @@ public final class PasswordManager {
         try (Secret key = kdf.deriveKey(master, salt, kdfParameters)) {
             for (int i = 0; i < count; i++) {
                 Token token = new Token(kdfParameters, salt, randomBytes(Token.SEED_LENGTH), policy);
-                result.add(new GeneratedPassword(token, passwordFor(key, token)));
+                result.add(new GeneratedPassword(token, passwordFromKey(key, token)));
             }
         }
         return result;
@@ -88,11 +80,15 @@ public final class PasswordManager {
      */
     public Password derive(Secret master, Token token) {
         try (Secret key = kdf.deriveKey(master, token.salt(), token.kdf())) {
-            return passwordFor(key, token);
+            return passwordFromKey(key, token);
         }
     }
 
-    private static Password passwordFor(Secret key, Token token) {
+    /**
+     * Derives the password of a token from the already stretched key {@code K} of the
+     * token's salt and KDF parameters. The caller keeps ownership of {@code key}.
+     */
+    public static Password passwordFromKey(Secret key, Token token) {
         byte[] body = TokenCodec.body(token);
         byte[] info = ByteBuffer.allocate(PASSWORD_LABEL.length + body.length).put(PASSWORD_LABEL).put(body).array();
         // K is already uniformly random, so HKDF-Extract is not needed (RFC 5869, section 3.3)

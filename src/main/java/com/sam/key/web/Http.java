@@ -1,0 +1,143 @@
+package com.sam.key.web;
+
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.sun.net.httpserver.Headers;
+import com.sun.net.httpserver.HttpExchange;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.util.Arrays;
+import java.util.Map;
+
+/**
+ * Small helpers for reading requests and writing responses with the security headers
+ * every response carries.
+ */
+final class Http {
+
+    static final int MAX_BODY_BYTES = 64 * 1024;
+
+    static final String CONTENT_SECURITY_POLICY = "default-src 'none'; script-src 'self'; style-src 'self'; "
+            + "img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; "
+            + "frame-ancestors 'none'";
+
+    /** Strict JSON: unknown fields are an error, not silently ignored. */
+    static final ObjectMapper JSON = JsonMapper.builder()
+            .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+            .enable(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES)
+            .build();
+
+    /** The request body exceeds {@link #MAX_BODY_BYTES}. */
+    static final class BodyTooLargeException extends IOException {
+        BodyTooLargeException() {
+            super("Request body too large");
+        }
+    }
+
+    private Http() {
+    }
+
+    /**
+     * Reads the whole body into an array owned by the caller (who wipes it if it is secret).
+     * Never more than {@link #MAX_BODY_BYTES}; intermediate buffers are wiped.
+     */
+    static byte[] readBody(HttpExchange exchange) throws IOException {
+        // Small start, grown on demand: under the non-collecting Epsilon GC every allocation counts
+        byte[] buffer = new byte[1024];
+        int length = 0;
+        try (InputStream in = exchange.getRequestBody()) {
+            int read;
+            while ((read = in.read(buffer, length, buffer.length - length)) != -1) {
+                length += read;
+                if (length > MAX_BODY_BYTES) {
+                    throw new BodyTooLargeException();
+                }
+                if (length == buffer.length) {
+                    byte[] larger = Arrays.copyOf(buffer, Math.min(buffer.length * 4, MAX_BODY_BYTES + 1));
+                    Arrays.fill(buffer, (byte) 0);
+                    buffer = larger;
+                }
+            }
+            return Arrays.copyOf(buffer, length);
+        } finally {
+            Arrays.fill(buffer, (byte) 0);
+        }
+    }
+
+    static <T> T readJson(HttpExchange exchange, Class<T> type) throws IOException {
+        requireContentType(exchange, "application/json");
+        byte[] body = readBody(exchange);
+        try {
+            return JSON.readValue(body, type);
+        } catch (IOException e) {
+            throw new IllegalArgumentException("Invalid request body", e);
+        }
+    }
+
+    static void sendJson(HttpExchange exchange, int status, Object body) throws IOException {
+        send(exchange, status, "application/json; charset=utf-8", JSON.writeValueAsBytes(body));
+    }
+
+    static void sendError(HttpExchange exchange, int status, String message) throws IOException {
+        sendJson(exchange, status, Map.of("error", message));
+    }
+
+    static void sendNoContent(HttpExchange exchange) throws IOException {
+        securityHeaders(exchange.getResponseHeaders());
+        exchange.sendResponseHeaders(204, -1);
+        exchange.close();
+    }
+
+    /** Sends the body and wipes it afterwards (it may be a password). */
+    static void send(HttpExchange exchange, int status, String contentType, byte[] body) throws IOException {
+        try {
+            sendPublic(exchange, status, contentType, body);
+        } finally {
+            Arrays.fill(body, (byte) 0);
+        }
+    }
+
+    /** Sends a body that is not secret and stays in use (e.g. a cached static file). */
+    static void sendPublic(HttpExchange exchange, int status, String contentType, byte[] body) throws IOException {
+        Headers headers = exchange.getResponseHeaders();
+        securityHeaders(headers);
+        headers.set("Content-Type", contentType);
+        exchange.sendResponseHeaders(status, body.length == 0 ? -1 : body.length);
+        if (body.length > 0) {
+            try (OutputStream out = exchange.getResponseBody()) {
+                out.write(body);
+            }
+        }
+        exchange.close();
+    }
+
+    /**
+     * Rejects bodies of the wrong type with 415. Not a CSRF defence (the session token is),
+     * but it keeps the API strict.
+     */
+    static void requireContentType(HttpExchange exchange, String expected) {
+        String actual = exchange.getRequestHeaders().getFirst("Content-Type");
+        String mediaType = actual == null ? "" : actual.split(";", 2)[0].strip().toLowerCase(java.util.Locale.ROOT);
+        if (!mediaType.equals(expected)) {
+            throw new UnsupportedMediaTypeException(expected);
+        }
+    }
+
+    static final class UnsupportedMediaTypeException extends RuntimeException {
+        UnsupportedMediaTypeException(String expected) {
+            super("Content-Type must be " + expected);
+        }
+    }
+
+    static void securityHeaders(Headers headers) {
+        headers.set("Cache-Control", "no-store");
+        headers.set("X-Content-Type-Options", "nosniff");
+        headers.set("Referrer-Policy", "no-referrer");
+        headers.set("Cross-Origin-Opener-Policy", "same-origin");
+        headers.set("Cross-Origin-Resource-Policy", "same-origin");
+        headers.set("X-Frame-Options", "DENY");
+    }
+}

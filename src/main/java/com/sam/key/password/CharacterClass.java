@@ -1,5 +1,10 @@
 package com.sam.key.password;
 
+import java.util.Arrays;
+import java.util.EnumSet;
+import java.util.Locale;
+import java.util.Set;
+
 /**
  * Character classes a password can be built from.
  * <p>
@@ -45,5 +50,32 @@ public enum CharacterClass {
 
     public boolean contains(char c) {
         return characters.indexOf(c) >= 0;
+    }
+
+    /**
+     * Parses shortcuts such as "luds" (case-insensitive, any order).
+     *
+     * @throws IllegalArgumentException for unknown letters
+     */
+    public static Set<CharacterClass> parse(String shortcuts) {
+        Set<CharacterClass> classes = EnumSet.noneOf(CharacterClass.class);
+        for (char c : shortcuts.toLowerCase(Locale.ROOT).toCharArray()) {
+            classes.add(Arrays.stream(values())
+                    .filter(characterClass -> characterClass.shortcut == c)
+                    .findFirst()
+                    .orElseThrow(() -> new IllegalArgumentException("Unknown character class '" + c + "'")));
+        }
+        return classes;
+    }
+
+    /** The shortcuts of the given classes in declaration order, e.g. "luds". */
+    public static String shortcuts(Set<CharacterClass> classes) {
+        StringBuilder result = new StringBuilder();
+        for (CharacterClass characterClass : values()) {
+            if (classes.contains(characterClass)) {
+                result.append(characterClass.shortcut);
+            }
+        }
+        return result.toString();
     }
 }
