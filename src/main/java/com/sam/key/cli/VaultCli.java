@@ -73,8 +73,8 @@ public final class VaultCli {
     private final Terminal terminal;
     private final VaultService vault;
     private final SecureRandom random;
-    /** name of the vault, typed to confirm an export */
-    private final String vaultName;
+    /** name of the vault (typed to confirm an export) and how to select it, for hints */
+    private final VaultHint hint;
     /** the clipboard for --copy, looked up only when needed */
     private final Supplier<Clipboard> clipboard;
     private final Duration clipboardClearAfter;
@@ -86,15 +86,19 @@ public final class VaultCli {
     }
 
     public VaultCli(Terminal terminal, VaultService vault, SecureRandom random, String vaultName) {
-        this(terminal, vault, random, vaultName, SystemClipboard::detect, ClipboardCopy.CLEAR_AFTER);
+        this(terminal, vault, random, VaultHint.named(vaultName));
     }
 
-    VaultCli(Terminal terminal, VaultService vault, SecureRandom random, String vaultName,
+    public VaultCli(Terminal terminal, VaultService vault, SecureRandom random, VaultHint hint) {
+        this(terminal, vault, random, hint, SystemClipboard::detect, ClipboardCopy.CLEAR_AFTER);
+    }
+
+    VaultCli(Terminal terminal, VaultService vault, SecureRandom random, VaultHint hint,
              Supplier<Clipboard> clipboard, Duration clipboardClearAfter) {
         this.terminal = terminal;
         this.vault = vault;
         this.random = random;
-        this.vaultName = vaultName;
+        this.hint = hint;
         this.clipboard = clipboard;
         this.clipboardClearAfter = clipboardClearAfter;
     }
@@ -153,7 +157,7 @@ public final class VaultCli {
             vault.create(master, keyFile);
         }
         terminal.info("Vault created" + (keyFilePath == null ? "." : ", protected with the key file " + keyFilePath + "."));
-        terminal.info("Add an entry with: spm add <site> --user <name>");
+        terminal.info("Add an entry with: spm add <site> --user <name>" + hint.option());
     }
 
     private void list(String search) throws WrongMasterException, WrongKeyFileException {
@@ -165,11 +169,12 @@ public final class VaultCli {
         }
         int siteWidth = Math.max(4, entries.stream().mapToInt(e -> e.draft().site().length()).max().orElse(0));
         int userWidth = Math.max(8, entries.stream().mapToInt(e -> e.draft().username().length()).max().orElse(0));
+        // data is printed through Printable: a site name must never send escape sequences to the terminal
         String format = "%-" + siteWidth + "s  %-" + userWidth + "s  %-9s  %-22s  %s";
         terminal.info(String.format(format, "SITE", "USERNAME", "KIND", "PASSWORD", "UPDATED"));
         for (Entry entry : entries) {
             boolean stored = entry.kind() == Entry.Kind.STORED;
-            terminal.info(String.format(format, entry.draft().site(), entry.draft().username(),
+            terminal.info(String.format(format, Printable.of(entry.draft().site()), Printable.of(entry.draft().username()),
                     stored ? "saved" : "generated", stored ? "-" : summary(entry.token().policy()),
                     DATE.format(entry.updated())));
         }
@@ -190,7 +195,7 @@ public final class VaultCli {
                     : "This entry has " + entry.history().size() + " previous password(s): --previous 1 to "
                     + entry.history().size() + ".");
         }
-        terminal.info(entry.draft().site() + (entry.draft().username().isEmpty() ? "" : "  ·  " + entry.draft().username()));
+        terminal.info(siteAndUser(entry.draft().site(), entry.draft().username()));
         String label = previous == 0 ? "Password" : "Previous password " + previous;
         ClipboardCopy copied = null;
         try (Password password = previous == 0 ? vault.password(entry.id()) : vault.previousPassword(entry.id(), previous - 1)) {
@@ -204,8 +209,12 @@ public final class VaultCli {
             vault.lock(); // nothing else is needed while waiting
             terminal.info(label + " copied to the clipboard. It is cleared in " + clipboardClearAfter.toSeconds()
                     + " s if it still holds it - keep this running until then.");
-            terminal.info(copied.clearAfter(clipboardClearAfter) ? "Clipboard cleared."
-                    : "The clipboard has changed meanwhile - left as it is.");
+            terminal.info(switch (copied.clearAfter(clipboardClearAfter)) {
+                case CLEARED -> "Clipboard cleared.";
+                case CHANGED -> "The clipboard has changed meanwhile - left as it is.";
+                case CLEARED_UNVERIFIED -> "Clipboard cleared without checking it first: it could not be read back, so"
+                        + " something you copied meanwhile is gone as well.";
+            });
         }
     }
 
@@ -371,7 +380,7 @@ public final class VaultCli {
                 if (args.flag("--dry-run")) {
                     for (int i = 0; i < plan.count(); i++) {
                         ImportedLogin login = plan.logins().get(i);
-                        terminal.info("  " + login.site() + (login.username().isEmpty() ? "" : "  ·  " + login.username())
+                        terminal.info("  " + siteAndUser(login.site(), login.username())
                                 + (plan.isDuplicate(i) ? "  (duplicate" + (mode == DuplicateMode.SKIP ? ", skipped)" : ")") : ""));
                     }
                     terminal.info("Dry run: " + toImport + " entr" + (toImport == 1 ? "y" : "ies") + " would be imported. Nothing changed.");
@@ -421,9 +430,9 @@ public final class VaultCli {
         if (Files.exists(file, LinkOption.NOFOLLOW_LINKS)) {
             throw new IllegalArgumentException("The file " + file + " exists already; an export never overwrites a file.");
         }
-        terminal.warning("The export contains ALL passwords of the vault \"" + vaultName + "\" in plain text.");
+        terminal.warning("The export contains ALL passwords of the vault \"" + hint.name() + "\" in plain text.");
         terminal.warning("Anyone who can read the file can use them. Import it where you need it and delete it right away.");
-        if (!args.flag("--yes") && !terminal.readLine("Type the vault name (" + vaultName + ") to export:").equals(vaultName)) {
+        if (!args.flag("--yes") && !terminal.readLine("Type the vault name (" + hint.name() + ") to export:").equals(hint.name())) {
             terminal.info("Nothing exported.");
             return;
         }
@@ -447,7 +456,7 @@ public final class VaultCli {
      */
     private void changeMaster() throws WrongMasterException, WrongKeyFileException {
         if (vault.state() == VaultService.State.UNINITIALIZED) {
-            throw new IllegalStateException("There is no vault yet. Create one with: spm init");
+            throw new IllegalStateException(hint.noVaultMessage());
         }
         try (Secret current = unlockWithMaster("Current master passphrase:");
              KeyFile keyFile = vault.requiresKeyFile() ? KeyFile.read(keyFilePath) : null) {
@@ -470,7 +479,7 @@ public final class VaultCli {
         switch (action) {
             case "" -> {
                 if (vault.state() == VaultService.State.UNINITIALIZED) {
-                    throw new IllegalStateException("There is no vault yet. Create one with: spm init");
+                    throw new IllegalStateException(hint.noVaultMessage());
                 }
                 terminal.info(vault.requiresKeyFile()
                         ? "This vault is protected with a key file. Open it with --keyfile <file>."
@@ -518,7 +527,7 @@ public final class VaultCli {
 
     private void unlock(String prompt) throws WrongMasterException, WrongKeyFileException {
         switch (vault.state()) {
-            case UNINITIALIZED -> throw new IllegalStateException("There is no vault yet. Create one with: spm init");
+            case UNINITIALIZED -> throw new IllegalStateException(hint.noVaultMessage());
             case UNLOCKED -> {
                 return;
             }
@@ -541,7 +550,7 @@ public final class VaultCli {
      */
     private Secret unlockWithMaster(String prompt) throws WrongMasterException, WrongKeyFileException {
         if (vault.state() == VaultService.State.UNINITIALIZED) {
-            throw new IllegalStateException("There is no vault yet. Create one with: spm init");
+            throw new IllegalStateException(hint.noVaultMessage());
         }
         if (vault.requiresKeyFile() && keyFilePath == null) {
             throw new KeyFileRequiredException();
@@ -594,8 +603,10 @@ public final class VaultCli {
         }
         for (int i = 0; i < candidates.size(); i++) {
             Entry e = candidates.get(i);
-            terminal.info(String.format("%2d  %s%s", i + 1, e.draft().site(),
-                    e.draft().username().isEmpty() ? "" : "  ·  " + e.draft().username()));
+            // kind, password and date tell otherwise identical lines apart
+            terminal.info(String.format("%2d  %s   %s, updated %s", i + 1, siteAndUser(e.draft().site(), e.draft().username()),
+                    e.kind() == Entry.Kind.STORED ? "saved password" : "generated " + summary(e.token().policy()),
+                    DATE.format(e.updated())));
         }
         String answer = terminal.readLine("Choose [1-" + candidates.size() + "]:");
         try {
@@ -603,6 +614,11 @@ public final class VaultCli {
         } catch (NumberFormatException | IndexOutOfBoundsException e) {
             throw new IllegalArgumentException("Please choose a number between 1 and " + candidates.size() + ".", e);
         }
+    }
+
+    /** "site  ·  username" of data, safe to print (see {@link Printable}). */
+    private static String siteAndUser(String site, String username) {
+        return Printable.of(site) + (username.isEmpty() ? "" : "  ·  " + Printable.of(username));
     }
 
     private static String requireSearch(Arguments args) {

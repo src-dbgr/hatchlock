@@ -38,9 +38,11 @@ public final class CsvReader implements AutoCloseable {
     public static final int MAX_RECORD_CHARS = 128 * 1024;
 
     private final List<CsvRow> rows;
+    private final char delimiter;
 
-    private CsvReader(List<CsvRow> rows) {
+    private CsvReader(List<CsvRow> rows, char delimiter) {
         this.rows = rows;
+        this.delimiter = delimiter;
     }
 
     /** Parses the whole input; the caller keeps ownership of (and wipes) {@code utf8}. */
@@ -57,10 +59,16 @@ public final class CsvReader implements AutoCloseable {
             throw new IllegalArgumentException("CSV file is not valid UTF-8 (line " + lineAt(utf8, offset + e.offset()) + ")");
         }
         try {
-            return new CsvReader(new Parser(text, text.length, delimiterOf(text)).parse());
+            char delimiter = delimiterOf(text);
+            return new CsvReader(new Parser(text, text.length, delimiter).parse(), delimiter);
         } finally {
             Arrays.fill(text, '\0');
         }
+    }
+
+    /** The delimiter of the file: a comma or a semicolon. */
+    public char delimiter() {
+        return delimiter;
     }
 
     /** All records in file order, including the header. Fields are shared, not copied. */

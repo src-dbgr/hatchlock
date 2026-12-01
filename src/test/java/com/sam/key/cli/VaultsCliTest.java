@@ -53,10 +53,23 @@ class VaultsCliTest {
     }
 
     @Test
+    void anUnfinishedTransactionIsExplained() throws Exception {
+        createVault("work");
+        Files.writeString(dir.resolve("work.db-journal"), "hot");
+        ScriptedTerminal terminal = new ScriptedTerminal();
+        assertEquals(VaultCli.FAILED, new VaultsCli(terminal, new VaultDirectory(dir), false)
+                .run(Arguments.parse(new String[]{"vaults", "rename", "work", "job"})));
+        assertEquals("The vault \"work\" has an unfinished transaction (it was interrupted, e.g. by a crash). "
+                + "Open and unlock it once so that it is completed, then try again.", terminal.errors.getFirst());
+        assertTrue(Files.exists(dir.resolve("work.db")), "not moved");
+    }
+
+    @Test
     void renamesAVault() {
         createVault("work");
         createVault("vault");
-        assertTrue(vaults("rename work job").output.getFirst().startsWith("Renamed work to job."));
+        assertEquals("Renamed work to job. Open it with --vault " + dir.toAbsolutePath().normalize().resolve("job.db") + ".",
+                vaults("rename work job").output.getFirst(), "outside the default folder the hint needs the path");
         assertTrue(Files.exists(dir.resolve("job.db")));
         assertFalse(Files.exists(dir.resolve("work.db")));
         assertEquals("There is no vault named work", vaults("rename work x").errors.getFirst());

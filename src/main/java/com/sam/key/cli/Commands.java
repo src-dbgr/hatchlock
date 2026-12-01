@@ -15,6 +15,13 @@ import java.util.stream.Stream;
  */
 public final class Commands {
 
+    /** Required arguments of a command. */
+    private record Needs(String what, int minimum) {
+    }
+
+    private static final Needs NOTHING = new Needs(null, 0);
+    private static final Needs SEARCH = new Needs("a search term, e.g. github", 1);
+
     /** Selects and opens the vault; every command that works on a vault takes them. */
     private static final Set<String> VAULT = Set.of("--vault", "--keyfile");
 
@@ -24,8 +31,10 @@ public final class Commands {
      * @param name    as typed, "" for the web app
      * @param options the options it takes besides {@code --help}
      * @param usage   its help text
+     * @param needs   what its arguments must contain, e.g. "a search term"; null if they are optional
+     * @param minimum the least number of arguments
      */
-    public record Command(String name, Set<String> options, String usage) {
+    public record Command(String name, Set<String> options, String usage, String needs, int minimum) {
     }
 
     private static final Map<String, Command> COMMANDS = Stream.of(
@@ -41,7 +50,7 @@ public final class Commands {
                     spm list [<word> ...]
                       Lists the entries, or those that contain all the words (site, username, URL
                       or notes, ignoring case)."""),
-            vaultCommand("get", Set.of("--show", "--copy", "--previous"), """
+            vaultCommand("get", SEARCH, Set.of("--show", "--copy", "--previous"), """
                     spm get <search> [--show | --copy] [--previous <n>]
                       Shows the password of an entry, masked: select it to see it.
                       --show          print it in plain text
@@ -60,22 +69,22 @@ public final class Commands {
                       --show            print the new password in plain text
                       --yes             add it even if the vault has an entry for the same site
                                         and username, without asking"""),
-            vaultCommand("set-password", Set.of(), """
+            vaultCommand("set-password", SEARCH, Set.of(), """
                     spm set-password <search>
                       Replaces a saved password (asked twice). The old one becomes previous password 1."""),
-            vaultCommand("rotate", Set.of("--length", "--classes", "--show", "--yes"), """
+            vaultCommand("rotate", SEARCH, Set.of("--length", "--classes", "--show", "--yes"), """
                     spm rotate <search> [--length <n>] [--classes <luds>] [--show] [--yes]
                       New generated password; the old one becomes previous password 1. Keeps the
                       length and characters unless given. A saved password becomes a generated one.
                       --yes   do not ask for confirmation"""),
-            vaultCommand("rm", Set.of("--yes"), """
+            vaultCommand("rm", SEARCH, Set.of("--yes"), """
                     spm rm <search> [--yes]
                       Deletes an entry with all its passwords.
                       --yes   do not ask for confirmation"""),
-            vaultCommand("import", Set.of("--user", "--url", "--notes"), """
+            vaultCommand("import", new Needs("a site and a token", 2), Set.of("--user", "--url", "--notes"), """
                     spm import <site> <token> [--user <name>] [--url <url>] [--notes <text>]
                       New entry for an existing spm1: token, e.g. one from spm token."""),
-            vaultCommand("import-csv", Set.of("--dry-run", "--duplicates", "--yes"), """
+            vaultCommand("import-csv", new Needs("the CSV file", 1), Set.of("--dry-run", "--duplicates", "--yes"), """
                     spm import-csv <file> [--dry-run] [--duplicates skip|add] [--yes]
                       Imports a CSV export of another password manager (Bitwarden, 1Password,
                       Chrome/Edge/Brave, Firefox, or a spreadsheet with name/url, username and
@@ -84,7 +93,7 @@ public final class Commands {
                       --duplicates skip|add  logins with the site and username of an existing
                                              entry (default: skip)
                       --yes                  do not ask for confirmation"""),
-            vaultCommand("export-csv", Set.of("--yes"), """
+            vaultCommand("export-csv", new Needs("the file to write", 1), Set.of("--yes"), """
                     spm export-csv <file> [--yes]
                       Writes ALL entries with their passwords in plain text (Bitwarden CSV,
                       readable only by you, never overwrites a file).
@@ -119,12 +128,17 @@ public final class Commands {
     }
 
     private static Command command(String name, Set<String> options, String usage) {
-        return new Command(name, options, usage);
+        return new Command(name, options, usage, null, 0);
     }
 
     private static Command vaultCommand(String name, Set<String> options, String usage) {
+        return vaultCommand(name, NOTHING, options, usage);
+    }
+
+    private static Command vaultCommand(String name, Needs needs, Set<String> options, String usage) {
         return new Command(name, Stream.concat(options.stream(), VAULT.stream()).collect(Collectors.toUnmodifiableSet()),
-                usage + "\n  --vault <name>   another vault (default: vault); --keyfile <file>  its key file");
+                usage + "\n  --vault <name>   another vault (default: vault); --keyfile <file>  its key file",
+                needs.what(), needs.minimum());
     }
 
     public static Optional<Command> find(String name) {
@@ -134,8 +148,9 @@ public final class Commands {
     /**
      * Checks that every given option belongs to the command.
      *
-     * @throws IllegalArgumentException for an unknown command or an option the command does not
-     *                                  take; the message names it and shows the command's usage
+     * @throws IllegalArgumentException for an unknown command, an option the command does not
+     *                                  take or missing arguments (before the vault is opened); the
+     *                                  message names it and shows the command's usage
      */
     public static Command check(Arguments args) {
         Command command = find(args.command()).orElseThrow(() -> new IllegalArgumentException(
@@ -147,6 +162,10 @@ public final class Commands {
             String name = command.name().isEmpty() ? "spm (the browser app)" : "spm " + command.name();
             throw new IllegalArgumentException(String.join(", ", foreign)
                     + (foreign.size() == 1 ? " does" : " do") + " not apply to " + name + ".\n\n" + command.usage());
+        }
+        if (args.positional().size() < command.minimum() && !args.flag("--help")) {
+            throw new IllegalArgumentException("spm " + command.name() + " needs " + command.needs() + ".\n\n"
+                    + command.usage());
         }
         return command;
     }

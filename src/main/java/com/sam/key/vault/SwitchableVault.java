@@ -10,6 +10,7 @@ import com.sam.key.token.Token;
 
 import java.nio.file.Path;
 import java.security.SecureRandom;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
@@ -53,7 +54,7 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
 
     /** All existing vaults, plus the current one if it has not been created yet. */
     public synchronized List<String> names() {
-        List<String> names = new java.util.ArrayList<>(directory.names());
+        List<String> names = new ArrayList<>(directory.names());
         if (!names.contains(currentName)) {
             names.add(currentName);
             names.sort(null);

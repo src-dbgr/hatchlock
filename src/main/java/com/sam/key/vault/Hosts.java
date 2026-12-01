@@ -1,4 +1,4 @@
-package com.sam.key.importer;
+package com.sam.key.vault;
 
 import java.util.Locale;
 
@@ -8,13 +8,13 @@ import java.util.Locale;
  * {@code example.com/login} both give {@code example.com}, {@code android://hash@com.app/}
  * gives {@code com.app}.
  */
-final class Hosts {
+public final class Hosts {
 
     private Hosts() {
     }
 
     /** Lower-case host without a leading {@code www.}, or "" if there is none. */
-    static String siteOf(String url) {
+    public static String siteOf(String url) {
         String s = url.strip();
         int scheme = s.indexOf("://");
         if (scheme >= 0) {

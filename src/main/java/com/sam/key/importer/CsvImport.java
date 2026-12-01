@@ -77,10 +77,10 @@ public final class CsvImport {
             if (rows.isEmpty()) {
                 throw new IllegalArgumentException("CSV file is empty");
             }
-            ColumnMapping columns = FormatDetector.detect(HeaderColumns.of(rows.getFirst()));
+            ColumnMapping columns = FormatDetector.detect(HeaderColumns.of(rows.getFirst()), reader.delimiter());
             List<String> warnings = new ArrayList<>();
             List<ImportedLogin> logins = new ArrayList<>();
-            LoginMapper mapper = new LoginMapper(columns, warnings);
+            LoginMapper mapper = new LoginMapper(columns, rows.getFirst().size(), warnings);
             int skipped = 0;
             try {
                 for (CsvRow row : rows.subList(1, rows.size())) {

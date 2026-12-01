@@ -66,6 +66,29 @@ class ImportPlanTest {
         }
     }
 
+    /** The same login under another name: same username and the URL host is the entry's site or URL host. */
+    @Test
+    void aLoginForTheHostOfAnEntryIsADuplicate() {
+        SqliteVault vault = vault();
+        vault.add(new EntryDraft("Work Git", "https://git.example.org/login", "sam", ""), PasswordPolicy.DEFAULT);
+        String csv = """
+                name,url,username,password
+                GitHub login,https://www.GitHub.com/session,x,a
+                git,https://git.example.org/,SAM,b
+                git,https://git.example.org/,other,c
+                GitHub login,,x,d
+                """;
+        try (ImportPlan plan = CsvImport.plan(csv.getBytes(UTF_8), vault.entries(), DuplicateMode.SKIP)) {
+            assertTrue(plan.isDuplicate(0), "the host is the site of github.com/x");
+            assertTrue(plan.isDuplicate(1), "the host is the URL host of Work Git/sam");
+            assertFalse(plan.isDuplicate(2), "another username");
+            assertFalse(plan.isDuplicate(3), "no URL, another site");
+            ImportReport report = plan.importInto(vault);
+            assertEquals(2, report.imported(), "the vault applies the same rule");
+            assertEquals(2, report.duplicatesSkipped());
+        }
+    }
+
     @Test
     void importIntoIsOneCallWithAddMode() {
         SqliteVault vault = vault();

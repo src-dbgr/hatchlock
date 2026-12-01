@@ -19,7 +19,8 @@ public final class Arguments {
     static final Set<String> VALUE_OPTIONS = Set.of("--vault", "--keyfile", "--user", "--url", "--notes", "--length", "--classes",
             "--previous", "--duplicates");
     /** Options without a value. */
-    static final Set<String> FLAGS = Set.of("--show", "--copy", "--yes", "--no-browser", "--help", "--stored", "--dry-run");
+    static final Set<String> FLAGS = Set.of("--show", "--copy", "--yes", "--no-browser", "--help", "--stored", "--dry-run",
+            "--version");
 
     private final String command;
     private final List<String> positional;

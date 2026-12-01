@@ -52,6 +52,13 @@ final class Version4Vaults {
      */
     static Secret write(Path file, KeyDerivationFunction kdf, Secret dataKeyMaster, Secret kekMaster, KeyFile keyFile,
                         byte[] salt, KdfParameters parameters, List<V4Entry> entries, SecureRandom random) throws Exception {
+        return write(file, kdf, dataKeyMaster, kekMaster, keyFile, salt, parameters, entries, 0, random);
+    }
+
+    /** @param staleKeys keys in the keyring that no token needs (any more) */
+    static Secret write(Path file, KeyDerivationFunction kdf, Secret dataKeyMaster, Secret kekMaster, KeyFile keyFile,
+                        byte[] salt, KdfParameters parameters, List<V4Entry> entries, int staleKeys, SecureRandom random)
+            throws Exception {
         Secret dataKey = kdf.deriveKey(dataKeyMaster, salt, parameters);
         byte[] kekSalt = new byte[Token.SALT_LENGTH];
         random.nextBytes(kekSalt);
@@ -81,6 +88,13 @@ final class Version4Vaults {
                 }
                 write.insertedEntries.put(entry.id().toString(), RecordCipher.seal(rk,
                         entry.id().toString().getBytes(US_ASCII), EntryCodec.encode(stored(entry, rk, write, random)), random));
+            }
+            for (int i = 0; i < staleKeys; i++) {
+                byte[] staleSalt = new byte[Token.SALT_LENGTH];
+                random.nextBytes(staleSalt);
+                try (Secret key = kdf.deriveKey(dataKeyMaster, staleSalt, KdfParameters.MINIMUM)) {
+                    keys = Keyring.append(keys, KeyId.of(staleSalt, KdfParameters.MINIMUM), key);
+                }
             }
             write.keyring = Keyring.seal(rk, keys, random);
             Manifest manifest = Manifest.of(7, metadata.headerDigest(), write.keyring, write.insertedEntries,

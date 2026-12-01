@@ -27,6 +27,9 @@ import static java.nio.charset.StandardCharsets.UTF_8;
  * Secrets never pass through buffered JDK readers or writers, whose buffers cannot
  * be wiped: stdin is read byte by byte into arrays owned by this class, and
  * passwords are written byte by byte to the stdout file descriptor.
+ * <p>
+ * Everything printed passes {@link Printable}: text from the vault or a file can never send
+ * escape sequences to the terminal; only this class's own colours do.
  */
 public final class ConsoleTerminal implements Terminal {
 
@@ -146,7 +149,7 @@ public final class ConsoleTerminal implements Terminal {
 
     @Override
     public void info(String message) {
-        out.println(message);
+        out.println(Printable.keepingLineBreaks(message));
     }
 
     @Override
@@ -165,9 +168,15 @@ public final class ConsoleTerminal implements Terminal {
             warning("This terminal cannot mask output - the password is shown in plain text.");
         }
         String style = !colors ? "" : masked ? HIDDEN : MAGENTA;
-        out.print(label + " " + style);
+        out.print(Printable.of(label) + " " + style);
         out.flush();
-        byte[] bytes = Secret.encodeUtf8(value);
+        char[] printable = value.clone(); // a saved password may contain anything
+        for (int i = 0; i < printable.length; i++) {
+            if (Printable.isControl(printable[i])) {
+                printable[i] = Printable.PLACEHOLDER;
+            }
+        }
+        byte[] bytes = Secret.encodeUtf8(printable);
         try {
             rawOut.write(bytes);
             rawOut.flush();
@@ -175,11 +184,13 @@ public final class ConsoleTerminal implements Terminal {
             throw new UncheckedIOException(e);
         } finally {
             Arrays.fill(bytes, (byte) 0);
+            Arrays.fill(printable, '\0');
         }
         out.println(colors ? RESET : "");
     }
 
     private String colored(String color, String text) {
-        return colors ? color + text + RESET : text;
+        String printable = Printable.keepingLineBreaks(text);
+        return colors ? color + printable + RESET : printable;
     }
 }

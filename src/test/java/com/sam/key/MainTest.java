@@ -41,6 +41,27 @@ class MainTest {
     }
 
     @Test
+    void handOffNoteSaysPlainlyWhatToDo(@org.junit.jupiter.api.io.TempDir Path dir) throws Exception {
+        VaultDirectory directory = new VaultDirectory(dir);
+        java.nio.file.Files.createFile(directory.fileOf("work"));
+        VaultDirectory.Location work = new VaultDirectory.Location(directory, "work");
+        VaultDirectory.Location missing = new VaultDirectory.Location(directory, "job");
+
+        assertTrue(Main.handOffNote("work", work, true).isEmpty(), "the wanted vault is open");
+        assertTrue(Main.handOffNote("vault", work, false).isEmpty(), "no vault asked for");
+        assertEquals("It has the vault \"vault\" open. To use \"work\", choose it in the vault menu at the top of the app.",
+                Main.handOffNote("vault", work, true).orElseThrow());
+        assertEquals("It has the vault \"vault\" open. There is no vault \"job\" yet; to create it, choose \"New vault\""
+                + " in the vault menu at the top of the app.", Main.handOffNote("vault", missing, true).orElseThrow());
+        assertTrue(Main.handOffNote(null, work, true).orElseThrow().startsWith("It may have another vault open."));
+    }
+
+    @Test
+    void theVersionComesFromTheBuild() {
+        assertTrue(Main.version().matches("\\d+\\.\\d+\\.\\d+.*"), Main.version());
+    }
+
+    @Test
     void theOverviewMentionsEveryOption() {
         for (String option : java.util.List.of("--no-browser", "--show", "--copy", "--previous", "--user", "--url", "--notes",
                 "--length", "--classes", "--stored", "--yes", "--dry-run", "--duplicates", "--keyfile", "--vault")) {

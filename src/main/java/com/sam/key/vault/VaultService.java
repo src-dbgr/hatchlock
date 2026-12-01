@@ -133,14 +133,14 @@ public interface VaultService {
     /**
      * Existing entries for the same account as {@code site} and {@code username} (see
      * {@link AccountKey}: trimmed, case-insensitive), so that a client can warn before adding
-     * a duplicate. The CSV import uses the same rule.
+     * a duplicate. The CSV import uses this rule and one more ({@link ImportDuplicates}).
      */
     List<Entry> duplicatesOf(String site, String username);
 
     /**
      * Creates STORED entries for all items in one transaction: either all are stored or none
      * (an invalid item, e.g. an empty password, fails the whole batch before anything is
-     * written). Duplicates ({@link AccountKey}) of entries already in the vault are skipped
+     * written). Duplicates ({@link ImportDuplicates}) of entries already in the vault are skipped
      * or added according to {@code mode}, decided in the same transaction. Two equal items of
      * one batch are not duplicates of each other. The caller closes the items.
      *

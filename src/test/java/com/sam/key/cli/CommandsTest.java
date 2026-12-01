@@ -36,6 +36,20 @@ class CommandsTest {
     }
 
     @Test
+    void missingArgumentsAreReportedBeforeTheVaultIsOpened() {
+        for (String command : List.of("get", "rotate", "rm", "set-password")) {
+            String message = error(command);
+            assertTrue(message.startsWith("spm " + command + " needs a search term, e.g. github."), message);
+        }
+        assertTrue(error("import github.com").startsWith("spm import needs a site and a token."));
+        assertTrue(error("import-csv").startsWith("spm import-csv needs the CSV file."));
+        assertTrue(error("export-csv --yes").startsWith("spm export-csv needs the file to write."));
+        assertDoesNotThrow(() -> check("get github"));
+        assertDoesNotThrow(() -> check("add"), "add asks for the site");
+        assertDoesNotThrow(() -> check("list"));
+    }
+
+    @Test
     void helpIsAlwaysAllowed() {
         for (String command : List.of("get --help", "token --help", "vaults --help", "--help")) {
             assertDoesNotThrow(() -> check(command), command);

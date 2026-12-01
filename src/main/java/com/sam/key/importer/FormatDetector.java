@@ -3,7 +3,8 @@ package com.sam.key.importer;
 /**
  * Recognises the exporting password manager from the header row. Names are compared
  * case-insensitively after trimming; column order does not matter. Formats are tried
- * from the most to the least specific.
+ * from the most to the least specific. Every known password manager and browser exports with
+ * commas, so a semicolon-separated file (a spreadsheet) is always a generic CSV.
  */
 final class FormatDetector {
 
@@ -27,7 +28,10 @@ final class FormatDetector {
      * @throws IllegalArgumentException if no format fits; the message never repeats header
      *                                  cells, in case the first row is data rather than a header
      */
-    static ColumnMapping detect(HeaderColumns header) {
+    static ColumnMapping detect(HeaderColumns header, char delimiter) {
+        if (delimiter != ',') {
+            return generic(header);
+        }
         if (isBitwarden(header)) {
             return bitwarden(header);
         }
@@ -40,12 +44,7 @@ final class FormatDetector {
         if (isChromium(header)) {
             return chromium(header);
         }
-        if (header.indexOf(PASSWORD_SYNONYMS) >= 0
-                && (header.indexOf(SITE_SYNONYMS) >= 0 || header.indexOf(URL_SYNONYMS) >= 0)) {
-            return generic(header);
-        }
-        throw new IllegalArgumentException("Unrecognised CSV format: the first line must be a header with a "
-                + "password column and a name, title, site, URL or website column");
+        return generic(header);
     }
 
     /**
@@ -116,6 +115,10 @@ final class FormatDetector {
      * Where several synonyms are present, the first in these lists wins.
      */
     private static ColumnMapping generic(HeaderColumns h) {
+        if (h.indexOf(PASSWORD_SYNONYMS) < 0 || h.indexOf(SITE_SYNONYMS) < 0 && h.indexOf(URL_SYNONYMS) < 0) {
+            throw new IllegalArgumentException("Unrecognised CSV format: the first line must be a header with a "
+                    + "password column and a name, title, site, URL or website column");
+        }
         return new ColumnMapping(GENERIC, h.indexOf(SITE_SYNONYMS), h.indexOf(URL_SYNONYMS),
                 h.indexOf(USERNAME_SYNONYMS), h.indexOf(PASSWORD_SYNONYMS), h.indexOf(NOTES_SYNONYMS),
                 h.indexOf("otpauth", "login_totp"), -1, -1, false);

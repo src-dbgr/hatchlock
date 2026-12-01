@@ -284,6 +284,33 @@ class SqliteVaultTest {
         assertEquals(callsAfterCreate + 2, kdf.calls(), "only the test's own derivations ran the KDF");
     }
 
+    /** One place in the keyring stays free for a re-key; keys nobody needs any more make room. */
+    @Test
+    void theKeyringKeepsRoomForAReKey() throws Exception {
+        SqliteVault vault = createdVault();
+        List<Entry> imported = new ArrayList<>();
+        try (Secret master = master(MASTER)) {
+            for (int i = 0; i < Keyring.MAX_IMPORTED_KEYS; i++) {
+                imported.add(vault.importToken(draft("site" + i, ""), foreignToken(), master));
+            }
+            IllegalStateException full = assertThrows(IllegalStateException.class,
+                    () -> vault.importToken(draft("one.too.many", ""), foreignToken(), master));
+            assertTrue(full.getMessage().contains(Keyring.MAX_IMPORTED_KEYS + " different tokens made outside"),
+                    full.getMessage());
+
+            vault.delete(imported.getFirst().id()); // its key is no longer needed
+            assertNotNull(vault.importToken(draft("fits.again", ""), foreignToken(), master));
+        }
+        assertEquals(Keyring.MAX_IMPORTED_KEYS, vault.entries().size());
+        vault.close();
+    }
+
+    private Token foreignToken() {
+        byte[] salt = new byte[Token.SALT_LENGTH];
+        random.nextBytes(salt);
+        return new Token(KdfParameters.MINIMUM, salt, new byte[Token.SEED_LENGTH], SHORT_POLICY);
+    }
+
     @Test
     void importedTokenWithAnotherSaltNeedsTheMasterOnceAndWorksAfterUnlock() throws Exception {
         PasswordManager manager = new PasswordManager(kdf, random);

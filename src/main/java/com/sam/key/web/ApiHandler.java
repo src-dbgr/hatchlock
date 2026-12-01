@@ -23,6 +23,7 @@ import com.sam.key.vault.KeyFileRequiredException;
 import com.sam.key.vault.MasterRequiredException;
 import com.sam.key.vault.NoKeyFileException;
 import com.sam.key.vault.SwitchableVault;
+import com.sam.key.vault.UnfinishedTransactionException;
 import com.sam.key.vault.VaultCorruptedException;
 import com.sam.key.vault.VaultDirectory;
 import com.sam.key.vault.VaultExistsException;
@@ -204,6 +205,8 @@ final class ApiHandler implements HttpHandler {
             Http.sendError(exchange, 404, "No such previous password");
         } catch (VaultCorruptedException e) {
             Http.sendError(exchange, 500, "The vault data failed its integrity check - it may have been tampered with");
+        } catch (UnfinishedTransactionException e) {
+            Http.sendError(exchange, 409, e.getMessage(), "UNFINISHED_TRANSACTION");
         } catch (VaultStorageException e) {
             Http.sendError(exchange, 500, "The vault database could not be accessed");
         } catch (IllegalArgumentException e) {
@@ -366,7 +369,6 @@ final class ApiHandler implements HttpHandler {
     private void backupVault(HttpExchange exchange) throws IOException {
         requireVaults();
         VaultNameDto request = Http.readJson(exchange, VaultNameDto.class);
-        VaultDirectory.requireValidName(request.name());
         Path file = vaults.backup(request.name(), vaults.directory().backupFolder());
         Http.sendJson(exchange, 200, new BackupDto(file.toString()));
     }
@@ -497,7 +499,6 @@ final class ApiHandler implements HttpHandler {
         CsvQuery query = CsvQuery.parse(exchange.getRequestURI().getRawQuery());
         byte[] csv = Http.readBody(exchange, CsvReader.MAX_INPUT_BYTES);
         try (ImportPlan plan = CsvImport.plan(csv, vault.entries(), query.duplicates())) {
-            Arrays.fill(csv, (byte) 0);
             if (query.preview()) {
                 List<CsvItemDto> items = new ArrayList<>(plan.count());
                 for (int i = 0; i < plan.count(); i++) {

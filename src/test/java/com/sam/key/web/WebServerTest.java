@@ -1,6 +1,7 @@
 package com.sam.key.web;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.sam.key.vault.VaultService.State;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -17,8 +18,11 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.security.SecureRandom;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static java.nio.charset.StandardCharsets.US_ASCII;
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -166,6 +170,9 @@ class WebServerTest {
         assertEquals(400, postJson("/api/entries", "{\"site\":\"\",\"policy\":{\"length\":20,\"classes\":\"luds\"}}").statusCode(), "site required");
         assertEquals(400, postJson("/api/entries", "{\"site\":\"x\",\"policy\":{\"length\":4,\"classes\":\"luds\"}}").statusCode(), "too short");
         assertEquals(400, postJson("/api/entries", "{\"site\":\"x\",\"policy\":{\"length\":20,\"classes\":\"q\"}}").statusCode(), "unknown class");
+        HttpResponse<String> literalNull = postJson("/api/entries", "null");
+        assertEquals(400, literalNull.statusCode(), "the JSON literal null");
+        assertTrue(literalNull.body().contains("Invalid request body"), literalNull.body());
         assertEquals(400, postJson("/api/entries", "{\"site\":\"x\",\"evil\":1,\"policy\":{\"length\":20,\"classes\":\"l\"}}").statusCode(), "unknown field");
         assertEquals(400, postJson("/api/entries", "not json").statusCode());
         assertEquals(413, postJson("/api/entries", "{\"site\":\"" + "x".repeat(70_000) + "\"}").statusCode());
@@ -215,7 +222,7 @@ class WebServerTest {
                 .header("Authorization", "Bearer " + token).header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(MASTER)).build(), HttpResponse.BodyHandlers.ofString());
         assertEquals(415, jsonPassphrase.statusCode());
-        assertEquals(com.sam.key.vault.VaultService.State.UNINITIALIZED, vault.state());
+        assertEquals(State.UNINITIALIZED, vault.state());
 
         unlock("/api/vault", null, MASTER);
         HttpResponse<String> textEntry = client.send(HttpRequest.newBuilder(URI.create(base + "/api/entries"))
@@ -684,6 +691,14 @@ class WebServerTest {
         }
         assertEquals(204, postJson("/api/vaults/rename", "{\"from\":\"other\",\"to\":\"free\"}").statusCode());
 
+        // an interrupted transaction: the file must not move without its journal
+        Files.writeString(dir.resolve("free.db-journal"), "hot");
+        HttpResponse<String> unfinished = postJson("/api/vaults/rename", "{\"from\":\"free\",\"to\":\"other\"}");
+        assertReason(unfinished, 409, "UNFINISHED_TRANSACTION");
+        assertTrue(json(unfinished).get("error").asText().contains("Open and unlock it once"), unfinished.body());
+        assertReason(postJson("/api/vaults/delete", "{\"name\":\"free\"}"), 409, "UNFINISHED_TRANSACTION");
+        Files.delete(dir.resolve("free.db-journal"));
+
         // another instance is creating a vault with this name right now
         try (com.sam.key.vault.SqliteVault creating = com.sam.key.vault.SqliteVault.open(
                 dir.resolve("fresh.db"), new com.sam.key.FastTestKdf(), new SecureRandom())) {
@@ -754,26 +769,26 @@ class WebServerTest {
                 throw new IllegalStateException(e);
             }
         }).get(5, TimeUnit.SECONDS), "server stops after quit");
-        assertEquals(com.sam.key.vault.VaultService.State.LOCKED, vault.state());
+        assertEquals(State.LOCKED, vault.state());
     }
 
     @Test
     void pingCountsAsActivity() throws Exception {
-        restart(WebServer.start(vault, new SecureRandom(), 2, "/web-test"));
+        AtomicLong clock = new AtomicLong();
+        restart(WebServer.start(vault, new SecureRandom(), 2, "/web-test", null, () -> false, clock::get));
         assertEquals(403, client.send(HttpRequest.newBuilder(URI.create(base + "/api/ping"))
                 .POST(HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString()).statusCode());
         unlock("/api/vault", null, MASTER);
-        long keepUntil = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(4_500);
-        while (System.nanoTime() < keepUntil) { // more than twice the idle time
+        for (int i = 0; i < 4; i++) { // twice the idle time in all
+            clock.addAndGet(TimeUnit.MILLISECONDS.toNanos(1_000));
             assertEquals(204, ping().statusCode());
-            assertEquals(com.sam.key.vault.VaultService.State.UNLOCKED, vault.state(), "pings keep it unlocked");
-            Thread.sleep(250);
+            clock.addAndGet(TimeUnit.MILLISECONDS.toNanos(1_000));
+            server.lockIfIdle();
+            assertEquals(State.UNLOCKED, vault.state(), "pings keep it unlocked");
         }
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8);
-        while (vault.state() == com.sam.key.vault.VaultService.State.UNLOCKED && System.nanoTime() < deadline) {
-            Thread.sleep(100);
-        }
-        assertEquals(com.sam.key.vault.VaultService.State.LOCKED, vault.state(), "locks once the pings stop");
+        clock.addAndGet(TimeUnit.MILLISECONDS.toNanos(1_100));
+        server.lockIfIdle();
+        assertEquals(State.LOCKED, vault.state(), "locks once the pings stop");
         assertEquals(204, ping().statusCode(), "also when locked");
     }
 
@@ -792,7 +807,7 @@ class WebServerTest {
         exceeded.set(true);
         HttpResponse<String> refused = get("/api/entries", true);
         assertEquals(503, refused.statusCode(), "no operation starts beyond the budget");
-        assertEquals(com.sam.key.vault.VaultService.State.LOCKED, vault.state());
+        assertEquals(State.LOCKED, vault.state());
         assertDoesNotThrow(() -> CompletableFuture.runAsync(() -> {
             try {
                 server.awaitStop();
@@ -812,17 +827,104 @@ class WebServerTest {
 
     @Test
     void locksAfterTheIdleTime() throws Exception {
-        server.close();
-        server = WebServer.start(vault, new SecureRandom(), 1, "/web-test");
-        token = server.launchUrl().substring(server.launchUrl().indexOf("#token=") + 7);
-        base = "http://127.0.0.1:" + server.port();
+        AtomicLong clock = new AtomicLong();
+        restart(WebServer.start(vault, new SecureRandom(), 1, "/web-test", null, () -> false, clock::get));
         unlock("/api/vault", null, MASTER);
-        assertEquals(com.sam.key.vault.VaultService.State.UNLOCKED, vault.state());
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-        while (vault.state() == com.sam.key.vault.VaultService.State.UNLOCKED && System.nanoTime() < deadline) {
-            Thread.sleep(100);
+        clock.addAndGet(TimeUnit.MILLISECONDS.toNanos(1_000));
+        server.lockIfIdle();
+        assertEquals(State.UNLOCKED, vault.state(), "not beyond the idle time yet");
+        clock.addAndGet(1);
+        server.lockIfIdle();
+        assertEquals(State.LOCKED, vault.state());
+    }
+
+    // ---- unauthenticated traffic ----
+
+    /**
+     * A local process flooding the server with wrong tokens must neither drive it into its
+     * memory budget nor block the app: beyond the burst, rejected requests are dropped without
+     * any work (the budget probe is not even consulted), and the user's requests still work.
+     */
+    @Test
+    void aFloodOfWrongTokensIsDroppedCheaply() throws Exception {
+        AtomicLong clock = new AtomicLong(); // frozen: the bucket never refills
+        AtomicInteger budgetChecks = new AtomicInteger();
+        restart(WebServer.start(vault, new SecureRandom(), 600, "/web-test", null, () -> {
+            budgetChecks.incrementAndGet();
+            return false;
+        }, clock::get));
+        unlock("/api/vault", null, MASTER);
+        int checksBefore = budgetChecks.get();
+
+        int answered = 0;
+        int dropped = 0;
+        String wrong = "Authorization: Bearer " + "A".repeat(43) + "\r\n";
+        for (int i = 0; i < 300; i++) {
+            try {
+                // no body: an unread one would make the server's close a TCP reset, which may eat the answer
+                int status = rawRequest("GET /api/entries HTTP/1.1\r\nHost: 127.0.0.1:" + server.port() + "\r\n"
+                        + wrong + "\r\n");
+                assertEquals(403, status);
+                answered++;
+            } catch (IOException | RuntimeException e) {
+                dropped++; // closed without an answer
+            }
         }
-        assertEquals(com.sam.key.vault.VaultService.State.LOCKED, vault.state());
+        assertEquals(WebServer.UNAUTHENTICATED_BURST, answered);
+        assertEquals(300 - WebServer.UNAUTHENTICATED_BURST, dropped);
+        assertEquals(checksBefore, budgetChecks.get(), "rejected requests do no work");
+        assertFalse(server.isShuttingDown());
+        assertEquals(200, get("/api/entries", true).statusCode(), "the token holder is never limited");
+        assertEquals(State.UNLOCKED, vault.state());
+
+        clock.addAndGet(TimeUnit.SECONDS.toNanos(1));
+        assertEquals(200, get("/", false).statusCode(), "the bucket refills");
+    }
+
+    /** A rejected request's body is never read, so slow senders cannot pin the worker threads. */
+    @Test
+    void slowBodiesOfRejectedRequestsDoNotBlockTheApp() throws Exception {
+        List<Socket> slow = new java.util.ArrayList<>();
+        try {
+            for (int i = 0; i < WebServer.THREADS * 2; i++) {
+                Socket socket = new Socket("127.0.0.1", server.port());
+                slow.add(socket);
+                socket.getOutputStream().write(("POST /api/entries HTTP/1.1\r\nHost: 127.0.0.1:" + server.port()
+                        + "\r\nAuthorization: Bearer wrong\r\nContent-Length: 1000000\r\n\r\n").getBytes(US_ASCII));
+                socket.getOutputStream().flush(); // and the body never comes
+            }
+            for (Socket socket : slow) {
+                socket.setSoTimeout(3_000);
+                String head = new String(socket.getInputStream().readNBytes(12), US_ASCII);
+                assertTrue(head.startsWith("HTTP/1.1 403"), head);
+            }
+            HttpResponse<String> state = client.sendAsync(HttpRequest.newBuilder(URI.create(base + "/api/state"))
+                    .header("Authorization", "Bearer " + token).build(), HttpResponse.BodyHandlers.ofString())
+                    .get(3, TimeUnit.SECONDS);
+            assertEquals(200, state.statusCode());
+        } finally {
+            for (Socket socket : slow) {
+                socket.close();
+            }
+        }
+    }
+
+    @Test
+    void instanceChallengeProvesTheTokenWithoutRevealingIt() throws Exception {
+        String nonce = "n".repeat(43);
+        HttpResponse<String> proof = client.send(HttpRequest.newBuilder(URI.create(base + "/api/instance"))
+                .header("X-Spm-Nonce", nonce).POST(HttpRequest.BodyPublishers.noBody()).build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, proof.statusCode(), "no session token needed");
+        assertEquals(SessionToken.proof(token, nonce), proof.body());
+        assertFalse(proof.body().contains(token));
+        assertNotEquals(SessionToken.proof(token, "m".repeat(43)), proof.body());
+        assertEquals(400, client.send(HttpRequest.newBuilder(URI.create(base + "/api/instance"))
+                .header("X-Spm-Nonce", "short").POST(HttpRequest.BodyPublishers.noBody()).build(),
+                HttpResponse.BodyHandlers.ofString()).statusCode());
+        assertEquals(405, get("/api/instance", false).statusCode());
+        assertEquals(403, rawRequest("POST /api/instance HTTP/1.1\r\nHost: evil.example\r\nX-Spm-Nonce: " + nonce
+                + "\r\nContent-Length: 0\r\n\r\n"), "Host is still checked");
     }
 
     @Test

@@ -123,6 +123,32 @@ class MigrationTest {
         return passwords;
     }
 
+    /** Too many salts for the keyring: refused with a clear message before the first Argon2id run for them. */
+    @Test
+    void tooManyForeignSaltsAreRefusedEarly() throws Exception {
+        byte[] salt = new byte[Token.SALT_LENGTH];
+        RANDOM.nextBytes(salt);
+        List<LegacyEntry> entries = new ArrayList<>();
+        for (int i = 0; i <= Keyring.MAX_IMPORTED_KEYS; i++) {
+            byte[] foreignSalt = new byte[Token.SALT_LENGTH];
+            RANDOM.nextBytes(foreignSalt);
+            entries.add(new LegacyEntry(UUID.randomUUID(), new EntryDraft("site" + i, "", "", ""),
+                    token(foreignSalt, KdfParameters.MINIMUM, PasswordPolicy.DEFAULT), List.of()));
+        }
+        try (Secret master = master(MASTER);
+             Secret ignored = LegacyVaults.write(file(), 3, kdf, master, null, salt, KdfParameters.DEFAULT, entries, RANDOM)) {
+            assertNotNull(ignored);
+        }
+        byte[] before = Files.readAllBytes(file());
+        try (SqliteVault vault = SqliteVault.open(file(), kdf, RANDOM); Secret master = master(MASTER)) {
+            int calls = kdf.calls();
+            IllegalStateException refused = assertThrows(IllegalStateException.class, () -> vault.unlock(master));
+            assertTrue(refused.getMessage().contains("This vault has " + (Keyring.MAX_IMPORTED_KEYS + 1)), refused.getMessage());
+            assertEquals(calls + 1, kdf.calls(), "only the vault key was derived");
+        }
+        assertArrayEquals(before, Files.readAllBytes(file()), "nothing written");
+    }
+
     @ParameterizedTest
     @CsvSource({"2, false", "3, false", "3, true"})
     void migrationKeepsEveryPassword(int version, boolean withKeyFile) throws Exception {

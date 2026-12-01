@@ -1,5 +1,6 @@
 package com.sam.key.importer;
 
+import com.sam.key.vault.Hosts;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -192,6 +193,34 @@ class CsvImportTest {
             assertEquals("Generic CSV", result.format());
             assertLogin(result.logins().getFirst(), "Shop", "https://shop.example", "me", "one, two", "p,w");
         }
+    }
+
+    /** An unquoted separator in a value would shift every later field: such a row is skipped. */
+    @Test
+    void rowsWithMoreFieldsThanTheHeaderAreSkipped() {
+        String csv = "Name;URL;User;Password;Notes\nShop;https://shop.example;me;pw;a; b\n"
+                + "Bank;https://bank.example;me;pw;\n" // a trailing separator is harmless
+                + "Club;https://club.example;me;pw2\n"; // fewer fields: the notes are empty
+        try (ImportResult result = parse(csv)) {
+            assertEquals(List.of("Bank", "Club"), result.logins().stream().map(ImportedLogin::site).toList());
+            assertEquals(1, result.skipped());
+            assertEquals(List.of(
+                    "Line 2: skipped, 6 fields but the header has 5 (a separator inside a value that is not quoted?)",
+                    "Line 4: 4 fields but the header has 5; the missing ones are taken as empty"), result.warnings());
+        }
+    }
+
+    /** Browsers and password managers export with commas: with semicolons it is a spreadsheet. */
+    @Test
+    void aSemicolonFileIsNeverLabelledAsABrowserExport() {
+        try (ImportResult result = parse("name;url;username;password\nShop;https://shop.example;me;pw\n")) {
+            assertEquals("Generic CSV", result.format());
+            assertLogin(result.logins().getFirst(), "Shop", "https://shop.example", "me", "", "pw");
+        }
+        try (ImportResult result = parse("name,url,username,password\nShop,https://shop.example,me,pw\n")) {
+            assertEquals("Chrome/Edge/Brave", result.format());
+        }
+        assertThrows(IllegalArgumentException.class, () -> parse("a;b;c\n1;2;3\n"));
     }
 
     @Test

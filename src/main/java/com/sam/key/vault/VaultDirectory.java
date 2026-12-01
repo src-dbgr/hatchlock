@@ -16,8 +16,8 @@ import java.util.regex.Pattern;
 
 /**
  * The folder that holds the vaults: one file {@code <name>.db} per vault, plus
- * {@code <name>.db.lock} while a vault is open (see {@link VaultLock}; never listed as a
- * vault), the trash folder {@value #TRASH} and the default backup folder {@value #BACKUP_FOLDER}.
+ * {@code <name>.db.lock} once a vault has been opened (see {@link VaultLock}; kept, never
+ * listed as a vault), the trash folder {@value #TRASH} and the default backup folder {@value #BACKUP_FOLDER}.
  * <p>
  * Names are restricted to {@code a-z 0-9 - _} (1-40 characters), so a name can never
  * become a path ("..", "/", drive letters) or clash with case-insensitive file systems.
@@ -156,8 +156,8 @@ public final class VaultDirectory {
 
     /**
      * Renames a vault while the caller holds both locks (the one of {@code to} from
-     * {@link #lockNewName}). On success the lock file of {@code from} is deleted; the caller
-     * still closes both locks. On failure nothing has changed.
+     * {@link #lockNewName}); the caller still closes both locks. On failure nothing has
+     * changed. The lock file of {@code from} stays (see {@link VaultLock}).
      */
     void renameLocked(String from, String to, VaultLock fromLock, VaultLock toLock) {
         requireValidName(from);
@@ -173,13 +173,12 @@ public final class VaultDirectory {
         if (Files.exists(target)) {
             throw new VaultExistsException(to);
         }
-        requireNoHotJournal(source);
+        requireNoHotJournal(from);
         try {
             Files.move(source, target, StandardCopyOption.ATOMIC_MOVE);
         } catch (IOException e) {
             throw new VaultStorageException("Cannot rename the vault " + from + " to " + to + ": " + e.getMessage(), e);
         }
-        fromLock.deleteLockFile();
     }
 
     /**
@@ -196,7 +195,7 @@ public final class VaultDirectory {
         requireExists(name);
         try (VaultLock lock = VaultLock.acquire(source)) {
             requireExists(name);
-            requireNoHotJournal(source);
+            requireNoHotJournal(name);
             Path trash = trashFolder();
             createPrivateDirectory(trash);
             String stamp = TIMESTAMP.format(clock.instant());
@@ -206,7 +205,6 @@ public final class VaultDirectory {
                     continue;
                 }
                 Files.move(source, target, StandardCopyOption.ATOMIC_MOVE);
-                lock.deleteLockFile();
                 return target;
             }
         } catch (IOException e) {
@@ -246,10 +244,13 @@ public final class VaultDirectory {
     /**
      * A journal next to the database means an interrupted transaction that SQLite rolls back
      * on the next open. Moving the database without it would lose that rollback.
+     *
+     * @throws UnfinishedTransactionException if there is one
      */
-    private static void requireNoHotJournal(Path vaultFile) {
+    private void requireNoHotJournal(String name) {
+        Path vaultFile = fileOf(name);
         if (Files.exists(vaultFile.resolveSibling(vaultFile.getFileName() + "-journal"))) {
-            throw new VaultStorageException("The vault " + vaultFile + " has an unfinished transaction; open it once first");
+            throw new UnfinishedTransactionException(name);
         }
     }
 

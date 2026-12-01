@@ -1,19 +1,17 @@
 package com.sam.key.importer;
 
-import com.sam.key.vault.AccountKey;
 import com.sam.key.vault.DuplicateMode;
 import com.sam.key.vault.Entry;
 import com.sam.key.vault.EntryDraft;
+import com.sam.key.vault.ImportDuplicates;
 import com.sam.key.vault.ImportItem;
 import com.sam.key.vault.ImportOutcome;
 import com.sam.key.vault.VaultService;
 
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
-import java.util.Set;
 
 /**
  * What a CSV import would do to a vault: the preview that the web API and the command line
@@ -22,8 +20,9 @@ import java.util.Set;
  * {@link #close()} wipes every password.
  * <p>
  * A login is a <b>duplicate</b> if the vault already has an entry for the same account
- * ({@link AccountKey}: site and username, trimmed, case-insensitive). Only existing entries
- * count; two equal rows of the same file are both imported.
+ * ({@link ImportDuplicates}: same site and username, or same username and the host of its URL
+ * is an existing entry's site or URL host). Only existing entries count; two equal rows of the
+ * same file are both imported.
  */
 public final class ImportPlan implements AutoCloseable {
 
@@ -45,16 +44,13 @@ public final class ImportPlan implements AutoCloseable {
      */
     static ImportPlan of(ImportResult result, List<Entry> existing, DuplicateMode mode) {
         Objects.requireNonNull(mode, "mode");
-        Set<AccountKey> accounts = new HashSet<>();
-        for (Entry entry : existing) {
-            accounts.add(AccountKey.of(entry.draft()));
-        }
+        ImportDuplicates accounts = ImportDuplicates.of(existing.stream().map(Entry::draft).toList());
         List<ImportedLogin> logins = result.logins();
         boolean[] duplicate = new boolean[logins.size()];
         int count = 0;
         for (int i = 0; i < logins.size(); i++) {
             ImportedLogin login = logins.get(i);
-            duplicate[i] = accounts.contains(AccountKey.of(login.site(), login.username()));
+            duplicate[i] = accounts.matches(new EntryDraft(login.site(), login.url(), login.username(), login.notes()));
             if (duplicate[i]) {
                 count++;
             }

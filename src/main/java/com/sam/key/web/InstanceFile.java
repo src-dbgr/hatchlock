@@ -1,13 +1,18 @@
 package com.sam.key.web;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.sam.key.vault.VaultDirectory;
+import com.sam.key.vault.VaultInUseException;
+import com.sam.key.vault.VaultLock;
 
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
@@ -15,7 +20,12 @@ import java.nio.file.attribute.AclEntry;
 import java.nio.file.attribute.AclEntryPermission;
 import java.nio.file.attribute.AclEntryType;
 import java.nio.file.attribute.AclFileAttributeView;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.PosixFileAttributes;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.nio.file.attribute.UserPrincipal;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.EnumSet;
@@ -35,10 +45,17 @@ import static java.nio.charset.StandardCharsets.US_ASCII;
  *   port=53124
  *   token=&lt;43 base64url characters&gt;
  * </pre>
- * Only the user can read it (600, or an owner-only ACL on Windows); it is written atomically
- * and deleted when the server stops. The token gives the same access as the address the
- * browser was opened with, and is never written to any log. A file whose server does not
- * answer with that token (the app crashed) is stale: it is ignored and replaced.
+ * Only the user can read it (600, or an owner-only ACL on Windows); it is written atomically.
+ * The token gives the same access as the address the browser was opened with, and is never
+ * written to any log.
+ * <p>
+ * <b>Liveness.</b> The running server holds the {@link VaultLock} of {@code .instance}
+ * (lock file {@code .instance.lock}) for its whole life; the operating system releases it
+ * when the process ends, also after a crash. A file whose lock is free is stale, whatever
+ * listens on its port: after a crash another local user could bind the old port. And even
+ * with the lock held, the token is never sent to the port before the server there has proved
+ * that it knows it: a challenge with a random nonce, answered with
+ * {@code HMAC-SHA-256(token, nonce)} ({@code POST /api/instance}).
  */
 public final class InstanceFile implements AutoCloseable {
 
@@ -46,25 +63,36 @@ public final class InstanceFile implements AutoCloseable {
 
     private static final int MAX_SIZE = 256;
     private static final Duration TIMEOUT = Duration.ofSeconds(3);
+    private static final SecureRandom NONCES = new SecureRandom();
 
     private final Path file;
     private final byte[] content;
+    private final VaultLock lock;
+    private boolean closed;
 
-    private InstanceFile(Path file, byte[] content) {
+    private InstanceFile(Path file, byte[] content, VaultLock lock) {
         this.file = file;
         this.content = content;
+        this.lock = lock;
     }
 
     /**
      * Writes the file for a running server, replacing a stale one.
      *
      * @return the file, which {@link #close()} deletes again
+     * @throws IOException if it cannot be written, or another instance holds the folder
      */
     public static InstanceFile publish(Path directory, WebServer server) throws IOException {
         return publish(directory, server.port(), server.sessionToken());
     }
 
     static InstanceFile publish(Path directory, int port, String token) throws IOException {
+        VaultLock lock;
+        try {
+            lock = VaultLock.acquire(directory.resolve(NAME));
+        } catch (VaultInUseException e) {
+            throw new IOException("another instance runs for this folder", e);
+        }
         byte[] content = ("port=" + port + "\ntoken=" + token + "\n").getBytes(US_ASCII);
         Path file = directory.resolve(NAME);
         Path temporary = directory.resolve(NAME + "-" + UUID.randomUUID() + ".tmp");
@@ -72,44 +100,61 @@ public final class InstanceFile implements AutoCloseable {
             createPrivateFile(temporary);
             Files.write(temporary, content, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING);
             Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        } catch (IOException | RuntimeException e) {
+            lock.close();
+            throw e;
         } finally {
             Files.deleteIfExists(temporary);
         }
-        return new InstanceFile(file, content);
+        return new InstanceFile(file, content, lock);
     }
 
     /**
      * A web app that is running for a vault directory.
      *
      * @param url       its address with the session token, to open in the browser
-     * @param vaultName the vault it has open
+     * @param vaultName the vault it has open (a valid vault name), or null if it did not say
      */
     public record Running(String url, String vaultName) {
     }
 
     /**
-     * The web app running for this vault directory, if its file exists and its server answers
-     * {@code GET /api/state} with that token.
+     * The web app running for this vault directory: its file exists and is trustworthy, its
+     * lock is held, and the server on its port proves that it knows the token.
      */
     public static Optional<Running> running(Path directory) {
-        Optional<Address> address = read(directory.resolve(NAME));
-        if (address.isEmpty()) {
+        Path file = directory.resolve(NAME);
+        if (!VaultLock.isHeld(file)) {
+            return Optional.empty(); // no instance (or it crashed): whatever is on that port is not ours
+        }
+        Optional<Address> address = read(file);
+        if (address.isEmpty() || !provesToken(address.get())) {
             return Optional.empty();
         }
-        return currentVault(address.get())
-                .map(vaultName -> new Running(address.get().origin() + "/#token=" + address.get().token(), vaultName));
+        return Optional.of(new Running(address.get().origin() + "/#token=" + address.get().token(),
+                currentVault(address.get()).orElse(null)));
     }
 
-    /** Deletes the file, unless another instance has replaced it meanwhile. Idempotent. */
+    /**
+     * Deletes the file and releases the lock. The file is compared and deleted while the
+     * lock is still held, and only a lock holder writes the file, so no other instance can
+     * have replaced it in between. Idempotent.
+     */
     @Override
     public synchronized void close() {
+        if (closed) {
+            return;
+        }
+        closed = true;
         try {
-            if (Files.isRegularFile(file) && Files.size(file) == content.length
+            if (Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) && Files.size(file) == content.length
                     && Arrays.equals(Files.readAllBytes(file), content)) {
                 Files.delete(file);
             }
         } catch (IOException ignored) {
-            // a leftover file is stale and gets replaced by the next start
+            // a leftover file is stale (its lock is free) and gets replaced by the next start
+        } finally {
+            lock.close();
         }
     }
 
@@ -120,15 +165,17 @@ public final class InstanceFile implements AutoCloseable {
         }
     }
 
-    /** The content of the file, empty if there is none or it is malformed. */
+    /**
+     * The content of the file, empty if there is none, it is malformed or not trustworthy: a
+     * symbolic link, or (POSIX) not owned by this user or readable by others.
+     */
     static Optional<Address> read(Path file) {
         try {
-            if (!Files.isRegularFile(file) || Files.size(file) > MAX_SIZE) {
+            if (!isTrustworthy(file)) {
                 return Optional.empty();
             }
-            byte[] bytes = Files.readAllBytes(file);
-            String text = new String(bytes, US_ASCII);
-            Arrays.fill(bytes, (byte) 0);
+            // The token is kept as a String (it is one in the server as well); the bytes need no wiping.
+            String text = new String(Files.readAllBytes(file), US_ASCII);
             List<String> lines = text.lines().toList();
             if (lines.size() != 2 || !lines.get(0).matches("port=\\d{1,5}")
                     || !lines.get(1).matches("token=[A-Za-z0-9_-]{43}")) {
@@ -144,29 +191,76 @@ public final class InstanceFile implements AutoCloseable {
         }
     }
 
-    /** The current vault of the server on the port, if it is one of ours and accepts the token. */
+    private static boolean isTrustworthy(Path file) throws IOException {
+        if (!Files.exists(file, LinkOption.NOFOLLOW_LINKS)) {
+            return false;
+        }
+        BasicFileAttributes basic = Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        if (!basic.isRegularFile() || basic.size() > MAX_SIZE) {
+            return false; // also a symbolic link
+        }
+        if (!FileSystems.getDefault().supportedFileAttributeViews().contains("posix")) {
+            return true; // Windows: written with an owner-only ACL in the user's profile
+        }
+        PosixFileAttributes posix = Files.readAttributes(file, PosixFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        return posix.owner().equals(currentUser(file))
+                && PosixFilePermissions.toString(posix.permissions()).equals("rw-------");
+    }
+
+    private static UserPrincipal currentUser(Path file) throws IOException {
+        return file.getFileSystem().getUserPrincipalLookupService()
+                .lookupPrincipalByName(System.getProperty("user.name"));
+    }
+
+    /** The server on the port answers the challenge with HMAC-SHA-256(token, nonce). */
+    private static boolean provesToken(Address address) {
+        String nonce = SessionToken.randomValue(NONCES);
+        try (HttpClient client = client()) {
+            HttpRequest request = HttpRequest.newBuilder(URI.create(address.origin() + RequestGuard.INSTANCE_PATH))
+                    .header(WebServer.NONCE_HEADER, nonce)
+                    .POST(HttpRequest.BodyPublishers.noBody())
+                    .timeout(TIMEOUT)
+                    .build();
+            HttpResponse<byte[]> response = client.send(request, HttpResponse.BodyHandlers.ofByteArray());
+            byte[] expected = SessionToken.proof(address.token(), nonce).getBytes(US_ASCII);
+            return response.statusCode() == 200 && MessageDigest.isEqual(response.body(), expected);
+        } catch (IOException | IllegalArgumentException e) {
+            return false; // nobody listens there any more, or not one of ours
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
+    /** The current vault of a server that has proved itself, if it names a valid vault. */
     private static Optional<String> currentVault(Address address) {
-        HttpClient client = HttpClient.newBuilder()
-                .proxy(HttpClient.Builder.NO_PROXY)
-                .connectTimeout(TIMEOUT)
-                .build();
-        try (client) {
+        try (HttpClient client = client()) {
             HttpRequest request = HttpRequest.newBuilder(URI.create(address.origin() + "/api/state"))
                     .header("Authorization", "Bearer " + address.token())
                     .timeout(TIMEOUT)
                     .build();
             HttpResponse<byte[]> response = client.send(request, HttpResponse.BodyHandlers.ofByteArray());
             if (response.statusCode() != 200) {
-                return Optional.empty(); // another program, or a server with another token
+                return Optional.empty();
             }
             JsonNode name = Http.JSON.readTree(response.body()).path("vault").path("name");
-            return name.isTextual() ? Optional.of(name.asText()) : Optional.empty();
-        } catch (IOException e) {
-            return Optional.empty(); // nobody listens there any more: a stale file
+            if (!name.isTextual()) {
+                return Optional.empty();
+            }
+            return Optional.of(VaultDirectory.requireValidName(name.asText())); // safe to print
+        } catch (IOException | IllegalArgumentException e) {
+            return Optional.empty();
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return Optional.empty();
         }
+    }
+
+    private static HttpClient client() {
+        return HttpClient.newBuilder()
+                .proxy(HttpClient.Builder.NO_PROXY)
+                .connectTimeout(TIMEOUT)
+                .build();
     }
 
     /** Creates an empty file only the owner can read and write. */

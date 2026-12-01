@@ -108,7 +108,7 @@ forget it, the vault cannot be opened.
   Firefox exports are recognised; you see a preview before anything is saved.
   Afterwards delete the CSV, because it contains your passwords in plain text.
 - **By hand:** *New entry*, either with a new generated password (then change
-  it on the website) or with *Use an existing password*.
+  it on the website) or with *Save an existing password*.
 
 **3. Daily use.** Open the vault, search, click *Copy*, paste. While you use
 the tab (scrolling, typing, moving the mouse) the vault stays unlocked; after
@@ -158,8 +158,8 @@ spm master                                # change the master passphrase
 Every command asks for the master passphrase once and locks the vault when it
 is done. `spm --help` lists all commands, including key files (`spm keyfile`),
 several vaults (`spm vaults`) and the export (`spm export-csv`);
-`spm <command> --help` shows the details of one. An option a command does not
-use is an error, not ignored.
+`spm <command> --help` shows the details of one, `spm --version` the version.
+An option a command does not use is an error, not ignored.
 
 - **Same account twice:** if the vault already has an entry with the same site
   and username, `spm add` warns and asks; `--yes` adds it without asking.

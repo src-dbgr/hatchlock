@@ -402,15 +402,25 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             // keys of imported tokens: derived once now, while the master is at hand
             byte[] oldSalt = metadata.kekSalt(); // the old vault salt: VK is the key of the tokens with it
             KeyId vaultTokens = KeyId.of(oldSalt, metadata.kdf());
-            Set<KeyId> derived = new HashSet<>();
+            Map<KeyId, Token> foreign = new LinkedHashMap<>();
             for (StoredEntry entry : migrated.values()) {
                 for (Token token : tokensOf(entry.entry())) {
                     KeyId id = KeyId.of(token);
-                    if (!id.equals(vaultTokens) && derived.add(id)) {
-                        try (Secret key = kdf.deriveKey(master, token.salt(), token.kdf())) {
-                            keys = replace(keys, Keyring.append(keys, id, key));
-                        }
+                    if (!id.equals(vaultTokens)) {
+                        foreign.putIfAbsent(id, token);
                     }
+                }
+            }
+            // checked before the first Argon2id run, not after a hundred of them
+            if (foreign.size() > Keyring.MAX_IMPORTED_KEYS) {
+                throw new IllegalStateException(Keyring.fullMessage() + " This vault has " + foreign.size()
+                        + "; open it with the version that created it and delete some of them first.");
+            }
+            foreign.values().forEach(token -> requireHeapFor(token.kdf()));
+            for (Map.Entry<KeyId, Token> imported : foreign.entrySet()) {
+                Token token = imported.getValue();
+                try (Secret key = kdf.deriveKey(master, token.salt(), token.kdf())) {
+                    keys = replace(keys, Keyring.append(keys, imported.getKey(), key));
                 }
             }
             byte[] kekSalt = randomBytes(Token.SALT_LENGTH); // fresh: KEK != VK
@@ -495,7 +505,13 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             Set<KeyId> needed = new HashSet<>();
             entries.values().forEach(entry -> tokensOf(entry.entry()).forEach(token -> needed.add(KeyId.of(token))));
             KeyId former = KeyId.of(formerTokenSalt, metadata.kdf());
-            keys = needed.contains(former) ? Keyring.append(oldKeys, former, formerDataKey) : oldKeys.clone();
+            // only the keys some token still needs, so that the former data key always fits
+            byte[] retained = Keyring.retain(oldKeys, needed);
+            try {
+                keys = needed.contains(former) ? Keyring.append(retained, former, formerDataKey) : retained.clone();
+            } finally {
+                wipe(retained);
+            }
             byte[] sealedKeyring = Keyring.seal(rk, keys, random);
             Set<KeyId> ids = Keyring.ids(rk, sealedKeyring);
             if (!ids.containsAll(needed)) {
@@ -743,14 +759,13 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 throw itemFailed(i, item, e);
             }
         }
-        Set<AccountKey> existing = new HashSet<>();
-        entries.values().forEach(entry -> existing.add(AccountKey.of(entry.entry().draft())));
+        ImportDuplicates existing = ImportDuplicates.of(entries.values().stream().map(entry -> entry.entry().draft()).toList());
         Change change = new Change();
         List<Entry> imported = new ArrayList<>(items.size());
         int skipped = 0;
         for (int i = 0; i < items.size(); i++) {
             ImportItem item = items.get(i);
-            if (mode == DuplicateMode.SKIP && existing.contains(AccountKey.of(item.draft()))) {
+            if (mode == DuplicateMode.SKIP && existing.matches(item.draft())) {
                 skipped++;
                 continue;
             }
@@ -796,15 +811,20 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         if (master == null) {
             throw new MasterRequiredException();
         }
-        if (keyringIds.size() >= Keyring.MAX_KEYS) {
-            throw new IllegalStateException("The keyring is full (" + Keyring.MAX_KEYS + " keys of imported tokens)");
+        Set<KeyId> needed = new HashSet<>();
+        entries.values().forEach(entry -> needed.addAll(foreignKeys(entry)));
+        needed.retainAll(keyringIds);
+        if (needed.size() >= Keyring.MAX_IMPORTED_KEYS) {
+            throw new IllegalStateException(Keyring.fullMessage());
         }
         requireMaster(master);
-        byte[] keys = Keyring.open(recordKey, keyringRecord);
+        byte[] opened = Keyring.open(recordKey, keyringRecord);
+        byte[] keys = null;
         byte[] extended = null;
         try (Secret key = kdf.deriveKey(master, token.salt(), token.kdf())) {
+            keys = Keyring.retain(opened, needed); // keys nobody needs any more make room
             extended = Keyring.append(keys, keyId, key);
-            Set<KeyId> ids = new HashSet<>(keyringIds);
+            Set<KeyId> ids = new HashSet<>(needed);
             ids.add(keyId);
             Change change = new Change();
             change.setKeyring(Keyring.seal(recordKey, extended, random), ids);
@@ -812,8 +832,18 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             change.commit();
             return entry;
         } finally {
+            wipe(opened);
             wipe(keys);
             wipe(extended);
+        }
+    }
+
+    /** Fails early with a clear message instead of an OutOfMemoryError in the middle of Argon2id. */
+    private static void requireHeapFor(KdfParameters parameters) {
+        long required = parameters.requiredHeapBytes();
+        if (Runtime.getRuntime().maxMemory() < required) {
+            throw new IllegalStateException("Argon2id needs about " + ((required + (1 << 20) - 1) >> 20)
+                    + " MiB of Java heap for a token of this vault; start Java with more memory (-Xmx)");
         }
     }
 

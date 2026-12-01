@@ -162,6 +162,38 @@ class RekeyTest {
         }
     }
 
+    /**
+     * The re-key adds the former data key to the keyring. A keyring that is full with keys
+     * nobody needs any more must not make the vault impossible to open: those are dropped first.
+     */
+    @Test
+    void aFullKeyringIsReKeyedAfterDroppingStaleKeys() throws Exception {
+        byte[] salt = new byte[Token.SALT_LENGTH];
+        RANDOM.nextBytes(salt);
+        List<V4Entry> entries = new ArrayList<>();
+        entries.add(V4Entry.generated(new EntryDraft("own.example", "", "", ""), token(salt, KdfParameters.DEFAULT), List.of()));
+        for (int i = 0; i < Keyring.MAX_KEYS - 2; i++) {
+            byte[] foreignSalt = new byte[Token.SALT_LENGTH];
+            RANDOM.nextBytes(foreignSalt);
+            entries.add(V4Entry.generated(new EntryDraft("site" + i, "", "", ""), token(foreignSalt, KdfParameters.MINIMUM),
+                    List.of()));
+        }
+        String expected;
+        try (Secret old = master(OLD); Secret dataKey = Version4Vaults.write(file(), kdf, old, old, null, salt,
+                KdfParameters.DEFAULT, entries, 2, RANDOM)) {
+            expected = text(PasswordManager.passwordFromKey(dataKey, entries.getFirst().token()));
+        }
+        try (SqliteVault vault = SqliteVault.open(file(), kdf, RANDOM)) {
+            vault.unlock(master(OLD)); // full keyring (MAX_KEYS keys) plus the former data key
+            assertEquals(entries.size(), vault.entries().size());
+            assertEquals(expected, text(vault.password(entries.getFirst().id())));
+        }
+        try (SqliteVault vault = SqliteVault.open(file(), kdf, RANDOM)) {
+            vault.unlock(master(OLD));
+            assertEquals(expected, text(vault.password(entries.getFirst().id())), "re-keyed and still the same");
+        }
+    }
+
     @Test
     void aWrongMasterReKeysNothing() throws Exception {
         oldMigratedVault(OLD, null);

@@ -1,6 +1,7 @@
 package com.sam.key.importer;
 
 import com.sam.key.vault.EntryDraft;
+import com.sam.key.vault.Hosts;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -27,16 +28,26 @@ final class LoginMapper {
     static final String OTHER_URLS = "Other URLs:";
 
     private final ColumnMapping columns;
+    private final int headerSize;
     private final List<String> warnings;
 
-    LoginMapper(ColumnMapping columns, List<String> warnings) {
+    /** @param headerSize the number of fields of the header row */
+    LoginMapper(ColumnMapping columns, int headerSize, List<String> warnings) {
         this.columns = columns;
+        this.headerSize = headerSize;
         this.warnings = warnings;
     }
 
     /** The login, or empty if the row is skipped (a warning has then been recorded). */
     Optional<ImportedLogin> map(CsvRow row) {
         int line = row.line();
+        if (hasExtraFields(row)) {
+            // e.g. an unquoted separator inside a value: every field after it would be shifted,
+            // and a username or note could end up as the password
+            warnings.add("Line " + line + ": skipped, " + row.size() + " fields but the header has " + headerSize
+                    + " (a separator inside a value that is not quoted?)");
+            return Optional.empty();
+        }
         if (columns.type() >= 0 && !"login".equalsIgnoreCase(text(row, columns.type()))) {
             warnings.add("Line " + line + ": skipped, not a login item");
             return Optional.empty();
@@ -49,6 +60,10 @@ final class LoginMapper {
         if (password.length == 0) {
             warnings.add("Line " + line + ": skipped, no password");
             return Optional.empty();
+        }
+        if (row.size() < headerSize) {
+            warnings.add("Line " + line + ": " + row.size() + " fields but the header has " + headerSize
+                    + "; the missing ones are taken as empty");
         }
         String notes = text(row, columns.notes());
         String url = text(row, columns.url());
@@ -79,6 +94,16 @@ final class LoginMapper {
         fields.fitIntoBudget();
         return Optional.of(new ImportedLogin(line, fields.site, fields.url, fields.username, fields.notes,
                 Arrays.copyOf(password, password.length)));
+    }
+
+    /** More fields than the header, not counting empty ones at the end (a trailing separator). */
+    private boolean hasExtraFields(CsvRow row) {
+        for (int i = headerSize; i < row.size(); i++) {
+            if (row.field(i).length > 0) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Metadata only (never the password or the one-time secret column): trimmed String, "" for an absent column. */

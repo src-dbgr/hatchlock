@@ -34,6 +34,11 @@ final class Keyring {
     static final int ENTRY_LENGTH = Token.SALT_LENGTH + 6 + KeyDerivationFunction.KEY_LENGTH;
     /** As many keys as fit into one record: 160. */
     static final int MAX_KEYS = RecordCipher.MAX_PLAINTEXT_LENGTH / ENTRY_LENGTH;
+    /**
+     * Keys of imported tokens a vault accepts: one place stays free for the former data key
+     * that a re-key adds (see {@link SqliteVault}), so a vault can always be opened.
+     */
+    static final int MAX_IMPORTED_KEYS = MAX_KEYS - 1;
 
     /** Identifies a key: the salt and parameters of the tokens it belongs to (both public). */
     record KeyId(String salt, KdfParameters kdf) {
@@ -103,7 +108,7 @@ final class Keyring {
      */
     static byte[] append(byte[] keys, KeyId id, Secret key) {
         if (keys.length / ENTRY_LENGTH >= MAX_KEYS) {
-            throw new IllegalStateException("The keyring is full (" + MAX_KEYS + " keys of imported tokens)");
+            throw new IllegalStateException(fullMessage());
         }
         byte[] extended = Arrays.copyOf(keys, keys.length + ENTRY_LENGTH);
         ByteBuffer.wrap(extended, keys.length, ENTRY_LENGTH)
@@ -113,6 +118,12 @@ final class Keyring {
                 .put((byte) id.kdf().parallelism())
                 .put(key.bytes());
         return extended;
+    }
+
+    /** Why a token made outside the vault cannot be added. */
+    static String fullMessage() {
+        return "The vault cannot hold the keys of more than " + MAX_IMPORTED_KEYS + " different tokens made outside it"
+                + " (other salts). Delete entries that use such tokens, or add the password with a new token instead.";
     }
 
     /** A copy of the key with this id, or null; the caller closes it. */

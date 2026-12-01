@@ -446,19 +446,40 @@ time. The operating system releases the lock when the process ends, including
 after a crash, so the lock is the truth, not the file: a lock file left
 behind is simply locked again, and lock files are never listed as vaults.
 
-The web app runs once per vault folder. It writes `<vault folder>/.instance`
-(`600`; on Windows an owner-only ACL) with its port and session token, and
-deletes it when it stops. A second start in web mode reads it, checks that a
-server answers `GET /api/state` with that token, and then only opens the
-browser at the running app and exits; closing the tab never locks the user
-out. A file without such a server (after a crash) is ignored and replaced. The
-token in the file gives no more than the address the browser was opened with,
-and only the user can read it.
-On a clean close the lock file is deleted while the lock is still held.
-Because a deleted lock file could otherwise let two processes lock two
-different files of the same name, every holder writes a random marker into
-its locked file and reads it back through the path; if the path shows
-something else, it retries.
+The web app runs once per vault folder. It holds the lock of
+`<vault folder>/.instance.lock` for its whole life, writes
+`<vault folder>/.instance` (`600`; on Windows an owner-only ACL) with its port
+and session token, and deletes it when it stops (compared and deleted while
+the lock is still held, so it never deletes a newer instance's file). A
+second start in web mode trusts the file only if it is a regular file, not a
+symbolic link, and (Linux, macOS) owned by the user with mode `600`; and only
+if the lock is held. After a crash the lock is free, so whatever another
+local user may have bound to the old port meanwhile gets nothing. Even then
+the token is never sent before the server on that port has proved that it
+knows it: the second start sends a random nonce (`POST /api/instance`) and
+expects `HMAC-SHA-256(token, nonce)`. Only then does it read the open vault
+(`GET /api/state`, with the token), open the browser at the running app and
+exit; closing the tab never locks the user out. The token in the file gives
+no more than the address the browser was opened with, and only the user can
+read it.
+
+Requests without the session token are cheap: a rejected one gets a constant
+`403` with `Connection: close`, its body is never read, and all requests
+without the token (rejected ones, static files, the instance challenge) share
+a token bucket (64 at once, 16 per second). Beyond it the connection is
+closed without any work. Under the Epsilon GC every request allocates memory
+for good, so without this a local process could flood the server with wrong
+tokens until the memory budget shuts it down. Requests with the token are
+never limited.
+Lock files are never deleted (they are empty and harmless; a stale one is
+simply locked again): deleting a lock file while another process waits on it
+would let two processes lock two different files of the same name. A process
+also never opens a second descriptor of a lock file it holds: on Linux and
+macOS closing *any* descriptor of a file drops the process's lock on it, and
+on Windows the lock is mandatory, so a second handle could not even read it.
+The lock files a process holds are remembered in memory, and a second attempt
+from the same process is refused without touching the file. New lock files
+are created with mode `600`.
 
 The web app switches vaults in an order that never leaves the old one half
 open:
@@ -474,7 +495,7 @@ the Epsilon GC.
 **Managing vault files.**
 
 * *Rename* holds the locks of the old and the new name while it moves the file
-  (atomic move), then removes the old lock file. A vault open in another
+  (atomic move); the old lock file stays. A vault open in another
   instance cannot be renamed. For the open vault, the new name is checked
   and its lock taken first; only if that works is the vault locked (its keys
   wiped), and it stays open under the new name. Its lock is never released
@@ -508,6 +529,10 @@ this. Now `K` is derived once, when the token is imported:
 2. It derives `K` and adds it to the **keyring**, a single record sealed under
    `RK` (aad `vault-keyring`). The keyring is binary, never a `String`:
    `(salt (32) || m (4) || t (1) || p (1) || K (64))*`, at most 160 keys.
+   Imports stop at 159 keys of imported tokens (keys no entry needs any more
+   are dropped first), so one place stays free for the former data key that
+   a re-key (9.9) adds; a migration with more salts is refused before its
+   first Argon2id run, and a re-key keeps only the keys some token needs.
 3. Further tokens with the same salt and parameters (one `spm token` run)
    need no master any more.
 

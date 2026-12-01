@@ -9,13 +9,17 @@ package com.sam.key.web;
  *       name and is rejected.</li>
  *   <li>{@code Origin}, if present, must be our own origin. Browsers send it on every
  *       cross-origin request, so foreign pages are rejected even before CORS.</li>
- *   <li>{@code /api} requires the session token.</li>
+ *   <li>{@code /api} requires the session token, except the instance challenge
+ *       ({@value #INSTANCE_PATH}), which proves knowledge of the token without receiving it.</li>
  *   <li>{@code OPTIONS} (CORS preflight) is always rejected; no CORS header is ever sent.</li>
  * </ul>
  */
 final class RequestGuard {
 
-    enum Verdict { ALLOW, FORBIDDEN }
+    /** Rejected; allowed without a token (static files, instance challenge); allowed with the token. */
+    enum Verdict { FORBIDDEN, PUBLIC, AUTHENTICATED }
+
+    static final String INSTANCE_PATH = "/api/instance";
 
     private final String expectedHost;
     private final String expectedOrigin;
@@ -41,10 +45,10 @@ final class RequestGuard {
         if (origin != null && !expectedOrigin.equals(origin)) {
             return Verdict.FORBIDDEN;
         }
-        if (isApi(path) && !token.matchesHeader(authorization)) {
-            return Verdict.FORBIDDEN;
+        if (!isApi(path) || path.equals(INSTANCE_PATH)) {
+            return Verdict.PUBLIC;
         }
-        return Verdict.ALLOW;
+        return token.matchesHeader(authorization) ? Verdict.AUTHENTICATED : Verdict.FORBIDDEN;
     }
 
     static boolean isApi(String path) {

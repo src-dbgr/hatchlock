@@ -12,6 +12,10 @@ import java.util.Arrays;
  * the clipboard still holds it: something the user copied meanwhile stays. Only a SHA-256
  * fingerprint of the password is kept for that comparison, not the password itself.
  * Ctrl+C while waiting clears it right away.
+ * <p>
+ * If the clipboard cannot be read back (a technical failure of the clipboard tool), it is
+ * cleared anyway: wiping something the user copied in those seconds is a small loss, a
+ * password left on the clipboard for good is not.
  */
 final class ClipboardCopy {
 
@@ -19,7 +23,7 @@ final class ClipboardCopy {
 
     private final Clipboard clipboard;
     private final byte[] fingerprint;
-    private boolean done = false;
+    private Outcome outcome; // null until cleared or left
 
     private ClipboardCopy(Clipboard clipboard, byte[] fingerprint) {
         this.clipboard = clipboard;
@@ -38,12 +42,18 @@ final class ClipboardCopy {
         return new ClipboardCopy(clipboard, fingerprint);
     }
 
-    /**
-     * Waits for {@code delay}, then clears the clipboard if it still holds the text.
-     *
-     * @return true if it was cleared, false if the clipboard had changed meanwhile
-     */
-    boolean clearAfter(Duration delay) {
+    /** What happened to the clipboard. */
+    enum Outcome {
+        /** it still held the password and was cleared */
+        CLEARED,
+        /** it held something else (copied meanwhile) and was left as it is */
+        CHANGED,
+        /** it could not be read back, so it was cleared without checking */
+        CLEARED_UNVERIFIED
+    }
+
+    /** Waits for {@code delay}, then clears the clipboard if it still holds the text. */
+    Outcome clearAfter(Duration delay) {
         Thread onExit = new Thread(this::clearIfUnchanged, "clear-clipboard");
         Runtime.getRuntime().addShutdownHook(onExit); // Ctrl+C while waiting
         try {
@@ -54,29 +64,32 @@ final class ClipboardCopy {
         try {
             Runtime.getRuntime().removeShutdownHook(onExit);
         } catch (IllegalStateException shuttingDown) {
-            return false; // the hook clears it
+            // the hook clears it; the result is the hook's
         }
         return clearIfUnchanged();
     }
 
-    private synchronized boolean clearIfUnchanged() {
-        if (done) {
-            return false;
+    private synchronized Outcome clearIfUnchanged() {
+        if (outcome != null) {
+            return outcome;
         }
-        done = true;
         char[] current = clipboard.read();
         if (current == null) {
             Arrays.fill(fingerprint, (byte) 0);
-            return false;
+            clipboard.clear();
+            outcome = Outcome.CLEARED_UNVERIFIED;
+            return outcome;
         }
         byte[] currentFingerprint = fingerprint(current);
         Arrays.fill(current, '\0');
         try {
             if (!MessageDigest.isEqual(fingerprint, currentFingerprint)) {
-                return false;
+                outcome = Outcome.CHANGED;
+                return outcome;
             }
             clipboard.clear();
-            return true;
+            outcome = Outcome.CLEARED;
+            return outcome;
         } finally {
             Arrays.fill(fingerprint, (byte) 0);
             Arrays.fill(currentFingerprint, (byte) 0);

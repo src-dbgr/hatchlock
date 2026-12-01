@@ -6,6 +6,7 @@ import com.sam.key.cli.ConsoleTerminal;
 import com.sam.key.cli.NewKeyFile;
 import com.sam.key.cli.TokenTool;
 import com.sam.key.cli.VaultCli;
+import com.sam.key.cli.VaultHint;
 import com.sam.key.cli.VaultsCli;
 import com.sam.key.crypto.KdfParameters;
 import com.sam.key.crypto.Randomness;
@@ -20,8 +21,10 @@ import com.sam.key.web.InstanceFile;
 import com.sam.key.web.WebServer;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.file.Path;
 import java.util.Optional;
+import java.util.Properties;
 
 public final class Main {
 
@@ -86,7 +89,7 @@ public final class Main {
               spm token                   generate tokens, show the password of a token,
                                           read legacy tokens (interactive)
 
-            Only one instance can use a vault at a time.
+            Only one instance can use a vault at a time. spm --version shows the version.
             """;
 
     private Main() {
@@ -96,6 +99,10 @@ public final class Main {
         Arguments arguments;
         try {
             arguments = Arguments.parse(args);
+            if (arguments.command().isEmpty() && arguments.flag("--version")) {
+                System.out.println("spm " + version());
+                return;
+            }
             Optional<String> help = help(arguments);
             if (help.isPresent()) {
                 System.out.print(help.get());
@@ -115,6 +122,21 @@ public final class Main {
             System.exit(HardenedJvm.relaunch(args));
         }
         System.exit(run(arguments));
+    }
+
+    /** The version of this build (from the Maven project), "unknown" outside of a build. */
+    static String version() {
+        try (InputStream in = Main.class.getResourceAsStream("version.properties")) {
+            if (in == null) {
+                return "unknown";
+            }
+            Properties properties = new Properties();
+            properties.load(in);
+            String version = properties.getProperty("version", "unknown");
+            return version.startsWith("${") ? "unknown" : version;
+        } catch (IOException e) {
+            return "unknown";
+        }
     }
 
     /**
@@ -157,8 +179,8 @@ public final class Main {
             return 2;
         }
         if (command.equals("vaults")) {
-            boolean defaultFolder = location.directory().path().equals(DEFAULT_DIRECTORY.toAbsolutePath().normalize());
-            return new VaultsCli(ConsoleTerminal.create(), location.directory(), defaultFolder).run(arguments);
+            return new VaultsCli(ConsoleTerminal.create(), location.directory(),
+                    VaultHint.of(location, DEFAULT_DIRECTORY).defaultFolder()).run(arguments);
         }
         boolean openBrowser = !arguments.flag("--no-browser");
         try {
@@ -174,7 +196,8 @@ public final class Main {
                 return 0;
             }
             try (SqliteVault vault = SqliteVault.open(location.directory().fileOf(location.name()))) {
-                return new VaultCli(ConsoleTerminal.create(), vault, Randomness.drbg(), location.name()).run(arguments);
+                return new VaultCli(ConsoleTerminal.create(), vault, Randomness.drbg(),
+                        VaultHint.of(location, DEFAULT_DIRECTORY)).run(arguments);
             }
         } catch (VaultInUseException e) {
             System.err.println("The vault \"" + location.name() + "\" is open in another instance (the browser app or "
@@ -213,16 +236,29 @@ public final class Main {
             return false;
         }
         System.out.println("Seed Perm PW Mgr is already running for " + location.directory().path() + ".");
-        if (vaultChosen && !running.get().vaultName().equals(location.name())) {
-            System.out.println("It has the vault \"" + running.get().vaultName() + "\" open: switch to \"" + location.name()
-                    + "\" with the vault name at the top.");
-        }
+        handOffNote(running.get().vaultName(), location, vaultChosen).ifPresent(System.out::println);
         if (openBrowser && BrowserLauncher.open(running.get().url())) {
             System.out.println("Opened it in your browser.");
         } else {
             printAddress(running.get().url());
         }
         return true;
+    }
+
+    /**
+     * What the user must do in the running app if it has another vault open than the one asked
+     * for. {@code runningVault} is a valid vault name or null (unknown).
+     */
+    static Optional<String> handOffNote(String runningVault, VaultDirectory.Location wanted, boolean vaultChosen) {
+        if (!vaultChosen || wanted.name().equals(runningVault)) {
+            return Optional.empty();
+        }
+        String open = runningVault == null ? "It may have another vault open." : "It has the vault \"" + runningVault + "\" open.";
+        if (wanted.directory().exists(wanted.name())) {
+            return Optional.of(open + " To use \"" + wanted.name() + "\", choose it in the vault menu at the top of the app.");
+        }
+        return Optional.of(open + " There is no vault \"" + wanted.name() + "\" yet; to create it, choose \"New vault\""
+                + " in the vault menu at the top of the app.");
     }
 
     private static void runWeb(SwitchableVault vault, Path keyFile, boolean openBrowser) throws Exception {

@@ -1,19 +1,28 @@
 package com.sam.key.web;
 
+import com.sam.key.vault.VaultLock;
+import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import java.net.ServerSocket;
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.security.SecureRandom;
+import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 import static java.nio.charset.StandardCharsets.US_ASCII;
 import static org.junit.jupiter.api.Assertions.*;
 
 class InstanceFileTest {
+
+    private static final boolean POSIX = FileSystems.getDefault().supportedFileAttributeViews().contains("posix");
 
     @Test
     void aSecondStartFindsTheRunningInstance(@TempDir Path dir) throws Exception {
@@ -23,36 +32,80 @@ class InstanceFileTest {
                 assertNotNull(instance);
                 Path file = dir.resolve(InstanceFile.NAME);
                 assertEquals("port=" + server.port() + "\ntoken=" + server.sessionToken() + "\n", Files.readString(file, US_ASCII));
-                if (file.getFileSystem().supportedFileAttributeViews().contains("posix")) {
+                if (POSIX) {
                     assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(file)));
                 }
+                assertTrue(VaultLock.isHeld(file), "the instance lock is held while it runs");
                 assertEquals(Optional.of(new InstanceFile.Running(server.launchUrl(), "vault")), InstanceFile.running(dir));
                 try (var files = Files.list(dir)) {
-                    assertEquals(1, files.count(), "no temporary file left behind");
+                    assertEquals(List.of(".instance", ".instance.lock"),
+                            files.map(path -> path.getFileName().toString()).sorted().toList(), "no temporary file left behind");
                 }
+                assertThrows(IOException.class, () -> InstanceFile.publish(dir, 1234, "B".repeat(43)),
+                        "a second instance for the same folder");
             }
             assertFalse(Files.exists(dir.resolve(InstanceFile.NAME)), "deleted when the server stops");
+            assertFalse(VaultLock.isHeld(dir.resolve(InstanceFile.NAME)));
         }
     }
 
     @Test
-    void aStaleFileIsIgnoredAndReplaced(@TempDir Path dir) throws Exception {
-        int freePort;
-        try (ServerSocket socket = new ServerSocket(0)) {
-            freePort = socket.getLocalPort();
-        }
-        String token = "A".repeat(43);
-        InstanceFile.publish(dir, freePort, token); // a crashed instance: never deleted
-        assertTrue(InstanceFile.running(dir).isEmpty(), "nobody answers there");
-
+    void aFileWithoutItsLockIsStaleEvenIfTheServerAnswers(@TempDir Path dir) throws Exception {
         try (WebServer server = WebServer.start(new InMemoryVault(), new SecureRandom(), 600, "/web-test")) {
-            InstanceFile.publish(dir, server.port(), token);
-            assertTrue(InstanceFile.running(dir).isEmpty(), "a server that rejects the token is not ours");
+            // left behind by a crash: the right port and token, but nobody holds the lock
+            writePrivate(dir.resolve(InstanceFile.NAME), "port=" + server.port() + "\ntoken=" + server.sessionToken() + "\n");
+            assertTrue(InstanceFile.running(dir).isEmpty());
 
             try (InstanceFile instance = InstanceFile.publish(dir, server)) {
                 assertNotNull(instance);
                 assertEquals(server.launchUrl(), InstanceFile.running(dir).orElseThrow().url(), "replaced");
             }
+        }
+    }
+
+    /** After a crash another local user may bind the old port: it must never receive the token. */
+    @Test
+    void anImpostorOnThePortNeverReceivesTheToken(@TempDir Path dir) throws Exception {
+        List<String> authorizations = new CopyOnWriteArrayList<>();
+        HttpServer impostor = HttpServer.create(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 0);
+        impostor.createContext("/", exchange -> {
+            authorizations.add(String.valueOf(exchange.getRequestHeaders().getFirst("Authorization")));
+            byte[] body = "{\"vault\":{\"name\":\"vault\"}}".getBytes(US_ASCII);
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        impostor.start();
+        try (InstanceFile instance = InstanceFile.publish(dir, impostor.getAddress().getPort(), "A".repeat(43))) {
+            assertNotNull(instance); // even with the lock held (e.g. a hung instance)
+            assertTrue(InstanceFile.running(dir).isEmpty(), "it cannot answer the challenge");
+            assertEquals(List.of("null"), authorizations, "one challenge, never the token");
+        } finally {
+            impostor.stop(0);
+        }
+
+        try (WebServer server = WebServer.start(new InMemoryVault(), new SecureRandom(), 600, "/web-test");
+             InstanceFile instance = InstanceFile.publish(dir, server.port(), "A".repeat(43))) {
+            assertNotNull(instance);
+            assertTrue(InstanceFile.running(dir).isEmpty(), "a server with another token is not this one");
+        }
+    }
+
+    @Test
+    void untrustworthyFilesAreIgnored(@TempDir Path dir) throws Exception {
+        Path file = dir.resolve(InstanceFile.NAME);
+        String content = "port=80\ntoken=" + "A".repeat(43) + "\n";
+        writePrivate(file, content);
+        assertTrue(InstanceFile.read(file).isPresent());
+        if (POSIX) {
+            Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-r--r--"));
+            assertTrue(InstanceFile.read(file).isEmpty(), "readable by others");
+
+            Path target = dir.resolve("elsewhere");
+            writePrivate(target, content);
+            Files.delete(file);
+            Files.createSymbolicLink(file, target);
+            assertTrue(InstanceFile.read(file).isEmpty(), "a symbolic link");
         }
     }
 
@@ -62,21 +115,31 @@ class InstanceFileTest {
         for (String content : new String[]{"", "port=80\n", "port=x\ntoken=" + "A".repeat(43) + "\n",
                 "port=0\ntoken=" + "A".repeat(43) + "\n", "port=99999\ntoken=" + "A".repeat(43) + "\n",
                 "port=80\ntoken=short\n", "port=80\ntoken=" + "A".repeat(43) + "\nmore\n", "x".repeat(1000)}) {
-            Files.writeString(file, content, US_ASCII);
+            writePrivate(file, content);
             assertTrue(InstanceFile.read(file).isEmpty(), content);
         }
-        Files.writeString(file, "port=80\ntoken=" + "A".repeat(43) + "\n", US_ASCII);
+        writePrivate(file, "port=80\ntoken=" + "A".repeat(43) + "\n");
         assertEquals(Optional.of(new InstanceFile.Address(80, "A".repeat(43))), InstanceFile.read(file));
     }
 
     @Test
-    void closeKeepsAFileThatAnotherInstanceHasWritten(@TempDir Path dir) throws Exception {
+    void closeKeepsAFileItDidNotWrite(@TempDir Path dir) throws Exception {
         InstanceFile first = InstanceFile.publish(dir, 1234, "A".repeat(43));
-        InstanceFile second = InstanceFile.publish(dir, 5678, "B".repeat(43));
+        writePrivate(dir.resolve(InstanceFile.NAME), "port=5678\ntoken=" + "B".repeat(43) + "\n");
         first.close();
         assertEquals(Optional.of(new InstanceFile.Address(5678, "B".repeat(43))), InstanceFile.read(dir.resolve(InstanceFile.NAME)));
+        assertFalse(VaultLock.isHeld(dir.resolve(InstanceFile.NAME)), "the lock is released");
+
+        InstanceFile second = InstanceFile.publish(dir, 5678, "B".repeat(43));
         second.close();
         second.close();
         assertFalse(Files.exists(dir.resolve(InstanceFile.NAME)));
+    }
+
+    private static void writePrivate(Path file, String content) throws IOException {
+        Files.writeString(file, content, US_ASCII);
+        if (POSIX) {
+            Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-------"));
+        }
     }
 }

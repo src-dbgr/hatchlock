@@ -1,19 +1,17 @@
 package com.sam.key.vault;
 
 import java.io.IOException;
-import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.channels.OverlappingFileLockException;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
-import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.FileAttribute;
 import java.nio.file.attribute.PosixFilePermissions;
-import java.security.SecureRandom;
-import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Set;
 
 /**
  * Exclusive, operating-system level lock on a vault: only one process (web app or
@@ -25,20 +23,23 @@ import java.util.Arrays;
  * <p>
  * <b>The operating system lock is the truth, not the file.</b> The OS releases the lock when
  * the process ends, also after a crash, so a lock file left behind is never mistaken for a
- * held lock: it is simply locked again. On a clean {@link #close()} the lock file is deleted
- * while the lock is still held. Deleting a lock file opens a race (another process may have
- * opened the old file just before and then lock the deleted file, while a third one creates
- * and locks a new file), so every holder checks after locking that the path still leads to
- * its file: it writes a random marker into its locked file and reads it back through the
- * path. If the path shows something else, it lost the race and retries.
+ * held lock: it is simply locked again. Lock files are therefore never deleted - they are
+ * empty and harmless, and deleting one while another process waits on it would let two
+ * processes hold "the" lock on two different files.
+ * <p>
+ * <b>Never a second descriptor of a locked file.</b> On Linux and macOS the lock belongs to
+ * the process and is dropped as soon as the process closes <i>any</i> descriptor of the file;
+ * on Windows the lock is mandatory, so a second handle could not even read the file. This
+ * class therefore never reads, writes or re-opens a lock file it holds, and it remembers the
+ * lock files this process holds: a second attempt from the same process is refused without
+ * opening the file (opening and closing it would release the first lock).
  * <p>
  * Lock files never count as vaults ({@link VaultDirectory#names()} lists {@code *.db} only).
  */
 public final class VaultLock implements AutoCloseable {
 
-    private static final int MARKER_LENGTH = 16;
-    private static final int ATTEMPTS = 5;
-    private static final SecureRandom MARKERS = new SecureRandom();
+    /** Lock files held by this process (absolute, real directory); guarded by itself. */
+    private static final Set<Path> HELD = new HashSet<>();
 
     private final Path lockFile;
     private final FileChannel channel;
@@ -60,40 +61,76 @@ public final class VaultLock implements AutoCloseable {
      *                             process) already holds the lock
      */
     public static VaultLock acquire(Path vaultFile) {
-        Path lockFile = lockFileOf(vaultFile);
+        Path lockFile;
         try {
-            createPrivateDirectories(lockFile.toAbsolutePath().getParent());
+            lockFile = canonicalLockFile(vaultFile, true);
         } catch (IOException e) {
             throw new VaultStorageException("Could not lock the vault: " + e.getMessage(), e);
         }
-        for (int attempt = 1; attempt <= ATTEMPTS; attempt++) {
-            VaultLock lock = tryAcquire(lockFile);
-            if (lock != null) {
-                return lock;
+        synchronized (HELD) {
+            if (HELD.contains(lockFile)) {
+                throw new VaultInUseException(); // held by this process: do not touch the file
             }
+            FileLock lock = tryLock(lockFile);
+            if (lock == null) {
+                throw new VaultInUseException();
+            }
+            HELD.add(lockFile);
+            return new VaultLock(lockFile, lock.channel(), lock);
         }
-        throw new VaultInUseException(); // the lock file keeps changing under us: someone is using it
     }
 
-    /** @return the lock, or null if the locked file was deleted meanwhile (try again) */
-    private static VaultLock tryAcquire(Path lockFile) {
+    /**
+     * Whether some process - this one or another - currently holds the lock of this vault.
+     * Takes the lock for a moment if it is free, and releases it again.
+     */
+    public static boolean isHeld(Path vaultFile) {
+        Path lockFile;
+        try {
+            lockFile = canonicalLockFile(vaultFile, false);
+        } catch (IOException e) {
+            return false; // no folder: nobody can hold a lock in it
+        }
+        synchronized (HELD) {
+            if (HELD.contains(lockFile)) {
+                return true;
+            }
+            if (!Files.isRegularFile(lockFile)) {
+                return false;
+            }
+            try {
+                FileLock lock = tryLock(lockFile);
+                if (lock == null) {
+                    return true;
+                }
+                closeQuietly(lock.channel()); // releases the lock
+                return false;
+            } catch (VaultInUseException e) {
+                return true;
+            } catch (VaultStorageException e) {
+                return false;
+            }
+        }
+    }
+
+    /**
+     * Opens (creating it owner-only if needed) and locks the file.
+     *
+     * @return the lock, or null if another process holds it
+     */
+    private static FileLock tryLock(Path lockFile) {
         FileChannel channel = null;
         try {
-            channel = FileChannel.open(lockFile, StandardOpenOption.CREATE, StandardOpenOption.READ,
-                    StandardOpenOption.WRITE);
+            channel = openPrivate(lockFile);
             FileLock lock = channel.tryLock();
             if (lock == null) {
                 channel.close();
-                throw new VaultInUseException();
             }
-            if (!stillAtPath(lockFile, channel)) {
-                lock.release();
-                channel.close();
-                return null;
-            }
-            return new VaultLock(lockFile, channel, lock);
+            return lock;
         } catch (OverlappingFileLockException e) {
-            closeQuietly(channel);
+            // held through another channel of this JVM; closing ours would release that lock
+            // on POSIX, so the channel is deliberately left open (this does not happen: HELD
+            // is checked first)
             throw new VaultInUseException();
         } catch (IOException e) {
             closeQuietly(channel);
@@ -101,47 +138,45 @@ public final class VaultLock implements AutoCloseable {
         }
     }
 
-    /** Writes a random marker into the locked file and checks that the path shows it. */
-    private static boolean stillAtPath(Path lockFile, FileChannel channel) throws IOException {
-        byte[] marker = new byte[MARKER_LENGTH];
-        MARKERS.nextBytes(marker);
-        channel.truncate(0);
-        channel.write(ByteBuffer.wrap(marker), 0);
-        channel.force(false);
+    private static FileChannel openPrivate(Path lockFile) throws IOException {
+        Set<StandardOpenOption> options = Set.of(StandardOpenOption.CREATE, StandardOpenOption.WRITE);
         try {
-            return Arrays.equals(Files.readAllBytes(lockFile), marker);
-        } catch (NoSuchFileException e) {
-            return false;
+            FileAttribute<?> owner = PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------"));
+            return FileChannel.open(lockFile, options, owner); // the mode applies only when created
+        } catch (UnsupportedOperationException e) {
+            return FileChannel.open(lockFile, options); // Windows: no POSIX permissions
         }
     }
 
     /**
-     * Deletes the lock file while the lock is still held, e.g. after the vault file was moved
-     * away (renamed or moved to the trash). Best effort: a lock file left behind (e.g. on
-     * Windows, where an open file cannot be deleted) is harmless. Then call {@link #close()}.
+     * The lock file with the real path of its folder, so that two spellings of the same folder
+     * (e.g. through a symbolic link) are recognised as the same lock.
      */
-    void deleteLockFile() {
-        try {
-            Files.deleteIfExists(lockFile);
-        } catch (IOException ignored) {
-            // harmless, see above
+    private static Path canonicalLockFile(Path vaultFile, boolean createFolder) throws IOException {
+        Path lockFile = lockFileOf(vaultFile.toAbsolutePath().normalize());
+        Path folder = lockFile.getParent();
+        if (createFolder) {
+            createPrivateDirectories(folder);
         }
+        return folder.toRealPath().resolve(lockFile.getFileName());
     }
 
-    /** Deletes the lock file and releases the lock. Idempotent. */
+    /** Releases the lock. The lock file stays (see the class comment). Idempotent. */
     @Override
     public void close() {
-        if (closed) {
-            return;
+        synchronized (HELD) {
+            if (closed) {
+                return;
+            }
+            closed = true;
+            try {
+                lock.release();
+            } catch (IOException ignored) {
+                // closing the channel releases the lock as well
+            }
+            closeQuietly(channel);
+            HELD.remove(lockFile);
         }
-        closed = true;
-        deleteLockFile(); // still held: whoever opened the file meanwhile sees the marker mismatch
-        try {
-            lock.release();
-        } catch (IOException ignored) {
-            // closing the channel releases the lock as well
-        }
-        closeQuietly(channel);
     }
 
     private static void createPrivateDirectories(Path directory) throws IOException {

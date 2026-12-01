@@ -64,7 +64,7 @@ class VaultManagementTest {
             vaults.rename("work", "job");
             assertEquals(List.of("job", "vault"), vaults.names());
             assertFalse(Files.exists(dir.resolve("work.db")));
-            assertFalse(Files.exists(dir.resolve("work.db.lock")), "the old lock file is removed");
+            assertFalse(VaultLock.isHeld(dir.resolve("work.db")), "the old name is released");
             assertEquals("vault", vaults.currentName());
             vaults.open("job");
             vaults.unlock(master("work passphrase!"));
@@ -136,12 +136,13 @@ class VaultManagementTest {
     }
 
     @Test
-    void lockFilesAreRemovedOnCloseAndStaleOnesConfuseNothing() throws Exception {
+    void locksAreReleasedOnCloseAndStaleLockFilesConfuseNothing() throws Exception {
         try (SwitchableVault vaults = twoVaults()) {
-            assertTrue(Files.exists(dir.resolve("vault.db.lock")), "held while open");
-            assertFalse(Files.exists(dir.resolve("work.db.lock")), "released and removed after switching back");
+            assertTrue(VaultLock.isHeld(dir.resolve("vault.db")), "held while open");
+            assertFalse(VaultLock.isHeld(dir.resolve("work.db")), "released after switching back");
         }
-        assertFalse(Files.exists(dir.resolve("vault.db.lock")), "removed on close");
+        assertFalse(VaultLock.isHeld(dir.resolve("vault.db")), "released on close");
+        assertTrue(Files.exists(dir.resolve("vault.db.lock")), "the file stays (see VaultLock)");
 
         // lock files left behind by a crash: the operating system lock is the truth
         Files.writeString(dir.resolve("work.db.lock"), "stale");
@@ -172,7 +173,7 @@ class VaultManagementTest {
             assertEquals(dir.resolve(".trash").resolve("work-20261201T101530Z.db").toAbsolutePath(), trashed);
             assertTrue(Files.isRegularFile(trashed));
             assertFalse(Files.exists(dir.resolve("work.db")));
-            assertFalse(Files.exists(dir.resolve("work.db.lock")));
+            assertFalse(VaultLock.isHeld(dir.resolve("work.db")));
             assertEquals(List.of("vault"), vaults.names(), "the trash is not listed");
             if (FileSystems.getDefault().supportedFileAttributeViews().contains("posix")) {
                 assertEquals("rwx------", PosixFilePermissions.toString(Files.getPosixFilePermissions(trashed.getParent())));

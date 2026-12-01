@@ -4,6 +4,7 @@ import com.sam.key.vault.VaultDirectory;
 import com.sam.key.vault.VaultExistsException;
 import com.sam.key.vault.VaultInUseException;
 import com.sam.key.vault.VaultNotFoundException;
+import com.sam.key.vault.UnfinishedTransactionException;
 import com.sam.key.vault.VaultStorageException;
 
 import java.nio.file.Path;
@@ -23,7 +24,6 @@ import java.util.NoSuchElementException;
  * or deleted.
  */
 public final class VaultsCli {
-
 
     private final Terminal terminal;
     private final VaultDirectory directory;
@@ -63,6 +63,8 @@ public final class VaultsCli {
             terminal.error("The vault is open in another instance (browser app or command line). Quit it first.");
         } catch (VaultExistsException | NoSuchElementException | IllegalArgumentException e) {
             terminal.error(e.getMessage());
+        } catch (UnfinishedTransactionException e) {
+            terminal.error(e.getMessage());
         } catch (VaultStorageException e) {
             terminal.error("The vault file could not be changed: " + e.getMessage());
         } catch (Terminal.EndOfInputException e) {
@@ -88,7 +90,8 @@ public final class VaultsCli {
 
     private void rename(String from, String to) {
         directory.rename(from, to);
-        terminal.info("Renamed " + from + " to " + to + ". Open it with --vault " + to + ".");
+        // a bare name always means the default folder, so outside of it the hint needs the path
+        terminal.info("Renamed " + from + " to " + to + ". Open it with --vault " + (defaultFolder ? to : directory.fileOf(to)) + ".");
     }
 
     private void delete(String name, boolean yes) {

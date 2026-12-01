@@ -14,7 +14,13 @@ frontend (static files) and this JSON API under `/api`.
     `history.replaceState(null, "", location.pathname)`,
   - sends `Authorization: Bearer <token>` with **every** `/api` request.
 
-  Requests without a valid token get `403`.
+  Requests without a valid token get `403` (except `POST /api/instance`, below).
+- **Requests without a valid token are cheap and rate limited.** A rejected
+  request (`403`) is answered with a constant body and `Connection: close`;
+  its body is never read. Requests without a valid token (rejected ones,
+  static files, `POST /api/instance`) share a budget of 64 at once and 16 per
+  second; beyond it the server closes the connection without an answer and
+  without doing any work. Requests with the token are never limited.
 - **Host and Origin.** `Host` must be `127.0.0.1:<port>`; this blocks DNS
   rebinding. If `Origin` is present it must be `http://127.0.0.1:<port>`.
   Other requests get `403`.
@@ -23,9 +29,10 @@ frontend (static files) and this JSON API under `/api`.
   `413`. Only the CSV import accepts up to 5 MiB. Whenever the server answers
   without reading the whole request body (`413`, `415`, early `4xx`), it sends
   `Connection: close` and closes the connection, so a keep-alive client never
-  sends its next request into the unread rest of the old body. Before closing
-  it reads and discards that rest (up to 8 MiB), so the client receives the
-  answer instead of a connection reset.
+  sends its next request into the unread rest of the old body. For a request
+  with a valid token it first reads and discards that rest (up to 8 MiB and
+  2 s), so the client receives the answer instead of a connection reset.
+  The body of a request without a valid token is never read.
 - **Content types.** JSON endpoints require `Content-Type: application/json`.
   The passphrase endpoints require `application/octet-stream`. Anything else
   gets `415`.
@@ -48,14 +55,24 @@ frontend (static files) and this JSON API under `/api`.
   itself. Entry endpoints then answer `423`. Every authenticated request counts
   as activity, including `POST /api/ping`, which the frontend sends (at most
   once a minute) while the user scrolls, types or moves the mouse in the tab.
-- **One instance per vault directory.** The running server writes
-  `<vault directory>/.instance` (permissions `600`, on Windows an owner-only
-  ACL; deleted on quit) with its port and session token, as two lines
-  `port=<port>` and `token=<token>`. A live instance is one that answers
-  `GET /api/state` with that token. A second start of the app (web mode) that finds a
-  live instance there opens the browser at that instance instead of failing,
-  so closing the tab never locks the user out. A stale file (no server
-  answering) is ignored and replaced.
+- **One instance per vault directory.** The running server holds an
+  operating-system lock on `<vault directory>/.instance.lock` for its whole
+  life and writes `<vault directory>/.instance` (permissions `600`, on Windows
+  an owner-only ACL; deleted on quit) with its port and session token, as two
+  lines `port=<port>` and `token=<token>`. A second start of the app (web mode)
+  hands off to it only if
+  1. the file is a regular file (not a symbolic link) and, on Linux and macOS,
+     owned by the current user with mode `600`,
+  2. the lock is held (after a crash the OS has released it: the file is
+     stale, whatever listens on that port now), and
+  3. the server on that port answers the challenge `POST /api/instance`
+     (below) correctly. The token is never sent to a server that has not
+     proved that it knows it.
+
+  It then reads the current vault with `GET /api/state` (with the token;
+  the name must be a valid vault name) and opens the browser at that
+  instance instead of failing, so closing the tab never locks the user out.
+  A stale file is ignored and replaced.
 
 ## Errors
 
@@ -70,7 +87,7 @@ of the message.
 | 403 | missing/invalid token, Host or Origin |
 | 404 | entry or previous password not found, unknown path |
 | 405 | method not allowed for this path |
-| 409 | vault already exists / does not exist yet (also for entry endpoints before the vault is created) |
+| 409 | vault already exists / does not exist yet (also for entry endpoints before the vault is created); see the reasons below |
 | 413 | body too large |
 | 415 | wrong `Content-Type` |
 | 423 | vault is locked |
@@ -79,7 +96,15 @@ of the message.
 
 Reasons: `KEY_FILE_REQUIRED` (400), `MASTER_REQUIRED` (400), `WRONG_MASTER`
 (401), `WRONG_KEY_FILE` (401), `NO_SUCH_VAULT` (404), `VAULT_EXISTS`,
-`VAULT_IN_USE`, `CURRENT_VAULT`, `NO_KEY_FILE` (409).
+`VAULT_IN_USE`, `CURRENT_VAULT`, `NO_KEY_FILE`, `UNFINISHED_TRANSACTION` (409).
+
+`UNFINISHED_TRANSACTION`: a vault cannot be renamed or deleted because a
+transaction on it was interrupted (a `-journal` file lies next to it); the
+`error` message says what to do (open and unlock the vault once, then try
+again). The frontend should show that message.
+
+A JSON body must be an object: anything else, including the literal `null`,
+is a `400 {"error": "Invalid request body"}`.
 
 Responses that the JDK HTTP server generates by itself, before our code runs
 (e.g. for a malformed request line), carry none of the headers above.
@@ -122,6 +147,15 @@ Invalid UTF-8 in a text field is a `400` as well. The unlock body (below) keeps
 its older 2-byte prefix for the key file.
 
 ## Endpoints
+
+### `POST /api/instance` – instance challenge (no session token)
+Used by a second start of the app, not by the frontend. Header
+`X-Spm-Nonce: <nonce>`, where `<nonce>` is 43 base64url characters (32
+random bytes); no body. Host and Origin rules apply as everywhere.
+→ `200`, `text/plain`, body = `base64url(HMAC-SHA-256(key = token, message = nonce))`
+without padding, where token and nonce are taken as their ASCII characters.
+· `400` missing or malformed nonce · `405` other methods. Does not count as
+activity for the auto-lock.
 
 ### `GET /api/state`
 ```json
@@ -233,7 +267,8 @@ creating a vault with this name right now.
 
 #### `POST /api/vaults/rename`
 Body `{ "from": "work", "to": "job" }`. → `204`
-· `400` invalid name · `404 NO_SUCH_VAULT` · `409 VAULT_EXISTS` / `VAULT_IN_USE`.
+· `400` invalid name · `404 NO_SUCH_VAULT` · `409 VAULT_EXISTS` / `VAULT_IN_USE`
+/ `UNFINISHED_TRANSACTION`.
 Renaming the current vault locks it first; it stays the current vault under
 the new name.
 
@@ -241,7 +276,7 @@ the new name.
 Body `{ "name": "old" }`. Not allowed for the current vault (`409 CURRENT_VAULT`).
 Moves the file into the `.trash` folder of the vault directory instead of
 erasing it. → `200 { "trashedTo": "/…/.trash/old-20261201T101500Z.db" }`
-· `404 NO_SUCH_VAULT` · `409 VAULT_IN_USE`.
+· `404 NO_SUCH_VAULT` · `409 VAULT_IN_USE` / `UNFINISHED_TRANSACTION`.
 
 #### `POST /api/vaults/backup`
 Body `{ "name": "work" }` (any vault, including the current one, in any state).
@@ -249,8 +284,9 @@ Writes a consistent copy into `<vault directory>/backups/` (folder `700`, file `
 A second backup within the same second gets a counter (`work-20261201T101500Z-2.db`);
 nothing is overwritten.
 → `200 { "file": "/…/backups/work-20261201T101500Z.db" }` · `400` invalid name ·
-`404 NO_SUCH_VAULT`. A backup reads the file through SQLite's online backup and
-works while another instance has the vault open, so there is no `409`.
+`404 NO_SUCH_VAULT`. A backup is written with SQLite's `VACUUM INTO` (a
+consistent snapshot in one read transaction) and works while another
+instance has the vault open, so there is no `409`.
 
 ### `POST /api/vault/master` – change the master passphrase
 Vault must be unlocked. Body: secret frame with three fields:
@@ -287,10 +323,21 @@ Only for `STORED` entries. Body: the new password as raw UTF-8 bytes
 
 #### `POST /api/import/csv?mode=preview` and `?mode=import`
 Body: the CSV file as raw bytes (`application/octet-stream`, at most 5 MiB).
-Optional query `duplicates=skip` (default) or `duplicates=add`. An entry is a
-duplicate if one already exists in the vault with the same site and username
-(case-insensitive); two equal rows of the same file are not duplicates of
-each other. `mode` is required; any other query parameter is a `400`.
+Optional query `duplicates=skip` (default) or `duplicates=add`. A login is a
+duplicate (`"duplicate": true` in the preview) if the vault already has an
+entry
+- with the same site and username (trimmed, case-insensitive), or
+- with the same username, whose site or URL host equals the host of the
+  login's URL (case-insensitive, without a leading `www.`), e.g. an entry
+  "GitHub" with URL `https://github.com` for an imported login with URL
+  `https://www.github.com/login`.
+
+Two equal rows of the same file are not duplicates of each other. The import
+applies the same rule again in its transaction. A row with more fields than
+the header (e.g. an unquoted separator inside a value) is skipped with a
+warning; a row with fewer fields is imported with the missing fields empty,
+also with a warning. A semicolon-separated file is always reported as
+`"Generic CSV"`. `mode` is required; any other query parameter is a `400`.
 `count` is the number of importable logins, duplicates included; `skipped`
 counts rows that are not logins or have no password; `imported` =
 `count − duplicatesSkipped`.

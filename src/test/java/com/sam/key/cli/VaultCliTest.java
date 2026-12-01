@@ -2,7 +2,11 @@ package com.sam.key.cli;
 
 import com.sam.key.FastTestKdf;
 import com.sam.key.password.PasswordPolicy;
+import com.sam.key.crypto.Secret;
+import com.sam.key.vault.Entry;
+import com.sam.key.vault.EntryDraft;
 import com.sam.key.vault.SqliteVault;
+import com.sam.key.vault.VaultDirectory;
 import com.sam.key.vault.VaultService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -13,6 +17,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.security.SecureRandom;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -32,7 +37,9 @@ class VaultCliTest {
 
     @AfterEach
     void close() {
-        vault.close();
+        if (vault != null) { // null if the setup failed
+            vault.close();
+        }
     }
 
     /** Runs "spm <args>" with the given terminal input. */
@@ -64,7 +71,7 @@ class VaultCliTest {
 
     @Test
     void commandsNeedAVault() {
-        assertEquals("There is no vault yet. Create one with: spm init", spm("list").errors.getFirst());
+        assertEquals("There is no vault \"vault\" yet. Create it with: spm init", spm("list").errors.getFirst());
     }
 
     @Test
@@ -110,7 +117,8 @@ class VaultCliTest {
         spm("add github.com --user work", MASTER);
         spm("add github.com --user private --show", MASTER);
         ScriptedTerminal terminal = spm("get github --show", MASTER, "2");
-        assertTrue(terminal.output.contains(" 1  github.com  ·  private"));
+        assertTrue(terminal.output.stream().anyMatch(line -> line.startsWith(" 1  github.com  ·  private   generated ")),
+                terminal.output.toString());
         assertTrue(terminal.output.contains("github.com  ·  work"), "entry 2 (sorted by username) was chosen");
         assertEquals(1, terminal.secrets.size());
         assertFalse(spm("get github", MASTER, "7").errors.isEmpty());
@@ -429,7 +437,7 @@ class VaultCliTest {
 
     @Test
     void masterNeedsAVault() {
-        assertEquals("There is no vault yet. Create one with: spm init", spm("master").errors.getFirst());
+        assertEquals("There is no vault \"vault\" yet. Create it with: spm init", spm("master").errors.getFirst());
     }
 
     // ---- review fixes: validation before the master, duplicates, search, import, clipboard ----
@@ -528,7 +536,7 @@ class VaultCliTest {
 
     private ScriptedTerminal spmWithClipboard(FakeClipboard clipboard, String commandLine, String... input) {
         ScriptedTerminal terminal = new ScriptedTerminal(input);
-        new VaultCli(terminal, vault, new SecureRandom(), "vault", () -> clipboard, java.time.Duration.ZERO)
+        new VaultCli(terminal, vault, new SecureRandom(), VaultHint.named("vault"), () -> clipboard, java.time.Duration.ZERO)
                 .run(Arguments.parse(commandLine.split(" ")));
         return terminal;
     }
@@ -563,10 +571,82 @@ class VaultCliTest {
     }
 
     @Test
+    void anUnreadableClipboardIsClearedAnyway() {
+        init();
+        spm("add github.com", MASTER);
+        FakeClipboard unreadable = new FakeClipboard() {
+            @Override
+            public char[] read() {
+                return null; // e.g. the clipboard tool failed
+            }
+        };
+        ScriptedTerminal copied = spmWithClipboard(unreadable, "get github --copy", MASTER);
+        assertEquals(1, unreadable.clears);
+        assertEquals("", unreadable.content);
+        assertTrue(copied.output.getLast().startsWith("Clipboard cleared without checking it first"), copied.output.toString());
+    }
+
+    @Test
+    void dataCannotSendEscapeSequencesToTheTerminal() throws Exception {
+        init();
+        spm("add x --user sam", MASTER);
+        vault.unlock(Secret.fromPassphrase(MASTER.toCharArray()));
+        Entry entry = vault.entries().getFirst();
+        vault.update(entry.id(), new EntryDraft("evil\u001b]0;owned\u0007.example", "", "sam\u009b2J", ""));
+        vault.lock();
+
+        String listed = String.join("\n", spm("list", MASTER).output);
+        assertTrue(listed.contains("evil?]0;owned?.example") && listed.contains("sam?2J"), listed);
+        String shown = String.join("\n", spm("get evil", MASTER).output);
+        assertTrue(shown.contains("evil?]0;owned?.example  ·  sam?2J"), shown);
+        assertFalse((listed + shown).chars().anyMatch(c -> c < 0x20 && c != '\n' || c >= 0x7F && c <= 0x9F));
+
+        assertEquals("a?b?c?d\ne", Printable.keepingLineBreaks("a\u001bb\rc\u0085d\ne"));
+        assertEquals("a?b", Printable.of("a\nb"));
+    }
+
+    /** Entries that look the same in the list are told apart by kind, password and date. */
+    @Test
+    void thePickerShowsWhatTellsEntriesApart() {
+        init();
+        spm("add github.com --user sam --length 20", MASTER);
+        spm("add github.com --user sam --yes --stored", MASTER, "a saved password", "a saved password");
+        ScriptedTerminal picked = spm("get github", MASTER, "2");
+        String today = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd").withZone(java.time.ZoneId.systemDefault())
+                .format(java.time.Instant.now());
+        List<String> lines = picked.output.stream().filter(line -> line.matches(" [12]  .*")).toList();
+        assertEquals(2, lines.size(), picked.output.toString());
+        assertTrue(lines.stream().anyMatch(line -> line.contains("github.com  ·  sam   generated 20 · luds")
+                && line.endsWith("updated " + today)), lines.toString());
+        assertTrue(lines.stream().anyMatch(line -> line.contains("github.com  ·  sam   saved password, updated " + today)),
+                lines.toString());
+    }
+
+    @Test
+    void hintsNameTheVaultAndHowToSelectIt() throws Exception {
+        VaultDirectory folder = new VaultDirectory(dir);
+        VaultHint missing = new VaultHint(folder, "work", false);
+        assertEquals("There is no vault \"work\" in " + folder.path() + " yet. Create it with: spm init --vault "
+                + folder.fileOf("work"), missing.noVaultMessage());
+        Files.createFile(folder.fileOf("job"));
+        assertEquals("There is no vault \"work\" in " + folder.path() + " yet. Create it with: spm init --vault "
+                + folder.fileOf("work") + "\nVaults there: job. Open one with e.g.: spm list --vault " + folder.fileOf("job"),
+                missing.noVaultMessage());
+        assertTrue(new VaultHint(folder, "work", true).noVaultMessage().endsWith("spm list --vault job"));
+        assertEquals(" --vault work", new VaultHint(folder, "work", true).option());
+        assertEquals("", new VaultHint(folder, "vault", true).option());
+
+        ScriptedTerminal terminal = new ScriptedTerminal(MASTER, MASTER);
+        new VaultCli(terminal, vault, new SecureRandom(), new VaultHint(folder, "vault", false)).run(
+                Arguments.parse(new String[]{"init"}));
+        assertEquals("Add an entry with: spm add <site> --user <name> --vault " + folder.fileOf("vault"), terminal.output.getLast());
+    }
+
+    @Test
     void copyWithoutAClipboardToolFailsBeforeTheMaster() {
         init();
         ScriptedTerminal terminal = new ScriptedTerminal(); // no input: the master is never asked for
-        int exit = new VaultCli(terminal, vault, new SecureRandom(), "vault", () -> {
+        int exit = new VaultCli(terminal, vault, new SecureRandom(), VaultHint.named("vault"), () -> {
             throw new IllegalStateException("No clipboard tool found.");
         }, java.time.Duration.ZERO).run(Arguments.parse(new String[]{"get", "github", "--copy"}));
         assertEquals(VaultCli.FAILED, exit);
