@@ -1,0 +1,257 @@
+package com.sam.key.vault;
+
+import com.sam.key.FastTestKdf;
+import com.sam.key.PasswordManager;
+import com.sam.key.crypto.KdfParameters;
+import com.sam.key.crypto.KeyFile;
+import com.sam.key.crypto.Secret;
+import com.sam.key.password.Password;
+import com.sam.key.password.PasswordPolicy;
+import com.sam.key.token.Token;
+import com.sam.key.vault.LegacyVaults.LegacyEntry;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.SecureRandom;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * Vaults of versions 2 and 3 are migrated to version 4 on the first unlock, and every password
+ * stays exactly the same.
+ */
+class MigrationTest {
+
+    private static final SecureRandom RANDOM = new SecureRandom();
+    private static final String MASTER = "correct horse battery staple";
+
+    @TempDir
+    Path dir;
+
+    private final FastTestKdf kdf = new FastTestKdf();
+
+    private Path file() {
+        return dir.resolve("vault.db");
+    }
+
+    private static Secret master(String passphrase) {
+        return Secret.fromPassphrase(passphrase.toCharArray());
+    }
+
+    private static String text(Password password) {
+        try (password) {
+            return new String(password.characters());
+        }
+    }
+
+    private Token token(byte[] salt, KdfParameters parameters, PasswordPolicy policy) {
+        byte[] seed = new byte[Token.SEED_LENGTH];
+        RANDOM.nextBytes(seed);
+        return new Token(parameters, salt, seed, policy);
+    }
+
+    /** A legacy vault with vault tokens, a rotated entry and imported tokens of another salt. */
+    private record Fixture(List<LegacyEntry> entries, Map<UUID, List<String>> expected) {
+    }
+
+    private Fixture legacyVault(int version, KeyFile keyFile) throws Exception {
+        byte[] salt = new byte[Token.SALT_LENGTH];
+        RANDOM.nextBytes(salt);
+        byte[] foreignSalt = new byte[Token.SALT_LENGTH];
+        RANDOM.nextBytes(foreignSalt);
+        KdfParameters vaultParameters = KdfParameters.DEFAULT;
+        Token current = token(salt, vaultParameters, PasswordPolicy.DEFAULT);
+        Token previous = token(salt, vaultParameters, PasswordPolicy.DEFAULT);
+        Token foreign = token(foreignSalt, KdfParameters.MINIMUM, PasswordPolicy.DEFAULT);
+        Token foreignPrevious = token(foreignSalt, KdfParameters.MINIMUM, PasswordPolicy.DEFAULT);
+        Token sameSaltOtherParameters = token(salt, KdfParameters.MINIMUM, PasswordPolicy.DEFAULT);
+        List<LegacyEntry> entries = List.of(
+                new LegacyEntry(UUID.randomUUID(), new EntryDraft("github.com", "", "sam", "notes"), current, List.of(previous)),
+                new LegacyEntry(UUID.randomUUID(), new EntryDraft("cli.example", "", "", ""), foreign, List.of(foreignPrevious, previous)),
+                new LegacyEntry(UUID.randomUUID(), new EntryDraft("odd.example", "", "", ""), sameSaltOtherParameters, List.of()));
+        Map<UUID, List<String>> expected = new HashMap<>();
+        PasswordManager manager = new PasswordManager(kdf, RANDOM);
+        try (Secret master = master(MASTER);
+             Secret vaultKey = LegacyVaults.write(file(), version, kdf, master, keyFile, salt, vaultParameters, entries, RANDOM)) {
+            for (LegacyEntry entry : entries) {
+                List<String> passwords = new ArrayList<>();
+                for (Token token : concat(entry.token(), entry.history())) {
+                    // what the old vault computed: VK for vault tokens, K from the master for the others
+                    boolean own = Arrays.equals(token.salt(), salt) && token.kdf().equals(vaultParameters);
+                    passwords.add(text(own ? PasswordManager.passwordFromKey(vaultKey, token) : manager.derive(master, token)));
+                }
+                expected.put(entry.id(), passwords);
+            }
+        }
+        return new Fixture(entries, expected);
+    }
+
+    private static List<Token> concat(Token first, List<Token> rest) {
+        List<Token> all = new ArrayList<>();
+        all.add(first);
+        all.addAll(rest);
+        return all;
+    }
+
+    private static Map<UUID, List<String>> passwords(SqliteVault vault) {
+        Map<UUID, List<String>> passwords = new HashMap<>();
+        for (Entry entry : vault.entries()) {
+            List<String> all = new ArrayList<>();
+            all.add(text(vault.password(entry.id())));
+            for (int i = 0; i < entry.history().size(); i++) {
+                all.add(text(vault.previousPassword(entry.id(), i)));
+            }
+            passwords.put(entry.id(), all);
+        }
+        return passwords;
+    }
+
+    @ParameterizedTest
+    @CsvSource({"2, false", "3, false", "3, true"})
+    void migrationKeepsEveryPassword(int version, boolean withKeyFile) throws Exception {
+        try (KeyFile keyFile = withKeyFile ? KeyFile.generate(RANDOM) : null) {
+            Fixture fixture = legacyVault(version, keyFile);
+            byte[] oldSalt = legacySalt();
+
+            SqliteVault vault = new SqliteVault(file(), kdf, RANDOM);
+            assertEquals(VaultService.State.LOCKED, vault.state());
+            assertEquals(withKeyFile, vault.requiresKeyFile());
+            assertEquals(version, userVersion(), "opening writes nothing");
+            if (withKeyFile) {
+                try (Secret master = master(MASTER)) {
+                    assertThrows(KeyFileRequiredException.class, () -> vault.unlock(master, null));
+                }
+            }
+            try (Secret wrong = master("a wrong master passphrase")) {
+                assertThrows(WrongMasterException.class, () -> vault.unlock(wrong, keyFile));
+            }
+            assertEquals(version, userVersion(), "a failed unlock migrates nothing");
+
+            try (Secret master = master(MASTER)) {
+                vault.unlock(master, keyFile);
+            }
+            assertEquals(4, userVersion());
+            assertEquals(fixture.expected(), passwords(vault), "every password, current and previous, is unchanged");
+            assertEquals(3, vault.secretsForTest().size(), "no master copy");
+            assertFalse(columns().contains("check_record"), "the old check record is gone");
+            VaultRepository.Metadata metadata = new VaultRepository(file()).loadMetadata().orElseThrow();
+            assertArrayEquals(oldSalt, metadata.tokenSalt(), "existing vault tokens keep being the vault's own");
+            assertFalse(Arrays.equals(oldSalt, metadata.kekSalt()), "a fresh KEK salt, so KEK != DK");
+            assertEquals(withKeyFile, vault.requiresKeyFile());
+
+            // new tokens of a migrated vault use the old salt and DK = old VK
+            Entry added = vault.add(new EntryDraft("new.example", "", "", ""), PasswordPolicy.DEFAULT);
+            assertArrayEquals(oldSalt, added.token().salt());
+            String addedPassword = text(vault.password(added.id()));
+            vault.lock();
+
+            // the migrated vault works as a version 4 vault, without the master for imported tokens
+            SqliteVault reopened = new SqliteVault(file(), kdf, RANDOM);
+            try (Secret master = master(MASTER)) {
+                if (withKeyFile) {
+                    assertThrows(KeyFileRequiredException.class, () -> reopened.unlock(master, null));
+                }
+                reopened.unlock(master, keyFile);
+            }
+            Map<UUID, List<String>> after = passwords(reopened);
+            assertEquals(addedPassword, after.remove(added.id()).getFirst());
+            assertEquals(fixture.expected(), after);
+        }
+    }
+
+    @Test
+    void migratedVaultTokensAreStillDerivableFromTheMasterAlone() throws Exception {
+        Fixture fixture = legacyVault(3, null);
+        SqliteVault vault = new SqliteVault(file(), kdf, RANDOM);
+        try (Secret master = master(MASTER)) {
+            vault.unlock(master);
+        }
+        Entry added = vault.add(new EntryDraft("new.example", "", "", ""), PasswordPolicy.DEFAULT);
+        try (Secret master = master(MASTER);
+             Password outside = new PasswordManager(kdf, RANDOM).derive(master, added.token());
+             Password inside = vault.password(added.id())) {
+            assertTrue(inside.matches(outside.characters()), "DK = Argon2id(master, old salt): documented in DESIGN.md 9.9");
+        }
+        assertEquals(fixture.entries().size() + 1, vault.entries().size());
+    }
+
+    @Test
+    void aTamperedLegacyVaultIsNotMigrated() throws Exception {
+        Fixture fixture = legacyVault(3, null);
+        try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + file());
+             PreparedStatement delete = connection.prepareStatement("DELETE FROM entries WHERE id = ?")) {
+            delete.setString(1, fixture.entries().getFirst().id().toString());
+            assertEquals(1, delete.executeUpdate());
+        }
+        SqliteVault vault = new SqliteVault(file(), kdf, RANDOM);
+        try (Secret master = master(MASTER)) {
+            assertThrows(VaultCorruptedException.class, () -> vault.unlock(master));
+        }
+        assertEquals(VaultService.State.LOCKED, vault.state());
+        assertTrue(vault.secretsForTest().isEmpty());
+        assertEquals(3, userVersion());
+    }
+
+    @Test
+    void theMigrationIsOneTransaction() throws Exception {
+        legacyVault(3, null);
+        try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + file());
+             Statement ddl = connection.createStatement()) {
+            ddl.execute("CREATE TRIGGER refuse BEFORE UPDATE ON entries BEGIN SELECT RAISE(ABORT, 'refused'); END");
+        }
+        byte[] before = Files.readAllBytes(file());
+        SqliteVault vault = new SqliteVault(file(), kdf, RANDOM);
+        try (Secret master = master(MASTER)) {
+            assertThrows(VaultStorageException.class, () -> vault.unlock(master));
+        }
+        assertEquals(VaultService.State.LOCKED, vault.state());
+        assertEquals(3, userVersion());
+        assertTrue(columns().contains("check_record"));
+        assertFalse(new String(Files.readAllBytes(file()), UTF_8).contains("CREATE TABLE secrets"));
+        assertEquals(before.length, Files.readAllBytes(file()).length);
+    }
+
+    private byte[] legacySalt() throws Exception {
+        try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + file());
+             Statement statement = connection.createStatement();
+             ResultSet row = statement.executeQuery("SELECT salt FROM vault")) {
+            return row.getBytes(1);
+        }
+    }
+
+    private List<String> columns() throws Exception {
+        List<String> columns = new ArrayList<>();
+        try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + file());
+             Statement statement = connection.createStatement();
+             ResultSet rows = statement.executeQuery("PRAGMA table_info(vault)")) {
+            while (rows.next()) {
+                columns.add(rows.getString("name"));
+            }
+        }
+        return columns;
+    }
+
+    private int userVersion() throws Exception {
+        try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + file());
+             Statement statement = connection.createStatement();
+             ResultSet row = statement.executeQuery("PRAGMA user_version")) {
+            return row.getInt(1);
+        }
+    }
+}

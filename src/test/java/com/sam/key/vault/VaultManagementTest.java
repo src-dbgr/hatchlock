@@ -1,0 +1,219 @@
+package com.sam.key.vault;
+
+import com.sam.key.FastTestKdf;
+import com.sam.key.crypto.Secret;
+import com.sam.key.password.Password;
+import com.sam.key.password.PasswordPolicy;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.file.FileSystems;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.security.SecureRandom;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.NoSuchElementException;
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/** Renaming, deleting (to the trash) and backing up vault files. */
+class VaultManagementTest {
+
+    private static final SecureRandom RANDOM = new SecureRandom();
+    private static final Clock CLOCK = Clock.fixed(Instant.parse("2026-12-01T10:15:30Z"), ZoneOffset.UTC);
+
+    @TempDir
+    Path dir;
+
+    private static Secret master(String passphrase) {
+        return Secret.fromPassphrase(passphrase.toCharArray());
+    }
+
+    private SwitchableVault vaults() {
+        return new SwitchableVault(new VaultDirectory(dir, CLOCK), VaultDirectory.DEFAULT_NAME, new FastTestKdf(), RANDOM);
+    }
+
+    /** Creates the vaults "vault" (current, unlocked) and "work" (closed). */
+    private SwitchableVault twoVaults() {
+        SwitchableVault vaults = vaults();
+        vaults.create(master("private passphrase"));
+        vaults.add(new EntryDraft("bank.example", "", "", ""), PasswordPolicy.DEFAULT);
+        vaults.openNew("work");
+        vaults.create(master("work passphrase!"));
+        vaults.add(new EntryDraft("jira.example", "", "", ""), PasswordPolicy.DEFAULT);
+        vaults.open("vault");
+        return vaults;
+    }
+
+    private static String text(Password password) {
+        try (password) {
+            return new String(password.characters());
+        }
+    }
+
+    // ---------------------------------------------------------------- rename
+
+    @Test
+    void renamingAnotherVaultMovesItsFile() throws Exception {
+        try (SwitchableVault vaults = twoVaults()) {
+            vaults.rename("work", "job");
+            assertEquals(List.of("job", "vault"), vaults.names());
+            assertFalse(Files.exists(dir.resolve("work.db")));
+            assertFalse(Files.exists(dir.resolve("work.db.lock")), "the old lock file is removed");
+            assertEquals("vault", vaults.currentName());
+            vaults.open("job");
+            vaults.unlock(master("work passphrase!"));
+            assertEquals("jira.example", vaults.entries().getFirst().draft().site());
+        }
+    }
+
+    @Test
+    void renamingTheCurrentVaultLocksItAndKeepsItCurrent() throws Exception {
+        try (SwitchableVault vaults = twoVaults()) {
+            vaults.unlock(master("private passphrase"));
+            UUID id = vaults.entries().getFirst().id();
+            String password = text(vaults.password(id));
+
+            vaults.rename("vault", "private");
+            assertEquals("private", vaults.currentName());
+            assertEquals(VaultService.State.LOCKED, vaults.state(), "locked first");
+            assertEquals(List.of("private", "work"), vaults.names());
+            assertFalse(Files.exists(dir.resolve("vault.db")));
+            assertThrows(VaultLock.VaultInUseException.class,
+                    () -> SqliteVault.open(dir.resolve("private.db"), new FastTestKdf(), RANDOM),
+                    "the renamed current vault is locked for other instances");
+
+            vaults.unlock(master("private passphrase"));
+            assertEquals(password, text(vaults.password(id)));
+        }
+    }
+
+    @Test
+    void renameIsRefusedWhenAVaultIsInUseOrTheNameIsTaken() throws Exception {
+        try (SwitchableVault vaults = twoVaults()) {
+            try (SqliteVault other = SqliteVault.open(dir.resolve("work.db"), new FastTestKdf(), RANDOM)) {
+                assertNotNull(other);
+                assertThrows(VaultLock.VaultInUseException.class, () -> vaults.rename("work", "job"),
+                        "open in another instance");
+            }
+            try (SqliteVault other = SqliteVault.open(dir.resolve("job.db"), new FastTestKdf(), RANDOM)) {
+                assertNotNull(other); // someone is creating "job" right now
+                assertThrows(VaultLock.VaultInUseException.class, () -> vaults.rename("work", "job"));
+                assertThrows(VaultLock.VaultInUseException.class, () -> vaults.rename("vault", "job"));
+                assertEquals("vault", vaults.currentName(), "a failed rename of the current vault changes nothing");
+                assertTrue(Files.exists(dir.resolve("vault.db")));
+            }
+            assertThrows(SwitchableVault.VaultExistsException.class, () -> vaults.rename("work", "vault"));
+            assertThrows(SwitchableVault.VaultExistsException.class, () -> vaults.rename("vault", "work"));
+            assertThrows(NoSuchElementException.class, () -> vaults.rename("missing", "other"));
+            assertThrows(IllegalArgumentException.class, () -> vaults.rename("work", "../evil"));
+            assertEquals(List.of("vault", "work"), vaults.names());
+            // the current vault is still usable after the failed attempts
+            vaults.unlock(master("private passphrase"));
+            assertEquals(1, vaults.entries().size());
+        }
+    }
+
+    @Test
+    void directoryRenameRefusesAVaultOpenInThisProcess() {
+        try (SwitchableVault vaults = twoVaults()) {
+            assertThrows(VaultLock.VaultInUseException.class, () -> vaults.directory().rename("vault", "x"));
+            assertTrue(Files.exists(dir.resolve("vault.db")));
+        }
+    }
+
+    // ---------------------------------------------------------------- delete
+
+    @Test
+    void deleteMovesTheVaultIntoTheTrash() throws Exception {
+        try (SwitchableVault vaults = twoVaults()) {
+            Path trashed = vaults.delete("work");
+            assertEquals(dir.resolve(".trash").resolve("work-20261201T101530Z.db").toAbsolutePath(), trashed);
+            assertTrue(Files.isRegularFile(trashed));
+            assertFalse(Files.exists(dir.resolve("work.db")));
+            assertFalse(Files.exists(dir.resolve("work.db.lock")));
+            assertEquals(List.of("vault"), vaults.names(), "the trash is not listed");
+            if (FileSystems.getDefault().supportedFileAttributeViews().contains("posix")) {
+                assertEquals("rwx------", PosixFilePermissions.toString(Files.getPosixFilePermissions(trashed.getParent())));
+            }
+
+            // a trashed vault is still a complete vault
+            try (SqliteVault restored = SqliteVault.open(trashed, new FastTestKdf(), RANDOM)) {
+                restored.unlock(master("work passphrase!"));
+                assertEquals("jira.example", restored.entries().getFirst().draft().site());
+            }
+
+            // the same name deleted again in the same second does not overwrite the first
+            vaults.openNew("work");
+            vaults.create(master("work passphrase!"));
+            vaults.open("vault");
+            Path second = vaults.delete("work");
+            assertEquals("work-20261201T101530Z-2.db", second.getFileName().toString());
+            assertTrue(Files.exists(trashed));
+        }
+    }
+
+    @Test
+    void deleteIsRefusedForTheCurrentVaultAndForVaultsInUse() {
+        try (SwitchableVault vaults = twoVaults()) {
+            assertThrows(IllegalStateException.class, () -> vaults.delete("vault"));
+            try (SqliteVault other = SqliteVault.open(dir.resolve("work.db"), new FastTestKdf(), RANDOM)) {
+                assertNotNull(other);
+                assertThrows(VaultLock.VaultInUseException.class, () -> vaults.delete("work"));
+            }
+            assertThrows(NoSuchElementException.class, () -> vaults.delete("missing"));
+            assertEquals(List.of("vault", "work"), vaults.names());
+            assertFalse(Files.exists(dir.resolve(".trash")));
+        }
+    }
+
+    // ---------------------------------------------------------------- backup
+
+    @Test
+    void backupOfTheOpenVaultIsAConsistentPrivateCopy() throws Exception {
+        try (SwitchableVault vaults = twoVaults()) {
+            vaults.unlock(master("private passphrase"));
+            vaults.addStored(new EntryDraft("shop.example", "", "", ""), "stored password".toCharArray());
+            UUID id = vaults.entries().getFirst().id();
+            String password = text(vaults.password(id));
+
+            Path backups = dir.resolve("backups");
+            Path backup = vaults.backup("vault", backups);
+            assertEquals(backups.resolve("vault-20261201T101530Z.db").toAbsolutePath(), backup);
+            if (FileSystems.getDefault().supportedFileAttributeViews().contains("posix")) {
+                assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(backup)));
+                assertEquals("rwx------", PosixFilePermissions.toString(Files.getPosixFilePermissions(backups)));
+            }
+            assertEquals(VaultService.State.UNLOCKED, vaults.state(), "the open vault is not disturbed");
+            vaults.add(new EntryDraft("later.example", "", "", ""), PasswordPolicy.DEFAULT);
+
+            try (SqliteVault copy = SqliteVault.open(backup, new FastTestKdf(), RANDOM)) {
+                copy.unlock(master("private passphrase"));
+                assertEquals(2, copy.entries().size(), "the state at the time of the backup");
+                assertEquals(password, text(copy.password(id)));
+            }
+            assertThrows(IllegalArgumentException.class, () -> vaults.backup("vault", backups), "never overwrites");
+            assertThrows(NoSuchElementException.class, () -> vaults.backup("missing", backups));
+            assertFalse(Files.exists(dir.resolve("missing.db")), "the source is not created");
+        }
+    }
+
+    @Test
+    void backupOfAVaultOpenInAnotherInstance() throws Exception {
+        try (SwitchableVault vaults = twoVaults();
+             SqliteVault other = SqliteVault.open(dir.resolve("work.db"), new FastTestKdf(), RANDOM)) {
+            other.unlock(master("work passphrase!"));
+            Path backup = vaults.backup("work", dir.resolve("backups"));
+            other.add(new EntryDraft("after.example", "", "", ""), PasswordPolicy.DEFAULT);
+            try (SqliteVault copy = new SqliteVault(backup, new FastTestKdf(), RANDOM)) {
+                copy.unlock(master("work passphrase!"));
+                assertEquals(1, copy.entries().size());
+            }
+        }
+    }
+}

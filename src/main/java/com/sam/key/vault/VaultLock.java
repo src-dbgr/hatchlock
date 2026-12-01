@@ -22,12 +22,18 @@ import java.nio.file.attribute.PosixFilePermissions;
  */
 public final class VaultLock implements AutoCloseable {
 
+    private final Path lockFile;
     private final FileChannel channel;
     private final FileLock lock;
 
-    private VaultLock(FileChannel channel, FileLock lock) {
+    private VaultLock(Path lockFile, FileChannel channel, FileLock lock) {
+        this.lockFile = lockFile;
         this.channel = channel;
         this.lock = lock;
+    }
+
+    static Path lockFileOf(Path vaultFile) {
+        return vaultFile.resolveSibling(vaultFile.getFileName() + ".lock");
     }
 
     /**
@@ -35,7 +41,7 @@ public final class VaultLock implements AutoCloseable {
      *                             process) already holds the lock
      */
     public static VaultLock acquire(Path vaultFile) {
-        Path lockFile = vaultFile.resolveSibling(vaultFile.getFileName() + ".lock");
+        Path lockFile = lockFileOf(vaultFile);
         FileChannel channel = null;
         try {
             createPrivateDirectories(lockFile.toAbsolutePath().getParent());
@@ -45,13 +51,28 @@ public final class VaultLock implements AutoCloseable {
                 channel.close();
                 throw new VaultInUseException();
             }
-            return new VaultLock(channel, lock);
+            return new VaultLock(lockFile, channel, lock);
         } catch (OverlappingFileLockException e) {
             closeQuietly(channel);
             throw new VaultInUseException();
         } catch (IOException e) {
             closeQuietly(channel);
             throw new VaultStorageException("Could not lock the vault: " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * Deletes the lock file while the lock is still held, after the vault file was moved
+     * away (renamed or moved to the trash). Someone who opens the old name afterwards gets a
+     * new lock file for a vault that does not exist. Best effort: a lock file left behind
+     * (e.g. on Windows, where an open file cannot be deleted) is harmless. Then call
+     * {@link #close()}.
+     */
+    void deleteLockFile() {
+        try {
+            Files.deleteIfExists(lockFile);
+        } catch (IOException ignored) {
+            // harmless, see above
         }
     }
 

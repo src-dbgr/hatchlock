@@ -10,6 +10,7 @@ import com.sam.key.token.TokenCodec;
 import com.sam.key.vault.Entry;
 import com.sam.key.vault.EntryDraft;
 import com.sam.key.vault.KeyFileRequiredException;
+import com.sam.key.vault.MasterRequiredException;
 import com.sam.key.vault.VaultCorruptedException;
 import com.sam.key.vault.VaultService;
 import com.sam.key.vault.VaultStorageException;
@@ -187,7 +188,16 @@ public final class VaultCli {
                 args.value("--user").orElse(""), args.value("--notes").orElse(""));
         var token = TokenCodec.decode(args.positional().get(1));
         unlock();
-        Entry entry = vault.importToken(draft, token);
+        Entry entry;
+        try {
+            entry = vault.importToken(draft, token);
+        } catch (MasterRequiredException e) {
+            // a token created outside the vault: its key is derived once and kept in the vault's keyring
+            Prompts.requireHeapFor(token.kdf());
+            try (Secret master = Prompts.master(terminal)) {
+                entry = vault.importToken(draft, token, master);
+            }
+        }
         terminal.info("Imported " + entry.draft().site() + ".");
     }
 

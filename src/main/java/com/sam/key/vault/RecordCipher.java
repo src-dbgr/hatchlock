@@ -17,7 +17,7 @@ import static java.nio.charset.StandardCharsets.US_ASCII;
  * wipeable {@link Hkdf} and {@link Hmac} (HMAC-SHA-512).
  * <pre>
  *   nonce      = 32 random bytes                       (fresh for every seal)
- *   k          = HKDF-Expand-SHA512(PRK = VK, "seed-perm-pw-mgr/v1/vault/record\0" || nonce, 128)
+ *   k          = HKDF-Expand-SHA512(PRK = key, "seed-perm-pw-mgr/v1/vault/record\0" || nonce, 128)
  *   encKey     = k[0..64),  macKey = k[64..128)
  *   keystream  = HKDF-Expand-SHA512(PRK = encKey, "seed-perm-pw-mgr/v1/vault/keystream", len(plaintext))
  *   ciphertext = plaintext XOR keystream
@@ -28,8 +28,8 @@ import static java.nio.charset.StandardCharsets.US_ASCII;
  * Security argument:
  * <ul>
  *   <li><b>Unique keys per record.</b> HKDF-Expand is a PRF keyed with the uniformly random
- *       vault key VK. A 256-bit random nonce never repeats in practice (birthday bound 2^-128
- *       after 2^64 records), so every record gets fresh, independent encKey and macKey.</li>
+ *       key (the record key RK, or the unlock key UK for the data key). A 256-bit random
+ *       nonce never repeats in practice (birthday bound 2^-128 after 2^64 records), so every record gets fresh, independent encKey and macKey.</li>
  *   <li><b>Confidentiality.</b> The keystream is a PRF in counter mode (HKDF-Expand's
  *       T(i) chain is HMAC keyed with encKey), which is IND-CPA; since each encKey is used
  *       for exactly one message, no keystream is ever reused.</li>
@@ -41,7 +41,7 @@ import static java.nio.charset.StandardCharsets.US_ASCII;
  *       the header encoding unambiguous.</li>
  *   <li><b>Key commitment.</b> macKey is 64 bytes, shorter than the SHA-512 block, so two
  *       different macKeys give two different inputs to HMAC's outer hash. A record that verifies
- *       under two different vault keys therefore needs a collision of SHA-512 (or of HKDF, i.e.
+ *       under two different keys therefore needs a collision of SHA-512 (or of HKDF, i.e.
  *       again HMAC-SHA-512, when deriving the macKeys): a record commits to the key it was
  *       sealed with, and the full 64-byte tag keeps that at the 256-bit collision bound.</li>
  * </ul>
@@ -165,7 +165,7 @@ final class RecordCipher {
         }
     }
 
-    /** k = HKDF-Expand(VK, RECORD_LABEL || nonce, 128), split into encKey and macKey without a temporary copy. */
+    /** k = HKDF-Expand(key, RECORD_LABEL || nonce, 128), split into encKey and macKey without a temporary copy. */
     private static void deriveSubkeys(Secret key, byte[] nonce, byte[] encKey, byte[] macKey) {
         byte[] info = ByteBuffer.allocate(RECORD_LABEL.length + NONCE_LENGTH).put(RECORD_LABEL).put(nonce).array();
         try (Hkdf.ExpandStream stream = Hkdf.sha512().expandStream(key.bytes(), info)) {

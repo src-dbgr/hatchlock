@@ -21,7 +21,8 @@ class MainTest {
 
         VaultDirectory.Location byPath = Main.vaultLocation("/tmp/backup/old.db");
         assertEquals("old", byPath.name());
-        assertEquals(Path.of("/tmp/backup"), byPath.directory().path());
+        // on Windows "/tmp/backup" is relative to the current drive, e.g. C:\tmp\backup
+        assertEquals(Path.of("/tmp/backup").toAbsolutePath(), byPath.directory().path());
 
         assertThrows(IllegalArgumentException.class, () -> Main.vaultLocation("Work Vault"));
         assertThrows(IllegalArgumentException.class, () -> Main.vaultLocation("/tmp/x.sqlite"));

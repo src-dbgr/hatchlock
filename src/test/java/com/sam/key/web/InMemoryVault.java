@@ -10,6 +10,7 @@ import com.sam.key.password.PasswordPolicy;
 import com.sam.key.token.Token;
 import com.sam.key.vault.Entry;
 import com.sam.key.vault.EntryDraft;
+import com.sam.key.vault.ImportItem;
 import com.sam.key.vault.KeyFileRequiredException;
 import com.sam.key.vault.VaultService;
 import com.sam.key.vault.WrongKeyFileException;
@@ -144,8 +145,8 @@ final class InMemoryVault implements VaultService {
     @Override
     public synchronized Entry rotate(UUID id, PasswordPolicy policy) {
         Entry old = find(id);
-        List<Token> history = new ArrayList<>();
-        history.add(old.token());
+        List<Entry.Previous> history = new ArrayList<>();
+        history.add(Entry.Previous.of(old.token()));
         history.addAll(old.history());
         Entry entry = new Entry(id, old.draft(), newToken(policy),
                 history.subList(0, Math.min(Entry.MAX_HISTORY, history.size())), old.created(), Instant.now());
@@ -166,11 +167,38 @@ final class InMemoryVault implements VaultService {
 
     @Override
     public synchronized Password previousPassword(UUID id, int index) {
-        List<Token> history = find(id).history();
+        List<Entry.Previous> history = find(id).history();
         if (index >= history.size()) {
             throw new IndexOutOfBoundsException("no such previous password"); // like SqliteVault
         }
-        return manager.derive(unlockedMaster, history.get(index));
+        return manager.derive(unlockedMaster, history.get(index).token());
+    }
+
+    // not used by the web layer yet
+
+    @Override
+    public void changeMaster(Secret newMaster, KeyFile keyFile) {
+        throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public Entry addStored(EntryDraft draft, char[] password) {
+        throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public List<Entry> importAll(List<ImportItem> items) {
+        throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public Entry importToken(EntryDraft draft, Token token, Secret master) {
+        return importToken(draft, token);
+    }
+
+    @Override
+    public Entry setStoredPassword(UUID id, char[] password) {
+        throw new UnsupportedOperationException();
     }
 
     private Token newToken(PasswordPolicy policy) {

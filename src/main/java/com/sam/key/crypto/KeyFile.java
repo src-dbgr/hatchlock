@@ -23,13 +23,10 @@ import static java.nio.charset.StandardCharsets.US_ASCII;
  * 54 characters - short enough to print and type in again as a paper backup; the checksum
  * catches typos.
  * <p>
- * The key file protects the vault <em>records</em>, not the passwords:
- * <pre>
- *   record key = HKDF-Expand(HKDF-Extract(salt = key file, IKM = VK), "…/vault/record-key", 64)
- * </pre>
- * Without the key file nobody can verify a single vault record, so a stolen vault file
- * allows no offline guessing of the master passphrase at all. Passwords are still derived
- * from VK alone, so turning the key file on or off never changes a password.
+ * The key file is mixed into the key that wraps the vault's data key, not into the data key
+ * itself (see {@link #unlockKey}): without the key file nobody can open the wrapped data key,
+ * so a stolen vault file allows no offline guessing of the master passphrase at all. Turning
+ * the key file on or off only re-wraps the data key and never changes a password.
  * <p>
  * The key never becomes a {@link String}; {@link #close()} wipes it.
  */
@@ -43,6 +40,7 @@ public final class KeyFile implements AutoCloseable {
     private static final byte[] PREFIX_BYTES = PREFIX.getBytes(US_ASCII);
     private static final byte[] ID_LABEL = "seed-perm-pw-mgr/v1/keyfile-id\0".getBytes(US_ASCII);
     private static final byte[] RECORD_KEY_LABEL = "seed-perm-pw-mgr/v1/vault/record-key".getBytes(US_ASCII);
+    private static final byte[] UNLOCK_KEY_LABEL = "seed-perm-pw-mgr/v1/vault/kek-with-keyfile".getBytes(US_ASCII);
 
     private final Secret key;
 
@@ -182,12 +180,30 @@ public final class KeyFile implements AutoCloseable {
         }
     }
 
-    /** The key for the vault records, derived from the vault key and this key file. The caller closes it. */
+    /**
+     * The unlock key of a vault (format 4) that uses this key file: it wraps the vault's data key.
+     * <pre>
+     *   UK = HKDF-Expand(HKDF-Extract(salt = key file, IKM = KEK), "…/vault/kek-with-keyfile", 64)
+     * </pre>
+     * The caller closes the result.
+     */
+    public Secret unlockKey(Secret keyEncryptionKey) {
+        return derive(keyEncryptionKey, UNLOCK_KEY_LABEL);
+    }
+
+    /**
+     * The record key of a vault in the old format 3, derived from its vault key and this key
+     * file. Only used to migrate such vaults. The caller closes the result.
+     */
     public Secret recordKey(Secret vaultKey) {
+        return derive(vaultKey, RECORD_KEY_LABEL);
+    }
+
+    private Secret derive(Secret inputKey, byte[] label) {
         Hkdf hkdf = Hkdf.sha512();
-        byte[] prk = hkdf.extract(key.bytes(), vaultKey.bytes());
+        byte[] prk = hkdf.extract(key.bytes(), inputKey.bytes());
         try {
-            return Secret.wrap(hkdf.expand(prk, RECORD_KEY_LABEL, KeyDerivationFunction.KEY_LENGTH));
+            return Secret.wrap(hkdf.expand(prk, label, KeyDerivationFunction.KEY_LENGTH));
         } finally {
             Arrays.fill(prk, (byte) 0);
         }

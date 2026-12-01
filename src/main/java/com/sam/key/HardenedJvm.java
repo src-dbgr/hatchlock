@@ -4,6 +4,7 @@ import java.lang.management.ManagementFactory;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * Makes sure the program runs in a JVM configured for handling secrets.
@@ -49,7 +50,8 @@ final class HardenedJvm {
      * @return the exit code of the hardened process
      */
     static int relaunch(String[] args) throws Exception {
-        String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+        boolean windows = System.getProperty("os.name").toLowerCase(Locale.ROOT).startsWith("windows");
+        String java = Path.of(System.getProperty("java.home"), "bin", windows ? "java.exe" : "java").toString();
         List<String> command = new ArrayList<>();
         command.add(java);
         command.addAll(FLAGS);

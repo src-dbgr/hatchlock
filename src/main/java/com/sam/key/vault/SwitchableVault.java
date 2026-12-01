@@ -8,6 +8,7 @@ import com.sam.key.password.Password;
 import com.sam.key.password.PasswordPolicy;
 import com.sam.key.token.Token;
 
+import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.util.List;
 import java.util.NoSuchElementException;
@@ -92,6 +93,75 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
         switchTo(name);
     }
 
+    /**
+     * Renames a vault. If it is the current one, it is locked first (its keys are wiped) and
+     * stays the current vault under the new name; its file lock is held throughout, so no
+     * other instance can open it in between.
+     *
+     * @throws java.util.NoSuchElementException if {@code from} does not exist (or is the current, not yet created vault)
+     * @throws VaultExistsException             if {@code to} exists already or is the current vault
+     * @throws VaultLock.VaultInUseException    if {@code from} or {@code to} is open in another instance
+     */
+    public synchronized void rename(String from, String to) {
+        VaultDirectory.requireValidName(from);
+        VaultDirectory.requireValidName(to);
+        if (to.equals(currentName) && !from.equals(to)) {
+            throw new VaultExistsException(to);
+        }
+        if (!from.equals(currentName)) {
+            directory.rename(from, to);
+            return;
+        }
+        if (!directory.exists(from)) {
+            throw new NoSuchElementException("There is no vault named " + from);
+        }
+        if (from.equals(to)) {
+            throw new IllegalArgumentException("The new name is the old name");
+        }
+        VaultLock fromLock = current.detachFileLock(); // locks the vault; the file stays locked
+        try {
+            VaultLock toLock;
+            try {
+                toLock = directory.renameLocked(from, to, fromLock);
+            } catch (RuntimeException | Error e) {
+                current = SqliteVault.adopt(directory.fileOf(from), kdf, random, fromLock);
+                fromLock = null;
+                throw e;
+            }
+            current = SqliteVault.adopt(directory.fileOf(to), kdf, random, toLock);
+            currentName = to;
+        } finally {
+            if (fromLock != null) {
+                fromLock.close();
+            }
+        }
+    }
+
+    /**
+     * Moves a vault into {@code .trash/} (see {@link VaultDirectory#delete}).
+     *
+     * @return the file in the trash
+     * @throws IllegalStateException         for the current vault
+     * @throws VaultLock.VaultInUseException if it is open in another instance
+     */
+    public synchronized Path delete(String name) {
+        VaultDirectory.requireValidName(name);
+        if (name.equals(currentName)) {
+            throw new IllegalStateException("The open vault cannot be deleted; switch to another vault first");
+        }
+        return directory.delete(name);
+    }
+
+    /**
+     * Writes a consistent copy of a vault (also the current one, locked or unlocked) into
+     * {@code targetDirectory} (see {@link VaultDirectory#backup}).
+     *
+     * @return the backup file
+     */
+    public synchronized Path backup(String name, Path targetDirectory) {
+        return directory.backup(name, targetDirectory);
+    }
+
     private void switchTo(String name) {
         SqliteVault next = SqliteVault.open(directory.fileOf(name), kdf, random); // may throw: nothing changed yet
         SqliteVault previous = current;
@@ -143,6 +213,11 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     }
 
     @Override
+    public synchronized void changeMaster(Secret newMaster, KeyFile keyFile) throws WrongKeyFileException {
+        current.changeMaster(newMaster, keyFile);
+    }
+
+    @Override
     public synchronized void lock() {
         current.lock();
     }
@@ -158,8 +233,23 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     }
 
     @Override
+    public synchronized Entry addStored(EntryDraft draft, char[] password) {
+        return current.addStored(draft, password);
+    }
+
+    @Override
+    public synchronized List<Entry> importAll(List<ImportItem> items) {
+        return current.importAll(items);
+    }
+
+    @Override
     public synchronized Entry importToken(EntryDraft draft, Token token) {
         return current.importToken(draft, token);
+    }
+
+    @Override
+    public synchronized Entry importToken(EntryDraft draft, Token token, Secret master) throws WrongMasterException {
+        return current.importToken(draft, token, master);
     }
 
     @Override
@@ -170,6 +260,11 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     @Override
     public synchronized Entry rotate(UUID id, PasswordPolicy policy) {
         return current.rotate(id, policy);
+    }
+
+    @Override
+    public synchronized Entry setStoredPassword(UUID id, char[] password) {
+        return current.setStoredPassword(id, password);
     }
 
     @Override

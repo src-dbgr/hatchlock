@@ -12,8 +12,12 @@ import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.Statement;
+import java.util.Arrays;
+import java.util.Map;
+import java.util.TreeMap;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -71,7 +75,7 @@ class KeyFileVaultTest {
     }
 
     @Test
-    void withoutTheKeyFileNoRecordCanBeVerifiedEvenWithTheRightMaster() throws Exception {
+    void withoutTheKeyFileTheDataKeyCannotBeOpenedEvenWithTheRightMaster() throws Exception {
         try (KeyFile keyFile = KeyFile.generate(RANDOM)) {
             SqliteVault vault = vault();
             vault.create(master(), keyFile);
@@ -80,13 +84,13 @@ class KeyFileVaultTest {
         }
         // An attacker with the file and even the right master, but without the key file:
         VaultRepository.Metadata metadata = new VaultRepository(file()).loadMetadata().orElseThrow();
-        try (Secret vaultKey = new FastTestKdf().deriveKey(master(), metadata.salt(), metadata.kdf())) {
+        try (Secret kek = new FastTestKdf().deriveKey(master(), metadata.kekSalt(), metadata.kdf())) {
             assertThrows(RecordCipher.InvalidRecordException.class,
-                    () -> RecordCipher.open(vaultKey, SqliteVault.CHECK_AAD, metadata.checkRecord()),
-                    "the check record is no oracle without the key file");
+                    () -> RecordCipher.open(kek, SqliteVault.DATA_KEY_AAD, metadata.wrappedDataKey()),
+                    "the wrapped data key is no oracle without the key file");
             VaultRepository.Snapshot snapshot = new VaultRepository(file()).loadSnapshot();
             assertThrows(RecordCipher.InvalidRecordException.class,
-                    () -> RecordCipher.open(vaultKey, Manifest.AAD, snapshot.manifest()));
+                    () -> RecordCipher.open(kek, Manifest.AAD, snapshot.manifest()));
         }
     }
 
@@ -124,6 +128,44 @@ class KeyFileVaultTest {
     }
 
     @Test
+    void keyFileChangesOnlyReWrapTheDataKey() throws Exception {
+        SqliteVault vault = vault();
+        vault.create(master());
+        vault.add(new EntryDraft("github.com", "", "sam", ""), PasswordPolicy.DEFAULT);
+        vault.addStored(new EntryDraft("shop.example", "", "", ""), "stored password".toCharArray());
+        Map<String, byte[]> records = records();
+        byte[] keyring = column("keyring_record");
+        byte[] wrapped = column("wrapped_dk");
+        byte[] kekSalt = column("kek_salt");
+
+        try (KeyFile first = KeyFile.generate(RANDOM); KeyFile second = KeyFile.generate(RANDOM)) {
+            vault.enableKeyFile(first);
+            assertRecordsUnchanged(records, keyring);
+            byte[] withFirst = column("wrapped_dk");
+            assertFalse(Arrays.equals(wrapped, withFirst), "the data key is wrapped anew");
+            assertArrayEquals(kekSalt, column("kek_salt"), "the master is unchanged");
+
+            vault.enableKeyFile(second);
+            assertRecordsUnchanged(records, keyring);
+            assertFalse(Arrays.equals(withFirst, column("wrapped_dk")));
+
+            vault.disableKeyFile();
+            assertRecordsUnchanged(records, keyring);
+            vault.lock();
+        }
+        SqliteVault reopened = vault();
+        reopened.unlock(master());
+        assertEquals(2, reopened.entries().size());
+    }
+
+    private void assertRecordsUnchanged(Map<String, byte[]> records, byte[] keyring) throws Exception {
+        Map<String, byte[]> now = records();
+        assertEquals(records.keySet(), now.keySet());
+        records.forEach((id, record) -> assertArrayEquals(record, now.get(id), "record " + id + " not re-encrypted"));
+        assertArrayEquals(keyring, column("keyring_record"));
+    }
+
+    @Test
     void replacingTheKeyFileInvalidatesTheOldOne() throws Exception {
         try (KeyFile first = KeyFile.generate(RANDOM); KeyFile second = KeyFile.generate(RANDOM)) {
             SqliteVault vault = vault();
@@ -150,11 +192,11 @@ class KeyFileVaultTest {
         SqliteVault tampered = vault();
         assertFalse(tampered.requiresKeyFile());
         assertThrows(WrongMasterException.class, () -> tampered.unlock(master()),
-                "the records are still sealed under the key file");
+                "the data key is still wrapped with the key file");
     }
 
     @Test
-    void disablingWithoutKeyFileIsRejectedAndLockWipesTheRecordKey() throws Exception {
+    void disablingWithoutKeyFileIsRejectedAndLockWipesTheKeys() throws Exception {
         SqliteVault vault = vault();
         vault.create(master());
         assertThrows(IllegalStateException.class, vault::disableKeyFile);
@@ -162,7 +204,7 @@ class KeyFileVaultTest {
             vault.enableKeyFile(keyFile);
         }
         var secrets = vault.secretsForTest();
-        assertEquals(3, secrets.size(), "master, vault key and record key");
+        assertEquals(3, secrets.size(), "key encryption key, data key and record key");
         vault.lock();
         for (Secret secret : secrets) {
             assertThrows(IllegalStateException.class, secret::bytes);
@@ -170,7 +212,7 @@ class KeyFileVaultTest {
     }
 
     @Test
-    void reencryptionIsAWriteForTheManifest() throws Exception {
+    void keyFileChangeIsAWriteForTheManifest() throws Exception {
         SqliteVault vault = vault();
         vault.create(master());
         vault.add(new EntryDraft("a.example", "", "", ""), PasswordPolicy.DEFAULT);
@@ -186,22 +228,52 @@ class KeyFileVaultTest {
     }
 
     @Test
-    void version2VaultsAreMigrated() throws Exception {
-        UUID id;
-        String password;
-        SqliteVault vault = vault();
-        vault.create(master());
-        id = vault.add(new EntryDraft("github.com", "", "", ""), PasswordPolicy.DEFAULT).id();
-        password = text(vault.password(id));
-        vault.lock();
-        // turn the file back into the previous schema
-        sql("ALTER TABLE vault DROP COLUMN key_file_id", "PRAGMA user_version = 2");
+    void anOldWrappedDataKeyCannotBeSwappedBackIn() throws Exception {
+        try (KeyFile keyFile = KeyFile.generate(RANDOM)) {
+            SqliteVault vault = vault();
+            vault.create(master(), keyFile);
+            vault.add(new EntryDraft("a.example", "", "", ""), PasswordPolicy.DEFAULT);
+            byte[] oldWrapped = column("wrapped_dk");
+            byte[] oldId = column("key_file_id");
+            vault.disableKeyFile(); // e.g. because the key file was lost to an attacker... then turned off
+            vault.lock();
+            // the attacker restores the header of the time with the key file, keeping the rest
+            try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + file());
+                 PreparedStatement update = connection.prepareStatement(
+                         "UPDATE vault SET wrapped_dk = ?, key_file_id = ? WHERE id = 1")) {
+                update.setBytes(1, oldWrapped);
+                update.setBytes(2, oldId);
+                update.executeUpdate();
+            }
+            SqliteVault reopened = vault();
+            assertThrows(VaultCorruptedException.class, () -> reopened.unlock(master(), keyFile),
+                    "the manifest covers the header");
+            assertTrue(reopened.secretsForTest().isEmpty());
+        }
+    }
 
-        SqliteVault migrated = vault();
-        assertFalse(migrated.requiresKeyFile());
-        migrated.unlock(master());
-        assertEquals(password, text(migrated.password(id)));
-        assertEquals(3, userVersion());
+    private Map<String, byte[]> records() throws Exception {
+        Map<String, byte[]> records = new TreeMap<>();
+        try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + file());
+             Statement statement = connection.createStatement()) {
+            for (String table : new String[] {"entries", "secrets"}) {
+                try (ResultSet rows = statement.executeQuery("SELECT id, record FROM " + table)) {
+                    while (rows.next()) {
+                        records.put(table + "/" + rows.getString(1), rows.getBytes(2));
+                    }
+                }
+            }
+        }
+        return records;
+    }
+
+    private byte[] column(String name) throws Exception {
+        try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + file());
+             Statement statement = connection.createStatement();
+             ResultSet row = statement.executeQuery("SELECT " + name + " FROM vault WHERE id = 1")) {
+            assertTrue(row.next());
+            return row.getBytes(1);
+        }
     }
 
     private void sql(String... statements) throws Exception {
@@ -210,14 +282,6 @@ class KeyFileVaultTest {
             for (String sql : statements) {
                 statement.execute(sql);
             }
-        }
-    }
-
-    private int userVersion() throws Exception {
-        try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + file());
-             Statement statement = connection.createStatement();
-             ResultSet row = statement.executeQuery("PRAGMA user_version")) {
-            return row.getInt(1);
         }
     }
 }
