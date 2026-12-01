@@ -60,3 +60,5 @@ No vaults (`*.db`), key files, exported CSV files, passwords, tokens or `.env` f
 repository, not even for tests; tests create their own throwaway vaults with test
 passphrases. If something sensitive was pushed, tell the maintainer privately (see
 SECURITY.md) instead of only deleting it in a new commit: it stays in the history.
+
+By taking part you agree to the [Code of Conduct](CODE_OF_CONDUCT.md).

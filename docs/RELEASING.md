@@ -57,14 +57,13 @@ version (`Package.java --print-version`) before it builds. The version field at 
 `web/package-lock.json` is not updated by Release Please (its JSON path cannot address the
 root package safely); `npm ci` ignores it, and the next `npm install` brings it in line.
 
-### The first release: 1.0.0
+### Choosing a version yourself
 
-`release-please-config.json` contains `"release-as": "1.0.0"`, so the next release pull
-request proposes exactly `1.0.0` (a stable release, not a pre-release), whatever the
-commits since `v1.0.0-rc3` would give. **Remove that line in a `chore:` pull request right
-after 1.0.0 is out**, otherwise Release Please keeps proposing 1.0.0. (The one-off
-alternative, a `Release-As: 1.0.0` footer in a commit message, depends on the squash
-settings keeping the pull request body; the config line is explicit and visible in review.)
+Normally Release Please derives the next version from the commits. To choose it yourself
+(as for the first release, 1.0.0), add `"release-as": "X.Y.Z"` to the `"."` package in
+`release-please-config.json`, merge the release pull request, and **remove the line again
+in a `chore:` pull request right after that release**, otherwise Release Please keeps
+proposing the same version.
 
 ### Pre-releases
 
@@ -110,9 +109,17 @@ files; if packaging fails, package it again as described above.
   pull request).
 - *Settings → Advanced Security → Private vulnerability reporting*: enabled, so the
   *Report a vulnerability* button that [SECURITY.md](../SECURITY.md) refers to exists.
-- A release pull request opened with the `GITHUB_TOKEN` does not start the *Build* or *PR
-  title* checks. If branch protection requires those checks, either use a token of a
-  GitHub App for Release Please or close and reopen the release pull request to run them.
+- *Settings → Rules → Rulesets → Protect main*: changes to `main` only through pull
+  requests (squash), required checks *Build and test (ubuntu-latest)*, *Build and test
+  (windows-latest)* and *Conventional Commit title*, no force pushes, no deletion. macOS is
+  not required because GitHub's macOS runners are sometimes not available for a long time;
+  it still runs on every pull request and before every release. Repository admins may
+  bypass the rules, but only through a pull request.
+- A release pull request opened with the `GITHUB_TOKEN` does not start the required checks
+  (GitHub does not start workflows for events caused by that token). It only changes the
+  version and the changelog, so merge it either after closing and reopening it (that starts
+  the checks) or as an admin with *Merge without waiting for requirements to be met*
+  (`gh pr merge <number> --squash --admin`).
 
 ## What the workflow produces
 
