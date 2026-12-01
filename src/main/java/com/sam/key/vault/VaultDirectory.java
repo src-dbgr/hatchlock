@@ -198,15 +198,20 @@ public final class VaultDirectory {
         if (!Files.isRegularFile(source)) {
             throw new NoSuchElementException("There is no vault named " + name);
         }
-        Path target = targetDirectory.toAbsolutePath().normalize()
-                .resolve(name + "-" + TIMESTAMP.format(clock.instant()) + SUFFIX);
+        Path folder = targetDirectory.toAbsolutePath().normalize();
         try {
-            createPrivateDirectory(target.getParent());
+            createPrivateDirectory(folder);
         } catch (IOException e) {
-            throw new VaultStorageException("Cannot create the backup folder " + target.getParent(), e);
+            throw new VaultStorageException("Cannot create the backup folder " + folder, e);
         }
-        new VaultRepository(source).backupTo(target);
-        return target;
+        String stamp = TIMESTAMP.format(clock.instant());
+        for (int attempt = 1; ; attempt++) { // several backups within one second get a counter
+            Path target = folder.resolve(name + "-" + stamp + (attempt == 1 ? "" : "-" + attempt) + SUFFIX);
+            if (!Files.exists(target)) {
+                new VaultRepository(source).backupTo(target); // never overwrites (fails if created meanwhile)
+                return target;
+            }
+        }
     }
 
     /**

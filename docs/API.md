@@ -20,7 +20,7 @@ frontend (static files) and this JSON API under `/api`.
   Other requests get `403`.
 - **No CORS.** The server never sends CORS headers. `OPTIONS` returns `403`.
 - **Body limit.** Request bodies are limited to 64 KiB; larger bodies get
-  `413`.
+  `413`. Only the CSV import accepts up to 5 MiB.
 - **Content types.** JSON endpoints require `Content-Type: application/json`.
   The passphrase endpoints require `application/octet-stream`. Anything else
   gets `415`.
@@ -95,8 +95,10 @@ Requests that carry secrets use `Content-Type: application/octet-stream` and
 length-prefixed binary frames instead of JSON, so the server never turns a
 secret into a string. A **field** is `4 bytes length n (unsigned, big endian)`
 followed by `n bytes`. Text fields are UTF-8; a length of 0 means "empty or
-absent". The unlock body (below) keeps its older 2-byte prefix for the key
-file.
+absent". A frame must contain exactly the fields the endpoint lists, with
+nothing after the last one; otherwise the answer is `400 {"error": "Malformed request"}`.
+Invalid UTF-8 in a text field is a `400` as well. The unlock body (below) keeps
+its older 2-byte prefix for the key file.
 
 ## Endpoints
 
@@ -216,8 +218,11 @@ erasing it. → `200 { "trashedTo": "/…/.trash/old-20261201T101500Z.db" }`
 
 #### `POST /api/vaults/backup`
 Body `{ "name": "work" }` (any vault, including the current one, in any state).
-Writes a consistent copy into `<vault directory>/backups/`.
-→ `200 { "file": "/…/backups/work-20261201T101500Z.db" }` · `404` · `409 VAULT_IN_USE`.
+Writes a consistent copy into `<vault directory>/backups/` (folder `700`, file `600`).
+A second backup within the same second gets a counter (`work-20261201T101500Z-2.db`);
+nothing is overwritten.
+→ `200 { "file": "/…/backups/work-20261201T101500Z.db" }` · `400` invalid name ·
+`404 NO_SUCH_VAULT` · `409 VAULT_IN_USE`.
 
 ### `POST /api/vault/master` – change the master passphrase
 Vault must be unlocked. Body: secret frame with three fields:
@@ -246,15 +251,20 @@ Body: secret frame with two fields: (1) JSON `{ "site", "url", "username", "note
 ### `PUT /api/entries/{id}/password` – change a stored password
 Only for `STORED` entries. Body: the new password as raw UTF-8 bytes
 (`application/octet-stream`). The previous one moves into the history.
-→ `200 Entry` · `409` the entry is `GENERATED` (use rotate).
+→ `200 Entry` · `400` empty, longer than 4096 characters or not valid UTF-8 ·
+`404` · `409` the entry is `GENERATED` (use rotate).
 
 ### CSV import
 
 #### `POST /api/import/csv?mode=preview` and `?mode=import`
 Body: the CSV file as raw bytes (`application/octet-stream`, at most 5 MiB).
 Optional query `duplicates=skip` (default) or `duplicates=add`. An entry is a
-duplicate if one already exists with the same site and username
-(case-insensitive).
+duplicate if one already exists in the vault with the same site and username
+(case-insensitive); two equal rows of the same file are not duplicates of
+each other. `mode` is required; any other query parameter is a `400`.
+`count` is the number of importable logins, duplicates included; `skipped`
+counts rows that are not logins or have no password; `imported` =
+`count − duplicatesSkipped`.
 - `preview` → `200 { "format": "Bitwarden", "count": 42, "duplicates": 3,
   "skipped": 1, "warnings": ["line 7: …"], "items": [ { "site", "username", "url", "duplicate": false } ] }`.
   Contains no passwords. Nothing is stored.

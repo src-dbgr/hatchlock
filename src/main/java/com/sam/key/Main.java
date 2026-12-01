@@ -4,6 +4,7 @@ import com.sam.key.cli.Arguments;
 import com.sam.key.cli.ConsoleTerminal;
 import com.sam.key.cli.TokenTool;
 import com.sam.key.cli.VaultCli;
+import com.sam.key.cli.VaultsCli;
 import com.sam.key.crypto.KdfParameters;
 import com.sam.key.crypto.Randomness;
 import com.sam.key.legacy.LegacyTokenReader;
@@ -22,7 +23,8 @@ public final class Main {
 
     static final Path DEFAULT_DIRECTORY = Path.of(System.getProperty("user.home"), ".seed-perm-pw-mgr");
 
-    private static final Set<String> VAULT_COMMANDS = Set.of("init", "list", "get", "add", "rotate", "rm", "import", "keyfile");
+    private static final Set<String> VAULT_COMMANDS = Set.of("init", "list", "get", "add", "rotate", "rm", "import",
+            "keyfile", "set-password", "import-csv", "export-csv", "master");
 
     static final String USAGE = """
             Usage: spm [command] [options]
@@ -31,34 +33,52 @@ public final class Main {
               spm                         start the vault in your browser (default)
                 --no-browser              only print the address, do not open the browser
 
-            Vault on the command line (entirely inside the hardened JVM)
-              spm init                    create the vault
-              spm list [search]           list entries
+            Entries (on the command line, entirely inside the hardened JVM)
+              spm list [search]           list entries (generated or stored password)
               spm get <search>            show a password (masked; --show for plain text,
                                           --previous <n> for an older one)
               spm add <site>              new entry with a generated password
                 --user <name> --url <url> --notes <text> --length <n> --classes <luds>
-              spm rotate <search>         new password; the old one stays in the history
+              spm add <site> --stored     new entry with an existing password (asked twice)
+              spm set-password <search>   replace a stored password (asked twice)
+              spm rotate <search>         new generated password; the old one stays in the history
                 --length <n> --classes <luds> --yes
               spm rm <search> [--yes]     delete an entry
               spm import <site> <token>   entry for an existing spm1: token (--user, --url)
 
-            Optional key file (second factor; a stolen vault file is useless without it)
-              spm keyfile                 show whether the vault uses a key file
+            Import and export
+              spm import-csv <file>       import a CSV export (Bitwarden, 1Password, Chrome/Edge/Brave,
+                                          Firefox or a spreadsheet with name/url, username, password)
+                --dry-run                 only show what would be imported
+                --duplicates skip|add     same site and username as an existing entry (default: skip)
+                --yes                     do not ask for confirmation
+              spm export-csv <file>       write ALL entries with their passwords in plain text
+                                          (Bitwarden CSV, file mode 600, never overwrites;
+                                          asks you to type the vault name unless --yes)
+
+            The vault
+              spm init                    create the vault
+              spm master                  change the master passphrase - no password changes
+              spm keyfile                 show whether the vault uses a key file (a second factor;
+                                          a stolen vault file is useless without it)
               spm keyfile new <file>      write a new key file (keep a backup of it!)
               spm keyfile on <file>       protect the vault with it - no password changes
               spm keyfile off             remove the protection - no password changes
               --keyfile <file>            open a protected vault (any command, also the browser app)
 
-            Without a vault
-              spm token                   generate tokens, show the password of a token,
-                                          read legacy tokens (interactive)
-
             Several vaults
               spm vaults                  list the vaults
+              spm vaults rename <from> <to>
+              spm vaults delete <name>    move a vault to the trash folder (type the name or --yes)
+              spm vaults backup <name> [<folder>]
+                                          consistent copy, by default into <vault folder>/backups
               --vault <name>              use another vault, e.g. --vault work (created with spm init
                                           or in the browser app); default: vault
               --vault <file>.db           a vault file somewhere else
+
+            Without a vault
+              spm token                   generate tokens, show the password of a token,
+                                          read legacy tokens (interactive)
 
             Options for all commands
               --help                      this text
@@ -110,8 +130,8 @@ public final class Main {
             return 2;
         }
         if (command.equals("vaults")) {
-            listVaults(location);
-            return 0;
+            boolean defaultFolder = location.directory().path().equals(DEFAULT_DIRECTORY.toAbsolutePath().normalize());
+            return new VaultsCli(ConsoleTerminal.create(), location.directory(), defaultFolder).run(arguments);
         }
         try {
             if (command.isEmpty()) {
@@ -123,7 +143,7 @@ public final class Main {
                 return 0;
             }
             try (SqliteVault vault = SqliteVault.open(location.directory().fileOf(location.name()))) {
-                return new VaultCli(ConsoleTerminal.create(), vault, Randomness.drbg()).run(arguments);
+                return new VaultCli(ConsoleTerminal.create(), vault, Randomness.drbg(), location.name()).run(arguments);
             }
         } catch (VaultLock.VaultInUseException e) {
             System.err.println(e.getMessage());
@@ -146,22 +166,6 @@ public final class Main {
             return new VaultDirectory.Location(new VaultDirectory(DEFAULT_DIRECTORY), VaultDirectory.requireValidName(option));
         }
         return VaultDirectory.locate(Path.of(option));
-    }
-
-    private static void listVaults(VaultDirectory.Location location) {
-        var names = location.directory().names();
-        System.out.println("Vaults in " + location.directory().path() + ":");
-        if (names.isEmpty()) {
-            System.out.println("  (none yet - start the app or run: spm init)");
-        }
-        for (String name : names) {
-            System.out.println("  " + name);
-        }
-        String example = names.isEmpty() ? "work" : names.getLast();
-        boolean defaultFolder = location.directory().path().equals(DEFAULT_DIRECTORY.toAbsolutePath().normalize());
-        // a bare name always means the default folder, so outside of it the hint needs the path
-        System.out.println("Use one with --vault, e.g. spm list --vault "
-                + (defaultFolder ? example : location.directory().fileOf(example)));
     }
 
     private static void runWeb(SwitchableVault vault, Path keyFile, boolean openBrowser) throws Exception {

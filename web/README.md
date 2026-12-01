@@ -30,4 +30,20 @@ with the vault switcher. Master passphrase of all sample vaults: `correct horse 
 Dev key file for `MOCK_KEYFILE=required` (save it as `seed-perm.key` to pick it in the unlock screen):
 
     spmk1:DEVDEVDEVDEVDEVDEVDEVDEVDEVDEVDEVDEVDEVDEVDEVDEV
+
+More mock behaviour for testing:
+
+- The sample vault has two *saved* (STORED) entries: `City library` (with one previous password) and `netflix.com`.
+- *Import token*: tokens this mock vault did not make itself count as "made outside this vault" and answer
+  `400 MASTER_REQUIRED`; the follow-up with the master passphrase adds them.
+- *Import from CSV*: Bitwarden, 1Password, Chrome/Edge/Brave, Firefox and generic headers are detected; duplicates
+  (same site and username, case-insensitive, also within the file) are marked. A minimal Chrome file:
+
+      name,url,username,password,note
+      github.com,https://github.com/login,octocat,secret1,
+      ,https://www.reddit.com/login,redditor,secret2,
+
+- Changing the master passphrase takes 3 s and keeps every password. Vault rename/backup/delete return
+  paths under the mock directory; `busy` answers `VAULT_IN_USE`.
+
 After *Quit* the mock refuses all API connections until the dev server restarts.

@@ -5,10 +5,7 @@ import { LockIcon, ShieldIcon } from "../components/Icons";
 import { PassphraseInput } from "../components/PassphraseInput";
 import { VaultSwitcher } from "../components/VaultSwitcher";
 import { useApp } from "../context";
-import { takeTrimmedKeyFile } from "../lib/unlockFrame";
-
-/** A key file is small ("spmk1:" + 48 characters); anything much larger is the wrong file. */
-const MAX_KEY_FILE_SIZE = 4096;
+import { readKeyFileInput } from "../lib/keyFileInput";
 
 export function Unlock({ notice, onUnlocked, onNoVault }: { notice: string | null; onUnlocked: () => void; onNoVault: () => void }) {
   const { info, handleError } = useApp();
@@ -32,10 +29,8 @@ export function Unlock({ notice, onUnlocked, onNoVault }: { notice: string | nul
 
   const readKeyFile = async (): Promise<Uint8Array<ArrayBuffer> | null | "invalid"> => {
     if (!needsPicker) return null;
-    const file = fileInput.current?.files?.[0];
-    if (!file) return "invalid";
-    if (file.size > MAX_KEY_FILE_SIZE) return "invalid";
-    return takeTrimmedKeyFile(new Uint8Array(await file.arrayBuffer()));
+    const read = await readKeyFileInput(fileInput.current);
+    return read === "missing" ? "invalid" : read;
   };
 
   const submit = async (e: FormEvent) => {

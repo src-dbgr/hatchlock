@@ -3,12 +3,14 @@ import {
   api,
   ApiError,
   kindForStatus,
+  needsMasterForImport,
   setSessionToken,
   UNLOCK_FAILURE_MESSAGES,
   unlockFailure,
   vaultFailure,
   vaultFailureMessage,
 } from "./client";
+import { parseSecretFrame } from "../lib/secretFrame";
 
 type FetchArgs = [input: string, init: RequestInit];
 
@@ -152,6 +154,104 @@ describe("api client", () => {
     expect(vaultFailure(new ApiError(400, "invalid name"))).toBe("invalidName");
     expect(vaultFailure(new ApiError(423, "locked"))).toBeNull();
     expect(vaultFailure(new Error("x"))).toBeNull();
+  });
+
+  it("maps CURRENT_VAULT and MASTER_REQUIRED", () => {
+    expect(vaultFailure(new ApiError(409, "x", "CURRENT_VAULT"))).toBe("currentVault");
+    expect(vaultFailureMessage("currentVault", "work")).toBe("work is the open vault. Switch to another vault first.");
+    expect(needsMasterForImport(new ApiError(400, "x", "MASTER_REQUIRED"))).toBe(true);
+    expect(needsMasterForImport(new ApiError(400, "invalid token"))).toBe(false);
+    expect(needsMasterForImport(new ApiError(401, "x", "MASTER_REQUIRED"))).toBe(false);
+    expect(needsMasterForImport(new Error("x"))).toBe(false);
+  });
+
+  it("sends a stored entry as a secret frame and wipes it", async () => {
+    let sent = new Uint8Array(0);
+    let frame: Uint8Array | null = null;
+    const fetch = vi.fn(async (_url: string, init: RequestInit) => {
+      frame = init.body as Uint8Array;
+      sent = new Uint8Array(frame); // snapshot before the client zeroes it
+      return jsonResponse(201, { id: "1", kind: "STORED" });
+    });
+    vi.stubGlobal("fetch", fetch);
+    await api.createStoredEntry({ site: "s", url: "", username: "u", notes: "" }, "pässword");
+    const [url, init] = fetch.mock.calls[0]!;
+    expect(url).toBe("/api/entries/stored");
+    expect(new Headers(init.headers).get("Content-Type")).toBe("application/octet-stream");
+    const [json, password] = parseSecretFrame(sent, 2);
+    expect(JSON.parse(new TextDecoder().decode(json))).toEqual({ site: "s", url: "", username: "u", notes: "" });
+    expect(new TextDecoder().decode(password)).toBe("pässword");
+    expect([...frame!].every((b) => b === 0)).toBe(true);
+  });
+
+  it("puts a changed stored password as raw UTF-8", async () => {
+    let sent: number[] = [];
+    const fetch = vi.fn(async (_url: string, init: RequestInit) => {
+      sent = [...(init.body as Uint8Array)];
+      return jsonResponse(200, { id: "1" });
+    });
+    vi.stubGlobal("fetch", fetch);
+    await api.changeStoredPassword("a/b", "ü1");
+    expect(fetch.mock.calls[0]![0]).toBe("/api/entries/a%2Fb/password");
+    expect(fetch.mock.calls[0]![1].method).toBe("PUT");
+    expect(sent).toEqual([0xc3, 0xbc, 0x31]);
+  });
+
+  it("repeats a token import with the master as a secret frame", async () => {
+    let sent = new Uint8Array(0);
+    const fetch = vi.fn(async (_url: string, init: RequestInit) => {
+      sent = new Uint8Array(init.body as Uint8Array);
+      return jsonResponse(201, { id: "1" });
+    });
+    vi.stubGlobal("fetch", fetch);
+    const entry = { site: "s", url: "", username: "", notes: "", token: "spm1:abc" };
+    await api.importEntryWithMaster(entry, "master pass");
+    expect(fetch.mock.calls[0]![0]).toBe("/api/entries/import-with-master");
+    const [json, master] = parseSecretFrame(sent, 2);
+    expect(JSON.parse(new TextDecoder().decode(json))).toEqual(entry);
+    expect(new TextDecoder().decode(master)).toBe("master pass");
+  });
+
+  it("sends the master change frame: key file, current, new", async () => {
+    let sent = new Uint8Array(0);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init: RequestInit) => {
+        sent = new Uint8Array(init.body as Uint8Array);
+        return new Response(null, { status: 204 });
+      }),
+    );
+    const key = new TextEncoder().encode("spmk1:k");
+    await api.changeMaster(key, "old", "new one");
+    const [k, cur, next] = parseSecretFrame(sent, 3).map((b) => new TextDecoder().decode(b));
+    expect([k, cur, next]).toEqual(["spmk1:k", "old", "new one"]);
+    await api.changeMaster(null, "old", "new one");
+    expect([...sent.subarray(0, 4)]).toEqual([0, 0, 0, 0]);
+  });
+
+  it("posts the CSV for preview and import without zeroing it in between", async () => {
+    const fetch = mockFetch(jsonResponse(200, { format: "Chrome", count: 1, duplicates: 0, skipped: 0, warnings: [], items: [] }));
+    const csv = new TextEncoder().encode("name,url,username,password\n");
+    await api.previewCsv(csv, "skip");
+    expect(fetch.mock.calls[0]![0]).toBe("/api/import/csv?mode=preview&duplicates=skip");
+    expect(new Headers(fetch.mock.calls[0]![1].headers).get("Content-Type")).toBe("application/octet-stream");
+    expect(csv[0]).toBe(0x6e); // still intact for the import request
+    mockFetch(jsonResponse(200, { imported: 1, duplicatesSkipped: 0, skipped: 0, warnings: [] }));
+    await expect(api.importCsv(csv, "add")).resolves.toMatchObject({ imported: 1 });
+  });
+
+  it("sends vault management requests", async () => {
+    const del = mockFetch(jsonResponse(200, { trashedTo: "/d/.trash/old-1.db" }));
+    await expect(api.deleteVault("old")).resolves.toBe("/d/.trash/old-1.db");
+    expect(del.mock.calls[0]![0]).toBe("/api/vaults/delete");
+    expect(JSON.parse(del.mock.calls[0]![1].body as string)).toEqual({ name: "old" });
+    const backup = mockFetch(jsonResponse(200, { file: "/d/backups/w-1.db" }));
+    await expect(api.backupVault("w")).resolves.toBe("/d/backups/w-1.db");
+    expect(backup.mock.calls[0]![0]).toBe("/api/vaults/backup");
+    const renameFetch = mockFetch(new Response(null, { status: 204 }));
+    await api.renameVault("work", "job");
+    expect(renameFetch.mock.calls[0]![0]).toBe("/api/vaults/rename");
+    expect(JSON.parse(renameFetch.mock.calls[0]![1].body as string)).toEqual({ from: "work", to: "job" });
   });
 
   it("sends the vault name as JSON", async () => {

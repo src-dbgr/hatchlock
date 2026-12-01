@@ -1,5 +1,9 @@
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
+import { parseCsv } from "./csv.ts";
 import { entropyBits } from "./entropy.ts";
+import { HttpError } from "./errors.ts";
+
+export { HttpError };
 
 // In-memory stand-in for the Java backend. NOT cryptographically meaningful: dev only.
 
@@ -14,27 +18,30 @@ export interface Entry {
   url: string;
   username: string;
   notes: string;
-  token: string;
-  policy: Policy;
-  entropyBits: number;
+  kind: "GENERATED" | "STORED";
+  token: string | null;
+  policy: Policy | null;
+  entropyBits: number | null;
   historyCount: number;
   created: string;
   updated: string;
 }
 
-interface StoredEntry {
-  entry: Omit<Entry, "historyCount">;
-  history: { token: string; policy: Policy }[]; // most recent first
+type Secret = { kind: "GENERATED"; token: string; policy: Policy } | { kind: "STORED"; password: string };
+
+interface Fields {
+  site: string;
+  url: string;
+  username: string;
+  notes: string;
 }
 
-export class HttpError extends Error {
-  constructor(
-    readonly status: number,
-    message: string,
-    readonly reason: string | null = null,
-  ) {
-    super(message);
-  }
+interface StoredEntry extends Fields {
+  id: string;
+  created: string;
+  updated: string;
+  current: Secret;
+  history: Secret[]; // most recent first
 }
 
 /** Fixed key file for MOCK_KEYFILE=required|preloaded (dev only, not a secret). */
@@ -59,6 +66,7 @@ const ALPHABETS: Record<string, string> = {
 };
 
 const MAX_HISTORY = 5;
+const MAX_STORED_PASSWORD = 4096;
 
 export function validatePolicy(value: unknown): Policy {
   if (typeof value !== "object" || value === null) throw new HttpError(400, "policy is missing");
@@ -83,7 +91,7 @@ function text(value: unknown, field: string, max: number, required = false): str
   return value;
 }
 
-function fields(body: unknown): { site: string; url: string; username: string; notes: string } {
+function fields(body: unknown): Fields {
   if (typeof body !== "object" || body === null) throw new HttpError(400, "JSON object expected");
   const b = body as Record<string, unknown>;
   return {
@@ -94,18 +102,33 @@ function fields(body: unknown): { site: string; url: string; username: string; n
   };
 }
 
+function storedPassword(password: string): string {
+  const n = [...password].length;
+  if (n === 0) throw new HttpError(400, "the password is empty");
+  if (n > MAX_STORED_PASSWORD) throw new HttpError(400, `the password is longer than ${MAX_STORED_PASSWORD} characters`);
+  return password;
+}
+
 function newToken(): string {
   return `spm1:${randomBytes(80).toString("base64url")}`;
 }
 
+const duplicateKey = (site: string, username: string): string => `${site.toLowerCase()}\n${username.toLowerCase()}`;
+
+export type DuplicateMode = "skip" | "add";
+
 export class MockVault {
   state: "UNINITIALIZED" | "LOCKED" | "UNLOCKED" = "UNINITIALIZED";
   private master: string | null = null;
+  /** Derivation secret, fixed at creation: changing the master keeps every password. */
+  private seedSecret = randomBytes(32).toString("hex");
   /** Key file text protecting the vault, or null. */
   private keyFile: string | null = null;
   /** Simulates `--keyfile <file>` on the start command. */
   preloadedKeyFile: string | null = null;
   private entries = new Map<string, StoredEntry>();
+  /** Tokens made by this vault ("same salt"); any other token needs the master (MASTER_REQUIRED). */
+  private knownTokens = new Set<string>();
 
   constructor(
     readonly idleLockSeconds: number,
@@ -127,6 +150,9 @@ export class MockVault {
       length: 24,
       classes: "lu",
     });
+    const library = this.createStored({ site: "City library", url: "https://library.example", username: "1234-5678", notes: "PIN only digits." }, "4711");
+    this.changePassword(library.id, "0815");
+    this.createStored({ site: "netflix.com", url: "https://www.netflix.com/login", username: "jane@example.org", notes: "" }, "Summer2019!");
     this.state = unlocked ? "UNLOCKED" : "LOCKED";
   }
 
@@ -145,25 +171,43 @@ export class MockVault {
     this.preloadedKeyFile = preloaded ? text : null;
   }
 
-  createVault(master: string, keyFile: string): void {
-    if (this.state !== "UNINITIALIZED") throw new HttpError(409, "vault already exists");
+  private checkMinLength(master: string): void {
     if ([...master.normalize("NFC")].length < this.minMasterLength) {
       throw new HttpError(400, `master passphrase must have at least ${this.minMasterLength} characters`);
     }
+  }
+
+  createVault(master: string, keyFile: string): void {
+    if (this.state !== "UNINITIALIZED") throw new HttpError(409, "vault already exists");
+    this.checkMinLength(master);
     this.keyFile = keyFile === "" ? null : validKeyFile(keyFile);
     this.master = master.normalize("NFC");
     this.state = "UNLOCKED";
   }
 
-  unlock(master: string, keyFileFromRequest: string): void {
-    if (this.state === "UNINITIALIZED") throw new HttpError(409, "vault does not exist yet");
-    const keyFile = keyFileFromRequest !== "" ? keyFileFromRequest : (this.preloadedKeyFile ?? "");
-    if (this.keyFile !== null) {
-      if (keyFile === "") throw new HttpError(400, "This vault needs its key file", "KEY_FILE_REQUIRED");
-      if (keyFile !== this.keyFile) throw new HttpError(401, "Wrong key file", "WRONG_KEY_FILE");
+  /** Key file and master check shared by unlock, master change and import-with-master. */
+  private checkCredentials(master: string, keyFileFromRequest: string | null): void {
+    if (keyFileFromRequest !== null) {
+      const keyFile = keyFileFromRequest !== "" ? keyFileFromRequest : (this.preloadedKeyFile ?? "");
+      if (this.keyFile !== null) {
+        if (keyFile === "") throw new HttpError(400, "This vault needs its key file", "KEY_FILE_REQUIRED");
+        if (keyFile !== this.keyFile) throw new HttpError(401, "Wrong key file", "WRONG_KEY_FILE");
+      }
     }
     if (master.normalize("NFC") !== this.master) throw new HttpError(401, "Wrong master passphrase", "WRONG_MASTER");
+  }
+
+  unlock(master: string, keyFileFromRequest: string): void {
+    if (this.state === "UNINITIALIZED") throw new HttpError(409, "vault does not exist yet");
+    this.checkCredentials(master, keyFileFromRequest);
     this.state = "UNLOCKED";
+  }
+
+  changeMaster(keyFile: string, current: string, next: string): void {
+    this.requireUnlocked();
+    this.checkCredentials(current, keyFile);
+    this.checkMinLength(next);
+    this.master = next.normalize("NFC");
   }
 
   protectWithKeyFile(text: string): void {
@@ -193,7 +237,11 @@ export class MockVault {
   }
 
   private view(e: StoredEntry): Entry {
-    return { ...e.entry, policy: { ...e.entry.policy }, historyCount: e.history.length };
+    const base = { id: e.id, site: e.site, url: e.url, username: e.username, notes: e.notes, historyCount: e.history.length, created: e.created, updated: e.updated };
+    const c = e.current;
+    return c.kind === "GENERATED"
+      ? { ...base, kind: "GENERATED", token: c.token, policy: { ...c.policy }, entropyBits: entropyBits(c.policy.length, c.policy.classes) }
+      : { ...base, kind: "STORED", token: null, policy: null, entropyBits: null };
   }
 
   list(): Entry[] {
@@ -207,47 +255,79 @@ export class MockVault {
     this.requireUnlocked();
     const f = fields(body);
     const policy = validatePolicy((body as Record<string, unknown>).policy);
-    return this.store(f, newToken(), policy);
+    const token = newToken();
+    this.knownTokens.add(token);
+    return this.store(f, { kind: "GENERATED", token, policy });
   }
 
-  importToken(body: unknown): Entry {
+  createStored(body: unknown, password: string): Entry {
     this.requireUnlocked();
+    return this.store(fields(body), { kind: "STORED", password: storedPassword(password) });
+  }
+
+  private parseToken(body: unknown): { f: Fields; token: string } {
     const f = fields(body);
     const raw = (body as Record<string, unknown>).token;
     const token = typeof raw === "string" ? raw.replace(/\s+/g, "") : "";
     if (!/^spm1:[A-Za-z0-9_-]{40,}$/.test(token)) throw new HttpError(400, "invalid token (expected spm1:…)");
-    return this.store(f, token, { length: 32, classes: "luds" });
+    return { f, token };
   }
 
-  private store(f: ReturnType<typeof fields>, token: string, policy: Policy): Entry {
+  /** Tokens this vault never made count as "other salt" and need the master once. */
+  importToken(body: unknown): Entry {
+    this.requireUnlocked();
+    const { f, token } = this.parseToken(body);
+    if (!this.knownTokens.has(token)) {
+      throw new HttpError(400, "This token was made outside this vault; the master passphrase is needed once", "MASTER_REQUIRED");
+    }
+    return this.store(f, { kind: "GENERATED", token, policy: { length: 32, classes: "luds" } });
+  }
+
+  importTokenWithMaster(body: unknown, master: string): Entry {
+    this.requireUnlocked();
+    const { f, token } = this.parseToken(body);
+    this.checkCredentials(master, null);
+    this.knownTokens.add(token);
+    return this.store(f, { kind: "GENERATED", token, policy: { length: 32, classes: "luds" } });
+  }
+
+  private store(f: Fields, secret: Secret): Entry {
     const now = new Date().toISOString();
-    const stored: StoredEntry = {
-      entry: { id: randomUUID(), ...f, token, policy, entropyBits: entropyBits(policy.length, policy.classes), created: now, updated: now },
-      history: [],
-    };
-    this.entries.set(stored.entry.id, stored);
+    const stored: StoredEntry = { id: randomUUID(), ...f, created: now, updated: now, current: secret, history: [] };
+    this.entries.set(stored.id, stored);
     return this.view(stored);
   }
 
   update(id: string, body: unknown): Entry {
     this.requireUnlocked();
     const e = this.get(id);
-    Object.assign(e.entry, fields(body), { updated: new Date().toISOString() });
+    Object.assign(e, fields(body), { updated: new Date().toISOString() });
     return this.view(e);
   }
 
+  private replaceSecret(e: StoredEntry, next: Secret): void {
+    e.history.unshift(e.current);
+    e.history.length = Math.min(e.history.length, MAX_HISTORY);
+    e.current = next;
+    e.updated = new Date().toISOString();
+  }
+
+  /** New generated password; a STORED entry becomes GENERATED, its password moves into the history. */
   rotate(id: string, body: unknown): Entry {
     this.requireUnlocked();
     const e = this.get(id);
     const policy = validatePolicy((body as Record<string, unknown> | null)?.policy);
-    e.history.unshift({ token: e.entry.token, policy: e.entry.policy });
-    e.history.length = Math.min(e.history.length, MAX_HISTORY);
-    Object.assign(e.entry, {
-      token: newToken(),
-      policy,
-      entropyBits: entropyBits(policy.length, policy.classes),
-      updated: new Date().toISOString(),
-    });
+    const token = newToken();
+    this.knownTokens.add(token);
+    this.replaceSecret(e, { kind: "GENERATED", token, policy });
+    return this.view(e);
+  }
+
+  changePassword(id: string, password: string): Entry {
+    this.requireUnlocked();
+    const e = this.get(id);
+    if (e.current.kind !== "STORED") throw new HttpError(409, "this entry has a generated password – use rotate");
+    this.replaceSecret(e, { kind: "STORED", password: storedPassword(password) });
     return this.view(e);
   }
 
@@ -260,18 +340,49 @@ export class MockVault {
   password(id: string, historyParam: string | null): string {
     this.requireUnlocked();
     const e = this.get(id);
-    let source: { token: string; policy: Policy } = e.entry;
+    let source = e.current;
     if (historyParam !== null) {
       const n = Number(historyParam);
-      if (!Number.isInteger(n) || n < 0 || n >= e.history.length) throw new HttpError(400, "invalid history index");
+      if (!Number.isInteger(n) || n < 0 || n >= e.history.length) throw new HttpError(404, "no such previous password");
       source = e.history[n]!;
     }
-    return derive(this.master ?? "", source.token, source.policy);
+    return source.kind === "STORED" ? source.password : derive(this.seedSecret, source.token, source.policy);
+  }
+
+  /** CSV preview (no passwords) or import (all rows at once, after validating the whole file). */
+  csv(bytes: Uint8Array, mode: "preview" | "import", duplicates: DuplicateMode) {
+    this.requireUnlocked();
+    const parsed = parseCsv(bytes);
+    const seen = new Set([...this.entries.values()].map((e) => duplicateKey(e.site, e.username)));
+    const rows = parsed.rows.map((row) => {
+      const key = duplicateKey(row.site, row.username);
+      const duplicate = seen.has(key);
+      seen.add(key);
+      return { row, duplicate };
+    });
+    const dupCount = rows.filter((r) => r.duplicate).length;
+    if (mode === "preview") {
+      return {
+        format: parsed.format,
+        count: rows.length,
+        duplicates: dupCount,
+        skipped: parsed.skipped,
+        warnings: parsed.warnings,
+        items: rows.map(({ row, duplicate }) => ({ site: row.site, username: row.username, url: row.url, duplicate })),
+      };
+    }
+    let imported = 0;
+    for (const { row, duplicate } of rows) {
+      if (duplicate && duplicates === "skip") continue;
+      this.store({ site: row.site, url: row.url, username: row.username, notes: row.notes }, { kind: "STORED", password: row.password });
+      imported++;
+    }
+    return { imported, duplicatesSkipped: duplicates === "skip" ? dupCount : 0, skipped: parsed.skipped, warnings: parsed.warnings };
   }
 }
 
 /** Deterministic fake password (HMAC stream + rejection sampling + class check). */
-function derive(master: string, token: string, policy: Policy): string {
+function derive(secret: string, token: string, policy: Policy): string {
   const alphabet = [...policy.classes].map((c) => ALPHABETS[c] ?? "").join("");
   const n = alphabet.length;
   const limit = 256 - (256 % n);
@@ -279,7 +390,7 @@ function derive(master: string, token: string, policy: Policy): string {
     let out = "";
     let block = 0;
     while (out.length < policy.length) {
-      const bytes = createHmac("sha512", master).update(`${token}/${attempt}/${block++}`).digest();
+      const bytes = createHmac("sha512", secret).update(`${token}/${attempt}/${block++}`).digest();
       for (const b of bytes) {
         if (b < limit) out += alphabet[b % n];
         if (out.length === policy.length) break;

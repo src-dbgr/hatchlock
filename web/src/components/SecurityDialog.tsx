@@ -2,13 +2,14 @@ import { useState } from "react";
 import { api, ApiError } from "../api/client";
 import { useApp } from "../context";
 import { keyFileBytesFromText } from "../lib/unlockFrame";
+import { ChangeMasterForm } from "./ChangeMasterForm";
 import { Dialog } from "./Dialog";
-import { AlertIcon, ShieldIcon } from "./Icons";
+import { AlertIcon, KeyIcon, ShieldIcon } from "./Icons";
 import { KeyFileExplainer, KeyFileSetup } from "./KeyFile";
 
-type Mode = "status" | "add" | "remove";
+type Mode = "status" | "add" | "remove" | "master";
 
-/** Shows whether the vault uses a key file; adds, replaces or removes it. */
+/** Shows whether the vault uses a key file; adds, replaces or removes it; changes the master passphrase. */
 export function SecurityDialog({ onClose }: { onClose: () => void }) {
   const { info, notify, handleError, refreshInfo } = useApp();
   const protectedByKey = info.keyFile.required;
@@ -46,7 +47,16 @@ export function SecurityDialog({ onClose }: { onClose: () => void }) {
   const remove = () =>
     void run(() => api.removeKeyFile(), "Key file removed. The vault is protected by the master passphrase only.");
 
-  const title = mode === "add" ? (protectedByKey ? "Replace key file" : "Add key file") : mode === "remove" ? "Remove key file?" : "Security";
+  const title =
+    mode === "add"
+      ? protectedByKey
+        ? "Replace key file"
+        : "Add key file"
+      : mode === "remove"
+        ? "Remove key file?"
+        : mode === "master"
+          ? "Change master passphrase"
+          : "Security";
 
   return (
     <Dialog title={title} onClose={onClose} busy={busy} tone={mode === "remove" ? "danger" : "default"}>
@@ -86,8 +96,21 @@ export function SecurityDialog({ onClose }: { onClose: () => void }) {
               </button>
             )}
           </div>
+          <div className="security-section">
+            <h3>
+              <KeyIcon className="icon-inline" /> Master passphrase
+            </h3>
+            <p className="small muted">Change it if it may be known to someone else. Your passwords stay the same.</p>
+            <div className="dialog-actions">
+              <button type="button" className="button" onClick={() => setMode("master")}>
+                Change master passphrase
+              </button>
+            </div>
+          </div>
         </>
       ) : null}
+
+      {mode === "master" ? <ChangeMasterForm onBack={() => setMode("status")} onDone={onClose} onBusyChange={setBusy} /> : null}
 
       {mode === "add" ? (
         <>

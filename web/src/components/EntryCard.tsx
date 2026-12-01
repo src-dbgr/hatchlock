@@ -2,7 +2,7 @@ import { useId, useState } from "react";
 import { api } from "../api/client";
 import type { Entry } from "../api/types";
 import { useApp } from "../context";
-import { formatDate, policySummary, safeHttpUrl } from "../lib/format";
+import { entryPolicySummary, formatDate, KIND_INFO, KIND_TOOLTIP, safeHttpUrl } from "../lib/format";
 import { useReveal } from "../lib/useReveal";
 import {
   ChevronIcon,
@@ -18,7 +18,7 @@ import {
   UserIcon,
 } from "./Icons";
 
-export type EntryAction = "edit" | "rotate" | "delete";
+export type EntryAction = "edit" | "rotate" | "changePassword" | "delete";
 
 interface EntryCardProps {
   entry: Entry;
@@ -38,6 +38,9 @@ export function EntryCard({ entry, expanded, onToggle, onAction }: EntryCardProp
   const [pending, setPending] = useState<PasswordKey | null>(null);
   const detailsId = useId();
   const url = safeHttpUrl(entry.url);
+  const stored = entry.kind === "STORED";
+  const summary = entryPolicySummary(entry);
+  const maskLength = entry.policy?.length ?? 12;
 
   const copyPassword = async (history?: number) => {
     const key = keyFor(history);
@@ -93,7 +96,11 @@ export function EntryCard({ entry, expanded, onToggle, onAction }: EntryCardProp
           <span className="entry-site">{entry.site}</span>
           <span className="entry-meta">
             {entry.username ? <span className="entry-user">{entry.username}</span> : null}
-            <span className="entry-policy">{policySummary(entry.policy, entry.entropyBits)}</span>
+            <span className={`kind-badge kind-${stored ? "stored" : "generated"}`} title={KIND_TOOLTIP}>
+              {KIND_INFO[entry.kind].label}
+              <span className="sr-only">. {KIND_INFO[entry.kind].explanation}</span>
+            </span>
+            {summary !== null ? <span className="entry-policy">{summary}</span> : null}
             <span className="entry-date">Updated {formatDate(entry.updated)}</span>
           </span>
         </button>
@@ -151,7 +158,7 @@ export function EntryCard({ entry, expanded, onToggle, onAction }: EntryCardProp
               <div className="detail">
                 <dt>Password</dt>
                 <dd>
-                  <PasswordValue value={shown("current")} length={entry.policy.length} />
+                  <PasswordValue value={shown("current")} length={maskLength} />
                   <div className="detail-actions">
                     <RevealButton shown={shown("current") !== null} busy={pending === "current"} onClick={() => void togglePassword()} />
                     <button type="button" className="button button-sm" onClick={() => void copyPassword()} disabled={pending === "current"}>
@@ -196,16 +203,24 @@ export function EntryCard({ entry, expanded, onToggle, onAction }: EntryCardProp
                 </div>
               ) : null}
               <div className="detail">
-                <dt>Token</dt>
+                <dt>Type</dt>
                 <dd>
-                  <code className="detail-value token">{entry.token}</code>
-                  <div className="detail-actions">
-                    <button type="button" className="button button-sm" onClick={() => void copyPlain(entry.token, "Token")}>
-                      <CopyIcon /> Copy
-                    </button>
-                  </div>
+                  <span className="detail-value kind-explanation">{KIND_INFO[entry.kind].explanation}</span>
                 </dd>
               </div>
+              {entry.token !== null ? (
+                <div className="detail">
+                  <dt>Token</dt>
+                  <dd>
+                    <code className="detail-value token">{entry.token}</code>
+                    <div className="detail-actions">
+                      <button type="button" className="button button-sm" onClick={() => void copyPlain(entry.token ?? "", "Token")}>
+                        <CopyIcon /> Copy
+                      </button>
+                    </div>
+                  </dd>
+                </div>
+              ) : null}
               {entry.historyCount > 0 ? (
                 <div className="detail">
                   <dt>
@@ -239,7 +254,17 @@ export function EntryCard({ entry, expanded, onToggle, onAction }: EntryCardProp
                 <button type="button" className="button button-sm" onClick={() => onAction("edit", entry)}>
                   <EditIcon /> Edit
                 </button>
-                <button type="button" className="button button-sm" onClick={() => onAction("rotate", entry)}>
+                {stored ? (
+                  <button type="button" className="button button-sm" onClick={() => onAction("changePassword", entry)}>
+                    <KeyIcon /> Change password
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className="button button-sm"
+                  onClick={() => onAction("rotate", entry)}
+                  title={stored ? "Replace the saved password with a generated one" : undefined}
+                >
                   <RotateIcon /> New password
                 </button>
                 <button type="button" className="button button-sm button-danger-ghost" onClick={() => onAction("delete", entry)}>

@@ -3,29 +3,18 @@ import { api, ApiError } from "../api/client";
 import { Brand } from "../components/Brand";
 import { ChevronIcon, ShieldIcon } from "../components/Icons";
 import { KeyFileExplainer, KeyFileSetup } from "../components/KeyFile";
-import { PassphraseInput } from "../components/PassphraseInput";
+import { NewPassphraseFields } from "../components/NewPassphraseFields";
 import { VaultSwitcher, type SwitcherHandle } from "../components/VaultSwitcher";
 import { useApp } from "../context";
-import { countCodePoints, countWords } from "../lib/text";
+import { EMPTY_STATS, newPassphraseProblem, passphraseStats, type PassphraseStats } from "../lib/passphrase";
 import { keyFileBytesFromText } from "../lib/unlockFrame";
-
-const RECOMMENDED_WORDS = 6;
-
-interface Stats {
-  length: number;
-  words: number;
-  matches: boolean;
-  confirmTouched: boolean;
-}
-
-const EMPTY: Stats = { length: 0, words: 0, matches: false, confirmTouched: false };
 
 export function CreateVault({ onCreated }: { onCreated: () => void }) {
   const { info, handleError } = useApp();
   const first = useRef<HTMLInputElement>(null);
   const second = useRef<HTMLInputElement>(null);
   // Only derived numbers live in state, never the passphrase itself.
-  const [stats, setStats] = useState<Stats>(EMPTY);
+  const [stats, setStats] = useState<PassphraseStats>(EMPTY_STATS);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   // Key file (optional): section open, key file in use, confirmed key text (null until "saved").
@@ -34,36 +23,34 @@ export function CreateVault({ onCreated }: { onCreated: () => void }) {
   const [keyText, setKeyText] = useState<string | null>(null);
   const keySectionId = useId();
   const switcher = useRef<SwitcherHandle>(null);
-  const hintId = useId();
   const errorId = useId();
   const min = info.minMasterLength;
 
   const update = () => {
     const a = first.current?.value ?? "";
     const b = second.current?.value ?? "";
-    setStats({ length: countCodePoints(a), words: countWords(a), matches: a === b && a !== "", confirmTouched: b !== "" });
+    setStats(passphraseStats(a, b));
     setError(null);
   };
 
   const clearInputs = () => {
     if (first.current) first.current.value = "";
     if (second.current) second.current.value = "";
-    setStats(EMPTY);
+    setStats(EMPTY_STATS);
   };
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     const a = first.current?.value ?? "";
     const b = second.current?.value ?? "";
-    if (countCodePoints(a) < min) {
-      setError(`The master passphrase needs at least ${min} characters.`);
-      return;
-    }
-    if (a !== b) {
-      setError("The two passphrases do not match.");
-      if (second.current) second.current.value = "";
-      second.current?.focus();
-      setStats((s) => ({ ...s, matches: false, confirmTouched: false }));
+    const problem = newPassphraseProblem(a, b, min);
+    if (problem !== null) {
+      setError(problem.message);
+      if (problem.kind === "mismatch") {
+        if (second.current) second.current.value = "";
+        second.current?.focus();
+        setStats((s) => ({ ...s, matches: false, confirmTouched: false }));
+      }
       return;
     }
     if (useKeyFile && keyText === null) {
@@ -90,9 +77,6 @@ export function CreateVault({ onCreated }: { onCreated: () => void }) {
     }
   };
 
-  const lengthOk = stats.length >= min;
-  const wordsOk = stats.words >= RECOMMENDED_WORDS;
-
   return (
     <main className="auth-page">
       <div className="auth-brand">
@@ -114,36 +98,16 @@ export function CreateVault({ onCreated }: { onCreated: () => void }) {
           recover it for you, so pick something you will remember.
         </p>
         <form onSubmit={submit} noValidate aria-busy={busy}>
-          <PassphraseInput
-            label="Master passphrase"
-            inputRef={first}
+          <NewPassphraseFields
+            first={first}
+            second={second}
+            stats={stats}
+            min={min}
+            onInput={update}
             disabled={busy}
             autoFocus
-            describedBy={hintId}
-            onInput={update}
+            errorId={error ? errorId : undefined}
           />
-          <ul id={hintId} className="checklist" aria-live="polite">
-            <li className={lengthOk ? "ok" : ""}>
-              At least {min} characters <span className="muted">({stats.length}/{min})</span>
-            </li>
-            <li className={wordsOk ? "ok" : ""}>
-              Several random words – {RECOMMENDED_WORDS} or more, e.g. picked with dice{" "}
-              <span className="muted">
-                ({stats.words} {stats.words === 1 ? "word" : "words"})
-              </span>
-            </li>
-          </ul>
-          <PassphraseInput
-            label="Repeat master passphrase"
-            inputRef={second}
-            disabled={busy}
-            onInput={update}
-            invalid={stats.confirmTouched && !stats.matches}
-            describedBy={error ? errorId : undefined}
-          />
-          <p className="field-hint" aria-live="polite">
-            {stats.confirmTouched ? (stats.matches ? "Passphrases match." : "Passphrases do not match yet.") : " "}
-          </p>
           <section className={`keyfile-section${keyOpen ? " is-open" : ""}`}>
             <button
               type="button"

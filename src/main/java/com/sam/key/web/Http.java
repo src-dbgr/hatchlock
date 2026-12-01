@@ -45,18 +45,32 @@ final class Http {
      * Never more than {@link #MAX_BODY_BYTES}; intermediate buffers are wiped.
      */
     static byte[] readBody(HttpExchange exchange) throws IOException {
+        return readBody(exchange, MAX_BODY_BYTES);
+    }
+
+    /**
+     * Like {@link #readBody(HttpExchange)} with another limit, for the few endpoints that
+     * accept larger bodies (the CSV import). A declared {@code Content-Length} above the limit
+     * is rejected before anything is read; a known length is allocated once, which matters
+     * under the non-collecting Epsilon GC.
+     */
+    static byte[] readBody(HttpExchange exchange, int maxBytes) throws IOException {
+        long declared = declaredLength(exchange);
+        if (declared > maxBytes) {
+            throw new BodyTooLargeException();
+        }
         // Small start, grown on demand: under the non-collecting Epsilon GC every allocation counts
-        byte[] buffer = new byte[1024];
+        byte[] buffer = new byte[declared >= 0 ? (int) declared + 1 : 1024];
         int length = 0;
         try (InputStream in = exchange.getRequestBody()) {
             int read;
             while ((read = in.read(buffer, length, buffer.length - length)) != -1) {
                 length += read;
-                if (length > MAX_BODY_BYTES) {
+                if (length > maxBytes) {
                     throw new BodyTooLargeException();
                 }
                 if (length == buffer.length) {
-                    byte[] larger = Arrays.copyOf(buffer, Math.min(buffer.length * 4, MAX_BODY_BYTES + 1));
+                    byte[] larger = Arrays.copyOf(buffer, (int) Math.min(buffer.length * 4L, maxBytes + 1L));
                     Arrays.fill(buffer, (byte) 0);
                     buffer = larger;
                 }
@@ -67,11 +81,24 @@ final class Http {
         }
     }
 
+    /** The Content-Length header, -1 if absent or not a plain number. */
+    private static long declaredLength(HttpExchange exchange) {
+        String value = exchange.getRequestHeaders().getFirst("Content-Length");
+        if (value == null || value.isEmpty() || value.length() > 18 || !value.chars().allMatch(c -> c >= '0' && c <= '9')) {
+            return -1;
+        }
+        return Long.parseLong(value);
+    }
+
     static <T> T readJson(HttpExchange exchange, Class<T> type) throws IOException {
         requireContentType(exchange, "application/json");
-        byte[] body = readBody(exchange);
+        return parseJson(readBody(exchange), type);
+    }
+
+    /** Strict JSON from bytes (e.g. a field of a secret frame); the bytes are not modified. */
+    static <T> T parseJson(byte[] json, Class<T> type) {
         try {
-            return JSON.readValue(body, type);
+            return JSON.readValue(json, type);
         } catch (IOException e) {
             throw new IllegalArgumentException("Invalid request body", e);
         }

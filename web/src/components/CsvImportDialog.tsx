@@ -1,0 +1,251 @@
+import { useEffect, useId, useReducer, useRef, type ChangeEvent } from "react";
+import { api, ApiError } from "../api/client";
+import type { DuplicateMode } from "../api/types";
+import { useApp } from "../context";
+import {
+  csvFileProblem,
+  csvReducer,
+  duplicateLabel,
+  importButtonLabel,
+  importCount,
+  importResultMessage,
+  INITIAL_CSV_STATE,
+  previewSummary,
+  SUPPORTED_EXPORTS,
+} from "../lib/csvImport";
+import { Dialog } from "./Dialog";
+import { AlertIcon } from "./Icons";
+
+/** Rows shown in the preview list; the rest is summarised. */
+const MAX_LISTED = 500;
+
+/**
+ * CSV import: pick a file, preview (no passwords leave the server), import.
+ * The file bytes live in one buffer that is zeroed after the import, on
+ * "Choose another file", on errors that end the flow, and when the dialog closes.
+ */
+export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; onImported: () => void }) {
+  const { notify, handleError } = useApp();
+  const [state, dispatch] = useReducer(csvReducer, INITIAL_CSV_STATE);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const buffer = useRef<Uint8Array<ArrayBuffer> | null>(null);
+  const alive = useRef(true);
+  const fileId = useId();
+  const hintId = useId();
+  const dupName = useId();
+  const importRef = useRef<HTMLButtonElement>(null);
+
+  // Move focus to the import button once the preview is shown (the file input is gone then).
+  useEffect(() => {
+    if (state.step === "preview") importRef.current?.focus();
+  }, [state.step]);
+
+  const wipe = () => {
+    buffer.current?.fill(0);
+    buffer.current = null;
+    if (fileRef.current) fileRef.current.value = "";
+  };
+
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+      buffer.current?.fill(0);
+      buffer.current = null;
+    };
+  }, []);
+
+  /** Errors that end the flow: inline for 400/413, global otherwise (423 locks, …). */
+  const fail = (err: unknown) => {
+    wipe();
+    if (err instanceof ApiError && err.kind === "invalid") dispatch({ type: "failed", message: err.message });
+    else {
+      dispatch({ type: "reset" });
+      handleError(err);
+    }
+  };
+
+  const onFile = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    buffer.current?.fill(0);
+    buffer.current = null;
+    const problem = csvFileProblem(file);
+    if (problem !== null) {
+      wipe();
+      dispatch({ type: "failed", message: problem });
+      return;
+    }
+    dispatch({ type: "fileChosen", fileName: file.name });
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      if (!alive.current) {
+        bytes.fill(0);
+        return;
+      }
+      buffer.current = bytes;
+      const preview = await api.previewCsv(bytes, "skip");
+      if (alive.current) dispatch({ type: "previewLoaded", preview });
+    } catch (err) {
+      if (alive.current) fail(err);
+    }
+  };
+
+  const runImport = async () => {
+    if (state.step !== "preview" || buffer.current === null) return;
+    const duplicates = state.duplicates;
+    dispatch({ type: "importStarted" });
+    try {
+      const result = await api.importCsv(buffer.current, duplicates);
+      wipe();
+      notify(importResultMessage(result), "success");
+      notify("Now delete the exported CSV file – it contains your passwords in plain text.", "info");
+      onImported();
+    } catch (err) {
+      if (err instanceof ApiError && err.kind === "invalid") dispatch({ type: "failed", message: err.message });
+      else fail(err);
+    }
+  };
+
+  const startOver = () => {
+    wipe();
+    dispatch({ type: "reset" });
+  };
+
+  const busy = state.step === "reading" || state.step === "importing";
+
+  return (
+    <Dialog title="Import from CSV" onClose={onClose} busy={busy}>
+      {state.step === "choose" || state.step === "reading" ? (
+        <div className="form">
+          <p className="small dialog-lead">Export your passwords from another password manager or browser as CSV, then choose the file here.</p>
+          <ul className="csv-guide small">
+            {SUPPORTED_EXPORTS.map((s) => (
+              <li key={s.name}>
+                <strong>{s.name}</strong> <span className="muted">– {s.how}</span>
+              </li>
+            ))}
+          </ul>
+          <p className="warning small">
+            <AlertIcon /> The exported file contains your passwords in plain text. Delete it (and empty the trash) after
+            the import.
+          </p>
+          <div className="field">
+            <label htmlFor={fileId}>CSV file</label>
+            <input
+              ref={fileRef}
+              id={fileId}
+              className="input file-input"
+              type="file"
+              accept=".csv,text/csv"
+              disabled={busy}
+              aria-describedby={hintId}
+              aria-invalid={(state.step === "choose" && state.error !== null) || undefined}
+              onChange={(e) => void onFile(e)}
+              data-autofocus
+            />
+            <p id={hintId} className="field-hint">
+              At most 5 MiB. Nothing is saved before you confirm the preview.
+            </p>
+          </div>
+          {state.step === "choose" && state.error ? (
+            <p className="form-error" role="alert">
+              {state.error}
+            </p>
+          ) : null}
+          {state.step === "reading" ? (
+            <p className="loading-line small" role="status">
+              <span className="spinner" aria-hidden="true" /> Reading {state.fileName}…
+            </p>
+          ) : null}
+          <div className="dialog-actions">
+            <button type="button" className="button" onClick={onClose} disabled={busy}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="form" aria-busy={busy}>
+          <div className="csv-summary">
+            <p>
+              <span className="badge badge-neutral">{state.preview.format}</span>{" "}
+              <span className="mono small csv-file">{state.fileName}</span>
+            </p>
+            <p className="small" role="status">
+              {previewSummary(state.preview)}
+            </p>
+          </div>
+          {state.preview.warnings.length > 0 ? (
+            <details className="csv-warnings warning small">
+              <summary>
+                <AlertIcon /> {state.preview.warnings.length} {state.preview.warnings.length === 1 ? "warning" : "warnings"}
+              </summary>
+              <ul>
+                {state.preview.warnings.map((w, i) => (
+                  <li key={i}>{w}</li>
+                ))}
+              </ul>
+            </details>
+          ) : null}
+          {state.preview.items.length > 0 ? (
+            <ul className="csv-items" aria-label="Entries in the file" tabIndex={0}>
+              {state.preview.items.slice(0, MAX_LISTED).map((item, i) => {
+                const marker = duplicateLabel(item.duplicate, state.duplicates);
+                return (
+                  <li key={i} className={item.duplicate && state.duplicates === "skip" ? "is-skipped" : undefined}>
+                    <span className="csv-item-site">{item.site}</span>
+                    {item.username ? <span className="csv-item-user muted">{item.username}</span> : null}
+                    {marker ? <span className="csv-item-dup">{marker}</span> : null}
+                  </li>
+                );
+              })}
+              {state.preview.items.length > MAX_LISTED ? (
+                <li className="muted">and {state.preview.items.length - MAX_LISTED} more</li>
+              ) : null}
+            </ul>
+          ) : null}
+          {state.preview.duplicates > 0 ? (
+            <fieldset className="choice choice-compact" disabled={busy}>
+              <legend>
+                {state.preview.duplicates} {state.preview.duplicates === 1 ? "entry is" : "entries are"} already in the vault
+                (same site and username)
+              </legend>
+              {(["skip", "add"] as const satisfies readonly DuplicateMode[]).map((mode) => (
+                <label key={mode} className="choice-option">
+                  <input
+                    type="radio"
+                    name={dupName}
+                    checked={state.duplicates === mode}
+                    onChange={() => dispatch({ type: "setDuplicates", duplicates: mode })}
+                  />
+                  <span>{mode === "skip" ? "Skip duplicates" : "Import duplicates too"}</span>
+                </label>
+              ))}
+            </fieldset>
+          ) : null}
+          <p className="small muted">Imported passwords are saved encrypted in the vault and marked “saved”.</p>
+          {state.step === "preview" && state.error ? (
+            <p className="form-error" role="alert">
+              {state.error}
+            </p>
+          ) : null}
+          <div className="dialog-actions">
+            <button type="button" className="button" onClick={startOver} disabled={busy}>
+              Choose another file
+            </button>
+            <button
+              type="button"
+              className="button button-primary"
+              onClick={() => void runImport()}
+              disabled={busy || importCount(state.preview, state.duplicates) === 0}
+              ref={importRef}
+            >
+              {state.step === "importing" ? <span className="spinner" aria-hidden="true" /> : null}
+              {state.step === "importing" ? "Importing…" : importButtonLabel(state.preview, state.duplicates)}
+            </button>
+          </div>
+        </div>
+      )}
+    </Dialog>
+  );
+}

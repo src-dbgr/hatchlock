@@ -2,6 +2,12 @@ package com.sam.key.cli;
 
 import com.sam.key.crypto.KeyFile;
 import com.sam.key.crypto.Secret;
+import com.sam.key.importer.CsvExport;
+import com.sam.key.importer.CsvImport;
+import com.sam.key.importer.CsvReader;
+import com.sam.key.importer.ImportPlan;
+import com.sam.key.importer.ImportResult;
+import com.sam.key.importer.ImportedLogin;
 import com.sam.key.password.CharacterClass;
 import com.sam.key.password.Password;
 import com.sam.key.password.PasswordPolicy;
@@ -9,18 +15,24 @@ import com.sam.key.token.InvalidTokenException;
 import com.sam.key.token.TokenCodec;
 import com.sam.key.vault.Entry;
 import com.sam.key.vault.EntryDraft;
+import com.sam.key.vault.ImportItem;
 import com.sam.key.vault.KeyFileRequiredException;
 import com.sam.key.vault.MasterRequiredException;
 import com.sam.key.vault.VaultCorruptedException;
+import com.sam.key.vault.VaultDirectory;
 import com.sam.key.vault.VaultService;
 import com.sam.key.vault.VaultStorageException;
 import com.sam.key.vault.WrongKeyFileException;
 import com.sam.key.vault.WrongMasterException;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.NoSuchElementException;
@@ -32,10 +44,14 @@ import java.util.NoSuchElementException;
  *   spm init                         create the vault
  *   spm list [search]                list entries
  *   spm get &lt;search&gt;                 show a password (masked unless --show)
- *   spm add &lt;site&gt; [options]         new entry with a generated password
+ *   spm add &lt;site&gt; [options]         new entry with a generated password (--stored: one you type)
+ *   spm set-password &lt;search&gt;        replace a stored password
  *   spm rotate &lt;search&gt; [options]    new password, the old one goes into the history
  *   spm rm &lt;search&gt;                  delete an entry
  *   spm import &lt;site&gt; &lt;token&gt;        entry for an existing spm1: token
+ *   spm import-csv &lt;file&gt;            import an export of another password manager
+ *   spm export-csv &lt;file&gt;            export all entries with passwords (Bitwarden CSV)
+ *   spm master                       change the master passphrase
  *   spm keyfile [new|on|off] ...     optional key file (second factor)
  * </pre>
  * Every command that reads entries asks for the master passphrase, since the entries are
@@ -51,13 +67,20 @@ public final class VaultCli {
     private final Terminal terminal;
     private final VaultService vault;
     private final SecureRandom random;
+    /** name of the vault, typed to confirm an export */
+    private final String vaultName;
     /** --keyfile of the current command, null if not given */
     private Path keyFilePath;
 
     public VaultCli(Terminal terminal, VaultService vault, SecureRandom random) {
+        this(terminal, vault, random, VaultDirectory.DEFAULT_NAME);
+    }
+
+    public VaultCli(Terminal terminal, VaultService vault, SecureRandom random, String vaultName) {
         this.terminal = terminal;
         this.vault = vault;
         this.random = random;
+        this.vaultName = vaultName;
     }
 
     /** Runs one command and returns the exit code. */
@@ -72,6 +95,10 @@ public final class VaultCli {
                 case "rotate" -> rotate(args);
                 case "rm" -> remove(args);
                 case "import" -> importToken(args);
+                case "set-password" -> setPassword(args);
+                case "import-csv" -> importCsv(args);
+                case "export-csv" -> exportCsv(args);
+                case "master" -> changeMaster();
                 case "keyfile" -> keyFile(args);
                 default -> throw new IllegalArgumentException("Unknown command \"" + args.command() + "\" - see --help");
             }
@@ -122,10 +149,12 @@ public final class VaultCli {
         }
         int siteWidth = Math.max(4, entries.stream().mapToInt(e -> e.draft().site().length()).max().orElse(0));
         int userWidth = Math.max(8, entries.stream().mapToInt(e -> e.draft().username().length()).max().orElse(0));
-        terminal.info(String.format("%-" + siteWidth + "s  %-" + userWidth + "s  %-22s  %s", "SITE", "USERNAME", "PASSWORD", "UPDATED"));
+        String format = "%-" + siteWidth + "s  %-" + userWidth + "s  %-9s  %-22s  %s";
+        terminal.info(String.format(format, "SITE", "USERNAME", "KIND", "PASSWORD", "UPDATED"));
         for (Entry entry : entries) {
-            terminal.info(String.format("%-" + siteWidth + "s  %-" + userWidth + "s  %-22s  %s",
-                    entry.draft().site(), entry.draft().username(), summary(entry.token().policy()),
+            boolean stored = entry.kind() == Entry.Kind.STORED;
+            terminal.info(String.format(format, entry.draft().site(), entry.draft().username(),
+                    stored ? "stored" : "generated", stored ? "-" : summary(entry.token().policy()),
                     DATE.format(entry.updated())));
         }
     }
@@ -147,6 +176,10 @@ public final class VaultCli {
         String site = args.positional().isEmpty() ? terminal.readLine("Site:") : args.rest();
         EntryDraft draft = new EntryDraft(site, args.value("--url").orElse(""),
                 args.value("--user").orElse(""), args.value("--notes").orElse(""));
+        if (args.flag("--stored")) {
+            addStored(draft, args);
+            return;
+        }
         PasswordPolicy policy = policy(args, PasswordPolicy.DEFAULT);
         Prompts.showStrength(terminal, policy);
         unlock();
@@ -155,11 +188,50 @@ public final class VaultCli {
         showPassword(entry, args);
     }
 
+    /** An entry with a password chosen elsewhere, typed twice. */
+    private void addStored(EntryDraft draft, Arguments args) throws WrongMasterException, WrongKeyFileException {
+        if (args.value("--length").isPresent() || args.value("--classes").isPresent()) {
+            throw new IllegalArgumentException("--length and --classes apply to generated passwords, not to --stored.");
+        }
+        unlock();
+        terminal.info("Enter the existing password of " + draft.site() + ".");
+        char[] password = Prompts.newStoredPassword(terminal);
+        try {
+            vault.addStored(draft, password);
+        } finally {
+            Arrays.fill(password, '\0');
+        }
+        terminal.info("Added " + draft.site() + " with a stored password. Show it with: spm get " + draft.site());
+    }
+
+    /** Replaces the password of a STORED entry; the old one goes into the history. */
+    private void setPassword(Arguments args) throws WrongMasterException, WrongKeyFileException {
+        unlock();
+        Entry entry = select(requireSearch(args));
+        if (entry.kind() != Entry.Kind.STORED) {
+            throw new IllegalArgumentException(entry.draft().site() + " has a generated password. Replace it with: spm rotate "
+                    + entry.draft().site());
+        }
+        terminal.info("Enter the new password of " + entry.draft().site() + ".");
+        char[] password = Prompts.newStoredPassword(terminal);
+        try {
+            vault.setStoredPassword(entry.id(), password);
+        } finally {
+            Arrays.fill(password, '\0');
+        }
+        terminal.info("Password of " + entry.draft().site() + " replaced. Show the old one with: spm get "
+                + entry.draft().site() + " --previous 0");
+    }
+
     private void rotate(Arguments args) throws WrongMasterException, WrongKeyFileException {
         unlock();
         Entry entry = select(requireSearch(args));
-        PasswordPolicy policy = policy(args, entry.token().policy());
-        if (!confirmed(args, "Replace the password of " + entry.draft().site() + "? The old one stays in the history. [y/N]:")) {
+        boolean stored = entry.kind() == Entry.Kind.STORED;
+        PasswordPolicy policy = policy(args, stored ? PasswordPolicy.DEFAULT : entry.token().policy());
+        String question = stored
+                ? "Replace the stored password of " + entry.draft().site() + " by a generated one? The old one stays in the history. [y/N]:"
+                : "Replace the password of " + entry.draft().site() + "? The old one stays in the history. [y/N]:";
+        if (!confirmed(args, question)) {
             terminal.info("Nothing changed.");
             return;
         }
@@ -199,6 +271,122 @@ public final class VaultCli {
             }
         }
         terminal.info("Imported " + entry.draft().site() + ".");
+    }
+
+    /**
+     * Imports an export of another password manager. Shows the detected format, the counts and
+     * the warnings first; {@code --dry-run} stops there. The file bytes and every password are
+     * wiped.
+     */
+    private void importCsv(Arguments args) throws WrongMasterException, WrongKeyFileException {
+        if (args.positional().size() != 1) {
+            throw new IllegalArgumentException("Usage: spm import-csv <file> [--dry-run] [--duplicates skip|add] [--yes]");
+        }
+        ImportPlan.Duplicates mode = ImportPlan.Duplicates.parse(args.value("--duplicates").orElse("skip"));
+        byte[] csv = readCsvFile(Path.of(args.positional().getFirst()));
+        try (ImportResult result = CsvImport.parse(csv)) {
+            Arrays.fill(csv, (byte) 0);
+            unlock();
+            ImportPlan plan = ImportPlan.of(result, vault.entries());
+            terminal.info("Format: " + plan.format());
+            terminal.info(plan.count() + " login(s); " + plan.duplicates() + " already in the vault (same site and username); "
+                    + plan.skipped() + " row(s) skipped.");
+            plan.warnings().forEach(terminal::warning);
+            int toImport = plan.toImport(mode);
+            if (args.flag("--dry-run")) {
+                for (int i = 0; i < plan.count(); i++) {
+                    ImportedLogin login = plan.logins().get(i);
+                    terminal.info("  " + login.site() + (login.username().isEmpty() ? "" : "  ·  " + login.username())
+                            + (plan.isDuplicate(i) ? "  (duplicate" + (mode == ImportPlan.Duplicates.SKIP ? ", skipped)" : ")") : ""));
+                }
+                terminal.info("Dry run: " + toImport + " entr" + (toImport == 1 ? "y" : "ies") + " would be imported. Nothing changed.");
+                return;
+            }
+            if (toImport == 0) {
+                terminal.info("Nothing to import.");
+                return;
+            }
+            if (!confirmed(args, "Import " + toImport + " entr" + (toImport == 1 ? "y" : "ies") + " with stored passwords? [y/N]:")) {
+                terminal.info("Nothing changed.");
+                return;
+            }
+            List<ImportItem> items = plan.items(mode);
+            try {
+                vault.importAll(items); // one transaction: all or nothing
+            } finally {
+                items.forEach(ImportItem::close);
+            }
+            terminal.info("Imported " + items.size() + " entr" + (items.size() == 1 ? "y" : "ies")
+                    + (mode == ImportPlan.Duplicates.SKIP && plan.duplicates() > 0 ? ", skipped " + plan.duplicates() + " duplicate(s)" : "") + ".");
+            terminal.warning("The CSV file contains your passwords in plain text - delete it now.");
+        } finally {
+            Arrays.fill(csv, (byte) 0);
+        }
+    }
+
+    private static byte[] readCsvFile(Path file) {
+        try {
+            if (!Files.isRegularFile(file)) {
+                throw new IllegalArgumentException("There is no file " + file);
+            }
+            if (Files.size(file) > CsvReader.MAX_INPUT_BYTES) {
+                throw new IllegalArgumentException("The CSV file is larger than " + CsvReader.MAX_INPUT_BYTES / (1024 * 1024) + " MiB");
+            }
+            return Files.readAllBytes(file);
+        } catch (IOException e) {
+            throw new IllegalArgumentException("Cannot read " + file + ": " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * Writes every entry with its current password to a new CSV file (Bitwarden format, see
+     * {@link CsvExport}), permissions 600, never overwriting. Requires typing the vault name.
+     */
+    private void exportCsv(Arguments args) throws WrongMasterException, WrongKeyFileException {
+        if (args.positional().size() != 1) {
+            throw new IllegalArgumentException("Usage: spm export-csv <file> [--yes]");
+        }
+        Path file = Path.of(args.positional().getFirst());
+        if (Files.exists(file, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IllegalArgumentException("The file " + file + " exists already; an export never overwrites a file.");
+        }
+        terminal.warning("The export contains ALL passwords of the vault \"" + vaultName + "\" in plain text.");
+        terminal.warning("Anyone who can read the file can use them. Import it where you need it and delete it right away.");
+        if (!args.flag("--yes") && !terminal.readLine("Type the vault name (" + vaultName + ") to export:").equals(vaultName)) {
+            terminal.info("Nothing exported.");
+            return;
+        }
+        unlock();
+        List<Entry> entries = vault.entries();
+        byte[] csv = CsvExport.build(vault, entries);
+        try {
+            CsvExport.writeNewFile(file, csv);
+        } catch (IOException e) {
+            throw new IllegalArgumentException("Cannot write " + file + ": " + e.getMessage(), e);
+        } finally {
+            Arrays.fill(csv, (byte) 0);
+        }
+        terminal.info("Exported " + entries.size() + " entr" + (entries.size() == 1 ? "y" : "ies") + " to " + file
+                + " (Bitwarden CSV, readable only by you). Previous passwords are not exported.");
+    }
+
+    /**
+     * Changes the master passphrase: the current one (with the key file, if the vault has one)
+     * unlocks the vault, then the new one is entered twice. No password changes.
+     */
+    private void changeMaster() throws WrongMasterException, WrongKeyFileException {
+        if (vault.state() == VaultService.State.UNINITIALIZED) {
+            throw new IllegalStateException("There is no vault yet. Create one with: spm init");
+        }
+        unlock("Current master passphrase:");
+        terminal.info("Choose the new master passphrase. It cannot be recovered - several random words are best.");
+        try (KeyFile keyFile = vault.requiresKeyFile() ? KeyFile.read(keyFilePath) : null;
+             Secret next = Prompts.newMaster(terminal, "New master passphrase:", "Repeat new master passphrase:")) {
+            terminal.info("Changing the master passphrase (Argon2id) ...");
+            vault.changeMaster(next, keyFile);
+        }
+        terminal.info("Master passphrase changed. No password changed" + (vault.requiresKeyFile() ? "; the key file stays the same." : "."));
+        terminal.warning("Backups and copies of the vault file made before still open with the old master passphrase.");
     }
 
     /**
@@ -256,6 +444,10 @@ public final class VaultCli {
     // ---- helpers ----
 
     private void unlock() throws WrongMasterException, WrongKeyFileException {
+        unlock("Master passphrase:");
+    }
+
+    private void unlock(String prompt) throws WrongMasterException, WrongKeyFileException {
         switch (vault.state()) {
             case UNINITIALIZED -> throw new IllegalStateException("There is no vault yet. Create one with: spm init");
             case UNLOCKED -> {
@@ -267,7 +459,7 @@ public final class VaultCli {
                     throw new KeyFileRequiredException();
                 }
                 try (KeyFile keyFile = vault.requiresKeyFile() ? KeyFile.read(keyFilePath) : null;
-                     Secret master = Prompts.master(terminal)) {
+                     Secret master = Prompts.master(terminal, prompt)) {
                     vault.unlock(master, keyFile);
                 }
             }

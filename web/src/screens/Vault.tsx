@@ -3,9 +3,11 @@ import { api } from "../api/client";
 import type { Entry } from "../api/types";
 import { Brand } from "../components/Brand";
 import { ConfirmDialog } from "../components/Dialog";
-import { AddEntryDialog, EditEntryDialog, ImportDialog, RotateDialog } from "../components/EntryDialogs";
+import { CsvImportDialog } from "../components/CsvImportDialog";
+import { AddEntryDialog, ChangePasswordDialog, EditEntryDialog, ImportDialog, RotateDialog } from "../components/EntryDialogs";
 import { EntryCard, type EntryAction } from "../components/EntryCard";
 import { ImportIcon, KeyIcon, LockIcon, PlusIcon, PowerIcon, SearchIcon, ShieldIcon } from "../components/Icons";
+import { MenuButton } from "../components/MenuButton";
 import { SecurityDialog } from "../components/SecurityDialog";
 import { VaultSwitcher } from "../components/VaultSwitcher";
 import { useApp } from "../context";
@@ -16,6 +18,7 @@ import { useIdleTimeout } from "../lib/useIdleTimeout";
 type DialogState =
   | { kind: "add" }
   | { kind: "import" }
+  | { kind: "csv" }
   | { kind: "quit" }
   | { kind: "security" }
   | { kind: EntryAction; entry: Entry }
@@ -28,6 +31,9 @@ export function Vault() {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [dialog, setDialog] = useState<DialogState>(null);
   const searchRef = useRef<HTMLInputElement>(null);
+
+  const [loadCount, setLoadCount] = useState(0);
+  const reloadEntries = () => setLoadCount((n) => n + 1);
 
   useEffect(() => {
     let cancelled = false;
@@ -42,7 +48,7 @@ export function Vault() {
     return () => {
       cancelled = true;
     };
-  }, [handleError]);
+  }, [handleError, loadCount]);
 
   useIdleTimeout(
     info.idleLockSeconds,
@@ -119,9 +125,18 @@ export function Vault() {
             Passwords {entries !== null ? <span className="count">{total}</span> : null}
           </h1>
           <div className="vault-head-actions">
-            <button type="button" className="button" onClick={() => setDialog({ kind: "import" })}>
-              <ImportIcon /> Import token
-            </button>
+            <MenuButton
+              name="Import"
+              label={
+                <>
+                  <ImportIcon /> Import
+                </>
+              }
+              items={[
+                { label: "Import from CSV…", onSelect: () => setDialog({ kind: "csv" }) },
+                { label: "Import token…", onSelect: () => setDialog({ kind: "import" }) },
+              ]}
+            />
             <button type="button" className="button button-primary" onClick={() => setDialog({ kind: "add" })}>
               <PlusIcon /> New entry
             </button>
@@ -161,7 +176,11 @@ export function Vault() {
             ))}
           </ul>
         ) : total === 0 ? (
-          <EmptyState onAdd={() => setDialog({ kind: "add" })} onImport={() => setDialog({ kind: "import" })} />
+          <EmptyState
+            onAdd={() => setDialog({ kind: "add" })}
+            onImportCsv={() => setDialog({ kind: "csv" })}
+            onImport={() => setDialog({ kind: "import" })}
+          />
         ) : visible.length === 0 ? (
           <p className="no-results" role="status">
             No entries match “{query.trim()}”.
@@ -194,16 +213,47 @@ export function Vault() {
 
       {dialog?.kind === "add" ? <AddEntryDialog onClose={closeDialog} onSaved={saved("Entry created.")} /> : null}
       {dialog?.kind === "import" ? <ImportDialog onClose={closeDialog} onSaved={saved("Token imported.")} /> : null}
+      {dialog?.kind === "csv" ? (
+        <CsvImportDialog
+          onClose={closeDialog}
+          onImported={() => {
+            setDialog(null);
+            reloadEntries();
+          }}
+        />
+      ) : null}
+      {dialog?.kind === "changePassword" ? (
+        <ChangePasswordDialog
+          entry={dialog.entry}
+          onClose={closeDialog}
+          onSaved={saved("Password changed. The old one is under Previous passwords.")}
+        />
+      ) : null}
       {dialog?.kind === "edit" ? <EditEntryDialog entry={dialog.entry} onClose={closeDialog} onSaved={saved("Entry saved.")} /> : null}
       {dialog?.kind === "rotate" ? (
-        <RotateDialog entry={dialog.entry} onClose={closeDialog} onSaved={saved("New password created. The old one is under Previous passwords.")} />
+        <RotateDialog
+          entry={dialog.entry}
+          onClose={closeDialog}
+          onSaved={saved(
+            dialog.entry.kind === "STORED"
+              ? "The entry now has a generated password. The saved one is under Previous passwords."
+              : "New password created. The old one is under Previous passwords.",
+          )}
+        />
       ) : null}
       {dialog?.kind === "delete" ? (
         <ConfirmDialog title={`Delete ${dialog.entry.site}?`} confirmLabel="Delete" tone="danger" onClose={closeDialog} onConfirm={() => remove(dialog.entry)}>
-          <p>
-            The entry and its token are removed from the vault, including {dialog.entry.historyCount > 0 ? "all previous passwords" : "its password"}.
-            Without the token, the password cannot be derived again – copy the token first if you might still need it.
-          </p>
+          {dialog.entry.kind === "STORED" ? (
+            <p>
+              The entry and its saved password are removed from the vault
+              {dialog.entry.historyCount > 0 ? ", including all previous passwords" : ""}. This cannot be undone.
+            </p>
+          ) : (
+            <p>
+              The entry and its token are removed from the vault, including {dialog.entry.historyCount > 0 ? "all previous passwords" : "its password"}.
+              Without the token, the password cannot be derived again – copy the token first if you might still need it.
+            </p>
+          )}
         </ConfirmDialog>
       ) : null}
       {dialog?.kind === "security" ? <SecurityDialog onClose={closeDialog} /> : null}
@@ -216,7 +266,7 @@ export function Vault() {
   );
 }
 
-function EmptyState({ onAdd, onImport }: { onAdd: () => void; onImport: () => void }) {
+function EmptyState({ onAdd, onImportCsv, onImport }: { onAdd: () => void; onImportCsv: () => void; onImport: () => void }) {
   return (
     <section className="empty card" aria-labelledby="empty-title">
       <div className="empty-icon">
@@ -224,12 +274,15 @@ function EmptyState({ onAdd, onImport }: { onAdd: () => void; onImport: () => vo
       </div>
       <h2 id="empty-title">No entries yet</h2>
       <p className="muted">
-        Create an entry for each website. The vault stores only a token and the site details – the password is derived
-        from your master passphrase whenever you need it.
+        Create an entry for each website. Generated passwords are derived from your master passphrase whenever you need
+        them – the vault stores only a token. Passwords you already use can be saved or imported from a CSV export.
       </p>
       <div className="empty-actions">
         <button type="button" className="button button-primary" onClick={onAdd}>
           <PlusIcon /> New entry
+        </button>
+        <button type="button" className="button" onClick={onImportCsv}>
+          <ImportIcon /> Import from CSV
         </button>
         <button type="button" className="button" onClick={onImport}>
           <ImportIcon /> Import token

@@ -42,9 +42,15 @@ class WebServerTest {
         token = server.launchUrl().substring(server.launchUrl().indexOf("#token=") + "#token=".length());
     }
 
+    /** a real vault directory, if the test uses one ({@link #startRealVault}) */
+    private com.sam.key.vault.SwitchableVault realVaults;
+
     @AfterEach
     void stop() {
         server.close();
+        if (realVaults != null) {
+            realVaults.close();
+        }
     }
 
     // ---- static files and headers ----
@@ -303,6 +309,364 @@ class WebServerTest {
             }
             server.close();
         }
+    }
+
+    // ---- stored passwords, CSV import, master, vault management (real vault) ----
+
+    /** Restarts the server on a real SwitchableVault/SqliteVault in {@code dir} (fast test KDF). */
+    private com.sam.key.vault.SwitchableVault startRealVault(Path dir, Path preloadedKeyFile) throws IOException {
+        server.close();
+        realVaults = new com.sam.key.vault.SwitchableVault(new com.sam.key.vault.VaultDirectory(dir), "vault",
+                new com.sam.key.FastTestKdf(), new SecureRandom());
+        server = WebServer.start(realVaults, new SecureRandom(), 600, "/web-test", preloadedKeyFile);
+        base = "http://127.0.0.1:" + server.port();
+        token = server.launchUrl().substring(server.launchUrl().indexOf("#token=") + 7);
+        return realVaults;
+    }
+
+    private static final String FIELDS = "{\"site\":\"shop.example\",\"url\":\"https://shop.example\",\"username\":\"sam\",\"notes\":\"\"}";
+
+    @Test
+    void storedPasswordsOverHttp(@org.junit.jupiter.api.io.TempDir Path dir) throws Exception {
+        startRealVault(dir, null);
+        assertEquals(409, postRaw("/api/entries/stored", frame(FIELDS, "x")).statusCode(), "no vault yet");
+        unlock("/api/vault", null, MASTER);
+
+        HttpResponse<String> created = postRaw("/api/entries/stored", frame(FIELDS, "first Pässword \"1\""));
+        assertEquals(201, created.statusCode(), created.body());
+        JsonNode entry = json(created);
+        String id = entry.get("id").asText();
+        assertEquals("STORED", entry.get("kind").asText());
+        assertTrue(entry.get("token").isNull());
+        assertTrue(entry.get("policy").isNull());
+        assertTrue(entry.get("entropyBits").isNull());
+        assertEquals(0, entry.get("historyCount").asInt());
+        assertFalse(created.body().contains("first P"), "never a password in JSON");
+
+        HttpResponse<String> list = get("/api/entries", true);
+        assertEquals(200, list.statusCode(), "listing a STORED entry works");
+        assertEquals("STORED", json(list).get(0).get("kind").asText());
+        assertFalse(list.body().contains("first P"));
+        assertEquals("first Pässword \"1\"", postRaw("/api/entries/" + id + "/password", "").body());
+
+        HttpResponse<String> replaced = putRaw("/api/entries/" + id + "/password", "second password".getBytes(UTF_8));
+        assertEquals(200, replaced.statusCode(), replaced.body());
+        assertEquals(1, json(replaced).get("historyCount").asInt());
+        assertEquals("STORED", json(replaced).get("kind").asText());
+        assertFalse(replaced.body().contains("second password"));
+        assertEquals("second password", postRaw("/api/entries/" + id + "/password", "").body());
+        assertEquals("first Pässword \"1\"", postRaw("/api/entries/" + id + "/password?history=0", "").body());
+
+        assertEquals(400, putRaw("/api/entries/" + id + "/password", new byte[0]).statusCode(), "empty");
+        assertEquals(400, putRaw("/api/entries/" + id + "/password", new byte[]{'a', (byte) 0xC3}).statusCode(), "invalid UTF-8");
+        assertEquals(400, putRaw("/api/entries/" + id + "/password", "x".repeat(4097).getBytes(UTF_8)).statusCode(), "too long");
+        assertEquals(404, putRaw("/api/entries/" + UUID_ZERO + "/password", "x".getBytes(UTF_8)).statusCode());
+        assertEquals(415, send("PUT", "/api/entries/" + id + "/password", "\"x\"").statusCode());
+
+        JsonNode generated = json(postJson("/api/entries", "{\"site\":\"gen\",\"url\":\"\",\"username\":\"\",\"notes\":\"\",\"policy\":{\"length\":20,\"classes\":\"luds\"}}"));
+        HttpResponse<String> conflict = putRaw("/api/entries/" + generated.get("id").asText() + "/password", "x".getBytes(UTF_8));
+        assertEquals(409, conflict.statusCode(), "GENERATED entries are rotated");
+
+        JsonNode rotated = json(postJson("/api/entries/" + id + "/rotate", "{\"policy\":{\"length\":20,\"classes\":\"luds\"}}"));
+        assertEquals("GENERATED", rotated.get("kind").asText());
+        assertEquals(2, rotated.get("historyCount").asInt(), "history over both kinds");
+        assertEquals("second password", postRaw("/api/entries/" + id + "/password?history=0", "").body());
+
+        assertEquals(400, postRaw("/api/entries/stored", frame(FIELDS, "")).statusCode(), "empty password");
+        assertEquals(400, postRaw("/api/entries/stored", frame(FIELDS)).statusCode(), "one field missing");
+        assertEquals(400, postRaw("/api/entries/stored", frame(FIELDS, "a", "b")).statusCode(), "one field too many");
+        assertEquals(400, postRaw("/api/entries/stored", new byte[]{0, 0, 0, 9, '{'}).statusCode(), "truncated");
+        assertEquals(400, postRaw("/api/entries/stored", frame("{\"site\":\"x\",\"evil\":1}", "a")).statusCode(), "unknown field");
+        assertEquals(400, postRaw("/api/entries/stored", frame("{\"site\":\"\"}", "a")).statusCode(), "site required");
+        assertEquals(400, postRaw("/api/entries/stored", frame("not json", "a")).statusCode());
+        assertEquals(413, postRaw("/api/entries/stored", frame(FIELDS, "x".repeat(70_000))).statusCode(), "64 KiB limit");
+        assertEquals(415, postJson("/api/entries/stored", FIELDS).statusCode());
+
+        postRaw("/api/lock", "");
+        assertEquals(423, postRaw("/api/entries/stored", frame(FIELDS, "a")).statusCode());
+        assertEquals(423, putRaw("/api/entries/" + id + "/password", "x".getBytes(UTF_8)).statusCode());
+    }
+
+    private static final String UUID_ZERO = "00000000-0000-0000-0000-000000000000";
+
+    private static final String BITWARDEN_CSV = """
+            folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp
+            ,,login,github,,,0,https://github.com,SAM,csv-secret-one,
+            ,,login,Bank,"line 1
+            line 2",,0,https://bank.example,jane,csv-secret-two,JBSWY3DPEHPK3PXP
+            ,,note,A note,,,0,,,,
+            """;
+
+    @Test
+    void csvImportOverHttp(@org.junit.jupiter.api.io.TempDir Path dir) throws Exception {
+        startRealVault(dir, null);
+        unlock("/api/vault", null, MASTER);
+        postRaw("/api/entries/stored", frame("{\"site\":\"GitHub\",\"url\":\"\",\"username\":\"sam\",\"notes\":\"\"}", "existing"));
+
+        HttpResponse<String> preview = postRaw("/api/import/csv?mode=preview", BITWARDEN_CSV.getBytes(UTF_8));
+        assertEquals(200, preview.statusCode(), preview.body());
+        JsonNode p = json(preview);
+        assertEquals("Bitwarden", p.get("format").asText());
+        assertEquals(2, p.get("count").asInt());
+        assertEquals(1, p.get("duplicates").asInt(), "same site and username, case-insensitive");
+        assertEquals(1, p.get("skipped").asInt());
+        assertTrue(p.get("warnings").size() >= 2, p.get("warnings").toString());
+        assertEquals("github", p.get("items").get(0).get("site").asText());
+        assertEquals("SAM", p.get("items").get(0).get("username").asText());
+        assertEquals("https://github.com", p.get("items").get(0).get("url").asText());
+        assertTrue(p.get("items").get(0).get("duplicate").asBoolean());
+        assertFalse(p.get("items").get(1).get("duplicate").asBoolean());
+        assertEquals(4, p.get("items").get(0).size(), "site, username, url, duplicate - nothing else");
+        assertNoSecret(preview, "csv-secret", "JBSWY3DP", "line 1");
+        assertEquals(1, json(get("/api/entries", true)).size(), "a preview stores nothing");
+
+        HttpResponse<String> imported = postRaw("/api/import/csv?mode=import", BITWARDEN_CSV.getBytes(UTF_8));
+        assertEquals(200, imported.statusCode(), imported.body());
+        JsonNode i = json(imported);
+        assertEquals(1, i.get("imported").asInt());
+        assertEquals(1, i.get("duplicatesSkipped").asInt());
+        assertEquals(1, i.get("skipped").asInt());
+        assertNoSecret(imported, "csv-secret", "JBSWY3DP");
+        JsonNode entries = json(get("/api/entries", true));
+        assertEquals(2, entries.size());
+        JsonNode bank = entries.get(0);
+        assertEquals("Bank", bank.get("site").asText());
+        assertEquals("STORED", bank.get("kind").asText());
+        assertEquals("line 1\nline 2", bank.get("notes").asText());
+        assertEquals("csv-secret-two", postRaw("/api/entries/" + bank.get("id").asText() + "/password", "").body());
+
+        JsonNode added = json(postRaw("/api/import/csv?duplicates=add&mode=import", BITWARDEN_CSV.getBytes(UTF_8)));
+        assertEquals(2, added.get("imported").asInt());
+        assertEquals(0, added.get("duplicatesSkipped").asInt());
+        assertEquals(4, json(get("/api/entries", true)).size());
+        JsonNode skipAll = json(postRaw("/api/import/csv?mode=import&duplicates=skip", BITWARDEN_CSV.getBytes(UTF_8)));
+        assertEquals(0, skipAll.get("imported").asInt(), "everything is a duplicate now");
+        assertEquals(2, skipAll.get("duplicatesSkipped").asInt());
+
+        // larger than the general 64 KiB limit, below 5 MiB
+        StringBuilder big = new StringBuilder("name,url,username,password\n");
+        for (int n = 0; big.length() < 100_000; n++) {
+            big.append("site").append(n).append(",https://s").append(n).append(".example,user,pw-").append(n).append('\n');
+        }
+        HttpResponse<String> bigPreview = postRaw("/api/import/csv?mode=preview", big.toString().getBytes(UTF_8));
+        assertEquals(200, bigPreview.statusCode(), bigPreview.body());
+        assertEquals("Chrome/Edge/Brave", json(bigPreview).get("format").asText());
+        assertNoSecret(bigPreview, "pw-");
+
+        assertEquals(413, postRaw("/api/import/csv?mode=preview", new byte[5 * 1024 * 1024 + 1]).statusCode());
+        HttpResponse<String> unknown = postRaw("/api/import/csv?mode=preview", "a,b\nsecret-value,2\n".getBytes(UTF_8));
+        assertEquals(400, unknown.statusCode());
+        assertNoSecret(unknown, "secret-value");
+        HttpResponse<String> broken = postRaw("/api/import/csv?mode=preview", "name,password\n\"open,secret-x\n".getBytes(UTF_8));
+        assertEquals(400, broken.statusCode());
+        assertNoSecret(broken, "secret-x");
+        assertEquals(400, postRaw("/api/import/csv?mode=preview", new byte[0]).statusCode(), "empty");
+        assertEquals(400, postRaw("/api/import/csv?mode=preview", new byte[]{'n', (byte) 0xC3}).statusCode(), "invalid UTF-8");
+        for (String query : new String[]{"", "?mode=bogus", "?mode=preview&duplicates=maybe", "?mode=preview&x=1",
+                "?mode=preview&mode=import", "?duplicates=add"}) {
+            assertEquals(400, postRaw("/api/import/csv" + query, BITWARDEN_CSV.getBytes(UTF_8)).statusCode(), query);
+        }
+        assertEquals(415, send("POST", "/api/import/csv?mode=preview", "{}").statusCode());
+        assertEquals(4, json(get("/api/entries", true)).size(), "no failed request stored anything");
+
+        postRaw("/api/lock", "");
+        assertEquals(423, postRaw("/api/import/csv?mode=preview", BITWARDEN_CSV.getBytes(UTF_8)).statusCode());
+    }
+
+    @Test
+    void importWithMasterOverHttp(@org.junit.jupiter.api.io.TempDir Path dir) throws Exception {
+        startRealVault(dir, null);
+        unlock("/api/vault", null, MASTER);
+        // a token made outside the vault (other salt), e.g. with spm token
+        com.sam.key.PasswordManager manager = new com.sam.key.PasswordManager(new com.sam.key.FastTestKdf(), new SecureRandom());
+        String foreignToken;
+        String expected;
+        try (com.sam.key.crypto.Secret master = com.sam.key.crypto.Secret.fromPassphrase(MASTER.toCharArray());
+             com.sam.key.PasswordManager.GeneratedPassword generated = manager.generate(master,
+                     new com.sam.key.password.PasswordPolicy(20, java.util.EnumSet.allOf(com.sam.key.password.CharacterClass.class)),
+                     com.sam.key.crypto.KdfParameters.MINIMUM, 1).getFirst()) {
+            foreignToken = com.sam.key.token.TokenCodec.encode(generated.token());
+            expected = new String(generated.password().characters());
+        }
+        String body = "{\"site\":\"legacy.example\",\"url\":\"\",\"username\":\"\",\"notes\":\"\",\"token\":\"" + foreignToken + "\"}";
+
+        HttpResponse<String> required = postJson("/api/entries/import", body);
+        assertEquals(400, required.statusCode());
+        assertEquals("MASTER_REQUIRED", json(required).get("reason").asText());
+
+        HttpResponse<String> wrong = postRaw("/api/entries/import-with-master", frame(body, MASTER + "x"));
+        assertEquals(401, wrong.statusCode());
+        assertEquals("WRONG_MASTER", json(wrong).get("reason").asText());
+        assertEquals(400, postRaw("/api/entries/import-with-master", frame(body, "")).statusCode(), "master required");
+        assertEquals(400, postRaw("/api/entries/import-with-master", frame(body)).statusCode(), "malformed");
+        assertEquals(400, postRaw("/api/entries/import-with-master",
+                frame(body.replace(foreignToken, "spm1:broken"), MASTER)).statusCode(), "invalid token");
+        assertEquals(415, postJson("/api/entries/import-with-master", body).statusCode());
+        assertEquals(0, json(get("/api/entries", true)).size());
+
+        HttpResponse<String> imported = postRaw("/api/entries/import-with-master", frame(body, MASTER));
+        assertEquals(201, imported.statusCode(), imported.body());
+        assertEquals("GENERATED", json(imported).get("kind").asText());
+        assertNoSecret(imported, MASTER);
+        assertEquals(expected, postRaw("/api/entries/" + json(imported).get("id").asText() + "/password", "").body());
+        assertEquals(201, postJson("/api/entries/import", body.replace("legacy.example", "again")).statusCode(),
+                "the key is in the keyring now");
+
+        postRaw("/api/lock", "");
+        assertEquals(423, postRaw("/api/entries/import-with-master", frame(body, MASTER)).statusCode());
+    }
+
+    @Test
+    void changeMasterOverHttp(@org.junit.jupiter.api.io.TempDir Path dir) throws Exception {
+        startRealVault(dir, null);
+        unlock("/api/vault", null, MASTER);
+        String id = json(postRaw("/api/entries/stored", frame(FIELDS, "kept password"))).get("id").asText();
+        String newMaster = "a brand new master passphrase";
+
+        HttpResponse<String> wrong = postRaw("/api/vault/master", frame("", MASTER + "x", newMaster));
+        assertEquals(401, wrong.statusCode());
+        assertEquals("WRONG_MASTER", json(wrong).get("reason").asText());
+        assertEquals("UNLOCKED", json(get("/api/state", true)).get("state").asText(), "a wrong master does not lock");
+        assertEquals(400, postRaw("/api/vault/master", frame("", MASTER, "too short")).statusCode());
+        assertEquals(400, postRaw("/api/vault/master", frame("", MASTER, "")).statusCode());
+        assertEquals(400, postRaw("/api/vault/master", frame("", MASTER)).statusCode(), "malformed");
+        assertEquals(400, postRaw("/api/vault/master", frame("spmk1:broken", MASTER, newMaster)).statusCode());
+        assertEquals(415, postJson("/api/vault/master", "{}").statusCode());
+
+        assertEquals(204, postRaw("/api/vault/master", frame("", MASTER, newMaster)).statusCode());
+        assertEquals("UNLOCKED", json(get("/api/state", true)).get("state").asText());
+        postRaw("/api/lock", "");
+        assertEquals(423, postRaw("/api/vault/master", frame("", newMaster, MASTER)).statusCode());
+        assertEquals(401, unlock("/api/unlock", null, MASTER).statusCode(), "the old master no longer opens it");
+        assertEquals(204, unlock("/api/unlock", null, newMaster).statusCode());
+        assertEquals("kept password", postRaw("/api/entries/" + id + "/password", "").body(), "no password changes");
+    }
+
+    @Test
+    void changeMasterOfAKeyFileVaultOverHttp(@org.junit.jupiter.api.io.TempDir Path dir) throws Exception {
+        startRealVault(dir, null);
+        String keyText = postRaw("/api/keyfile/new", "").body().strip();
+        unlock("/api/vault", keyText, MASTER);
+        String newMaster = "a brand new master passphrase";
+
+        HttpResponse<String> missing = postRaw("/api/vault/master", frame("", MASTER, newMaster));
+        assertEquals(400, missing.statusCode());
+        assertEquals("KEY_FILE_REQUIRED", json(missing).get("reason").asText());
+        HttpResponse<String> otherKey = postRaw("/api/vault/master", frame(postRaw("/api/keyfile/new", "").body(), MASTER, newMaster));
+        assertEquals(401, otherKey.statusCode());
+        assertEquals("WRONG_KEY_FILE", json(otherKey).get("reason").asText());
+
+        assertEquals(204, postRaw("/api/vault/master", frame(keyText, MASTER, newMaster)).statusCode());
+        postRaw("/api/lock", "");
+        assertEquals(204, unlock("/api/unlock", keyText, newMaster).statusCode());
+        assertTrue(json(get("/api/state", true)).get("keyFile").get("required").asBoolean(), "the key file stays");
+    }
+
+    @Test
+    void changeMasterUsesThePreloadedKeyFile(@org.junit.jupiter.api.io.TempDir Path dir) throws Exception {
+        Path keyPath = dir.resolve("vault.key");
+        try (com.sam.key.crypto.KeyFile keyFile = com.sam.key.crypto.KeyFile.generate(new SecureRandom())) {
+            keyFile.write(keyPath);
+        }
+        startRealVault(dir.resolve("vaults"), keyPath);
+        unlock("/api/vault", null, MASTER);
+        assertEquals(204, postRaw("/api/vault/master", frame("", MASTER, "a brand new master passphrase")).statusCode());
+        postRaw("/api/lock", "");
+        assertEquals(204, unlock("/api/unlock", null, "a brand new master passphrase").statusCode());
+    }
+
+    @Test
+    void vaultManagementOverHttp(@org.junit.jupiter.api.io.TempDir Path dir) throws Exception {
+        startRealVault(dir, null);
+        unlock("/api/vault", null, MASTER);
+        postJson("/api/vaults", "{\"name\":\"work\"}");
+        unlock("/api/vault", null, MASTER);
+        postJson("/api/vaults/open", "{\"name\":\"vault\"}");
+
+        // backup
+        HttpResponse<String> backup = postJson("/api/vaults/backup", "{\"name\":\"work\"}");
+        assertEquals(200, backup.statusCode(), backup.body());
+        Path file = Path.of(json(backup).get("file").asText());
+        assertEquals(dir.toAbsolutePath().normalize().resolve("backups"), file.getParent());
+        assertTrue(file.getFileName().toString().matches("work-\\d{8}T\\d{6}Z(-\\d+)?\\.db"), file.toString());
+        assertTrue(Files.isRegularFile(file));
+        if (file.getFileSystem().supportedFileAttributeViews().contains("posix")) {
+            assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(file)));
+            assertEquals("rwx------", PosixFilePermissions.toString(Files.getPosixFilePermissions(file.getParent())));
+        }
+        assertEquals(200, postJson("/api/vaults/backup", "{\"name\":\"vault\"}").statusCode(), "the current vault too");
+        assertEquals(200, postJson("/api/vaults/backup", "{\"name\":\"vault\"}").statusCode(), "twice in a second");
+        assertReason(postJson("/api/vaults/backup", "{\"name\":\"missing\"}"), 404, "NO_SUCH_VAULT");
+        assertEquals(400, postJson("/api/vaults/backup", "{\"name\":\"../etc\"}").statusCode());
+        assertEquals(400, postJson("/api/vaults/backup", "{\"name\":\"work\",\"to\":\"/tmp\"}").statusCode(), "strict JSON");
+
+        // rename
+        assertEquals(204, postJson("/api/vaults/rename", "{\"from\":\"work\",\"to\":\"job\"}").statusCode());
+        assertEquals(java.util.List.of("job", "vault"), json(get("/api/vaults", true)).get("vaults").findValuesAsText("name"));
+        assertReason(postJson("/api/vaults/rename", "{\"from\":\"work\",\"to\":\"x\"}"), 404, "NO_SUCH_VAULT");
+        assertReason(postJson("/api/vaults/rename", "{\"from\":\"job\",\"to\":\"vault\"}"), 409, "VAULT_EXISTS");
+        assertEquals(400, postJson("/api/vaults/rename", "{\"from\":\"job\",\"to\":\"Bad Name\"}").statusCode());
+        assertEquals(400, postJson("/api/vaults/rename", "{\"from\":\"job\",\"to\":\"job\"}").statusCode());
+
+        unlock("/api/unlock", null, MASTER);
+        assertEquals(204, postJson("/api/vaults/rename", "{\"from\":\"vault\",\"to\":\"main\"}").statusCode());
+        JsonNode state = json(get("/api/state", true));
+        assertEquals("main", state.get("vault").get("name").asText(), "stays the current vault");
+        assertEquals("LOCKED", state.get("state").asText(), "renaming the current vault locks it");
+        assertTrue(Files.exists(dir.resolve("main.db")));
+        assertFalse(Files.exists(dir.resolve("vault.db")));
+
+        // delete
+        assertReason(postJson("/api/vaults/delete", "{\"name\":\"main\"}"), 409, "CURRENT_VAULT");
+        assertReason(postJson("/api/vaults/delete", "{\"name\":\"missing\"}"), 404, "NO_SUCH_VAULT");
+        HttpResponse<String> deleted = postJson("/api/vaults/delete", "{\"name\":\"job\"}");
+        assertEquals(200, deleted.statusCode(), deleted.body());
+        Path trashed = Path.of(json(deleted).get("trashedTo").asText());
+        assertEquals(dir.toAbsolutePath().normalize().resolve(".trash"), trashed.getParent());
+        assertTrue(Files.isRegularFile(trashed));
+        assertFalse(Files.exists(dir.resolve("job.db")));
+
+        // a vault open in another instance
+        try (com.sam.key.vault.SqliteVault elsewhere = com.sam.key.vault.SqliteVault.open(
+                dir.resolve("other.db"), new com.sam.key.FastTestKdf(), new SecureRandom())) {
+            elsewhere.create(com.sam.key.crypto.Secret.fromPassphrase(MASTER.toCharArray()));
+            assertReason(postJson("/api/vaults/delete", "{\"name\":\"other\"}"), 409, "VAULT_IN_USE");
+            assertReason(postJson("/api/vaults/rename", "{\"from\":\"other\",\"to\":\"free\"}"), 409, "VAULT_IN_USE");
+        }
+        assertEquals(204, postJson("/api/vaults/rename", "{\"from\":\"other\",\"to\":\"free\"}").statusCode());
+    }
+
+    @Test
+    void vaultManagementIsUnavailableForASingleVault() throws Exception {
+        assertEquals(404, postJson("/api/vaults/rename", "{\"from\":\"a\",\"to\":\"b\"}").statusCode());
+        assertEquals(404, postJson("/api/vaults/delete", "{\"name\":\"a\"}").statusCode());
+        assertEquals(404, postJson("/api/vaults/backup", "{\"name\":\"a\"}").statusCode());
+    }
+
+    private static void assertReason(HttpResponse<String> response, int status, String reason) throws IOException {
+        assertEquals(status, response.statusCode(), response.body());
+        assertEquals(reason, json(response).get("reason").asText());
+    }
+
+    private static void assertNoSecret(HttpResponse<String> response, String... secrets) {
+        for (String secret : secrets) {
+            assertFalse(response.body().contains(secret), "response contains \"" + secret + "\": " + response.body());
+        }
+    }
+
+    private static byte[] frame(String... fields) {
+        byte[][] bytes = new byte[fields.length][];
+        for (int i = 0; i < fields.length; i++) {
+            bytes[i] = fields[i].getBytes(UTF_8);
+        }
+        return SecretFrameTest.frame(bytes);
+    }
+
+    private HttpResponse<String> putRaw(String path, byte[] body) throws Exception {
+        return client.send(HttpRequest.newBuilder(URI.create(base + path))
+                .header("Authorization", "Bearer " + token)
+                .header("Content-Type", "application/octet-stream")
+                .PUT(HttpRequest.BodyPublishers.ofByteArray(body)).build(), HttpResponse.BodyHandlers.ofString());
     }
 
     @Test

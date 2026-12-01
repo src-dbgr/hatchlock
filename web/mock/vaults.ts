@@ -41,10 +41,48 @@ export class VaultDirectory {
     return { current: this.currentName, vaults: names.map((name) => ({ name })), directory: this.directory };
   }
 
-  private validName(value: unknown): string {
-    const name = typeof value === "object" && value !== null ? (value as { name?: unknown }).name : undefined;
+  private validName(value: unknown, key = "name"): string {
+    const name = typeof value === "object" && value !== null ? (value as Record<string, unknown>)[key] : undefined;
     if (typeof name !== "string" || !NAME.test(name)) throw new HttpError(400, "invalid vault name");
     return name;
+  }
+
+  /** An existing vault that is not held by another instance ("busy" always is). */
+  private usable(name: string): MockVault {
+    if (!this.exists(name)) throw new HttpError(404, `vault ${name} does not exist`, "NO_SUCH_VAULT");
+    if (name === "busy") throw new HttpError(409, `vault ${name} is in use by another instance`, "VAULT_IN_USE");
+    return this.vaults.get(name)!;
+  }
+
+  /** Renaming the current vault locks it; it stays current under the new name. */
+  rename(body: unknown): void {
+    const from = this.validName(body, "from");
+    const to = this.validName(body, "to");
+    const vault = this.usable(from);
+    if (from === to) return;
+    if (this.vaults.has(to)) throw new HttpError(409, `vault ${to} already exists`, "VAULT_EXISTS");
+    this.vaults.delete(from);
+    this.vaults.set(to, vault);
+    if (from === this.currentName) {
+      vault.lock();
+      this.currentName = to;
+    }
+  }
+
+  /** Moves a vault (not the current one) into .trash; returns the new path. */
+  delete(body: unknown): string {
+    const name = this.validName(body);
+    if (name === this.currentName) throw new HttpError(409, `vault ${name} is open – switch to another vault first`, "CURRENT_VAULT");
+    this.usable(name);
+    this.vaults.delete(name);
+    return `${this.directory}/.trash/${name}-${stamp()}.db`;
+  }
+
+  /** A consistent copy in backups/ (any vault, any state); returns its path. */
+  backup(body: unknown): string {
+    const name = this.validName(body);
+    this.usable(name);
+    return `${this.directory}/backups/${name}-${stamp()}.db`;
   }
 
   /** Locks the current vault; an uncreated one disappears (nothing was written). */
@@ -71,4 +109,9 @@ export class VaultDirectory {
     this.vaults.set(name, this.make());
     this.currentName = name;
   }
+}
+
+/** 20261201T101500Z */
+function stamp(): string {
+  return new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
 }

@@ -47,7 +47,7 @@ public class Package {
     static final String CLI_NAME = "spm";
     static final String PACKAGE_NAME = "seed-perm";
     static final String VENDOR = "src-dbgr";
-    static final String DESCRIPTION = "Local password manager that derives passwords instead of storing them";
+    static final String DESCRIPTION = "Local, hardened password manager";
     static final String ABOUT_URL = "https://github.com/src-dbgr/seed-perm-pw-mgr";
     static final String MAIN_CLASS = "com.sam.key.Main";
     static final String JAR = "seed-perm-pw-mgr.jar";
@@ -137,6 +137,19 @@ public class Package {
     }
 
     /** The application image: launcher(s), app jar and the jlinked runtime. */
+    /**
+     * The app icon in the format jpackage expects on this OS. All three are rendered from
+     * packaging/icons/icon.svg (the web app's favicon on the macOS icon grid).
+     */
+    static Path icon() {
+        String file = switch (OS) {
+            case MAC -> "icon.icns";
+            case WINDOWS -> "icon.ico";
+            case LINUX -> "icon.png";
+        };
+        return Path.of("packaging", "icons", file).toAbsolutePath();
+    }
+
     static Path appImage(Path input, String appVersion, List<String> flags) throws Exception {
         Path cliProperties = WORK.resolve(CLI_NAME + ".properties");
         // the command line launcher: same jar, class and JVM options as the main launcher
@@ -167,6 +180,7 @@ public class Package {
         if (OS == Os.MAC) {
             command.addAll(List.of("--mac-package-identifier", "com.sam.key.seedperm"));
         }
+        command.addAll(List.of("--icon", icon().toString()));
         jpackage(command);
         Path dir = WORK.resolve("image");
         return dir.resolve(OS == Os.MAC ? APP_NAME + ".app" : APP_NAME);

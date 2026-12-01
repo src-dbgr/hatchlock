@@ -4,6 +4,11 @@ import com.sam.key.crypto.KdfParameters;
 import com.sam.key.crypto.KeyFile;
 import com.sam.key.crypto.MasterPassphrase;
 import com.sam.key.crypto.Secret;
+import com.sam.key.importer.CsvImport;
+import com.sam.key.importer.CsvReader;
+import com.sam.key.importer.ImportPlan;
+import com.sam.key.importer.ImportResult;
+import com.sam.key.importer.ImportedLogin;
 import com.sam.key.password.CharacterClass;
 import com.sam.key.password.Password;
 import com.sam.key.password.PasswordPolicy;
@@ -12,7 +17,9 @@ import com.sam.key.token.Token;
 import com.sam.key.token.TokenCodec;
 import com.sam.key.vault.Entry;
 import com.sam.key.vault.EntryDraft;
+import com.sam.key.vault.ImportItem;
 import com.sam.key.vault.KeyFileRequiredException;
+import com.sam.key.vault.MasterRequiredException;
 import com.sam.key.vault.SwitchableVault;
 import com.sam.key.vault.VaultDirectory;
 import com.sam.key.vault.VaultLock;
@@ -27,6 +34,7 @@ import com.sun.net.httpserver.HttpHandler;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.security.SecureRandom;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.NoSuchElementException;
@@ -45,6 +53,8 @@ import java.util.regex.Pattern;
 final class ApiHandler implements HttpHandler {
 
     private static final Pattern ENTRY_PATH = Pattern.compile("/api/entries/([0-9a-fA-F-]{36})(/rotate|/password)?");
+    /** Folder inside the vault directory that receives backups made from the app. */
+    static final String BACKUP_FOLDER = "backups";
     private static final Pattern HISTORY_QUERY = Pattern.compile("history=(\\d{1,2})");
 
     private final VaultService vault;
@@ -111,16 +121,38 @@ final class ApiHandler implements HttpHandler {
     record StrengthDto(double entropyBits, double groverBits, boolean recommended) {
     }
 
-    record EntryDto(String id, String site, String url, String username, String notes, String token,
-                    PolicyDto policy, double entropyBits, int historyCount, String created, String updated) {
+    /** An entry, never with a password; token, policy and entropyBits are null for a STORED entry. */
+    record EntryDto(String id, String site, String url, String username, String notes, String kind, String token,
+                    PolicyDto policy, Double entropyBits, int historyCount, String created, String updated) {
 
         static EntryDto of(Entry entry) {
             EntryDraft draft = entry.draft();
-            PasswordPolicy policy = entry.token().policy();
+            Token token = entry.token();
+            PasswordPolicy policy = token == null ? null : token.policy();
             return new EntryDto(entry.id().toString(), draft.site(), draft.url(), draft.username(), draft.notes(),
-                    TokenCodec.encode(entry.token()), PolicyDto.of(policy), round(policy.entropyBits()),
+                    entry.kind().name(), token == null ? null : TokenCodec.encode(token),
+                    policy == null ? null : PolicyDto.of(policy), policy == null ? null : round(policy.entropyBits()),
                     entry.history().size(), entry.created().toString(), entry.updated().toString());
         }
+    }
+
+    record RenameVaultRequest(String from, String to) {
+    }
+
+    record TrashedDto(String trashedTo) {
+    }
+
+    record BackupDto(String file) {
+    }
+
+    record CsvItemDto(String site, String username, String url, boolean duplicate) {
+    }
+
+    record CsvPreviewDto(String format, int count, int duplicates, int skipped, List<String> warnings,
+                         List<CsvItemDto> items) {
+    }
+
+    record CsvImportDto(int imported, int duplicatesSkipped, int skipped, List<String> warnings) {
     }
 
     // ---- dispatch ----
@@ -141,6 +173,8 @@ final class ApiHandler implements HttpHandler {
             Http.sendError(exchange, 401, "Wrong key file", "WRONG_KEY_FILE");
         } catch (KeyFileRequiredException e) {
             Http.sendError(exchange, 400, "This vault needs its key file", "KEY_FILE_REQUIRED");
+        } catch (MasterRequiredException e) {
+            Http.sendError(exchange, 400, e.getMessage(), "MASTER_REQUIRED");
         } catch (InvalidTokenException e) {
             Http.sendError(exchange, 400, e.getMessage());
         } catch (NoSuchElementException e) {
@@ -183,12 +217,19 @@ final class ApiHandler implements HttpHandler {
             case "GET /api/entries" -> Http.sendJson(exchange, 200, entries());
             case "POST /api/entries" -> createEntry(exchange);
             case "POST /api/entries/import" -> importEntry(exchange);
+            case "POST /api/entries/import-with-master" -> importEntryWithMaster(exchange);
+            case "POST /api/entries/stored" -> createStoredEntry(exchange);
+            case "POST /api/import/csv" -> importCsv(exchange);
+            case "POST /api/vault/master" -> changeMaster(exchange);
             case "POST /api/policy" -> strength(exchange);
             case "POST /api/keyfile/new" -> newKeyFile(exchange);
             case "PUT /api/vault/keyfile" -> enableKeyFile(exchange);
             case "GET /api/vaults" -> Http.sendJson(exchange, 200, vaultList());
             case "POST /api/vaults/open" -> switchVault(exchange, false);
             case "POST /api/vaults" -> switchVault(exchange, true);
+            case "POST /api/vaults/rename" -> renameVault(exchange);
+            case "POST /api/vaults/delete" -> deleteVault(exchange);
+            case "POST /api/vaults/backup" -> backupVault(exchange);
             case "DELETE /api/vault/keyfile" -> {
                 requireUnlocked();
                 vault.disableKeyFile();
@@ -215,6 +256,7 @@ final class ApiHandler implements HttpHandler {
             }
             case "POST /rotate" -> rotate(exchange, id);
             case "POST /password" -> password(exchange, id);
+            case "PUT /password" -> setStoredPassword(exchange, id);
             default -> Http.sendError(exchange, 405, "Method not allowed");
         }
     }
@@ -263,24 +305,66 @@ final class ApiHandler implements HttpHandler {
     private void switchVault(HttpExchange exchange, boolean createNew) throws IOException {
         requireVaults();
         VaultNameDto request = Http.readJson(exchange, VaultNameDto.class);
-        try {
+        manageVaults(exchange, request.name(), () -> {
             if (createNew) {
                 vaults.openNew(request.name());
             } else {
                 vaults.open(request.name());
             }
-        } catch (NoSuchElementException e) {
-            Http.sendError(exchange, 404, e.getMessage(), "NO_SUCH_VAULT");
-            return;
-        } catch (VaultLock.VaultInUseException e) {
-            Http.sendError(exchange, 409, request.name() + " is open in another instance (browser app or command line)",
-                    "VAULT_IN_USE");
-            return;
-        } catch (SwitchableVault.VaultExistsException e) {
-            Http.sendError(exchange, 409, e.getMessage(), "VAULT_EXISTS");
+            Http.sendNoContent(exchange);
+        });
+    }
+
+    private void renameVault(HttpExchange exchange) throws IOException {
+        requireVaults();
+        RenameVaultRequest request = Http.readJson(exchange, RenameVaultRequest.class);
+        manageVaults(exchange, request.from(), () -> {
+            vaults.rename(request.from(), request.to());
+            Http.sendNoContent(exchange);
+        });
+    }
+
+    private void deleteVault(HttpExchange exchange) throws IOException {
+        requireVaults();
+        VaultNameDto request = Http.readJson(exchange, VaultNameDto.class);
+        VaultDirectory.requireValidName(request.name());
+        if (request.name().equals(vaults.currentName())) {
+            Http.sendError(exchange, 409, "The open vault cannot be deleted; switch to another vault first",
+                    "CURRENT_VAULT");
             return;
         }
-        Http.sendNoContent(exchange);
+        manageVaults(exchange, request.name(), () -> {
+            Path trashed = vaults.delete(request.name());
+            Http.sendJson(exchange, 200, new TrashedDto(trashed.toString()));
+        });
+    }
+
+    private void backupVault(HttpExchange exchange) throws IOException {
+        requireVaults();
+        VaultNameDto request = Http.readJson(exchange, VaultNameDto.class);
+        VaultDirectory.requireValidName(request.name());
+        manageVaults(exchange, request.name(), () -> {
+            Path file = vaults.backup(request.name(), vaults.directory().path().resolve(BACKUP_FOLDER));
+            Http.sendJson(exchange, 200, new BackupDto(file.toString()));
+        });
+    }
+
+    private interface VaultAction {
+        void run() throws IOException;
+    }
+
+    /** Runs a vault management action and maps its expected failures to the reasons of docs/API.md. */
+    private void manageVaults(HttpExchange exchange, String name, VaultAction action) throws IOException {
+        try {
+            action.run();
+        } catch (NoSuchElementException e) {
+            Http.sendError(exchange, 404, "There is no vault named " + name, "NO_SUCH_VAULT");
+        } catch (VaultLock.VaultInUseException e) {
+            Http.sendError(exchange, 409, "The vault is open in another instance (browser app or command line)",
+                    "VAULT_IN_USE");
+        } catch (SwitchableVault.VaultExistsException e) {
+            Http.sendError(exchange, 409, e.getMessage(), "VAULT_EXISTS");
+        }
     }
 
     private void requireVaults() {
@@ -307,6 +391,24 @@ final class ApiHandler implements HttpHandler {
         Http.sendNoContent(exchange);
     }
 
+    /**
+     * Changes the master passphrase. The current one is verified by unlocking the vault, which
+     * is already unlocked, with it: the vault derives its key encryption key, opens the wrapped
+     * data key (and checks the key file), and stays unlocked either way.
+     */
+    private void changeMaster(HttpExchange exchange) throws IOException, WrongMasterException, WrongKeyFileException {
+        requireUnlocked();
+        try (SecretFrame frame = readFrame(exchange, 3);
+             KeyFile keyFile = keyFileOf(frame, 0);
+             Secret current = frame.passphrase(1, "current master passphrase");
+             Secret next = frame.passphrase(2, "new master passphrase")) {
+            MasterPassphrase.requireStrongEnough(next);
+            vault.unlock(current, keyFile); // verifies the current master and the key file
+            vault.changeMaster(next, keyFile);
+        }
+        Http.sendNoContent(exchange);
+    }
+
     private List<EntryDto> entries() {
         requireUnlocked();
         return vault.entries().stream().map(EntryDto::of).toList();
@@ -326,6 +428,118 @@ final class ApiHandler implements HttpHandler {
         Token token = TokenCodec.decode(request.token());
         Entry entry = vault.importToken(new EntryDraft(request.site(), request.url(), request.username(), request.notes()), token);
         Http.sendJson(exchange, 201, EntryDto.of(entry));
+    }
+
+    /** Frame: (1) JSON as for POST /api/entries/import, (2) the master passphrase. */
+    private void importEntryWithMaster(HttpExchange exchange) throws IOException, InvalidTokenException, WrongMasterException {
+        requireUnlocked();
+        try (SecretFrame frame = readFrame(exchange, 2)) {
+            ImportEntryRequest request = Http.parseJson(frame.field(0), ImportEntryRequest.class);
+            Token token = TokenCodec.decode(request.token());
+            EntryDraft draft = new EntryDraft(request.site(), request.url(), request.username(), request.notes());
+            try (Secret master = frame.passphrase(1, "master passphrase")) {
+                Http.sendJson(exchange, 201, EntryDto.of(vault.importToken(draft, token, master)));
+            }
+        }
+    }
+
+    /** Frame: (1) JSON with the descriptive fields, (2) the password. */
+    private void createStoredEntry(HttpExchange exchange) throws IOException {
+        requireUnlocked();
+        Entry entry;
+        try (SecretFrame frame = readFrame(exchange, 2)) {
+            UpdateEntryRequest request = Http.parseJson(frame.field(0), UpdateEntryRequest.class);
+            EntryDraft draft = new EntryDraft(request.site(), request.url(), request.username(), request.notes());
+            char[] password = frame.chars(1);
+            try {
+                entry = vault.addStored(draft, password);
+            } finally {
+                Arrays.fill(password, '\0');
+            }
+        }
+        Http.sendJson(exchange, 201, EntryDto.of(entry));
+    }
+
+    /** Body: the new password as raw UTF-8. */
+    private void setStoredPassword(HttpExchange exchange, UUID id) throws IOException {
+        requireUnlocked();
+        Http.requireContentType(exchange, "application/octet-stream");
+        byte[] body = Http.readBody(exchange);
+        char[] password = null;
+        Entry entry;
+        try {
+            password = SecretFrame.decodeUtf8(body);
+            entry = vault.setStoredPassword(id, password);
+        } finally {
+            Arrays.fill(body, (byte) 0);
+            if (password != null) {
+                Arrays.fill(password, '\0');
+            }
+        }
+        Http.sendJson(exchange, 200, EntryDto.of(entry));
+    }
+
+    /**
+     * CSV import (preview or import). The file bytes and every password are wiped; responses
+     * never contain a password.
+     */
+    private void importCsv(HttpExchange exchange) throws IOException {
+        requireUnlocked();
+        Http.requireContentType(exchange, "application/octet-stream");
+        CsvQuery query = CsvQuery.parse(exchange.getRequestURI().getRawQuery());
+        byte[] csv = Http.readBody(exchange, CsvReader.MAX_INPUT_BYTES);
+        try (ImportResult result = CsvImport.parse(csv)) {
+            Arrays.fill(csv, (byte) 0);
+            ImportPlan plan = ImportPlan.of(result, vault.entries());
+            if (query.preview()) {
+                List<CsvItemDto> items = new ArrayList<>(plan.count());
+                for (int i = 0; i < plan.count(); i++) {
+                    ImportedLogin login = plan.logins().get(i);
+                    items.add(new CsvItemDto(login.site(), login.username(), login.url(), plan.isDuplicate(i)));
+                }
+                Http.sendJson(exchange, 200, new CsvPreviewDto(plan.format(), plan.count(), plan.duplicates(),
+                        plan.skipped(), plan.warnings(), items));
+                return;
+            }
+            List<ImportItem> items = plan.items(query.duplicates());
+            try {
+                if (!items.isEmpty()) {
+                    vault.importAll(items); // one transaction
+                }
+            } finally {
+                items.forEach(ImportItem::close);
+            }
+            int duplicatesSkipped = query.duplicates() == ImportPlan.Duplicates.SKIP ? plan.duplicates() : 0;
+            Http.sendJson(exchange, 200, new CsvImportDto(items.size(), duplicatesSkipped, plan.skipped(), plan.warnings()));
+        } finally {
+            Arrays.fill(csv, (byte) 0);
+        }
+    }
+
+    /** Query of POST /api/import/csv: {@code mode=preview|import}, optional {@code duplicates=skip|add}. */
+    record CsvQuery(boolean preview, ImportPlan.Duplicates duplicates) {
+
+        static CsvQuery parse(String rawQuery) {
+            String mode = null;
+            ImportPlan.Duplicates duplicates = null;
+            for (String part : rawQuery == null || rawQuery.isEmpty() ? new String[0] : rawQuery.split("&", -1)) {
+                int equals = part.indexOf('=');
+                String key = equals < 0 ? part : part.substring(0, equals);
+                String value = equals < 0 ? "" : part.substring(equals + 1);
+                if (key.equals("mode") && mode == null && (value.equals("preview") || value.equals("import"))) {
+                    mode = value;
+                } else if (key.equals("duplicates") && duplicates == null) {
+                    duplicates = ImportPlan.Duplicates.parse(value);
+                } else {
+                    throw new IllegalArgumentException("Invalid query: use mode=preview or mode=import, "
+                            + "optionally duplicates=skip or duplicates=add");
+                }
+            }
+            if (mode == null) {
+                throw new IllegalArgumentException("Invalid query: mode=preview or mode=import is required");
+            }
+            return new CsvQuery(mode.equals("preview"), duplicates == null ? ImportPlan.Duplicates.SKIP : duplicates);
+        }
     }
 
     private void updateEntry(HttpExchange exchange, UUID id) throws IOException {
@@ -412,6 +626,25 @@ final class ApiHandler implements HttpHandler {
                 Arrays.fill(passphrase, (byte) 0);
             }
         }
+    }
+
+    /** Reads a secret frame of docs/API.md with exactly {@code fields} fields; the body is wiped. */
+    private static SecretFrame readFrame(HttpExchange exchange, int fields) throws IOException {
+        Http.requireContentType(exchange, "application/octet-stream");
+        byte[] body = Http.readBody(exchange);
+        try {
+            return SecretFrame.parse(body, fields);
+        } finally {
+            Arrays.fill(body, (byte) 0);
+        }
+    }
+
+    /** The key file of a frame field, else the one given at start (--keyfile), else null. */
+    private KeyFile keyFileOf(SecretFrame frame, int index) {
+        if (!frame.isEmpty(index)) {
+            return KeyFile.parse(frame.field(index));
+        }
+        return preloadedKeyFile != null ? KeyFile.read(preloadedKeyFile) : null;
     }
 
     private void requireUnlocked() {

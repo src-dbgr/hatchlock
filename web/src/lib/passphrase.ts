@@ -1,0 +1,35 @@
+import { countCodePoints, countWords } from "./text";
+
+export const RECOMMENDED_WORDS = 6;
+
+/** Derived numbers for the strength hints; never the passphrase itself. */
+export interface PassphraseStats {
+  length: number;
+  words: number;
+  matches: boolean;
+  confirmTouched: boolean;
+}
+
+export const EMPTY_STATS: PassphraseStats = { length: 0, words: 0, matches: false, confirmTouched: false };
+
+export function passphraseStats(first: string, second: string): PassphraseStats {
+  return {
+    length: countCodePoints(first),
+    words: countWords(first),
+    matches: first === second && first !== "",
+    confirmTouched: second !== "",
+  };
+}
+
+export interface PassphraseProblem {
+  /** "mismatch": the repeat field should be cleared and focused. */
+  kind: "tooShort" | "mismatch";
+  message: string;
+}
+
+/** Validation of a new master passphrase before sending; null if fine. */
+export function newPassphraseProblem(first: string, second: string, min: number): PassphraseProblem | null {
+  if (countCodePoints(first) < min) return { kind: "tooShort", message: `The master passphrase needs at least ${min} characters.` };
+  if (first !== second) return { kind: "mismatch", message: "The two passphrases do not match." };
+  return null;
+}

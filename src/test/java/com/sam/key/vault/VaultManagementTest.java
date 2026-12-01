@@ -197,7 +197,10 @@ class VaultManagementTest {
                 assertEquals(2, copy.entries().size(), "the state at the time of the backup");
                 assertEquals(password, text(copy.password(id)));
             }
-            assertThrows(IllegalArgumentException.class, () -> vaults.backup("vault", backups), "never overwrites");
+            long size = Files.size(backup);
+            Path second = vaults.backup("vault", backups);
+            assertEquals(backups.resolve("vault-20261201T101530Z-2.db").toAbsolutePath(), second, "never overwrites");
+            assertEquals(size, Files.size(backup), "the first backup is untouched");
             assertThrows(NoSuchElementException.class, () -> vaults.backup("missing", backups));
             assertFalse(Files.exists(dir.resolve("missing.db")), "the source is not created");
         }

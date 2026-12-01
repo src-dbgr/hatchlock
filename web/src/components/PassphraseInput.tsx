@@ -33,6 +33,7 @@ export function PassphraseInput({ label, inputRef, disabled, autoFocus, describe
           spellCheck={false}
           disabled={disabled}
           autoFocus={autoFocus}
+          data-autofocus={autoFocus || undefined}
           aria-describedby={describedBy}
           aria-invalid={invalid || undefined}
           onInput={onInput}
