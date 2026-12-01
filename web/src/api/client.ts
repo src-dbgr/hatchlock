@@ -1,4 +1,7 @@
 import type {
+  CsvImportResult,
+  CsvPreview,
+  DuplicateMode,
   Entry,
   EntryFields,
   ImportEntry,
@@ -8,6 +11,7 @@ import type {
   StateInfo,
   VaultList,
 } from "./types";
+import { buildSecretFrame } from "../lib/secretFrame";
 import { buildUnlockFrame } from "../lib/unlockFrame";
 
 /** How the UI should react to a failed request. */
@@ -46,12 +50,32 @@ export function unlockFailure(err: unknown): UnlockFailure | null {
   return null;
 }
 
-export type VaultFailure = "inUse" | "noSuchVault" | "exists" | "invalidName";
+/**
+ * True if the error ends this tab's session (invalid session, app not reachable or
+ * shutting down): App shows a full-page message, so re-reading state makes no sense.
+ */
+export function isFatal(err: unknown): boolean {
+  return err instanceof ApiError && (err.kind === "session" || err.kind === "network" || err.kind === "shutdown");
+}
 
-/** Maps errors of POST /api/vaults/open and POST /api/vaults. */
+/** True if the error carries this machine-readable `reason` (docs/API.md "Errors"). */
+export function hasReason(err: unknown, reason: string): boolean {
+  return err instanceof ApiError && err.reason === reason;
+}
+
+/** POST /api/entries/import answers 400 MASTER_REQUIRED for a token made outside this vault. */
+export function needsMasterForImport(err: unknown): boolean {
+  return err instanceof ApiError && err.status === 400 && err.reason === "MASTER_REQUIRED";
+}
+
+export type VaultFailure = "inUse" | "noSuchVault" | "exists" | "invalidName" | "currentVault" | "unfinished";
+
+/** Maps errors of the /api/vaults endpoints (open, new, rename, delete, backup). */
 export function vaultFailure(err: unknown): VaultFailure | null {
   if (!(err instanceof ApiError)) return null;
   if (err.reason === "VAULT_IN_USE") return "inUse";
+  if (err.reason === "CURRENT_VAULT") return "currentVault";
+  if (err.reason === "UNFINISHED_TRANSACTION") return "unfinished";
   if (err.reason === "NO_SUCH_VAULT" || err.status === 404) return "noSuchVault";
   if (err.reason === "VAULT_EXISTS") return "exists";
   if (err.status === 400) return "invalidName";
@@ -68,6 +92,10 @@ export function vaultFailureMessage(failure: VaultFailure, name: string): string
       return `A vault named ${name} already exists.`;
     case "invalidName":
       return `“${name}” is not a valid vault name.`;
+    case "currentVault":
+      return `${name} is the open vault. Switch to another vault first.`;
+    case "unfinished":
+      return `${name} has an unfinished change (for example after a crash). Open and unlock it once, then try again.`;
   }
 }
 
@@ -100,15 +128,15 @@ export function kindForStatus(status: number): ErrorKind {
 }
 
 const FALLBACK_MESSAGES: Record<number, string> = {
-  0: "The app is not reachable. Restart the app.",
+  0: "The app is not reachable. Start the app again.",
   400: "Invalid input.",
   401: "Wrong master passphrase.",
-  403: "Session invalid – restart the app.",
+  403: "This session is no longer valid. Start the app again.",
   404: "Entry not found.",
   409: "Conflict with the current vault state.",
   413: "The request is too large.",
   423: "The vault is locked.",
-  503: "Restart the app.",
+  503: "The app is shutting down. Start it again.",
 };
 
 function fallbackMessage(status: number): string {
@@ -194,6 +222,10 @@ async function postUnlockFrame(path: string, passphrase: string, keyFile: Uint8A
 
 const entryPath = (id: string): string => `/api/entries/${encodeURIComponent(id)}`;
 
+function jsonBytes(value: unknown): Uint8Array {
+  return new TextEncoder().encode(JSON.stringify(value));
+}
+
 export const api = {
   state: async (): Promise<StateInfo> => json<StateInfo>(await request("GET", "/api/state")),
 
@@ -207,13 +239,22 @@ export const api = {
   /** Generates a new key file text. Does not change the vault. */
   newKeyFile: async (): Promise<string> => (await request("POST", "/api/keyfile/new")).text(),
 
-  /** Protects the vault with this key file (replaces an existing one). The bytes are zeroed. */
-  setKeyFile: async (keyFile: Uint8Array<ArrayBuffer>): Promise<void> => {
-    await sendSecret("PUT", "/api/vault/keyfile", keyFile);
+  /**
+   * Protects the vault with this key file (replaces an existing one). Secret frame:
+   * key file text, current master. The frame is zeroed after sending; the caller zeroes `keyFile`.
+   */
+  setKeyFile: async (keyFile: Uint8Array, master: string): Promise<void> => {
+    await sendSecret("PUT", "/api/vault/keyfile", buildSecretFrame([keyFile, master]));
   },
 
-  removeKeyFile: async (): Promise<void> => {
-    await request("DELETE", "/api/vault/keyfile");
+  /** Removes key file protection. Secret frame: current master. */
+  removeKeyFile: async (master: string): Promise<void> => {
+    await sendSecret("DELETE", "/api/vault/keyfile", buildSecretFrame([master]));
+  },
+
+  /** Keep-alive: counts as activity for the server's idle lock. */
+  ping: async (): Promise<void> => {
+    await request("POST", "/api/ping");
   },
 
   listVaults: async (): Promise<VaultList> => json<VaultList>(await request("GET", "/api/vaults")),
@@ -243,6 +284,48 @@ export const api = {
 
   importEntry: async (entry: ImportEntry): Promise<Entry> =>
     json<Entry>(await request("POST", "/api/entries/import", { kind: "json", value: entry })),
+
+  /** New entry with an existing password (secret frame: JSON fields, password). */
+  createStoredEntry: async (fields: EntryFields, password: string): Promise<Entry> =>
+    json<Entry>(await sendSecret("POST", "/api/entries/stored", buildSecretFrame([jsonBytes(fields), password]))),
+
+  /** Replaces the password of a STORED entry; the previous one moves into the history. */
+  changeStoredPassword: async (id: string, password: string): Promise<Entry> =>
+    json<Entry>(await sendSecret("PUT", `${entryPath(id)}/password`, new TextEncoder().encode(password))),
+
+  /** Repeats an import that answered MASTER_REQUIRED, with the master passphrase (secret frame). */
+  importEntryWithMaster: async (entry: ImportEntry, master: string): Promise<Entry> =>
+    json<Entry>(await sendSecret("POST", "/api/entries/import-with-master", buildSecretFrame([jsonBytes(entry), master]))),
+
+  /**
+   * CSV import. `csv` is NOT zeroed here (preview and import send the same file);
+   * the caller wipes it after the last request.
+   */
+  previewCsv: async (csv: Uint8Array<ArrayBuffer>, duplicates: DuplicateMode): Promise<CsvPreview> =>
+    json<CsvPreview>(await request("POST", `/api/import/csv?mode=preview&duplicates=${duplicates}`, { kind: "bytes", value: csv })),
+
+  importCsv: async (csv: Uint8Array<ArrayBuffer>, duplicates: DuplicateMode): Promise<CsvImportResult> =>
+    json<CsvImportResult>(await request("POST", `/api/import/csv?mode=import&duplicates=${duplicates}`, { kind: "bytes", value: csv })),
+
+  /**
+   * Changes the master passphrase. `keyFile`: trimmed key file bytes (zeroed by the
+   * caller), or null if the vault has none or it was preloaded.
+   */
+  changeMaster: async (keyFile: Uint8Array | null, current: string, next: string): Promise<void> => {
+    await sendSecret("POST", "/api/vault/master", buildSecretFrame([keyFile, current, next]));
+  },
+
+  renameVault: async (from: string, to: string): Promise<void> => {
+    await request("POST", "/api/vaults/rename", { kind: "json", value: { from, to } });
+  },
+
+  /** Moves a vault (not the current one) into the trash folder; returns the new path. */
+  deleteVault: async (name: string): Promise<string> =>
+    (await json<{ trashedTo: string }>(await request("POST", "/api/vaults/delete", { kind: "json", value: { name } }))).trashedTo,
+
+  /** Writes a backup copy; returns its path. */
+  backupVault: async (name: string): Promise<string> =>
+    (await json<{ file: string }>(await request("POST", "/api/vaults/backup", { kind: "json", value: { name } }))).file,
 
   updateEntry: async (id: string, fields: EntryFields): Promise<Entry> =>
     json<Entry>(await request("PUT", entryPath(id), { kind: "json", value: fields })),

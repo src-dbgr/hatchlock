@@ -66,7 +66,9 @@
         <finalName>seed-perm-pw-mgr</finalName>
         <resources>
             <resource>
+                <!-- filtered: version.properties gets the project version, for the version flag of spm -->
                 <directory>src/main/resources</directory>
+                <filtering>true</filtering>
             </resource>
             <!-- the built frontend, served from the class path under /web -->
             <resource>
@@ -95,6 +97,9 @@
                         <configuration>
                             <arguments>
                                 <argument>ci</argument>
+                                <!-- no dependency needs an install script (esbuild and rollup ship their
+                                     binaries as platform packages): none runs at build time -->
+                                <argument>--ignore-scripts</argument>
                                 <argument>--no-audit</argument>
                                 <argument>--no-fund</argument>
                             </arguments>

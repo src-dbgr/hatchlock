@@ -1,5 +1,5 @@
 import { useId, useState, type FormEvent } from "react";
-import { api, vaultFailure, vaultFailureMessage } from "../api/client";
+import { api, ApiError, vaultFailure, vaultFailureMessage } from "../api/client";
 import { useApp } from "../context";
 import { VAULT_NAME_RULE, vaultNameProblem } from "../lib/vaultName";
 import { Dialog } from "./Dialog";
@@ -37,14 +37,18 @@ export function NewVaultDialog({ existing, unlocked, onClose }: NewVaultDialogPr
     } catch (err) {
       setBusy(false);
       const failure = vaultFailure(err);
-      if (failure === "exists" || failure === "invalidName") setError(vaultFailureMessage(failure, name));
-      else if (failure === "inUse") setError(vaultFailureMessage(failure, name));
+      if (failure !== null) setError(vaultFailureMessage(failure, name));
       else handleError(err);
+      // The server may have changed state before failing: re-read it (the dialog stays open if the screen does not change).
+      if (!(err instanceof ApiError && (err.kind === "session" || err.kind === "network" || err.kind === "shutdown"))) {
+        await reload();
+      }
     }
   };
 
   return (
     <Dialog
+      dirty={name !== ""}
       title="New vault"
       onClose={onClose}
       busy={busy}

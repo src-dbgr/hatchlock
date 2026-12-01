@@ -1,15 +1,8 @@
 package com.sam.key.crypto;
 
-import java.nio.ByteBuffer;
 import java.nio.CharBuffer;
-import java.nio.charset.CharsetDecoder;
-import java.nio.charset.CharsetEncoder;
-import java.nio.charset.CoderResult;
-import java.nio.charset.CodingErrorAction;
 import java.text.Normalizer;
 import java.util.Arrays;
-
-import static java.nio.charset.StandardCharsets.UTF_8;
 
 /**
  * Secret key material that is wiped from memory on {@link #close()}.
@@ -72,20 +65,11 @@ public final class Secret implements AutoCloseable {
      * @throws IllegalArgumentException if the bytes are not valid UTF-8 or empty
      */
     public static Secret fromUtf8Passphrase(byte[] utf8) {
-        char[] chars = new char[utf8.length]; // UTF-8 never yields more chars than bytes
         try {
-            CharsetDecoder decoder = UTF_8.newDecoder()
-                    .onMalformedInput(CodingErrorAction.REPORT)
-                    .onUnmappableCharacter(CodingErrorAction.REPORT);
-            CharBuffer out = CharBuffer.wrap(chars);
-            CoderResult result = decoder.decode(ByteBuffer.wrap(utf8), out, true);
-            if (result.isError()) {
-                throw new IllegalArgumentException("Passphrase is not valid UTF-8");
-            }
-            decoder.flush(out);
-            return fromPassphrase(Arrays.copyOf(chars, out.position()));
+            return fromPassphrase(Utf8.decode(utf8)); // fromPassphrase wipes the decoded chars
+        } catch (Utf8.InvalidUtf8Exception e) {
+            throw new IllegalArgumentException("Passphrase is not valid UTF-8");
         } finally {
-            Arrays.fill(chars, '\0');
             Arrays.fill(utf8, (byte) 0);
         }
     }
@@ -110,19 +94,7 @@ public final class Secret implements AutoCloseable {
      * without leaving copies in temporary buffers. The input is not modified.
      */
     public static byte[] encodeUtf8(char[] chars) {
-        CharsetEncoder encoder = UTF_8.newEncoder()
-                .onMalformedInput(CodingErrorAction.REPLACE)
-                .onUnmappableCharacter(CodingErrorAction.REPLACE);
-        // one char needs at most 3 bytes (a surrogate pair: 2 chars, 4 bytes)
-        byte[] buffer = new byte[chars.length * 3];
-        try {
-            ByteBuffer out = ByteBuffer.wrap(buffer);
-            encoder.encode(CharBuffer.wrap(chars), out, true);
-            encoder.flush(out);
-            return Arrays.copyOf(buffer, out.position());
-        } finally {
-            Arrays.fill(buffer, (byte) 0);
-        }
+        return Utf8.encode(chars);
     }
 
     private static boolean isAscii(char[] chars) {

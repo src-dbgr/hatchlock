@@ -1,0 +1,10 @@
+{
+  // Tests: DOM + JSX like the app, plus node types for the mock server they drive.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "types": ["vite/client", "node"],
+    "allowImportingTsExtensions": true
+  },
+  "include": ["src", "mock"],
+  "exclude": []
+}

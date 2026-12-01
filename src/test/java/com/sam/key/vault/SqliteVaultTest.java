@@ -141,6 +141,13 @@ class SqliteVaultTest {
         assertThrows(IllegalStateException.class, () -> vault.delete(id));
         assertThrows(IllegalStateException.class, () -> vault.password(id));
         assertThrows(IllegalStateException.class, () -> vault.previousPassword(id, 0));
+        assertThrows(IllegalStateException.class, () -> vault.addStored(draft("a.org", ""), "pw".toCharArray()));
+        assertThrows(IllegalStateException.class, () -> vault.setStoredPassword(id, "pw".toCharArray()));
+        assertThrows(IllegalStateException.class, () -> vault.importAll(List.of()));
+        try (Secret master = master(MASTER)) {
+            assertThrows(IllegalStateException.class, () -> vault.changeMaster(master, master, null));
+            assertThrows(IllegalStateException.class, () -> vault.importToken(draft("a.org", ""), entry.token(), master));
+        }
     }
 
     @Test
@@ -222,7 +229,7 @@ class SqliteVaultTest {
         }
 
         Entry rotated = vault.rotate(entry.id(), SHORT_POLICY);
-        assertEquals(List.of(entry.token()), rotated.history());
+        assertEquals(List.of(Entry.Previous.of(entry.token())), rotated.history());
         assertNotEquals(entry.token(), rotated.token());
         assertEquals(SHORT_POLICY, rotated.token().policy());
         try (Password previous = vault.previousPassword(entry.id(), 0); Password current = vault.password(entry.id())) {
@@ -240,7 +247,8 @@ class SqliteVaultTest {
             tokens.add(last.token());
         }
         // tokens: oldest ... newest (current); history = the five before the current one, newest first
-        List<Token> expected = new ArrayList<>(tokens.subList(tokens.size() - 6, tokens.size() - 1));
+        List<Entry.Previous> expected = new ArrayList<>(tokens.subList(tokens.size() - 6, tokens.size() - 1).stream()
+                .map(Entry.Previous::of).toList());
         java.util.Collections.reverse(expected);
         assertEquals(Entry.MAX_HISTORY, last.history().size());
         assertEquals(expected, last.history());
@@ -249,26 +257,62 @@ class SqliteVaultTest {
     }
 
     @Test
-    void passwordUsesTheVaultKeyDirectly() {
+    void passwordsOfVaultTokensComeFromTheDataKey() throws Exception {
         SqliteVault vault = createdVault();
         int callsAfterCreate = kdf.calls();
         Entry entry = vault.add(draft("example.org", "alice"), POLICY);
-        byte[] vaultSalt = new VaultRepository(file()).loadMetadata().orElseThrow().salt();
-        assertArrayEquals(vaultSalt, entry.token().salt());
+        VaultRepository.Metadata metadata = new VaultRepository(file()).loadMetadata().orElseThrow();
+        assertArrayEquals(metadata.tokenSalt(), entry.token().salt());
+        assertFalse(java.util.Arrays.equals(metadata.tokenSalt(), metadata.kekSalt()), "token salt and KEK salt are independent");
         assertEquals(KdfParameters.DEFAULT, entry.token().kdf());
 
+        // independent recomputation: KEK -> unwrap DK -> password
         try (Secret master = master(MASTER);
-             Secret key = kdf.deriveKey(master, vaultSalt, KdfParameters.DEFAULT);
-             Password expected = PasswordManager.passwordFromKey(key, entry.token());
+             Secret kek = kdf.deriveKey(master, metadata.kekSalt(), metadata.kdf());
+             Secret dataKey = Secret.wrap(RecordCipher.open(kek, SqliteVault.DATA_KEY_AAD, metadata.wrappedDataKey()));
+             Password expected = PasswordManager.passwordFromKey(dataKey, entry.token());
              Password actual = vault.password(entry.id())) {
             assertTrue(actual.matches(expected.characters()));
             assertTrue(POLICY.isSatisfiedBy(actual.characters()));
         }
-        assertEquals(callsAfterCreate + 1, kdf.calls(), "only the test's own derivation ran the KDF");
+        // the master alone (Argon2id over the token salt, as `spm derive` does) gives another password
+        try (Secret master = master(MASTER);
+             Password outside = new PasswordManager(kdf, random).derive(master, entry.token());
+             Password actual = vault.password(entry.id())) {
+            assertFalse(actual.matches(outside.characters()), "vault tokens need the vault file");
+        }
+        assertEquals(callsAfterCreate + 2, kdf.calls(), "only the test's own derivations ran the KDF");
+    }
+
+    /** One place in the keyring stays free for a re-key; keys nobody needs any more make room. */
+    @Test
+    void theKeyringKeepsRoomForAReKey() throws Exception {
+        SqliteVault vault = createdVault();
+        List<Entry> imported = new ArrayList<>();
+        try (Secret master = master(MASTER)) {
+            for (int i = 0; i < Keyring.MAX_IMPORTED_KEYS; i++) {
+                imported.add(vault.importToken(draft("site" + i, ""), foreignToken(), master));
+            }
+            IllegalStateException full = assertThrows(IllegalStateException.class,
+                    () -> vault.importToken(draft("one.too.many", ""), foreignToken(), master));
+            assertTrue(full.getMessage().contains(Keyring.MAX_IMPORTED_KEYS + " different tokens made outside"),
+                    full.getMessage());
+
+            vault.delete(imported.getFirst().id()); // its key is no longer needed
+            assertNotNull(vault.importToken(draft("fits.again", ""), foreignToken(), master));
+        }
+        assertEquals(Keyring.MAX_IMPORTED_KEYS, vault.entries().size());
+        vault.close();
+    }
+
+    private Token foreignToken() {
+        byte[] salt = new byte[Token.SALT_LENGTH];
+        random.nextBytes(salt);
+        return new Token(KdfParameters.MINIMUM, salt, new byte[Token.SEED_LENGTH], SHORT_POLICY);
     }
 
     @Test
-    void importedTokenWithAnotherSalt() throws WrongMasterException {
+    void importedTokenWithAnotherSaltNeedsTheMasterOnceAndWorksAfterUnlock() throws Exception {
         PasswordManager manager = new PasswordManager(kdf, random);
         Token token;
         char[] expected;
@@ -280,24 +324,272 @@ class SqliteVaultTest {
         }
 
         SqliteVault vault = createdVault();
-        Entry entry = vault.importToken(draft("legacy.org", "alice"), token);
+        assertThrows(MasterRequiredException.class, () -> vault.importToken(draft("legacy.org", "alice"), token));
+        try (Secret wrong = master("not the master at all")) {
+            assertThrows(WrongMasterException.class, () -> vault.importToken(draft("legacy.org", "alice"), token, wrong));
+        }
+        assertTrue(vault.entries().isEmpty());
+        Entry entry;
+        try (Secret master = master(MASTER)) {
+            entry = vault.importToken(draft("legacy.org", "alice"), token, master);
+        }
         assertEquals(token, entry.token());
         int calls = kdf.calls();
         try (Password first = vault.password(entry.id()); Password second = vault.password(entry.id())) {
             assertTrue(first.matches(expected));
             assertTrue(second.matches(expected));
         }
-        assertEquals(calls + 1, kdf.calls(), "the foreign key is derived once and cached");
+        assertEquals(calls, kdf.calls(), "the key comes from the keyring, no Argon2id");
 
-        // also after reopening
+        // a second token of the same batch (same salt) needs no master any more
+        Token sibling = new Token(token.kdf(), token.salt(), new byte[Token.SEED_LENGTH], SHORT_POLICY);
+        vault.importToken(draft("sibling.org", ""), sibling);
+
+        // after lock and unlock: the master is not kept, the keyring still has the key
         vault.lock();
         try (Secret master = master(MASTER)) {
             vault.unlock(master);
         }
+        try (Secret master = master(MASTER)) {
+            for (Secret secret : vault.secretsForTest()) {
+                assertFalse(java.util.Arrays.equals(secret.bytes(), master.bytes()), "no copy of the master");
+            }
+        }
+        calls = kdf.calls();
         try (Secret master = master(MASTER); Password viaManager = manager.derive(master, token);
              Password viaVault = vault.password(entry.id())) {
             assertTrue(viaVault.matches(viaManager.characters()));
         }
+        assertEquals(calls + 1, kdf.calls(), "only the test's own derivation ran the KDF");
+    }
+
+    @Test
+    void keyringKeepsOnlyKeysThatAreStillNeeded() throws Exception {
+        PasswordManager manager = new PasswordManager(kdf, random);
+        SqliteVault vault = createdVault();
+        Entry imported;
+        try (Secret master = master(MASTER)) {
+            Token token = manager.generate(master, POLICY, KdfParameters.MINIMUM, 1).getFirst().token();
+            imported = vault.importToken(draft("legacy.org", ""), token, master);
+        }
+        int withKey = keyring().length;
+        vault.rotate(imported.id(), POLICY);
+        assertEquals(withKey, keyring().length, "the previous password still needs the key");
+        for (int i = 0; i < Entry.MAX_HISTORY; i++) {
+            vault.rotate(imported.id(), POLICY);
+        }
+        assertEquals(withKey - Keyring.ENTRY_LENGTH, keyring().length, "the key left with the last foreign token");
+        vault.lock();
+        try (Secret master = master(MASTER)) {
+            vault.unlock(master);
+        }
+        assertEquals(1, vault.entries().size());
+    }
+
+    // ---------------------------------------------------------------- stored passwords
+
+    @Test
+    void storedEntriesKeepTheirPasswordAndHistoryAcrossKinds() throws Exception {
+        SqliteVault vault = createdVault();
+        char[] first = "first-Pässwörd 🔑".toCharArray();
+        Entry stored = vault.addStored(draft("shop.example", "sam"), first.clone());
+        assertEquals(Entry.Kind.STORED, stored.kind());
+        assertNull(stored.token());
+        try (Password password = vault.password(stored.id())) {
+            assertTrue(password.matches(first));
+        }
+
+        Entry changed = vault.setStoredPassword(stored.id(), "second".toCharArray());
+        assertEquals(Entry.Kind.STORED, changed.kind());
+        assertEquals(List.of(Entry.Previous.STORED), changed.history());
+        try (Password current = vault.password(stored.id()); Password previous = vault.previousPassword(stored.id(), 0)) {
+            assertTrue(current.matches("second".toCharArray()));
+            assertTrue(previous.matches(first));
+        }
+
+        Entry rotated = vault.rotate(stored.id(), POLICY);
+        assertEquals(Entry.Kind.GENERATED, rotated.kind());
+        assertEquals(List.of(Entry.Previous.STORED, Entry.Previous.STORED), rotated.history());
+        assertThrows(IllegalStateException.class, () -> vault.setStoredPassword(stored.id(), "x".toCharArray()),
+                "a generated entry is rotated, not set");
+        char[] generated;
+        try (Password current = vault.password(stored.id()); Password previous = vault.previousPassword(stored.id(), 0);
+             Password older = vault.previousPassword(stored.id(), 1)) {
+            assertTrue(POLICY.isSatisfiedBy(current.characters()));
+            assertTrue(previous.matches("second".toCharArray()), "the stored password is the most recent previous one");
+            assertTrue(older.matches(first));
+            generated = current.characters().clone();
+        }
+
+        // everything survives a new instance
+        vault.lock();
+        SqliteVault reopened = newVault();
+        try (Secret master = master(MASTER)) {
+            reopened.unlock(master);
+        }
+        assertEquals(List.of(rotated), reopened.entries());
+        try (Password current = reopened.password(stored.id()); Password previous = reopened.previousPassword(stored.id(), 0);
+             Password older = reopened.previousPassword(stored.id(), 1)) {
+            assertTrue(current.matches(generated));
+            assertTrue(previous.matches("second".toCharArray()));
+            assertTrue(older.matches(first));
+        }
+    }
+
+    @Test
+    void historyOfStoredPasswordsIsCappedAndDroppedSecretsAreDeleted() throws Exception {
+        SqliteVault vault = createdVault();
+        Entry entry = vault.addStored(draft("shop.example", ""), "p0".toCharArray());
+        for (int i = 1; i <= 7; i++) {
+            vault.setStoredPassword(entry.id(), ("p" + i).toCharArray());
+        }
+        Entry last = vault.entries().getFirst();
+        assertEquals(Entry.MAX_HISTORY, last.history().size());
+        for (int i = 0; i < Entry.MAX_HISTORY; i++) {
+            try (Password previous = vault.previousPassword(entry.id(), i)) {
+                assertTrue(previous.matches(("p" + (6 - i)).toCharArray()));
+            }
+        }
+        assertEquals(1 + Entry.MAX_HISTORY, count("secrets"), "dropped secrets are deleted");
+        vault.delete(entry.id());
+        assertEquals(0, count("secrets"));
+        assertEquals(0, count("entries"));
+    }
+
+    @Test
+    void invalidStoredPasswordsAreRejected() {
+        SqliteVault vault = createdVault();
+        assertThrows(IllegalArgumentException.class, () -> vault.addStored(draft("a.org", ""), new char[0]));
+        assertThrows(IllegalArgumentException.class,
+                () -> vault.addStored(draft("a.org", ""), new char[VaultService.MAX_STORED_PASSWORD_LENGTH + 1]));
+        assertThrows(IllegalArgumentException.class, () -> vault.addStored(draft("a.org", ""), new char[] {'a', '\uD800'}));
+        char[] longest = new char[VaultService.MAX_STORED_PASSWORD_LENGTH];
+        java.util.Arrays.fill(longest, '€'); // 3 UTF-8 bytes each: still fits into one record
+        Entry entry = vault.addStored(draft("a.org", ""), longest);
+        try (Password password = vault.password(entry.id())) {
+            assertTrue(password.matches(longest));
+        }
+        assertEquals(1, vault.entries().size());
+    }
+
+    @Test
+    void importAllNamesTheFailingItemByPositionAndLineButNeverThePassword() {
+        SqliteVault vault = createdVault();
+        List<ImportItem> items = List.of(
+                new ImportItem(draft("one.org", ""), "first-secret".toCharArray(), 2),
+                new ImportItem(draft("two.org", ""), "broken\uD800secret".toCharArray(), 7));
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> vault.importAll(items));
+        assertTrue(error.getMessage().startsWith("Item 2 (line 7): "), error.getMessage());
+        assertFalse(error.getMessage().contains("secret"), error.getMessage());
+        assertTrue(vault.entries().isEmpty());
+    }
+
+    @Test
+    void importAllSkipsOrAddsDuplicatesInTheSameTransaction() {
+        SqliteVault vault = createdVault();
+        vault.add(new EntryDraft("GitHub.com", "", "Sam", ""), POLICY);
+        List<ImportItem> items = List.of(
+                new ImportItem(new EntryDraft(" github.com ", "", "sam", ""), "a".toCharArray()),
+                new ImportItem(new EntryDraft("gitlab.com", "", "sam", ""), "b".toCharArray()),
+                new ImportItem(new EntryDraft("gitlab.com", "", "sam", ""), "c".toCharArray()));
+        ImportOutcome skipped = vault.importAll(items, DuplicateMode.SKIP);
+        assertEquals(2, skipped.imported().size(), "equal rows of one batch are no duplicates of each other");
+        assertEquals(1, skipped.duplicatesSkipped());
+        assertEquals(3, vault.entries().size());
+
+        ImportOutcome added = vault.importAll(items, DuplicateMode.ADD);
+        assertEquals(3, added.imported().size());
+        assertEquals(0, added.duplicatesSkipped());
+        assertEquals(6, vault.entries().size());
+    }
+
+    @Test
+    void duplicatesOfUsesTheImportRule() {
+        SqliteVault vault = createdVault();
+        Entry existing = vault.add(new EntryDraft("GitHub.com", "", "Sam", ""), POLICY);
+        vault.add(new EntryDraft("github.com", "", "other", ""), POLICY);
+        assertEquals(List.of(existing), vault.duplicatesOf("  github.COM ", "sAm "));
+        assertEquals(List.of(), vault.duplicatesOf("github.com", ""));
+        assertEquals(List.of(), vault.duplicatesOf("gitlab.com", "sam"));
+    }
+
+    @Test
+    void aDraftThatPassesValidationAlwaysFitsIntoItsRecord() {
+        SqliteVault vault = createdVault();
+        // the worst case: control characters (6 bytes each in JSON) up to the byte budget ...
+        String notes = "\u0001".repeat((EntryDraft.MAX_ENCODED_LENGTH - 4) / 6);
+        EntryDraft largest = new EntryDraft("ab", "", "", notes + "x".repeat((EntryDraft.MAX_ENCODED_LENGTH - 4) % 6 + 2));
+        assertEquals(EntryDraft.MAX_ENCODED_LENGTH, EntryDraft.encodedLength(largest.site(), largest.url(),
+                largest.username(), largest.notes()));
+        // ... with the longest rest of the record: a full history of tokens
+        Entry entry = vault.addStored(new EntryDraft("ab", "", "", ""), "pw".toCharArray());
+        for (int i = 0; i <= Entry.MAX_HISTORY; i++) {
+            vault.rotate(entry.id(), POLICY);
+        }
+        assertDoesNotThrow(() -> vault.update(entry.id(), largest));
+        assertEquals(largest, vault.entries().getFirst().draft());
+
+        String emoji = "\uD83D\uDE00".repeat(EntryDraft.MAX_NOTES_LENGTH / 2); // 4000 chars, 24000 bytes
+        IllegalArgumentException tooLarge = assertThrows(IllegalArgumentException.class,
+                () -> new EntryDraft("ab", "", "", emoji));
+        assertTrue(tooLarge.getMessage().contains("too large"), tooLarge.getMessage());
+        assertThrows(IllegalArgumentException.class, () -> new EntryDraft("ab", "", "", "lone \uD800 surrogate"));
+    }
+
+    @Test
+    void importAllIsAllOrNothing() throws Exception {
+        SqliteVault vault = createdVault();
+        long generation = vault.generationForTest();
+        List<ImportItem> invalid = List.of(
+                new ImportItem(draft("one.org", ""), "one".toCharArray()),
+                new ImportItem(draft("two.org", ""), new char[0]),
+                new ImportItem(draft("three.org", ""), "three".toCharArray()));
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> vault.importAll(invalid));
+        assertTrue(error.getMessage().startsWith("Item 2: "), error.getMessage());
+        assertTrue(vault.entries().isEmpty());
+        assertEquals(generation, vault.generationForTest());
+        assertEquals(0, count("entries"));
+        assertEquals(0, count("secrets"));
+
+        List<ImportItem> items = new ArrayList<>();
+        for (int i = 0; i < 50; i++) {
+            items.add(new ImportItem(draft("site" + i + ".org", "user"), ("password-" + i).toCharArray()));
+        }
+        List<Entry> imported = vault.importAll(items);
+        items.forEach(ImportItem::close);
+        assertEquals(50, imported.size());
+        assertEquals(generation + 1, vault.generationForTest(), "one transaction");
+        assertEquals("site7.org", imported.get(7).draft().site());
+        try (Password password = vault.password(imported.get(7).id())) {
+            assertTrue(password.matches("password-7".toCharArray()));
+        }
+        vault.lock();
+        try (Secret master = master(MASTER)) {
+            vault.unlock(master);
+        }
+        assertEquals(50, vault.entries().size());
+    }
+
+    @Test
+    void aFailedWriteLeavesTheImportUndone() throws Exception {
+        SqliteVault vault = createdVault();
+        vault.add(draft("example.org", ""), POLICY);
+        // make the database refuse the second insert of one transaction: a trigger aborts it
+        try (Connection connection = database(file()); java.sql.Statement ddl = connection.createStatement()) {
+            ddl.execute("CREATE TRIGGER refuse BEFORE INSERT ON secrets WHEN (SELECT COUNT(*) FROM secrets) >= 1 "
+                    + "BEGIN SELECT RAISE(ABORT, 'refused'); END");
+        }
+        List<ImportItem> items = List.of(new ImportItem(draft("one.org", ""), "one".toCharArray()),
+                new ImportItem(draft("two.org", ""), "two".toCharArray()));
+        assertThrows(VaultStorageException.class, () -> vault.importAll(items));
+        assertEquals(1, vault.entries().size(), "memory unchanged");
+        assertEquals(0, count("secrets"));
+        assertEquals(1, count("entries"));
+        vault.lock();
+        try (Secret master = master(MASTER)) {
+            vault.unlock(master); // the manifest still matches
+        }
+        assertEquals(1, vault.entries().size());
     }
 
     // ---------------------------------------------------------------- storage
@@ -309,11 +601,21 @@ class SqliteVaultTest {
                 "very-unique-user-name", "very-unique-notes"), POLICY);
         vault.update(entry.id(), new EntryDraft("very-unique-site-name", "", "very-unique-user-name", "edited"));
         String encodedToken = entry.token().toString();
+        Entry stored = vault.addStored(draft("stored.example", ""), "very-unique-stored-password".toCharArray());
+        vault.setStoredPassword(stored.id(), "another-unique-stored-password".toCharArray());
+        try (ImportItem item = new ImportItem(draft("csv.example", ""), "very-unique-imported-password".toCharArray())) {
+            vault.importAll(List.of(item));
+        }
+        vault.rotate(stored.id(), POLICY);
+        vault.lock();
 
         byte[] raw = Files.readAllBytes(file());
         for (String needle : List.of("very-unique-site-name", "very-unique-url", "very-unique-user-name",
-                "very-unique-notes", encodedToken, encodedToken.substring(5, 30))) {
+                "very-unique-notes", encodedToken, encodedToken.substring(5, 30), "very-unique-stored-password",
+                "another-unique-stored-password", "very-unique-imported-password", "unique-stored", "unique-imported")) {
             assertFalse(contains(raw, needle.getBytes(UTF_8)), needle);
+            assertFalse(contains(raw, needle.getBytes(java.nio.charset.StandardCharsets.UTF_16LE)), needle);
+            assertFalse(contains(raw, needle.getBytes(java.nio.charset.StandardCharsets.UTF_16BE)), needle);
         }
         assertFalse(Files.exists(dir.resolve("vault.db-journal")), "no journal left behind");
         assertFalse(Files.exists(dir.resolve("vault.db-wal")));
@@ -372,20 +674,20 @@ class SqliteVaultTest {
     // ---------------------------------------------------------------- memory
 
     @Test
-    void lockWipesKeysAndEntries() {
+    void lockWipesKeysAndEntries() throws Exception {
         SqliteVault vault = createdVault();
         Entry entry = vault.add(draft("example.org", "alice"), POLICY);
         PasswordManager manager = new PasswordManager(kdf, random);
-        Token foreign;
+        Entry imported;
         try (Secret master = master(MASTER)) {
-            foreign = manager.generate(master, POLICY, KdfParameters.MINIMUM, 1).getFirst().token();
+            Token foreign = manager.generate(master, POLICY, KdfParameters.MINIMUM, 1).getFirst().token();
+            imported = vault.importToken(draft("legacy.org", ""), foreign, master);
         }
-        Entry imported = vault.importToken(draft("legacy.org", ""), foreign);
         vault.password(imported.id()).close();
         vault.password(entry.id()).close();
 
         List<Secret> secrets = vault.secretsForTest();
-        assertEquals(4, secrets.size(), "master copy, vault key, record key, one foreign key");
+        assertEquals(3, secrets.size(), "KEK, data key, record key - no master, no cached foreign key");
         List<byte[]> raw = secrets.stream().map(Secret::bytes).toList();
         for (byte[] bytes : raw) {
             assertFalse(allZero(bytes));
@@ -600,6 +902,23 @@ class SqliteVaultTest {
         }
     }
 
+    private byte[] keyring() throws Exception {
+        try (Connection connection = database(file());
+             PreparedStatement select = connection.prepareStatement("SELECT keyring_record FROM vault WHERE id = 1");
+             ResultSet row = select.executeQuery()) {
+            assertTrue(row.next());
+            return row.getBytes(1);
+        }
+    }
+
+    private int count(String table) throws Exception {
+        try (Connection connection = database(file());
+             PreparedStatement select = connection.prepareStatement("SELECT COUNT(*) FROM " + table);
+             ResultSet row = select.executeQuery()) {
+            return row.getInt(1);
+        }
+    }
+
     private static void insertRow(Connection connection, String id, byte[] record) throws Exception {
         try (PreparedStatement insert = connection.prepareStatement("INSERT INTO entries (id, record) VALUES (?, ?)")) {
             insert.setString(1, id);
@@ -621,7 +940,7 @@ class SqliteVaultTest {
 
             @Override
             public void nextBytes(byte[] bytes) {
-                if (++calls > 1) { // the salt succeeds, the first nonce fails
+                if (++calls > 3) { // the two salts and the data key succeed, the first nonce fails
                     throw new OutOfMemoryError("simulated");
                 }
                 super.nextBytes(bytes);

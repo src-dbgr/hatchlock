@@ -1,0 +1,118 @@
+name: Release
+# Pushing a tag vX.Y.Z builds the native packages on Linux, macOS and Windows and publishes
+# them, the jar and SHA-256 checksums as a GitHub Release, each package with a build
+# provenance attestation. See docs/RELEASING.md.
+#
+# Hardening: no caches (a poisoned cache from another workflow must not reach a release),
+# no persisted Git credentials, every action pinned to a commit SHA, and each job gets only
+# the permissions it needs (write access only in the attest and release jobs).
+on:
+  push:
+    tags:
+      - "v*"
+permissions: {}
+jobs:
+  package:
+    name: Package (${{ matrix.os }})
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Java, Maven and Node from mise.toml
+        uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+        with:
+          cache: false
+      - name: Tag must match the pom version
+        shell: bash
+        run: |
+          version="$(java packaging/Package.java --print-version)"
+          if [ "v${version}" != "${GITHUB_REF_NAME}" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match the pom version ${version} (expected v${version})"
+            exit 1
+          fi
+      - name: Build and test
+        run: mvn -B verify
+      - name: Build the native packages
+        # Windows: the .msi needs the WiX Toolset (preinstalled on the runner); --require-msi
+        # fails the release instead of shipping only the zip
+        run: java packaging/Package.java --no-build ${{ runner.os == 'Windows' && '--require-msi' || '' }}
+      - name: Add the jar
+        if: runner.os == 'Linux'
+        shell: bash
+        run: cp target/seed-perm-pw-mgr.jar "target/dist/seed-perm-${GITHUB_REF_NAME#v}.jar"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-${{ runner.os }}
+          path: target/dist/*
+          if-no-files-found: error
+
+  attest:
+    name: Build provenance
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write      # OIDC token to sign the attestation (Sigstore)
+      attestations: write  # store it in the repository
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+      - name: Attest every release file
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*
+
+  release:
+    name: GitHub Release
+    needs: [package, attest]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        working-directory: dist
+        run: |
+          sha256sum -- * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Release notes from CHANGELOG.md
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          # the section "## [1.2.0] ..." or "## 1.2.0 ..." or "## v1.2.0 ..." up to the next "## "
+          if [ -f CHANGELOG.md ]; then
+            awk -v v="$version" '
+              /^## / { if (found) exit; h = $2; gsub(/[\[\]]/, "", h); sub(/^v/, "", h); if (h == v) { found = 1; next } }
+              found { print }
+            ' CHANGELOG.md > notes.md
+          fi
+          if [ -s notes.md ] && grep -q '[^[:space:]]' notes.md; then
+            echo "NOTES_ARGS=--notes-file notes.md" >> "$GITHUB_ENV"
+          else
+            echo "No CHANGELOG.md section for ${version} - using generated notes"
+            echo "NOTES_ARGS=--generate-notes" >> "$GITHUB_ENV"
+          fi
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          prerelease=""
+          case "${GITHUB_REF_NAME}" in *-*) prerelease="--prerelease" ;; esac
+          gh release create "${GITHUB_REF_NAME}" dist/* \
+            --verify-tag \
+            --title "Seed Perm ${GITHUB_REF_NAME#v}" \
+            ${NOTES_ARGS} ${prerelease}

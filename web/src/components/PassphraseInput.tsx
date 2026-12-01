@@ -9,13 +9,14 @@ interface PassphraseInputProps {
   describedBy?: string | undefined;
   invalid?: boolean;
   onInput?: (e: FormEvent<HTMLInputElement>) => void;
+  maxLength?: number | undefined;
 }
 
 /**
  * Uncontrolled password input: the passphrase never enters React state. The parent
  * reads `inputRef.current.value` on submit and clears it right away.
  */
-export function PassphraseInput({ label, inputRef, disabled, autoFocus, describedBy, invalid, onInput }: PassphraseInputProps) {
+export function PassphraseInput({ label, inputRef, disabled, autoFocus, describedBy, invalid, onInput, maxLength }: PassphraseInputProps) {
   const id = useId();
   const [visible, setVisible] = useState(false);
   return (
@@ -33,9 +34,11 @@ export function PassphraseInput({ label, inputRef, disabled, autoFocus, describe
           spellCheck={false}
           disabled={disabled}
           autoFocus={autoFocus}
+          data-autofocus={autoFocus || undefined}
           aria-describedby={describedBy}
           aria-invalid={invalid || undefined}
           onInput={onInput}
+          maxLength={maxLength}
           required
         />
         <button

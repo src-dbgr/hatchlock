@@ -6,7 +6,7 @@ import { ToastRegion, useToasts } from "./components/Toasts";
 import { AppContext, type AppServices } from "./context";
 import { browserClipboardEnv, createSecretClipboard } from "./lib/clipboard";
 import { lockedMessage } from "./lib/format";
-import { TOKEN_KEY, bootstrapToken, browserTokenEnv } from "./lib/token";
+import { TOKEN_KEY, bootstrapToken, browserTokenEnv, tokenFromHash } from "./lib/token";
 import { CreateVault } from "./screens/CreateVault";
 import { LoadingScreen, MessageScreen } from "./screens/MessageScreen";
 import { Unlock } from "./screens/Unlock";
@@ -21,13 +21,12 @@ type Screen =
   | { kind: "locked"; notice: string | null }
   | { kind: "vault" };
 
-const token = bootstrapToken(browserTokenEnv());
-setSessionToken(token);
-// A token can also arrive by a same-document hash change (link opened in an existing tab): strip it too.
-window.addEventListener("hashchange", () => {
-  const next = bootstrapToken(browserTokenEnv());
-  if (next !== null) setSessionToken(next);
-});
+/** Reads the token (hash → sessionStorage, hash stripped) and hands it to the API client. */
+function adoptToken(): string | null {
+  const token = bootstrapToken(browserTokenEnv());
+  setSessionToken(token);
+  return token;
+}
 
 function screenFor(info: StateInfo, notice: string | null = null): Screen {
   switch (info.state) {
@@ -41,6 +40,7 @@ function screenFor(info: StateInfo, notice: string | null = null): Screen {
 }
 
 export function App() {
+  const [token] = useState(adoptToken);
   const [screen, setScreen] = useState<Screen>(token === null ? { kind: "noToken" } : { kind: "loading" });
   const [info, setInfo] = useState<StateInfo | null>(null);
   const { toasts, notify, dismiss } = useToasts();
@@ -62,18 +62,22 @@ export function App() {
         case "session":
           setScreen({
             kind: "fatal",
-            title: "Session invalid – restart the app",
-            message: "This tab no longer has a valid session. Close it and start the app again from the command line.",
+            title: "This tab is no longer connected",
+            message: "Start the app again. It opens a new tab with a valid session; you can close this one.",
           });
           return;
         case "shutdown":
-          setScreen({ kind: "fatal", title: "Restart the app", message: err.message });
+          setScreen({
+            kind: "fatal",
+            title: "The app has stopped",
+            message: "The app is shutting down and has locked the vault. Start it again to continue.",
+          });
           return;
         case "network":
           setScreen({
             kind: "fatal",
-            title: "Restart the app",
-            message: "The app is not reachable any more. Start it again from the command line.",
+            title: "The app is not running",
+            message: "This tab cannot reach the app any more. Start the app again; it opens a new tab.",
           });
           return;
         default:
@@ -98,7 +102,23 @@ export function App() {
 
   useEffect(() => {
     if (token !== null) void refresh();
+  }, [token, refresh]);
+
+  // A second start of the app opens this same tab URL with a new #token (same document,
+  // so only "hashchange" fires): adopt it, strip it from the address bar, reload the state.
+  useEffect(() => {
+    const onHashChange = () => {
+      if (tokenFromHash(window.location.hash) === null) return;
+      if (adoptToken() === null) return;
+      setScreen((s) => (s.kind === "noToken" || s.kind === "fatal" || s.kind === "closed" ? { kind: "loading" } : s));
+      void refresh();
+    };
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
   }, [refresh]);
+
+  // Leaving the page (unmount): do not leave a copied password behind.
+  useEffect(() => () => void clipboard.flush(), [clipboard]);
 
   const lock = useCallback(
     async (reason: "manual" | "idle") => {
@@ -169,10 +189,10 @@ export function App() {
     switch (screen.kind) {
       case "noToken":
         return (
-          <MessageScreen title="Please start the app from the command line" icon={<PowerIcon />}>
+          <MessageScreen title="Start the app to open your vault" icon={<PowerIcon />}>
             <p className="muted">
-              This page only works when opened by the app itself: it opens your browser with a one-time session link.
-              Run <code>./run.sh</code> (or <code>java -jar seed-perm-pw-mgr.jar</code>) and use the tab it opens.
+              This page works only in the tab that the app opens for you. Start the app (or start it again if it is
+              already running) and use the tab it opens.
             </p>
           </MessageScreen>
         );
@@ -185,7 +205,7 @@ export function App() {
       case "closed":
         return (
           <MessageScreen title="The app has been closed" icon={<PowerIcon />}>
-            <p className="muted">The app has been closed. You can close this tab.</p>
+            <p className="muted">The vault is locked. You can close this tab, and start the app again when you need it.</p>
           </MessageScreen>
         );
       case "loading":

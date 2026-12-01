@@ -1,10 +1,20 @@
 import { describe, expect, it } from "vitest";
 import type { Entry } from "../api/types";
-import { formatDuration, lockedMessage, normaliseClasses, policySummary, safeHttpUrl } from "./format";
+import { entryPolicySummary, formatDuration, KIND_INFO, KIND_TOOLTIP, lockedMessage, normaliseClasses, policySummary, safeHttpUrl } from "./format";
 import { filterEntries } from "./search";
 
 describe("format helpers", () => {
   it("summarises a policy", () => expect(policySummary({ length: 32, classes: "luds" }, 207.7)).toBe("32 chars · luds · 208 bits"));
+  it("shows the policy only for generated entries", () => {
+    expect(entryPolicySummary({ kind: "GENERATED", policy: { length: 20, classes: "lud" }, entropyBits: 118.2 })).toBe("20 chars · lud · 118 bits");
+    expect(entryPolicySummary({ kind: "STORED", policy: null, entropyBits: null })).toBeNull();
+  });
+  it("explains both entry kinds", () => {
+    expect(KIND_INFO.STORED.label).toBe("saved");
+    expect(KIND_INFO.GENERATED.label).toBe("generated");
+    expect(KIND_TOOLTIP).toContain("saved encrypted in the vault");
+    expect(KIND_TOOLTIP).toContain("never saved");
+  });
   it("normalises class order", () => expect(normaliseClasses(["s", "l", "d"])).toBe("lds"));
   it("formats the lock message", () => {
     expect(lockedMessage(600)).toBe("Locked (inactive for 10 minutes)");
@@ -28,6 +38,7 @@ describe("filterEntries", () => {
     url,
     username,
     notes,
+    kind: "GENERATED",
     token: "spm1:x",
     policy: { length: 32, classes: "luds" },
     entropyBits: 200,

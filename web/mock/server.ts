@@ -1,0 +1,311 @@
+import { entropyBits } from "./entropy.ts";
+import { parseSecretFrame } from "../src/lib/secretFrame.ts";
+import { parseUnlockFrame } from "../src/lib/unlockFrame.ts";
+import { DEV_KEY_FILE, HttpError, newKeyFileText, validatePolicy } from "./vault.ts";
+import { VaultDirectory } from "./vaults.ts";
+
+export const BODY_LIMIT = 64 * 1024;
+export const CSV_LIMIT = 5 * 1024 * 1024;
+export const SAMPLE_MASTER = "correct horse battery staple";
+
+export interface MockRequest {
+  method: string;
+  /** Path plus query, e.g. "/api/import/csv?mode=preview". */
+  url: string;
+  headers: Record<string, string | undefined>;
+  body: Buffer;
+}
+
+export interface MockResponse {
+  status: number;
+  headers: Record<string, string>;
+  body: string;
+}
+
+export interface MockOptions {
+  token?: string;
+  idleLockSeconds?: number;
+  /** State of the vault "vault". */
+  initial?: "unlocked" | "locked" | "uninitialized";
+  /** "required" | "preloaded": "vault" is protected with DEV_KEY_FILE. */
+  keyFile?: "required" | "preloaded" | "";
+  /** Simulated server latency (Argon2id etc.); tests pass a no-op. */
+  delay?: (ms: number) => Promise<void>;
+  now?: () => number;
+}
+
+/** True when the request is a route the mock answers (everything under /api). */
+export const isApiPath = (pathname: string): boolean => pathname === "/api" || pathname.startsWith("/api/");
+
+/**
+ * In-memory implementation of docs/API.md, independent of any HTTP server: the Vite
+ * dev plugin and the component tests both drive it.
+ *
+ * Vaults: "vault" (see options), "work" (locked, key file DEV_KEY_FILE), "busy"
+ * (always VAULT_IN_USE), "unfinished" (rename/delete: 409 UNFINISHED_TRANSACTION).
+ * Tokens this vault never made answer 400 MASTER_REQUIRED.
+ */
+export class MockServer {
+  readonly token: string;
+  readonly dir: VaultDirectory;
+  /** After /api/quit the "server" is gone: the adapters simulate a refused connection. */
+  quit = false;
+  /** Counts POST /api/ping, for tests and the dev log. */
+  pings = 0;
+  private lastRequest: number;
+  private readonly delay: (ms: number) => Promise<void>;
+  private readonly now: () => number;
+
+  constructor(options: MockOptions = {}) {
+    this.token = options.token ?? "dev";
+    this.delay = options.delay ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+    this.now = options.now ?? (() => Date.now());
+    const idle = options.idleLockSeconds ?? 600;
+    this.dir = new VaultDirectory(Number.isFinite(idle) && idle > 0 ? idle : 600, 12);
+    const keyFileMode = options.keyFile ?? "";
+    const withKeyFile = keyFileMode === "required" || keyFileMode === "preloaded";
+    const initial = options.initial ?? (withKeyFile ? "locked" : "unlocked");
+    if (initial === "locked" || initial === "unlocked") {
+      this.dir.current.seed(SAMPLE_MASTER, initial === "unlocked");
+      if (withKeyFile) this.dir.current.setSeedKeyFile(DEV_KEY_FILE, keyFileMode === "preloaded");
+    }
+    const work = this.dir.make();
+    work.seed(SAMPLE_MASTER, false);
+    work.setSeedKeyFile(DEV_KEY_FILE, false);
+    this.dir.add("work", work);
+    const busy = this.dir.make();
+    busy.seed(SAMPLE_MASTER, false);
+    this.dir.add("busy", busy);
+    const unfinished = this.dir.make();
+    unfinished.seed(SAMPLE_MASTER, false);
+    this.dir.add("unfinished", unfinished);
+    this.lastRequest = this.now();
+  }
+
+  bodyLimit(method: string, pathname: string): number {
+    return method === "POST" && pathname === "/api/import/csv" ? CSV_LIMIT : BODY_LIMIT;
+  }
+
+  async handle(req: MockRequest): Promise<MockResponse> {
+    try {
+      return await this.route(req);
+    } catch (err) {
+      if (err instanceof HttpError) return error(err.status, err.message, err.reason);
+      throw err;
+    } finally {
+      req.body.fill(0);
+    }
+  }
+
+  private async route(req: MockRequest): Promise<MockResponse> {
+    const url = new URL(req.url, "http://mock.invalid");
+    const method = req.method;
+    if (method === "OPTIONS") return error(403, "forbidden");
+    if (req.headers.authorization !== `Bearer ${this.token}`) return error(403, "missing or invalid token");
+
+    const dir = this.dir;
+    const vault = dir.current;
+    // Auto-lock after idleLockSeconds without API requests; every request (ping included) is activity.
+    const now = this.now();
+    if (now - this.lastRequest > vault.idleLockSeconds * 1000) vault.lock();
+    this.lastRequest = now;
+
+    const path = url.pathname;
+    const route = `${method} ${path}`;
+    const body = req.body;
+    checkContentType(route, req.headers["content-type"], body.length);
+
+    if (route === "GET /api/state") return json(200, dir.info());
+    if (route === "GET /api/vaults") return json(200, dir.list());
+    if (route === "POST /api/vaults/open") {
+      dir.open(parseJson(body));
+      return empty();
+    }
+    if (route === "POST /api/vaults") {
+      dir.create(parseJson(body));
+      return empty();
+    }
+    if (route === "POST /api/vaults/rename") {
+      dir.rename(parseJson(body));
+      return empty();
+    }
+    if (route === "POST /api/vaults/delete") return json(200, { trashedTo: dir.delete(parseJson(body)) });
+    if (route === "POST /api/vaults/backup") {
+      await this.delay(400);
+      return json(200, { file: dir.backup(parseJson(body)) });
+    }
+    if (route === "POST /api/vault/master") {
+      vault.requireUnlocked();
+      const [keyFile, current, next] = frameFields(body, 3);
+      const strings = [ascii(keyFile!), utf8(current!), utf8(next!)] as const;
+      await this.delay(3000); // two Argon2id runs
+      vault.changeMaster(...strings);
+      return empty();
+    }
+    if (route === "POST /api/vault" || route === "POST /api/unlock") {
+      let frame;
+      try {
+        frame = parseUnlockFrame(body);
+      } catch {
+        throw new HttpError(400, "invalid unlock body");
+      }
+      const keyFile = ascii(frame.keyFile);
+      const master = utf8(frame.passphrase);
+      await this.delay(route === "POST /api/vault" ? 1500 : 1000);
+      if (route === "POST /api/vault") vault.createVault(master, keyFile);
+      else vault.unlock(master, keyFile);
+      return empty();
+    }
+    if (route === "POST /api/keyfile/new") return text(200, newKeyFileText());
+    if (route === "PUT /api/vault/keyfile") {
+      vault.requireUnlocked();
+      const [keyFile, master] = frameFields(body, 2);
+      const keyText = ascii(keyFile!).trim();
+      const pass = utf8(master!);
+      await this.delay(1500); // re-encryption needs the master key derivation
+      vault.protectWithKeyFile(keyText, pass);
+      return empty();
+    }
+    if (route === "DELETE /api/vault/keyfile") {
+      vault.requireUnlocked();
+      const [master] = frameFields(body, 1);
+      const pass = utf8(master!);
+      await this.delay(1500);
+      vault.removeKeyFile(pass);
+      return empty();
+    }
+    if (route === "POST /api/lock") {
+      vault.lock();
+      return empty();
+    }
+    if (route === "POST /api/ping") {
+      this.pings++;
+      return empty();
+    }
+    if (route === "POST /api/quit") {
+      this.quit = true;
+      return empty();
+    }
+    if (route === "POST /api/policy") {
+      const policy = validatePolicy(parseJson(body));
+      const bits = entropyBits(policy.length, policy.classes);
+      return json(200, { entropyBits: round1(bits), groverBits: round1(bits / 2), recommended: bits >= 128 });
+    }
+    if (route === "GET /api/entries") return json(200, vault.list().map(roundEntry));
+    if (route === "POST /api/entries") return json(201, roundEntry(vault.create(parseJson(body))));
+    if (route === "POST /api/entries/import") return json(201, roundEntry(vault.importToken(parseJson(body))));
+    if (route === "POST /api/entries/import-with-master") {
+      const [fields, master] = frameFields(body, 2);
+      const parsed = parseJson(Buffer.from(fields!));
+      const pass = utf8(master!);
+      await this.delay(1000); // derives the key of the foreign token
+      return json(201, roundEntry(vault.importTokenWithMaster(parsed, pass)));
+    }
+    if (route === "POST /api/entries/stored") {
+      const [fields, password] = frameFields(body, 2);
+      const parsed = parseJson(Buffer.from(fields!));
+      return json(201, roundEntry(vault.createStored(parsed, utf8(password!))));
+    }
+    if (route === "POST /api/import/csv") {
+      const mode = url.searchParams.get("mode");
+      const duplicates = url.searchParams.get("duplicates") ?? "skip";
+      if (mode !== "preview" && mode !== "import") throw new HttpError(400, "mode must be preview or import");
+      if (duplicates !== "skip" && duplicates !== "add") throw new HttpError(400, "duplicates must be skip or add");
+      await this.delay(mode === "import" ? 800 : 300);
+      return json(200, vault.csv(body, mode, duplicates));
+    }
+
+    const m = /^\/api\/entries\/([^/]+)(\/rotate|\/password)?$/.exec(path);
+    if (m) {
+      const id = decodeURIComponent(m[1]!);
+      const sub = m[2] ?? "";
+      if (method === "PUT" && sub === "") return json(200, roundEntry(vault.update(id, parseJson(body))));
+      if (method === "DELETE" && sub === "") {
+        vault.remove(id);
+        return empty();
+      }
+      if (method === "POST" && sub === "/rotate") return json(200, roundEntry(vault.rotate(id, parseJson(body))));
+      if (method === "PUT" && sub === "/password") return json(200, roundEntry(vault.changePassword(id, utf8(body))));
+      if (method === "POST" && sub === "/password") {
+        return text(200, vault.password(id, url.searchParams.get("history")));
+      }
+    }
+    return error(404, "not found");
+  }
+}
+
+/** Every JSON body is an object; `null` (or any other non-object) is a 400 like on the server. */
+function parseJson(body: Uint8Array): unknown {
+  let value: unknown;
+  try {
+    value = JSON.parse(utf8(body));
+  } catch {
+    throw new HttpError(400, "invalid JSON");
+  }
+  if (typeof value !== "object" || value === null || Array.isArray(value)) throw new HttpError(400, "JSON object expected");
+  return value;
+}
+
+function frameFields(body: Uint8Array, n: number): Uint8Array[] {
+  try {
+    return parseSecretFrame(body, n);
+  } catch {
+    throw new HttpError(400, "Malformed request");
+  }
+}
+
+const utf8 = (b: Uint8Array): string => Buffer.from(b).toString("utf8");
+const ascii = (b: Uint8Array): string => Buffer.from(b).toString("ascii");
+
+const round1 = (v: number): number => Math.round(v * 10) / 10;
+
+function roundEntry<T extends { entropyBits: number | null }>(e: T): T {
+  return { ...e, entropyBits: e.entropyBits === null ? null : round1(e.entropyBits) };
+}
+
+const SECURITY_HEADERS: Record<string, string> = {
+  "Cache-Control": "no-store",
+  "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "no-referrer",
+  "Cross-Origin-Opener-Policy": "same-origin",
+  "Cross-Origin-Resource-Policy": "same-origin",
+};
+
+function json(status: number, value: unknown): MockResponse {
+  return { status, headers: { ...SECURITY_HEADERS, "Content-Type": "application/json" }, body: JSON.stringify(value) };
+}
+
+function text(status: number, value: string): MockResponse {
+  return { status, headers: { ...SECURITY_HEADERS, "Content-Type": "text/plain; charset=utf-8" }, body: value };
+}
+
+function empty(): MockResponse {
+  return { status: 204, headers: { ...SECURITY_HEADERS }, body: "" };
+}
+
+export function error(status: number, message: string, reason: string | null = null): MockResponse {
+  return json(status, reason === null ? { error: message } : { error: message, reason });
+}
+
+const OCTET_ROUTES = new Set([
+  "POST /api/vault",
+  "POST /api/unlock",
+  "PUT /api/vault/keyfile",
+  "DELETE /api/vault/keyfile",
+  "POST /api/vault/master",
+  "POST /api/entries/stored",
+  "POST /api/entries/import-with-master",
+  "POST /api/import/csv",
+]);
+
+const isOctetRoute = (route: string): boolean => OCTET_ROUTES.has(route) || /^PUT \/api\/entries\/[^/]+\/password$/.test(route);
+
+/** 415 like the real server: octet-stream for secrets, JSON for JSON endpoints with a body. */
+function checkContentType(route: string, header: string | undefined, bodyLength: number): void {
+  const type = (header ?? "").split(";")[0]!.trim().toLowerCase();
+  if (isOctetRoute(route)) {
+    if (type !== "application/octet-stream") throw new HttpError(415, "expected application/octet-stream");
+  } else if (bodyLength > 0 && type !== "application/json") {
+    throw new HttpError(415, "expected application/json");
+  }
+}

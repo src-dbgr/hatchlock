@@ -17,10 +17,16 @@ final class Prompts {
 
     /** Asks twice, compares, checks the minimum length. Both inputs are wiped. */
     static Secret newMaster(Terminal terminal) {
-        char[] first = terminal.readSecret("Master passphrase:");
-        char[] second = terminal.readSecret("Repeat master passphrase:");
+        return newMaster(terminal, "Master passphrase:", "Repeat master passphrase:");
+    }
+
+    /** Like {@link #newMaster(Terminal)} with other prompts (e.g. for changing the master). */
+    static Secret newMaster(Terminal terminal, String prompt, String repeatPrompt) {
+        char[] first = terminal.readSecret(prompt);
+        char[] second = null;
         try {
-            if (!Arrays.equals(first, second)) {
+            second = terminal.readSecret(repeatPrompt);
+            if (!sameChars(first, second)) {
                 throw new IllegalArgumentException("The passphrases do not match.");
             }
             Secret master = Secret.fromPassphrase(first);
@@ -33,12 +39,58 @@ final class Prompts {
             return master;
         } finally {
             Arrays.fill(first, '\0');
-            Arrays.fill(second, '\0');
+            if (second != null) {
+                Arrays.fill(second, '\0');
+            }
         }
     }
 
     static Secret master(Terminal terminal) {
-        return Secret.fromPassphrase(terminal.readSecret("Master passphrase:"));
+        return master(terminal, "Master passphrase:");
+    }
+
+    static Secret master(Terminal terminal, String prompt) {
+        return Secret.fromPassphrase(terminal.readSecret(prompt));
+    }
+
+    /**
+     * Asks twice for a password chosen elsewhere (a stored password), exactly as typed.
+     * The caller wipes the returned array; the second input is wiped here.
+     */
+    static char[] newStoredPassword(Terminal terminal) {
+        char[] first = terminal.readSecret("Password:");
+        char[] second = null;
+        boolean done = false;
+        try {
+            second = terminal.readSecret("Repeat password:");
+            if (!sameChars(first, second)) {
+                throw new IllegalArgumentException("The passwords do not match.");
+            }
+            if (first.length == 0) {
+                throw new IllegalArgumentException("The password must not be empty.");
+            }
+            done = true;
+            return first;
+        } finally {
+            if (!done) {
+                Arrays.fill(first, '\0');
+            }
+            if (second != null) {
+                Arrays.fill(second, '\0');
+            }
+        }
+    }
+
+    /** Compares two secrets in a time that depends only on their lengths. */
+    static boolean sameChars(char[] a, char[] b) {
+        int difference = a.length ^ b.length;
+        int length = Math.max(a.length, b.length);
+        for (int i = 0; i < length; i++) {
+            int x = i < a.length ? a[i] : 0;
+            int y = i < b.length ? b[i] : 0;
+            difference |= x ^ y;
+        }
+        return difference == 0;
     }
 
     static void showStrength(Terminal terminal, PasswordPolicy policy) {

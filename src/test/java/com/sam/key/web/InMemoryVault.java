@@ -8,8 +8,13 @@ import com.sam.key.crypto.Secret;
 import com.sam.key.password.Password;
 import com.sam.key.password.PasswordPolicy;
 import com.sam.key.token.Token;
+import com.sam.key.vault.AccountKey;
+import com.sam.key.vault.DuplicateMode;
 import com.sam.key.vault.Entry;
+import com.sam.key.vault.ImportOutcome;
+import com.sam.key.vault.NoKeyFileException;
 import com.sam.key.vault.EntryDraft;
+import com.sam.key.vault.ImportItem;
 import com.sam.key.vault.KeyFileRequiredException;
 import com.sam.key.vault.VaultService;
 import com.sam.key.vault.WrongKeyFileException;
@@ -89,18 +94,26 @@ final class InMemoryVault implements VaultService {
     }
 
     @Override
-    public synchronized void enableKeyFile(KeyFile keyFile) {
+    public synchronized void enableKeyFile(KeyFile keyFile, Secret currentMaster) throws WrongMasterException {
         requireUnlocked();
+        requireMaster(currentMaster);
         keyFileId = keyFile.id();
     }
 
     @Override
-    public synchronized void disableKeyFile() {
+    public synchronized void disableKeyFile(Secret currentMaster) throws WrongMasterException {
         requireUnlocked();
         if (keyFileId == null) {
-            throw new IllegalStateException("The vault has no key file");
+            throw new NoKeyFileException();
         }
+        requireMaster(currentMaster);
         keyFileId = null;
+    }
+
+    private void requireMaster(Secret master) throws WrongMasterException {
+        if (!Arrays.equals(masterBytes, master.bytes())) {
+            throw new WrongMasterException();
+        }
     }
 
     @Override
@@ -144,8 +157,8 @@ final class InMemoryVault implements VaultService {
     @Override
     public synchronized Entry rotate(UUID id, PasswordPolicy policy) {
         Entry old = find(id);
-        List<Token> history = new ArrayList<>();
-        history.add(old.token());
+        List<Entry.Previous> history = new ArrayList<>();
+        history.add(Entry.Previous.of(old.token()));
         history.addAll(old.history());
         Entry entry = new Entry(id, old.draft(), newToken(policy),
                 history.subList(0, Math.min(Entry.MAX_HISTORY, history.size())), old.created(), Instant.now());
@@ -166,11 +179,45 @@ final class InMemoryVault implements VaultService {
 
     @Override
     public synchronized Password previousPassword(UUID id, int index) {
-        List<Token> history = find(id).history();
+        List<Entry.Previous> history = find(id).history();
         if (index >= history.size()) {
             throw new IndexOutOfBoundsException("no such previous password"); // like SqliteVault
         }
-        return manager.derive(unlockedMaster, history.get(index));
+        return manager.derive(unlockedMaster, history.get(index).token());
+    }
+
+    // not used by the web layer yet
+
+    @Override
+    public void changeMaster(Secret currentMaster, Secret newMaster, KeyFile keyFile) {
+        throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public synchronized List<Entry> duplicatesOf(String site, String username) {
+        requireUnlocked();
+        AccountKey account = AccountKey.of(site, username);
+        return entries.values().stream().filter(e -> AccountKey.of(e.draft()).equals(account)).toList();
+    }
+
+    @Override
+    public Entry addStored(EntryDraft draft, char[] password) {
+        throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public ImportOutcome importAll(List<ImportItem> items, DuplicateMode mode) {
+        throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public Entry importToken(EntryDraft draft, Token token, Secret master) {
+        return importToken(draft, token);
+    }
+
+    @Override
+    public Entry setStoredPassword(UUID id, char[] password) {
+        throw new UnsupportedOperationException();
     }
 
     private Token newToken(PasswordPolicy policy) {

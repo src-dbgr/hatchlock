@@ -13,6 +13,8 @@ interface TextFieldProps {
   inputMode?: "text" | "url";
   autoFocus?: boolean;
   invalid?: boolean;
+  /** Shows the remaining characters below the field. */
+  counter?: boolean;
 }
 
 export function TextField({
@@ -28,9 +30,14 @@ export function TextField({
   inputMode = "text",
   autoFocus = false,
   invalid = false,
+  counter = false,
 }: TextFieldProps) {
   const id = useId();
   const hintId = useId();
+  const counterId = useId();
+  // Same unit as the maxLength attribute (UTF-16 code units), so 0 left is exactly where typing stops.
+  const remaining = maxLength - value.length;
+  const describedBy = [hint ? hintId : null, counter ? counterId : null].filter((x) => x !== null).join(" ") || undefined;
   const common = {
     id,
     value,
@@ -38,7 +45,7 @@ export function TextField({
     required,
     placeholder,
     className: `input${mono ? " input-mono" : ""}`,
-    "aria-describedby": hint ? hintId : undefined,
+    "aria-describedby": describedBy,
     "aria-invalid": invalid || undefined,
     "data-autofocus": autoFocus || undefined,
     autoComplete: "off",
@@ -58,6 +65,11 @@ export function TextField({
       {hint ? (
         <p id={hintId} className="field-hint">
           {hint}
+        </p>
+      ) : null}
+      {counter ? (
+        <p id={counterId} className={`field-hint field-counter${remaining <= maxLength / 10 ? " is-low" : ""}`}>
+          {remaining === 1 ? "1 character left" : `${remaining.toLocaleString()} characters left`}
         </p>
       ) : null}
     </div>

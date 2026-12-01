@@ -3,19 +3,23 @@ import { api } from "../api/client";
 import type { Entry } from "../api/types";
 import { Brand } from "../components/Brand";
 import { ConfirmDialog } from "../components/Dialog";
-import { AddEntryDialog, EditEntryDialog, ImportDialog, RotateDialog } from "../components/EntryDialogs";
+import { CsvImportDialog } from "../components/CsvImportDialog";
+import { AddEntryDialog, ChangePasswordDialog, EditEntryDialog, ImportDialog, RotateDialog } from "../components/EntryDialogs";
 import { EntryCard, type EntryAction } from "../components/EntryCard";
 import { ImportIcon, KeyIcon, LockIcon, PlusIcon, PowerIcon, SearchIcon, ShieldIcon } from "../components/Icons";
+import { MenuButton } from "../components/MenuButton";
 import { SecurityDialog } from "../components/SecurityDialog";
 import { VaultSwitcher } from "../components/VaultSwitcher";
 import { useApp } from "../context";
 import { formatDuration } from "../lib/format";
 import { compareEntries, filterEntries } from "../lib/search";
 import { useIdleTimeout } from "../lib/useIdleTimeout";
+import { useKeepAlive } from "../lib/useKeepAlive";
 
 type DialogState =
   | { kind: "add" }
   | { kind: "import" }
+  | { kind: "csv" }
   | { kind: "quit" }
   | { kind: "security" }
   | { kind: EntryAction; entry: Entry }
@@ -28,6 +32,9 @@ export function Vault() {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [dialog, setDialog] = useState<DialogState>(null);
   const searchRef = useRef<HTMLInputElement>(null);
+
+  const [loadCount, setLoadCount] = useState(0);
+  const reloadEntries = () => setLoadCount((n) => n + 1);
 
   useEffect(() => {
     let cancelled = false;
@@ -42,17 +49,29 @@ export function Vault() {
     return () => {
       cancelled = true;
     };
-  }, [handleError]);
+  }, [handleError, loadCount]);
 
   useIdleTimeout(
     info.idleLockSeconds,
     useCallback(() => void lock("idle"), [lock]),
   );
 
+  // Keep-alive: while the user is active in this tab, tell the server (at most once a
+  // minute), so its idle lock fires only when the user is really idle.
+  useKeepAlive(
+    useCallback(() => {
+      api.ping().catch((err: unknown) => handleError(err));
+    }, [handleError]),
+  );
+
+  // Pending "scroll to the saved entry" timer; cleared on unmount.
+  const scrollTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(scrollTimer.current), []);
+
   // "/" focuses the search field (unless typing somewhere already).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
+      const target = e.target instanceof Element ? e.target : null;
       const typing = target?.closest("input, textarea, select, [contenteditable], dialog") != null;
       if (e.key === "/" && !typing && !e.metaKey && !e.ctrlKey && !e.altKey) {
         e.preventDefault();
@@ -76,7 +95,11 @@ export function Vault() {
     setExpandedId(entry.id);
     setDialog(null);
     notify(message, "success");
-    window.setTimeout(() => document.getElementById(`entry-${entry.id}`)?.scrollIntoView({ block: "nearest", behavior: "smooth" }), 50);
+    window.clearTimeout(scrollTimer.current);
+    scrollTimer.current = window.setTimeout(
+      () => document.getElementById(`entry-${entry.id}`)?.scrollIntoView?.({ block: "nearest", behavior: "smooth" }),
+      50,
+    );
   };
 
   const remove = async (entry: Entry) => {
@@ -119,9 +142,18 @@ export function Vault() {
             Passwords {entries !== null ? <span className="count">{total}</span> : null}
           </h1>
           <div className="vault-head-actions">
-            <button type="button" className="button" onClick={() => setDialog({ kind: "import" })}>
-              <ImportIcon /> Import token
-            </button>
+            <MenuButton
+              name="Import"
+              label={
+                <>
+                  <ImportIcon /> Import
+                </>
+              }
+              items={[
+                { label: "Import from CSV…", onSelect: () => setDialog({ kind: "csv" }) },
+                { label: "Import token…", onSelect: () => setDialog({ kind: "import" }) },
+              ]}
+            />
             <button type="button" className="button button-primary" onClick={() => setDialog({ kind: "add" })}>
               <PlusIcon /> New entry
             </button>
@@ -161,7 +193,11 @@ export function Vault() {
             ))}
           </ul>
         ) : total === 0 ? (
-          <EmptyState onAdd={() => setDialog({ kind: "add" })} onImport={() => setDialog({ kind: "import" })} />
+          <EmptyState
+            onAdd={() => setDialog({ kind: "add" })}
+            onImportCsv={() => setDialog({ kind: "csv" })}
+            onImport={() => setDialog({ kind: "import" })}
+          />
         ) : visible.length === 0 ? (
           <p className="no-results" role="status">
             No entries match “{query.trim()}”.
@@ -192,31 +228,64 @@ export function Vault() {
         Locks after {formatDuration(info.idleLockSeconds)} without activity · Copied passwords are cleared from the clipboard after 20 s
       </footer>
 
-      {dialog?.kind === "add" ? <AddEntryDialog onClose={closeDialog} onSaved={saved("Entry created.")} /> : null}
+      {dialog?.kind === "add" ? <AddEntryDialog entries={entries ?? []} onClose={closeDialog} onSaved={saved("Entry created.")} /> : null}
       {dialog?.kind === "import" ? <ImportDialog onClose={closeDialog} onSaved={saved("Token imported.")} /> : null}
+      {dialog?.kind === "csv" ? (
+        <CsvImportDialog
+          onClose={closeDialog}
+          onImported={() => {
+            setDialog(null);
+            reloadEntries();
+          }}
+        />
+      ) : null}
+      {dialog?.kind === "changePassword" ? (
+        <ChangePasswordDialog
+          entry={dialog.entry}
+          onClose={closeDialog}
+          onSaved={saved("Saved password changed. The old one is now Previous password 1.")}
+        />
+      ) : null}
       {dialog?.kind === "edit" ? <EditEntryDialog entry={dialog.entry} onClose={closeDialog} onSaved={saved("Entry saved.")} /> : null}
       {dialog?.kind === "rotate" ? (
-        <RotateDialog entry={dialog.entry} onClose={closeDialog} onSaved={saved("New password created. The old one is under Previous passwords.")} />
+        <RotateDialog
+          entry={dialog.entry}
+          onClose={closeDialog}
+          onSaved={saved(
+            dialog.entry.kind === "STORED"
+              ? "The entry now has a generated password. The saved one is now Previous password 1."
+              : "New password created. The old one is now Previous password 1.",
+          )}
+        />
       ) : null}
       {dialog?.kind === "delete" ? (
         <ConfirmDialog title={`Delete ${dialog.entry.site}?`} confirmLabel="Delete" tone="danger" onClose={closeDialog} onConfirm={() => remove(dialog.entry)}>
-          <p>
-            The entry and its token are removed from the vault, including {dialog.entry.historyCount > 0 ? "all previous passwords" : "its password"}.
-            Without the token, the password cannot be derived again – copy the token first if you might still need it.
-          </p>
+          {dialog.entry.kind === "STORED" ? (
+            <p>
+              The entry and its saved password
+              {dialog.entry.historyCount > 0 ? " (and its previous passwords)" : ""} are removed from the vault. This cannot be
+              undone.
+            </p>
+          ) : (
+            <p>
+              The entry and its token{dialog.entry.historyCount > 0 ? " (and its previous passwords)" : ""} are removed from
+              the vault. Without the token the password cannot be created again, so copy the token first if you might still
+              need it.
+            </p>
+          )}
         </ConfirmDialog>
       ) : null}
       {dialog?.kind === "security" ? <SecurityDialog onClose={closeDialog} /> : null}
       {dialog?.kind === "quit" ? (
         <ConfirmDialog title="Quit the app?" confirmLabel="Quit" onClose={closeDialog} onConfirm={quit}>
-          <p>The local server stops and the vault is locked. To use it again, start the app from the command line.</p>
+          <p>The app stops and locks the vault. To use it again, start the app again.</p>
         </ConfirmDialog>
       ) : null}
     </div>
   );
 }
 
-function EmptyState({ onAdd, onImport }: { onAdd: () => void; onImport: () => void }) {
+function EmptyState({ onAdd, onImportCsv, onImport }: { onAdd: () => void; onImportCsv: () => void; onImport: () => void }) {
   return (
     <section className="empty card" aria-labelledby="empty-title">
       <div className="empty-icon">
@@ -224,12 +293,15 @@ function EmptyState({ onAdd, onImport }: { onAdd: () => void; onImport: () => vo
       </div>
       <h2 id="empty-title">No entries yet</h2>
       <p className="muted">
-        Create an entry for each website. The vault stores only a token and the site details – the password is derived
-        from your master passphrase whenever you need it.
+        Create an entry for each website. Generated passwords are generated from the vault's key and the entry's token
+        whenever you need them – the vault stores only the token. Passwords you already use can be saved or imported from a CSV export.
       </p>
       <div className="empty-actions">
         <button type="button" className="button button-primary" onClick={onAdd}>
           <PlusIcon /> New entry
+        </button>
+        <button type="button" className="button" onClick={onImportCsv}>
+          <ImportIcon /> Import from CSV
         </button>
         <button type="button" className="button" onClick={onImport}>
           <ImportIcon /> Import token

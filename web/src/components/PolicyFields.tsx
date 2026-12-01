@@ -77,7 +77,7 @@ export function PolicyFields({ policy, onChange, disabled }: { policy: Policy; o
 
   return (
     <fieldset className="policy" disabled={disabled}>
-      <legend>Password</legend>
+      <legend>Password rules</legend>
       <div className="field">
         <label htmlFor={lengthId}>Length</label>
         <div className="length-row">

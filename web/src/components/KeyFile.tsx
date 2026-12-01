@@ -4,7 +4,8 @@ import { useApp } from "../context";
 import { downloadText } from "../lib/download";
 import { CopyIcon, ImportIcon } from "./Icons";
 
-export const KEY_FILE_NAME = "seed-perm.key";
+/** Download name of a vault's key file: `<vault name>.key`. */
+export const keyFileName = (vaultName: string): string => `${vaultName}.key`;
 
 /** Short explanation plus an expandable "Learn more". Shared by the create screen and the Security dialog. */
 export function KeyFileExplainer() {
@@ -42,7 +43,10 @@ interface KeyFileSetupProps {
  * The text lives only while this component is mounted.
  */
 export function KeyFileSetup({ onReady, disabled = false }: KeyFileSetupProps) {
-  const { clipboard, notify, handleError } = useApp();
+  const { info, clipboard, notify, handleError } = useApp();
+  const fileName = keyFileName(info.vault.name);
+  const fileNameRef = useRef(fileName);
+  fileNameRef.current = fileName;
   const [keyText, setKeyText] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const checkId = useId();
@@ -56,7 +60,7 @@ export function KeyFileSetup({ onReady, disabled = false }: KeyFileSetupProps) {
       (text) => {
         if (cancelled) return;
         setKeyText(text);
-        downloadText(KEY_FILE_NAME, text);
+        downloadText(fileNameRef.current, text);
       },
       (err: unknown) => {
         if (!cancelled) handleError(err);
@@ -92,7 +96,7 @@ export function KeyFileSetup({ onReady, disabled = false }: KeyFileSetupProps) {
   return (
     <div className="keyfile-setup">
       <p className="small">
-        Your browser is saving <strong className="mono">{KEY_FILE_NAME}</strong>. Store it on a USB stick and keep a
+        Your browser is saving <strong className="mono">{fileName}</strong>. Store it on a USB stick and keep a
         backup – for example this key text on paper.
       </p>
       <div className="keyfile-text">
@@ -106,7 +110,7 @@ export function KeyFileSetup({ onReady, disabled = false }: KeyFileSetupProps) {
           <button
             type="button"
             className="button button-sm"
-            onClick={() => downloadText(KEY_FILE_NAME, keyText)}
+            onClick={() => downloadText(fileName, keyText)}
             disabled={disabled}
           >
             <ImportIcon /> Download again

@@ -10,7 +10,11 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.Arrays;
+import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
+
+import static java.nio.charset.StandardCharsets.US_ASCII;
 
 /**
  * Small helpers for reading requests and writing responses with the security headers
@@ -19,6 +23,21 @@ import java.util.Map;
 final class Http {
 
     static final int MAX_BODY_BYTES = 64 * 1024;
+
+    /**
+     * Most bytes of an unread request body that are discarded before an early answer to an
+     * authenticated request; a body larger than the largest accepted one (the CSV import) by
+     * more than this is cut off. Requests without a valid token never get anything discarded.
+     */
+    static final long MAX_DISCARDED_BYTES = 8L * 1024 * 1024;
+
+    /** Discarding stops after this time, also below {@link #MAX_DISCARDED_BYTES} (slow senders). */
+    static final long MAX_DISCARD_NANOS = TimeUnit.SECONDS.toNanos(2);
+
+    /** Exchange attribute set for requests with a valid session token (see {@link #endRequestBody}). */
+    static final String AUTHENTICATED = "spm.authenticated";
+
+    private static final byte[] FORBIDDEN_BODY = "{\"error\":\"Forbidden\"}".getBytes(US_ASCII);
 
     static final String CONTENT_SECURITY_POLICY = "default-src 'none'; script-src 'self'; style-src 'self'; "
             + "img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; "
@@ -45,18 +64,35 @@ final class Http {
      * Never more than {@link #MAX_BODY_BYTES}; intermediate buffers are wiped.
      */
     static byte[] readBody(HttpExchange exchange) throws IOException {
+        return readBody(exchange, MAX_BODY_BYTES);
+    }
+
+    /**
+     * Like {@link #readBody(HttpExchange)} with another limit, for the few endpoints that
+     * accept larger bodies (the CSV import). A declared {@code Content-Length} above the limit
+     * is rejected before anything is read; a known length is allocated once, which matters
+     * under the non-collecting Epsilon GC.
+     */
+    static byte[] readBody(HttpExchange exchange, int maxBytes) throws IOException {
+        long declared = declaredLength(exchange);
+        if (declared > maxBytes) {
+            throw new BodyTooLargeException();
+        }
         // Small start, grown on demand: under the non-collecting Epsilon GC every allocation counts
-        byte[] buffer = new byte[1024];
+        byte[] buffer = new byte[declared >= 0 ? (int) declared + 1 : 1024];
         int length = 0;
-        try (InputStream in = exchange.getRequestBody()) {
+        // Not closed here: after a too large body the rest must stay readable for
+        // endRequestBody, and the exchange closes the stream itself.
+        InputStream in = exchange.getRequestBody();
+        try {
             int read;
             while ((read = in.read(buffer, length, buffer.length - length)) != -1) {
                 length += read;
-                if (length > MAX_BODY_BYTES) {
+                if (length > maxBytes) {
                     throw new BodyTooLargeException();
                 }
                 if (length == buffer.length) {
-                    byte[] larger = Arrays.copyOf(buffer, Math.min(buffer.length * 4, MAX_BODY_BYTES + 1));
+                    byte[] larger = Arrays.copyOf(buffer, (int) Math.min(buffer.length * 4L, maxBytes + 1L));
                     Arrays.fill(buffer, (byte) 0);
                     buffer = larger;
                 }
@@ -67,14 +103,32 @@ final class Http {
         }
     }
 
+    /** The Content-Length header, -1 if absent or not a plain number. */
+    private static long declaredLength(HttpExchange exchange) {
+        String value = exchange.getRequestHeaders().getFirst("Content-Length");
+        if (value == null || value.isEmpty() || value.length() > 18 || !value.chars().allMatch(c -> c >= '0' && c <= '9')) {
+            return -1;
+        }
+        return Long.parseLong(value);
+    }
+
     static <T> T readJson(HttpExchange exchange, Class<T> type) throws IOException {
         requireContentType(exchange, "application/json");
-        byte[] body = readBody(exchange);
+        return parseJson(readBody(exchange), type);
+    }
+
+    /** Strict JSON from bytes (e.g. a field of a secret frame); the bytes are not modified. */
+    static <T> T parseJson(byte[] json, Class<T> type) {
+        T value;
         try {
-            return JSON.readValue(body, type);
+            value = JSON.readValue(json, type);
         } catch (IOException e) {
             throw new IllegalArgumentException("Invalid request body", e);
         }
+        if (value == null) { // the JSON literal null
+            throw new IllegalArgumentException("Invalid request body");
+        }
+        return value;
     }
 
     static void sendJson(HttpExchange exchange, int status, Object body) throws IOException {
@@ -91,6 +145,7 @@ final class Http {
     }
 
     static void sendNoContent(HttpExchange exchange) throws IOException {
+        endRequestBody(exchange);
         securityHeaders(exchange.getResponseHeaders());
         exchange.sendResponseHeaders(204, -1);
         exchange.close();
@@ -107,6 +162,7 @@ final class Http {
 
     /** Sends a body that is not secret and stays in use (e.g. a cached static file). */
     static void sendPublic(HttpExchange exchange, int status, String contentType, byte[] body) throws IOException {
+        endRequestBody(exchange);
         Headers headers = exchange.getResponseHeaders();
         securityHeaders(headers);
         headers.set("Content-Type", contentType);
@@ -120,12 +176,89 @@ final class Http {
     }
 
     /**
+     * Answers a request that the guard rejected (403) with as little work as possible: a
+     * constant body and {@code Connection: close}; the request body is never read, the
+     * connection is closed right after the answer.
+     */
+    static void reject(HttpExchange exchange) throws IOException {
+        Headers headers = exchange.getResponseHeaders();
+        securityHeaders(headers);
+        headers.set("Content-Type", "application/json; charset=utf-8");
+        headers.set("Connection", "close");
+        exchange.sendResponseHeaders(403, FORBIDDEN_BODY.length);
+        try (OutputStream out = exchange.getResponseBody()) {
+            out.write(FORBIDDEN_BODY);
+        }
+        exchange.close();
+    }
+
+    /**
+     * Answers a request beyond the rate limit: {@code 429} without a body and with
+     * {@code Connection: close}; nothing of the request is read. The answer matters: an
+     * exchange closed without one closes its connection behind the JDK server's back, which
+     * then keeps counting it against {@code jdk.httpserver.maxConnections} for good.
+     */
+    static void tooManyRequests(HttpExchange exchange) throws IOException {
+        Headers headers = exchange.getResponseHeaders();
+        securityHeaders(headers);
+        headers.set("Connection", "close");
+        exchange.sendResponseHeaders(429, -1);
+        exchange.close();
+    }
+
+    /**
+     * Runs before every response. If the handler has not read the request body to its end
+     * (an early answer such as 413, 415 or 423), the response carries
+     * {@code Connection: close}, so the client never sends its next request into the unread
+     * rest of this one, and the connection is closed after the response.
+     * <p>
+     * For an authenticated request the rest is read and discarded first (up to
+     * {@link #MAX_DISCARDED_BYTES} and {@link #MAX_DISCARD_NANOS}): closing a socket with
+     * unread data makes the operating system send a TCP reset, which can destroy the response
+     * before the client has read it (Linux). A request without a valid token gets no such
+     * courtesy: nothing of its body is read (that would pin a worker thread).
+     */
+    static void endRequestBody(HttpExchange exchange) {
+        if (exchange.getAttribute(AUTHENTICATED) == null && mayHaveBody(exchange)) {
+            exchange.getResponseHeaders().set("Connection", "close");
+            return;
+        }
+        InputStream in = exchange.getRequestBody();
+        try {
+            if (in.read() == -1) {
+                return; // read completely (or no body): the connection can be reused
+            }
+            exchange.getResponseHeaders().set("Connection", "close");
+            byte[] discard = new byte[8192];
+            long total = 1;
+            long deadline = System.nanoTime() + MAX_DISCARD_NANOS;
+            int read;
+            while (total <= MAX_DISCARDED_BYTES && System.nanoTime() - deadline < 0
+                    && (read = in.read(discard)) != -1) {
+                total += read;
+            }
+        } catch (IOException e) {
+            exchange.getResponseHeaders().set("Connection", "close"); // broken or closed stream
+        }
+    }
+
+    /**
+     * False if the request declares no body (no {@code Content-Length} or 0, not chunked):
+     * reading such a body ends at once, without waiting for the client.
+     */
+    private static boolean mayHaveBody(HttpExchange exchange) {
+        Headers headers = exchange.getRequestHeaders();
+        return headers.containsKey("Transfer-Encoding")
+                || headers.containsKey("Content-Length") && declaredLength(exchange) != 0;
+    }
+
+    /**
      * Rejects bodies of the wrong type with 415. Not a CSRF defence (the session token is),
      * but it keeps the API strict.
      */
     static void requireContentType(HttpExchange exchange, String expected) {
         String actual = exchange.getRequestHeaders().getFirst("Content-Type");
-        String mediaType = actual == null ? "" : actual.split(";", 2)[0].strip().toLowerCase(java.util.Locale.ROOT);
+        String mediaType = actual == null ? "" : actual.split(";", 2)[0].strip().toLowerCase(Locale.ROOT);
         if (!mediaType.equals(expected)) {
             throw new UnsupportedMediaTypeException(expected);
         }

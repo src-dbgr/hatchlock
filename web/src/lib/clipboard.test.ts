@@ -83,6 +83,68 @@ describe("createSecretClipboard", () => {
     expect(state.clipboard).toBe("later");
   });
 
+  it("a failed second copy keeps the first secret's clear", async () => {
+    const { env, state } = fakeEnv({ readable: false, focused: true });
+    const cb = createSecretClipboard(env);
+    await cb.copySecret("one");
+    await vi.advanceTimersByTimeAsync(5_000);
+    await expect(cb.copySecret(Promise.reject(new Error("423")))).rejects.toThrow("423");
+    expect(state.clipboard).toBe("one");
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(state.clipboard).toBe("");
+  });
+
+  it("an earlier timer never wipes a newer password (clipboard not readable)", async () => {
+    const { env, state } = fakeEnv({ readable: false, focused: true });
+    const cb = createSecretClipboard(env);
+    await cb.copySecret("one");
+    await vi.advanceTimersByTimeAsync(10_000);
+    await cb.copySecret("two");
+    await vi.advanceTimersByTimeAsync(10_000); // first copy's 20 s are over
+    expect(state.clipboard).toBe("two");
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(state.clipboard).toBe("");
+  });
+
+  it("overlapping copies: the write that completes last owns the clear", async () => {
+    const { env, state } = fakeEnv({ readable: true, focused: true });
+    const cb = createSecretClipboard(env);
+    let resolveSlow!: (v: string) => void;
+    const slow = cb.copySecret(new Promise<string>((r) => (resolveSlow = r)));
+    await cb.copySecret("fast");
+    expect(state.clipboard).toBe("fast");
+    await vi.advanceTimersByTimeAsync(5_000);
+    resolveSlow("slow");
+    await slow;
+    expect(state.clipboard).toBe("slow");
+    await vi.advanceTimersByTimeAsync(15_000); // fast's timer would fire now
+    expect(state.clipboard).toBe("slow");
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(state.clipboard).toBe("");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("flush during a pending copy clears as soon as the write completes", async () => {
+    const { env, state } = fakeEnv({ readable: true, focused: true });
+    const cb = createSecretClipboard(env);
+    let resolve!: (v: string) => void;
+    const copying = cb.copySecret(new Promise<string>((r) => (resolve = r)));
+    await cb.flush();
+    resolve("pw");
+    await copying;
+    expect(state.clipboard).toBe("");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("copying plain text cancels the clear, so the text stays", async () => {
+    const { env, state } = fakeEnv({ readable: false, focused: true });
+    const cb = createSecretClipboard(env);
+    await cb.copySecret("pw");
+    await cb.copyText("username");
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(state.clipboard).toBe("username");
+  });
+
   it("propagates a failed fetch and schedules nothing", async () => {
     const { env, state } = fakeEnv({ readable: true, focused: true });
     const cb = createSecretClipboard(env);

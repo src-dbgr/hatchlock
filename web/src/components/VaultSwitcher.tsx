@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useId, useImperativeHandle, useRef, useState, type KeyboardEvent, type Ref } from "react";
-import { api, vaultFailure, vaultFailureMessage } from "../api/client";
+import { api, isFatal, vaultFailure, vaultFailureMessage } from "../api/client";
 import type { VaultList } from "../api/types";
 import { useApp } from "../context";
 import { ConfirmDialog } from "./Dialog";
-import { CheckIcon, ChevronIcon, PlusIcon, VaultIcon } from "./Icons";
+import { CheckIcon, ChevronIcon, EditIcon, PlusIcon, VaultIcon } from "./Icons";
+import { ManageVaultsDialog } from "./ManageVaultsDialog";
 import { NewVaultDialog } from "./NewVaultDialog";
 
 export interface SwitcherHandle {
@@ -24,6 +25,7 @@ export function VaultSwitcher({ unlocked, ref }: VaultSwitcherProps) {
   const [list, setList] = useState<VaultList | null>(null);
   const [confirm, setConfirm] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
+  const [managing, setManaging] = useState(false);
   const [busy, setBusy] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
@@ -112,9 +114,11 @@ export function VaultSwitcher({ unlocked, ref }: VaultSwitcherProps) {
       setConfirm(null);
       const failure = vaultFailure(err);
       if (failure === null) handleError(err);
-      else {
-        notify(vaultFailureMessage(failure, name), "error");
-        if (failure === "noSuchVault") void api.listVaults().then(setList, () => undefined);
+      else notify(vaultFailureMessage(failure, name), "error");
+      // The server may have changed state before failing: re-read state and list.
+      if (!isFatal(err)) {
+        void api.listVaults().then(setList, () => undefined);
+        await reload();
       }
     } finally {
       setBusy(false);
@@ -197,6 +201,20 @@ export function VaultSwitcher({ unlocked, ref }: VaultSwitcherProps) {
                 <PlusIcon /> <span className="menu-item-label">New vault…</span>
               </button>
             </li>
+            <li role="none">
+              <button
+                type="button"
+                role="menuitem"
+                tabIndex={-1}
+                className="menu-item"
+                onClick={() => {
+                  close(true);
+                  setManaging(true);
+                }}
+              >
+                <EditIcon /> <span className="menu-item-label">Manage vaults…</span>
+              </button>
+            </li>
           </ul>
           {list ? (
             <p className="menu-foot" title={list.directory}>
@@ -216,6 +234,7 @@ export function VaultSwitcher({ unlocked, ref }: VaultSwitcherProps) {
           <p>This locks {current}.</p>
         </ConfirmDialog>
       ) : null}
+      {managing ? <ManageVaultsDialog unlocked={unlocked} onClose={() => setManaging(false)} /> : null}
       {creating ? (
         <NewVaultDialog
           existing={(list?.vaults ?? []).map((v) => v.name)}

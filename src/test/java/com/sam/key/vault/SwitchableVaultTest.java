@@ -101,7 +101,7 @@ class SwitchableVaultTest {
             // another instance (e.g. the command line) holds "work"
             try (SqliteVault other = SqliteVault.open(dir.resolve("work.db"), new FastTestKdf(), RANDOM)) {
                 assertNotNull(other);
-                assertThrows(VaultLock.VaultInUseException.class, () -> vaults.open("work"));
+                assertThrows(VaultInUseException.class, () -> vaults.open("work"));
                 assertEquals("vault", vaults.currentName(), "still on the previous vault");
                 assertEquals(VaultService.State.LOCKED, vaults.state());
             }
@@ -114,7 +114,7 @@ class SwitchableVaultTest {
     void theCurrentVaultIsLockedForOthersButTheOthersAreFree() {
         try (SwitchableVault vaults = vaults()) {
             vaults.create(master("private passphrase"));
-            assertThrows(VaultLock.VaultInUseException.class,
+            assertThrows(VaultInUseException.class,
                     () -> SqliteVault.open(dir.resolve("vault.db"), new FastTestKdf(), RANDOM));
             try (SqliteVault work = SqliteVault.open(dir.resolve("work.db"), new FastTestKdf(), RANDOM)) {
                 assertEquals(VaultService.State.UNINITIALIZED, work.state());
@@ -126,8 +126,8 @@ class SwitchableVaultTest {
     void invalidSwitchesAreRejected() {
         try (SwitchableVault vaults = vaults()) {
             vaults.create(master("private passphrase"));
-            assertThrows(NoSuchElementException.class, () -> vaults.open("missing"));
-            assertThrows(SwitchableVault.VaultExistsException.class, () -> vaults.openNew("vault"));
+            assertThrows(VaultNotFoundException.class, () -> vaults.open("missing"));
+            assertThrows(VaultExistsException.class, () -> vaults.openNew("vault"));
             assertThrows(IllegalArgumentException.class, () -> vaults.open("../etc"));
             assertEquals("vault", vaults.currentName());
         }

@@ -1,15 +1,23 @@
 package com.sam.key.cli;
 
 import com.sam.key.FastTestKdf;
+import com.sam.key.password.PasswordPolicy;
+import com.sam.key.crypto.Secret;
+import com.sam.key.vault.Entry;
+import com.sam.key.vault.EntryDraft;
 import com.sam.key.vault.SqliteVault;
+import com.sam.key.vault.VaultDirectory;
 import com.sam.key.vault.VaultService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.security.SecureRandom;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -29,7 +37,9 @@ class VaultCliTest {
 
     @AfterEach
     void close() {
-        vault.close();
+        if (vault != null) { // null if the setup failed
+            vault.close();
+        }
     }
 
     /** Runs "spm <args>" with the given terminal input. */
@@ -61,7 +71,7 @@ class VaultCliTest {
 
     @Test
     void commandsNeedAVault() {
-        assertEquals("There is no vault yet. Create one with: spm init", spm("list").errors.getFirst());
+        assertEquals("There is no vault \"vault\" yet. Create it with: spm init", spm("list").errors.getFirst());
     }
 
     @Test
@@ -107,7 +117,8 @@ class VaultCliTest {
         spm("add github.com --user work", MASTER);
         spm("add github.com --user private --show", MASTER);
         ScriptedTerminal terminal = spm("get github --show", MASTER, "2");
-        assertTrue(terminal.output.contains(" 1  github.com  ·  private"));
+        assertTrue(terminal.output.stream().anyMatch(line -> line.startsWith(" 1  github.com  ·  private   generated ")),
+                terminal.output.toString());
         assertTrue(terminal.output.contains("github.com  ·  work"), "entry 2 (sorted by username) was chosen");
         assertEquals(1, terminal.secrets.size());
         assertFalse(spm("get github", MASTER, "7").errors.isEmpty());
@@ -131,9 +142,11 @@ class VaultCliTest {
         ScriptedTerminal rotated = spm("rotate github --yes --show", MASTER);
         String fresh = rotated.secrets.getFirst();
         assertNotEquals(old, fresh);
-        assertEquals(old, spm("get github --previous 0 --show", MASTER).secrets.getFirst());
+        assertEquals(old, spm("get github --previous 1 --show", MASTER).secrets.getFirst());
         assertEquals(fresh, spm("get github --show", MASTER).secrets.getFirst());
-        assertEquals("This entry has 1 previous password(s).", spm("get github --previous 3", MASTER).errors.getFirst());
+        assertEquals("This entry has 1 previous password(s): --previous 1 to 1.", spm("get github --previous 3", MASTER).errors.getFirst());
+        assertEquals("--previous counts from 1, the most recent previous password.",
+                spm("get github --previous 0").errors.getFirst(), "checked before the master is asked for");
     }
 
     @Test
@@ -230,6 +243,451 @@ class VaultCliTest {
         assertFalse(spm("init --keyfile " + dir.resolve("missing.key"), MASTER, MASTER).errors.isEmpty());
     }
 
+    // ---- stored passwords ----
+
+    @Test
+    void addStoredAsksTwiceAndGetShowsIt() {
+        init();
+        ScriptedTerminal added = spm("add shop.example --stored --user sam", MASTER, " stored pw ", " stored pw ");
+        assertTrue(added.secrets.isEmpty(), "the typed password is not echoed");
+        assertEquals(" stored pw ", spm("get shop --show", MASTER).secrets.getFirst(), "exactly as typed");
+
+        assertEquals("The passwords do not match.", spm("add other --stored", MASTER, "a", "b").errors.getFirst());
+        assertEquals("The password must not be empty.", spm("add other --stored", MASTER, "", "").errors.getFirst());
+        assertTrue(spm("add other --stored --length 20", MASTER).errors.getFirst().contains("--length, --classes and --show"));
+        assertEquals(2, spm("list", MASTER).output.size(), "header + 1 entry: nothing else was added");
+    }
+
+    @Test
+    void listShowsTheKind() {
+        init();
+        spm("add generated.example --length 20 --classes lud", MASTER);
+        spm("add stored.example --stored", MASTER, "pw", "pw");
+        ScriptedTerminal list = spm("list", MASTER);
+        assertTrue(list.output.getFirst().contains("KIND"));
+        assertTrue(list.output.get(1).contains("generated") && list.output.get(1).contains("20 · lud · 119 bits"), list.output.get(1));
+        assertTrue(list.output.get(2).contains("saved"), list.output.get(2));
+    }
+
+    @Test
+    void setPasswordReplacesAStoredPasswordOnly() {
+        init();
+        spm("add shop.example --stored", MASTER, "old pw", "old pw");
+        spm("set-password shop", MASTER, "new pw", "new pw");
+        assertEquals("new pw", spm("get shop --show", MASTER).secrets.getFirst());
+        assertEquals("old pw", spm("get shop --show --previous 1", MASTER).secrets.getFirst());
+        assertEquals("The passwords do not match.", spm("set-password shop", MASTER, "a", "b").errors.getFirst());
+
+        spm("add github.com", MASTER);
+        assertEquals("github.com has a generated password. Replace it with: spm rotate github.com",
+                spm("set-password github", MASTER).errors.getFirst());
+    }
+
+    @Test
+    void rotateAndGetWorkForStoredEntries() {
+        init();
+        spm("add shop.example --stored", MASTER, "old pw", "old pw");
+        String fresh = spm("rotate shop --yes --show", MASTER).secrets.getFirst();
+        assertEquals(PasswordPolicy.DEFAULT.length(), fresh.length(), "a stored entry gets the default policy");
+        assertEquals(fresh, spm("get shop --show", MASTER).secrets.getFirst());
+        assertEquals("old pw", spm("get shop --show --previous 1", MASTER).secrets.getFirst());
+        assertTrue(spm("list", MASTER).output.get(1).contains("generated"));
+    }
+
+    // ---- CSV import and export ----
+
+    private static final String CSV = """
+            name,url,username,password,note
+            GitHub,https://github.com,SAM,csv pw one,
+            Bank,https://bank.example,jane,"csv, ""pw"" two",
+            NoPassword,https://none.example,x,,
+            """;
+
+    private Path csvFile(String content) throws Exception {
+        Path file = dir.resolve("export-" + System.nanoTime() + ".csv");
+        Files.writeString(file, content);
+        return file;
+    }
+
+    @Test
+    void importCsvShowsWhatHappensAndAsks() throws Exception {
+        init();
+        spm("add github.com --stored --user sam", MASTER, "existing", "existing");
+        Path file = csvFile(CSV.replace("GitHub", "github.com"));
+
+        ScriptedTerminal dry = spm("import-csv " + file + " --dry-run", MASTER);
+        assertTrue(dry.output.contains("Format: Chrome/Edge/Brave"), dry.output.toString());
+        assertTrue(dry.output.contains("2 login(s); 1 already in the vault (same account); 1 row(s) skipped."), dry.output.toString());
+        assertTrue(dry.output.contains("  github.com  ·  SAM  (duplicate, skipped)"), dry.output.toString());
+        assertTrue(dry.output.contains("Dry run: 1 entry would be imported. Nothing changed."));
+        assertTrue(dry.output.stream().noneMatch(line -> line.contains("csv pw")), "never a password");
+        assertEquals(2, spm("list", MASTER).output.size());
+
+        assertTrue(spm("import-csv " + file, MASTER, "n").output.contains("Nothing changed."));
+        assertEquals(2, spm("list", MASTER).output.size());
+
+        ScriptedTerminal imported = spm("import-csv " + file, MASTER, "y");
+        assertTrue(imported.output.contains("Imported 1 entry, skipped 1 duplicate(s)."), imported.output.toString());
+        assertEquals("csv, \"pw\" two", spm("get bank --show", MASTER).secrets.getFirst());
+
+        ScriptedTerminal added = spm("import-csv " + file + " --duplicates add --yes", MASTER);
+        assertTrue(added.output.contains("Imported 2 entries."), added.output.toString());
+        assertEquals(5, spm("list", MASTER).output.size(), "header + 4");
+        assertTrue(spm("import-csv " + file + " --yes", MASTER).output.contains("Nothing to import."));
+    }
+
+    @Test
+    void importCsvRejectsBadInput() throws Exception {
+        init();
+        assertEquals("Duplicates must be skip or add",
+                spm("import-csv " + csvFile(CSV) + " --duplicates maybe", MASTER).errors.getFirst());
+        assertTrue(spm("import-csv " + dir.resolve("missing.csv"), MASTER).errors.getFirst().startsWith("There is no file"));
+        ScriptedTerminal unknown = spm("import-csv " + csvFile("a,b\nsecret-cell,2\n"), MASTER);
+        assertTrue(unknown.errors.getFirst().startsWith("Unrecognised CSV format"));
+        assertFalse(unknown.errors.getFirst().contains("secret-cell"));
+        assertTrue(spm("import-csv", MASTER).errors.getFirst().startsWith("Usage: spm import-csv"));
+        assertEquals("The vault is empty.", spm("list", MASTER).output.getFirst());
+    }
+
+    @Test
+    void exportCsvWritesAllPasswordsAfterConfirmation() throws Exception {
+        init();
+        String generated = spm("add github.com --user sam --url https://github.com --notes x --classes lud --show", MASTER)
+                .secrets.getFirst();
+        spm("add shop.example --stored --user jane", MASTER, "a \"quoted\", pw", "a \"quoted\", pw");
+        Path file = dir.resolve("out").resolve("all.csv");
+        Files.createDirectories(file.getParent());
+
+        ScriptedTerminal refused = spm("export-csv " + file, "wrong name");
+        assertTrue(refused.output.contains("Nothing exported."));
+        assertTrue(refused.output.stream().anyMatch(line -> line.contains("ALL passwords") && line.contains("plain text")));
+        assertFalse(Files.exists(file));
+
+        ScriptedTerminal exported = spm("export-csv " + file, "vault", MASTER);
+        assertTrue(exported.output.stream().anyMatch(line -> line.startsWith("Exported 2 entries")), exported.output.toString());
+        if (file.getFileSystem().supportedFileAttributeViews().contains("posix")) {
+            assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(file)));
+        }
+        String csv = Files.readString(file);
+        assertTrue(csv.startsWith(com.sam.key.importer.CsvExport.HEADER + "\r\n"), csv);
+        assertTrue(csv.contains("\"\",\"\",\"login\",\"github.com\",\"x\",\"\",\"0\",\"https://github.com\",\"sam\",\""
+                + generated + "\",\"\"\r\n"), csv);
+        assertTrue(csv.contains("\"a \"\"quoted\"\", pw\""), csv);
+
+        assertTrue(spm("export-csv " + file + " --yes", MASTER).errors.getFirst().contains("exists already"), "never overwrites");
+
+        // round trip into another vault: same passwords
+        try (SqliteVault other = SqliteVault.open(dir.resolve("other.db"), new FastTestKdf(), new SecureRandom())) {
+            ScriptedTerminal terminal = new ScriptedTerminal(MASTER, MASTER);
+            new VaultCli(terminal, other, new SecureRandom(), "other").run(Arguments.parse(new String[]{"init"}));
+            terminal = new ScriptedTerminal(MASTER);
+            assertEquals(VaultCli.OK, new VaultCli(terminal, other, new SecureRandom(), "other")
+                    .run(Arguments.parse(new String[]{"import-csv", file.toString(), "--yes"})), terminal.errors.toString());
+            assertTrue(terminal.output.contains("Format: Bitwarden"), terminal.output.toString());
+            terminal = new ScriptedTerminal(MASTER);
+            new VaultCli(terminal, other, new SecureRandom()).run(Arguments.parse(new String[]{"get", "github.com", "--show"}));
+            assertEquals(generated, terminal.secrets.getFirst());
+            terminal = new ScriptedTerminal(MASTER);
+            new VaultCli(terminal, other, new SecureRandom()).run(Arguments.parse(new String[]{"get", "shop", "--show"}));
+            assertEquals("a \"quoted\", pw", terminal.secrets.getFirst());
+        }
+    }
+
+    @Test
+    void exportCsvNeedsTheNameOfTheVaultInUse() throws Exception {
+        init();
+        Path file = dir.resolve("work.csv");
+        ScriptedTerminal terminal = new ScriptedTerminal("vault");
+        new VaultCli(terminal, vault, new SecureRandom(), "work").run(Arguments.parse(new String[]{"export-csv", file.toString()}));
+        assertTrue(terminal.output.contains("Nothing exported."), "this vault is called work");
+        terminal = new ScriptedTerminal(MASTER);
+        assertEquals(VaultCli.OK, new VaultCli(terminal, vault, new SecureRandom(), "work")
+                .run(Arguments.parse(new String[]{"export-csv", file.toString(), "--yes"})));
+        assertTrue(Files.readString(file).startsWith(com.sam.key.importer.CsvExport.HEADER));
+    }
+
+    // ---- master passphrase ----
+
+    private static final String NEW_MASTER = "a brand new master passphrase";
+
+    @Test
+    void masterChangesThePassphraseButNoPassword() {
+        init();
+        String password = spm("add github.com --show", MASTER).secrets.getFirst();
+        assertEquals("Wrong master passphrase.", spm("master", MASTER + "x").errors.getFirst());
+        assertEquals("The passphrases do not match.", spm("master", MASTER, NEW_MASTER, NEW_MASTER + "x").errors.getFirst());
+        assertTrue(spm("master", MASTER, "short", "short").errors.getFirst().contains("at least 12 characters"));
+
+        ScriptedTerminal changed = spm("master", MASTER, NEW_MASTER, NEW_MASTER);
+        assertTrue(changed.output.contains("Master passphrase changed. No password changed."), changed.output.toString());
+        assertEquals("Wrong master passphrase.", spm("list", MASTER).errors.getFirst());
+        assertEquals(password, spm("get github --show", NEW_MASTER).secrets.getFirst());
+    }
+
+    @Test
+    void masterOfAKeyFileVaultNeedsTheKeyFile() {
+        Path key = dir.resolve("vault.key");
+        spm("keyfile new " + key);
+        spm("init --keyfile " + key, MASTER, MASTER);
+        assertEquals("This vault is protected with a key file. Add --keyfile <file>.", spm("master", MASTER).errors.getFirst());
+        spm("master --keyfile " + key, MASTER, NEW_MASTER, NEW_MASTER);
+        assertTrue(vault.requiresKeyFile());
+        assertEquals("The vault is empty.", spm("list --keyfile " + key, NEW_MASTER).output.getFirst());
+    }
+
+    @Test
+    void masterNeedsAVault() {
+        assertEquals("There is no vault \"vault\" yet. Create it with: spm init", spm("master").errors.getFirst());
+    }
+
+    // ---- review fixes: validation before the master, duplicates, search, import, clipboard ----
+
+    @Test
+    void invalidPolicyOptionsFailBeforeTheMasterIsAskedFor() {
+        init();
+        spm("add github.com", MASTER);
+        // no terminal input: an error about the master prompt ("Input ended") would mean it was asked for
+        assertTrue(spm("add x --length 4").errors.getFirst().startsWith("Length must be between"));
+        assertTrue(spm("add x --classes q").errors.getFirst().contains("q"));
+        assertEquals("--length must be between 8 and 128.", spm("rotate github --length 4").errors.getFirst());
+        assertEquals("--length must be between 8 and 128.", spm("rotate github --length 200").errors.getFirst());
+        assertTrue(spm("rotate github --classes q").errors.getFirst().contains("q"));
+        assertTrue(spm("rotate github --length 8 --classes d").errors.getFirst().startsWith("Policy is too weak"));
+        assertEquals("Use either --show or --copy.", spm("get github --show --copy").errors.getFirst());
+    }
+
+    @Test
+    void addWarnsAboutAnEntryForTheSameAccount() {
+        init();
+        spm("add github.com --user sam", MASTER);
+        ScriptedTerminal declined = spm("add GitHub.com --user SAM", MASTER, "n");
+        assertTrue(declined.output.contains("The vault already has an entry for github.com  ·  sam."),
+                "names the existing entry, not what was typed: " + declined.output);
+        assertTrue(declined.output.contains("Nothing changed."));
+        assertEquals(2, spm("list", MASTER).output.size(), "header + 1");
+
+        assertTrue(spm("add github.com --user sam", MASTER, "y").errors.isEmpty());
+        assertTrue(spm("add github.com --user sam --yes", MASTER).errors.isEmpty(), "--yes: no question");
+        assertEquals(4, spm("list", MASTER).output.size(), "header + 3");
+        assertTrue(spm("add github.com --user other", MASTER).errors.isEmpty(), "another account: no question");
+
+        ScriptedTerminal stored = spm("add github.com --user sam --stored", MASTER, "n");
+        assertTrue(stored.output.contains("The vault already has 3 entries for github.com  ·  sam."), stored.output.toString());
+        assertTrue(stored.output.contains("Nothing changed."), "asked before the password");
+        assertTrue(spm("add github.com --user sam --stored --yes", MASTER, "pw", "pw").errors.isEmpty());
+    }
+
+    @Test
+    void severalSearchWordsMustAllMatch() {
+        init();
+        spm("add github.com --user sam", MASTER);
+        spm("add gitlab.com --user sam", MASTER);
+        spm("add github.com --user work --notes office", MASTER);
+        assertEquals(3, spm("list git sam", MASTER).output.size(), "header + 2");
+        ScriptedTerminal office = spm("list hub office", MASTER);
+        assertEquals(2, office.output.size(), office.output.toString());
+        assertTrue(office.output.get(1).contains("work"));
+        assertEquals("No entry matches \"lab work\".", spm("list lab work", MASTER).output.getFirst());
+        assertTrue(spm("get github work --show", MASTER).output.contains("github.com  ·  work"), "no choice needed");
+    }
+
+    @Test
+    void importAsksForTheMasterOnlyOnce() {
+        init();
+        com.sam.key.PasswordManager manager = new com.sam.key.PasswordManager(new FastTestKdf(), new SecureRandom());
+        String token;
+        String expected;
+        try (com.sam.key.crypto.Secret master = com.sam.key.crypto.Secret.fromPassphrase(MASTER.toCharArray());
+             com.sam.key.PasswordManager.GeneratedPassword generated = manager.generate(master, PasswordPolicy.DEFAULT,
+                     com.sam.key.crypto.KdfParameters.MINIMUM, 1).getFirst()) {
+            token = com.sam.key.token.TokenCodec.encode(generated.token());
+            expected = new String(generated.password().characters());
+        }
+        ScriptedTerminal imported = spm("import foreign.example " + token, MASTER); // a second prompt would end the input
+        assertTrue(imported.errors.isEmpty(), imported.errors.toString());
+        assertEquals(expected, spm("get foreign --show", MASTER).secrets.getFirst());
+        assertEquals("Wrong master passphrase.", spm("import again.example " + token, MASTER + "x").errors.getFirst());
+    }
+
+    /** A clipboard in memory; {@code replacement} simulates the user copying something else meanwhile. */
+    private static class FakeClipboard implements Clipboard {
+        String content = "";
+        String replacement;
+        int clears;
+
+        @Override
+        public void write(char[] text) {
+            content = new String(text);
+        }
+
+        @Override
+        public char[] read() {
+            if (replacement != null) {
+                content = replacement;
+            }
+            return content.toCharArray();
+        }
+
+        @Override
+        public void clear() {
+            clears++;
+            content = "";
+        }
+    }
+
+    private ScriptedTerminal spmWithClipboard(FakeClipboard clipboard, String commandLine, String... input) {
+        ScriptedTerminal terminal = new ScriptedTerminal(input);
+        new VaultCli(terminal, vault, new SecureRandom(), VaultHint.named("vault"), () -> clipboard, java.time.Duration.ZERO)
+                .run(Arguments.parse(commandLine.split(" ")));
+        return terminal;
+    }
+
+    @Test
+    void copyPutsThePasswordOnTheClipboardAndClearsIt() {
+        init();
+        String password = spm("add github.com --show", MASTER).secrets.getFirst();
+        spm("rotate github --yes", MASTER);
+
+        FakeClipboard clipboard = new FakeClipboard() {
+            @Override
+            public void clear() {
+                assertEquals(password, content, "it held the password until it was cleared");
+                super.clear();
+            }
+        };
+        ScriptedTerminal copied = spmWithClipboard(clipboard, "get github --copy --previous 1", MASTER);
+        assertTrue(copied.errors.isEmpty(), copied.errors.toString());
+        assertTrue(copied.secrets.isEmpty(), "not printed");
+        assertTrue(copied.output.contains("Clipboard cleared."), copied.output.toString());
+        assertEquals(1, clipboard.clears);
+        assertEquals("", clipboard.content);
+        assertEquals(VaultService.State.LOCKED, vault.state());
+
+        FakeClipboard changed = new FakeClipboard();
+        changed.replacement = "something the user copied";
+        ScriptedTerminal kept = spmWithClipboard(changed, "get github --copy", MASTER);
+        assertTrue(kept.output.contains("The clipboard has changed meanwhile - left as it is."), kept.output.toString());
+        assertEquals(0, changed.clears);
+        assertEquals("something the user copied", changed.content);
+    }
+
+    @Test
+    void anUnreadableClipboardIsClearedAnyway() {
+        init();
+        spm("add github.com", MASTER);
+        FakeClipboard unreadable = new FakeClipboard() {
+            @Override
+            public char[] read() {
+                return null; // e.g. the clipboard tool failed
+            }
+        };
+        ScriptedTerminal copied = spmWithClipboard(unreadable, "get github --copy", MASTER);
+        assertEquals(1, unreadable.clears);
+        assertEquals("", unreadable.content);
+        assertTrue(copied.output.getLast().startsWith("Clipboard cleared without checking it first"), copied.output.toString());
+    }
+
+    @Test
+    void dataCannotSendEscapeSequencesToTheTerminal() throws Exception {
+        init();
+        spm("add x --user sam", MASTER);
+        vault.unlock(Secret.fromPassphrase(MASTER.toCharArray()));
+        Entry entry = vault.entries().getFirst();
+        vault.update(entry.id(), new EntryDraft("evil\u001b]0;owned\u0007.example", "", "sam\u009b2J", ""));
+        vault.lock();
+
+        String listed = String.join("\n", spm("list", MASTER).output);
+        assertTrue(listed.contains("evil?]0;owned?.example") && listed.contains("sam?2J"), listed);
+        String shown = String.join("\n", spm("get evil", MASTER).output);
+        assertTrue(shown.contains("evil?]0;owned?.example  ·  sam?2J"), shown);
+        assertFalse((listed + shown).chars().anyMatch(c -> c < 0x20 && c != '\n' || c >= 0x7F && c <= 0x9F));
+
+        assertEquals("a?b?c?d\ne", Printable.keepingLineBreaks("a\u001bb\rc\u0085d\ne"));
+        assertEquals("a?b", Printable.of("a\nb"));
+    }
+
+    /** Invisible formatting characters could make one site look like another. */
+    @Test
+    void invisibleFormattingCharactersAreReplaced() {
+        assertEquals("?moc.evil", Printable.of("‮moc.evil"), "bidi override");
+        assertEquals("a?b?c?d?e", Printable.of("a⁦b⁩c​d﻿e"), "isolates, zero width, BOM");
+        assertEquals("a?b?c", Printable.keepingLineBreaks("a b c"), "line and paragraph separator");
+        assertEquals("tag?", Printable.of("tag󠁁"), "a supplementary tag character, as one placeholder");
+        assertEquals("grüße, 日本, 😀", Printable.of("grüße, 日本, 😀"), "everything else stays");
+
+        char[] secret = "p‮w󠁁d".toCharArray();
+        Printable.replaceInPlace(secret);
+        assertEquals("p?w??d", new String(secret));
+    }
+
+    /** Entries that look the same in the list are told apart by kind, password and date. */
+    @Test
+    void thePickerShowsWhatTellsEntriesApart() {
+        init();
+        spm("add github.com --user sam --length 20", MASTER);
+        spm("add github.com --user sam --yes --stored", MASTER, "a saved password", "a saved password");
+        ScriptedTerminal picked = spm("get github", MASTER, "2");
+        String today = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd").withZone(java.time.ZoneId.systemDefault())
+                .format(java.time.Instant.now());
+        List<String> lines = picked.output.stream().filter(line -> line.matches(" [12]  .*")).toList();
+        assertEquals(2, lines.size(), picked.output.toString());
+        assertTrue(lines.stream().anyMatch(line -> line.contains("github.com  ·  sam   generated 20 · luds")
+                && line.endsWith("updated " + today)), lines.toString());
+        assertTrue(lines.stream().anyMatch(line -> line.contains("github.com  ·  sam   saved password, updated " + today)),
+                lines.toString());
+    }
+
+    @Test
+    void hintsNameTheVaultAndHowToSelectIt() throws Exception {
+        VaultDirectory folder = new VaultDirectory(dir);
+        VaultHint missing = new VaultHint(folder, "work", false);
+        assertEquals("There is no vault \"work\" in " + folder.path() + " yet. Create it with: spm init --vault "
+                + folder.fileOf("work"), missing.noVaultMessage());
+        Files.createFile(folder.fileOf("job"));
+        assertEquals("There is no vault \"work\" in " + folder.path() + " yet. Create it with: spm init --vault "
+                + folder.fileOf("work") + "\nVaults there: job. Open one with e.g.: spm list --vault " + folder.fileOf("job"),
+                missing.noVaultMessage());
+        assertTrue(new VaultHint(folder, "work", true).noVaultMessage().endsWith("spm list --vault job"));
+        assertEquals(" --vault work", new VaultHint(folder, "work", true).option());
+        assertEquals("", new VaultHint(folder, "vault", true).option());
+
+        ScriptedTerminal terminal = new ScriptedTerminal(MASTER, MASTER);
+        new VaultCli(terminal, vault, new SecureRandom(), new VaultHint(folder, "vault", false)).run(
+                Arguments.parse(new String[]{"init"}));
+        assertEquals("Add an entry with: spm add <site> --user <name> --vault " + folder.fileOf("vault"), terminal.output.getLast());
+    }
+
+    @Test
+    void copyWithoutAClipboardToolFailsBeforeTheMaster() {
+        init();
+        ScriptedTerminal terminal = new ScriptedTerminal(); // no input: the master is never asked for
+        int exit = new VaultCli(terminal, vault, new SecureRandom(), VaultHint.named("vault"), () -> {
+            throw new IllegalStateException("No clipboard tool found.");
+        }, java.time.Duration.ZERO).run(Arguments.parse(new String[]{"get", "github", "--copy"}));
+        assertEquals(VaultCli.FAILED, exit);
+        assertEquals("No clipboard tool found.", terminal.errors.getFirst());
+    }
+
+    @Test
+    void newKeyFileNeedsNoVault() {
+        Path key = dir.resolve("first.key");
+        ScriptedTerminal terminal = new ScriptedTerminal();
+        assertTrue(NewKeyFile.isRequested(Arguments.parse(new String[]{"keyfile", "new", key.toString()})));
+        assertFalse(NewKeyFile.isRequested(Arguments.parse(new String[]{"keyfile", "on", key.toString()})));
+        assertEquals(VaultCli.OK, NewKeyFile.run(terminal, new SecureRandom(), Arguments.parse(new String[]{"keyfile", "new", key.toString()})));
+        assertTrue(Files.isRegularFile(key));
+        assertEquals(VaultCli.FAILED, NewKeyFile.run(terminal, new SecureRandom(), Arguments.parse(new String[]{"keyfile", "new", key.toString()})));
+        assertTrue(terminal.errors.getFirst().contains("already exists"));
+        assertEquals(VaultService.State.UNINITIALIZED, vault.state());
+    }
+
+    @Test
+    void keyFileStatusDoesNotOverpromise() {
+        init();
+        String text = String.join(" ", spm("keyfile").output);
+        assertTrue(text.contains("Copies and backups made before you added it still open with the master"), text);
+    }
+
     @Test
     void argumentsAreParsedStrictly() {
         Arguments args = Arguments.parse(new String[]{"get", "my", "bank", "--previous", "2", "--show", "--vault", "/x.db"});
@@ -239,7 +697,7 @@ class VaultCliTest {
         assertTrue(args.flag("--show"));
         assertEquals("/x.db", args.value("--vault").orElseThrow());
         assertEquals("", Arguments.parse(new String[0]).command(), "no command = web app");
-        assertEquals("token", Arguments.parse(new String[]{"--cli"}).command(), "old --cli still works");
+        assertThrows(IllegalArgumentException.class, () -> Arguments.parse(new String[]{"--cli"}), "the old flag is gone");
         assertThrows(IllegalArgumentException.class, () -> Arguments.parse(new String[]{"get", "--bogus"}));
         assertThrows(IllegalArgumentException.class, () -> Arguments.parse(new String[]{"add", "x", "--user"}));
         assertThrows(IllegalArgumentException.class, () -> Arguments.parse(new String[]{"add", "x", "--length", "abc"}).intValue("--length", 1));

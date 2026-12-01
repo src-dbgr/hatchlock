@@ -1,8 +1,8 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { Entry } from "../api/types";
 import { useApp } from "../context";
-import { formatDate, policySummary, safeHttpUrl } from "../lib/format";
+import { entryPolicySummary, formatDate, KIND_INFO, KIND_TOOLTIP, safeHttpUrl } from "../lib/format";
 import { useReveal } from "../lib/useReveal";
 import {
   ChevronIcon,
@@ -18,7 +18,7 @@ import {
   UserIcon,
 } from "./Icons";
 
-export type EntryAction = "edit" | "rotate" | "delete";
+export type EntryAction = "edit" | "rotate" | "changePassword" | "delete";
 
 interface EntryCardProps {
   entry: Entry;
@@ -38,6 +38,17 @@ export function EntryCard({ entry, expanded, onToggle, onAction }: EntryCardProp
   const [pending, setPending] = useState<PasswordKey | null>(null);
   const detailsId = useId();
   const url = safeHttpUrl(entry.url);
+  const stored = entry.kind === "STORED";
+  const summary = entryPolicySummary(entry);
+  const maskLength = entry.policy?.length ?? 12;
+
+  // A rotation or password change replaces the current password and shifts the history
+  // (h0 becomes h1, …): a value shown before belongs to the old state. Hide it, and
+  // ignore a reveal that was requested before the change but answers after it.
+  const version = `${entry.updated}|${entry.kind}|${entry.token ?? ""}|${entry.historyCount}`;
+  const versionRef = useRef(version);
+  versionRef.current = version;
+  useEffect(() => hide(), [version, hide]);
 
   const copyPassword = async (history?: number) => {
     const key = keyFor(history);
@@ -46,7 +57,12 @@ export function EntryCard({ entry, expanded, onToggle, onAction }: EntryCardProp
     password.catch(() => undefined); // handled below
     try {
       await clipboard.copySecret(password);
-      notify(history === undefined ? "Password copied. The clipboard clears in 20 s." : "Previous password copied. The clipboard clears in 20 s.", "success");
+      notify(
+        history === undefined
+          ? "Password copied. The clipboard clears in 20 s."
+          : `Previous password ${history + 1} copied. The clipboard clears in 20 s.`,
+        "success",
+      );
     } catch {
       const apiError = await password.then(
         () => null,
@@ -61,10 +77,11 @@ export function EntryCard({ entry, expanded, onToggle, onAction }: EntryCardProp
 
   const togglePassword = async (history?: number) => {
     const key = keyFor(history);
-    if (revealed?.key === key) return hide();
+    if (revealed?.key === `${version}#${key}`) return hide();
     setPending(key);
     try {
-      show(key, await api.password(entry.id, history));
+      const value = await api.password(entry.id, history);
+      if (versionRef.current === version) show(`${version}#${key}`, value);
     } catch (err) {
       handleError(err);
     } finally {
@@ -81,7 +98,7 @@ export function EntryCard({ entry, expanded, onToggle, onAction }: EntryCardProp
     }
   };
 
-  const shown = (key: PasswordKey) => (revealed?.key === key ? revealed.value : null);
+  const shown = (key: PasswordKey) => (revealed?.key === `${version}#${key}` ? revealed.value : null);
 
   return (
     <li id={`entry-${entry.id}`} className={`entry${expanded ? " is-expanded" : ""}`}>
@@ -93,7 +110,11 @@ export function EntryCard({ entry, expanded, onToggle, onAction }: EntryCardProp
           <span className="entry-site">{entry.site}</span>
           <span className="entry-meta">
             {entry.username ? <span className="entry-user">{entry.username}</span> : null}
-            <span className="entry-policy">{policySummary(entry.policy, entry.entropyBits)}</span>
+            <span className={`kind-badge kind-${stored ? "stored" : "generated"}`} title={KIND_TOOLTIP}>
+              {KIND_INFO[entry.kind].label}
+              <span className="sr-only">. {KIND_INFO[entry.kind].explanation}</span>
+            </span>
+            {summary !== null ? <span className="entry-policy">{summary}</span> : null}
             <span className="entry-date">Updated {formatDate(entry.updated)}</span>
           </span>
         </button>
@@ -151,7 +172,7 @@ export function EntryCard({ entry, expanded, onToggle, onAction }: EntryCardProp
               <div className="detail">
                 <dt>Password</dt>
                 <dd>
-                  <PasswordValue value={shown("current")} length={entry.policy.length} />
+                  <PasswordValue value={shown("current")} length={maskLength} />
                   <div className="detail-actions">
                     <RevealButton shown={shown("current") !== null} busy={pending === "current"} onClick={() => void togglePassword()} />
                     <button type="button" className="button button-sm" onClick={() => void copyPassword()} disabled={pending === "current"}>
@@ -196,20 +217,29 @@ export function EntryCard({ entry, expanded, onToggle, onAction }: EntryCardProp
                 </div>
               ) : null}
               <div className="detail">
-                <dt>Token</dt>
+                <dt>Type</dt>
                 <dd>
-                  <code className="detail-value token">{entry.token}</code>
-                  <div className="detail-actions">
-                    <button type="button" className="button button-sm" onClick={() => void copyPlain(entry.token, "Token")}>
-                      <CopyIcon /> Copy
-                    </button>
-                  </div>
+                  <span className="detail-value kind-explanation">{KIND_INFO[entry.kind].explanation}</span>
                 </dd>
               </div>
+              {entry.token !== null ? (
+                <div className="detail">
+                  <dt>Token</dt>
+                  <dd>
+                    <code className="detail-value token">{entry.token}</code>
+                    <div className="detail-actions">
+                      <button type="button" className="button button-sm" onClick={() => void copyPlain(entry.token ?? "", "Token")}>
+                        <CopyIcon /> Copy
+                      </button>
+                    </div>
+                  </dd>
+                </div>
+              ) : null}
               {entry.historyCount > 0 ? (
                 <div className="detail">
                   <dt>
                     <HistoryIcon className="icon-inline" /> Previous passwords
+                    <span className="sr-only"> (1 = most recent)</span>
                   </dt>
                   <dd>
                     <ol className="history">
@@ -217,7 +247,10 @@ export function EntryCard({ entry, expanded, onToggle, onAction }: EntryCardProp
                         const key = keyFor(i);
                         return (
                           <li key={key}>
-                            <span className="history-label">{i === 0 ? "Most recent" : `${i + 1}. previous`}</span>
+                            <span className="history-label">
+                              Previous password {i + 1}
+                              {i === 0 ? <span className="muted"> (most recent)</span> : null}
+                            </span>
                             <PasswordValue value={shown(key)} length={12} />
                             <div className="detail-actions">
                               <RevealButton shown={shown(key) !== null} busy={pending === key} onClick={() => void togglePassword(i)} />
@@ -239,7 +272,17 @@ export function EntryCard({ entry, expanded, onToggle, onAction }: EntryCardProp
                 <button type="button" className="button button-sm" onClick={() => onAction("edit", entry)}>
                   <EditIcon /> Edit
                 </button>
-                <button type="button" className="button button-sm" onClick={() => onAction("rotate", entry)}>
+                {stored ? (
+                  <button type="button" className="button button-sm" onClick={() => onAction("changePassword", entry)}>
+                    <KeyIcon /> Change password
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className="button button-sm"
+                  onClick={() => onAction("rotate", entry)}
+                  title={stored ? "Replace the saved password with a generated one" : undefined}
+                >
                   <RotateIcon /> New password
                 </button>
                 <button type="button" className="button button-sm button-danger-ghost" onClick={() => onAction("delete", entry)}>

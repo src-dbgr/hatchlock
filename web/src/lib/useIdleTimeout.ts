@@ -1,6 +1,5 @@
 import { useEffect, useRef } from "react";
-
-const ACTIVITY_EVENTS = ["pointerdown", "pointermove", "keydown", "wheel", "touchstart", "scroll"] as const;
+import { ACTIVITY_EVENTS } from "./activity";
 
 /** Calls `onIdle` once after `seconds` without user interaction. */
 export function useIdleTimeout(seconds: number, onIdle: () => void): void {

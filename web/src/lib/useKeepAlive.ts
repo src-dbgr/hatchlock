@@ -1,0 +1,54 @@
+import { useEffect, useRef } from "react";
+
+export const PING_INTERVAL_MS = 60_000;
+
+import { ACTIVITY_EVENTS } from "./activity";
+
+export interface KeepAliveEnv {
+  now(): number;
+  /** True while the tab is visible; a hidden tab never pings. */
+  visible(): boolean;
+  ping(): void;
+}
+
+/**
+ * Throttle for POST /api/ping: `activity()` pings at most once per interval, and only
+ * while the tab is visible. The first interval counts from creation (the unlock or the
+ * entry list was a request already).
+ */
+export function createKeepAlive(env: KeepAliveEnv, intervalMs = PING_INTERVAL_MS) {
+  let last = env.now();
+  return {
+    activity(): boolean {
+      if (!env.visible()) return false;
+      const now = env.now();
+      if (now - last < intervalMs) return false;
+      last = now;
+      env.ping();
+      return true;
+    },
+  };
+}
+
+/** Sends `ping` on user activity in this tab, at most once a minute. */
+export function useKeepAlive(ping: () => void): void {
+  const pingRef = useRef(ping);
+  useEffect(() => {
+    pingRef.current = ping;
+  }, [ping]);
+
+  useEffect(() => {
+    const keepAlive = createKeepAlive({
+      now: () => Date.now(),
+      visible: () => document.visibilityState !== "hidden",
+      ping: () => pingRef.current(),
+    });
+    const onActivity = (): void => {
+      keepAlive.activity();
+    };
+    for (const name of ACTIVITY_EVENTS) window.addEventListener(name, onActivity, { passive: true, capture: true });
+    return () => {
+      for (const name of ACTIVITY_EVENTS) window.removeEventListener(name, onActivity, { capture: true });
+    };
+  }, []);
+}

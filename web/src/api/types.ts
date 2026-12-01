@@ -38,15 +38,23 @@ export interface Policy {
   classes: string;
 }
 
+/** GENERATED: generated from the vault's own key + token (not from the master). STORED: an imported or manually entered password, kept encrypted. */
+export type EntryKind = "GENERATED" | "STORED";
+
 export interface Entry {
   id: string;
   site: string;
   url: string;
   username: string;
   notes: string;
-  token: string;
-  policy: Policy;
-  entropyBits: number;
+  kind: EntryKind;
+  /** null for STORED */
+  token: string | null;
+  /** null for STORED */
+  policy: Policy | null;
+  /** null for STORED */
+  entropyBits: number | null;
+  /** Previous passwords (0..5), stored or generated. */
   historyCount: number;
   created: string;
   updated: string;
@@ -71,4 +79,31 @@ export interface PolicyStrength {
   entropyBits: number;
   groverBits: number;
   recommended: boolean;
+}
+
+export type DuplicateMode = "skip" | "add";
+
+export interface CsvPreviewItem {
+  site: string;
+  username: string;
+  url: string;
+  duplicate: boolean;
+}
+
+/** POST /api/import/csv?mode=preview – never contains passwords. */
+export interface CsvPreview {
+  format: string;
+  count: number;
+  duplicates: number;
+  skipped: number;
+  warnings: string[];
+  items: CsvPreviewItem[];
+}
+
+/** POST /api/import/csv?mode=import */
+export interface CsvImportResult {
+  imported: number;
+  duplicatesSkipped: number;
+  skipped: number;
+  warnings: string[];
 }

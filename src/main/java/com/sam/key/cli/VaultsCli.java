@@ -1,0 +1,134 @@
+package com.sam.key.cli;
+
+import com.sam.key.vault.VaultDirectory;
+import com.sam.key.vault.VaultExistsException;
+import com.sam.key.vault.VaultInUseException;
+import com.sam.key.vault.VaultNotFoundException;
+import com.sam.key.vault.UnfinishedTransactionException;
+import com.sam.key.vault.VaultStorageException;
+
+import java.nio.file.Path;
+import java.util.List;
+import java.util.NoSuchElementException;
+
+/**
+ * Manages the vault files of a {@link VaultDirectory} from the command line. Needs no master
+ * passphrase: nothing is decrypted.
+ * <pre>
+ *   spm vaults                          list the vaults
+ *   spm vaults rename &lt;from&gt; &lt;to&gt;       rename a vault
+ *   spm vaults delete &lt;name&gt;            move a vault to the trash folder
+ *   spm vaults backup &lt;name&gt; [&lt;dir&gt;]    consistent copy, by default into &lt;vault folder&gt;/backups
+ * </pre>
+ * A vault that is open in another instance (browser app or command line) cannot be renamed
+ * or deleted.
+ */
+public final class VaultsCli {
+
+    private final Terminal terminal;
+    private final VaultDirectory directory;
+    /** true if {@link #directory} is the default folder, where a bare name selects a vault */
+    private final boolean defaultFolder;
+
+    public VaultsCli(Terminal terminal, VaultDirectory directory, boolean defaultFolder) {
+        this.terminal = terminal;
+        this.directory = directory;
+        this.defaultFolder = defaultFolder;
+    }
+
+    /** Runs "spm vaults ..." and returns the exit code. */
+    public int run(Arguments args) {
+        List<String> words = args.positional();
+        String action = words.isEmpty() ? "" : words.getFirst();
+        try {
+            switch (action) {
+                case "" -> list();
+                case "rename" -> {
+                    requireArguments(words, 3, 3, "spm vaults rename <from> <to>");
+                    rename(words.get(1), words.get(2));
+                }
+                case "delete" -> {
+                    requireArguments(words, 2, 2, "spm vaults delete <name> [--yes]");
+                    delete(words.get(1), args.flag("--yes"));
+                }
+                case "backup" -> {
+                    requireArguments(words, 2, 3, "spm vaults backup <name> [<folder>]");
+                    backup(words.get(1), words.size() == 3 ? Path.of(words.get(2)) : directory.backupFolder());
+                }
+                default -> throw new IllegalArgumentException(
+                        "Usage: spm vaults [rename <from> <to> | delete <name> | backup <name> [<folder>]]");
+            }
+            return VaultCli.OK;
+        } catch (VaultInUseException e) {
+            terminal.error("The vault is open in another instance (browser app or command line). Quit it first.");
+        } catch (VaultExistsException | NoSuchElementException | IllegalArgumentException
+                 | UnfinishedTransactionException e) {
+            terminal.error(e.getMessage());
+        } catch (VaultStorageException e) {
+            terminal.error("The vault file could not be changed: " + e.getMessage());
+        } catch (Terminal.EndOfInputException e) {
+            terminal.error("Input ended unexpectedly.");
+        }
+        return VaultCli.FAILED;
+    }
+
+    private void list() {
+        List<String> names = directory.names();
+        terminal.info("Vaults in " + directory.path() + ":");
+        if (names.isEmpty()) {
+            terminal.info("  (none yet - start the app or run: spm init" + folderOption(VaultDirectory.DEFAULT_NAME) + ")");
+        }
+        for (String name : names) {
+            terminal.info("  " + name);
+        }
+        String example = names.isEmpty() ? "work" : names.getLast();
+        // a bare name always means the default folder, so outside of it the hint needs the path
+        terminal.info("Use one with --vault, e.g. spm list --vault " + (defaultFolder ? example : directory.fileOf(example)));
+        terminal.info("Manage them with: spm vaults rename <from> <to> | delete <name> | backup <name> [<folder>]"
+                + (defaultFolder ? "" : ", each with" + folderOption(example)));
+    }
+
+    /**
+     * Outside the default folder every command needs {@code --vault} with a vault file of this
+     * folder; without it, it would act on the default folder (where a vault of the same name
+     * may exist).
+     */
+    private String folderOption(String name) {
+        return defaultFolder ? "" : " --vault " + directory.fileOf(name);
+    }
+
+    private void rename(String from, String to) {
+        directory.rename(from, to);
+        // a bare name always means the default folder, so outside of it the hint needs the path
+        terminal.info("Renamed " + from + " to " + to + ". Open it with --vault " + (defaultFolder ? to : directory.fileOf(to)) + ".");
+    }
+
+    private void delete(String name, boolean yes) {
+        VaultDirectory.requireValidName(name);
+        if (!directory.exists(name)) {
+            throw new VaultNotFoundException(name);
+        }
+        terminal.warning("This moves the vault \"" + name + "\" into the trash folder " + directory.trashFolder()
+                + ". It can be moved back from there; nothing is erased.");
+        if (!yes && !terminal.readLine("Type the vault name (" + name + ") to delete it:").equals(name)) {
+            terminal.info("Nothing changed.");
+            return;
+        }
+        Path trashed = directory.delete(name);
+        terminal.info("Moved " + name + " to " + trashed + ".");
+    }
+
+    private void backup(String name, Path folder) {
+        VaultDirectory.requireValidName(name);
+        Path file = directory.backup(name, folder);
+        terminal.info("Backup written to " + file + " (readable only by you).");
+        terminal.info("It is a complete vault: open it with --vault " + file
+                + " and the master passphrase (and key file) the vault has now.");
+    }
+
+    private static void requireArguments(List<String> words, int min, int max, String usage) {
+        if (words.size() < min || words.size() > max) {
+            throw new IllegalArgumentException("Usage: " + usage);
+        }
+    }
+}

@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { CloseIcon } from "./Icons";
 
 const FOCUSABLE =
@@ -11,31 +11,70 @@ interface DialogProps {
   /** While busy, Escape and the close button do nothing. */
   busy?: boolean;
   tone?: "default" | "danger";
+  /**
+   * The form holds input the user would lose. Escape, the close button and a click on
+   * the backdrop then ask before discarding instead of closing right away.
+   */
+  dirty?: boolean;
+  /**
+   * Identifies the dialog's current view (step). When it changes, focus moves to the
+   * element marked with data-autofocus in the new view, like on the first open.
+   */
+  viewKey?: string;
   children: ReactNode;
 }
 
 /**
  * Modal dialog on top of the native <dialog> element (showModal makes the rest of the
- * page inert). Adds an explicit Tab focus trap, Escape handling and initial focus on
- * the element marked with data-autofocus.
+ * page inert). Adds an explicit Tab focus trap, Escape and backdrop-click handling, a
+ * "discard changes?" question for dirty forms and initial focus on the element marked
+ * with data-autofocus.
  */
-export function Dialog({ title, description, onClose, busy = false, tone = "default", children }: DialogProps) {
+export function Dialog({ title, description, onClose, busy = false, tone = "default", dirty = false, viewKey, children }: DialogProps) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   const descId = useId();
+  const askId = useId();
+  const [asking, setAsking] = useState(false);
+  const keepRef = useRef<HTMLButtonElement>(null);
+  // A click counts as a backdrop click only if it also started on the backdrop (not a text selection drag).
+  const downOnBackdrop = useRef(false);
+
+  const requestClose = () => {
+    if (busy) return;
+    if (dirty) setAsking(true);
+    else onClose();
+  };
+
+  useEffect(() => {
+    if (asking) keepRef.current?.focus();
+  }, [asking]);
+
+  useEffect(() => {
+    if (!dirty) setAsking(false);
+  }, [dirty]);
+
+  const outside = (e: MouseEvent<HTMLDialogElement>): boolean => {
+    if (e.target !== ref.current || !ref.current) return false;
+    const r = ref.current.getBoundingClientRect();
+    return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+  };
 
   useEffect(() => {
     const dialog = ref.current;
     if (!dialog) return;
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     if (!dialog.open) dialog.showModal();
-    const target = dialog.querySelector<HTMLElement>("[data-autofocus]");
-    target?.focus();
     return () => {
       if (dialog.open) dialog.close();
       if (previous?.isConnected) previous.focus();
     };
   }, []);
+
+  // Initial focus on open, and again whenever the view changes.
+  useEffect(() => {
+    ref.current?.querySelector<HTMLElement>("[data-autofocus]")?.focus();
+  }, [viewKey]);
 
   const onKeyDown = (e: KeyboardEvent<HTMLDialogElement>) => {
     if (e.key !== "Tab" || !ref.current) return;
@@ -61,21 +100,45 @@ export function Dialog({ title, description, onClose, busy = false, tone = "defa
       onKeyDown={onKeyDown}
       onCancel={(e) => {
         e.preventDefault();
-        if (!busy) onClose();
+        // Escape while asking means "keep editing".
+        if (asking) setAsking(false);
+        else requestClose();
+      }}
+      onMouseDown={(e) => {
+        downOnBackdrop.current = outside(e);
+      }}
+      onClick={(e) => {
+        if (downOnBackdrop.current && outside(e)) requestClose();
+        downOnBackdrop.current = false;
       }}
     >
       <div className="dialog-head">
         <h2 id={titleId}>{title}</h2>
-        <button type="button" className="icon-button" onClick={onClose} disabled={busy} aria-label="Close dialog">
+        <button type="button" className="icon-button" onClick={requestClose} disabled={busy} aria-label="Close dialog">
           <CloseIcon />
         </button>
       </div>
+      {asking ? (
+        <div className="discard-ask warning" role="alertdialog" aria-labelledby={askId}>
+          <p id={askId}>Discard your changes? What you entered in this dialog is lost.</p>
+          <div className="dialog-actions">
+            <button ref={keepRef} type="button" className="button" onClick={() => setAsking(false)}>
+              Keep editing
+            </button>
+            <button type="button" className="button button-danger" onClick={onClose}>
+              Discard
+            </button>
+          </div>
+        </div>
+      ) : null}
       {description ? (
-        <div id={descId} className="dialog-desc">
+        <div id={descId} className="dialog-desc" hidden={asking}>
           {description}
         </div>
       ) : null}
-      <div className="dialog-body">{children}</div>
+      <div className="dialog-body" hidden={asking}>
+        {children}
+      </div>
     </dialog>
   );
 }

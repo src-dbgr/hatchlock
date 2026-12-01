@@ -10,14 +10,17 @@ import java.util.Set;
 
 /**
  * Parsed command line: a command, positional arguments and options. Strict: unknown
- * options and missing option values are errors, never silently ignored.
+ * options and missing option values are errors, never silently ignored. Which options a
+ * command takes is checked by {@link Commands#check}.
  */
 public final class Arguments {
 
     /** Options that take a value, e.g. {@code --user sam}. */
-    static final Set<String> VALUE_OPTIONS = Set.of("--vault", "--keyfile", "--user", "--url", "--notes", "--length", "--classes", "--previous");
+    static final Set<String> VALUE_OPTIONS = Set.of("--vault", "--keyfile", "--user", "--url", "--notes", "--length", "--classes",
+            "--previous", "--duplicates");
     /** Options without a value. */
-    static final Set<String> FLAGS = Set.of("--show", "--yes", "--no-browser", "--help", "--cli");
+    static final Set<String> FLAGS = Set.of("--show", "--copy", "--yes", "--no-browser", "--help", "--stored", "--dry-run",
+            "--version");
 
     private final String command;
     private final List<String> positional;
@@ -54,9 +57,6 @@ public final class Arguments {
             }
         }
         String command = positional.isEmpty() ? "" : positional.removeFirst();
-        if (flags.contains("--cli") && command.isEmpty()) {
-            command = "token"; // the former interactive tool
-        }
         return new Arguments(command, List.copyOf(positional), Map.copyOf(values), Set.copyOf(flags));
     }
 
@@ -72,6 +72,13 @@ public final class Arguments {
     /** All positional arguments joined with spaces, e.g. a search query of several words. */
     public String rest() {
         return String.join(" ", positional);
+    }
+
+    /** Every option that was given, with or without a value. */
+    public Set<String> options() {
+        Set<String> options = new HashSet<>(flags);
+        options.addAll(values.keySet());
+        return Set.copyOf(options);
     }
 
     public Optional<String> value(String option) {

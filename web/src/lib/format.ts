@@ -1,4 +1,4 @@
-import type { Policy } from "../api/types";
+import type { Entry, EntryKind, Policy } from "../api/types";
 
 export const CLASS_INFO = [
   { id: "l", label: "Lowercase", sample: "a–z" },
@@ -18,6 +18,26 @@ export function normaliseClasses(classes: Iterable<string>): string {
 /** "32 chars · luds · 208 bits" */
 export function policySummary(policy: Policy, entropyBits: number): string {
   return `${policy.length} chars · ${policy.classes} · ${Math.round(entropyBits)} bits`;
+}
+
+export const KIND_INFO: Record<EntryKind, { label: string; explanation: string }> = {
+  STORED: {
+    label: "saved",
+    explanation: "Saved: an imported or manually entered password, saved encrypted in the vault.",
+  },
+  GENERATED: {
+    label: "generated",
+    explanation: "Generated: generated from the vault's key and the token – the password itself is never saved, and changing your master passphrase doesn't change it.",
+  },
+};
+
+/** Tooltip for the kind badge: explains both kinds. */
+export const KIND_TOOLTIP = `${KIND_INFO.STORED.explanation} ${KIND_INFO.GENERATED.explanation}`;
+
+/** Policy summary for generated entries; null for saved ones (they have no policy). */
+export function entryPolicySummary(entry: Pick<Entry, "kind" | "policy" | "entropyBits">): string | null {
+  if (entry.kind !== "GENERATED" || entry.policy === null || entry.entropyBits === null) return null;
+  return policySummary(entry.policy, entry.entropyBits);
 }
 
 /** Only http(s) URLs may become links. Returns the normalised URL or null. */
