@@ -3,7 +3,9 @@ package com.sam.key;
 import com.sam.key.cli.Arguments;
 import com.sam.key.vault.VaultDirectory;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -30,11 +32,30 @@ class MainTest {
     }
 
     @Test
+    void defaultDirectoryFallsBackToTheFolderOfTheOriginalName(@TempDir Path home) throws Exception {
+        Path current = home.resolve(".hatchlock");
+        Path old = home.resolve(".seed-perm-pw-mgr");
+        assertEquals(current, Main.defaultDirectory(home), "neither exists: the new folder");
+
+        Files.writeString(old, "not a folder");
+        assertEquals(current, Main.defaultDirectory(home), "the old name is no folder");
+        Files.delete(old);
+
+        Files.createDirectory(old);
+        Files.writeString(old.resolve("vault.db"), "x");
+        assertEquals(old, Main.defaultDirectory(home), "only the old folder: used as it is");
+        assertTrue(Files.isRegularFile(old.resolve("vault.db")) && !Files.exists(current), "nothing moved or created");
+
+        Files.createDirectory(current);
+        assertEquals(current, Main.defaultDirectory(home), "both: the new folder wins");
+    }
+
+    @Test
     void helpForAllCommandsOrOne() {
         assertEquals(java.util.Optional.of(Main.USAGE), Main.help(Arguments.parse(new String[]{"--help"})));
         assertEquals(java.util.Optional.of(Main.USAGE), Main.help(Arguments.parse(new String[]{"help"})));
         String get = Main.help(Arguments.parse(new String[]{"get", "--help"})).orElseThrow();
-        assertTrue(get.startsWith("spm get <search>") && get.contains("--copy"), get);
+        assertTrue(get.startsWith("hatch get <search>") && get.contains("--copy"), get);
         assertEquals(get, Main.help(Arguments.parse(new String[]{"help", "get"})).orElseThrow());
         assertTrue(Main.help(Arguments.parse(new String[]{"get", "x"})).isEmpty(), "no help asked for");
         assertThrows(IllegalArgumentException.class, () -> Main.help(Arguments.parse(new String[]{"help", "nonsense"})));
@@ -80,7 +101,7 @@ class MainTest {
     /**
      * Two starts for the same vault race: the loser finds the vault open (before it could even
      * try the folder) and hands off to the winner, as if that one had run before. Only if none
-     * shows up (an spm command holds the vault) does it say so.
+     * shows up (a hatch command holds the vault) does it say so.
      */
     @Test
     void aStartThatFindsItsVaultInUseHandsOff(@org.junit.jupiter.api.io.TempDir Path dir) throws Exception {
@@ -100,7 +121,7 @@ class MainTest {
         assertEquals("", err.toString(java.nio.charset.StandardCharsets.UTF_8), "handed off: no complaint");
 
         assertEquals(1, Main.vaultInUseAtStart(location, () -> false, errors));
-        assertEquals("The vault \"vault\" is open in another instance (the browser app or an spm command). Quit it first.",
+        assertEquals("The vault \"vault\" is open in another instance (the browser app or a hatch command). Quit it first.",
                 err.toString(java.nio.charset.StandardCharsets.UTF_8).strip());
     }
 

@@ -32,12 +32,14 @@ import static java.nio.charset.StandardCharsets.US_ASCII;
  */
 public final class KeyFile implements AutoCloseable {
 
+    // format identifier from the original name; never change
     public static final String PREFIX = "spmk1:";
     static final int KEY_LENGTH = 32;
     static final int CHECKSUM_LENGTH = 4;
     static final int ID_LENGTH = 8;
 
     private static final byte[] PREFIX_BYTES = PREFIX.getBytes(US_ASCII);
+    // the three labels: format identifier from the original name; never change
     private static final byte[] ID_LABEL = "seed-perm-pw-mgr/v1/keyfile-id\0".getBytes(US_ASCII);
     private static final byte[] RECORD_KEY_LABEL = "seed-perm-pw-mgr/v1/vault/record-key".getBytes(US_ASCII);
     private static final byte[] UNLOCK_KEY_LABEL = "seed-perm-pw-mgr/v1/vault/kek-with-keyfile".getBytes(US_ASCII);
@@ -71,7 +73,7 @@ public final class KeyFile implements AutoCloseable {
             }
             if (length < PREFIX_BYTES.length
                     || !Arrays.equals(compact, 0, PREFIX_BYTES.length, PREFIX_BYTES, 0, PREFIX_BYTES.length)) {
-                throw new IllegalArgumentException("This is not a Seed Perm key file");
+                throw new IllegalArgumentException("This is not a Hatchlock key file");
             }
             try {
                 ByteBuffer out = Base64.getUrlDecoder().decode(
@@ -108,7 +110,7 @@ public final class KeyFile implements AutoCloseable {
         byte[] content;
         try {
             if (Files.size(file) > 1024) {
-                throw new IllegalArgumentException("This is not a Seed Perm key file: " + file);
+                throw new IllegalArgumentException("This is not a Hatchlock key file: " + file);
             }
             content = Files.readAllBytes(file);
         } catch (IOException e) {

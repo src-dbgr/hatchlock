@@ -46,15 +46,15 @@ jobs:
         run: |
           java packaging/Package.java --no-build --image-only
           case "${RUNNER_OS}" in
-            macOS)   spm="target/jpackage/image/Seed Perm.app/Contents/MacOS/spm" ;;
-            Windows) spm="target/jpackage/image/Seed Perm/spm.exe" ;;
-            *)       spm="target/jpackage/image/Seed Perm/bin/spm" ;;
+            macOS)   hatch="target/jpackage/image/Hatchlock.app/Contents/MacOS/hatch" ;;
+            Windows) hatch="target/jpackage/image/Hatchlock/hatch.exe" ;;
+            *)       hatch="target/jpackage/image/Hatchlock/bin/hatch" ;;
           esac
-          "$spm" --version
-          "$spm" --help > /dev/null
+          "$hatch" --version
+          "$hatch" --help > /dev/null
 #      - name: Analyze
 #        if: runner.os == 'Linux'
 #        env:
 #          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 #          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-#        run: mvn -B org.sonarsource.scanner.maven:sonar-maven-plugin:sonar -Dsonar.projectKey=src-dbgr_seed-perm-pw-mgr
+#        run: mvn -B org.sonarsource.scanner.maven:sonar-maven-plugin:sonar -Dsonar.projectKey=src-dbgr_hatchlock

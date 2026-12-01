@@ -26,7 +26,7 @@ class VaultsCliTest {
         }
     }
 
-    /** Runs "spm vaults <args>" with the given terminal input. */
+    /** Runs "hatch vaults <args>" with the given terminal input. */
     private ScriptedTerminal vaults(String commandLine, String... input) {
         ScriptedTerminal terminal = new ScriptedTerminal(input);
         int exit = new VaultsCli(terminal, new VaultDirectory(dir), false)
@@ -38,27 +38,27 @@ class VaultsCliTest {
     @Test
     void listsTheVaults() {
         Path folder = dir.toAbsolutePath().normalize();
-        assertTrue(vaults("").output.contains("  (none yet - start the app or run: spm init --vault " + folder.resolve("vault.db") + ")"),
+        assertTrue(vaults("").output.contains("  (none yet - start the app or run: hatch init --vault " + folder.resolve("vault.db") + ")"),
                 "outside the default folder, following the hint must not act on the default folder");
         createVault("vault");
         createVault("work");
         ScriptedTerminal list = vaults("");
-        assertTrue(list.output.contains("Manage them with: spm vaults rename <from> <to> | delete <name> | backup <name> [<folder>]"
+        assertTrue(list.output.contains("Manage them with: hatch vaults rename <from> <to> | delete <name> | backup <name> [<folder>]"
                 + ", each with --vault " + folder.resolve("work.db")), list.output.toString());
         assertEquals("Vaults in " + dir.toAbsolutePath().normalize() + ":", list.output.getFirst());
         assertTrue(list.output.contains("  vault"));
         assertTrue(list.output.contains("  work"));
-        assertTrue(list.output.contains("Use one with --vault, e.g. spm list --vault " + dir.toAbsolutePath().normalize().resolve("work.db")),
+        assertTrue(list.output.contains("Use one with --vault, e.g. hatch list --vault " + dir.toAbsolutePath().normalize().resolve("work.db")),
                 "outside the default folder the hint needs the path: " + list.output);
 
         ScriptedTerminal inDefault = new ScriptedTerminal();
         new VaultsCli(inDefault, new VaultDirectory(dir), true).run(Arguments.parse(new String[]{"vaults"}));
-        assertTrue(inDefault.output.contains("Use one with --vault, e.g. spm list --vault work"));
-        assertTrue(inDefault.output.contains("Manage them with: spm vaults rename <from> <to> | delete <name> | backup <name> [<folder>]"));
+        assertTrue(inDefault.output.contains("Use one with --vault, e.g. hatch list --vault work"));
+        assertTrue(inDefault.output.contains("Manage them with: hatch vaults rename <from> <to> | delete <name> | backup <name> [<folder>]"));
 
         ScriptedTerminal emptyDefault = new ScriptedTerminal();
         new VaultsCli(emptyDefault, new VaultDirectory(dir.resolve("empty")), true).run(Arguments.parse(new String[]{"vaults"}));
-        assertTrue(emptyDefault.output.contains("  (none yet - start the app or run: spm init)"));
+        assertTrue(emptyDefault.output.contains("  (none yet - start the app or run: hatch init)"));
     }
 
     @Test
@@ -127,7 +127,7 @@ class VaultsCliTest {
         assertEquals("There is no vault named work", vaults("rename work x").errors.getFirst());
         assertEquals("A vault named vault exists already", vaults("rename job vault").errors.getFirst());
         assertFalse(vaults("rename job Bad").errors.isEmpty());
-        assertTrue(vaults("rename job").errors.getFirst().startsWith("Usage: spm vaults rename"));
+        assertTrue(vaults("rename job").errors.getFirst().startsWith("Usage: hatch vaults rename"));
 
         try (SqliteVault open = SqliteVault.open(dir.resolve("job.db"), new FastTestKdf(), new SecureRandom())) {
             assertNotNull(open);
@@ -189,6 +189,6 @@ class VaultsCliTest {
             assertEquals(1, files.count());
         }
         assertEquals("There is no vault named missing", vaults("backup missing").errors.getFirst());
-        assertTrue(vaults("unknown").errors.getFirst().startsWith("Usage: spm vaults"));
+        assertTrue(vaults("unknown").errors.getFirst().startsWith("Usage: hatch vaults"));
     }
 }

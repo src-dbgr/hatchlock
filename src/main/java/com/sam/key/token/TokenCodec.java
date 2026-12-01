@@ -34,6 +34,7 @@ import java.util.Set;
  */
 public final class TokenCodec {
 
+    // format identifier from the original name; never change
     public static final String PREFIX = "spm1:";
     static final int VERSION = 1;
     static final int BODY_LENGTH = 1 + 4 + 1 + 1 + Token.SALT_LENGTH + Token.SEED_LENGTH + 1 + 1;

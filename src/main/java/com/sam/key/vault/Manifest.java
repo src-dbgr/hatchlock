@@ -39,6 +39,7 @@ final class Manifest {
     static final byte[] AAD = "vault-manifest".getBytes(US_ASCII);
     static final int LENGTH = 8 + 4 + 4 + 64;
     static final int LEGACY_LENGTH = 8 + 4 + 64;
+    // format identifier from the original name; never change
     private static final byte[] LABEL = "seed-perm-pw-mgr/v1/vault/manifest".getBytes(US_ASCII);
 
     private final long generation;

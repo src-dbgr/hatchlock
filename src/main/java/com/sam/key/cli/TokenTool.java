@@ -19,7 +19,7 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * Interactive dialogs for tokens without a vault ({@code spm token}): generate tokens,
+ * Interactive dialogs for tokens without a vault ({@code hatch token}): generate tokens,
  * show the password of a token, read legacy tokens. Contains no cryptography - it only
  * collects input, calls {@link PasswordManager} and presents the result.
  */

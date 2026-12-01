@@ -42,12 +42,12 @@ public record VaultHint(VaultDirectory directory, String name, boolean defaultFo
     /** What to do when the vault does not exist: create it, or open one of the vaults there. */
     String noVaultMessage() {
         String where = directory == null ? "" : " in " + directory.path();
-        String message = "There is no vault \"" + name + "\"" + where + " yet. Create it with: spm init" + option();
+        String message = "There is no vault \"" + name + "\"" + where + " yet. Create it with: hatch init" + option();
         List<String> others = directory == null ? List.of() : directory.names();
         if (others.isEmpty()) {
             return message;
         }
-        return message + "\nVaults there: " + String.join(", ", others) + ". Open one with e.g.: spm list"
+        return message + "\nVaults there: " + String.join(", ", others) + ". Open one with e.g.: hatch list"
                 + option(others.getLast());
     }
 }

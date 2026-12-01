@@ -25,13 +25,13 @@ class CommandsTest {
         assertEquals("vaults", check("vaults delete old --yes --vault /x/old.db").name());
 
         String message = error("list --show");
-        assertTrue(message.startsWith("--show does not apply to spm list."), message);
-        assertTrue(message.contains("spm list [<word> ...]"), "with the command's usage: " + message);
-        assertTrue(error("rm github --show --length 20").startsWith("--length, --show do not apply to spm rm."));
-        assertTrue(error("token --vault work").startsWith("--vault does not apply to spm token."));
-        assertTrue(error("vaults --keyfile k").startsWith("--keyfile does not apply to spm vaults."));
-        assertTrue(error("--copy").startsWith("--copy does not apply to spm (the browser app)."));
-        assertTrue(error("import-csv f --stored").startsWith("--stored does not apply to spm import-csv."));
+        assertTrue(message.startsWith("--show does not apply to hatch list."), message);
+        assertTrue(message.contains("hatch list [<word> ...]"), "with the command's usage: " + message);
+        assertTrue(error("rm github --show --length 20").startsWith("--length, --show do not apply to hatch rm."));
+        assertTrue(error("token --vault work").startsWith("--vault does not apply to hatch token."));
+        assertTrue(error("vaults --keyfile k").startsWith("--keyfile does not apply to hatch vaults."));
+        assertTrue(error("--copy").startsWith("--copy does not apply to hatch (the browser app)."));
+        assertTrue(error("import-csv f --stored").startsWith("--stored does not apply to hatch import-csv."));
         assertEquals("Unknown command \"nonsense\".", error("nonsense"));
     }
 
@@ -39,11 +39,11 @@ class CommandsTest {
     void missingArgumentsAreReportedBeforeTheVaultIsOpened() {
         for (String command : List.of("get", "rotate", "rm", "set-password")) {
             String message = error(command);
-            assertTrue(message.startsWith("spm " + command + " needs a search term, e.g. github."), message);
+            assertTrue(message.startsWith("hatch " + command + " needs a search term, e.g. github."), message);
         }
-        assertTrue(error("import github.com").startsWith("spm import needs a site and a token."));
-        assertTrue(error("import-csv").startsWith("spm import-csv needs the CSV file."));
-        assertTrue(error("export-csv --yes").startsWith("spm export-csv needs the file to write."));
+        assertTrue(error("import github.com").startsWith("hatch import needs a site and a token."));
+        assertTrue(error("import-csv").startsWith("hatch import-csv needs the CSV file."));
+        assertTrue(error("export-csv --yes").startsWith("hatch export-csv needs the file to write."));
         assertDoesNotThrow(() -> check("get github"));
         assertDoesNotThrow(() -> check("add"), "add asks for the site");
         assertDoesNotThrow(() -> check("list"));

@@ -96,9 +96,11 @@ import static java.nio.charset.StandardCharsets.US_ASCII;
 public final class SqliteVault implements VaultService, AutoCloseable {
 
     static final byte[] DATA_KEY_AAD = "vault-dk".getBytes(US_ASCII);
+    // format identifier from the original name; never change
     static final byte[] RECORD_KEY_LABEL = "seed-perm-pw-mgr/v1/vault/record-key".getBytes(US_ASCII);
     /** check record of vault versions 2 and 3, only read for the migration */
     static final byte[] LEGACY_CHECK_AAD = "vault-check".getBytes(US_ASCII);
+    // format identifier from the original name; never change
     static final byte[] LEGACY_CHECK_PLAINTEXT = "seed-perm-pw-mgr vault v1".getBytes(US_ASCII);
 
     static final int DATA_KEY_LENGTH = KeyDerivationFunction.KEY_LENGTH;

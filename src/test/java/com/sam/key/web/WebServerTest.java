@@ -533,7 +533,7 @@ class WebServerTest {
     void importWithMasterOverHttp(@org.junit.jupiter.api.io.TempDir Path dir) throws Exception {
         startRealVault(dir, null);
         unlock("/api/vault", null, MASTER);
-        // a token made outside the vault (other salt), e.g. with spm token
+        // a token made outside the vault (other salt), e.g. with hatch token
         com.sam.key.PasswordManager manager = new com.sam.key.PasswordManager(new com.sam.key.FastTestKdf(), new SecureRandom());
         String foreignToken;
         String expected;

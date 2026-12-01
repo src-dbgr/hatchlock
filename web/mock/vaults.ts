@@ -7,7 +7,7 @@ const NAME = /^[a-z0-9][a-z0-9_-]{0,39}$/;
  * VAULT_IN_USE, a vault name "unfinished" an unfinished transaction (rename/delete: 409).
  */
 export class VaultDirectory {
-  readonly directory = "/home/dev/.seed-perm-pw-mgr";
+  readonly directory = "/home/dev/.hatchlock";
   private vaults = new Map<string, MockVault>();
   currentName = "vault";
 

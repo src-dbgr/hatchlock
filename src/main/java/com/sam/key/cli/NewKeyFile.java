@@ -6,7 +6,7 @@ import java.nio.file.Path;
 import java.security.SecureRandom;
 
 /**
- * {@code spm keyfile new <file>}: writes a new random key file. Needs no vault, so it also
+ * {@code hatch keyfile new <file>}: writes a new random key file. Needs no vault, so it also
  * works before the first vault exists and while the browser app has the vault open.
  */
 public final class NewKeyFile {
@@ -14,7 +14,7 @@ public final class NewKeyFile {
     private NewKeyFile() {
     }
 
-    /** True for {@code spm keyfile new ...}. */
+    /** True for {@code hatch keyfile new ...}. */
     public static boolean isRequested(Arguments args) {
         return args.command().equals("keyfile") && !args.positional().isEmpty() && args.positional().getFirst().equals("new");
     }
@@ -32,7 +32,7 @@ public final class NewKeyFile {
 
     static void write(Terminal terminal, SecureRandom random, Arguments args) {
         if (args.positional().size() != 2) {
-            throw new IllegalArgumentException("Usage: spm keyfile new <file>");
+            throw new IllegalArgumentException("Usage: hatch keyfile new <file>");
         }
         Path file = Path.of(args.positional().get(1));
         try (KeyFile created = KeyFile.generate(random)) {
@@ -40,6 +40,6 @@ public final class NewKeyFile {
         }
         terminal.info("Key file written to " + file + " (readable only by you).");
         terminal.warning("Keep a backup of it (second USB stick or a printout). Without it a protected vault cannot be opened.");
-        terminal.info("Protect a vault with it: spm keyfile on " + file + "   (or create one: spm init --keyfile " + file + ")");
+        terminal.info("Protect a vault with it: hatch keyfile on " + file + "   (or create one: hatch init --keyfile " + file + ")");
     }
 }

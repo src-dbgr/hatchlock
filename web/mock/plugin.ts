@@ -21,7 +21,7 @@ import { error, isApiPath, MockServer, type MockResponse } from "./server.ts";
  */
 export function mockApi(): Plugin {
   return {
-    name: "spm-mock-api",
+    name: "hatch-mock-api",
     apply: "serve",
     configureServer(server) {
       const keyFileMode = (process.env.MOCK_KEYFILE ?? "").toLowerCase();

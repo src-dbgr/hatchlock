@@ -75,7 +75,7 @@ class Svg:
         defs = (f'<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" '
                 f'orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="{self.c["faint"]}"/></marker></defs>')
         return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" '
-                f'role="img" aria-label="Architecture of Seed Perm PW Mgr">{defs}' + "".join(self.parts) + "</svg>\n")
+                f'role="img" aria-label="Architecture of Hatchlock">{defs}' + "".join(self.parts) + "</svg>\n")
 
 
 def diagram(c):
@@ -90,8 +90,8 @@ def diagram(c):
     s.card(40, 80, 230, 230, "Browser", "React UI")
     s.lines(56, 136, ["Served by the app itself", "Session token in a header", "Strict CSP, no external code",
                       "Passwords only on click", "Clipboard cleared after 20 s"])
-    s.card(40, 340, 230, 140, "Terminal", "spm")
-    s.lines(56, 396, ["spm get · list · add · rotate", "Same vault as the browser", "Fully in the hardened JVM"])
+    s.card(40, 340, 230, 140, "Terminal", "hatch")
+    s.lines(56, 396, ["hatch get · list · add · rotate", "Same vault as the browser", "Fully in the hardened JVM"])
 
     # middle: hardened JVM
     s.rect(370, 70, 460, 520, c["sunken"], c["accent"], r=16, width=1.2)
@@ -138,7 +138,7 @@ def diagram(c):
     # connections
     s.arrow([(270, 186), (392, 186)], "HTTP 127.0.0.1", (320, 176), "token in header")
     s.arrow([(270, 400), (334, 400), (334, 300), (392, 300)], "same vault", (302, 390))
-    s.arrow([(270, 462), (392, 462)], "spm token", (320, 454), dashed=True)
+    s.arrow([(270, 462), (392, 462)], "hatch token", (320, 454), dashed=True)
     s.arrow([(806, 295), (898, 295)], "encrypted", (852, 285), "records only")
     s.arrow([(898, 480), (808, 480)], "token", (853, 470))
     return s.render()

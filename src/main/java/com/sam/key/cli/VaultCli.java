@@ -43,18 +43,18 @@ import java.util.function.Supplier;
  * The vault from the command line: a second client of the same {@link VaultService} as
  * the web app, but entirely inside the hardened JVM (no browser, no JavaScript strings).
  * <pre>
- *   spm init                         create the vault
- *   spm list [search]                list entries
- *   spm get &lt;search&gt;                 show a password (masked unless --show; --copy: clipboard)
- *   spm add &lt;site&gt; [options]         new entry with a generated password (--stored: a saved one you type)
- *   spm set-password &lt;search&gt;        replace a saved password
- *   spm rotate &lt;search&gt; [options]    new password, the old one goes into the history
- *   spm rm &lt;search&gt;                  delete an entry
- *   spm import &lt;site&gt; &lt;token&gt;        entry for an existing spm1: token
- *   spm import-csv &lt;file&gt;            import an export of another password manager
- *   spm export-csv &lt;file&gt;            export all entries with passwords (Bitwarden CSV)
- *   spm master                       change the master passphrase
- *   spm keyfile [new|on|off] ...     optional key file (second factor)
+ *   hatch init                       create the vault
+ *   hatch list [search]              list entries
+ *   hatch get &lt;search&gt;               show a password (masked unless --show; --copy: clipboard)
+ *   hatch add &lt;site&gt; [options]       new entry with a generated password (--stored: a saved one you type)
+ *   hatch set-password &lt;search&gt;      replace a saved password
+ *   hatch rotate &lt;search&gt; [options]  new password, the old one goes into the history
+ *   hatch rm &lt;search&gt;                delete an entry
+ *   hatch import &lt;site&gt; &lt;token&gt;      entry for an existing spm1: token
+ *   hatch import-csv &lt;file&gt;          import an export of another password manager
+ *   hatch export-csv &lt;file&gt;          export all entries with passwords (Bitwarden CSV)
+ *   hatch master                     change the master passphrase
+ *   hatch keyfile [new|on|off] ...   optional key file (second factor)
  * </pre>
  * Every command that reads entries asks for the master passphrase once, since the entries are
  * encrypted. Options are checked against the command by {@link Commands} before. Contains no
@@ -157,7 +157,7 @@ public final class VaultCli {
             vault.create(master, keyFile);
         }
         terminal.info("Vault created" + (keyFilePath == null ? "." : ", protected with the key file " + keyFilePath + "."));
-        terminal.info("Add an entry with: spm add <site> --user <name>" + hint.option());
+        terminal.info("Add an entry with: hatch add <site> --user <name>" + hint.option());
     }
 
     private void list(String search) throws WrongMasterException, WrongKeyFileException {
@@ -262,7 +262,7 @@ public final class VaultCli {
         } finally {
             Arrays.fill(password, '\0');
         }
-        terminal.info("Added " + draft.site() + " with a saved password. Show it with: spm get " + draft.site());
+        terminal.info("Added " + draft.site() + " with a saved password. Show it with: hatch get " + draft.site());
     }
 
     /**
@@ -289,7 +289,7 @@ public final class VaultCli {
         unlock();
         Entry entry = select(search);
         if (entry.kind() != Entry.Kind.STORED) {
-            throw new IllegalArgumentException(entry.draft().site() + " has a generated password. Replace it with: spm rotate "
+            throw new IllegalArgumentException(entry.draft().site() + " has a generated password. Replace it with: hatch rotate "
                     + entry.draft().site());
         }
         terminal.info("Enter the new saved password of " + entry.draft().site() + ".");
@@ -299,7 +299,7 @@ public final class VaultCli {
         } finally {
             Arrays.fill(password, '\0');
         }
-        terminal.info("Saved password of " + entry.draft().site() + " replaced. Show the old one with: spm get "
+        terminal.info("Saved password of " + entry.draft().site() + " replaced. Show the old one with: hatch get "
                 + entry.draft().site() + " --previous 1");
     }
 
@@ -318,7 +318,7 @@ public final class VaultCli {
             return;
         }
         Entry rotated = vault.rotate(entry.id(), policy);
-        terminal.info("New password for " + rotated.draft().site() + ". Show the old one with: spm get "
+        terminal.info("New password for " + rotated.draft().site() + ". Show the old one with: hatch get "
                 + rotated.draft().site() + " --previous 1");
         showPassword(rotated, args);
     }
@@ -337,7 +337,7 @@ public final class VaultCli {
 
     private void importToken(Arguments args) throws WrongMasterException, WrongKeyFileException, InvalidTokenException {
         if (args.positional().size() != 2) {
-            throw new IllegalArgumentException("Usage: spm import <site> <token>");
+            throw new IllegalArgumentException("Usage: hatch import <site> <token>");
         }
         EntryDraft draft = new EntryDraft(args.positional().get(0), args.value("--url").orElse(""),
                 args.value("--user").orElse(""), args.value("--notes").orElse(""));
@@ -363,7 +363,7 @@ public final class VaultCli {
      */
     private void importCsv(Arguments args) throws WrongMasterException, WrongKeyFileException {
         if (args.positional().size() != 1) {
-            throw new IllegalArgumentException("Usage: spm import-csv <file> [--dry-run] [--duplicates skip|add] [--yes]");
+            throw new IllegalArgumentException("Usage: hatch import-csv <file> [--dry-run] [--duplicates skip|add] [--yes]");
         }
         DuplicateMode mode = DuplicateMode.parse(args.value("--duplicates").orElse("skip"));
         byte[] csv = readCsvFile(Path.of(args.positional().getFirst()));
@@ -423,7 +423,7 @@ public final class VaultCli {
      */
     private void exportCsv(Arguments args) throws WrongMasterException, WrongKeyFileException {
         if (args.positional().size() != 1) {
-            throw new IllegalArgumentException("Usage: spm export-csv <file> [--yes]");
+            throw new IllegalArgumentException("Usage: hatch export-csv <file> [--yes]");
         }
         Path file = Path.of(args.positional().getFirst());
         if (Files.exists(file, LinkOption.NOFOLLOW_LINKS)) {
@@ -482,7 +482,7 @@ public final class VaultCli {
                 }
                 terminal.info(vault.requiresKeyFile()
                         ? "This vault is protected with a key file. Open it with --keyfile <file>."
-                        : "This vault has no key file. Add one with: spm keyfile new <file>, then spm keyfile on <file>");
+                        : "This vault has no key file. Add one with: hatch keyfile new <file>, then hatch keyfile on <file>");
                 terminal.info("A key file is a second secret kept in a file, e.g. on a USB stick. Once the vault is protected");
                 terminal.info("with it, the vault file alone is useless: nobody can test guesses of your master passphrase");
                 terminal.info("without the key file. Copies and backups made before you added it still open with the master");
@@ -492,7 +492,7 @@ public final class VaultCli {
             }
             case "new" -> NewKeyFile.write(terminal, random, args);
             case "on" -> {
-                Path file = Path.of(requireFileArgument(args, "spm keyfile on <file>"));
+                Path file = Path.of(requireFileArgument(args, "hatch keyfile on <file>"));
                 try (KeyFile keyFile = KeyFile.read(file)) {
                     try (Secret master = unlockWithMaster("Master passphrase:")) {
                         vault.enableKeyFile(keyFile, master);
@@ -507,7 +507,7 @@ public final class VaultCli {
                 }
                 terminal.info("Key file protection removed. No password changed; the master passphrase alone opens the vault.");
             }
-            default -> throw new IllegalArgumentException("Usage: spm keyfile [new <file> | on <file> | off]");
+            default -> throw new IllegalArgumentException("Usage: hatch keyfile [new <file> | on <file> | off]");
         }
     }
 
@@ -628,7 +628,7 @@ public final class VaultCli {
 
     private static String requireSearch(Arguments args) {
         if (args.positional().isEmpty()) {
-            throw new IllegalArgumentException("Which entry? Example: spm " + args.command() + " github");
+            throw new IllegalArgumentException("Which entry? Example: hatch " + args.command() + " github");
         }
         return args.rest();
     }

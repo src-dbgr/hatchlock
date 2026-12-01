@@ -75,10 +75,10 @@ public final class BrowserLauncher {
     static Path writeRedirect(String url) throws IOException {
         Path file;
         try {
-            file = Files.createTempFile("seed-perm-pw-mgr-", ".html",
+            file = Files.createTempFile("hatchlock-", ".html",
                     PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
         } catch (UnsupportedOperationException e) {
-            file = Files.createTempFile("seed-perm-pw-mgr-", ".html"); // Windows: user-private temp directory
+            file = Files.createTempFile("hatchlock-", ".html"); // Windows: user-private temp directory
         }
         String html = "<!doctype html><meta charset=\"utf-8\"><meta name=\"referrer\" content=\"no-referrer\">"
                 + "<meta http-equiv=\"refresh\" content=\"0;url=" + url + "\"><title>Opening...</title>";

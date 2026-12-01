@@ -23,76 +23,82 @@ import com.sam.key.web.WebServer;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.PrintStream;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.Optional;
 import java.util.Properties;
 
 public final class Main {
 
-    static final Path DEFAULT_DIRECTORY = Path.of(System.getProperty("user.home"), ".seed-perm-pw-mgr");
+    /** The vault folder in the home folder. */
+    static final String FOLDER_NAME = ".hatchlock";
+    /** The vault folder of the original name (Seed Perm), still used where it is the only one. */
+    static final String OLD_FOLDER_NAME = ".seed-perm-pw-mgr";
+    static final Path DEFAULT_DIRECTORY = defaultDirectory(Path.of(System.getProperty("user.home")));
 
     static final String USAGE = """
-            Usage: spm [command] [options]          spm <command> --help shows the details
+            Usage: hatch [command] [options]        hatch <command> --help shows the details
 
             Vault in the browser
-              spm                         start the vault in your browser (default); if it runs
+              hatch                       start the vault in your browser (default); if it runs
                                           already, the browser opens the running app
                 --no-browser              only print the address, do not open the browser
 
             Entries (on the command line, entirely inside the hardened JVM)
-              spm list [<word> ...]       list entries (all words must match)
-              spm get <search>            show a password, masked
+              hatch list [<word> ...]     list entries (all words must match)
+              hatch get <search>          show a password, masked
                 --show                    in plain text
                 --copy                    copy it to the clipboard, cleared after 20 s
                 --previous <n>            a previous password, 1 = the most recent one
-              spm add <site>              new entry with a generated password
+              hatch add <site>            new entry with a generated password
                 --user <name> --url <url> --notes <text>
                 --length <n> --classes <luds> --show
                 --stored                  with a saved password instead (typed in twice)
                 --yes                     also if an entry for the same site and username exists
-              spm set-password <search>   replace a saved password (typed in twice)
-              spm rotate <search>         new generated password; the old one becomes previous password 1
+              hatch set-password <search>  replace a saved password (typed in twice)
+              hatch rotate <search>       new generated password; the old one becomes previous password 1
                 --length <n> --classes <luds> --show --yes
-              spm rm <search> [--yes]     delete an entry
-              spm import <site> <token>   entry for an existing spm1: token
+              hatch rm <search> [--yes]   delete an entry
+              hatch import <site> <token>  entry for an existing spm1: token
                 --user <name> --url <url> --notes <text>
 
             Import and export
-              spm import-csv <file>       import a CSV export (Bitwarden, 1Password, Chrome/Edge/Brave,
+              hatch import-csv <file>     import a CSV export (Bitwarden, 1Password, Chrome/Edge/Brave,
                                           Firefox or a spreadsheet with name/url, username, password)
                 --dry-run                 only show what would be imported
                 --duplicates skip|add     logins for an account already in the vault (same site and
                                           username, or same username at the same web address;
                                           default: skip)
                 --yes                     do not ask for confirmation
-              spm export-csv <file>       write ALL entries with their passwords in plain text
+              hatch export-csv <file>     write ALL entries with their passwords in plain text
                                           (Bitwarden CSV, file mode 600, never overwrites;
                                           asks you to type the vault name unless --yes)
 
             The vault
-              spm init                    create the vault
-              spm master                  change the master passphrase - no password changes
-              spm keyfile                 show whether the vault uses a key file (a second factor)
-              spm keyfile new <file>      write a new key file (keep a backup of it!)
-              spm keyfile on <file>       protect the vault with it - no password changes
-              spm keyfile off             remove the protection - no password changes
+              hatch init                  create the vault
+              hatch master                change the master passphrase - no password changes
+              hatch keyfile               show whether the vault uses a key file (a second factor)
+              hatch keyfile new <file>    write a new key file (keep a backup of it!)
+              hatch keyfile on <file>     protect the vault with it - no password changes
+              hatch keyfile off           remove the protection - no password changes
               --keyfile <file>            open a protected vault (any vault command, also the browser app)
 
             Several vaults
-              spm vaults                  list the vaults
-              spm vaults rename <from> <to>
-              spm vaults delete <name>    move a vault to the trash folder (type the name or --yes)
-              spm vaults backup <name> [<folder>]
+              hatch vaults                list the vaults
+              hatch vaults rename <from> <to>
+              hatch vaults delete <name>  move a vault to the trash folder (type the name or --yes)
+              hatch vaults backup <name> [<folder>]
                                           consistent copy, by default into <vault folder>/backups
-              --vault <name>              use another vault, e.g. --vault work (created with spm init
+              --vault <name>              use another vault, e.g. --vault work (created with hatch init
                                           or in the browser app); default: vault
               --vault <file>.db           a vault file somewhere else
 
             Without a vault
-              spm token                   generate tokens, show the password of a token,
+              hatch token                 generate tokens, show the password of a token,
                                           read legacy tokens (interactive)
 
-            Only one instance can use a vault at a time. spm --version shows the version.
+            Only one instance can use a vault at a time. hatch --version shows the version.
             """;
 
     private Main() {
@@ -103,7 +109,7 @@ public final class Main {
         try {
             arguments = Arguments.parse(args);
             if (arguments.command().isEmpty() && arguments.flag("--version")) {
-                System.out.println("spm " + version());
+                System.out.println("hatch " + version());
                 return;
             }
             Optional<String> help = help(arguments);
@@ -115,7 +121,7 @@ public final class Main {
         } catch (IllegalArgumentException e) {
             System.err.println(e.getMessage());
             if (!e.getMessage().contains("\n")) { // the command's usage is not part of it
-                System.err.println("Run spm --help for all commands.");
+                System.err.println("Run hatch --help for all commands.");
             }
             System.exit(2);
             return;
@@ -143,7 +149,7 @@ public final class Main {
     }
 
     /**
-     * The help text for {@code --help}, {@code spm help} or {@code spm help <command>}.
+     * The help text for {@code --help}, {@code hatch help} or {@code hatch help <command>}.
      *
      * @throws IllegalArgumentException for help on an unknown command
      */
@@ -231,7 +237,7 @@ public final class Main {
         if (awaitRunningInstance(location, vaultChosen, openBrowser)) {
             return 0;
         }
-        System.err.println("Seed Perm PW Mgr has just been started a second time for " + location.directory().path()
+        System.err.println("Hatchlock has just been started a second time for " + location.directory().path()
                 + ", but that instance does not answer. Use its window, or quit it and start again.");
         return 1;
     }
@@ -246,7 +252,7 @@ public final class Main {
     /**
      * A browser start that found its vault open already. Two starts for the same vault may
      * have raced: the other one opened it first and publishes its instance file right after,
-     * so this one hands off to it, as if it had run before. Otherwise an spm command (or an
+     * so this one hands off to it, as if it had run before. Otherwise a hatch command (or an
      * instance that does not answer) holds the vault.
      *
      * @return the exit code
@@ -261,8 +267,20 @@ public final class Main {
     }
 
     static String vaultInUseMessage(VaultDirectory.Location location, boolean browserStart) {
-        return "The vault \"" + location.name() + "\" is open in another instance (the browser app or an spm command). "
+        return "The vault \"" + location.name() + "\" is open in another instance (the browser app or a hatch command). "
                 + "Quit it first" + (browserStart ? "." : ", or use the browser app.");
+    }
+
+    /**
+     * The default vault folder in {@code home}: {@code .hatchlock}, or the folder of the
+     * original name {@code .seed-perm-pw-mgr} if only that one exists. The old folder is used
+     * as it is, never moved, copied or renamed (an instance of an older version may hold it);
+     * to switch, the user quits the app and renames it.
+     */
+    static Path defaultDirectory(Path home) {
+        Path current = home.resolve(FOLDER_NAME);
+        Path old = home.resolve(OLD_FOLDER_NAME);
+        return !Files.exists(current, LinkOption.NOFOLLOW_LINKS) && Files.isDirectory(old) ? old : current;
     }
 
     /**
@@ -291,7 +309,7 @@ public final class Main {
         if (running.isEmpty()) {
             return false;
         }
-        System.out.println("Seed Perm PW Mgr is already running for " + location.directory().path() + ".");
+        System.out.println("Hatchlock is already running for " + location.directory().path() + ".");
         handOffNote(running.get().vaultName(), location, vaultChosen).ifPresent(System.out::println);
         if (openBrowser && BrowserLauncher.openAndWait(running.get().url())) {
             System.out.println("Opened it in your browser.");
@@ -355,7 +373,7 @@ public final class Main {
                         instance.close();
                     }
                 }, "shutdown"));
-                System.out.println("Seed Perm PW Mgr - vault \"" + vault.currentName() + "\" in " + vault.directory().path()
+                System.out.println("Hatchlock - vault \"" + vault.currentName() + "\" in " + vault.directory().path()
                         + (keyFile == null ? "" : ", key file " + keyFile));
                 System.out.println("Running on http://127.0.0.1:" + server.port() + " (only reachable from this computer).");
                 if (!openBrowser || !BrowserLauncher.open(server.launchUrl())) {

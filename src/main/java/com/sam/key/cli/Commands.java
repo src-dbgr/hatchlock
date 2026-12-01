@@ -9,9 +9,9 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
- * The commands of {@code spm}: which options each one takes, and its usage text for
- * {@code spm <command> --help}. An option that a command does not use is an error, never
- * silently ignored (e.g. {@code spm list --show}).
+ * The commands of {@code hatch}: which options each one takes, and its usage text for
+ * {@code hatch <command> --help}. An option that a command does not use is an error, never
+ * silently ignored (e.g. {@code hatch list --show}).
  */
 public final class Commands {
 
@@ -39,28 +39,28 @@ public final class Commands {
 
     private static final Map<String, Command> COMMANDS = Stream.of(
             command("", Set.of("--no-browser", "--vault", "--keyfile"), """
-                    spm [--no-browser] [--vault <name>] [--keyfile <file>]
+                    hatch [--no-browser] [--vault <name>] [--keyfile <file>]
                       Starts the vault in your browser. If it already runs for this vault folder,
                       the browser is opened at the running app instead.
                       --no-browser   only print the address, do not open the browser"""),
             vaultCommand("init", Set.of(), """
-                    spm init [--keyfile <file>]
-                      Creates the vault, optionally protected with a key file (spm keyfile new <file>)."""),
+                    hatch init [--keyfile <file>]
+                      Creates the vault, optionally protected with a key file (hatch keyfile new <file>)."""),
             vaultCommand("list", Set.of(), """
-                    spm list [<word> ...]
+                    hatch list [<word> ...]
                       Lists the entries, or those that contain all the words (site, username, URL
                       or notes, ignoring case)."""),
             vaultCommand("get", SEARCH, Set.of("--show", "--copy", "--previous"), """
-                    spm get <search> [--show | --copy] [--previous <n>]
+                    hatch get <search> [--show | --copy] [--previous <n>]
                       Shows the password of an entry, masked: select it to see it.
                       --show          print it in plain text
                       --copy          copy it to the clipboard instead; cleared after 20 s if it
                                       still holds the password
                       --previous <n>  a previous password, 1 = the most recent one"""),
             vaultCommand("add", Set.of("--user", "--url", "--notes", "--length", "--classes", "--stored", "--show", "--yes"), """
-                    spm add <site> [--user <name>] [--url <url>] [--notes <text>]
-                               [--length <n>] [--classes <luds>] [--show] [--yes]
-                    spm add <site> --stored [--user <name>] [--url <url>] [--notes <text>] [--yes]
+                    hatch add <site> [--user <name>] [--url <url>] [--notes <text>]
+                                 [--length <n>] [--classes <luds>] [--show] [--yes]
+                    hatch add <site> --stored [--user <name>] [--url <url>] [--notes <text>] [--yes]
                       New entry with a generated password, or with --stored a saved password
                       that you type in (asked twice).
                       --length <n>      8 to 128 characters (default 32)
@@ -70,22 +70,22 @@ public final class Commands {
                       --yes             add it even if the vault has an entry for the same site
                                         and username, without asking"""),
             vaultCommand("set-password", SEARCH, Set.of(), """
-                    spm set-password <search>
+                    hatch set-password <search>
                       Replaces a saved password (asked twice). The old one becomes previous password 1."""),
             vaultCommand("rotate", SEARCH, Set.of("--length", "--classes", "--show", "--yes"), """
-                    spm rotate <search> [--length <n>] [--classes <luds>] [--show] [--yes]
+                    hatch rotate <search> [--length <n>] [--classes <luds>] [--show] [--yes]
                       New generated password; the old one becomes previous password 1. Keeps the
                       length and characters unless given. A saved password becomes a generated one.
                       --yes   do not ask for confirmation"""),
             vaultCommand("rm", SEARCH, Set.of("--yes"), """
-                    spm rm <search> [--yes]
+                    hatch rm <search> [--yes]
                       Deletes an entry with all its passwords.
                       --yes   do not ask for confirmation"""),
             vaultCommand("import", new Needs("a site and a token", 2), Set.of("--user", "--url", "--notes"), """
-                    spm import <site> <token> [--user <name>] [--url <url>] [--notes <text>]
-                      New entry for an existing spm1: token, e.g. one from spm token."""),
+                    hatch import <site> <token> [--user <name>] [--url <url>] [--notes <text>]
+                      New entry for an existing spm1: token, e.g. one from hatch token."""),
             vaultCommand("import-csv", new Needs("the CSV file", 1), Set.of("--dry-run", "--duplicates", "--yes"), """
-                    spm import-csv <file> [--dry-run] [--duplicates skip|add] [--yes]
+                    hatch import-csv <file> [--dry-run] [--duplicates skip|add] [--yes]
                       Imports a CSV export of another password manager (Bitwarden, 1Password,
                       Chrome/Edge/Brave, Firefox, or a spreadsheet with name/url, username and
                       password columns) as entries with saved passwords, all in one step.
@@ -95,33 +95,33 @@ public final class Commands {
                                              the same web address (default: skip)
                       --yes                  do not ask for confirmation"""),
             vaultCommand("export-csv", new Needs("the file to write", 1), Set.of("--yes"), """
-                    spm export-csv <file> [--yes]
+                    hatch export-csv <file> [--yes]
                       Writes ALL entries with their passwords in plain text (Bitwarden CSV,
                       readable only by you, never overwrites a file).
                       --yes   do not ask you to type the vault name"""),
             vaultCommand("master", Set.of(), """
-                    spm master
+                    hatch master
                       Changes the master passphrase. No password changes."""),
             vaultCommand("keyfile", Set.of(), """
-                    spm keyfile                 show whether the vault uses a key file
-                    spm keyfile new <file>      write a new key file (works without a vault)
-                    spm keyfile on <file>       protect the vault with it - no password changes
-                    spm keyfile off             remove the protection - no password changes
+                    hatch keyfile               show whether the vault uses a key file
+                    hatch keyfile new <file>    write a new key file (works without a vault)
+                    hatch keyfile on <file>     protect the vault with it - no password changes
+                    hatch keyfile off           remove the protection - no password changes
                       A key file is a second secret in a file, e.g. on a USB stick. Keep a backup."""),
             command("vaults", Set.of("--vault", "--yes"), """
-                    spm vaults                          list the vaults
-                    spm vaults rename <from> <to>
-                    spm vaults delete <name> [--yes]    move a vault to the trash folder
-                    spm vaults backup <name> [<folder>] consistent copy, by default into
+                    hatch vaults                        list the vaults
+                    hatch vaults rename <from> <to>
+                    hatch vaults delete <name> [--yes]  move a vault to the trash folder
+                    hatch vaults backup <name> [<folder>] consistent copy, by default into
                                                         <vault folder>/backups
-                      --vault <name or file.db>  the vault folder (default ~/.seed-perm-pw-mgr)
+                      --vault <name or file.db>  the vault folder (default ~/.hatchlock)
                       --yes                      delete without typing the vault name"""),
             command("token", Set.of(), """
-                    spm token
+                    hatch token
                       Generates tokens, shows the password of a token, reads legacy tokens
                       (interactive, without a vault)."""),
             command("help", Set.of(), """
-                    spm help [<command>]
+                    hatch help [<command>]
                       Shows the help, for one command or for all.""")
     ).collect(Collectors.toUnmodifiableMap(Command::name, command -> command));
 
@@ -160,12 +160,12 @@ public final class Commands {
                 .filter(option -> !option.equals("--help") && !command.options().contains(option))
                 .collect(Collectors.toCollection(TreeSet::new)).stream().toList();
         if (!foreign.isEmpty()) {
-            String name = command.name().isEmpty() ? "spm (the browser app)" : "spm " + command.name();
+            String name = command.name().isEmpty() ? "hatch (the browser app)" : "hatch " + command.name();
             throw new IllegalArgumentException(String.join(", ", foreign)
                     + (foreign.size() == 1 ? " does" : " do") + " not apply to " + name + ".\n\n" + command.usage());
         }
         if (args.positional().size() < command.minimum() && !args.flag("--help")) {
-            throw new IllegalArgumentException("spm " + command.name() + " needs " + command.needs() + ".\n\n"
+            throw new IllegalArgumentException("hatch " + command.name() + " needs " + command.needs() + ".\n\n"
                     + command.usage());
         }
         return command;

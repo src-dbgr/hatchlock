@@ -186,6 +186,10 @@ body:  1  version = 1
 * The character sets and their order (`CharacterClass`) are part of the
   format; a known-answer test, recomputed independently in Python, freezes
   the full derivation.
+* `spm1:` is the token format identifier from the original name of the
+  project (as are `spmk1:` for key files, the `seed-perm-pw-mgr/v1/...` labels
+  and the `X-Spm-Nonce` header); it never changes, so existing tokens, key
+  files and vaults keep working.
 
 ## 6. The master passphrase
 
@@ -272,14 +276,14 @@ garbage collector.** What remains is listed at the end of this section.
   a response. Under Epsilon GC those buffers live as long as the process. Avoiding
   this would need our own HTTP implementation with wipeable buffers. Since
   the browser holds the same secrets as unwipeable JavaScript strings anyway
-  (section 10), this is documented rather than fixed. The `spm` commands in
+  (section 10), this is documented rather than fixed. The `hatch` commands in
   the terminal are the fully hardened path.
 * **Legacy tokens:** the JCE keeps internal copies of the AES and PBKDF2 key.
   These protect only the obfuscated legacy indexes, on a path meant for
   one-time migration.
 * **Outside the process:** the terminal emulator (screen content, scrollback),
   the operating system's terminal buffers, and the clipboard if you copy the
-  password (`spm get --copy` hands it to the platform's clipboard tool through
+  password (`hatch get --copy` hands it to the platform's clipboard tool through
   its standard input and clears the clipboard after 20 s if it still holds the
   password; clipboard managers may keep a copy). "Masked" output (black on black) still lands in the scrollback, so
   clear the terminal afterwards.
@@ -300,7 +304,9 @@ the legacy format is not developed further.
 
 The vault stores entries (site, URL, username, notes, current password,
 previous passwords) in a local SQLite database, by default
-`~/.seed-perm-pw-mgr/vault.db`. The directory gets permissions `700` and the
+`~/.hatchlock/vault.db` (if `~/.hatchlock` does not exist but the folder of
+the original name `~/.seed-perm-pw-mgr` does, that one is used as it is; nothing
+is moved). The directory gets permissions `700` and the
 file `600`. Every query is a prepared statement. `secure_delete` overwrites
 deleted rows. This section describes format 5 (`PRAGMA user_version = 5`).
 Format 4 has the same tables; it is re-keyed to 5 on its next unlock (9.9).
@@ -329,7 +335,7 @@ check for the master passphrase (and key file): a wrong one fails the tag.
 * **Consequence: vault tokens need the vault file.** `DK` is random (for
   every vault, migrated ones included, 9.9), so the master passphrase alone
   no longer derives the password of a vault-generated token, as
-  `spm token`/`spm derive` do (section 2). Tokens made with `spm token`
+  `hatch token`/`hatch derive` do (section 2). Tokens made with `hatch token`
   outside the vault keep that property. Keep backups of the vault (9.4).
 * **Changing the master passphrase** is one call: it checks the current
   master (its `KEK`, compared in constant time with the one held), chooses a
@@ -436,7 +442,7 @@ Every vault is a file `<name>.db` in the vault folder, with its own salt,
 master passphrase, data key and optional key file. Names are restricted to
 `a-z 0-9 - _` (1–40 characters), so a name can never become a path.
 
-The web app and the command line (`spm get`, `spm add`, …) are clients of the
+The web app and the command line (`hatch get`, `hatch add`, …) are clients of the
 same vaults. While a process uses a vault file, it holds an exclusive
 operating-system lock on `<name>.db.lock`, and a second instance gets a clear
 message instead. Two writers would each keep their own manifest generation and
@@ -464,7 +470,7 @@ can read it. If two starts race and the other one wins the instance lock, the
 loser stops its own server again and hands off to the winner. Two starts for
 the same vault meet even earlier, at the vault's own lock: the loser finds the
 vault in use and waits briefly for the winner's instance file to hand off to
-it; only if none appears (an `spm` command holds the vault) does it say so.
+it; only if none appears (a `hatch` command holds the vault) does it say so.
 
 Requests without the session token are cheap: a rejected one gets a constant
 `403` with `Connection: close`, its body is never read. Requests without the
@@ -539,7 +545,7 @@ The keyring holds the keys of tokens that `DK` does not derive. These are
 imported tokens and, after a re-keying (9.9), the tokens of the former data
 key.
 
-A token imported into the vault, for example one made with `spm token`, has
+A token imported into the vault, for example one made with `hatch token`, has
 its own salt and parameters. Its password needs
 `K = Argon2id(master, its salt, its parameters)` (section 2), which `DK`
 cannot replace. Earlier versions kept the master passphrase in memory for
@@ -555,7 +561,7 @@ this. Now `K` is derived once, when the token is imported:
    are dropped first), so one place stays free for the former data key that
    a re-key (9.9) adds; a migration with more salts is refused before its
    first Argon2id run, and a re-key keeps only the keys some token needs.
-3. Further tokens with the same salt and parameters (one `spm token` run)
+3. Further tokens with the same salt and parameters (one `hatch token` run)
    need no master any more.
 
 The keyring is opened only for the moment a password is derived, and the
@@ -693,7 +699,7 @@ old salt is nowhere in the file and that no salt in it opens a record.
 the re-keying still contain the oracle, and so may freed disk blocks of the
 file system (SQLite's `secure_delete` overwrites freed pages inside the
 file, not the deleted journal). Tokens of the old construction (the former
-vault tokens and imported tokens) are still derivable with `spm derive`
+vault tokens and imported tokens) are still derivable with `hatch derive`
 from the master of their time, as described in section 2. New tokens are
 not. Whoever needs a clean break replaces those passwords by rotating them.
 
@@ -725,5 +731,5 @@ master passphrase and every password that is shown or copied become
 JavaScript strings, which cannot be wiped. The frontend asks for a password
 only on an explicit click, hides a shown password again after 10 s, and clears
 the clipboard after 20 s. The browser process memory is still outside the
-memory hardening of section 7. Use the `spm` commands in the terminal to stay
+memory hardening of section 7. Use the `hatch` commands in the terminal to stay
 fully inside the hardened JVM.

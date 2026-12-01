@@ -21,6 +21,7 @@ public final class Argon2idKdf implements KeyDerivationFunction {
      * application and format version, so keys can never collide with keys that
      * another program derives from the same passphrase and salt.
      */
+    // format identifier from the original name; never change
     static final byte[] ASSOCIATED_DATA = "seed-perm-pw-mgr/v1/argon2id".getBytes(US_ASCII);
 
     /**

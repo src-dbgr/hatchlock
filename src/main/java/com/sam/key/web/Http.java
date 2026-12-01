@@ -35,7 +35,7 @@ final class Http {
     static final long MAX_DISCARD_NANOS = TimeUnit.SECONDS.toNanos(2);
 
     /** Exchange attribute set for requests with a valid session token (see {@link #endRequestBody}). */
-    static final String AUTHENTICATED = "spm.authenticated";
+    static final String AUTHENTICATED = "hatch.authenticated";
 
     private static final byte[] FORBIDDEN_BODY = "{\"error\":\"Forbidden\"}".getBytes(US_ASCII);
 

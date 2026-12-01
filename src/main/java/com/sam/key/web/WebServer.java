@@ -50,6 +50,7 @@ public final class WebServer implements AutoCloseable {
     static final int UNAUTHENTICATED_BURST = 64;
     static final int UNAUTHENTICATED_PER_SECOND = 16;
     /** Request header of the instance challenge (docs/API.md, {@code POST /api/instance}). */
+    // protocol identifier from the original name (older instances send it); never change
     static final String NONCE_HEADER = "X-Spm-Nonce";
 
     static {

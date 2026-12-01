@@ -1,7 +1,7 @@
 package com.sam.key.cli;
 
 /**
- * The clipboard of the desktop, for {@code spm get --copy}. Text goes in and out as
+ * The clipboard of the desktop, for {@code hatch get --copy}. Text goes in and out as
  * {@code char[]}, never as a {@link String}.
  */
 public interface Clipboard {

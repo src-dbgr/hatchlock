@@ -21,13 +21,13 @@ import java.util.zip.ZipOutputStream;
 import javax.xml.parsers.DocumentBuilderFactory;
 
 /**
- * Builds the native packages of Seed Perm with jpackage: a bundled, jlinked Java runtime,
+ * Builds the native packages of Hatchlock with jpackage: a bundled, jlinked Java runtime,
  * so users need neither Java nor Maven nor Node.
  * <p>
  * Run from the project root with the JDK from mise.toml (Java 25):
  * <pre>
  *   java packaging/Package.java               # mvn package -DskipTests + packages
- *   java packaging/Package.java --no-build    # use the existing target/seed-perm-pw-mgr.jar
+ *   java packaging/Package.java --no-build    # use the existing target/hatchlock.jar
  *   java packaging/Package.java --image-only  # only the app image (quick local check)
  *   java packaging/Package.java --require-msi # Windows: fail instead of falling back to the zip only
  *   java packaging/Package.java --print-version
@@ -35,10 +35,10 @@ import javax.xml.parsers.DocumentBuilderFactory;
  * </pre>
  * Output in target/dist:
  * <ul>
- *   <li>macOS: seed-perm-VERSION-macos-ARCH.dmg</li>
- *   <li>Windows: seed-perm-VERSION-windows-x64.zip (app image) and .msi if WiX is installed
+ *   <li>macOS: hatchlock-VERSION-macos-ARCH.dmg</li>
+ *   <li>Windows: hatchlock-VERSION-windows-x64.zip (app image) and .msi if WiX is installed
  *       (with --require-msi a missing .msi is an error)</li>
- *   <li>Linux: seed-perm-VERSION-linux-x64.deb and .tar.gz (app image)</li>
+ *   <li>Linux: hatchlock-VERSION-linux-x64.deb and .tar.gz (app image)</li>
  * </ul>
  * The hardening JVM flags are read from {@code HardenedJvm.FLAGS} in the built jar and baked
  * into the launchers, so the packaged app starts hardened and never relaunches itself (the
@@ -46,16 +46,17 @@ import javax.xml.parsers.DocumentBuilderFactory;
  */
 public class Package {
 
-    static final String APP_NAME = "Seed Perm";
-    static final String CLI_NAME = "spm";
-    static final String PACKAGE_NAME = "seed-perm";
+    static final String APP_NAME = "Hatchlock";
+    static final String CLI_NAME = "hatch";
+    static final String PACKAGE_NAME = "hatchlock";
     static final String VENDOR = "src-dbgr";
     static final String DESCRIPTION = "Local, hardened password manager";
-    static final String ABOUT_URL = "https://github.com/src-dbgr/seed-perm-pw-mgr";
+    static final String ABOUT_URL = "https://github.com/src-dbgr/hatchlock";
     static final String MAIN_CLASS = "com.sam.key.Main";
-    static final String JAR = "seed-perm-pw-mgr.jar";
-    // fixed forever: lets a newer .msi replace an installed older version
-    static final String WINDOWS_UPGRADE_UUID = "6f1c2b3e-6a59-4c1e-9a52-3f6d1d8a7e41";
+    static final String JAR = "hatchlock.jar";
+    // fixed forever: lets a newer .msi replace an installed older version (new for the name
+    // Hatchlock; the one of Seed Perm was only used by pre-1.0 release candidates)
+    static final String WINDOWS_UPGRADE_UUID = "d7ad8b00-d520-474b-b82f-45caa7ea8dfe";
 
     /**
      * The runtime modules. jdeps --print-module-deps on the shaded jar reports
@@ -79,7 +80,7 @@ public class Package {
             Builds the native packages for this OS into target/dist.
 
               (no option)      mvn package -DskipTests, then the packages
-              --no-build       use the existing target/seed-perm-pw-mgr.jar (e.g. after mvn verify)
+              --no-build       use the existing target/hatchlock.jar (e.g. after mvn verify)
               --image-only     only the app image in target/jpackage/image (quick local check)
               --require-msi    Windows: fail if no .msi can be built (default: warn, zip only)
               --print-version  print the version from pom.xml and exit
@@ -202,7 +203,7 @@ public class Package {
             command.add(flag);
         }
         if (OS == Os.MAC) {
-            command.addAll(List.of("--mac-package-identifier", "com.sam.key.seedperm"));
+            command.addAll(List.of("--mac-package-identifier", "com.sam.key.hatchlock"));
         }
         command.addAll(List.of("--icon", icon().toString()));
         jpackage(command);
@@ -227,7 +228,7 @@ public class Package {
             case LINUX -> command.addAll(List.of(
                     "--license-file", ROOT.resolve("LICENSE").toString(),
                     "--linux-package-name", PACKAGE_NAME,
-                    "--linux-deb-maintainer", "seed-perm@users.noreply.github.com",
+                    "--linux-deb-maintainer", "hatchlock@users.noreply.github.com",
                     "--linux-app-category", "utils",
                     "--linux-menu-group", "Utility",
                     "--linux-shortcut"));

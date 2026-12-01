@@ -1,9 +1,9 @@
 # Changelog
 
-## [1.0.0-rc2] - 2026-12-01
+## [1.0.0-rc3] - 2026-12-01
 
-First release candidate with native installers. Please report problems with the
-packages before 1.0.0.
+First release candidate of Hatchlock (formerly Seed Perm) with native
+installers. Please report problems with the packages before 1.0.0.
 
 ### Added
 - Encrypted vault with a random data key, protected by the master passphrase and
@@ -14,11 +14,18 @@ packages before 1.0.0.
   duplicate detection, in one transaction.
 - Several vaults: create, switch, rename, back up, delete; change the master
   passphrase; turn the key file on or off.
-- Local web app (only reachable from this computer) and the `spm` command line,
-  including `spm get --copy` with automatic clipboard clearing.
+- Local web app (only reachable from this computer) and the `hatch` command line,
+  including `hatch get --copy` with automatic clipboard clearing.
 - Native packages with their own Java runtime: macOS (.dmg), Windows (.msi, .zip),
   Linux (.deb, .tar.gz), plus the jar, SHA-256 checksums and build provenance
   attestations.
+
+### Changed
+- Renamed from Seed Perm to Hatchlock: the command line is now `hatch`, the
+  packages are `hatchlock-…` with the app Hatchlock, and the default vault folder
+  is `~/.hatchlock`. If only the old folder `~/.seed-perm-pw-mgr` exists, it is
+  still used as it is (nothing is moved; to switch, quit the app and rename it).
+  `spm1:` tokens, `spmk1:` key files and existing vaults are unchanged.
 
 ### Known limitations
 - The packages are not code-signed; macOS and Windows warn on the first start.

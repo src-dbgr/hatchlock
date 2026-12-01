@@ -21,6 +21,7 @@ public final class Randomness {
      */
     public static SecureRandom drbg() {
         try {
+            // personalization string: format identifier from the original name; never change
             return SecureRandom.getInstance("DRBG",
                     DrbgParameters.instantiation(256, PR_AND_RESEED, "seed-perm-pw-mgr".getBytes(US_ASCII)));
         } catch (NoSuchAlgorithmException e) {

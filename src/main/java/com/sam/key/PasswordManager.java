@@ -34,6 +34,7 @@ import static java.nio.charset.StandardCharsets.US_ASCII;
 public final class PasswordManager {
 
     /** HKDF context label: separates password derivation from any future use of K. */
+    // format identifier from the original name; never change
     static final byte[] PASSWORD_LABEL = "seed-perm-pw-mgr/v1/password\0".getBytes(US_ASCII);
 
     private final KeyDerivationFunction kdf;

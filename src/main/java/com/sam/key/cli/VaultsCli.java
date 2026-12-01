@@ -15,10 +15,10 @@ import java.util.NoSuchElementException;
  * Manages the vault files of a {@link VaultDirectory} from the command line. Needs no master
  * passphrase: nothing is decrypted.
  * <pre>
- *   spm vaults                          list the vaults
- *   spm vaults rename &lt;from&gt; &lt;to&gt;       rename a vault
- *   spm vaults delete &lt;name&gt;            move a vault to the trash folder
- *   spm vaults backup &lt;name&gt; [&lt;dir&gt;]    consistent copy, by default into &lt;vault folder&gt;/backups
+ *   hatch vaults                        list the vaults
+ *   hatch vaults rename &lt;from&gt; &lt;to&gt;     rename a vault
+ *   hatch vaults delete &lt;name&gt;          move a vault to the trash folder
+ *   hatch vaults backup &lt;name&gt; [&lt;dir&gt;]  consistent copy, by default into &lt;vault folder&gt;/backups
  * </pre>
  * A vault that is open in another instance (browser app or command line) cannot be renamed
  * or deleted.
@@ -36,7 +36,7 @@ public final class VaultsCli {
         this.defaultFolder = defaultFolder;
     }
 
-    /** Runs "spm vaults ..." and returns the exit code. */
+    /** Runs "hatch vaults ..." and returns the exit code. */
     public int run(Arguments args) {
         List<String> words = args.positional();
         String action = words.isEmpty() ? "" : words.getFirst();
@@ -44,19 +44,19 @@ public final class VaultsCli {
             switch (action) {
                 case "" -> list();
                 case "rename" -> {
-                    requireArguments(words, 3, 3, "spm vaults rename <from> <to>");
+                    requireArguments(words, 3, 3, "hatch vaults rename <from> <to>");
                     rename(words.get(1), words.get(2));
                 }
                 case "delete" -> {
-                    requireArguments(words, 2, 2, "spm vaults delete <name> [--yes]");
+                    requireArguments(words, 2, 2, "hatch vaults delete <name> [--yes]");
                     delete(words.get(1), args.flag("--yes"));
                 }
                 case "backup" -> {
-                    requireArguments(words, 2, 3, "spm vaults backup <name> [<folder>]");
+                    requireArguments(words, 2, 3, "hatch vaults backup <name> [<folder>]");
                     backup(words.get(1), words.size() == 3 ? Path.of(words.get(2)) : directory.backupFolder());
                 }
                 default -> throw new IllegalArgumentException(
-                        "Usage: spm vaults [rename <from> <to> | delete <name> | backup <name> [<folder>]]");
+                        "Usage: hatch vaults [rename <from> <to> | delete <name> | backup <name> [<folder>]]");
             }
             return VaultCli.OK;
         } catch (VaultInUseException e) {
@@ -76,15 +76,15 @@ public final class VaultsCli {
         List<String> names = directory.names();
         terminal.info("Vaults in " + directory.path() + ":");
         if (names.isEmpty()) {
-            terminal.info("  (none yet - start the app or run: spm init" + folderOption(VaultDirectory.DEFAULT_NAME) + ")");
+            terminal.info("  (none yet - start the app or run: hatch init" + folderOption(VaultDirectory.DEFAULT_NAME) + ")");
         }
         for (String name : names) {
             terminal.info("  " + name);
         }
         String example = names.isEmpty() ? "work" : names.getLast();
         // a bare name always means the default folder, so outside of it the hint needs the path
-        terminal.info("Use one with --vault, e.g. spm list --vault " + (defaultFolder ? example : directory.fileOf(example)));
-        terminal.info("Manage them with: spm vaults rename <from> <to> | delete <name> | backup <name> [<folder>]"
+        terminal.info("Use one with --vault, e.g. hatch list --vault " + (defaultFolder ? example : directory.fileOf(example)));
+        terminal.info("Manage them with: hatch vaults rename <from> <to> | delete <name> | backup <name> [<folder>]"
                 + (defaultFolder ? "" : ", each with" + folderOption(example)));
     }
 

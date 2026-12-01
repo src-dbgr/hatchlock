@@ -58,6 +58,7 @@ final class RecordCipher {
     /** 255 HKDF blocks: the longest keystream one HKDF-Expand-SHA512 can produce (16 320 bytes). */
     static final int MAX_PLAINTEXT_LENGTH = 255 * 64;
 
+    // both labels: format identifier from the original name; never change
     static final byte[] RECORD_LABEL = "seed-perm-pw-mgr/v1/vault/record\0".getBytes(US_ASCII);
     static final byte[] KEYSTREAM_LABEL = "seed-perm-pw-mgr/v1/vault/keystream".getBytes(US_ASCII);
 

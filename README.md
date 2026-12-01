@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="misc/logo.jpg" alt="Seed Perm PW Mgr" width="120">
+  <img src="misc/logo.jpg" alt="Hatchlock" width="120">
 </p>
 
-<h1 align="center">Seed Perm PW Mgr</h1>
+<h1 align="center">Hatchlock</h1>
 
 <p align="center">
   A local, hardened password manager.<br>
@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/src-dbgr/seed-perm-pw-mgr/actions/workflows/build.yml"><img src="https://github.com/src-dbgr/seed-perm-pw-mgr/actions/workflows/build.yml/badge.svg" alt="Build"></a>
+  <a href="https://github.com/src-dbgr/hatchlock/actions/workflows/build.yml"><img src="https://github.com/src-dbgr/hatchlock/actions/workflows/build.yml/badge.svg" alt="Build"></a>
   <img src="https://img.shields.io/badge/Java-25%20LTS-blue" alt="Java 25">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-green" alt="GPL-3.0"></a>
 </p>
@@ -23,13 +23,14 @@
 
 ## What it is
 
-Seed Perm keeps your logins in an encrypted **vault** on your computer. You
+Hatchlock keeps your logins in an encrypted **vault** on your computer. You
 use it in the browser or on the command line, and nothing is ever sent
 anywhere. An entry holds its password in one of two ways:
 
 - **Generated:** the password is not stored at all. It is **derived** when you
   need it from the vault's key and a random, non-secret **token** (such as
-  `spm1:AQAQAAAC…`). This is the default for new entries.
+  `spm1:AQAQAAAC…`; `spm1:` is the token format identifier from the original
+  name and stays as it is). This is the default for new entries.
 - **Saved:** an existing password you imported or typed in. It is stored
   encrypted in the vault, so you can move in from another password manager
   without changing every password first.
@@ -40,56 +41,59 @@ vault key. Without them the vault file is useless.
 ## Install
 
 Download the file for your system from the
-[latest release](https://github.com/src-dbgr/seed-perm-pw-mgr/releases/latest).
+[latest release](https://github.com/src-dbgr/hatchlock/releases/latest).
 Java is included, so nothing else is needed. Unlocking a vault needs about
 1.5 GB of free memory.
 
 **macOS** (Apple Silicon)
 
-1. Open `seed-perm-…-macos-arm64.dmg` and drag **Seed Perm** into
+1. Open `hatchlock-…-macos-arm64.dmg` and drag **Hatchlock** into
    *Applications*.
 2. The app is not signed by Apple, so macOS blocks the first start
    ("Apple could not verify …"):
    1. Click *Done*.
    2. Open *System Settings → Privacy & Security*, scroll down and click
-      **Open Anyway** next to "Seed Perm".
+      **Open Anyway** next to "Hatchlock".
    3. Confirm.
 
    This is needed only once.
-3. Command line: `sudo ln -s "/Applications/Seed Perm.app/Contents/MacOS/spm" /usr/local/bin/spm`
+3. Command line: `sudo ln -s "/Applications/Hatchlock.app/Contents/MacOS/hatch" /usr/local/bin/hatch`
 
 **Windows** (64-bit)
 
-1. Run `seed-perm-…-windows-x64.msi`. SmartScreen may warn because the
+1. Run `hatchlock-…-windows-x64.msi`. SmartScreen may warn because the
    installer is not signed. Click **More info → Run anyway**.
 2. The installer works for your user only (no administrator rights) and
-   installs to `%LOCALAPPDATA%\Seed Perm`.
-3. Command line: `"%LOCALAPPDATA%\Seed Perm\spm.exe"`. You can also add the
+   installs to `%LOCALAPPDATA%\Hatchlock`.
+3. Command line: `"%LOCALAPPDATA%\Hatchlock\hatch.exe"`. You can also add the
    folder to your `PATH`.
 
 **Linux** (x64)
 
-1. On Debian/Ubuntu: `sudo apt install ./seed-perm-…-linux-x64.deb`, then
-   `sudo ln -s /opt/seed-perm/bin/spm /usr/local/bin/spm`.
-2. On other distributions, unpack `seed-perm-…-linux-x64.tar.gz` and run
-   `"Seed Perm/bin/spm"`.
+1. On Debian/Ubuntu: `sudo apt install ./hatchlock-…-linux-x64.deb`, then
+   `sudo ln -s /opt/hatchlock/bin/hatch /usr/local/bin/hatch`.
+2. On other distributions, unpack `hatchlock-…-linux-x64.tar.gz` and run
+   `"Hatchlock/bin/hatch"`.
 
 `SHA256SUMS.txt` in the release lets you verify the download, and each file has
 a signed build provenance attestation
-(`gh attestation verify <file> --repo src-dbgr/seed-perm-pw-mgr`). Your vaults live
-in `~/.seed-perm-pw-mgr/` (Windows: `%USERPROFILE%\.seed-perm-pw-mgr\`), so
-updating or uninstalling the app never touches them. The full instructions are
+(`gh attestation verify <file> --repo src-dbgr/hatchlock`). Your vaults live
+in `~/.hatchlock/` (Windows: `%USERPROFILE%\.hatchlock\`), so
+updating or uninstalling the app never touches them. Vaults from before the
+rename keep working from the old folder `~/.seed-perm-pw-mgr/`, which is used
+as long as `~/.hatchlock/` does not exist; to switch, quit the app and rename
+the folder to `.hatchlock`. The full instructions are
 in [docs/RELEASING.md](docs/RELEASING.md#install-text-for-the-readme).
 
 <details>
 <summary><b>Build from source</b> (Java 25, Maven, Node via <a href="https://mise.jdx.dev">mise</a>)</summary>
 
 ```sh
-git clone https://github.com/src-dbgr/seed-perm-pw-mgr.git
-cd seed-perm-pw-mgr
+git clone https://github.com/src-dbgr/hatchlock.git
+cd hatchlock
 mise install          # Java, Maven and Node as pinned in mise.toml
 mvn clean verify      # build and test (without mise activated: mise x -- mvn clean verify)
-./spm                 # opens the vault in your browser (Windows: spm.cmd)
+./hatch               # opens the vault in your browser (Windows: hatch.cmd)
 ```
 
 </details>
@@ -113,7 +117,7 @@ forget it, the vault cannot be opened.
 **3. Daily use.** Open the vault, search, click *Copy*, paste. While you use
 the tab (scrolling, typing, moving the mouse) the vault stays unlocked; after
 10 minutes without activity it locks itself. Closing the tab is safe: starting
-Seed Perm again while it runs just opens the browser at the running app.
+Hatchlock again while it runs just opens the browser at the running app.
 
 **4. Upgrade weak or old passwords** with *New password*. The entry then has a
 generated password, also if it had a saved one before. The previous password
@@ -144,25 +148,25 @@ The same vaults in the terminal. The command line never touches the browser,
 so the master passphrase and passwords stay inside the hardened JVM:
 
 ```sh
-spm init                                  # create the vault (alternative to the browser)
-spm add github.com --user octo-dev        # new entry with a generated password
-spm add bank.example --user jane --stored # new entry with a saved password (one you type in)
-spm list git jane                         # list entries matching "git" and "jane"
-spm get github                            # show the password (masked; --show for plain text)
-spm get github --copy                     # copy it; the clipboard is cleared after 20 s
-spm rotate github                         # new password; the old one: spm get github --previous 1
-spm import-csv export.csv --dry-run       # preview an import from another manager
-spm master                                # change the master passphrase
+hatch init                                  # create the vault (alternative to the browser)
+hatch add github.com --user octo-dev        # new entry with a generated password
+hatch add bank.example --user jane --stored # new entry with a saved password (one you type in)
+hatch list git jane                         # list entries matching "git" and "jane"
+hatch get github                            # show the password (masked; --show for plain text)
+hatch get github --copy                     # copy it; the clipboard is cleared after 20 s
+hatch rotate github                         # new password; the old one: hatch get github --previous 1
+hatch import-csv export.csv --dry-run       # preview an import from another manager
+hatch master                                # change the master passphrase
 ```
 
 Every command asks for the master passphrase once and locks the vault when it
-is done. `spm --help` lists all commands, including key files (`spm keyfile`),
-several vaults (`spm vaults`) and the export (`spm export-csv`);
-`spm <command> --help` shows the details of one, `spm --version` the version.
+is done. `hatch --help` lists all commands, including key files (`hatch keyfile`),
+several vaults (`hatch vaults`) and the export (`hatch export-csv`);
+`hatch <command> --help` shows the details of one, `hatch --version` the version.
 An option a command does not use is an error, not ignored.
 
 - **Same account twice:** if the vault already has an entry with the same site
-  and username, `spm add` warns and asks; `--yes` adds it without asking.
+  and username, `hatch add` warns and asks; `--yes` adds it without asking.
 - **Previous passwords** are numbered as in the browser: `--previous 1` is the
   most recent one.
 - **`--copy`** uses the system's clipboard tool (`pbcopy` on macOS, `clip.exe`
@@ -170,12 +174,12 @@ An option a command does not use is an error, not ignored.
   through its input, never on its command line. The command waits 20 s and
   then clears the clipboard, unless you copied something else meanwhile
   (Ctrl+C clears it right away). Clipboard managers and the clipboard history
-  of your desktop (Windows: Win+V) may keep their own copy, which `spm` cannot
+  of your desktop (Windows: Win+V) may keep their own copy, which `hatch` cannot
   clear.
-- **`spm keyfile new <file>`** needs no vault, so you can create the key file
-  before `spm init --keyfile <file>`.
+- **`hatch keyfile new <file>`** needs no vault, so you can create the key file
+  before `hatch init --keyfile <file>`.
 
-**One instance per vault:** while the browser app has a vault open, the `spm`
+**One instance per vault:** while the browser app has a vault open, the `hatch`
 commands cannot use *that* vault (other vaults work). A second instance
 refuses to open the vault instead of risking damage.
 
@@ -198,7 +202,7 @@ such a copy may be in the wrong hands, create a new vault with a key file and
 move your entries there.
 
 Turn it on when you create the vault, or later under **Security** in the
-browser app (`spm keyfile on <file>` on the command line). Adding, replacing or
+browser app (`hatch keyfile on <file>` on the command line). Adding, replacing or
 removing the key file asks for the master passphrase, so nobody at an unlocked,
 unattended screen can change how the vault is opened. Keep a backup: a
 second USB stick, or print the key text (`spmk1:` and 48 characters). If the
@@ -206,42 +210,42 @@ app should find the key file by itself, start it with `--keyfile <file>`.
 
 **One key file for several vaults** is fine; the vaults stay independent. The
 browser app always creates a *new* key file. To reuse an existing one, use
-`spm init --vault work --keyfile <file>` or `spm keyfile on <file> --vault work`.
+`hatch init --vault work --keyfile <file>` or `hatch keyfile on <file> --vault work`.
 
 ## Several vaults
 
 You can keep several vaults, for example one for private and one for work
 accounts. Each has its own master passphrase and optional key file. Each is one
-file `<name>.db` in `~/.seed-perm-pw-mgr/`; the first one is called `vault`.
+file `<name>.db` in `~/.hatchlock/`; the first one is called `vault`.
 
 - **Browser:** the vault name at the top opens the switcher, where you switch
   vaults and create new ones. *Manage vaults…* in it renames, backs up and
   deletes vaults. Deleted vaults go to the `.trash` folder; to restore one,
   move it back.
-- **Command line:** `spm vaults` lists them, and `--vault <name>` selects one
-  for any command (`spm list --vault work`).
+- **Command line:** `hatch vaults` lists them, and `--vault <name>` selects one
+  for any command (`hatch list --vault work`).
 
 ## Backup, new computer, export
 
-- **Back up regularly:** *Vault ▾ → Manage vaults… → Back up* or `spm vaults backup <name>`
-  writes a consistent copy into `~/.seed-perm-pw-mgr/backups/`. Copy the
+- **Back up regularly:** *Vault ▾ → Manage vaults… → Back up* or `hatch vaults backup <name>`
+  writes a consistent copy into `~/.hatchlock/backups/`. Copy the
   backups somewhere safe. They are encrypted, so a USB stick or a cloud folder
   is fine. Without a vault file its passwords cannot be restored.
 - **With a key file, back it up too, but separately from the vault**
   (otherwise a thief gets both).
-- **New computer:** install Seed Perm, copy the `.db` files into
-  `~/.seed-perm-pw-mgr/` and open them with their master passphrases.
+- **New computer:** install Hatchlock, copy the `.db` files into
+  `~/.hatchlock/` and open them with their master passphrases.
 - **Several computers:** copying the file works, but keep **one copy as the
   main one** and copy it only while the app is closed. Changes made on two
   computers cannot be merged; the copy you write last wins.
-- **Leaving Seed Perm:** `spm export-csv <file>` writes all entries with their
+- **Leaving Hatchlock:** `hatch export-csv <file>` writes all entries with their
   passwords in plain text, in Bitwarden's CSV format. The file is readable only
   by you. Import it elsewhere, then delete it. It is meant for password
   managers, not for opening in a spreadsheet.
 
-## Without a vault: `spm token`
+## Without a vault: `hatch token`
 
-`spm token` generates passwords as tokens you keep yourself, for example on
+`hatch token` generates passwords as tokens you keep yourself, for example on
 paper. Such a token plus the master passphrase gives the password on any
 machine, and a stolen token gives no way to test guesses of the master
 passphrase. The price: a mistyped master passphrase gives a different password
@@ -298,7 +302,7 @@ The reasoning behind every choice is in **[DESIGN.md](DESIGN.md)**.
   file: they still open with the old passphrase. Delete old backups if the
   old passphrase may be known.
 - **In the browser,** the master passphrase and shown passwords become
-  JavaScript strings that cannot be wiped. The `spm` commands avoid the
+  JavaScript strings that cannot be wiped. The `hatch` commands avoid the
   browser entirely.
 - **No program protects against malware** already running on your computer.
 - **Not yet independently audited** by a third party. The packages are not
@@ -335,7 +339,7 @@ src/main/java/com/sam/key/
 ├── vault/       encrypted SQLite vault: data key, records, manifest, vaults, file lock
 ├── importer/    CSV import (Bitwarden, 1Password, Chrome, Firefox) and export
 ├── web/         local HTTP server: request guard, API, static files
-├── cli/         spm commands and token mode
+├── cli/         hatch commands and token mode
 └── legacy/      read-only support for the very first token format
 web/             React + TypeScript frontend (Vite)
 packaging/       native installers (jpackage) and app icons
