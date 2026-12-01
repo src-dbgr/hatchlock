@@ -76,10 +76,11 @@ Responses that the JDK HTTP server generates by itself, before our code runs
   "url": "https://github.com/login",   // "" if absent
   "username": "samuel",                 // "" if absent
   "notes": "",                           // "" if absent
-  "token": "spm1:AQAQ…",
-  "policy": { "length": 32, "classes": "luds" },
-  "entropyBits": 207.7,
-  "historyCount": 1,                     // number of previous tokens (0..5)
+  "kind": "GENERATED",                   // or "STORED" (an imported or manually entered password)
+  "token": "spm1:AQAQ…",                 // null for STORED
+  "policy": { "length": 32, "classes": "luds" },   // null for STORED
+  "entropyBits": 207.7,                  // null for STORED
+  "historyCount": 1,                     // number of previous passwords (0..5), stored or generated
   "created": "2026-11-30T21:00:00Z",
   "updated": "2026-11-30T21:00:00Z"
 }
@@ -87,6 +88,15 @@ Responses that the JDK HTTP server generates by itself, before our code runs
 
 Field limits: `site` 1–200 characters (required); `url` ≤ 2000; `username` ≤ 200;
 `notes` ≤ 4000. `length` 8–128.
+
+## Secret frames
+
+Requests that carry secrets use `Content-Type: application/octet-stream` and
+length-prefixed binary frames instead of JSON, so the server never turns a
+secret into a string. A **field** is `4 bytes length n (unsigned, big endian)`
+followed by `n bytes`. Text fields are UTF-8; a length of 0 means "empty or
+absent". The unlock body (below) keeps its older 2-byte prefix for the key
+file.
 
 ## Endpoints
 
@@ -192,6 +202,35 @@ exist yet. The state becomes `UNINITIALIZED`, and the frontend shows the
 `409 {"reason": "VAULT_IN_USE"}`, which happens when another instance is
 creating a vault with this name right now.
 
+#### `POST /api/vaults/rename`
+Body `{ "from": "work", "to": "job" }`. → `204`
+· `400` invalid name · `404 NO_SUCH_VAULT` · `409 VAULT_EXISTS` / `VAULT_IN_USE`.
+Renaming the current vault locks it first; it stays the current vault under
+the new name.
+
+#### `POST /api/vaults/delete`
+Body `{ "name": "old" }`. Not allowed for the current vault (`409 CURRENT_VAULT`).
+Moves the file into the `.trash` folder of the vault directory instead of
+erasing it. → `200 { "trashedTo": "/…/.trash/old-20261201T101500Z.db" }`
+· `404 NO_SUCH_VAULT` · `409 VAULT_IN_USE`.
+
+#### `POST /api/vaults/backup`
+Body `{ "name": "work" }` (any vault, including the current one, in any state).
+Writes a consistent copy into `<vault directory>/backups/`.
+→ `200 { "file": "/…/backups/work-20261201T101500Z.db" }` · `404` · `409 VAULT_IN_USE`.
+
+### `POST /api/vault/master` – change the master passphrase
+Vault must be unlocked. Body: secret frame with three fields:
+1. key file text (empty if the vault has none, or if it was preloaded with `--keyfile`),
+2. current master passphrase,
+3. new master passphrase.
+
+The server checks the current master (`401 WRONG_MASTER`) and the key file
+(`401 WRONG_KEY_FILE`, `400 KEY_FILE_REQUIRED`). The new passphrase must be at
+least `minMasterLength` characters (`400`). The frontend asks for the new
+passphrase twice. **No password changes.** → `204`. Takes about 3 s (two
+Argon2id runs).
+
 ### `POST /api/lock` → `204`
 ### `POST /api/quit` → `204`, then the server stops. The frontend shows a "closed, you can close this tab" screen.
 
@@ -200,8 +239,39 @@ creating a vault with this name right now.
 ### `POST /api/entries` – new entry with a generated password
 Body: `{ "site", "url", "username", "notes", "policy": Policy }` → `201 Entry`
 
+### `POST /api/entries/stored` – new entry with an existing password
+Body: secret frame with two fields: (1) JSON `{ "site", "url", "username", "notes" }`,
+(2) the password (UTF-8, 1–4096 characters). → `201 Entry` (kind `STORED`).
+
+### `PUT /api/entries/{id}/password` – change a stored password
+Only for `STORED` entries. Body: the new password as raw UTF-8 bytes
+(`application/octet-stream`). The previous one moves into the history.
+→ `200 Entry` · `409` the entry is `GENERATED` (use rotate).
+
+### CSV import
+
+#### `POST /api/import/csv?mode=preview` and `?mode=import`
+Body: the CSV file as raw bytes (`application/octet-stream`, at most 5 MiB).
+Optional query `duplicates=skip` (default) or `duplicates=add`. An entry is a
+duplicate if one already exists with the same site and username
+(case-insensitive).
+- `preview` → `200 { "format": "Bitwarden", "count": 42, "duplicates": 3,
+  "skipped": 1, "warnings": ["line 7: …"], "items": [ { "site", "username", "url", "duplicate": false } ] }`.
+  Contains no passwords. Nothing is stored.
+- `import` → `200 { "imported": 39, "duplicatesSkipped": 3, "skipped": 1, "warnings": [...] }`.
+  All in one transaction.
+→ `400` unreadable CSV or unknown format (message with line number, never
+with secrets) · `413` too large · `423` locked.
+
 ### `POST /api/entries/import` – entry for an existing `spm1:` token
 Body: `{ "site", "url", "username", "notes", "token": "spm1:…" }` → `201 Entry` · `400` invalid token
+
+If the token was made outside this vault (other salt), the server needs the
+master passphrase once to derive and store its key. It then answers
+`400 {"reason": "MASTER_REQUIRED"}`, and the frontend repeats the request
+with the master. The repeat goes as a secret frame to
+`POST /api/entries/import-with-master` with two fields: (1) the JSON body as
+above, (2) the master passphrase. `401 WRONG_MASTER` if it is wrong.
 
 ### `PUT /api/entries/{id}` – edit fields
 Body: `{ "site", "url", "username", "notes" }` → `200 Entry`
