@@ -57,14 +57,13 @@ version (`Package.java --print-version`) before it builds. The version field at 
 `web/package-lock.json` is not updated by Release Please (its JSON path cannot address the
 root package safely); `npm ci` ignores it, and the next `npm install` brings it in line.
 
-### The first release: 1.0.0
+### Choosing a version yourself
 
-`release-please-config.json` contains `"release-as": "1.0.0"`, so the next release pull
-request proposes exactly `1.0.0` (a stable release, not a pre-release), whatever the
-commits since `v1.0.0-rc3` would give. **Remove that line in a `chore:` pull request right
-after 1.0.0 is out**, otherwise Release Please keeps proposing 1.0.0. (The one-off
-alternative, a `Release-As: 1.0.0` footer in a commit message, depends on the squash
-settings keeping the pull request body; the config line is explicit and visible in review.)
+Normally Release Please derives the next version from the commits. To choose it yourself
+(as for the first release, 1.0.0), add `"release-as": "X.Y.Z"` to the `"."` package in
+`release-please-config.json`, merge the release pull request, and **remove the line again
+in a `chore:` pull request right after that release**, otherwise Release Please keeps
+proposing the same version.
 
 ### Pre-releases
 

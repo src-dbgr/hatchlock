@@ -20,7 +20,6 @@
   "packages": {
     ".": {
       "changelog-path": "CHANGELOG.md",
-      "release-as": "1.0.0",
       "prerelease": true,
       "extra-files": [
         { "type": "generic", "path": "pom.xml" },

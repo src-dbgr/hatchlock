@@ -6,3 +6,16 @@ web/dist/
 .claude/worktrees/
 *.db
 *.db-journal
+
+# IDE settings stay local
+.idea/
+.vscode/
+.settings/
+.classpath
+.project
+*.iml
+
+# never commit vaults, key files or CSV exports (they hold passwords)
+*.key
+*.csv
+.env
