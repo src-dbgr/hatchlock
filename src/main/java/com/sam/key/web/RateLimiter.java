@@ -5,10 +5,16 @@ import java.util.function.LongSupplier;
 
 /**
  * Token bucket for requests without a valid session token (one for rejected requests, one
- * for static files and the instance challenge). Under the non-collecting Epsilon GC every
- * request allocates memory for good, so a local process flooding the server with wrong tokens
- * would otherwise drive it into its memory budget and shut it down. Requests beyond the rate
- * get a bodiless {@code 429} without any work. Authenticated requests are never limited.
+ * for static files and the instance challenge), so that a flood of them never blocks the
+ * user's own requests. Requests beyond the rate get a bodiless {@code 429} without any work.
+ * Authenticated requests are never limited.
+ * <p>
+ * It does not protect the memory: under the non-collecting Epsilon GC every connection
+ * allocates about 60 KiB in the JDK HTTP server for good, before the request reaches this
+ * class. A local process opening connections as fast as it can still forces the memory
+ * budget's clean stop (vault locked, server shut down, nothing leaked) within a minute; this
+ * class only keeps each rejected request from costing more (DESIGN.md, section 10, "A local
+ * process flooding the server").
  * <p>
  * Allocation-free; the clock is injectable for deterministic tests.
  */

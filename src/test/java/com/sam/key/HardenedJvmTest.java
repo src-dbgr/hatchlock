@@ -29,6 +29,18 @@ class HardenedJvmTest {
     }
 
     /**
+     * The JDK reads the limits of its HTTP server once, with the first server of the JVM: on the
+     * command line they hold no matter which class is loaded first.
+     */
+    @Test
+    void flagsCarryTheLimitsOfTheWebServer() {
+        assertTrue(HardenedJvm.FLAGS.contains("-Dsun.net.httpserver.drainAmount=0"), "a slow body never pins a thread");
+        assertTrue(HardenedJvm.FLAGS.contains("-Dsun.net.httpserver.maxReqTime=10"));
+        assertTrue(HardenedJvm.FLAGS.contains("-Djdk.httpserver.maxConnections=32"));
+        assertTrue(HardenedJvm.FLAGS.containsAll(com.sam.key.web.JdkServerLimits.jvmOptions()));
+    }
+
+    /**
      * A launcher stopped with SIGTERM stops its hardened child as well (which would otherwise
      * keep the vault lock and the instance file) and exits with the child's exit code.
      */

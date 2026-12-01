@@ -48,8 +48,11 @@ final class Printable {
     /**
      * Replaces every unsafe character in place, each of its {@code char}s by the placeholder
      * (for secrets, which never become a String).
+     *
+     * @return the number of characters (code points) replaced
      */
-    static void replaceInPlace(char[] text) {
+    static int replaceInPlace(char[] text) {
+        int replaced = 0;
         for (int i = 0; i < text.length; ) {
             int codePoint = Character.codePointAt(text, i);
             int length = Character.charCount(codePoint);
@@ -57,9 +60,11 @@ final class Printable {
                 for (int j = i; j < i + length; j++) {
                     text[j] = PLACEHOLDER;
                 }
+                replaced++;
             }
             i += length;
         }
+        return replaced;
     }
 
     /** A control character, an invisible formatting character or a line/paragraph separator. */

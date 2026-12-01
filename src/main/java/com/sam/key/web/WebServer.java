@@ -14,6 +14,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 
@@ -31,7 +32,9 @@ import java.util.function.LongSupplier;
  *   <li><b>Memory budget:</b> under the non-collecting Epsilon GC the heap only grows. When
  *       85 % are used, the vault is locked and the server shuts down instead of running
  *       into an OutOfMemoryError in the middle of an operation. The heap is checked after
- *       every request (rejected and rate-limited ones included) and once a second.</li>
+ *       every request (rejected and rate-limited ones included) and once a second. Every
+ *       connection costs memory before any of this code runs, so a local process opening
+ *       connections fast enough can force this stop; that costs availability, nothing else.</li>
  * </ul>
  */
 public final class WebServer implements AutoCloseable {
@@ -50,17 +53,7 @@ public final class WebServer implements AutoCloseable {
     static final String NONCE_HEADER = "X-Spm-Nonce";
 
     static {
-        // Limits of the JDK HTTP server; read once, when the first server is created.
-        // A client that sends its request too slowly is disconnected (slowloris), and the
-        // number of parallel connections and headers is bounded. The server itself never
-        // drains an unread request body: our handlers read what they accept, and a request
-        // that is answered early is closed (see Http.endRequestBody).
-        // A client that does not read its response is disconnected as well.
-        System.setProperty("sun.net.httpserver.maxReqTime", System.getProperty("sun.net.httpserver.maxReqTime", "10"));
-        System.setProperty("sun.net.httpserver.maxRspTime", System.getProperty("sun.net.httpserver.maxRspTime", "10"));
-        System.setProperty("jdk.httpserver.maxConnections", System.getProperty("jdk.httpserver.maxConnections", "32"));
-        System.setProperty("sun.net.httpserver.maxReqHeaders", System.getProperty("sun.net.httpserver.maxReqHeaders", "50"));
-        System.setProperty("sun.net.httpserver.drainAmount", System.getProperty("sun.net.httpserver.drainAmount", "0"));
+        JdkServerLimits.apply(); // before the first HttpServer of this JVM, which reads them once
     }
 
     private final HttpServer server;
@@ -81,6 +74,8 @@ public final class WebServer implements AutoCloseable {
     /** Static files and the instance challenge: never drained by rejected requests. */
     private final RateLimiter publicRequests;
     private final CountDownLatch stopped = new CountDownLatch(1);
+    /** Set by the first check that finds the budget exceeded: only that one stops the server. */
+    private final AtomicBoolean memoryBudgetReached = new AtomicBoolean();
 
     private volatile long lastActivityNanos;
     private volatile boolean shuttingDown = false;
@@ -264,7 +259,8 @@ public final class WebServer implements AutoCloseable {
     }
 
     void stopIfMemoryBudgetExceeded() {
-        if (!shuttingDown && memoryBudgetExceeded.getAsBoolean()) {
+        // Several worker threads and the scheduler check at the same time: one of them stops.
+        if (!shuttingDown && memoryBudgetExceeded.getAsBoolean() && memoryBudgetReached.compareAndSet(false, true)) {
             vault.lock();
             System.err.println("Memory budget reached: vault locked, shutting down. Please restart the app.");
             shutdownSoon();

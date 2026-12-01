@@ -851,7 +851,9 @@ class WebServerTest {
         AtomicLong clock = new AtomicLong(); // frozen: the bucket never refills
         AtomicInteger budgetChecks = new AtomicInteger();
         restart(WebServer.start(vault, new SecureRandom(), 600, "/web-test", null, () -> {
-            budgetChecks.incrementAndGet();
+            if (Thread.currentThread().getName().equals("http")) { // not the scheduler's check once a second
+                budgetChecks.incrementAndGet();
+            }
             return false;
         }, clock::get));
         unlock("/api/vault", null, MASTER);
@@ -873,7 +875,8 @@ class WebServerTest {
         }
         assertEquals(WebServer.UNAUTHENTICATED_BURST, answered);
         assertEquals(300 - WebServer.UNAUTHENTICATED_BURST, limited);
-        assertTrue(budgetChecks.get() >= checksBefore + 300, "every rejected request checks the heap");
+        // the check runs after the answer has been sent: the last ones may still be under way
+        assertTrue(reaches(budgetChecks, checksBefore + 300), "every rejected request checks the heap");
         assertFalse(server.isShuttingDown());
         assertEquals(200, get("/api/entries", true).statusCode(), "the token holder is never limited");
         assertEquals(State.UNLOCKED, vault.state());
@@ -911,6 +914,40 @@ class WebServerTest {
         exceeded.set(true);
         server.runMaintenance(server::stopIfMemoryBudgetExceeded); // what the scheduler runs every second
         assertEquals(State.LOCKED, vault.state());
+        assertTrue(server.isShuttingDown());
+    }
+
+    /** Worker threads and the scheduler check at the same time: one of them stops the server and says so. */
+    @Test
+    void theMemoryBudgetIsReportedOnce() throws Exception {
+        int checkers = 4;
+        java.util.concurrent.CyclicBarrier together = new java.util.concurrent.CyclicBarrier(checkers);
+        restart(WebServer.start(vault, new SecureRandom(), 600, "/web-test", null, () -> {
+            if (!Thread.currentThread().getName().startsWith("checker")) {
+                return false; // the scheduler's own check
+            }
+            try {
+                together.await(5, TimeUnit.SECONDS); // all of them find the budget exceeded at once
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+            return true;
+        }));
+        java.io.PrintStream originalErr = System.err;
+        java.io.ByteArrayOutputStream err = new java.io.ByteArrayOutputStream();
+        System.setErr(new java.io.PrintStream(err, true, UTF_8));
+        try {
+            List<Thread> threads = new java.util.ArrayList<>();
+            for (int i = 0; i < checkers; i++) {
+                threads.add(Thread.ofPlatform().name("checker-" + i).start(server::stopIfMemoryBudgetExceeded));
+            }
+            for (Thread thread : threads) {
+                thread.join(5_000);
+            }
+        } finally {
+            System.setErr(originalErr);
+        }
+        assertEquals(1, err.toString(UTF_8).split("Memory budget reached", -1).length - 1, err.toString(UTF_8));
         assertTrue(server.isShuttingDown());
     }
 
@@ -1077,6 +1114,15 @@ class WebServerTest {
     }
 
     /** Sends a hand-written request (to control Host/Origin) and returns the status code. */
+    /** Waits up to 5 s for the counter to reach {@code target}. */
+    private static boolean reaches(AtomicInteger counter, int target) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (counter.get() < target && System.nanoTime() - deadline < 0) {
+            Thread.sleep(10);
+        }
+        return counter.get() >= target;
+    }
+
     private int rawRequest(String request) throws IOException {
         try (Socket socket = new Socket("127.0.0.1", server.port())) {
             OutputStream out = socket.getOutputStream();

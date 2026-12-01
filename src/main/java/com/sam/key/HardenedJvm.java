@@ -1,5 +1,7 @@
 package com.sam.key;
 
+import com.sam.key.web.JdkServerLimits;
+
 import java.io.IOException;
 import java.lang.management.ManagementFactory;
 import java.nio.file.Path;
@@ -7,6 +9,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 
 /**
  * Makes sure the program runs in a JVM configured for handling secrets.
@@ -23,11 +26,13 @@ import java.util.concurrent.TimeUnit;
  *   <li><b>No core dump</b> on a JVM crash, and no shared performance-data file.</li>
  *   <li><b>Native access</b> is enabled explicitly for the class path (the shaded jar),
  *       because the SQLite driver loads its native library; Java 24+ would warn otherwise.</li>
+ *   <li><b>Limits of the web server</b> ({@link JdkServerLimits}): the JDK reads them once, so
+ *       they are set before anything runs.</li>
  * </ul>
  */
 final class HardenedJvm {
 
-    static final List<String> FLAGS = List.of(
+    static final List<String> FLAGS = Stream.concat(Stream.of(
             "-XX:+UnlockExperimentalVMOptions",
             "-XX:+UseEpsilonGC",
             "-Xmx3g",
@@ -35,7 +40,9 @@ final class HardenedJvm {
             "-XX:-CreateCoredumpOnCrash",
             "-XX:-UsePerfData",
             // the SQLite driver loads a native library (class path is one unnamed module)
-            "--enable-native-access=ALL-UNNAMED");
+            "--enable-native-access=ALL-UNNAMED"),
+            // limits of the web server's JDK HTTP server, in effect from the start of the JVM
+            JdkServerLimits.jvmOptions().stream()).toList();
 
     /** How long a stopped launcher waits for the hardened process to end before it kills it. */
     static final int STOP_SECONDS = 5;

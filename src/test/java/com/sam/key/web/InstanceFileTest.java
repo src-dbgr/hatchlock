@@ -67,7 +67,7 @@ class InstanceFileTest {
     @Test
     void anImpostorOnThePortNeverReceivesTheToken(@TempDir Path dir) throws Exception {
         List<String> authorizations = new CopyOnWriteArrayList<>();
-        HttpServer impostor = HttpServer.create(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 0);
+        HttpServer impostor = plainServer();
         impostor.createContext("/", exchange -> {
             authorizations.add(String.valueOf(exchange.getRequestHeaders().getFirst("Authorization")));
             byte[] body = "{\"vault\":{\"name\":\"vault\"}}".getBytes(US_ASCII);
@@ -97,7 +97,7 @@ class InstanceFileTest {
         String token = "T".repeat(43);
         List<String> requests = new CopyOnWriteArrayList<>();
         String[] vaultName = {"\"work\""};
-        HttpServer instance = HttpServer.create(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 0);
+        HttpServer instance = plainServer();
         instance.createContext("/", exchange -> {
             requests.add(exchange.getRequestMethod() + " " + exchange.getRequestURI() + " "
                     + exchange.getRequestHeaders().getFirst("Authorization"));
@@ -165,6 +165,16 @@ class InstanceFileTest {
         second.close();
         second.close();
         assertFalse(Files.exists(dir.resolve(InstanceFile.NAME)));
+    }
+
+    /**
+     * A plain JDK server on a free port. The JDK reads its limits once, with the first server of
+     * the JVM: without them first, every WebServer of later tests ran without its limits (and a
+     * rejected request with a slow body pinned a worker thread).
+     */
+    private static HttpServer plainServer() throws IOException {
+        JdkServerLimits.apply();
+        return HttpServer.create(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 0);
     }
 
     private static void writePrivate(Path file, String content) throws IOException {

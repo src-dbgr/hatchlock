@@ -461,7 +461,10 @@ the name of the open vault. Only then does it open the browser at the running
 app and exit; closing the tab never locks the user out. The token in the file
 gives no more than the address the browser was opened with, and only the user
 can read it. If two starts race and the other one wins the instance lock, the
-loser stops its own server again and hands off to the winner.
+loser stops its own server again and hands off to the winner. Two starts for
+the same vault meet even earlier, at the vault's own lock: the loser finds the
+vault in use and waits briefly for the winner's instance file to hand off to
+it; only if none appears (an `spm` command holds the vault) does it say so.
 
 Requests without the session token are cheap: a rejected one gets a constant
 `403` with `Connection: close`, its body is never read. Requests without the
@@ -471,9 +474,20 @@ wrong tokens never blocks a page reload or a second start. Beyond its bucket a
 request gets a bodiless `429` with `Connection: close` and no work. (It must
 be answered: an exchange closed without an answer closes its connection behind
 the JDK server's back, which then counts it against its 32 connections for
-good.) Under the Epsilon GC every request allocates memory for good, so
-without this a local process could flood the server with wrong tokens until
-the memory budget shuts it down. Requests with the token are never limited.
+good.) Requests with the token are never limited.
+
+The rate limit protects the user's own requests, not the memory. Under the
+Epsilon GC every connection allocates memory for good, about 60 KiB in the
+JDK HTTP server alone (its read and write buffers), before any of our code
+runs and whether the request is answered, rejected or limited. A local
+process that opens connections as fast as it can (a few thousand per second)
+therefore reaches the memory budget (section 10) in well under a minute,
+whatever the rate limit does; the limit only keeps each rejected request from
+costing more than that. What it reaches is the clean stop: the vault locks,
+the server shuts down, nothing leaks, and the user starts the app again. This
+is an attack on availability only, by a process that runs as the user anyway.
+A collecting GC would end it, and would give up the guarantee that every
+secret exists exactly once; the JDK server's buffer sizes cannot be set.
 
 Lock files are never deleted (they are empty and harmless; a stale one is
 simply locked again): deleting a lock file while another process waits on it
@@ -699,7 +713,8 @@ the Java backend on `127.0.0.1`. docs/API.md specifies the API.
 | Caching | `Cache-Control: no-store` everywhere; passwords only via `POST` |
 | Forgotten open session | auto-lock after 10 minutes without requests; Lock and Quit buttons |
 | Memory | under Epsilon GC the heap only grows. Argon2id reuses its blocks across unlocks, static files are cached, and before and after every request that reaches the app, after every rejected or rate-limited one, and once a second in any case, the server checks the heap: at 85 % the vault locks, a request gets `503` and the server stops, instead of failing in the middle of an operation. The periodic tasks (memory check, auto-lock) survive their own exceptions; an `Error` such as an `OutOfMemoryError` in one of them locks the vault and stops the server |
-| Slow or many connections (slowloris) | 4 worker threads; incomplete requests are dropped after 10 s, as are clients that do not read their response within 10 s; at most 32 connections |
+| Slow or many connections (slowloris) | 4 worker threads; incomplete requests are dropped after 10 s, as are clients that do not read their response within 10 s; at most 32 connections; a rejected request's body is never read (the JDK server drains nothing). The JDK reads these limits once, with the first server of the JVM, so the app's JVM gets them on its command line |
+| A local process flooding the server | requests without the token pass a token bucket (64 at once, 16 per second), so they never block the user's own requests. It cannot protect the memory: every connection costs about 60 KiB that the Epsilon GC never frees, so a flood forces the clean stop of the memory budget within a minute: the vault locks, nothing leaks, the user restarts the app (availability only) |
 | Early answers (413, 415, 403, 423 …) | the unread rest of the body is discarded (up to 8 MiB) and the answer carries `Connection: close`, so a keep-alive client never sends its next request into the old body, and closing sends no TCP reset that could destroy the answer |
 
 On the Java side the master passphrase arrives as raw bytes (not JSON) and

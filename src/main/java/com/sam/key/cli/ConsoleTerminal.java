@@ -171,7 +171,7 @@ public final class ConsoleTerminal implements Terminal {
         out.print(Printable.of(label) + " " + style);
         out.flush();
         char[] printable = value.clone(); // a saved password may contain anything
-        Printable.replaceInPlace(printable);
+        int replaced = Printable.replaceInPlace(printable);
         byte[] bytes = Secret.encodeUtf8(printable);
         try {
             rawOut.write(bytes);
@@ -183,6 +183,15 @@ public final class ConsoleTerminal implements Terminal {
             Arrays.fill(printable, '\0');
         }
         out.println(colors ? RESET : "");
+        if (replaced > 0) {
+            // a replaced character looks like a literal "?": say so, or the user types a wrong password
+            warning(replacedNote(replaced));
+        }
+    }
+
+    static String replacedNote(int replaced) {
+        return "The password contains " + replaced + (replaced == 1 ? " invisible or control character" : " invisible or control characters")
+                + ", shown as " + Printable.PLACEHOLDER + ". Use --copy to get it exactly.";
     }
 
     private String colored(String color, String text) {

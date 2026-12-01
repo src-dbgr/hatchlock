@@ -22,6 +22,7 @@ import com.sam.key.web.WebServer;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.PrintStream;
 import java.nio.file.Path;
 import java.util.Optional;
 import java.util.Properties;
@@ -187,33 +188,81 @@ public final class Main {
         boolean openBrowser = !arguments.flag("--no-browser");
         try {
             if (command.isEmpty()) {
-                if (handOffToRunningInstance(location, arguments.value("--vault").isPresent(), openBrowser)) {
-                    return 0;
-                }
                 Path keyFile = arguments.value("--keyfile").map(file -> Path.of(file).toAbsolutePath()).orElse(null);
-                boolean ran;
-                try (SwitchableVault vault = new SwitchableVault(location.directory(), location.name(),
-                        new Argon2idKdf(), Randomness.drbg())) {
-                    ran = runWeb(vault, keyFile, openBrowser);
-                }
-                if (!ran) {
-                    // Two starts raced and the other one won the folder: use it, as if it had run before.
-                    return awaitRunningInstance(location, arguments.value("--vault").isPresent(), openBrowser) ? 0 : 1;
-                }
-                return 0;
+                return startWebApp(location, arguments.value("--vault").isPresent(), keyFile, openBrowser);
             }
             try (SqliteVault vault = SqliteVault.open(location.directory().fileOf(location.name()))) {
                 return new VaultCli(ConsoleTerminal.create(), vault, Randomness.drbg(),
                         VaultHint.of(location, DEFAULT_DIRECTORY)).run(arguments);
             }
         } catch (VaultInUseException e) {
-            System.err.println("The vault \"" + location.name() + "\" is open in another instance (the browser app or "
-                    + "an spm command). Quit it first" + (command.isEmpty() ? "." : ", or use the browser app."));
+            System.err.println(vaultInUseMessage(location, command.isEmpty()));
             return 1;
         } catch (OutOfMemoryError e) {
             System.err.println("Not enough memory for Argon2id.");
             return 1;
         }
+    }
+
+    /**
+     * Starts the browser app, or hands off to the one that already runs for the folder.
+     *
+     * @return the exit code
+     */
+    private static int startWebApp(VaultDirectory.Location location, boolean vaultChosen, Path keyFile,
+                                   boolean openBrowser) throws Exception {
+        if (handOffToRunningInstance(location, vaultChosen, openBrowser)) {
+            return 0;
+        }
+        SwitchableVault vault;
+        try {
+            vault = new SwitchableVault(location.directory(), location.name(), new Argon2idKdf(), Randomness.drbg());
+        } catch (VaultInUseException e) {
+            return vaultInUseAtStart(location, () -> awaitRunningInstance(location, vaultChosen, openBrowser), System.err);
+        }
+        boolean ran;
+        try (vault) {
+            ran = runWeb(vault, keyFile, openBrowser);
+        }
+        if (ran) {
+            return 0;
+        }
+        // Two starts raced and the other one won the folder: use it, as if it had run before.
+        if (awaitRunningInstance(location, vaultChosen, openBrowser)) {
+            return 0;
+        }
+        System.err.println("Seed Perm PW Mgr has just been started a second time for " + location.directory().path()
+                + ", but that instance does not answer. Use its window, or quit it and start again.");
+        return 1;
+    }
+
+    /** Waits for a running instance to show up and hands off to it. */
+    @FunctionalInterface
+    interface HandOff {
+        /** @return true if it handed off */
+        boolean await() throws InterruptedException;
+    }
+
+    /**
+     * A browser start that found its vault open already. Two starts for the same vault may
+     * have raced: the other one opened it first and publishes its instance file right after,
+     * so this one hands off to it, as if it had run before. Otherwise an spm command (or an
+     * instance that does not answer) holds the vault.
+     *
+     * @return the exit code
+     */
+    static int vaultInUseAtStart(VaultDirectory.Location location, HandOff handOff, PrintStream err)
+            throws InterruptedException {
+        if (handOff.await()) {
+            return 0;
+        }
+        err.println(vaultInUseMessage(location, true));
+        return 1;
+    }
+
+    static String vaultInUseMessage(VaultDirectory.Location location, boolean browserStart) {
+        return "The vault \"" + location.name() + "\" is open in another instance (the browser app or an spm command). "
+                + "Quit it first" + (browserStart ? "." : ", or use the browser app.");
     }
 
     /**
@@ -269,10 +318,10 @@ public final class Main {
     }
 
     /**
-     * The second start of a race that lost the folder to the other one: waits briefly for it
-     * to publish its instance file, then hands off to it.
+     * The second start of a race that lost the vault or the folder to the other one: waits
+     * briefly for it to publish its instance file, then hands off to it.
      *
-     * @return false if it never showed up (a message says so)
+     * @return false if it never showed up
      */
     private static boolean awaitRunningInstance(VaultDirectory.Location location, boolean vaultChosen,
                                                 boolean openBrowser) throws InterruptedException {
@@ -282,8 +331,6 @@ public final class Main {
             }
             Thread.sleep(200);
         }
-        System.err.println("Seed Perm PW Mgr has just been started a second time for " + location.directory().path()
-                + ", but that instance does not answer. Use its window, or quit it and start again.");
         return false;
     }
 

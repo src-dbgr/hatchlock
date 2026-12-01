@@ -77,6 +77,33 @@ class MainTest {
         }
     }
 
+    /**
+     * Two starts for the same vault race: the loser finds the vault open (before it could even
+     * try the folder) and hands off to the winner, as if that one had run before. Only if none
+     * shows up (an spm command holds the vault) does it say so.
+     */
+    @Test
+    void aStartThatFindsItsVaultInUseHandsOff(@org.junit.jupiter.api.io.TempDir Path dir) throws Exception {
+        VaultDirectory.Location location = new VaultDirectory.Location(new VaultDirectory(dir), "vault");
+        try (var winner = new com.sam.key.vault.SwitchableVault(location.directory(), "vault", new FastTestKdf(),
+                new java.security.SecureRandom())) {
+            assertThrows(com.sam.key.vault.VaultInUseException.class, () -> new com.sam.key.vault.SwitchableVault(
+                    location.directory(), "vault", new FastTestKdf(), new java.security.SecureRandom()),
+                    "what the loser runs into");
+        }
+
+        var err = new java.io.ByteArrayOutputStream();
+        var errors = new java.io.PrintStream(err, true, java.nio.charset.StandardCharsets.UTF_8);
+        int[] attempts = {0};
+        assertEquals(0, Main.vaultInUseAtStart(location, () -> ++attempts[0] > 0, errors));
+        assertEquals(1, attempts[0], "it looked for the running instance");
+        assertEquals("", err.toString(java.nio.charset.StandardCharsets.UTF_8), "handed off: no complaint");
+
+        assertEquals(1, Main.vaultInUseAtStart(location, () -> false, errors));
+        assertEquals("The vault \"vault\" is open in another instance (the browser app or an spm command). Quit it first.",
+                err.toString(java.nio.charset.StandardCharsets.UTF_8).strip());
+    }
+
     @Test
     void theVersionComesFromTheBuild() {
         assertTrue(Main.version().matches("\\d+\\.\\d+\\.\\d+.*"), Main.version());
