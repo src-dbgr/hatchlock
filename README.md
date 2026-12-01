@@ -320,8 +320,11 @@ java packaging/Package.java   # native installer for this OS → target/dist
 python3 misc/architecture.py  # regenerate the architecture diagram
 ```
 
-Releases are built by CI from a `v*` tag; see
-[docs/RELEASING.md](docs/RELEASING.md). The tests include:
+Pull request titles are Conventional Commits and are squash-merged; Release Please turns
+them into versions, release notes and a release pull request, and merging that builds the
+installers in CI. See [CONTRIBUTING.md](CONTRIBUTING.md) and
+[docs/RELEASING.md](docs/RELEASING.md). Report vulnerabilities privately, see
+[SECURITY.md](SECURITY.md). The tests include:
 - the official vectors of RFC 9106 (Argon2id), RFC 5869 (HKDF) and RFC 4231
   (HMAC),
 - known answers recomputed independently in Python,

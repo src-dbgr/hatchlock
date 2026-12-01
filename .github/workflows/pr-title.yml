@@ -1,0 +1,39 @@
+name: PR title
+# Pull requests are squash-merged with their title as the commit message, and Release Please
+# builds the version and the release notes from those messages. This check makes sure every
+# title is a Conventional Commit, e.g. "fix: keep the clipboard timer after a reload".
+#
+# pull_request_target (so the check also works for pull requests from forks) runs with the
+# base repository's context: this workflow therefore never checks out or runs code from the
+# pull request; it only reads the title through the API.
+on:
+  pull_request_target:
+    types: [opened, edited, synchronize, reopened] # synchronize: for validateSingleCommit
+permissions: {}
+jobs:
+  title:
+    name: Conventional Commit title
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    steps:
+      - uses: amannn/action-semantic-pull-request@66e72920af32222769c386d81f89656ebcb6d6d5 # v6.1.4
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          types: |
+            feat
+            fix
+            security
+            perf
+            docs
+            refactor
+            test
+            build
+            ci
+            chore
+            revert
+          requireScope: false
+          # a pull request with a single commit must also have a valid commit title, in case
+          # it is ever merged with that commit's title instead of the pull request's
+          validateSingleCommit: true
