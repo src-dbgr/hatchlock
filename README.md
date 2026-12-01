@@ -81,8 +81,9 @@ a signed build provenance attestation
 in `~/.hatchlock/` (Windows: `%USERPROFILE%\.hatchlock\`), so
 updating or uninstalling the app never touches them. Vaults from before the
 rename keep working from the old folder `~/.seed-perm-pw-mgr/`, which is used
-as long as `~/.hatchlock/` does not exist; to switch, quit the app and rename
-the folder to `.hatchlock`. The full instructions are
+as long as there is no folder `~/.hatchlock/`; to switch, quit the app and
+rename the folder to `.hatchlock`. Once both exist, `hatch vaults` points to the
+old one. The full instructions are
 in [docs/RELEASING.md](docs/RELEASING.md#install-text-for-the-readme).
 
 <details>

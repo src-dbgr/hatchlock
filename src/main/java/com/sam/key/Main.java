@@ -24,7 +24,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.PrintStream;
 import java.nio.file.Files;
-import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.Optional;
 import java.util.Properties;
@@ -34,7 +33,7 @@ public final class Main {
     /** The vault folder in the home folder. */
     static final String FOLDER_NAME = ".hatchlock";
     /** The vault folder of the original name (Seed Perm), still used where it is the only one. */
-    static final String OLD_FOLDER_NAME = ".seed-perm-pw-mgr";
+    static final String OLD_FOLDER_NAME = com.sam.key.cli.VaultsCli.OLD_FOLDER_NAME;
     static final Path DEFAULT_DIRECTORY = defaultDirectory(Path.of(System.getProperty("user.home")));
 
     static final String USAGE = """
@@ -56,11 +55,13 @@ public final class Main {
                 --length <n> --classes <luds> --show
                 --stored                  with a saved password instead (typed in twice)
                 --yes                     also if an entry for the same site and username exists
-              hatch set-password <search>  replace a saved password (typed in twice)
+              hatch set-password <search>
+                                          replace a saved password (typed in twice)
               hatch rotate <search>       new generated password; the old one becomes previous password 1
                 --length <n> --classes <luds> --show --yes
               hatch rm <search> [--yes]   delete an entry
-              hatch import <site> <token>  entry for an existing spm1: token
+              hatch import <site> <token>
+                                          entry for an existing spm1: token
                 --user <name> --url <url> --notes <text>
 
             Import and export
@@ -273,14 +274,15 @@ public final class Main {
 
     /**
      * The default vault folder in {@code home}: {@code .hatchlock}, or the folder of the
-     * original name {@code .seed-perm-pw-mgr} if only that one exists. The old folder is used
+     * original name {@code .seed-perm-pw-mgr} if that one is a folder and {@code .hatchlock}
+     * is not (missing, a file or a dangling link). The old folder is used
      * as it is, never moved, copied or renamed (an instance of an older version may hold it);
      * to switch, the user quits the app and renames it.
      */
     static Path defaultDirectory(Path home) {
         Path current = home.resolve(FOLDER_NAME);
         Path old = home.resolve(OLD_FOLDER_NAME);
-        return !Files.exists(current, LinkOption.NOFOLLOW_LINKS) && Files.isDirectory(old) ? old : current;
+        return !Files.isDirectory(current) && Files.isDirectory(old) ? old : current;
     }
 
     /**

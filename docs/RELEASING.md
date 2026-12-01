@@ -141,5 +141,5 @@ warning; `--require-msi`, which the release workflow uses, makes that an error).
 >
 > Your vaults stay in `~/.hatchlock/` (Windows: `%USERPROFILE%\.hatchlock\`),
 > so updating or uninstalling the app never touches them. Vaults from before the
-> rename keep working from the old folder `~/.seed-perm-pw-mgr/` as long as
-> `~/.hatchlock/` does not exist; to switch, quit the app and rename the folder.
+> rename keep working from the old folder `~/.seed-perm-pw-mgr/` as long as there is
+> no folder `~/.hatchlock/`; to switch, quit the app and rename the folder.

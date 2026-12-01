@@ -7,6 +7,7 @@ import com.sam.key.vault.VaultNotFoundException;
 import com.sam.key.vault.UnfinishedTransactionException;
 import com.sam.key.vault.VaultStorageException;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.NoSuchElementException;
@@ -86,6 +87,29 @@ public final class VaultsCli {
         terminal.info("Use one with --vault, e.g. hatch list --vault " + (defaultFolder ? example : directory.fileOf(example)));
         terminal.info("Manage them with: hatch vaults rename <from> <to> | delete <name> | backup <name> [<folder>]"
                 + (defaultFolder ? "" : ", each with" + folderOption(example)));
+        oldFolderNote().ifPresent(terminal::info);
+    }
+
+    /** The vault folder of the original name (Seed Perm); see Main.defaultDirectory. */
+    public static final String OLD_FOLDER_NAME = ".seed-perm-pw-mgr";
+
+    /**
+     * Once {@code ~/.hatchlock} exists, the folder of the original name next to it is no longer
+     * used by default. Its vaults are not lost; this says where they are.
+     */
+    private java.util.Optional<String> oldFolderNote() {
+        Path path = directory.path();
+        if (!defaultFolder || path.getFileName() == null || path.getParent() == null
+                || !path.getFileName().toString().equals(".hatchlock")) {
+            return java.util.Optional.empty();
+        }
+        Path old = path.resolveSibling(OLD_FOLDER_NAME);
+        if (!Files.isDirectory(old)) {
+            return java.util.Optional.empty();
+        }
+        return java.util.Optional.of("Vaults from before the rename to Hatchlock may be in " + old
+                + ". Open one with --vault " + old.resolve("<name>.db")
+                + ", or quit the app and move its .db files into " + path + ".");
     }
 
     /**

@@ -304,9 +304,9 @@ the legacy format is not developed further.
 
 The vault stores entries (site, URL, username, notes, current password,
 previous passwords) in a local SQLite database, by default
-`~/.hatchlock/vault.db` (if `~/.hatchlock` does not exist but the folder of
-the original name `~/.seed-perm-pw-mgr` does, that one is used as it is; nothing
-is moved). The directory gets permissions `700` and the
+`~/.hatchlock/vault.db` (if `~/.hatchlock` is not a folder but the folder of
+the original name `~/.seed-perm-pw-mgr` is, that one is used as it is; nothing
+is moved, and once both exist `hatch vaults` points to the old one). The directory gets permissions `700` and the
 file `600`. Every query is a prepared statement. `secure_delete` overwrites
 deleted rows. This section describes format 5 (`PRAGMA user_version = 5`).
 Format 4 has the same tables; it is re-keyed to 5 on its next unlock (9.9).

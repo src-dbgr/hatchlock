@@ -23,8 +23,9 @@ installers. Please report problems with the packages before 1.0.0.
 ### Changed
 - Renamed from Seed Perm to Hatchlock: the command line is now `hatch`, the
   packages are `hatchlock-…` with the app Hatchlock, and the default vault folder
-  is `~/.hatchlock`. If only the old folder `~/.seed-perm-pw-mgr` exists, it is
-  still used as it is (nothing is moved; to switch, quit the app and rename it).
+  is `~/.hatchlock`. As long as there is no folder `~/.hatchlock`, the old folder
+  `~/.seed-perm-pw-mgr` is still used as it is (nothing is moved; to switch, quit
+  the app and rename it). Once both exist, `hatch vaults` points to the old one.
   `spm1:` tokens, `spmk1:` key files and existing vaults are unchanged.
 
 ### Known limitations

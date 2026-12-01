@@ -46,6 +46,14 @@ class MainTest {
         assertEquals(old, Main.defaultDirectory(home), "only the old folder: used as it is");
         assertTrue(Files.isRegularFile(old.resolve("vault.db")) && !Files.exists(current), "nothing moved or created");
 
+        Files.writeString(current, "not a folder");
+        assertEquals(old, Main.defaultDirectory(home), "the new name is no folder: the old folder");
+        Files.delete(current);
+
+        Files.createSymbolicLink(current, home.resolve("missing"));
+        assertEquals(old, Main.defaultDirectory(home), "the new name is a dangling link: the old folder");
+        Files.delete(current);
+
         Files.createDirectory(current);
         assertEquals(current, Main.defaultDirectory(home), "both: the new folder wins");
     }

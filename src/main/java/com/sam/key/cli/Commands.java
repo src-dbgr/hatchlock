@@ -112,9 +112,11 @@ public final class Commands {
                     hatch vaults                        list the vaults
                     hatch vaults rename <from> <to>
                     hatch vaults delete <name> [--yes]  move a vault to the trash folder
-                    hatch vaults backup <name> [<folder>] consistent copy, by default into
+                    hatch vaults backup <name> [<folder>]
+                                                        consistent copy, by default into
                                                         <vault folder>/backups
-                      --vault <name or file.db>  the vault folder (default ~/.hatchlock)
+                      --vault <name or file.db>  the vault folder (default ~/.hatchlock;
+                                                 hatch vaults shows the folder in use)
                       --yes                      delete without typing the vault name"""),
             command("token", Set.of(), """
                     hatch token
