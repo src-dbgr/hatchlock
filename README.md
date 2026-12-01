@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="misc/logo.jpg" alt="Hatchlock" width="120">
+  <img src="packaging/icons/icon.svg" alt="Hatchlock" width="120">
 </p>
 
 <h1 align="center">Hatchlock</h1>
