@@ -26,15 +26,18 @@ import javax.xml.parsers.DocumentBuilderFactory;
  * <p>
  * Run from the project root with the JDK from mise.toml (Java 25):
  * <pre>
- *   java packaging/Package.java              # mvn package (skipping tests) + packages
- *   java packaging/Package.java --no-build   # use the existing target/seed-perm-pw-mgr.jar
- *   java packaging/Package.java --image-only # only the app image (quick local check)
+ *   java packaging/Package.java               # mvn package -DskipTests + packages
+ *   java packaging/Package.java --no-build    # use the existing target/seed-perm-pw-mgr.jar
+ *   java packaging/Package.java --image-only  # only the app image (quick local check)
+ *   java packaging/Package.java --require-msi # Windows: fail instead of falling back to the zip only
  *   java packaging/Package.java --print-version
+ *   java packaging/Package.java --help
  * </pre>
  * Output in target/dist:
  * <ul>
  *   <li>macOS: seed-perm-VERSION-macos-ARCH.dmg</li>
- *   <li>Windows: seed-perm-VERSION-windows-x64.zip (app image) and .msi if WiX is installed</li>
+ *   <li>Windows: seed-perm-VERSION-windows-x64.zip (app image) and .msi if WiX is installed
+ *       (with --require-msi a missing .msi is an error)</li>
  *   <li>Linux: seed-perm-VERSION-linux-x64.deb and .tar.gz (app image)</li>
  * </ul>
  * The hardening JVM flags are read from {@code HardenedJvm.FLAGS} in the built jar and baked
@@ -70,12 +73,29 @@ public class Package {
     static final Path WORK = TARGET.resolve("jpackage");
     static final Path DIST = TARGET.resolve("dist");
 
+    static final String USAGE = """
+            Usage: java packaging/Package.java [options]   (from the project root)
+
+            Builds the native packages for this OS into target/dist.
+
+              (no option)      mvn package -DskipTests, then the packages
+              --no-build       use the existing target/seed-perm-pw-mgr.jar (e.g. after mvn verify)
+              --image-only     only the app image in target/jpackage/image (quick local check)
+              --require-msi    Windows: fail if no .msi can be built (default: warn, zip only)
+              --print-version  print the version from pom.xml and exit
+              --help           print this help and exit
+            """;
+
     public static void main(String[] args) throws Exception {
         Set<String> options = Set.of(args);
         for (String option : options) {
-            if (!Set.of("--no-build", "--image-only", "--print-version").contains(option)) {
-                fail("Unknown option " + option + " (known: --no-build, --image-only, --print-version)");
+            if (!Set.of("--no-build", "--image-only", "--require-msi", "--print-version", "--help").contains(option)) {
+                fail("Unknown option " + option + "\n\n" + USAGE);
             }
+        }
+        if (options.contains("--help")) {
+            System.out.print(USAGE);
+            return;
         }
         if (!Files.isRegularFile(ROOT.resolve("pom.xml"))) {
             fail("Run this from the project root (where pom.xml is).");
@@ -125,7 +145,11 @@ public class Package {
                 try {
                     installer("msi", image, appVersion, base);
                 } catch (IllegalStateException e) {
-                    // jpackage needs the WiX toolset for .msi; the zip is the portable fallback
+                    // jpackage needs the WiX toolset for .msi; the zip is the portable fallback,
+                    // except for a release (--require-msi), which must ship the installer
+                    if (options.contains("--require-msi")) {
+                        fail("No .msi built (is WiX installed?): " + e.getMessage());
+                    }
                     System.err.println("WARNING: no .msi built (is WiX installed?) - only the zip: " + e.getMessage());
                 }
             }
@@ -136,7 +160,6 @@ public class Package {
         }
     }
 
-    /** The application image: launcher(s), app jar and the jlinked runtime. */
     /**
      * The app icon in the format jpackage expects on this OS. All three are rendered from
      * packaging/icons/icon.svg (the web app's favicon on the macOS icon grid).
@@ -150,6 +173,7 @@ public class Package {
         return Path.of("packaging", "icons", file).toAbsolutePath();
     }
 
+    /** The application image: both launchers, the app jar and the jlinked runtime. */
     static Path appImage(Path input, String appVersion, List<String> flags) throws Exception {
         Path cliProperties = WORK.resolve(CLI_NAME + ".properties");
         // the command line launcher: same jar, class and JVM options as the main launcher

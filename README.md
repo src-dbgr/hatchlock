@@ -74,7 +74,9 @@ Java is included, so nothing else is needed. Unlocking a vault needs about
 2. On other distributions, unpack `seed-perm-…-linux-x64.tar.gz` and run
    `"Seed Perm/bin/spm"`.
 
-`SHA256SUMS.txt` in the release lets you verify the download. Your vaults live
+`SHA256SUMS.txt` in the release lets you verify the download, and each file has
+a signed build provenance attestation
+(`gh attestation verify <file> --repo src-dbgr/seed-perm-pw-mgr`). Your vaults live
 in `~/.seed-perm-pw-mgr/` (Windows: `%USERPROFILE%\.seed-perm-pw-mgr\`), so
 updating or uninstalling the app never touches them. The full instructions are
 in [docs/RELEASING.md](docs/RELEASING.md#install-text-for-the-readme).
@@ -108,12 +110,15 @@ forget it, the vault cannot be opened.
 - **By hand:** *New entry*, either with a new generated password (then change
   it on the website) or with *Use an existing password*.
 
-**3. Daily use.** Open the vault, search, click *Copy*, paste. The vault
-locks itself after 10 minutes without activity.
+**3. Daily use.** Open the vault, search, click *Copy*, paste. While you use
+the tab (scrolling, typing, moving the mouse) the vault stays unlocked; after
+10 minutes without activity it locks itself. Closing the tab is safe: starting
+Seed Perm again while it runs just opens the browser at the running app.
 
 **4. Upgrade weak or old passwords** with *New password*. The entry then has a
-generated password. The previous one stays under *Previous passwords*, so you
-can still log in while you change it on the website.
+generated password, also if it had a saved one before. The previous password
+stays under *Previous passwords*, so you can still log in while you change it
+on the website.
 
 **Websites with password rules.** If a site limits the length or forbids
 symbols, adjust *Length* and *Characters* (for example 20 characters without
@@ -125,12 +130,12 @@ symbols). The app shows the resulting strength and warns below 128 bits.
 |---|---|
 | **New entry** | Site, username, URL and notes. Either a generated password (length and character classes adjustable) or an existing one. |
 | **Copy / Show** | Shown passwords hide again after 10 s, and the clipboard is cleared after 20 s. |
-| **New password** | A new generated password. The last five previous passwords stay available. |
+| **New password** | A new generated password; a saved password becomes a generated one. The last five previous passwords stay available. |
 | **Change password** | For saved entries: type in a new existing password. |
 | **Edit / Delete** | Changes site, username, URL and notes, or removes the entry. |
 | **Import** | From a CSV export of another password manager, or an `spm1:` token. |
-| **Security** | Change the master passphrase; add, replace or remove the key file. No password changes. |
-| **Vault ▾** | Switch vaults, create a new one, rename, back up, or move one to the trash. |
+| **Security** | Change the master passphrase; add, replace or remove the key file (each asks for the master passphrase). No password changes. |
+| **Vault ▾** | Switch vaults or create a new one. *Manage vaults…* renames, backs up or deletes (moves to the trash) a vault. |
 | **Lock / Quit** | Lock wipes all keys from memory. Quit also stops the app. |
 
 ## The vault on the command line
@@ -170,7 +175,9 @@ stick. **You decide** whether to use one:
 | Your passwords | – | unchanged: turning the key file on or off never changes a password |
 
 Turn it on when you create the vault, or later under **Security** in the
-browser app (`spm keyfile on <file>` on the command line). Keep a backup: a
+browser app (`spm keyfile on <file>` on the command line). Adding, replacing or
+removing the key file asks for the master passphrase, so nobody at an unlocked,
+unattended screen can change how the vault is opened. Keep a backup: a
 second USB stick, or print the key text (`spmk1:` and 48 characters). If the
 app should find the key file by itself, start it with `--keyfile <file>`.
 
@@ -184,15 +191,16 @@ You can keep several vaults, for example one for private and one for work
 accounts. Each has its own master passphrase and optional key file. Each is one
 file `<name>.db` in `~/.seed-perm-pw-mgr/`; the first one is called `vault`.
 
-- **Browser:** the vault name at the top opens the switcher. You can create,
-  rename, back up and delete vaults there. Deleted vaults go to the `.trash`
-  folder; to restore one, move it back.
+- **Browser:** the vault name at the top opens the switcher, where you switch
+  vaults and create new ones. *Manage vaults…* in it renames, backs up and
+  deletes vaults. Deleted vaults go to the `.trash` folder; to restore one,
+  move it back.
 - **Command line:** `spm vaults` lists them, and `--vault <name>` selects one
   for any command (`spm list --vault work`).
 
 ## Backup, new computer, export
 
-- **Back up regularly:** *Vault ▾ → Back up* or `spm vaults backup <name>`
+- **Back up regularly:** *Vault ▾ → Manage vaults… → Back up* or `spm vaults backup <name>`
   writes a consistent copy into `~/.seed-perm-pw-mgr/backups/`. Copy the
   backups somewhere safe. They are encrypted, so a USB stick or a cloud folder
   is fine. Without a vault file its passwords cannot be restored.

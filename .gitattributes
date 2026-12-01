@@ -1,6 +1,6 @@
 # Same bytes on every OS (CI runs on Linux, macOS and Windows; Windows runners check out
 # with core.autocrlf=true): text files are LF everywhere, including test fixtures and the
-# Unix launch scripts (spm, run.sh), which break with CRLF.
+# Unix launch script spm, which breaks with CRLF.
 * text=auto eol=lf
 
 # Windows scripts keep CRLF

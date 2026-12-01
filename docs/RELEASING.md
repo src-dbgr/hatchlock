@@ -1,9 +1,14 @@
 # Releasing
 
 A release is a Git tag `vX.Y.Z`. Pushing it runs `.github/workflows/release.yml`, which
-builds and tests on Linux, macOS and Windows, packages the app with `jpackage` (with its
-own Java runtime, so users need neither Java nor Maven nor Node) and publishes everything
-as a GitHub Release.
+builds and tests on Linux, macOS and Windows (`mvn -B verify`, all tests), packages the
+tested jar with `jpackage` (`Package.java --no-build`, with its own Java runtime, so users
+need neither Java nor Maven nor Node), attests the build provenance of every file and
+publishes everything as a GitHub Release.
+
+The workflow uses no caches, does not keep Git credentials after checkout, pins every
+action to a commit SHA and grants write access only where needed: `id-token` and
+`attestations` to the job that attests, `contents` to the job that creates the release.
 
 ## Cut a release
 
@@ -21,8 +26,8 @@ as a GitHub Release.
 
    Headings `## [1.2.0]`, `## 1.2.0` and `## v1.2.0` are recognised; the section ends at
    the next `## `. Without a matching section GitHub generates the notes from the commits.
-3. **Check locally** (optional): `mvn clean verify`, then `java packaging/Package.java --no-build`
-   (see below) and start the package once.
+3. **Check locally** (optional), the same steps as the workflow: `mvn clean verify`, then
+   `java packaging/Package.java --no-build` (see below) and start the package once.
 4. **Commit, tag, push:**
 
    ```sh
@@ -41,12 +46,16 @@ as a GitHub Release.
 | File | Built on | Content |
 |---|---|---|
 | `seed-perm-X.Y.Z-macos-arm64.dmg` | `macos-latest` (Apple Silicon) | `Seed Perm.app` to drag into Applications |
-| `seed-perm-X.Y.Z-windows-x64.msi` | `windows-latest` | per-user installer with Start menu entry (needs WiX, preinstalled on the runner) |
+| `seed-perm-X.Y.Z-windows-x64.msi` | `windows-latest` | per-user installer with Start menu entry (needs WiX, preinstalled on the runner; the job fails without it) |
 | `seed-perm-X.Y.Z-windows-x64.zip` | `windows-latest` | the same app as a folder, no installation |
 | `seed-perm-X.Y.Z-linux-x64.deb` | `ubuntu-latest` | Debian/Ubuntu package, installs to `/opt/seed-perm` |
 | `seed-perm-X.Y.Z-linux-x64.tar.gz` | `ubuntu-latest` | the same app as a folder |
 | `seed-perm-X.Y.Z.jar` | `ubuntu-latest` | the shaded jar for `java -jar` (needs Java 25) |
 | `SHA256SUMS.txt` | | SHA-256 of all files above |
+
+Each file except `SHA256SUMS.txt` has a signed build provenance attestation that ties it
+to this repository, the tag and the workflow run. Check a download with the GitHub CLI:
+`gh attestation verify seed-perm-1.2.0-linux-x64.deb --repo src-dbgr/seed-perm-pw-mgr`.
 
 Every package contains two launchers that run the same program: **Seed Perm** (starts
 the vault in the browser) and **spm** (the command line, `spm --help`; on Windows a
@@ -66,10 +75,15 @@ On the OS you want a package for (jpackage cannot cross-build), with the tools f
 `mise.toml`:
 
 ```sh
-java packaging/Package.java               # mvn package (no tests) + packages
-java packaging/Package.java --no-build    # reuse target/seed-perm-pw-mgr.jar
+java packaging/Package.java               # mvn package -DskipTests, then the packages
+java packaging/Package.java --no-build    # reuse target/seed-perm-pw-mgr.jar (what the workflow does after mvn verify)
 java packaging/Package.java --image-only  # only the app image, fastest check
+java packaging/Package.java --help        # all options
 ```
+
+Without `--no-build` the script builds the jar itself **without running the tests**, for a
+quick local package. Releases never take that path: the workflow runs `mvn -B verify` first
+and packages that tested jar with `--no-build`.
 
 Without mise activated, prefix each command with `mise x --`. The output is in
 `target/dist`, the app image in `target/jpackage/image`. Quick check of a macOS image:
@@ -82,7 +96,8 @@ app="target/jpackage/image/Seed Perm.app/Contents/MacOS"
 ```
 
 Linux needs `fakeroot` and `dpkg-deb` for the .deb; Windows needs the
-[WiX Toolset](https://wixtoolset.org) for the .msi (without it only the zip is built).
+[WiX Toolset](https://wixtoolset.org) for the .msi (without it only the zip is built, with a
+warning; `--require-msi`, which the release workflow uses, makes that an error).
 
 ## Install (text for the README)
 
