@@ -246,7 +246,7 @@ is called `vault`.
 ```json
 { "current": "vault",
   "vaults": [ { "name": "vault" }, { "name": "work" } ],
-  "directory": "/Users/sam/.hatchlock" }
+  "directory": "/Users/alice/.hatchlock" }
 ```
 `vaults` lists every existing vault in the directory, sorted by name. The
 current vault is included even if it has not been created yet.

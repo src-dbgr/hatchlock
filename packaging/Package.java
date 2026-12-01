@@ -52,7 +52,7 @@ public class Package {
     static final String VENDOR = "src-dbgr";
     static final String DESCRIPTION = "Local, hardened password manager";
     static final String ABOUT_URL = "https://github.com/src-dbgr/hatchlock";
-    static final String MAIN_CLASS = "com.sam.key.Main";
+    static final String MAIN_CLASS = "app.hatchlock.Main";
     static final String JAR = "hatchlock.jar";
     // fixed forever: lets a newer .msi replace an installed older version (new for the name
     // Hatchlock; the one of Seed Perm was only used by pre-1.0 release candidates)
@@ -203,7 +203,7 @@ public class Package {
             command.add(flag);
         }
         if (OS == Os.MAC) {
-            command.addAll(List.of("--mac-package-identifier", "com.sam.key.hatchlock"));
+            command.addAll(List.of("--mac-package-identifier", "app.hatchlock"));
         }
         command.addAll(List.of("--icon", icon().toString()));
         jpackage(command);
@@ -266,7 +266,7 @@ public class Package {
     @SuppressWarnings("unchecked")
     static List<String> hardeningFlags(Path jar) throws Exception {
         try (URLClassLoader loader = new URLClassLoader(new URL[] {jar.toUri().toURL()}, null)) {
-            Field field = loader.loadClass("com.sam.key.HardenedJvm").getDeclaredField("FLAGS");
+            Field field = loader.loadClass("app.hatchlock.HardenedJvm").getDeclaredField("FLAGS");
             field.setAccessible(true);
             return List.copyOf((List<String>) field.get(null));
         }

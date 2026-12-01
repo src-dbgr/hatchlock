@@ -1,0 +1,224 @@
+package app.hatchlock.vault;
+
+import app.hatchlock.FastTestKdf;
+import app.hatchlock.PasswordManager;
+import app.hatchlock.crypto.KdfParameters;
+import app.hatchlock.crypto.KeyFile;
+import app.hatchlock.crypto.Secret;
+import app.hatchlock.password.Password;
+import app.hatchlock.password.PasswordPolicy;
+import app.hatchlock.token.Token;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.file.Path;
+import java.security.SecureRandom;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.ResultSet;
+import java.sql.Statement;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class ChangeMasterTest {
+
+    private static final SecureRandom RANDOM = new SecureRandom();
+    private static final String OLD = "the old master passphrase";
+    private static final String NEW = "the new master passphrase";
+
+    @TempDir
+    Path dir;
+
+    private final FastTestKdf kdf = new FastTestKdf();
+
+    private Path file() {
+        return dir.resolve("vault.db");
+    }
+
+    private SqliteVault vault() {
+        return new SqliteVault(file(), kdf, RANDOM);
+    }
+
+    private static Secret master(String passphrase) {
+        return Secret.fromPassphrase(passphrase.toCharArray());
+    }
+
+    private static String text(Password password) {
+        try (password) {
+            return new String(password.characters());
+        }
+    }
+
+    /** Fills a vault with every kind of password and returns them by entry id (current, then previous). */
+    private Map<UUID, List<String>> fill(SqliteVault vault) throws Exception {
+        Entry generated = vault.add(new EntryDraft("github.com", "", "alice", ""), PasswordPolicy.DEFAULT);
+        vault.rotate(generated.id(), PasswordPolicy.DEFAULT);
+        Entry stored = vault.addStored(new EntryDraft("shop.example", "", "", ""), "stored one".toCharArray());
+        vault.setStoredPassword(stored.id(), "stored two".toCharArray());
+        Entry imported;
+        try (Secret master = master(OLD)) {
+            Token token = new PasswordManager(kdf, RANDOM).generate(master, PasswordPolicy.DEFAULT, KdfParameters.MINIMUM, 1)
+                    .getFirst().token();
+            imported = vault.importToken(new EntryDraft("cli.example", "", "", ""), token, master);
+        }
+        return passwords(vault, List.of(generated.id(), stored.id(), imported.id()));
+    }
+
+    private static Map<UUID, List<String>> passwords(SqliteVault vault, List<UUID> ids) {
+        Map<UUID, List<String>> passwords = new TreeMap<>();
+        for (UUID id : ids) {
+            Entry entry = vault.entries().stream().filter(e -> e.id().equals(id)).findFirst().orElseThrow();
+            List<String> all = new java.util.ArrayList<>();
+            all.add(text(vault.password(id)));
+            for (int i = 0; i < entry.history().size(); i++) {
+                all.add(text(vault.previousPassword(id, i)));
+            }
+            passwords.put(id, all);
+        }
+        return passwords;
+    }
+
+    @Test
+    void newMasterOpensTheVaultTheOldOneNotAndNoPasswordChanges() throws Exception {
+        SqliteVault vault = vault();
+        try (Secret master = master(OLD)) {
+            vault.create(master);
+        }
+        Map<UUID, List<String>> before = fill(vault);
+        Map<String, byte[]> records = records();
+        byte[] kekSalt = column("kek_salt");
+        long generation = vault.generationForTest();
+
+        try (Secret newMaster = master(NEW)) {
+            vault.changeMaster(master(OLD), newMaster, null);
+        }
+        assertEquals(generation + 1, vault.generationForTest(), "one write");
+        assertEquals(before, passwords(vault, List.copyOf(before.keySet())), "same session");
+        assertFalse(Arrays.equals(kekSalt, column("kek_salt")), "a new salt");
+        Map<String, byte[]> after = records();
+        assertEquals(records.keySet(), after.keySet());
+        records.forEach((id, record) -> assertArrayEquals(record, after.get(id), "no record is re-encrypted"));
+        vault.lock();
+
+        SqliteVault reopened = vault();
+        try (Secret old = master(OLD)) {
+            assertThrows(WrongMasterException.class, () -> reopened.unlock(old));
+        }
+        try (Secret newMaster = master(NEW)) {
+            reopened.unlock(newMaster);
+        }
+        assertEquals(before, passwords(reopened, List.copyOf(before.keySet())));
+    }
+
+    @Test
+    void withKeyFileTheKeyFileStaysRequiredAndMustBeGiven() throws Exception {
+        try (KeyFile keyFile = KeyFile.generate(RANDOM); KeyFile other = KeyFile.generate(RANDOM)) {
+            SqliteVault vault = vault();
+            try (Secret master = master(OLD)) {
+                vault.create(master, keyFile);
+            }
+            Map<UUID, List<String>> before = fill(vault);
+            try (Secret newMaster = master(NEW)) {
+                assertThrows(KeyFileRequiredException.class, () -> vault.changeMaster(master(OLD), newMaster, null));
+                assertThrows(WrongKeyFileException.class, () -> vault.changeMaster(master(OLD), newMaster, other));
+                vault.changeMaster(master(OLD), newMaster, keyFile);
+            }
+            assertTrue(vault.requiresKeyFile());
+            vault.lock();
+
+            SqliteVault reopened = vault();
+            try (Secret old = master(OLD); Secret newMaster = master(NEW)) {
+                assertThrows(WrongMasterException.class, () -> reopened.unlock(old, keyFile));
+                assertThrows(KeyFileRequiredException.class, () -> reopened.unlock(newMaster, null));
+                reopened.unlock(newMaster, keyFile);
+            }
+            assertEquals(before, passwords(reopened, List.copyOf(before.keySet())));
+
+            // the keyring still works and an import now verifies against the new master
+            try (Secret old = master(OLD)) {
+                Token token = new PasswordManager(kdf, RANDOM).generate(old, PasswordPolicy.DEFAULT, KdfParameters.MINIMUM, 1)
+                        .getFirst().token();
+                assertThrows(WrongMasterException.class,
+                        () -> reopened.importToken(new EntryDraft("x.example", "", "", ""), token, old));
+            }
+        }
+    }
+
+    @Test
+    void aFailedChangeKeepsTheOldMaster() throws Exception {
+        SqliteVault vault = vault();
+        try (Secret master = master(OLD)) {
+            vault.create(master);
+        }
+        vault.add(new EntryDraft("github.com", "", "", ""), PasswordPolicy.DEFAULT);
+        try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + file());
+             Statement ddl = connection.createStatement()) {
+            ddl.execute("CREATE TRIGGER refuse BEFORE UPDATE OF kek_salt ON vault BEGIN SELECT RAISE(ABORT, 'refused'); END");
+        }
+        try (Secret newMaster = master(NEW)) {
+            assertThrows(VaultStorageException.class, () -> vault.changeMaster(master(OLD), newMaster, null));
+        }
+        assertEquals(3, vault.secretsForTest().size());
+        vault.add(new EntryDraft("still.works", "", "", ""), PasswordPolicy.DEFAULT);
+        vault.lock();
+        SqliteVault reopened = vault();
+        try (Secret old = master(OLD)) {
+            reopened.unlock(old);
+        }
+        assertEquals(2, reopened.entries().size());
+    }
+
+    @Test
+    void aWrongCurrentMasterChangesNothing() throws Exception {
+        SqliteVault vault = vault();
+        try (Secret master = master(OLD)) {
+            vault.create(master);
+        }
+        fill(vault);
+        byte[] kekSalt = column("kek_salt");
+        byte[] wrapped = column("wrapped_dk");
+        long generation = vault.generationForTest();
+        try (Secret wrong = master("not the current master"); Secret newMaster = master(NEW)) {
+            assertThrows(WrongMasterException.class, () -> vault.changeMaster(wrong, newMaster, null));
+        }
+        assertEquals(generation, vault.generationForTest());
+        assertArrayEquals(kekSalt, column("kek_salt"));
+        assertArrayEquals(wrapped, column("wrapped_dk"));
+        assertEquals(VaultService.State.UNLOCKED, vault.state(), "still unlocked, with its keys");
+        vault.lock();
+        try (Secret old = master(OLD)) {
+            vault.unlock(old);
+        }
+    }
+
+    private Map<String, byte[]> records() throws Exception {
+        Map<String, byte[]> records = new TreeMap<>();
+        try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + file());
+             Statement statement = connection.createStatement()) {
+            for (String table : new String[] {"entries", "secrets"}) {
+                try (ResultSet rows = statement.executeQuery("SELECT id, record FROM " + table)) {
+                    while (rows.next()) {
+                        records.put(table + "/" + rows.getString(1), rows.getBytes(2));
+                    }
+                }
+            }
+            try (ResultSet row = statement.executeQuery("SELECT keyring_record FROM vault")) {
+                records.put("keyring", row.getBytes(1));
+            }
+        }
+        return records;
+    }
+
+    private byte[] column(String name) throws Exception {
+        try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + file());
+             Statement statement = connection.createStatement();
+             ResultSet row = statement.executeQuery("SELECT " + name + " FROM vault WHERE id = 1")) {
+            return row.getBytes(1);
+        }
+    }
+}

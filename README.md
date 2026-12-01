@@ -333,7 +333,7 @@ Releases are built by CI from a `v*` tag; see
 - frontend unit tests.
 
 ```
-src/main/java/com/sam/key/
+src/main/java/app/hatchlock/
 ├── crypto/      Argon2id, HKDF, HMAC, key file, secret handling
 ├── password/    character classes, policy with exact entropy, uniform encoding
 ├── token/       token model and versioned text format
