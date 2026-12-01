@@ -275,7 +275,7 @@ class SqliteVaultTest {
             assertTrue(actual.matches(expected.characters()));
             assertTrue(POLICY.isSatisfiedBy(actual.characters()));
         }
-        // the master alone (Argon2id over the token salt, as `hatch derive` does) gives another password
+        // the master alone (Argon2id over the token salt, as `hatch token` does) gives another password
         try (Secret master = master(MASTER);
              Password outside = new PasswordManager(kdf, random).derive(master, entry.token());
              Password actual = vault.password(entry.id())) {

@@ -335,7 +335,7 @@ check for the master passphrase (and key file): a wrong one fails the tag.
 * **Consequence: vault tokens need the vault file.** `DK` is random (for
   every vault, migrated ones included, 9.9), so the master passphrase alone
   no longer derives the password of a vault-generated token, as
-  `hatch token`/`hatch derive` do (section 2). Tokens made with `hatch token`
+  `hatch token` does (section 2). Tokens made with `hatch token`
   outside the vault keep that property. Keep backups of the vault (9.4).
 * **Changing the master passphrase** is one call: it checks the current
   master (its `KEK`, compared in constant time with the one held), chooses a
@@ -699,7 +699,7 @@ old salt is nowhere in the file and that no salt in it opens a record.
 the re-keying still contain the oracle, and so may freed disk blocks of the
 file system (SQLite's `secure_delete` overwrites freed pages inside the
 file, not the deleted journal). Tokens of the old construction (the former
-vault tokens and imported tokens) are still derivable with `hatch derive`
+vault tokens and imported tokens) are still derivable with `hatch token`
 from the master of their time, as described in section 2. New tokens are
 not. Whoever needs a clean break replaces those passwords by rotating them.
 
