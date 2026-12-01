@@ -1,4 +1,0 @@
-#!/bin/sh
-# Seed Perm PW Mgr - run "spm --help" for all commands.
-# The program restarts itself with the memory-hardening JVM flags (see HardenedJvm).
-exec java -jar "$(dirname "$0")/target/seed-perm-pw-mgr.jar" "$@"

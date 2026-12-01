@@ -175,7 +175,7 @@ export function App() {
 
   const vaultName = info?.vault.name;
   useEffect(() => {
-    document.title = vaultName ? `${vaultName} · Seed Perm` : "Seed Perm";
+    document.title = vaultName ? `${vaultName} · Hatchlock` : "Hatchlock";
   }, [vaultName]);
 
   return (

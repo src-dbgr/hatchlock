@@ -3,17 +3,18 @@
     xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
     <modelVersion>4.0.0</modelVersion>
 
-    <groupId>com.sam.key</groupId>
-    <artifactId>manager</artifactId>
-    <version>1.0.0-rc2</version>
+    <groupId>app.hatchlock</groupId>
+    <artifactId>hatchlock</artifactId>
+    <version>1.0.0-rc3</version>
     <packaging>jar</packaging>
 
-    <name>seed-perm-pw-mgr</name>
+    <name>Hatchlock</name>
+    <description>Local, hardened password manager</description>
 
     <properties>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <maven.compiler.release>25</maven.compiler.release>
-        <main.class>com.sam.key.Main</main.class>
+        <main.class>app.hatchlock.Main</main.class>
 
         <bouncycastle.version>1.87</bouncycastle.version>
         <commons-math3.version>3.6.1</commons-math3.version>
@@ -63,10 +64,10 @@
     </dependencies>
 
     <build>
-        <finalName>seed-perm-pw-mgr</finalName>
+        <finalName>hatchlock</finalName>
         <resources>
             <resource>
-                <!-- filtered: version.properties gets the project version, for the version flag of spm -->
+                <!-- filtered: version.properties gets the project version, for the version flag of hatch -->
                 <directory>src/main/resources</directory>
                 <filtering>true</filtering>
             </resource>

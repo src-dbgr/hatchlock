@@ -12,7 +12,7 @@ export function Brand() {
   return (
     <span className="brand">
       <BrandMark />
-      <span className="brand-name">Seed Perm</span>
+      <span className="brand-name">Hatchlock</span>
     </span>
   );
 }

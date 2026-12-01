@@ -1,0 +1,414 @@
+package app.hatchlock;
+
+import app.hatchlock.cli.Arguments;
+import app.hatchlock.cli.Commands;
+import app.hatchlock.cli.ConsoleTerminal;
+import app.hatchlock.cli.NewKeyFile;
+import app.hatchlock.cli.TokenTool;
+import app.hatchlock.cli.VaultCli;
+import app.hatchlock.cli.VaultHint;
+import app.hatchlock.cli.VaultsCli;
+import app.hatchlock.crypto.KdfParameters;
+import app.hatchlock.crypto.Randomness;
+import app.hatchlock.legacy.LegacyTokenReader;
+import app.hatchlock.crypto.Argon2idKdf;
+import app.hatchlock.vault.SqliteVault;
+import app.hatchlock.vault.SwitchableVault;
+import app.hatchlock.vault.VaultDirectory;
+import app.hatchlock.vault.VaultInUseException;
+import app.hatchlock.web.BrowserLauncher;
+import app.hatchlock.web.InstanceFile;
+import app.hatchlock.web.WebServer;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.PrintStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Optional;
+import java.util.Properties;
+
+public final class Main {
+
+    /** The vault folder in the home folder. */
+    static final String FOLDER_NAME = ".hatchlock";
+    /** The vault folder of the original name (Seed Perm), still used where it is the only one. */
+    static final String OLD_FOLDER_NAME = app.hatchlock.cli.VaultsCli.OLD_FOLDER_NAME;
+    static final Path DEFAULT_DIRECTORY = defaultDirectory(Path.of(System.getProperty("user.home")));
+
+    static final String USAGE = """
+            Usage: hatch [command] [options]        hatch <command> --help shows the details
+
+            Vault in the browser
+              hatch                       start the vault in your browser (default); if it runs
+                                          already, the browser opens the running app
+                --no-browser              only print the address, do not open the browser
+
+            Entries (on the command line, entirely inside the hardened JVM)
+              hatch list [<word> ...]     list entries (all words must match)
+              hatch get <search>          show a password, masked
+                --show                    in plain text
+                --copy                    copy it to the clipboard, cleared after 20 s
+                --previous <n>            a previous password, 1 = the most recent one
+              hatch add <site>            new entry with a generated password
+                --user <name> --url <url> --notes <text>
+                --length <n> --classes <luds> --show
+                --stored                  with a saved password instead (typed in twice)
+                --yes                     also if an entry for the same site and username exists
+              hatch set-password <search>
+                                          replace a saved password (typed in twice)
+              hatch rotate <search>       new generated password; the old one becomes previous password 1
+                --length <n> --classes <luds> --show --yes
+              hatch rm <search> [--yes]   delete an entry
+              hatch import <site> <token>
+                                          entry for an existing spm1: token
+                --user <name> --url <url> --notes <text>
+
+            Import and export
+              hatch import-csv <file>     import a CSV export (Bitwarden, 1Password, Chrome/Edge/Brave,
+                                          Firefox or a spreadsheet with name/url, username, password)
+                --dry-run                 only show what would be imported
+                --duplicates skip|add     logins for an account already in the vault (same site and
+                                          username, or same username at the same web address;
+                                          default: skip)
+                --yes                     do not ask for confirmation
+              hatch export-csv <file>     write ALL entries with their passwords in plain text
+                                          (Bitwarden CSV, file mode 600, never overwrites;
+                                          asks you to type the vault name unless --yes)
+
+            The vault
+              hatch init                  create the vault
+              hatch master                change the master passphrase - no password changes
+              hatch keyfile               show whether the vault uses a key file (a second factor)
+              hatch keyfile new <file>    write a new key file (keep a backup of it!)
+              hatch keyfile on <file>     protect the vault with it - no password changes
+              hatch keyfile off           remove the protection - no password changes
+              --keyfile <file>            open a protected vault (any vault command, also the browser app)
+
+            Several vaults
+              hatch vaults                list the vaults
+              hatch vaults rename <from> <to>
+              hatch vaults delete <name>  move a vault to the trash folder (type the name or --yes)
+              hatch vaults backup <name> [<folder>]
+                                          consistent copy, by default into <vault folder>/backups
+              --vault <name>              use another vault, e.g. --vault work (created with hatch init
+                                          or in the browser app); default: vault
+              --vault <file>.db           a vault file somewhere else
+
+            Without a vault
+              hatch token                 generate tokens, show the password of a token,
+                                          read legacy tokens (interactive)
+
+            Only one instance can use a vault at a time. hatch --version shows the version.
+            """;
+
+    private Main() {
+    }
+
+    public static void main(String[] args) throws Exception {
+        Arguments arguments;
+        try {
+            arguments = Arguments.parse(args);
+            if (arguments.command().isEmpty() && arguments.flag("--version")) {
+                System.out.println("hatch " + version());
+                return;
+            }
+            Optional<String> help = help(arguments);
+            if (help.isPresent()) {
+                System.out.print(help.get());
+                return;
+            }
+            Commands.check(arguments);
+        } catch (IllegalArgumentException e) {
+            System.err.println(e.getMessage());
+            if (!e.getMessage().contains("\n")) { // the command's usage is not part of it
+                System.err.println("Run hatch --help for all commands.");
+            }
+            System.exit(2);
+            return;
+        }
+        if (!HardenedJvm.isActive()) {
+            // Before any input is read: restart with the memory-hardening JVM flags
+            System.exit(HardenedJvm.relaunch(args));
+        }
+        System.exit(run(arguments));
+    }
+
+    /** The version of this build (from the Maven project), "unknown" outside of a build. */
+    static String version() {
+        try (InputStream in = Main.class.getResourceAsStream("version.properties")) {
+            if (in == null) {
+                return "unknown";
+            }
+            Properties properties = new Properties();
+            properties.load(in);
+            String version = properties.getProperty("version", "unknown");
+            return version.startsWith("${") ? "unknown" : version;
+        } catch (IOException e) {
+            return "unknown";
+        }
+    }
+
+    /**
+     * The help text for {@code --help}, {@code hatch help} or {@code hatch help <command>}.
+     *
+     * @throws IllegalArgumentException for help on an unknown command
+     */
+    static Optional<String> help(Arguments arguments) {
+        String topic;
+        if (arguments.command().equals("help")) {
+            topic = arguments.positional().isEmpty() ? "" : arguments.positional().getFirst();
+        } else if (arguments.flag("--help")) {
+            topic = arguments.command();
+        } else {
+            return Optional.empty();
+        }
+        if (topic.isEmpty() || topic.equals("help")) {
+            return Optional.of(USAGE);
+        }
+        return Optional.of(Commands.find(topic)
+                .orElseThrow(() -> new IllegalArgumentException("Unknown command \"" + topic + "\"."))
+                .usage() + "\n");
+    }
+
+    private static int run(Arguments arguments) throws Exception {
+        String command = arguments.command();
+        if (command.equals("token")) {
+            new TokenTool(ConsoleTerminal.create(), PasswordManager.createDefault(), new LegacyTokenReader(),
+                    KdfParameters.DEFAULT).run();
+            return 0;
+        }
+        if (NewKeyFile.isRequested(arguments)) {
+            return NewKeyFile.run(ConsoleTerminal.create(), Randomness.drbg(), arguments); // no vault needed
+        }
+        VaultDirectory.Location location;
+        try {
+            location = vaultLocation(arguments.value("--vault").orElse(null));
+        } catch (IllegalArgumentException e) {
+            System.err.println(e.getMessage());
+            return 2;
+        }
+        if (command.equals("vaults")) {
+            return new VaultsCli(ConsoleTerminal.create(), location.directory(),
+                    VaultHint.of(location, DEFAULT_DIRECTORY).defaultFolder()).run(arguments);
+        }
+        boolean openBrowser = !arguments.flag("--no-browser");
+        try {
+            if (command.isEmpty()) {
+                Path keyFile = arguments.value("--keyfile").map(file -> Path.of(file).toAbsolutePath()).orElse(null);
+                return startWebApp(location, arguments.value("--vault").isPresent(), keyFile, openBrowser);
+            }
+            try (SqliteVault vault = SqliteVault.open(location.directory().fileOf(location.name()))) {
+                return new VaultCli(ConsoleTerminal.create(), vault, Randomness.drbg(),
+                        VaultHint.of(location, DEFAULT_DIRECTORY)).run(arguments);
+            }
+        } catch (VaultInUseException e) {
+            System.err.println(vaultInUseMessage(location, command.isEmpty()));
+            return 1;
+        } catch (OutOfMemoryError e) {
+            System.err.println("Not enough memory for Argon2id.");
+            return 1;
+        }
+    }
+
+    /**
+     * Starts the browser app, or hands off to the one that already runs for the folder.
+     *
+     * @return the exit code
+     */
+    private static int startWebApp(VaultDirectory.Location location, boolean vaultChosen, Path keyFile,
+                                   boolean openBrowser) throws Exception {
+        if (handOffToRunningInstance(location, vaultChosen, openBrowser)) {
+            return 0;
+        }
+        SwitchableVault vault;
+        try {
+            vault = new SwitchableVault(location.directory(), location.name(), new Argon2idKdf(), Randomness.drbg());
+        } catch (VaultInUseException e) {
+            return vaultInUseAtStart(location, () -> awaitRunningInstance(location, vaultChosen, openBrowser), System.err);
+        }
+        boolean ran;
+        try (vault) {
+            ran = runWeb(vault, keyFile, openBrowser);
+        }
+        if (ran) {
+            return 0;
+        }
+        // Two starts raced and the other one won the folder: use it, as if it had run before.
+        if (awaitRunningInstance(location, vaultChosen, openBrowser)) {
+            return 0;
+        }
+        System.err.println("Hatchlock has just been started a second time for " + location.directory().path()
+                + ", but that instance does not answer. Use its window, or quit it and start again.");
+        return 1;
+    }
+
+    /** Waits for a running instance to show up and hands off to it. */
+    @FunctionalInterface
+    interface HandOff {
+        /** @return true if it handed off */
+        boolean await() throws InterruptedException;
+    }
+
+    /**
+     * A browser start that found its vault open already. Two starts for the same vault may
+     * have raced: the other one opened it first and publishes its instance file right after,
+     * so this one hands off to it, as if it had run before. Otherwise a hatch command (or an
+     * instance that does not answer) holds the vault.
+     *
+     * @return the exit code
+     */
+    static int vaultInUseAtStart(VaultDirectory.Location location, HandOff handOff, PrintStream err)
+            throws InterruptedException {
+        if (handOff.await()) {
+            return 0;
+        }
+        err.println(vaultInUseMessage(location, true));
+        return 1;
+    }
+
+    static String vaultInUseMessage(VaultDirectory.Location location, boolean browserStart) {
+        return "The vault \"" + location.name() + "\" is open in another instance (the browser app or a hatch command). "
+                + "Quit it first" + (browserStart ? "." : ", or use the browser app.");
+    }
+
+    /**
+     * The default vault folder in {@code home}: {@code .hatchlock}, or the folder of the
+     * original name {@code .seed-perm-pw-mgr} if that one is a folder and {@code .hatchlock}
+     * is not (missing, a file or a dangling link). The old folder is used
+     * as it is, never moved, copied or renamed (an instance of an older version may hold it);
+     * to switch, the user quits the app and renames it.
+     */
+    static Path defaultDirectory(Path home) {
+        Path current = home.resolve(FOLDER_NAME);
+        Path old = home.resolve(OLD_FOLDER_NAME);
+        return !Files.isDirectory(current) && Files.isDirectory(old) ? old : current;
+    }
+
+    /**
+     * {@code --vault work} means the vault "work" in the default folder; a path such as
+     * {@code --vault ~/backup/work.db} selects that file (and its folder for switching).
+     */
+    static VaultDirectory.Location vaultLocation(String option) {
+        if (option == null) {
+            return new VaultDirectory.Location(new VaultDirectory(DEFAULT_DIRECTORY), VaultDirectory.DEFAULT_NAME);
+        }
+        if (!option.contains("/") && !option.contains("\\") && !option.endsWith(".db")) {
+            return new VaultDirectory.Location(new VaultDirectory(DEFAULT_DIRECTORY), VaultDirectory.requireValidName(option));
+        }
+        return VaultDirectory.locate(Path.of(option));
+    }
+
+    /**
+     * If the browser app already runs for this vault folder, opens the browser there instead of
+     * starting a second one (docs/API.md, "One instance per vault directory").
+     *
+     * @return true if a running instance was found
+     */
+    private static boolean handOffToRunningInstance(VaultDirectory.Location location, boolean vaultChosen,
+                                                    boolean openBrowser) {
+        Optional<InstanceFile.Running> running = InstanceFile.running(location.directory().path());
+        if (running.isEmpty()) {
+            return false;
+        }
+        System.out.println("Hatchlock is already running for " + location.directory().path() + ".");
+        handOffNote(running.get().vaultName(), location, vaultChosen).ifPresent(System.out::println);
+        if (openBrowser && BrowserLauncher.openAndWait(running.get().url())) {
+            System.out.println("Opened it in your browser.");
+        } else {
+            printAddress(running.get().url());
+        }
+        return true;
+    }
+
+    /**
+     * What the user must do in the running app if it has another vault open than the one asked
+     * for. {@code runningVault} is a valid vault name or null (unknown).
+     */
+    static Optional<String> handOffNote(String runningVault, VaultDirectory.Location wanted, boolean vaultChosen) {
+        if (!vaultChosen || wanted.name().equals(runningVault)) {
+            return Optional.empty();
+        }
+        String open = runningVault == null ? "It may have another vault open." : "It has the vault \"" + runningVault + "\" open.";
+        if (wanted.directory().exists(wanted.name())) {
+            return Optional.of(open + " To use \"" + wanted.name() + "\", choose it in the vault menu at the top of the app.");
+        }
+        return Optional.of(open + " There is no vault \"" + wanted.name() + "\" yet; to create it, choose \"New vault\""
+                + " in the vault menu at the top of the app.");
+    }
+
+    /**
+     * The second start of a race that lost the vault or the folder to the other one: waits
+     * briefly for it to publish its instance file, then hands off to it.
+     *
+     * @return false if it never showed up
+     */
+    private static boolean awaitRunningInstance(VaultDirectory.Location location, boolean vaultChosen,
+                                                boolean openBrowser) throws InterruptedException {
+        for (int attempt = 0; attempt < 10; attempt++) {
+            if (handOffToRunningInstance(location, vaultChosen, openBrowser)) {
+                return true;
+            }
+            Thread.sleep(200);
+        }
+        return false;
+    }
+
+    /**
+     * Runs the web app until it stops.
+     *
+     * @return false if another start for the same vault folder won the race: nothing ran, the
+     *         server has been stopped again and the caller hands off to the other one
+     */
+    private static boolean runWeb(SwitchableVault vault, Path keyFile, boolean openBrowser) throws Exception {
+        try (WebServer server = WebServer.start(vault, Randomness.drbg(), WebServer.DEFAULT_IDLE_LOCK_SECONDS, keyFile)) {
+            InstanceFile published;
+            try {
+                published = publish(vault.directory().path(), server);
+            } catch (InstanceFile.AlreadyRunningException e) {
+                return false;
+            }
+            try (InstanceFile instance = published) {
+                Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+                    server.close();
+                    if (instance != null) {
+                        instance.close();
+                    }
+                }, "shutdown"));
+                System.out.println("Hatchlock - vault \"" + vault.currentName() + "\" in " + vault.directory().path()
+                        + (keyFile == null ? "" : ", key file " + keyFile));
+                System.out.println("Running on http://127.0.0.1:" + server.port() + " (only reachable from this computer).");
+                if (!openBrowser || !BrowserLauncher.open(server.launchUrl())) {
+                    printAddress(server.launchUrl());
+                }
+                System.out.println("Quit in the app or press Ctrl+C to stop.");
+                server.awaitStop();
+            }
+        }
+        return true;
+    }
+
+    /**
+     * The instance file for a second start; null if it cannot be written (the app works without it).
+     *
+     * @throws InstanceFile.AlreadyRunningException if another instance runs for the folder: this
+     *         one must not run as well
+     */
+    static InstanceFile publish(Path directory, WebServer server) throws InstanceFile.AlreadyRunningException {
+        try {
+            return InstanceFile.publish(directory, server);
+        } catch (InstanceFile.AlreadyRunningException e) {
+            throw e;
+        } catch (IOException e) {
+            System.err.println("Note: cannot write " + directory.resolve(InstanceFile.NAME) + " (" + e.getClass().getSimpleName()
+                    + "). Starting the app again will not find this one; use this window instead.");
+            return null;
+        }
+    }
+
+    /** Prints the address with the session token, for the user to open by hand. */
+    private static void printAddress(String url) {
+        System.out.println("Open this address in your browser (it contains your session key, keep it private):");
+        System.out.println("  " + url);
+    }
+}

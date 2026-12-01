@@ -9,7 +9,7 @@ frontend (static files) and this JSON API under `/api`.
   `http://127.0.0.1:<port>/#token=<token>`, where `<token>` is 43 base64url
   characters (256 random bits). The frontend:
   - reads the token from `location.hash`,
-  - keeps it in `sessionStorage` under `spm-token`,
+  - keeps it in `sessionStorage` under `hatch-token`,
   - removes it from the address bar with
     `history.replaceState(null, "", location.pathname)`,
   - sends `Authorization: Bearer <token>` with **every** `/api` request.
@@ -152,7 +152,8 @@ its older 2-byte prefix for the key file.
 
 ### `POST /api/instance` – instance challenge (no session token)
 Used by a second start of the app, not by the frontend. Header
-`X-Spm-Nonce: <nonce>`, where `<nonce>` is 43 base64url characters (32
+`X-Spm-Nonce: <nonce>` (the header name is a protocol identifier from the original
+name and never changes), where `<nonce>` is 43 base64url characters (32
 random bytes); no body. Host and Origin rules apply as everywhere.
 → `200 {"proof": "<proof>", "vault": "<name>"}`, where `<proof>` =
 `base64url(HMAC-SHA-256(key = token, message = nonce))` without padding (token
@@ -235,7 +236,8 @@ password changes. → `204` · `401` · `409 NO_KEY_FILE` the vault has no key f
 ### Vaults
 
 Each vault is one file `<name>.db` in the vault directory (default
-`~/.seed-perm-pw-mgr/`), with its own master passphrase and optional key file.
+`~/.hatchlock/`, or `~/.seed-perm-pw-mgr/` from before the rename if only that
+one exists), with its own master passphrase and optional key file.
 The app has exactly one vault open at a time. Names are 1–40 characters from
 `a-z`, `0-9`, `-` and `_`, and start with a letter or digit. The first vault
 is called `vault`.
@@ -244,7 +246,7 @@ is called `vault`.
 ```json
 { "current": "vault",
   "vaults": [ { "name": "vault" }, { "name": "work" } ],
-  "directory": "/Users/sam/.seed-perm-pw-mgr" }
+  "directory": "/Users/alice/.hatchlock" }
 ```
 `vaults` lists every existing vault in the directory, sorted by name. The
 current vault is included even if it has not been created yet.

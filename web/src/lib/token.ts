@@ -1,4 +1,4 @@
-export const TOKEN_KEY = "spm-token";
+export const TOKEN_KEY = "hatch-token";
 
 const TOKEN_PATTERN = /^[A-Za-z0-9_-]+$/;
 

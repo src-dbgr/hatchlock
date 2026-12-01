@@ -18,7 +18,7 @@ describe("unlock", () => {
     await waitFor(() => expect(formError()).toBe("Choose your key file."));
     expect(mock.callsTo("POST", "/api/unlock")).toHaveLength(0);
 
-    await user.upload(screen.getByLabelText("Key file"), new File([`\n${DEV_KEY_FILE}\n`], "seed-perm.key"));
+    await user.upload(screen.getByLabelText("Key file"), new File([`\n${DEV_KEY_FILE}\n`], "hatchlock.key"));
     await user.clear(screen.getByLabelText("Master passphrase"));
     await user.type(screen.getByLabelText("Master passphrase"), SAMPLE_MASTER);
     await user.click(screen.getByRole("button", { name: "Unlock" }));
@@ -35,7 +35,7 @@ describe("unlock", () => {
     const user = userEvent.setup();
     renderApp();
     await screen.findByRole("heading", { name: /Unlock/ });
-    await user.upload(screen.getByLabelText("Key file"), new File([DEV_KEY_FILE], "seed-perm.key"));
+    await user.upload(screen.getByLabelText("Key file"), new File([DEV_KEY_FILE], "hatchlock.key"));
     await user.type(screen.getByLabelText("Master passphrase"), "wrong passphrase!");
     await user.click(screen.getByRole("button", { name: "Unlock" }));
     await waitFor(() => expect(formError()).toBe("Wrong master passphrase"));
