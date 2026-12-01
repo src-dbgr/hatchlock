@@ -1,45 +1,103 @@
 # Releasing
 
-A release is a Git tag `vX.Y.Z`. Pushing it runs `.github/workflows/release.yml`, which
-builds and tests on Linux, macOS and Windows (`mvn -B verify`, all tests), packages the
-tested jar with `jpackage` (`Package.java --no-build`, with its own Java runtime, so users
-need neither Java nor Maven nor Node), attests the build provenance of every file and
-publishes everything as a GitHub Release.
+Releases are automated with [Release Please](https://github.com/googleapis/release-please)
+and `.github/workflows/release.yml`. Nobody edits version numbers, writes the changelog or
+pushes tags by hand: the version and the release notes come from the commit messages on
+`main`, which are [Conventional Commits](https://www.conventionalcommits.org/) (see
+[CONTRIBUTING.md](../CONTRIBUTING.md)).
+
+On every push to `main` the *Release* workflow runs Release Please. It keeps one open
+**release pull request** ("chore(main): release X.Y.Z") up to date: the next version in
+`pom.xml` (the line marked `x-release-please-version`), `web/package.json` and
+`.release-please-manifest.json`, and a new section at the top of `CHANGELOG.md`. Merging
+that pull request makes Release Please tag `vX.Y.Z` and publish the GitHub Release with
+the notes. The same workflow run then builds and tests on Linux, macOS and Windows
+(`mvn -B verify`, all tests), packages the tested jar with `jpackage`
+(`Package.java --no-build`, with its own Java runtime, so users need neither Java nor
+Maven nor Node), attests the build provenance of every file and uploads the files and
+`SHA256SUMS.txt` to the release.
+
+The packaging runs in the same workflow because a tag or release created with the
+workflow's `GITHUB_TOKEN` starts no other workflow. There is no tag-push trigger, so a
+release is never built twice.
 
 The workflow uses no caches, does not keep Git credentials after checkout, pins every
-action to a commit SHA and grants write access only where needed: `id-token` and
-`attestations` to the job that attests, `contents` to the job that creates the release.
+action to a commit SHA and grants write access only where needed: `contents`,
+`pull-requests` and `issues` (labels) to Release Please, `id-token` and `attestations` to
+the job that attests, `contents` to the job that uploads the files.
 
 ## Cut a release
 
-1. **Version.** Set the release version in `pom.xml` (remove `-SNAPSHOT`), e.g. `1.2.0`.
-   The tag must be exactly `v` + this version, or the workflow stops. A version with a
-   suffix such as `1.2.0-rc1` (tag `v1.2.0-rc1`) becomes a *pre-release*; the installers
-   then carry the numeric part `1.2.0` (jpackage accepts only numbers).
-2. **Changelog.** Add a section to `CHANGELOG.md`; it becomes the release notes:
+1. **Merge pull requests** into `main` with *Squash and merge*. The pull request title
+   becomes the commit message, so it must be a Conventional Commit (the *PR title* check
+   enforces this), e.g. `feat: import KeePass CSV` or `fix: keep the clipboard timer after
+   a reload`. `feat` raises the minor version, `fix`, `security` and `perf` the patch
+   version, a `!` after the type (`feat!: ...`) or a `BREAKING CHANGE:` footer the major
+   version.
+2. **Release pull request.** Release Please opens or updates the release pull request
+   after each push. A release pull request appears only once there is at least one commit
+   that shows up in the notes (`feat`, `fix`, `security`, `perf`, `revert`, `docs`,
+   `build`; `chore`, `ci`, `refactor`, `test` and `style` are hidden). Check the proposed
+   version and `CHANGELOG.md` in it. Release Please regenerates the pull request on every
+   push, so do not edit it by hand; to reword an entry, add a block
+   `BEGIN_COMMIT_OVERRIDE` … `END_COMMIT_OVERRIDE` with the corrected message to the
+   description of the merged pull request it came from, then push anything to `main`.
+3. **Check locally** (optional), the same steps as the workflow on the release branch:
+   `mvn clean verify`, then `java packaging/Package.java --no-build` (see below) and start
+   the package once.
+4. **Merge the release pull request** (squash). Release Please creates the tag `vX.Y.Z`
+   and the GitHub Release with the notes; the packages follow in the same workflow run.
+5. **Watch** the *Release* workflow in the Actions tab. The release is visible right
+   away; installers, jar, `SHA256SUMS.txt` and attestations appear when the packaging,
+   attest and upload jobs are green (about 15 to 20 minutes).
 
-   ```markdown
-   ## [1.2.0] - 2027-01-15
-   ### Added
-   - ...
-   ```
+Between releases `pom.xml` keeps the version of the last release; there are no
+`-SNAPSHOT` versions any more. The workflow checks that the tag is exactly `v` + the pom
+version (`Package.java --print-version`) before it builds. The version field at the top of
+`web/package-lock.json` is not updated by Release Please (its JSON path cannot address the
+root package safely); `npm ci` ignores it, and the next `npm install` brings it in line.
 
-   Headings `## [1.2.0]`, `## 1.2.0` and `## v1.2.0` are recognised; the section ends at
-   the next `## `. Without a matching section GitHub generates the notes from the commits.
-3. **Check locally** (optional), the same steps as the workflow: `mvn clean verify`, then
-   `java packaging/Package.java --no-build` (see below) and start the package once.
-4. **Commit, tag, push:**
+### The first release: 1.0.0
 
-   ```sh
-   git commit -am "Release 1.2.0"
-   git tag -a v1.2.0 -m "Hatchlock 1.2.0"
-   git push origin main v1.2.0
-   ```
+`release-please-config.json` contains `"release-as": "1.0.0"`, so the next release pull
+request proposes exactly `1.0.0` (a stable release, not a pre-release), whatever the
+commits since `v1.0.0-rc3` would give. **Remove that line in a `chore:` pull request right
+after 1.0.0 is out**, otherwise Release Please keeps proposing 1.0.0. (The one-off
+alternative, a `Release-As: 1.0.0` footer in a commit message, depends on the squash
+settings keeping the pull request body; the config line is explicit and visible in review.)
 
-5. **Watch** the *Release* workflow in the Actions tab. When it is green, the release is
-   published under *Releases*. If a job fails, fix the problem, delete the tag
-   (`git push --delete origin v1.2.0 && git tag -d v1.2.0`) and tag again.
-6. **Next version:** set `pom.xml` to the next snapshot, e.g. `1.3.0-SNAPSHOT`, and commit.
+### Pre-releases
+
+Pre-releases are cut on purpose, not by default: set `"release-as": "1.1.0-rc1"` in
+`release-please-config.json` (or merge a commit with the footer `Release-As: 1.1.0-rc1`),
+merge the release pull request, then remove the line again. Because of
+`"prerelease": true` in the config, a version with a suffix is published as a GitHub
+*pre-release* (versions without a suffix stay normal releases). The installers carry the
+numeric part `1.1.0` (jpackage accepts only numbers).
+
+### Package an existing release again
+
+If a packaging job could not run (e.g. no macOS runner was available) or failed for a
+reason outside the code, repeat only packaging, attestation and upload: *Actions →
+Release → Run workflow*, enter the tag (e.g. `v1.0.0`) and run it on `main`. The workflow
+accepts only a tag of the form `vX.Y.Z` or `vX.Y.Z-suffix` that has a GitHub Release,
+checks out that tag, rebuilds and tests everything, and replaces the release files
+(`gh release upload --clobber`) and checksums. Equivalent with the GitHub CLI:
+`gh workflow run release.yml -f tag=v1.0.0`.
+
+If the code itself is broken, do not move the tag: fix it with a `fix:` pull request and
+release the next patch version. Delete or edit the broken release on GitHub if it has no
+usable files.
+
+### Repository settings this relies on
+
+- *Settings → General → Pull Requests*: allow only *squash merging*, default commit message
+  *Pull request title* (or *Pull request title and description*).
+- *Settings → Actions → General → Workflow permissions*: *Allow GitHub Actions to create
+  and approve pull requests* (Release Please opens the release pull request).
+- A release pull request opened with the `GITHUB_TOKEN` does not start the *Build* or *PR
+  title* checks. If branch protection requires those checks, either use a token of a
+  GitHub App for Release Please or close and reopen the release pull request to run them.
 
 ## What the workflow produces
 
@@ -54,8 +112,16 @@ action to a commit SHA and grants write access only where needed: `id-token` and
 | `SHA256SUMS.txt` | | SHA-256 of all files above |
 
 Each file except `SHA256SUMS.txt` has a signed build provenance attestation that ties it
-to this repository, the tag and the workflow run. Check a download with the GitHub CLI:
-`gh attestation verify hatchlock-1.2.0-linux-x64.deb --repo src-dbgr/hatchlock`.
+to this repository, the release workflow, the commit it was built from and the workflow
+run. Check a download with the GitHub CLI:
+
+```sh
+gh attestation verify hatchlock-1.2.0-linux-x64.deb --repo src-dbgr/hatchlock \
+  --signer-workflow src-dbgr/hatchlock/.github/workflows/release.yml
+```
+
+A release packaged again by hand (see above) gets new files and new attestations; the
+checksums in `SHA256SUMS.txt` always belong to the files currently on the release.
 
 Every package contains two launchers that run the same program: **Hatchlock** (starts
 the vault in the browser) and **hatch** (the command line, `hatch --help`; on Windows a
