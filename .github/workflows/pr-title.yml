@@ -8,7 +8,7 @@ name: PR title
 # pull request; it only reads the title through the API.
 on:
   pull_request_target:
-    types: [opened, edited, synchronize, reopened]
+    types: [opened, edited, synchronize, reopened] # synchronize: for validateSingleCommit
 permissions: {}
 jobs:
   title:
@@ -34,3 +34,6 @@ jobs:
             chore
             revert
           requireScope: false
+          # a pull request with a single commit must also have a valid commit title, in case
+          # it is ever merged with that commit's title instead of the pull request's
+          validateSingleCommit: true

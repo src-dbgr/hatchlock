@@ -73,7 +73,14 @@ jobs:
           CREATED_TAG: ${{ needs.release-please.outputs.tag_name }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          RUN_REF: ${{ github.ref }}
         run: |
+          # a manual run must use the workflow as it is on main: from another branch a changed
+          # workflow could replace the release files and still get attestations for release.yml
+          if [ "${RUN_REF}" != "refs/heads/main" ]; then
+            echo "::error::Run this workflow on main (it was started on ${RUN_REF})"
+            exit 1
+          fi
           if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
             tag="${INPUT_TAG}"
           else

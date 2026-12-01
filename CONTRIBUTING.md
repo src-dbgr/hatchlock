@@ -50,8 +50,9 @@ docs: explain the key file backup
 build(deps): bump jackson to 2.24.0
 ```
 
-Dependabot pull requests already use `build(deps)` (app dependencies) and `ci(deps)`
-(workflow actions).
+Dependabot pull requests already use `build(deps)` (dependencies that ship in the app, listed
+in the release notes), `chore(deps-dev)` (test and build tools such as JUnit, Vite and Vitest)
+and `ci(deps)` (workflow actions).
 
 ## Never commit secrets
 

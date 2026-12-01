@@ -69,8 +69,11 @@ settings keeping the pull request body; the config line is explicit and visible 
 ### Pre-releases
 
 Pre-releases are cut on purpose, not by default: set `"release-as": "1.1.0-rc1"` in
-`release-please-config.json` (or merge a commit with the footer `Release-As: 1.1.0-rc1`),
-merge the release pull request, then remove the line again. Because of
+`release-please-config.json` and merge the release pull request; for the next candidate
+change it to `1.1.0-rc2`. **For the final release set `"release-as": "1.1.0"`** and remove
+the line only after that stable release is out: Release Please keeps the suffix of the last
+version when it computes the next one, so without the line a `feat` after `1.1.0-rc1`
+would propose `1.2.0-rc1` and the stable `1.1.0` would never come. Because of
 `"prerelease": true` in the config, a version with a suffix is published as a GitHub
 *pre-release* (versions without a suffix stay normal releases). The installers carry the
 numeric part `1.1.0` (jpackage accepts only numbers).
@@ -82,19 +85,31 @@ reason outside the code, repeat only packaging, attestation and upload: *Actions
 Release → Run workflow*, enter the tag (e.g. `v1.0.0`) and run it on `main`. The workflow
 accepts only a tag of the form `vX.Y.Z` or `vX.Y.Z-suffix` that has a GitHub Release,
 checks out that tag, rebuilds and tests everything, and replaces the release files
-(`gh release upload --clobber`) and checksums. Equivalent with the GitHub CLI:
+(`gh release upload --clobber`) and checksums. A run started on another branch stops
+right away. Equivalent with the GitHub CLI:
 `gh workflow run release.yml -f tag=v1.0.0`.
 
 If the code itself is broken, do not move the tag: fix it with a `fix:` pull request and
 release the next patch version. Delete or edit the broken release on GitHub if it has no
 usable files.
 
+### When the files appear
+
+Release Please publishes the release as soon as the release pull request is merged; the
+installers, checksums and attestations follow when packaging is done (about 15–20
+minutes, longer if GitHub has no macOS runner free). Until then the release page has no
+files; if packaging fails, package it again as described above.
+
 ### Repository settings this relies on
 
 - *Settings → General → Pull Requests*: allow only *squash merging*, default commit message
   *Pull request title* (or *Pull request title and description*).
-- *Settings → Actions → General → Workflow permissions*: *Allow GitHub Actions to create
-  and approve pull requests* (Release Please opens the release pull request).
+- *Settings → Actions → General → Workflow permissions*: *Read repository contents and
+  packages permissions* as the default (every workflow declares what it needs), and *Allow
+  GitHub Actions to create and approve pull requests* (Release Please opens the release
+  pull request).
+- *Settings → Advanced Security → Private vulnerability reporting*: enabled, so the
+  *Report a vulnerability* button that [SECURITY.md](../SECURITY.md) refers to exists.
 - A release pull request opened with the `GITHUB_TOKEN` does not start the *Build* or *PR
   title* checks. If branch protection requires those checks, either use a token of a
   GitHub App for Release Please or close and reopen the release pull request to run them.

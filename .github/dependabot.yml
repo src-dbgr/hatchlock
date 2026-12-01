@@ -22,6 +22,7 @@ updates:
     open-pull-requests-limit: 3
     commit-message:
       prefix: build(deps)
+      prefix-development: chore(deps-dev) # test-scope libraries (JUnit) do not ship
     groups:
       maven-minor-patch:
         update-types: [minor, patch]
@@ -33,6 +34,7 @@ updates:
     open-pull-requests-limit: 3
     commit-message:
       prefix: build(deps)
+      prefix-development: chore(deps-dev) # dev tools (vite, vitest) do not ship: not in the notes
     groups:
       npm-minor-patch:
         update-types: [minor, patch]
