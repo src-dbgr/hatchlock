@@ -1,0 +1,26 @@
+# Changelog
+
+## [1.0.0-rc1] - 2026-12-01
+
+First release candidate with native installers. Please report problems with the
+packages before 1.0.0.
+
+### Added
+- Encrypted vault with a random data key, protected by the master passphrase and
+  an optional key file (Argon2id). Older vaults are re-keyed once on unlock.
+- Generated passwords, derived from the vault key and a per-entry token, and
+  saved passwords for existing logins, with a history of previous passwords.
+- CSV import (Bitwarden, 1Password, Chrome/Edge/Brave, Firefox, generic CSV) with
+  duplicate detection, in one transaction.
+- Several vaults: create, switch, rename, back up, delete; change the master
+  passphrase; turn the key file on or off.
+- Local web app (only reachable from this computer) and the `spm` command line,
+  including `spm get --copy` with automatic clipboard clearing.
+- Native packages with their own Java runtime: macOS (.dmg), Windows (.msi, .zip),
+  Linux (.deb, .tar.gz), plus the jar, SHA-256 checksums and build provenance
+  attestations.
+
+### Known limitations
+- The packages are not code-signed; macOS and Windows warn on the first start.
+- A local program can flood the web app until it locks the vault and stops
+  (no data loss); see DESIGN.md.
