@@ -50,6 +50,11 @@ export function unlockFailure(err: unknown): UnlockFailure | null {
   return null;
 }
 
+/** True if the error carries this machine-readable `reason` (docs/API.md "Errors"). */
+export function hasReason(err: unknown, reason: string): boolean {
+  return err instanceof ApiError && err.reason === reason;
+}
+
 /** POST /api/entries/import answers 400 MASTER_REQUIRED for a token made outside this vault. */
 export function needsMasterForImport(err: unknown): boolean {
   return err instanceof ApiError && err.status === 400 && err.reason === "MASTER_REQUIRED";
@@ -112,15 +117,15 @@ export function kindForStatus(status: number): ErrorKind {
 }
 
 const FALLBACK_MESSAGES: Record<number, string> = {
-  0: "The app is not reachable. Restart the app.",
+  0: "The app is not reachable. Start the app again.",
   400: "Invalid input.",
   401: "Wrong master passphrase.",
-  403: "Session invalid – restart the app.",
+  403: "This session is no longer valid. Start the app again.",
   404: "Entry not found.",
   409: "Conflict with the current vault state.",
   413: "The request is too large.",
   423: "The vault is locked.",
-  503: "Restart the app.",
+  503: "The app is shutting down. Start it again.",
 };
 
 function fallbackMessage(status: number): string {
@@ -223,13 +228,22 @@ export const api = {
   /** Generates a new key file text. Does not change the vault. */
   newKeyFile: async (): Promise<string> => (await request("POST", "/api/keyfile/new")).text(),
 
-  /** Protects the vault with this key file (replaces an existing one). The bytes are zeroed. */
-  setKeyFile: async (keyFile: Uint8Array<ArrayBuffer>): Promise<void> => {
-    await sendSecret("PUT", "/api/vault/keyfile", keyFile);
+  /**
+   * Protects the vault with this key file (replaces an existing one). Secret frame:
+   * key file text, current master. The frame is zeroed after sending; the caller zeroes `keyFile`.
+   */
+  setKeyFile: async (keyFile: Uint8Array, master: string): Promise<void> => {
+    await sendSecret("PUT", "/api/vault/keyfile", buildSecretFrame([keyFile, master]));
   },
 
-  removeKeyFile: async (): Promise<void> => {
-    await request("DELETE", "/api/vault/keyfile");
+  /** Removes key file protection. Secret frame: current master. */
+  removeKeyFile: async (master: string): Promise<void> => {
+    await sendSecret("DELETE", "/api/vault/keyfile", buildSecretFrame([master]));
+  },
+
+  /** Keep-alive: counts as activity for the server's idle lock. */
+  ping: async (): Promise<void> => {
+    await request("POST", "/api/ping");
   },
 
   listVaults: async (): Promise<VaultList> => json<VaultList>(await request("GET", "/api/vaults")),

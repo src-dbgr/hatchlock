@@ -81,7 +81,8 @@ export class VaultDirectory {
   /** A consistent copy in backups/ (any vault, any state); returns its path. */
   backup(body: unknown): string {
     const name = this.validName(body);
-    this.usable(name);
+    // SQLite's online backup works while another instance has the vault open: no VAULT_IN_USE.
+    if (!this.exists(name)) throw new HttpError(404, `vault ${name} does not exist`, "NO_SUCH_VAULT");
     return `${this.directory}/backups/${name}-${stamp()}.db`;
   }
 

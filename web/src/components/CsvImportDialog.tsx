@@ -115,7 +115,7 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
   const busy = state.step === "reading" || state.step === "importing";
 
   return (
-    <Dialog title="Import from CSV" onClose={onClose} busy={busy}>
+    <Dialog title="Import from CSV" onClose={onClose} busy={busy} dirty={state.step === "preview"}>
       {state.step === "choose" || state.step === "reading" ? (
         <div className="form">
           <p className="small dialog-lead">Export your passwords from another password manager or browser as CSV, then choose the file here.</p>

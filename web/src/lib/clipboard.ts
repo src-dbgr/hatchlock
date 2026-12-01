@@ -45,38 +45,64 @@ export async function clearIfStillHolds(env: ClipboardEnv, secret: string): Prom
   }
 }
 
+/**
+ * Copy → clear after `clearAfterMs`, but only if the clipboard still holds that secret.
+ *
+ * The model of the clipboard is "whatever our last *completed* write put there"
+ * (writes can complete out of order when a password fetch is slow). Only that
+ * write may own the clear timer:
+ * - The timer is replaced only after a write succeeded. A failed copy (fetch
+ *   error, 423, denied permission) leaves the earlier secret and its timer alone.
+ * - A timer belongs to one write; when it fires it clears that secret only if no
+ *   later write of ours completed in between – so it never wipes a newer password,
+ *   even when the clipboard cannot be read and the clear is unconditional.
+ * - `flush` (lock, quit) clears now, and every copy that is still in flight when
+ *   flush runs clears itself as soon as its write completes.
+ */
 export function createSecretClipboard(env: ClipboardEnv, clearAfterMs = CLIPBOARD_CLEAR_MS): SecretClipboard {
-  // The pending secret is kept only to compare it with the clipboard at clear time.
-  let pending: { secret: string; timer: number } | null = null;
+  let started = 0; // copy operations started
+  let flushedThrough = 0; // operations started up to here clear right after their write
+  // The secret our last completed write put on the clipboard, with its clear timer.
+  let held: { secret: string; timer: number } | null = null;
 
-  const cancel = (): string | null => {
-    if (pending === null) return null;
-    env.clearTimeout(pending.timer);
-    const { secret } = pending;
-    pending = null;
+  const release = (): string | null => {
+    if (held === null) return null;
+    env.clearTimeout(held.timer);
+    const { secret } = held;
+    held = null;
     return secret;
   };
 
   return {
     async copySecret(source) {
-      cancel(); // a new copy replaces the clipboard, so the old secret is gone anyway
+      const op = ++started;
       const secretPromise = Promise.resolve(source);
       if (env.writeTextDeferred) await env.writeTextDeferred(secretPromise);
       else await env.writeText(await secretPromise);
       const secret = await secretPromise;
-      const timer = env.setTimeout(() => {
-        const s = cancel();
-        if (s !== null) void clearIfStillHolds(env, s);
+      // The write succeeded: this secret is now on the clipboard and owns the timer.
+      release();
+      if (op <= flushedThrough) {
+        await clearIfStillHolds(env, secret);
+        return;
+      }
+      const entry = { secret, timer: 0 };
+      entry.timer = env.setTimeout(() => {
+        if (held !== entry) return;
+        held = null;
+        void clearIfStillHolds(env, secret);
       }, clearAfterMs);
-      pending = { secret, timer };
+      held = entry;
     },
     async copyText(text) {
-      cancel();
+      ++started;
       await env.writeText(text);
+      release(); // the secret is no longer on the clipboard
     },
     async flush() {
-      const s = cancel();
-      if (s !== null) await clearIfStillHolds(env, s);
+      flushedThrough = started;
+      const secret = release();
+      if (secret !== null) await clearIfStillHolds(env, secret);
     },
   };
 }

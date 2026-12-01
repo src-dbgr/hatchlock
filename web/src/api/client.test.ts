@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   api,
   ApiError,
+  hasReason,
   kindForStatus,
   needsMasterForImport,
   setSessionToken,
@@ -88,15 +89,46 @@ describe("api client", () => {
     expect(UNLOCK_FAILURE_MESSAGES.wrongMaster).toBe("Wrong master passphrase");
   });
 
-  it("puts the key file as raw bytes and wipes them", async () => {
-    const fetch = mockFetch(new Response(null, { status: 204 }));
-    const bytes = new TextEncoder().encode("spmk1:abc");
-    await api.setKeyFile(bytes);
+  it("puts key file and master as a secret frame and wipes the frame", async () => {
+    let sent: Uint8Array | null = null;
+    let frame: Uint8Array | null = null;
+    const fetch = vi.fn(async (_url: string, init: RequestInit) => {
+      frame = init.body as Uint8Array;
+      sent = frame.slice();
+      return new Response(null, { status: 204 });
+    });
+    vi.stubGlobal("fetch", fetch);
+    await api.setKeyFile(new TextEncoder().encode("spmk1:abc"), "master pass");
     const [url, init] = fetch.mock.calls[0]!;
     expect(url).toBe("/api/vault/keyfile");
     expect(init.method).toBe("PUT");
     expect(new Headers(init.headers).get("Content-Type")).toBe("application/octet-stream");
-    expect(bytes.every((b) => b === 0)).toBe(true);
+    const [key, master] = parseSecretFrame(sent!, 2).map((f) => new TextDecoder().decode(f));
+    expect(key).toBe("spmk1:abc");
+    expect(master).toBe("master pass");
+    expect(frame!.every((b) => b === 0)).toBe(true);
+  });
+
+  it("removes the key file with the master as a one-field frame", async () => {
+    let sent: Uint8Array | null = null;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init: RequestInit) => {
+        expect(init.method).toBe("DELETE");
+        sent = (init.body as Uint8Array).slice();
+        return jsonResponse(409, { error: "no key file", reason: "NO_KEY_FILE" });
+      }),
+    );
+    const err = await api.removeKeyFile("pw").catch((e: unknown) => e);
+    expect(hasReason(err, "NO_KEY_FILE")).toBe(true);
+    expect(new TextDecoder().decode(parseSecretFrame(sent!, 1)[0])).toBe("pw");
+  });
+
+  it("pings with POST /api/ping", async () => {
+    const fetch = mockFetch(new Response(null, { status: 204 }));
+    await api.ping();
+    expect(fetch.mock.calls[0]![0]).toBe("/api/ping");
+    expect(fetch.mock.calls[0]![1].method).toBe("POST");
   });
 
   it("maps 401 to wrongPassphrase with the server message", async () => {
@@ -114,7 +146,7 @@ describe("api client", () => {
 
   it("uses a fallback message when the body is not JSON", async () => {
     mockFetch(new Response("<html>", { status: 503 }));
-    await expect(api.listEntries()).rejects.toMatchObject({ kind: "shutdown", message: "Restart the app." });
+    await expect(api.listEntries()).rejects.toMatchObject({ kind: "shutdown", message: "The app is shutting down. Start it again." });
   });
 
   it("maps a failed fetch to a network error", async () => {

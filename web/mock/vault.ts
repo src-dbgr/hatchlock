@@ -166,7 +166,7 @@ export class MockVault {
     };
   }
 
-  setSeedKeyFile(text: string, preloaded: boolean): void {
+  setSeedKeyFile(text: string | null, preloaded: boolean): void {
     this.keyFile = text;
     this.preloadedKeyFile = preloaded ? text : null;
   }
@@ -210,14 +210,18 @@ export class MockVault {
     this.master = next.normalize("NFC");
   }
 
-  protectWithKeyFile(text: string): void {
+  /** PUT /api/vault/keyfile: the current master is checked first (401 WRONG_MASTER). */
+  protectWithKeyFile(text: string, master: string): void {
     this.requireUnlocked();
+    this.checkCredentials(master, null);
     this.keyFile = validKeyFile(text);
   }
 
-  removeKeyFile(): void {
+  /** DELETE /api/vault/keyfile: master first, then 409 NO_KEY_FILE. */
+  removeKeyFile(master: string): void {
     this.requireUnlocked();
-    if (this.keyFile === null) throw new HttpError(409, "the vault has no key file");
+    this.checkCredentials(master, null);
+    if (this.keyFile === null) throw new HttpError(409, "the vault has no key file", "NO_KEY_FILE");
     this.keyFile = null;
   }
 

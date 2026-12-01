@@ -12,8 +12,8 @@ describe("format helpers", () => {
   it("explains both entry kinds", () => {
     expect(KIND_INFO.STORED.label).toBe("saved");
     expect(KIND_INFO.GENERATED.label).toBe("generated");
-    expect(KIND_TOOLTIP).toContain("stored encrypted in the vault");
-    expect(KIND_TOOLTIP).toContain("nothing stored");
+    expect(KIND_TOOLTIP).toContain("saved encrypted in the vault");
+    expect(KIND_TOOLTIP).toContain("never saved");
   });
   it("normalises class order", () => expect(normaliseClasses(["s", "l", "d"])).toBe("lds"));
   it("formats the lock message", () => {

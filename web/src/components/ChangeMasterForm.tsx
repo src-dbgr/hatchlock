@@ -9,7 +9,18 @@ import { PassphraseInput } from "./PassphraseInput";
 type ErrorField = "current" | "next" | "keyFile" | null;
 
 /** POST /api/vault/master: current master, new master twice, key file if needed. Passwords do not change. */
-export function ChangeMasterForm({ onBack, onDone, onBusyChange }: { onBack: () => void; onDone: () => void; onBusyChange: (busy: boolean) => void }) {
+export function ChangeMasterForm({
+  onBack,
+  onDone,
+  onBusyChange,
+  onDirtyChange,
+}: {
+  onBack: () => void;
+  onDone: () => void;
+  onBusyChange: (busy: boolean) => void;
+  /** Whether any passphrase field holds text (the dialog asks before discarding). */
+  onDirtyChange?: (dirty: boolean) => void;
+}) {
   const { info, notify, handleError } = useApp();
   const current = useRef<HTMLInputElement>(null);
   const first = useRef<HTMLInputElement>(null);
@@ -35,14 +46,18 @@ export function ChangeMasterForm({ onBack, onDone, onBusyChange }: { onBack: () 
     window.setTimeout(() => target.current?.focus(), 0);
   };
 
+  const reportDirty = () => onDirtyChange?.([current, first, second].some((r) => (r.current?.value ?? "") !== ""));
+
   const update = () => {
     setStats(passphraseStats(first.current?.value ?? "", second.current?.value ?? ""));
     if (error?.field === "next") setError(null);
+    reportDirty();
   };
 
   const clearAll = () => {
     for (const r of [current, first, second]) if (r.current) r.current.value = "";
     setStats(EMPTY_STATS);
+    onDirtyChange?.(false);
   };
 
   const submit = async (e: FormEvent) => {
@@ -107,6 +122,7 @@ export function ChangeMasterForm({ onBack, onDone, onBusyChange }: { onBack: () 
         invalid={error?.field === "current"}
         onInput={() => {
           if (error?.field === "current") setError(null);
+          reportDirty();
         }}
       />
       <NewPassphraseFields

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
-import { api, vaultFailure, vaultFailureMessage } from "../api/client";
+import { api, ApiError, vaultFailure, vaultFailureMessage } from "../api/client";
 import type { VaultList } from "../api/types";
 import { useApp } from "../context";
 import { VAULT_NAME_RULE, vaultNameProblem } from "../lib/vaultName";
@@ -39,12 +39,17 @@ export function ManageVaultsDialog({ unlocked, onClose }: { unlocked: boolean; o
     void load();
   }, [load]);
 
-  /** Vault errors as a toast; refreshes the list if the vault vanished. */
-  const failed = (err: unknown, name: string) => {
+  /**
+   * Vault errors as a toast. The server may have changed something before it failed
+   * (e.g. locked the current vault for a rename), so the state and the list are
+   * re-read after every failure.
+   */
+  const failed = async (err: unknown, name: string) => {
     const failure = vaultFailure(err);
-    if (failure === null) return handleError(err);
-    notify(vaultFailureMessage(failure, name), "error");
-    if (failure === "noSuchVault") void load();
+    if (failure === null) handleError(err);
+    else notify(vaultFailureMessage(failure, name), "error");
+    if (err instanceof ApiError && (err.kind === "session" || err.kind === "network" || err.kind === "shutdown")) return;
+    await Promise.all([load(), reload()]);
   };
 
   const backup = async (name: string) => {
@@ -53,7 +58,7 @@ export function ManageVaultsDialog({ unlocked, onClose }: { unlocked: boolean; o
       const file = await api.backupVault(name);
       setView({ kind: "backedUp", name, file });
     } catch (err) {
-      failed(err, name);
+      void failed(err, name);
     } finally {
       setBusy(null);
     }
@@ -70,7 +75,11 @@ export function ManageVaultsDialog({ unlocked, onClose }: { unlocked: boolean; o
 
   const names = list?.vaults.map((v) => v.name) ?? [current];
   const anyBusy = busy !== null;
-  const back = () => setView({ kind: "list" });
+  const [formDirty, setFormDirty] = useState(false);
+  const back = () => {
+    setFormDirty(false);
+    setView({ kind: "list" });
+  };
 
   const title =
     view.kind === "rename"
@@ -84,7 +93,13 @@ export function ManageVaultsDialog({ unlocked, onClose }: { unlocked: boolean; o
             : "Manage vaults";
 
   return (
-    <Dialog title={title} onClose={onClose} busy={anyBusy} tone={view.kind === "delete" ? "danger" : "default"}>
+    <Dialog
+      title={title}
+      onClose={onClose}
+      busy={anyBusy}
+      dirty={(view.kind === "rename" || view.kind === "delete") && formDirty}
+      tone={view.kind === "delete" ? "danger" : "default"}
+    >
       <div ref={bodyRef}>
       {view.kind === "list" ? (
         <>
@@ -106,7 +121,10 @@ export function ManageVaultsDialog({ unlocked, onClose }: { unlocked: boolean; o
                       <button
                         type="button"
                         className="button button-sm"
-                        onClick={() => setView({ kind: "rename", name })}
+                        onClick={() => {
+                          setFormDirty(false);
+                          setView({ kind: "rename", name });
+                        }}
                         disabled={anyBusy}
                         aria-label={`Rename ${name}`}
                       >
@@ -125,7 +143,10 @@ export function ManageVaultsDialog({ unlocked, onClose }: { unlocked: boolean; o
                         <button
                           type="button"
                           className="button button-sm button-danger-ghost"
-                          onClick={() => setView({ kind: "delete", name })}
+                          onClick={() => {
+                            setFormDirty(false);
+                            setView({ kind: "delete", name });
+                          }}
                           disabled={anyBusy}
                           aria-label={`Delete ${name}`}
                         >
@@ -173,6 +194,7 @@ export function ManageVaultsDialog({ unlocked, onClose }: { unlocked: boolean; o
             back();
           }}
           onFailed={failed}
+          onDirtyChange={setFormDirty}
         />
       ) : null}
 
@@ -187,6 +209,7 @@ export function ManageVaultsDialog({ unlocked, onClose }: { unlocked: boolean; o
             await load();
           }}
           onFailed={failed}
+          onDirtyChange={setFormDirty}
         />
       ) : null}
 
@@ -249,9 +272,10 @@ interface RenameFormProps {
   onBusy: (busy: boolean) => void;
   onRenamed: (to: string) => Promise<void>;
   onFailed: (err: unknown, name: string) => void;
+  onDirtyChange: (dirty: boolean) => void;
 }
 
-function RenameForm({ name, existing, locksCurrent, unlocked, onCancel, onBusy, onRenamed, onFailed }: RenameFormProps) {
+function RenameForm({ name, existing, locksCurrent, unlocked, onCancel, onBusy, onRenamed, onFailed, onDirtyChange }: RenameFormProps) {
   const { clipboard } = useApp();
   const [to, setTo] = useState(name);
   const [busy, setBusy] = useState(false);
@@ -296,7 +320,10 @@ function RenameForm({ name, existing, locksCurrent, unlocked, onCancel, onBusy, 
           aria-invalid={showProblem || undefined}
           aria-describedby={hintId}
           onFocus={(e) => e.target.select()}
-          onChange={(e) => setTo(e.target.value)}
+          onChange={(e) => {
+            setTo(e.target.value);
+            onDirtyChange(e.target.value !== name);
+          }}
         />
         <p id={hintId} className={`field-hint${showProblem ? " field-hint-error" : ""}`} aria-live="polite">
           {showProblem ? problem : VAULT_NAME_RULE}
@@ -327,9 +354,10 @@ interface DeleteFormProps {
   onBusy: (busy: boolean) => void;
   onDeleted: (trashedTo: string) => Promise<void>;
   onFailed: (err: unknown, name: string) => void;
+  onDirtyChange: (dirty: boolean) => void;
 }
 
-function DeleteForm({ name, directory, onCancel, onBusy, onDeleted, onFailed }: DeleteFormProps) {
+function DeleteForm({ name, directory, onCancel, onBusy, onDeleted, onFailed, onDirtyChange }: DeleteFormProps) {
   const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState(false);
   const id = useId();
@@ -375,7 +403,10 @@ function DeleteForm({ name, directory, onCancel, onBusy, onDeleted, onFailed }: 
           spellCheck={false}
           data-autofocus
           disabled={busy}
-          onChange={(e) => setTyped(e.target.value)}
+          onChange={(e) => {
+            setTyped(e.target.value);
+            onDirtyChange(e.target.value !== "");
+          }}
         />
       </div>
       <div className="dialog-actions">

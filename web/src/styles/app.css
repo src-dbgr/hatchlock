@@ -535,7 +535,7 @@
 }
 
 .history-label {
-  width: 100px;
+  min-width: 120px;
   font-size: 13px;
   color: var(--text-muted);
 }
@@ -1630,4 +1630,24 @@
   .vault-row-actions {
     width: 100%;
   }
+}
+
+/* "Discard your changes?" inside a dialog with a dirty form */
+.discard-ask {
+  flex-direction: column;
+  align-items: stretch;
+  margin-bottom: 12px;
+}
+
+.discard-ask p {
+  margin: 0;
+}
+
+/* Remaining characters below a text field */
+.field-counter {
+  font-variant-numeric: tabular-nums;
+}
+
+.field-counter.is-low {
+  color: var(--warning);
 }

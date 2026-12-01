@@ -1,0 +1,74 @@
+// @vitest-environment jsdom
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { TOKEN_KEY } from "../lib/token";
+import { installMock, renderApp, waitForVault } from "./harness";
+
+describe("session token", () => {
+  it("adopts a new #token from a second start (hashchange), strips it and reloads", async () => {
+    installMock();
+    renderApp("stale-token");
+    await screen.findByRole("heading", { name: "This tab is no longer connected" });
+    expect(screen.getByText(/Start the app again/)).toBeTruthy();
+
+    act(() => {
+      window.location.hash = "#token=test-token";
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    });
+    await waitForVault();
+    expect(window.location.hash).toBe("");
+    expect(window.sessionStorage.getItem(TOKEN_KEY)).toBe("test-token");
+  });
+
+  it("explains how to get a session without command line hints", async () => {
+    installMock();
+    renderApp("");
+    await screen.findByRole("heading", { name: "Start the app to open your vault" });
+    expect(document.body.textContent).not.toMatch(/run\.sh|java -jar|mvn|command line/);
+  });
+});
+
+describe("keep-alive", () => {
+  it("pings at most once a minute while the user is active, never while hidden", async () => {
+    const mock = installMock();
+    let now = 1_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    renderApp();
+    await waitForVault();
+
+    fireEvent.mouseMove(window);
+    expect(mock.server.pings).toBe(0); // the unlock/list requests count as activity already
+
+    now += 61_000;
+    fireEvent.keyDown(window, { key: "a" });
+    fireEvent.scroll(window);
+    await waitFor(() => expect(mock.server.pings).toBe(1));
+    fireEvent.click(document.body);
+    expect(mock.callsTo("POST", "/api/ping")).toHaveLength(1);
+
+    now += 61_000;
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    fireEvent.mouseMove(window);
+    expect(mock.callsTo("POST", "/api/ping")).toHaveLength(1);
+    visibility.mockReturnValue("visible");
+    fireEvent.input(document.body);
+    await waitFor(() => expect(mock.server.pings).toBe(2));
+  });
+
+  it("a ping answered with 423 shows the lock screen", async () => {
+    const mock = installMock();
+    let now = 1_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    renderApp();
+    await waitForVault();
+    mock.server.dir.current.lock();
+    mock.overrides.push((method, url) =>
+      method === "POST" && url === "/api/ping"
+        ? new Response(JSON.stringify({ error: "vault is locked" }), { status: 423, headers: { "Content-Type": "application/json" } })
+        : null,
+    );
+    now += 61_000;
+    fireEvent.mouseMove(window);
+    await screen.findByRole("heading", { name: /Unlock/ });
+  });
+});

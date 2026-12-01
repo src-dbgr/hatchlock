@@ -14,6 +14,7 @@ import { useApp } from "../context";
 import { formatDuration } from "../lib/format";
 import { compareEntries, filterEntries } from "../lib/search";
 import { useIdleTimeout } from "../lib/useIdleTimeout";
+import { useKeepAlive } from "../lib/useKeepAlive";
 
 type DialogState =
   | { kind: "add" }
@@ -55,10 +56,23 @@ export function Vault() {
     useCallback(() => void lock("idle"), [lock]),
   );
 
+  // Keep-alive: while the user is active in this tab, tell the server (at most once a
+  // minute), so its idle lock fires only when the user is really idle.
+  useKeepAlive(
+    true,
+    useCallback(() => {
+      api.ping().catch((err: unknown) => handleError(err));
+    }, [handleError]),
+  );
+
+  // Pending "scroll to the saved entry" timer; cleared on unmount.
+  const scrollTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(scrollTimer.current), []);
+
   // "/" focuses the search field (unless typing somewhere already).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
+      const target = e.target instanceof Element ? e.target : null;
       const typing = target?.closest("input, textarea, select, [contenteditable], dialog") != null;
       if (e.key === "/" && !typing && !e.metaKey && !e.ctrlKey && !e.altKey) {
         e.preventDefault();
@@ -82,7 +96,11 @@ export function Vault() {
     setExpandedId(entry.id);
     setDialog(null);
     notify(message, "success");
-    window.setTimeout(() => document.getElementById(`entry-${entry.id}`)?.scrollIntoView({ block: "nearest", behavior: "smooth" }), 50);
+    window.clearTimeout(scrollTimer.current);
+    scrollTimer.current = window.setTimeout(
+      () => document.getElementById(`entry-${entry.id}`)?.scrollIntoView?.({ block: "nearest", behavior: "smooth" }),
+      50,
+    );
   };
 
   const remove = async (entry: Entry) => {
@@ -211,7 +229,7 @@ export function Vault() {
         Locks after {formatDuration(info.idleLockSeconds)} without activity · Copied passwords are cleared from the clipboard after 20 s
       </footer>
 
-      {dialog?.kind === "add" ? <AddEntryDialog onClose={closeDialog} onSaved={saved("Entry created.")} /> : null}
+      {dialog?.kind === "add" ? <AddEntryDialog entries={entries ?? []} onClose={closeDialog} onSaved={saved("Entry created.")} /> : null}
       {dialog?.kind === "import" ? <ImportDialog onClose={closeDialog} onSaved={saved("Token imported.")} /> : null}
       {dialog?.kind === "csv" ? (
         <CsvImportDialog
@@ -226,7 +244,7 @@ export function Vault() {
         <ChangePasswordDialog
           entry={dialog.entry}
           onClose={closeDialog}
-          onSaved={saved("Password changed. The old one is under Previous passwords.")}
+          onSaved={saved("Saved password changed. The old one is now Previous password 1.")}
         />
       ) : null}
       {dialog?.kind === "edit" ? <EditEntryDialog entry={dialog.entry} onClose={closeDialog} onSaved={saved("Entry saved.")} /> : null}
@@ -236,8 +254,8 @@ export function Vault() {
           onClose={closeDialog}
           onSaved={saved(
             dialog.entry.kind === "STORED"
-              ? "The entry now has a generated password. The saved one is under Previous passwords."
-              : "New password created. The old one is under Previous passwords.",
+              ? "The entry now has a generated password. The saved one is now Previous password 1."
+              : "New password created. The old one is now Previous password 1.",
           )}
         />
       ) : null}
@@ -245,13 +263,15 @@ export function Vault() {
         <ConfirmDialog title={`Delete ${dialog.entry.site}?`} confirmLabel="Delete" tone="danger" onClose={closeDialog} onConfirm={() => remove(dialog.entry)}>
           {dialog.entry.kind === "STORED" ? (
             <p>
-              The entry and its saved password are removed from the vault
-              {dialog.entry.historyCount > 0 ? ", including all previous passwords" : ""}. This cannot be undone.
+              The entry and its saved password
+              {dialog.entry.historyCount > 0 ? " (and its previous passwords)" : ""} are removed from the vault. This cannot be
+              undone.
             </p>
           ) : (
             <p>
-              The entry and its token are removed from the vault, including {dialog.entry.historyCount > 0 ? "all previous passwords" : "its password"}.
-              Without the token, the password cannot be derived again – copy the token first if you might still need it.
+              The entry and its token{dialog.entry.historyCount > 0 ? " (and its previous passwords)" : ""} are removed from
+              the vault. Without the token the password cannot be created again, so copy the token first if you might still
+              need it.
             </p>
           )}
         </ConfirmDialog>
@@ -259,7 +279,7 @@ export function Vault() {
       {dialog?.kind === "security" ? <SecurityDialog onClose={closeDialog} /> : null}
       {dialog?.kind === "quit" ? (
         <ConfirmDialog title="Quit the app?" confirmLabel="Quit" onClose={closeDialog} onConfirm={quit}>
-          <p>The local server stops and the vault is locked. To use it again, start the app from the command line.</p>
+          <p>The app stops and locks the vault. To use it again, start the app again.</p>
         </ConfirmDialog>
       ) : null}
     </div>

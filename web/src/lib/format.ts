@@ -23,11 +23,11 @@ export function policySummary(policy: Policy, entropyBits: number): string {
 export const KIND_INFO: Record<EntryKind, { label: string; explanation: string }> = {
   STORED: {
     label: "saved",
-    explanation: "Saved: an imported or manually entered password, stored encrypted in the vault.",
+    explanation: "Saved: an imported or manually entered password, saved encrypted in the vault.",
   },
   GENERATED: {
     label: "generated",
-    explanation: "Generated: derived from your master passphrase and the token – nothing stored.",
+    explanation: "Generated: derived from your master passphrase and the token – the password itself is never saved.",
   },
 };
 

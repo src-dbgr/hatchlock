@@ -49,7 +49,12 @@ export function EntryCard({ entry, expanded, onToggle, onAction }: EntryCardProp
     password.catch(() => undefined); // handled below
     try {
       await clipboard.copySecret(password);
-      notify(history === undefined ? "Password copied. The clipboard clears in 20 s." : "Previous password copied. The clipboard clears in 20 s.", "success");
+      notify(
+        history === undefined
+          ? "Password copied. The clipboard clears in 20 s."
+          : `Previous password ${history + 1} copied. The clipboard clears in 20 s.`,
+        "success",
+      );
     } catch {
       const apiError = await password.then(
         () => null,
@@ -225,6 +230,7 @@ export function EntryCard({ entry, expanded, onToggle, onAction }: EntryCardProp
                 <div className="detail">
                   <dt>
                     <HistoryIcon className="icon-inline" /> Previous passwords
+                    <span className="sr-only"> (1 = most recent)</span>
                   </dt>
                   <dd>
                     <ol className="history">
@@ -232,7 +238,10 @@ export function EntryCard({ entry, expanded, onToggle, onAction }: EntryCardProp
                         const key = keyFor(i);
                         return (
                           <li key={key}>
-                            <span className="history-label">{i === 0 ? "Most recent" : `${i + 1}. previous`}</span>
+                            <span className="history-label">
+                              Previous password {i + 1}
+                              {i === 0 ? <span className="muted"> (most recent)</span> : null}
+                            </span>
                             <PasswordValue value={shown(key)} length={12} />
                             <div className="detail-actions">
                               <RevealButton shown={shown(key) !== null} busy={pending === key} onClick={() => void togglePassword(i)} />
