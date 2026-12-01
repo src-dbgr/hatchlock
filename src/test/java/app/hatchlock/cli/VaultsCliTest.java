@@ -72,10 +72,11 @@ class VaultsCliTest {
 
         Path old = Files.createDirectories(home.resolve(".seed-perm-pw-mgr"));
         ScriptedTerminal withOld = new ScriptedTerminal();
-        new VaultsCli(withOld, new VaultDirectory(current), true).run(Arguments.parse(new String[]{"vaults"}));
+        assertEquals(VaultCli.OK, new VaultsCli(withOld, new VaultDirectory(current), true).run(Arguments.parse(new String[]{"vaults"})));
+        assertTrue(withOld.errors.isEmpty(), withOld.errors.toString());
         String note = withOld.output.getLast();
         assertTrue(note.startsWith("Vaults from before the rename to Hatchlock may be in " + old.toAbsolutePath().normalize()), note);
-        assertTrue(note.contains("--vault " + old.toAbsolutePath().normalize().resolve("<name>.db")), note);
+        assertTrue(note.contains("--vault " + old.toAbsolutePath().normalize() + java.io.File.separator + "<name>.db"), note);
 
         ScriptedTerminal outsideDefault = new ScriptedTerminal();
         new VaultsCli(outsideDefault, new VaultDirectory(current), false).run(Arguments.parse(new String[]{"vaults"}));

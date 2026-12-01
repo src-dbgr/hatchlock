@@ -108,7 +108,8 @@ public final class VaultsCli {
             return java.util.Optional.empty();
         }
         return java.util.Optional.of("Vaults from before the rename to Hatchlock may be in " + old
-                + ". Open one with --vault " + old.resolve("<name>.db")
+                // a string, not old.resolve(...): '<' and '>' are not allowed in Windows paths
+                + ". Open one with --vault " + old + java.io.File.separator + "<name>.db"
                 + ", or quit the app and move its .db files into " + path + ".");
     }
 
