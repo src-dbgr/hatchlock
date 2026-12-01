@@ -1,5 +1,29 @@
 # Changelog
 
+## [1.0.0](https://github.com/src-dbgr/hatchlock/compare/v1.0.0-rc3...v1.0.0) (2026-12-01)
+
+
+### Features
+
+* encrypted local vault with a random data key, protected by the master passphrase (Argon2id) and an optional key file; older vaults are re-keyed once on unlock ([95aee78](https://github.com/src-dbgr/hatchlock/commit/95aee78d5c329143b33f3e4e25c3e43ed5632f9f))
+* generated passwords are derived on demand from the vault key and a per-entry token and are never stored ([95aee78](https://github.com/src-dbgr/hatchlock/commit/95aee78d5c329143b33f3e4e25c3e43ed5632f9f))
+* import from Bitwarden, 1Password, Chrome/Edge/Brave, Firefox and generic CSV files with duplicate detection, all in one transaction; export to CSV ([95aee78](https://github.com/src-dbgr/hatchlock/commit/95aee78d5c329143b33f3e4e25c3e43ed5632f9f))
+* local web app, reachable only from this computer, and the `hatch` command line, including `hatch get --copy` with automatic clipboard clearing ([95aee78](https://github.com/src-dbgr/hatchlock/commit/95aee78d5c329143b33f3e4e25c3e43ed5632f9f))
+* native installers with their own Java runtime for macOS (Apple Silicon), Windows and Linux, with SHA-256 checksums and signed build provenance ([95aee78](https://github.com/src-dbgr/hatchlock/commit/95aee78d5c329143b33f3e4e25c3e43ed5632f9f))
+* renamed to Hatchlock; vaults in `~/.seed-perm-pw-mgr`, `spm1:` tokens and `spmk1:` key files keep working ([95aee78](https://github.com/src-dbgr/hatchlock/commit/95aee78d5c329143b33f3e4e25c3e43ed5632f9f))
+* saved passwords for existing logins, with a history of up to five previous passwords for every entry ([95aee78](https://github.com/src-dbgr/hatchlock/commit/95aee78d5c329143b33f3e4e25c3e43ed5632f9f))
+* several vaults, master passphrase change and key file on or off, none of which changes a password ([95aee78](https://github.com/src-dbgr/hatchlock/commit/95aee78d5c329143b33f3e4e25c3e43ed5632f9f))
+
+
+### Security
+
+* memory-hardened JVM, a per-run session token, rate limits and a clean lock-and-stop when memory runs short ([95aee78](https://github.com/src-dbgr/hatchlock/commit/95aee78d5c329143b33f3e4e25c3e43ed5632f9f))
+
+
+### Documentation
+
+* contributing guide and security policy with private vulnerability reporting ([95aee78](https://github.com/src-dbgr/hatchlock/commit/95aee78d5c329143b33f3e4e25c3e43ed5632f9f))
+
 ## [1.0.0-rc3] - 2026-12-01
 
 First release candidate of Hatchlock (formerly Seed Perm) with native
