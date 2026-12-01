@@ -84,7 +84,7 @@ class VaultManagementTest {
             assertEquals(VaultService.State.LOCKED, vaults.state(), "locked first");
             assertEquals(List.of("private", "work"), vaults.names());
             assertFalse(Files.exists(dir.resolve("vault.db")));
-            assertThrows(VaultLock.VaultInUseException.class,
+            assertThrows(VaultInUseException.class,
                     () -> SqliteVault.open(dir.resolve("private.db"), new FastTestKdf(), RANDOM),
                     "the renamed current vault is locked for other instances");
 
@@ -98,19 +98,19 @@ class VaultManagementTest {
         try (SwitchableVault vaults = twoVaults()) {
             try (SqliteVault other = SqliteVault.open(dir.resolve("work.db"), new FastTestKdf(), RANDOM)) {
                 assertNotNull(other);
-                assertThrows(VaultLock.VaultInUseException.class, () -> vaults.rename("work", "job"),
+                assertThrows(VaultInUseException.class, () -> vaults.rename("work", "job"),
                         "open in another instance");
             }
             try (SqliteVault other = SqliteVault.open(dir.resolve("job.db"), new FastTestKdf(), RANDOM)) {
                 assertNotNull(other); // someone is creating "job" right now
-                assertThrows(VaultLock.VaultInUseException.class, () -> vaults.rename("work", "job"));
-                assertThrows(VaultLock.VaultInUseException.class, () -> vaults.rename("vault", "job"));
+                assertThrows(VaultInUseException.class, () -> vaults.rename("work", "job"));
+                assertThrows(VaultInUseException.class, () -> vaults.rename("vault", "job"));
                 assertEquals("vault", vaults.currentName(), "a failed rename of the current vault changes nothing");
                 assertTrue(Files.exists(dir.resolve("vault.db")));
             }
-            assertThrows(SwitchableVault.VaultExistsException.class, () -> vaults.rename("work", "vault"));
-            assertThrows(SwitchableVault.VaultExistsException.class, () -> vaults.rename("vault", "work"));
-            assertThrows(NoSuchElementException.class, () -> vaults.rename("missing", "other"));
+            assertThrows(VaultExistsException.class, () -> vaults.rename("work", "vault"));
+            assertThrows(VaultExistsException.class, () -> vaults.rename("vault", "work"));
+            assertThrows(VaultNotFoundException.class, () -> vaults.rename("missing", "other"));
             assertThrows(IllegalArgumentException.class, () -> vaults.rename("work", "../evil"));
             assertEquals(List.of("vault", "work"), vaults.names());
             // the current vault is still usable after the failed attempts
@@ -120,9 +120,45 @@ class VaultManagementTest {
     }
 
     @Test
+    void aRefusedRenameOfTheCurrentVaultLeavesItUnlocked() throws Exception {
+        try (SwitchableVault vaults = twoVaults()) {
+            vaults.unlock(master("private passphrase"));
+            assertThrows(VaultExistsException.class, () -> vaults.rename("vault", "work"));
+            assertEquals(VaultService.State.UNLOCKED, vaults.state(), "the name was checked before locking");
+            try (SqliteVault other = SqliteVault.open(dir.resolve("job.db"), new FastTestKdf(), RANDOM)) {
+                assertNotNull(other);
+                assertThrows(VaultInUseException.class, () -> vaults.rename("vault", "job"));
+            }
+            assertEquals(VaultService.State.UNLOCKED, vaults.state(), "the lock was taken before locking");
+            assertEquals(1, vaults.entries().size());
+            assertEquals("vault", vaults.currentName());
+        }
+    }
+
+    @Test
+    void lockFilesAreRemovedOnCloseAndStaleOnesConfuseNothing() throws Exception {
+        try (SwitchableVault vaults = twoVaults()) {
+            assertTrue(Files.exists(dir.resolve("vault.db.lock")), "held while open");
+            assertFalse(Files.exists(dir.resolve("work.db.lock")), "released and removed after switching back");
+        }
+        assertFalse(Files.exists(dir.resolve("vault.db.lock")), "removed on close");
+
+        // lock files left behind by a crash: the operating system lock is the truth
+        Files.writeString(dir.resolve("work.db.lock"), "stale");
+        Files.writeString(dir.resolve("ghost.db.lock"), "stale");
+        try (SwitchableVault vaults = vaults()) {
+            assertEquals(List.of("vault", "work"), vaults.names(), "lock files are never vaults");
+            vaults.open("work");
+            vaults.unlock(master("work passphrase!"));
+            assertEquals(1, vaults.entries().size());
+            assertThrows(VaultNotFoundException.class, () -> vaults.open("ghost"));
+        }
+    }
+
+    @Test
     void directoryRenameRefusesAVaultOpenInThisProcess() {
         try (SwitchableVault vaults = twoVaults()) {
-            assertThrows(VaultLock.VaultInUseException.class, () -> vaults.directory().rename("vault", "x"));
+            assertThrows(VaultInUseException.class, () -> vaults.directory().rename("vault", "x"));
             assertTrue(Files.exists(dir.resolve("vault.db")));
         }
     }
@@ -161,12 +197,12 @@ class VaultManagementTest {
     @Test
     void deleteIsRefusedForTheCurrentVaultAndForVaultsInUse() {
         try (SwitchableVault vaults = twoVaults()) {
-            assertThrows(IllegalStateException.class, () -> vaults.delete("vault"));
+            assertThrows(CurrentVaultException.class, () -> vaults.delete("vault"));
             try (SqliteVault other = SqliteVault.open(dir.resolve("work.db"), new FastTestKdf(), RANDOM)) {
                 assertNotNull(other);
-                assertThrows(VaultLock.VaultInUseException.class, () -> vaults.delete("work"));
+                assertThrows(VaultInUseException.class, () -> vaults.delete("work"));
             }
-            assertThrows(NoSuchElementException.class, () -> vaults.delete("missing"));
+            assertThrows(VaultNotFoundException.class, () -> vaults.delete("missing"));
             assertEquals(List.of("vault", "work"), vaults.names());
             assertFalse(Files.exists(dir.resolve(".trash")));
         }
@@ -201,7 +237,7 @@ class VaultManagementTest {
             Path second = vaults.backup("vault", backups);
             assertEquals(backups.resolve("vault-20261201T101530Z-2.db").toAbsolutePath(), second, "never overwrites");
             assertEquals(size, Files.size(backup), "the first backup is untouched");
-            assertThrows(NoSuchElementException.class, () -> vaults.backup("missing", backups));
+            assertThrows(VaultNotFoundException.class, () -> vaults.backup("missing", backups));
             assertFalse(Files.exists(dir.resolve("missing.db")), "the source is not created");
         }
     }

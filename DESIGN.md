@@ -300,7 +300,8 @@ The vault stores entries (site, URL, username, notes, current password,
 previous passwords) in a local SQLite database, by default
 `~/.seed-perm-pw-mgr/vault.db`. The directory gets permissions `700` and the
 file `600`. Every query is a prepared statement. `secure_delete` overwrites
-deleted rows. This section describes format 4 (`PRAGMA user_version = 4`).
+deleted rows. This section describes format 5 (`PRAGMA user_version = 5`).
+Format 4 has the same tables; it is re-keyed to 5 on its next unlock (9.9).
 
 ### 9.1 Keys
 
@@ -323,13 +324,15 @@ check for the master passphrase (and key file): a wrong one fails the tag.
   construction of section 2 with `DK` in place of `K`. The salt and parameters
   in such a token are only format fields. HKDF labels keep the uses of `DK`
   apart (`…/v1/password` versus `…/v1/vault/record-key`).
-* **Consequence: vault tokens need the vault file.** For a new vault, `DK` is
-  random, so the master passphrase alone no longer derives the password of a
-  vault-generated token, as `spm token`/`spm derive` do (section 2). Tokens
-  made with `spm token` outside the vault keep that property. Keep backups of
-  the vault (9.4).
-* **Changing the master passphrase** chooses a new kek salt, derives `KEK'`
-  and wraps the same `DK` again, in one transaction. No record is re-encrypted,
+* **Consequence: vault tokens need the vault file.** `DK` is random (for
+  every vault, migrated ones included, 9.9), so the master passphrase alone
+  no longer derives the password of a vault-generated token, as
+  `spm token`/`spm derive` do (section 2). Tokens made with `spm token`
+  outside the vault keep that property. Keep backups of the vault (9.4).
+* **Changing the master passphrase** is one call: it checks the current
+  master (its `KEK`, compared in constant time with the one held), chooses a
+  new kek salt, derives `KEK'` and wraps the same `DK` again, in one
+  transaction. On any error nothing has changed. No record is re-encrypted,
   no password changes. A vault with a key file needs the key file for this,
   because it is part of `UK'` and the vault keeps no copy of it.
 * **What a master change does not do.** `DK` stays the same. Anyone who has a
@@ -341,7 +344,8 @@ check for the master passphrase (and key file): a wrong one fails the tag.
 * **The master passphrase is not kept.** After unlocking, the vault holds `KEK`,
   `DK` and `RK` in wipeable `Secret`s and wipes the master immediately. `KEK`
   is kept to re-wrap `DK` when the key file is turned on, off or replaced,
-  and to check the master for an import (9.5). This is no extra exposure: `DK`
+  and to check the master for a master change, a key file change and an
+  import (9.5). This is no extra exposure: `DK`
   alone already opens everything. On lock, all three are overwritten.
 
 ### 9.2 Record encryption
@@ -377,6 +381,16 @@ under `UK`.
   with another password of the same entry.
 * **Key commitment:** a record verifies under only one key, unless SHA-512
   collides.
+* **Size:** a record holds at most 16 320 bytes (255 HKDF-SHA-512 blocks of
+  keystream). An entry's JSON escapes characters, so one character costs 1
+  to 6 bytes and an emoji 12. Besides the character limits per field, the
+  four descriptive fields together may therefore take at most 14 000 bytes
+  as stored (`EntryDraft.MAX_ENCODED_LENGTH`). That leaves room for the
+  largest possible rest of the record (a full history of tokens, ids,
+  times; tested), so a draft that passes validation can always be stored,
+  whatever its history. Raising the record size instead would have changed
+  the record format. Entries written by earlier versions are read without
+  the byte check.
 * **No AES:** no AES key schedule lives in JCE or BouncyCastle objects that
   cannot be wiped. Against quantum attackers the record keys keep 256 bits.
 
@@ -394,8 +408,11 @@ is mixed into the unlock key `UK` (9.1), which wraps `DK`.
 * **Turning it on, replacing it, turning it off** only wraps `DK` again under
   the new `UK`, in one transaction. No record is re-encrypted and no password
   changes, because `DK` stays the same. The key file is mixed in *after*
-  Argon2id, so the vault derives the new `UK` from the `KEK` it holds and
-  does not have to ask for the master passphrase again.
+  Argon2id, so the vault derives the new `UK` from the `KEK` it holds.
+  It still asks for the current master passphrase and checks it against
+  `KEK`, so that someone at an unlocked, unattended vault cannot change how
+  it is opened. Removing protection from a vault without key file is an
+  error of its own (`NoKeyFileException`).
 * **Wrong or missing key file is reported as such.** The database stores a
   64-bit id of the key file (SHA-512 with its own label). From a 256-bit
   random key that reveals nothing usable.
@@ -424,7 +441,13 @@ message instead. Two writers would each keep their own manifest generation and
 overwrite each other's manifest, and the next unlock would report tampering.
 Only the open vault is locked, so different vaults can be used at the same
 time. The operating system releases the lock when the process ends, including
-after a crash.
+after a crash, so the lock is the truth, not the file: a lock file left
+behind is simply locked again, and lock files are never listed as vaults.
+On a clean close the lock file is deleted while the lock is still held.
+Because a deleted lock file could otherwise let two processes lock two
+different files of the same name, every holder writes a random marker into
+its locked file and reads it back through the path; if the path shows
+something else, it retries.
 
 The web app switches vaults in an order that never leaves the old one half
 open:
@@ -441,8 +464,10 @@ the Epsilon GC.
 
 * *Rename* holds the locks of the old and the new name while it moves the file
   (atomic move), then removes the old lock file. A vault open in another
-  instance cannot be renamed. The open vault is locked first and stays open
-  under the new name; its lock is never released in between.
+  instance cannot be renamed. For the open vault, the new name is checked
+  and its lock taken first; only if that works is the vault locked (its keys
+  wiped), and it stays open under the new name. Its lock is never released
+  in between, and a refused rename leaves it unlocked.
 * *Delete* never destroys data: it takes the vault's lock and moves the file
   to `.trash/<name>-<UTC time>.db` (folder `700`). The open vault cannot be
   deleted.
@@ -455,6 +480,10 @@ the Epsilon GC.
   moved, because SQLite needs the journal to roll the transaction back.
 
 ### 9.5 Imported tokens and the keyring
+
+The keyring holds the keys of tokens that `DK` does not derive. These are
+imported tokens and, after a re-keying (9.9), the tokens of the former data
+key.
 
 A token imported into the vault, for example one made with `spm token`, has
 its own salt and parameters. Its password needs
@@ -496,7 +525,12 @@ passwords set by someone else. An entry is therefore either **generated**
   previous passwords are kept, and the secret records of dropped ones are
   deleted in the same transaction.
 * A batch import (CSV) writes all entries and secrets in one transaction: one
-  invalid password and nothing is written.
+  invalid password and nothing is written. The error names the item by
+  position and line, never by content. Duplicates (same site and username,
+  trimmed, case-insensitive; the same rule as the duplicate warning when an
+  entry is added) are skipped or added in that same transaction. The CSV
+  importer cuts over-long fields with a warning per line, so an import never
+  fails after an innocent preview because of a field.
 * **Security difference.** A generated password exists nowhere but in the
   derivation. A stored password is a ciphertext in the vault file. Without a
   key file, a stolen file plus a guessed master reveals stored and generated
@@ -544,9 +578,9 @@ Tokens alone (outside the vault, section 3) still give no oracle.
 **With a key file (section 9.3) this oracle disappears**, because without the
 key file `wrapped_dk` cannot be checked.
 
-### 9.9 Migration from formats 2 and 3
+### 9.9 Migration from formats 2, 3 and 4
 
-Earlier vaults had no data key: `VK = Argon2id(master, salt, parameters)`
+Formats 2 and 3 had no data key: `VK = Argon2id(master, salt, parameters)`
 was both the password key of vault tokens and the record key (with a key
 file: `HKDF(key file, VK)`), plus a check record. They are migrated on the
 first unlock, in **one** SQLite transaction, and only after everything has
@@ -555,29 +589,52 @@ been verified:
 1. Derive `VK`, open the old check record (with the key-file record key if the
    vault had one) and verify the old manifest and every entry. A wrong master
    or a tampered file stops here, with nothing written.
-2. `DK := VK`, so **every password stays identical**: vault tokens keep the
-   old salt as token salt, and `passwordFromKey(DK, token)` is what the old
-   version computed.
-3. A **fresh** kek salt, so `KEK ≠ DK` and no key is ever encrypted under
-   itself. This costs one additional Argon2id run, once. Then
-   `UK` (with the key file, if the vault had one) and `wrapped_dk`.
+2. A **new random** `DK` and a new random token salt. `VK` goes into the
+   keyring (9.5) under the old salt and parameters, so **every password stays
+   identical**: the old vault tokens now count as foreign tokens, and
+   `passwordFromKey(VK, token)` is what the old version computed.
+3. A fresh kek salt (one additional Argon2id run, once), then `UK` (with the
+   key file, if the vault had one) and `wrapped_dk`.
 4. The keys of imported tokens (current and previous) are derived from the
    master into the keyring, one Argon2id run per salt and parameter set.
-5. All entries are sealed again under `RK`, the new manifest is written, the
-   old check record is overwritten and its column dropped, and
-   `user_version` becomes 4.
+5. All entries are sealed again under the new `RK`, the new manifest is
+   written, the old check record is overwritten and its column dropped, and
+   `user_version` becomes 5.
 
-Tests create vaults in the old formats (verified once against files written
-by the previous version) and compare every current and previous password
-before and after, with and without key file.
+**Why a new data key.** The first version of this migration (format 4) kept
+`DK := VK` and stored the old salt in plain text as the token salt. Anyone
+with the vault file could then compute `Argon2id(guess, token salt)`, derive
+`RK` and check it against any record: an offline oracle for the old master,
+even with a key file, and it survived master changes. With a random `DK`, no
+salt in the file leads to a key that verifies a record. The old salt is
+only inside encrypted tokens and the encrypted keyring.
 
-**Honest limit of migrated vaults.** For them `DK` is
-`Argon2id(old master, old salt)`, and the old salt is in every vault token.
-Anyone who knows the old master passphrase and one of these tokens (or an
-old copy of the file) can therefore compute `DK`, even after the master was
-changed. For the same reason, tokens of a migrated vault, including new ones,
-are still derivable with `spm derive` from the old master. Whoever needs
-a clean break creates a new vault and moves the entries.
+**Re-keying format 4.** Whether a format 4 vault's `DK` came from that
+migration (possibly before a master change) cannot be told from the file
+without the old master. Every format 4 vault is therefore re-keyed once, on
+its next successful unlock, after the full verification. It gets a new
+random `DK` and token salt; the old `DK` goes into the keyring under the old
+token salt, if a token still needs it. All entries, stored passwords and the
+keyring are sealed again under the new `RK`, `wrapped_dk` is wrapped anew
+under the current `UK`, and the manifest generation increases. This needs
+no Argon2id run. It all happens in one SQLite transaction: after a crash,
+SQLite rolls the journal back and the vault is the old format 4 vault, which
+is re-keyed again on the next unlock. No backup is written first, because a
+backup would keep the oracle on disk.
+
+Tests create vaults in the old formats: 2 and 3 verified once against files
+written by the previous version, and 4 as the first migration left it,
+also after a master change. They compare every current and previous
+password before and after, with and without key file, and check that the
+old salt is nowhere in the file and that no salt in it opens a record.
+
+**What re-keying cannot undo.** Copies and backups of the file from before
+the re-keying still contain the oracle, and so may freed disk blocks of the
+file system (SQLite's `secure_delete` overwrites freed pages inside the
+file, not the deleted journal). Tokens of the old construction (the former
+vault tokens and imported tokens) are still derivable with `spm derive`
+from the master of their time, as described in section 2. New tokens are
+not. Whoever needs a clean break replaces those passwords by rotating them.
 
 ## 10. Local web app
 

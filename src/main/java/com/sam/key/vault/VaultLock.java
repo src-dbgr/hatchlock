@@ -1,15 +1,19 @@
 package com.sam.key.vault;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.channels.OverlappingFileLockException;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.FileAttribute;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.security.SecureRandom;
+import java.util.Arrays;
 
 /**
  * Exclusive, operating-system level lock on a vault: only one process (web app or
@@ -17,14 +21,29 @@ import java.nio.file.attribute.PosixFilePermissions;
  * <p>
  * A vault instance keeps the manifest generation in memory, so two processes writing
  * the same file would overwrite each other's manifest (and the next unlock would report
- * tampering). The lock lives in {@code <vault>.lock} next to the database. The operating
- * system releases it when the process ends, also after a crash, so it never goes stale.
+ * tampering). The lock lives in {@code <vault>.lock} next to the database.
+ * <p>
+ * <b>The operating system lock is the truth, not the file.</b> The OS releases the lock when
+ * the process ends, also after a crash, so a lock file left behind is never mistaken for a
+ * held lock: it is simply locked again. On a clean {@link #close()} the lock file is deleted
+ * while the lock is still held. Deleting a lock file opens a race (another process may have
+ * opened the old file just before and then lock the deleted file, while a third one creates
+ * and locks a new file), so every holder checks after locking that the path still leads to
+ * its file: it writes a random marker into its locked file and reads it back through the
+ * path. If the path shows something else, it lost the race and retries.
+ * <p>
+ * Lock files never count as vaults ({@link VaultDirectory#names()} lists {@code *.db} only).
  */
 public final class VaultLock implements AutoCloseable {
+
+    private static final int MARKER_LENGTH = 16;
+    private static final int ATTEMPTS = 5;
+    private static final SecureRandom MARKERS = new SecureRandom();
 
     private final Path lockFile;
     private final FileChannel channel;
     private final FileLock lock;
+    private boolean closed;
 
     private VaultLock(Path lockFile, FileChannel channel, FileLock lock) {
         this.lockFile = lockFile;
@@ -42,14 +61,35 @@ public final class VaultLock implements AutoCloseable {
      */
     public static VaultLock acquire(Path vaultFile) {
         Path lockFile = lockFileOf(vaultFile);
-        FileChannel channel = null;
         try {
             createPrivateDirectories(lockFile.toAbsolutePath().getParent());
-            channel = FileChannel.open(lockFile, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+        } catch (IOException e) {
+            throw new VaultStorageException("Could not lock the vault: " + e.getMessage(), e);
+        }
+        for (int attempt = 1; attempt <= ATTEMPTS; attempt++) {
+            VaultLock lock = tryAcquire(lockFile);
+            if (lock != null) {
+                return lock;
+            }
+        }
+        throw new VaultInUseException(); // the lock file keeps changing under us: someone is using it
+    }
+
+    /** @return the lock, or null if the locked file was deleted meanwhile (try again) */
+    private static VaultLock tryAcquire(Path lockFile) {
+        FileChannel channel = null;
+        try {
+            channel = FileChannel.open(lockFile, StandardOpenOption.CREATE, StandardOpenOption.READ,
+                    StandardOpenOption.WRITE);
             FileLock lock = channel.tryLock();
             if (lock == null) {
                 channel.close();
                 throw new VaultInUseException();
+            }
+            if (!stillAtPath(lockFile, channel)) {
+                lock.release();
+                channel.close();
+                return null;
             }
             return new VaultLock(lockFile, channel, lock);
         } catch (OverlappingFileLockException e) {
@@ -61,12 +101,24 @@ public final class VaultLock implements AutoCloseable {
         }
     }
 
+    /** Writes a random marker into the locked file and checks that the path shows it. */
+    private static boolean stillAtPath(Path lockFile, FileChannel channel) throws IOException {
+        byte[] marker = new byte[MARKER_LENGTH];
+        MARKERS.nextBytes(marker);
+        channel.truncate(0);
+        channel.write(ByteBuffer.wrap(marker), 0);
+        channel.force(false);
+        try {
+            return Arrays.equals(Files.readAllBytes(lockFile), marker);
+        } catch (NoSuchFileException e) {
+            return false;
+        }
+    }
+
     /**
-     * Deletes the lock file while the lock is still held, after the vault file was moved
-     * away (renamed or moved to the trash). Someone who opens the old name afterwards gets a
-     * new lock file for a vault that does not exist. Best effort: a lock file left behind
-     * (e.g. on Windows, where an open file cannot be deleted) is harmless. Then call
-     * {@link #close()}.
+     * Deletes the lock file while the lock is still held, e.g. after the vault file was moved
+     * away (renamed or moved to the trash). Best effort: a lock file left behind (e.g. on
+     * Windows, where an open file cannot be deleted) is harmless. Then call {@link #close()}.
      */
     void deleteLockFile() {
         try {
@@ -76,8 +128,14 @@ public final class VaultLock implements AutoCloseable {
         }
     }
 
+    /** Deletes the lock file and releases the lock. Idempotent. */
     @Override
     public void close() {
+        if (closed) {
+            return;
+        }
+        closed = true;
+        deleteLockFile(); // still held: whoever opened the file meanwhile sees the marker mismatch
         try {
             lock.release();
         } catch (IOException ignored) {
@@ -107,13 +165,6 @@ public final class VaultLock implements AutoCloseable {
             } catch (IOException ignored) {
                 // nothing left to do
             }
-        }
-    }
-
-    /** The vault is open in another instance of the program. */
-    public static final class VaultInUseException extends RuntimeException {
-        VaultInUseException() {
-            super("The vault is already open in another instance (web app or command line). Quit it first.");
         }
     }
 }

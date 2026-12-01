@@ -125,6 +125,39 @@ class CsvReaderTest {
     }
 
     @Test
+    void fieldsPerRowLimit() {
+        String ok = ",".repeat(CsvReader.MAX_FIELDS - 1);
+        assertEquals(CsvReader.MAX_FIELDS, parse("h\n" + ok).get(1).size());
+        IllegalArgumentException e = fails("h\nx\n" + ok + ",");
+        assertTrue(e.getMessage().contains("line 3") && e.getMessage().contains("64 fields"), e.getMessage());
+    }
+
+    @Test
+    void rowLengthLimitNamesTheLineWhereTheRowStarts() {
+        String field = "a".repeat(CsvReader.MAX_FIELD_CHARS - 1);
+        IllegalArgumentException e = fails("h\n\"" + field + "\",\"" + field + "\",\"x\nsecret-value\"");
+        assertTrue(e.getMessage().contains("line 2") && e.getMessage().contains(String.valueOf(CsvReader.MAX_RECORD_CHARS)),
+                e.getMessage());
+        assertFalse(e.getMessage().contains("secret"));
+    }
+
+    @Test
+    void semicolonDelimiterIsDetectedFromTheHeader() {
+        assertEquals(List.of(List.of("name", "url", "password"), List.of("a;b", "x,y", "p")),
+                parse("name;url;password\n\"a;b\";x,y;p\n"));
+        assertEquals(List.of(List.of("name", "url", "note;x")), parse("name,url,note;x"),
+                "more commas than semicolons outside quotes: comma");
+        assertEquals(List.of(List.of("a,b;c", "d")), parse("\"a,b;c\";d"), "quoted delimiters do not count");
+    }
+
+    @Test
+    void invalidUtf8NamesTheLineOfTheBadByte() {
+        byte[] csv = {'a', '\n', 'b', '\n', 'c', (byte) 0xC3, '\n'};
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> CsvReader.read(csv));
+        assertTrue(e.getMessage().contains("line 3"), e.getMessage());
+    }
+
+    @Test
     void closeZeroesAllFields() {
         CsvReader reader = CsvReader.read("user,secret\n\"p,w\",x\n".getBytes(UTF_8));
         List<char[]> fields = new ArrayList<>();

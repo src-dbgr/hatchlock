@@ -95,7 +95,7 @@ class ChangeMasterTest {
         long generation = vault.generationForTest();
 
         try (Secret newMaster = master(NEW)) {
-            vault.changeMaster(newMaster, null);
+            vault.changeMaster(master(OLD), newMaster, null);
         }
         assertEquals(generation + 1, vault.generationForTest(), "one write");
         assertEquals(before, passwords(vault, List.copyOf(before.keySet())), "same session");
@@ -124,9 +124,9 @@ class ChangeMasterTest {
             }
             Map<UUID, List<String>> before = fill(vault);
             try (Secret newMaster = master(NEW)) {
-                assertThrows(KeyFileRequiredException.class, () -> vault.changeMaster(newMaster, null));
-                assertThrows(WrongKeyFileException.class, () -> vault.changeMaster(newMaster, other));
-                vault.changeMaster(newMaster, keyFile);
+                assertThrows(KeyFileRequiredException.class, () -> vault.changeMaster(master(OLD), newMaster, null));
+                assertThrows(WrongKeyFileException.class, () -> vault.changeMaster(master(OLD), newMaster, other));
+                vault.changeMaster(master(OLD), newMaster, keyFile);
             }
             assertTrue(vault.requiresKeyFile());
             vault.lock();
@@ -161,7 +161,7 @@ class ChangeMasterTest {
             ddl.execute("CREATE TRIGGER refuse BEFORE UPDATE OF kek_salt ON vault BEGIN SELECT RAISE(ABORT, 'refused'); END");
         }
         try (Secret newMaster = master(NEW)) {
-            assertThrows(VaultStorageException.class, () -> vault.changeMaster(newMaster, null));
+            assertThrows(VaultStorageException.class, () -> vault.changeMaster(master(OLD), newMaster, null));
         }
         assertEquals(3, vault.secretsForTest().size());
         vault.add(new EntryDraft("still.works", "", "", ""), PasswordPolicy.DEFAULT);
@@ -171,6 +171,29 @@ class ChangeMasterTest {
             reopened.unlock(old);
         }
         assertEquals(2, reopened.entries().size());
+    }
+
+    @Test
+    void aWrongCurrentMasterChangesNothing() throws Exception {
+        SqliteVault vault = vault();
+        try (Secret master = master(OLD)) {
+            vault.create(master);
+        }
+        fill(vault);
+        byte[] kekSalt = column("kek_salt");
+        byte[] wrapped = column("wrapped_dk");
+        long generation = vault.generationForTest();
+        try (Secret wrong = master("not the current master"); Secret newMaster = master(NEW)) {
+            assertThrows(WrongMasterException.class, () -> vault.changeMaster(wrong, newMaster, null));
+        }
+        assertEquals(generation, vault.generationForTest());
+        assertArrayEquals(kekSalt, column("kek_salt"));
+        assertArrayEquals(wrapped, column("wrapped_dk"));
+        assertEquals(VaultService.State.UNLOCKED, vault.state(), "still unlocked, with its keys");
+        vault.lock();
+        try (Secret old = master(OLD)) {
+            vault.unlock(old);
+        }
     }
 
     private Map<String, byte[]> records() throws Exception {

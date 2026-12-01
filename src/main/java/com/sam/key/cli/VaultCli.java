@@ -6,7 +6,7 @@ import com.sam.key.importer.CsvExport;
 import com.sam.key.importer.CsvImport;
 import com.sam.key.importer.CsvReader;
 import com.sam.key.importer.ImportPlan;
-import com.sam.key.importer.ImportResult;
+import com.sam.key.importer.ImportReport;
 import com.sam.key.importer.ImportedLogin;
 import com.sam.key.password.CharacterClass;
 import com.sam.key.password.Password;
@@ -15,7 +15,7 @@ import com.sam.key.token.InvalidTokenException;
 import com.sam.key.token.TokenCodec;
 import com.sam.key.vault.Entry;
 import com.sam.key.vault.EntryDraft;
-import com.sam.key.vault.ImportItem;
+import com.sam.key.vault.DuplicateMode;
 import com.sam.key.vault.KeyFileRequiredException;
 import com.sam.key.vault.MasterRequiredException;
 import com.sam.key.vault.VaultCorruptedException;
@@ -282,43 +282,39 @@ public final class VaultCli {
         if (args.positional().size() != 1) {
             throw new IllegalArgumentException("Usage: spm import-csv <file> [--dry-run] [--duplicates skip|add] [--yes]");
         }
-        ImportPlan.Duplicates mode = ImportPlan.Duplicates.parse(args.value("--duplicates").orElse("skip"));
+        DuplicateMode mode = DuplicateMode.parse(args.value("--duplicates").orElse("skip"));
         byte[] csv = readCsvFile(Path.of(args.positional().getFirst()));
-        try (ImportResult result = CsvImport.parse(csv)) {
-            Arrays.fill(csv, (byte) 0);
+        try {
             unlock();
-            ImportPlan plan = ImportPlan.of(result, vault.entries());
-            terminal.info("Format: " + plan.format());
-            terminal.info(plan.count() + " login(s); " + plan.duplicates() + " already in the vault (same site and username); "
-                    + plan.skipped() + " row(s) skipped.");
-            plan.warnings().forEach(terminal::warning);
-            int toImport = plan.toImport(mode);
-            if (args.flag("--dry-run")) {
-                for (int i = 0; i < plan.count(); i++) {
-                    ImportedLogin login = plan.logins().get(i);
-                    terminal.info("  " + login.site() + (login.username().isEmpty() ? "" : "  ·  " + login.username())
-                            + (plan.isDuplicate(i) ? "  (duplicate" + (mode == ImportPlan.Duplicates.SKIP ? ", skipped)" : ")") : ""));
+            try (ImportPlan plan = CsvImport.plan(csv, vault.entries(), mode)) {
+                Arrays.fill(csv, (byte) 0);
+                terminal.info("Format: " + plan.format());
+                terminal.info(plan.count() + " login(s); " + plan.duplicates() + " already in the vault (same site and username); "
+                        + plan.skipped() + " row(s) skipped.");
+                plan.warnings().forEach(terminal::warning);
+                int toImport = plan.toImport();
+                if (args.flag("--dry-run")) {
+                    for (int i = 0; i < plan.count(); i++) {
+                        ImportedLogin login = plan.logins().get(i);
+                        terminal.info("  " + login.site() + (login.username().isEmpty() ? "" : "  ·  " + login.username())
+                                + (plan.isDuplicate(i) ? "  (duplicate" + (mode == DuplicateMode.SKIP ? ", skipped)" : ")") : ""));
+                    }
+                    terminal.info("Dry run: " + toImport + " entr" + (toImport == 1 ? "y" : "ies") + " would be imported. Nothing changed.");
+                    return;
                 }
-                terminal.info("Dry run: " + toImport + " entr" + (toImport == 1 ? "y" : "ies") + " would be imported. Nothing changed.");
-                return;
+                if (toImport == 0) {
+                    terminal.info("Nothing to import.");
+                    return;
+                }
+                if (!confirmed(args, "Import " + toImport + " entr" + (toImport == 1 ? "y" : "ies") + " with stored passwords? [y/N]:")) {
+                    terminal.info("Nothing changed.");
+                    return;
+                }
+                ImportReport report = plan.importInto(vault); // one transaction: all or nothing
+                terminal.info("Imported " + report.imported() + " entr" + (report.imported() == 1 ? "y" : "ies")
+                        + (report.duplicatesSkipped() > 0 ? ", skipped " + report.duplicatesSkipped() + " duplicate(s)" : "") + ".");
+                terminal.warning("The CSV file contains your passwords in plain text - delete it now.");
             }
-            if (toImport == 0) {
-                terminal.info("Nothing to import.");
-                return;
-            }
-            if (!confirmed(args, "Import " + toImport + " entr" + (toImport == 1 ? "y" : "ies") + " with stored passwords? [y/N]:")) {
-                terminal.info("Nothing changed.");
-                return;
-            }
-            List<ImportItem> items = plan.items(mode);
-            try {
-                vault.importAll(items); // one transaction: all or nothing
-            } finally {
-                items.forEach(ImportItem::close);
-            }
-            terminal.info("Imported " + items.size() + " entr" + (items.size() == 1 ? "y" : "ies")
-                    + (mode == ImportPlan.Duplicates.SKIP && plan.duplicates() > 0 ? ", skipped " + plan.duplicates() + " duplicate(s)" : "") + ".");
-            terminal.warning("The CSV file contains your passwords in plain text - delete it now.");
         } finally {
             Arrays.fill(csv, (byte) 0);
         }
@@ -378,12 +374,13 @@ public final class VaultCli {
         if (vault.state() == VaultService.State.UNINITIALIZED) {
             throw new IllegalStateException("There is no vault yet. Create one with: spm init");
         }
-        unlock("Current master passphrase:");
-        terminal.info("Choose the new master passphrase. It cannot be recovered - several random words are best.");
-        try (KeyFile keyFile = vault.requiresKeyFile() ? KeyFile.read(keyFilePath) : null;
-             Secret next = Prompts.newMaster(terminal, "New master passphrase:", "Repeat new master passphrase:")) {
-            terminal.info("Changing the master passphrase (Argon2id) ...");
-            vault.changeMaster(next, keyFile);
+        try (Secret current = unlockWithMaster("Current master passphrase:");
+             KeyFile keyFile = vault.requiresKeyFile() ? KeyFile.read(keyFilePath) : null) {
+            terminal.info("Choose the new master passphrase. It cannot be recovered - several random words are best.");
+            try (Secret next = Prompts.newMaster(terminal, "New master passphrase:", "Repeat new master passphrase:")) {
+                terminal.info("Changing the master passphrase (Argon2id) ...");
+                vault.changeMaster(current, next, keyFile);
+            }
         }
         terminal.info("Master passphrase changed. No password changed" + (vault.requiresKeyFile() ? "; the key file stays the same." : "."));
         terminal.warning("Backups and copies of the vault file made before still open with the old master passphrase.");
@@ -419,15 +416,17 @@ public final class VaultCli {
             case "on" -> {
                 Path file = Path.of(requireFileArgument(args, "spm keyfile on <file>"));
                 try (KeyFile keyFile = KeyFile.read(file)) {
-                    unlock();
-                    vault.enableKeyFile(keyFile);
+                    try (Secret master = unlockWithMaster("Master passphrase:")) {
+                        vault.enableKeyFile(keyFile, master);
+                    }
                 }
                 terminal.info("The vault is now protected with " + file + ". No password changed.");
                 terminal.info("From now on open it with --keyfile " + file);
             }
             case "off" -> {
-                unlock();
-                vault.disableKeyFile();
+                try (Secret master = unlockWithMaster("Master passphrase:")) {
+                    vault.disableKeyFile(master);
+                }
                 terminal.info("Key file protection removed. No password changed; the master passphrase alone opens the vault.");
             }
             default -> throw new IllegalArgumentException("Usage: spm keyfile [new <file> | on <file> | off]");
@@ -463,6 +462,30 @@ public final class VaultCli {
                     vault.unlock(master, keyFile);
                 }
             }
+        }
+    }
+
+    /**
+     * Reads the master once, unlocks the vault with it if it is locked, and returns it for an
+     * operation that must confirm the master (the caller closes it).
+     */
+    private Secret unlockWithMaster(String prompt) throws WrongMasterException, WrongKeyFileException {
+        if (vault.state() == VaultService.State.UNINITIALIZED) {
+            throw new IllegalStateException("There is no vault yet. Create one with: spm init");
+        }
+        if (vault.requiresKeyFile() && keyFilePath == null) {
+            throw new KeyFileRequiredException();
+        }
+        Prompts.requireHeapFor(vault.kdfParameters());
+        Secret master = Prompts.master(terminal, prompt);
+        try (KeyFile keyFile = vault.requiresKeyFile() ? KeyFile.read(keyFilePath) : null) {
+            if (vault.state() == VaultService.State.LOCKED) {
+                vault.unlock(master, keyFile);
+            }
+            return master;
+        } catch (WrongMasterException | WrongKeyFileException | RuntimeException e) {
+            master.close();
+            throw e;
         }
     }
 

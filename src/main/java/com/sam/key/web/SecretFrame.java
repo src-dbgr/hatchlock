@@ -1,15 +1,9 @@
 package com.sam.key.web;
 
 import com.sam.key.crypto.Secret;
+import com.sam.key.crypto.Utf8;
 
-import java.nio.ByteBuffer;
-import java.nio.CharBuffer;
-import java.nio.charset.CharsetDecoder;
-import java.nio.charset.CoderResult;
-import java.nio.charset.CodingErrorAction;
 import java.util.Arrays;
-
-import static java.nio.charset.StandardCharsets.UTF_8;
 
 /**
  * The "secret frame" of docs/API.md: a request body of length-prefixed fields, so that
@@ -106,24 +100,7 @@ final class SecretFrame implements AutoCloseable {
      * @throws IllegalArgumentException if the bytes are not valid UTF-8 (the message contains no content)
      */
     static char[] decodeUtf8(byte[] utf8) {
-        char[] buffer = new char[utf8.length]; // UTF-8 never yields more chars than bytes
-        try {
-            CharsetDecoder decoder = UTF_8.newDecoder()
-                    .onMalformedInput(CodingErrorAction.REPORT)
-                    .onUnmappableCharacter(CodingErrorAction.REPORT);
-            CharBuffer out = CharBuffer.wrap(buffer);
-            CoderResult result = decoder.decode(ByteBuffer.wrap(utf8), out, true);
-            if (result.isError()) {
-                throw new IllegalArgumentException("The text is not valid UTF-8");
-            }
-            result = decoder.flush(out);
-            if (result.isError()) {
-                throw new IllegalArgumentException("The text is not valid UTF-8");
-            }
-            return Arrays.copyOf(buffer, out.position());
-        } finally {
-            Arrays.fill(buffer, '\0');
-        }
+        return Utf8.decode(utf8); // its exception says "The text is not valid UTF-8"
     }
 
     @Override

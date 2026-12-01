@@ -39,10 +39,11 @@ class CsvImportTest {
             assertEquals(2, result.skipped());
             assertLogin(result.logins().get(0), "Twitter", "https://twitter.com", "me@example.com", "", "pa,ss\"word");
             assertLogin(result.logins().get(1), "GitLab", "https://gitlab.example.com/users/sign_in", "alice",
-                    "VPN first", " spaced ");
+                    "VPN first\n\nOther URLs:\nhttps://gitlab.example.com", " spaced ");
             assertLogin(result.logins().get(2), "github.com", "https://www.github.com/login", "bob", "", "gh-secret");
             assertEquals(List.of(
                     "Line 3: skipped, not a login item",
+                    "Line 5: 1 further URL(s) moved to the notes",
                     "Line 5: one-time password secret not imported",
                     "Line 7: skipped, not a login item"), result.warnings());
         }
@@ -151,6 +152,53 @@ class CsvImportTest {
             assertEquals(4000, login.notes().length());
             assertEquals(List.of("Line 2: site truncated to 200 characters", "Line 2: URL truncated to 2000 characters",
                     "Line 2: notes truncated to 4000 characters"), result.warnings());
+        }
+    }
+
+    @Test
+    void fieldsFullOfEmojiAreShortenedToFitTheVault() {
+        String emoji = "😀".repeat(2000); // 4000 chars, within the character limit, 24000 bytes stored
+        String csv = "name,url,username,password,note\nsite,https://x.example,u,pw," + emoji + "\n";
+        try (ImportResult result = parse(csv)) {
+            ImportedLogin login = result.logins().getFirst();
+            int encoded = com.sam.key.vault.EntryDraft.encodedLength(login.site(), login.url(), login.username(), login.notes());
+            assertTrue(encoded <= com.sam.key.vault.EntryDraft.MAX_ENCODED_LENGTH, "fits: " + encoded);
+            assertTrue(login.notes().length() > 2000, "only as much as needed is cut");
+            assertFalse(Character.isHighSurrogate(login.notes().charAt(login.notes().length() - 1)), "no split emoji");
+            assertDoesNotThrow(() -> new com.sam.key.vault.EntryDraft(login.site(), login.url(), login.username(), login.notes()));
+            assertEquals(List.of("Line 2: notes shortened to fit the vault (too many special characters)"), result.warnings());
+        }
+    }
+
+    @Test
+    void onePasswordArchivedItemsAreSkipped() {
+        String csv = """
+                Title,Url,Username,Password,OTPAuth,Favorite,Archived,Tags,Notes
+                Old,https://old.example,me,old-pw,,false,true,,
+                New,https://new.example,me,new-pw,,false,false,,
+                """;
+        try (ImportResult result = parse(csv)) {
+            assertEquals(1, result.logins().size());
+            assertEquals("New", result.logins().getFirst().site());
+            assertEquals(1, result.skipped());
+            assertEquals(List.of("Line 2: skipped, archived item"), result.warnings());
+        }
+    }
+
+    @Test
+    void semicolonSeparatedSpreadsheet() {
+        String csv = "Name;URL;User;Password;Notes\nShop;https://shop.example;me;p,w;one, two\n";
+        try (ImportResult result = parse(csv)) {
+            assertEquals("Generic CSV", result.format());
+            assertLogin(result.logins().getFirst(), "Shop", "https://shop.example", "me", "one, two", "p,w");
+        }
+    }
+
+    @Test
+    void aBlankOneTimeSecretIsNoWarning() {
+        String csv = "name,url,username,password,otpauth\na,https://a.example,u,pw,   \n";
+        try (ImportResult result = parse(csv)) {
+            assertEquals(List.of(), result.warnings());
         }
     }
 

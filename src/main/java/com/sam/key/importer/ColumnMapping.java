@@ -11,8 +11,9 @@ package com.sam.key.importer;
  * @param notes        free text
  * @param totp         one-time password secret; never imported, only reported
  * @param type         item type (Bitwarden); rows whose type is not {@code login} are skipped
+ * @param archived     archived flag (1Password); archived items are skipped
  * @param multipleUrls whether the URL column may hold several comma-separated URLs (Bitwarden)
  */
 record ColumnMapping(String format, int site, int url, int username, int password, int notes,
-                     int totp, int type, boolean multipleUrls) {
+                     int totp, int type, int archived, boolean multipleUrls) {
 }

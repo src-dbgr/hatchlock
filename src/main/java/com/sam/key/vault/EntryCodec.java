@@ -96,7 +96,7 @@ final class EntryCodec {
             requireExactlyOne(id, current);
             Token token = current.token() == null ? null : TokenCodec.decode(current.token());
             UUID secret = current.secret() == null ? null : secretId(id, current.secret());
-            EntryDraft draft = new EntryDraft(payload.site(), payload.url(), payload.username(), payload.notes());
+            EntryDraft draft = EntryDraft.stored(payload.site(), payload.url(), payload.username(), payload.notes());
             Entry entry = new Entry(id, draft, token, history, Instant.parse(payload.created()), Instant.parse(payload.updated()));
             return new StoredEntry(entry, secret, previousSecrets);
         } catch (IOException | InvalidTokenException | DateTimeParseException | IllegalArgumentException e) {
@@ -117,7 +117,7 @@ final class EntryCodec {
                     history.add(Entry.Previous.of(TokenCodec.decode(text)));
                 }
             }
-            EntryDraft draft = new EntryDraft(payload.site(), payload.url(), payload.username(), payload.notes());
+            EntryDraft draft = EntryDraft.stored(payload.site(), payload.url(), payload.username(), payload.notes());
             return new Entry(id, draft, TokenCodec.decode(payload.token()), history,
                     Instant.parse(payload.created()), Instant.parse(payload.updated()));
         } catch (IOException | InvalidTokenException | DateTimeParseException | IllegalArgumentException

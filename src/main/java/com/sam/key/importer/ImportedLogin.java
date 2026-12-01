@@ -8,13 +8,14 @@ import java.util.Objects;
  * {@link String}s within the vault's length limits; the password is an owned
  * {@code char[]}, exactly as exported (not trimmed), and is wiped by {@link #close()}.
  *
+ * @param line     line of the file on which the row starts
  * @param site     never empty: the entry name, else the URL host, else {@code "(no name)"}
  * @param url      "" if absent
  * @param username "" if absent
  * @param notes    "" if absent
  * @param password never empty; callers must not keep a reference after {@link #close()}
  */
-public record ImportedLogin(String site, String url, String username, String notes, char[] password)
+public record ImportedLogin(int line, String site, String url, String username, String notes, char[] password)
         implements AutoCloseable {
 
     public ImportedLogin {
@@ -33,6 +34,6 @@ public record ImportedLogin(String site, String url, String username, String not
     /** Never prints the password. */
     @Override
     public String toString() {
-        return "ImportedLogin[site=" + site + ", url=" + url + ", username=" + username + ", password=***]";
+        return "ImportedLogin[line=" + line + ", site=" + site + ", url=" + url + ", username=" + username + ", password=***]";
     }
 }

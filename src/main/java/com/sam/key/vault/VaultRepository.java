@@ -39,8 +39,10 @@ import java.util.Set;
  *   secrets(id TEXT PRIMARY KEY, record BLOB)          one sealed record per stored password
  * </pre>
  * Schema versions ({@code PRAGMA user_version}): 2 and 3 (3 added {@code key_file_id}) are
- * read as they are and migrated to 4 by {@link #migrate} once the vault is unlocked, because
- * the migration needs the master passphrase.
+ * read as they are and migrated to 5 by {@link #migrate} once the vault is unlocked, because
+ * the migration needs the master passphrase. Version 4 has the table layout of 5, but its
+ * data key may have been derived from the old master (see DESIGN.md, section 9.9); it is
+ * re-keyed to 5 by {@link #migrate} on the next unlock.
  * <p>
  * The file and the directories created for it are readable by the owner only (POSIX).
  * Every connection uses {@code journal_mode=DELETE} (no WAL file lingering next to the
@@ -49,8 +51,13 @@ import java.util.Set;
  */
 final class VaultRepository {
 
-    /** 4: data key, keyring, stored passwords; versions 2 and 3 are migrated on unlock. */
-    static final int SCHEMA_VERSION = 4;
+    /**
+     * 5: random data key, keyring, stored passwords. Versions 2 and 3 are migrated, version 4
+     * (same layout) is re-keyed on unlock.
+     */
+    static final int SCHEMA_VERSION = 5;
+    /** The first version with data key, keyring and secrets; re-keyed to {@link #SCHEMA_VERSION}. */
+    static final int DATA_KEY_VERSION = 4;
 
     static final Set<PosixFilePermission> DIRECTORY_PERMISSIONS = PosixFilePermissions.fromString("rwx------");
     static final Set<PosixFilePermission> FILE_PERMISSIONS = PosixFilePermissions.fromString("rw-------");
@@ -58,7 +65,7 @@ final class VaultRepository {
     /**
      * Public vault metadata, stored in plain text.
      *
-     * @param version            schema version: 2 and 3 are legacy formats awaiting migration
+     * @param version            schema version: 2 and 3 are legacy formats awaiting migration, 4 awaits re-keying
      * @param kekSalt            Argon2id salt of the key encryption key (legacy: the vault salt)
      * @param wrappedDataKey     the data key sealed under the unlock key; null for legacy vaults
      * @param tokenSalt          salt of the tokens the vault generates; null for legacy vaults
@@ -74,7 +81,7 @@ final class VaultRepository {
             if (kdf == null || created == null) {
                 throw new IllegalArgumentException("Vault metadata is incomplete");
             }
-            if (version == SCHEMA_VERSION) {
+            if (version == SCHEMA_VERSION || version == DATA_KEY_VERSION) {
                 if (wrappedDataKey == null || tokenSalt == null || tokenSalt.length != Token.SALT_LENGTH
                         || legacyCheckRecord != null) {
                     throw new IllegalArgumentException("Vault metadata is incomplete");
@@ -98,8 +105,14 @@ final class VaultRepository {
             return new Metadata(SCHEMA_VERSION, kekSalt, kdf, wrappedDataKey, tokenSalt, keyFileId, created, null);
         }
 
+        /** Version 2 or 3: no data key yet. */
         boolean isLegacy() {
-            return version != SCHEMA_VERSION;
+            return version < DATA_KEY_VERSION;
+        }
+
+        /** Version 4: the data key may be derivable from an old master; re-keyed on unlock. */
+        boolean needsRekey() {
+            return version == DATA_KEY_VERSION;
         }
 
         /** The same vault with a new key encryption key salt, wrapped data key and key file id. */
@@ -108,7 +121,7 @@ final class VaultRepository {
         }
 
         /**
-         * SHA-512 over every header field that matters for security (version 4 only), so that
+         * SHA-512 over every header field that matters for security (versions 4 and 5), so that
          * the manifest also authenticates them: a swapped wrapped data key (e.g. one of an
          * old master passphrase), salt or key file id is detected on unlock.
          */
@@ -199,9 +212,9 @@ final class VaultRepository {
                 // the KdfParameters constructor enforces floor and ceiling on manipulated values
                 KdfParameters kdf = new KdfParameters(row.getInt(2), row.getInt(3), row.getInt(4));
                 Instant created = Instant.parse(row.getString(5));
-                if (version == SCHEMA_VERSION) {
-                    return Optional.of(Metadata.current(row.getBytes(1), kdf, row.getBytes(7), row.getBytes(8),
-                            row.getBytes(6), created));
+                if (version >= DATA_KEY_VERSION) {
+                    return Optional.of(new Metadata(version, row.getBytes(1), kdf, row.getBytes(7), row.getBytes(8),
+                            row.getBytes(6), created, null));
                 }
                 return Optional.of(new Metadata(version, row.getBytes(1), kdf, null, null, row.getBytes(6), created,
                         row.getBytes(7)));
@@ -288,7 +301,7 @@ final class VaultRepository {
         try (Connection connection = connect()) {
             connection.setAutoCommit(false);
             try {
-                boolean legacy = schemaVersion(connection) != SCHEMA_VERSION;
+                boolean legacy = schemaVersion(connection) < DATA_KEY_VERSION;
                 byte[] manifest;
                 byte[] keyring;
                 try (PreparedStatement select = connection.prepareStatement(legacy
@@ -416,40 +429,41 @@ final class VaultRepository {
     }
 
     /**
-     * Turns a version 2 or 3 vault into version 4 in one transaction: new columns and the
-     * secrets table, the old check record removed (overwritten, then dropped), the metadata,
-     * keyring and manifest written and every entry record replaced. The set of entry ids
-     * must stay exactly the same.
+     * Turns a version 2, 3 or 4 vault into version 5 in one transaction: all or nothing, so a
+     * crash leaves either the old or the new vault. For 2 and 3: new columns and the secrets
+     * table, the old check record removed (overwritten, then dropped). For all: the metadata,
+     * keyring and manifest written, every entry and secret record replaced. The sets of entry
+     * and secret ids must stay exactly the same.
      *
      * @param fromVersion the version the caller read; the migration fails if the file changed since
      */
-    void migrate(int fromVersion, Metadata migrated, byte[] keyring, Map<String, byte[]> entries, byte[] manifest) {
+    void migrate(int fromVersion, Metadata migrated, byte[] keyring, Map<String, byte[]> entries,
+                 Map<String, byte[]> secrets, byte[] manifest) {
         try (Connection connection = connect()) {
             connection.setAutoCommit(false);
             try {
                 if (schemaVersion(connection) != fromVersion || fromVersion == SCHEMA_VERSION) {
                     throw new VaultStorageException("The vault " + file + " changed during the migration");
                 }
-                try (Statement ddl = connection.createStatement()) {
-                    if (fromVersion == 2) {
-                        ddl.executeUpdate("ALTER TABLE vault ADD COLUMN key_file_id BLOB");
-                    }
-                    ddl.executeUpdate("ALTER TABLE vault ADD COLUMN wrapped_dk BLOB");
-                    ddl.executeUpdate("ALTER TABLE vault ADD COLUMN token_salt BLOB");
-                    ddl.executeUpdate("ALTER TABLE vault ADD COLUMN keyring_record BLOB");
-                    ddl.executeUpdate("ALTER TABLE vault RENAME COLUMN salt TO kek_salt");
-                    // the old check record is an offline oracle for the old master: overwrite, then drop it
-                    ddl.executeUpdate("UPDATE vault SET check_record = X''");
-                    ddl.executeUpdate("ALTER TABLE vault DROP COLUMN check_record");
-                    ddl.executeUpdate("CREATE TABLE secrets (id TEXT PRIMARY KEY, record BLOB NOT NULL)");
-                }
-                try (PreparedStatement count = connection.prepareStatement("SELECT COUNT(*) FROM entries");
-                     ResultSet row = count.executeQuery()) {
-                    if (!row.next() || row.getInt(1) != entries.size()) {
-                        throw new VaultStorageException("The entries of " + file + " changed during the migration");
+                if (fromVersion < DATA_KEY_VERSION) {
+                    try (Statement ddl = connection.createStatement()) {
+                        if (fromVersion == 2) {
+                            ddl.executeUpdate("ALTER TABLE vault ADD COLUMN key_file_id BLOB");
+                        }
+                        ddl.executeUpdate("ALTER TABLE vault ADD COLUMN wrapped_dk BLOB");
+                        ddl.executeUpdate("ALTER TABLE vault ADD COLUMN token_salt BLOB");
+                        ddl.executeUpdate("ALTER TABLE vault ADD COLUMN keyring_record BLOB");
+                        ddl.executeUpdate("ALTER TABLE vault RENAME COLUMN salt TO kek_salt");
+                        // the old check record is an offline oracle for the old master: overwrite, then drop it
+                        ddl.executeUpdate("UPDATE vault SET check_record = X''");
+                        ddl.executeUpdate("ALTER TABLE vault DROP COLUMN check_record");
+                        ddl.executeUpdate("CREATE TABLE secrets (id TEXT PRIMARY KEY, record BLOB NOT NULL)");
                     }
                 }
+                requireRowCount(connection, "SELECT COUNT(*) FROM entries", entries.size());
+                requireRowCount(connection, "SELECT COUNT(*) FROM secrets", secrets.size());
                 writeAll(connection, "UPDATE entries SET record = ? WHERE id = ?", entries);
+                writeAll(connection, "UPDATE secrets SET record = ? WHERE id = ?", secrets);
                 try (PreparedStatement update = connection.prepareStatement("""
                         UPDATE vault SET kek_salt = ?, wrapped_dk = ?, token_salt = ?, keyring_record = ?,
                                          key_file_id = ?, manifest_record = ?
@@ -472,6 +486,15 @@ final class VaultRepository {
             }
         } catch (SQLException e) {
             throw new VaultStorageException("Cannot migrate the vault " + file, e);
+        }
+    }
+
+    private void requireRowCount(Connection connection, String sql, int expected) throws SQLException {
+        try (PreparedStatement count = connection.prepareStatement(sql);
+             ResultSet row = count.executeQuery()) {
+            if (!row.next() || row.getInt(1) != expected) {
+                throw new VaultStorageException("The records of " + file + " changed during the migration");
+            }
         }
     }
 
@@ -550,7 +573,7 @@ final class VaultRepository {
         try (Statement statement = connection.createStatement();
              ResultSet row = statement.executeQuery("PRAGMA user_version")) {
             int version = row.next() ? row.getInt(1) : 0;
-            if (version != 0 && version != 2 && version != 3 && version != SCHEMA_VERSION) {
+            if (version != 0 && version != 2 && version != 3 && version != DATA_KEY_VERSION && version != SCHEMA_VERSION) {
                 throw new VaultStorageException("Unsupported vault schema version " + version);
             }
             return version;

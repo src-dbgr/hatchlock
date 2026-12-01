@@ -11,7 +11,6 @@ import com.sam.key.token.Token;
 import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.util.List;
-import java.util.NoSuchElementException;
 import java.util.UUID;
 
 /**
@@ -34,7 +33,7 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     private String currentName;
 
     /**
-     * @throws VaultLock.VaultInUseException if the initial vault is open in another instance
+     * @throws VaultInUseException if the initial vault is open in another instance
      */
     public SwitchableVault(VaultDirectory directory, String initialName, KeyDerivationFunction kdf, SecureRandom random) {
         this.directory = directory;
@@ -65,25 +64,23 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     /**
      * Switches to an existing vault.
      *
-     * @throws NoSuchElementException        if there is no such vault
-     * @throws VaultLock.VaultInUseException if it is open in another instance
+     * @throws VaultNotFoundException if there is no such vault
+     * @throws VaultInUseException    if it is open in another instance
      */
     public synchronized void open(String name) {
         VaultDirectory.requireValidName(name);
         if (name.equals(currentName)) {
             return;
         }
-        if (!directory.exists(name)) {
-            throw new NoSuchElementException("There is no vault named " + name);
-        }
+        directory.requireExists(name);
         switchTo(name);
     }
 
     /**
      * Switches to a new, not yet created vault. Nothing is written until {@link #create}.
      *
-     * @throws IllegalStateException         if a vault with this name exists already
-     * @throws VaultLock.VaultInUseException if another instance holds this name
+     * @throws VaultExistsException if a vault with this name exists already
+     * @throws VaultInUseException  if another instance holds this name
      */
     public synchronized void openNew(String name) {
         VaultDirectory.requireValidName(name);
@@ -94,60 +91,56 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     }
 
     /**
-     * Renames a vault. If it is the current one, it is locked first (its keys are wiped) and
-     * stays the current vault under the new name; its file lock is held throughout, so no
-     * other instance can open it in between.
+     * Renames a vault. If it is the current one, it stays the current vault under the new
+     * name: everything that can fail (the new name exists or is in use) is checked first,
+     * with the new name's lock taken; only then is the vault locked (its keys are wiped). Its
+     * file lock is held throughout, so no other instance can open it in between.
      *
-     * @throws java.util.NoSuchElementException if {@code from} does not exist (or is the current, not yet created vault)
-     * @throws VaultExistsException             if {@code to} exists already or is the current vault
-     * @throws VaultLock.VaultInUseException    if {@code from} or {@code to} is open in another instance
+     * @throws VaultNotFoundException   if {@code from} does not exist (or is the current, not yet created vault)
+     * @throws VaultExistsException     if {@code to} exists already or is the current vault
+     * @throws VaultInUseException      if {@code from} or {@code to} is open in another instance
+     * @throws IllegalArgumentException if a name is invalid or both are the same
      */
     public synchronized void rename(String from, String to) {
         VaultDirectory.requireValidName(from);
         VaultDirectory.requireValidName(to);
-        if (to.equals(currentName) && !from.equals(to)) {
+        if (from.equals(to)) {
+            throw new IllegalArgumentException("The new name is the old name");
+        }
+        if (to.equals(currentName)) {
             throw new VaultExistsException(to);
         }
         if (!from.equals(currentName)) {
             directory.rename(from, to);
             return;
         }
-        if (!directory.exists(from)) {
-            throw new NoSuchElementException("There is no vault named " + from);
-        }
-        if (from.equals(to)) {
-            throw new IllegalArgumentException("The new name is the old name");
-        }
+        directory.requireExists(from);
+        VaultLock toLock = directory.lockNewName(to); // may fail: nothing has changed yet
         VaultLock fromLock = current.detachFileLock(); // locks the vault; the file stays locked
         try {
-            VaultLock toLock;
-            try {
-                toLock = directory.renameLocked(from, to, fromLock);
-            } catch (RuntimeException | Error e) {
-                current = SqliteVault.adopt(directory.fileOf(from), kdf, random, fromLock);
-                fromLock = null;
-                throw e;
-            }
-            current = SqliteVault.adopt(directory.fileOf(to), kdf, random, toLock);
-            currentName = to;
-        } finally {
-            if (fromLock != null) {
-                fromLock.close();
-            }
+            directory.renameLocked(from, to, fromLock, toLock);
+        } catch (RuntimeException | Error e) {
+            toLock.close();
+            current = SqliteVault.adopt(directory.fileOf(from), kdf, random, fromLock);
+            throw e;
         }
+        current = SqliteVault.adopt(directory.fileOf(to), kdf, random, toLock); // the vault owns the new lock
+        currentName = to;
+        fromLock.close();
     }
 
     /**
      * Moves a vault into {@code .trash/} (see {@link VaultDirectory#delete}).
      *
      * @return the file in the trash
-     * @throws IllegalStateException         for the current vault
-     * @throws VaultLock.VaultInUseException if it is open in another instance
+     * @throws CurrentVaultException  for the current vault
+     * @throws VaultNotFoundException if there is no such vault
+     * @throws VaultInUseException    if it is open in another instance
      */
     public synchronized Path delete(String name) {
         VaultDirectory.requireValidName(name);
         if (name.equals(currentName)) {
-            throw new IllegalStateException("The open vault cannot be deleted; switch to another vault first");
+            throw new CurrentVaultException(name);
         }
         return directory.delete(name);
     }
@@ -203,18 +196,19 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     }
 
     @Override
-    public synchronized void enableKeyFile(KeyFile keyFile) {
-        current.enableKeyFile(keyFile);
+    public synchronized void enableKeyFile(KeyFile keyFile, Secret currentMaster) throws WrongMasterException {
+        current.enableKeyFile(keyFile, currentMaster);
     }
 
     @Override
-    public synchronized void disableKeyFile() {
-        current.disableKeyFile();
+    public synchronized void disableKeyFile(Secret currentMaster) throws WrongMasterException {
+        current.disableKeyFile(currentMaster);
     }
 
     @Override
-    public synchronized void changeMaster(Secret newMaster, KeyFile keyFile) throws WrongKeyFileException {
-        current.changeMaster(newMaster, keyFile);
+    public synchronized void changeMaster(Secret currentMaster, Secret newMaster, KeyFile keyFile)
+            throws WrongMasterException, WrongKeyFileException {
+        current.changeMaster(currentMaster, newMaster, keyFile);
     }
 
     @Override
@@ -238,8 +232,13 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     }
 
     @Override
-    public synchronized List<Entry> importAll(List<ImportItem> items) {
-        return current.importAll(items);
+    public synchronized List<Entry> duplicatesOf(String site, String username) {
+        return current.duplicatesOf(site, username);
+    }
+
+    @Override
+    public synchronized ImportOutcome importAll(List<ImportItem> items, DuplicateMode mode) {
+        return current.importAll(items, mode);
     }
 
     @Override
@@ -280,12 +279,5 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     @Override
     public synchronized Password previousPassword(UUID id, int index) {
         return current.previousPassword(id, index);
-    }
-
-    /** A vault with this name exists already. */
-    public static final class VaultExistsException extends RuntimeException {
-        VaultExistsException(String name) {
-            super("A vault named " + name + " exists already");
-        }
     }
 }

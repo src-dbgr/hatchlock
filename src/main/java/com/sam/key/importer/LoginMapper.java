@@ -2,6 +2,7 @@ package com.sam.key.importer;
 
 import com.sam.key.vault.EntryDraft;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
@@ -9,10 +10,21 @@ import java.util.Optional;
 /**
  * Turns data rows into {@link ImportedLogin}s according to a {@link ColumnMapping}.
  * Problems are added to the warning list with the line number, never with a value.
+ * <p>
+ * Every login it returns fits into the vault: fields longer than the vault allows are
+ * truncated with a warning instead of failing the whole import later. First each field is
+ * cut to its character limit; if the four fields together still exceed
+ * {@link EntryDraft#MAX_ENCODED_LENGTH} bytes (many emoji or special characters), the
+ * notes, then the URL, the username and the site are shortened further.
+ * <p>
+ * Decisions: a Bitwarden login with several URIs gets the first one as URL and the others
+ * appended to the notes; a 1Password item marked as archived is skipped with a warning, as
+ * it is in the 1Password app.
  */
 final class LoginMapper {
 
     static final String NO_NAME = "(no name)";
+    static final String OTHER_URLS = "Other URLs:";
 
     private final ColumnMapping columns;
     private final List<String> warnings;
@@ -29,14 +41,25 @@ final class LoginMapper {
             warnings.add("Line " + line + ": skipped, not a login item");
             return Optional.empty();
         }
+        if (columns.archived() >= 0 && isTrue(text(row, columns.archived()))) {
+            warnings.add("Line " + line + ": skipped, archived item");
+            return Optional.empty();
+        }
         char[] password = row.field(columns.password());
         if (password.length == 0) {
             warnings.add("Line " + line + ": skipped, no password");
             return Optional.empty();
         }
+        String notes = text(row, columns.notes());
         String url = text(row, columns.url());
         if (columns.multipleUrls()) {
-            url = firstUrl(url);
+            List<String> urls = splitUrls(url);
+            url = urls.isEmpty() ? "" : urls.getFirst();
+            if (urls.size() > 1) {
+                String others = OTHER_URLS + "\n" + String.join("\n", urls.subList(1, urls.size()));
+                notes = notes.isEmpty() ? others : notes + "\n\n" + others;
+                warnings.add("Line " + line + ": " + (urls.size() - 1) + " further URL(s) moved to the notes");
+            }
         }
         String site = text(row, columns.site());
         if (site.isEmpty()) {
@@ -45,33 +68,112 @@ final class LoginMapper {
         if (site.isEmpty()) {
             site = NO_NAME;
         }
-        if (!text(row, columns.totp()).isEmpty()) {
+        if (columns.totp() >= 0 && !isBlank(row.field(columns.totp()))) {
             warnings.add("Line " + line + ": one-time password secret not imported");
         }
-        return Optional.of(new ImportedLogin(
+        Fields fields = new Fields(line,
                 limit(site, EntryDraft.MAX_SITE_LENGTH, "site", line),
                 limit(url, EntryDraft.MAX_URL_LENGTH, "URL", line),
                 limit(text(row, columns.username()), EntryDraft.MAX_USERNAME_LENGTH, "username", line),
-                limit(text(row, columns.notes()), EntryDraft.MAX_NOTES_LENGTH, "notes", line),
+                limit(notes, EntryDraft.MAX_NOTES_LENGTH, "notes", line));
+        fields.fitIntoBudget();
+        return Optional.of(new ImportedLogin(line, fields.site, fields.url, fields.username, fields.notes,
                 Arrays.copyOf(password, password.length)));
     }
 
-    /** Metadata only (never the password column): trimmed String, "" for an absent column. */
+    /** Metadata only (never the password or the one-time secret column): trimmed String, "" for an absent column. */
     private static String text(CsvRow row, int column) {
         return column < 0 ? "" : new String(row.field(column)).strip();
     }
 
-    private static String firstUrl(String urls) {
-        int comma = urls.indexOf(',');
-        return comma < 0 ? urls : urls.substring(0, comma).strip();
+    /** Checked on the char[] directly, so that a one-time password secret never becomes a String. */
+    private static boolean isBlank(char[] field) {
+        for (char c : field) {
+            if (!Character.isWhitespace(c)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean isTrue(String value) {
+        return value.equalsIgnoreCase("true") || value.equals("1") || value.equalsIgnoreCase("yes");
+    }
+
+    /** Bitwarden separates several URIs of one login with commas (newlines are tolerated too). */
+    private static List<String> splitUrls(String urls) {
+        List<String> result = new ArrayList<>();
+        for (String part : urls.split("[,\\n\\r]")) {
+            if (!part.isBlank()) {
+                result.add(part.strip());
+            }
+        }
+        return result;
     }
 
     private String limit(String value, int max, String label, int line) {
         if (value.length() <= max) {
             return value;
         }
-        int end = Character.isHighSurrogate(value.charAt(max - 1)) ? max - 1 : max;
         warnings.add("Line " + line + ": " + label + " truncated to " + max + " characters");
-        return value.substring(0, end).strip();
+        return cut(value, max).strip();
+    }
+
+    /** The longest prefix of at most {@code max} chars that does not split a surrogate pair. */
+    private static String cut(String value, int max) {
+        int end = Character.isHighSurrogate(value.charAt(max - 1)) ? max - 1 : max;
+        return value.substring(0, end);
+    }
+
+    /** The four metadata fields of one login, shortened until they fit the vault's byte budget. */
+    private final class Fields {
+        private final int line;
+        private String site;
+        private String url;
+        private String username;
+        private String notes;
+
+        Fields(int line, String site, String url, String username, String notes) {
+            this.line = line;
+            // strict UTF-8 decoding and surrogate-aware cutting: no unpaired surrogates here
+            this.site = site;
+            this.url = url;
+            this.username = username;
+            this.notes = notes;
+        }
+
+        void fitIntoBudget() {
+            int excess = EntryDraft.encodedLength(site, url, username, notes) - EntryDraft.MAX_ENCODED_LENGTH;
+            if (excess <= 0) {
+                return;
+            }
+            // longest and least important first; the site stays non-empty
+            notes = shorten(notes, excess, "notes");
+            excess = EntryDraft.encodedLength(site, url, username, notes) - EntryDraft.MAX_ENCODED_LENGTH;
+            url = shorten(url, excess, "URL");
+            excess = EntryDraft.encodedLength(site, url, username, notes) - EntryDraft.MAX_ENCODED_LENGTH;
+            username = shorten(username, excess, "username");
+            excess = EntryDraft.encodedLength(site, url, username, notes) - EntryDraft.MAX_ENCODED_LENGTH;
+            site = shorten(site, excess, "site");
+            if (site.isEmpty()) {
+                site = NO_NAME;
+            }
+        }
+
+        /** Drops whole code points from the end until {@code excess} bytes are freed (or nothing is left). */
+        private String shorten(String value, int excess, String label) {
+            if (excess <= 0 || value.isEmpty()) {
+                return value;
+            }
+            int end = value.length();
+            int freed = 0;
+            while (end > 0 && freed < excess) {
+                int codePoint = value.codePointBefore(end);
+                freed += EntryDraft.encodedLength(codePoint);
+                end -= Character.charCount(codePoint);
+            }
+            warnings.add("Line " + line + ": " + label + " shortened to fit the vault (too many special characters)");
+            return value.substring(0, end).strip();
+        }
     }
 }

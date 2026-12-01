@@ -11,11 +11,22 @@ public final class ImportItem implements AutoCloseable {
 
     private final EntryDraft draft;
     private final char[] password;
+    private final int line;
 
     /** Takes ownership of {@code password}. */
     public ImportItem(EntryDraft draft, char[] password) {
+        this(draft, password, 0);
+    }
+
+    /**
+     * Takes ownership of {@code password}.
+     *
+     * @param line line of the source file the item comes from (named in error messages), 0 if unknown
+     */
+    public ImportItem(EntryDraft draft, char[] password, int line) {
         this.draft = Objects.requireNonNull(draft, "draft");
         this.password = Objects.requireNonNull(password, "password");
+        this.line = line;
     }
 
     public EntryDraft draft() {
@@ -25,6 +36,11 @@ public final class ImportItem implements AutoCloseable {
     /** Direct access, without a copy. Callers must not keep a reference. */
     public char[] password() {
         return password;
+    }
+
+    /** Source line, 0 if unknown. */
+    public int line() {
+        return line;
     }
 
     @Override

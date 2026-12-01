@@ -52,8 +52,9 @@ final class FormatDetector {
      * Bitwarden: {@code folder,favorite,type,name,notes,fields,reprompt,login_uri,
      * login_username,login_password,login_totp}. One row per vault item; only rows with
      * type {@code login} are passwords (others are notes, cards, identities). The site is
-     * the item name; {@code login_uri} may list several URLs separated by commas, of which
-     * the first is used. Folders, favourites and custom fields are not imported.
+     * the item name; {@code login_uri} may list several URLs separated by commas: the first
+     * becomes the URL, the others are appended to the notes. Folders, favourites and custom
+     * fields are not imported.
      */
     private static boolean isBitwarden(HeaderColumns h) {
         return h.containsAll("type", "name", "login_uri", "login_username", "login_password");
@@ -61,7 +62,7 @@ final class FormatDetector {
 
     private static ColumnMapping bitwarden(HeaderColumns h) {
         return new ColumnMapping(BITWARDEN, h.indexOf("name"), h.indexOf("login_uri"), h.indexOf("login_username"),
-                h.indexOf("login_password"), h.indexOf("notes"), h.indexOf("login_totp"), h.indexOf("type"), true);
+                h.indexOf("login_password"), h.indexOf("notes"), h.indexOf("login_totp"), h.indexOf("type"), -1, true);
     }
 
     /**
@@ -75,13 +76,14 @@ final class FormatDetector {
 
     private static ColumnMapping firefox(HeaderColumns h) {
         return new ColumnMapping(FIREFOX, -1, h.indexOf("url"), h.indexOf("username"),
-                h.indexOf("password"), -1, -1, -1, false);
+                h.indexOf("password"), -1, -1, -1, -1, false);
     }
 
     /**
      * 1Password: the current export is {@code Title,Url,Username,Password,OTPAuth,Favorite,
      * Archived,Tags,Notes}; older versions write {@code Title,Website,Username,Password,Notes}.
-     * The site is the title. The OTP secret, tags and the archived flag are not imported.
+     * The site is the title. Items with {@code Archived = true} are skipped with a warning (they
+     * are hidden in 1Password as well). The OTP secret and tags are not imported.
      */
     private static boolean isOnePassword(HeaderColumns h) {
         return h.containsAll("title", "username", "password") && h.indexOf("url", "website") >= 0;
@@ -89,7 +91,8 @@ final class FormatDetector {
 
     private static ColumnMapping onePassword(HeaderColumns h) {
         return new ColumnMapping(ONE_PASSWORD, h.indexOf("title"), h.indexOf("url", "website"),
-                h.indexOf("username"), h.indexOf("password"), h.indexOf("notes"), h.indexOf("otpauth"), -1, false);
+                h.indexOf("username"), h.indexOf("password"), h.indexOf("notes"), h.indexOf("otpauth"), -1,
+                h.indexOf("archived"), false);
     }
 
     /**
@@ -103,7 +106,7 @@ final class FormatDetector {
 
     private static ColumnMapping chromium(HeaderColumns h) {
         return new ColumnMapping(CHROMIUM, h.indexOf("name"), h.indexOf("url"), h.indexOf("username"),
-                h.indexOf("password"), h.indexOf("note"), -1, -1, false);
+                h.indexOf("password"), h.indexOf("note"), -1, -1, -1, false);
     }
 
     /**
@@ -115,6 +118,6 @@ final class FormatDetector {
     private static ColumnMapping generic(HeaderColumns h) {
         return new ColumnMapping(GENERIC, h.indexOf(SITE_SYNONYMS), h.indexOf(URL_SYNONYMS),
                 h.indexOf(USERNAME_SYNONYMS), h.indexOf(PASSWORD_SYNONYMS), h.indexOf(NOTES_SYNONYMS),
-                h.indexOf("otpauth", "login_totp"), -1, false);
+                h.indexOf("otpauth", "login_totp"), -1, -1, false);
     }
 }

@@ -33,8 +33,9 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Vaults of versions 2 and 3 are migrated to version 4 on the first unlock, and every password
- * stays exactly the same.
+ * Vaults of versions 2 and 3 are migrated to version 5 on the first unlock, and every password
+ * stays exactly the same; the migrated vault gets a random data key, so no plain-text salt
+ * leads to a key that verifies a record.
  */
 class MigrationTest {
 
@@ -146,22 +147,22 @@ class MigrationTest {
             try (Secret master = master(MASTER)) {
                 vault.unlock(master, keyFile);
             }
-            assertEquals(4, userVersion());
+            assertEquals(5, userVersion());
             assertEquals(fixture.expected(), passwords(vault), "every password, current and previous, is unchanged");
             assertEquals(3, vault.secretsForTest().size(), "no master copy");
             assertFalse(columns().contains("check_record"), "the old check record is gone");
             VaultRepository.Metadata metadata = new VaultRepository(file()).loadMetadata().orElseThrow();
-            assertArrayEquals(oldSalt, metadata.tokenSalt(), "existing vault tokens keep being the vault's own");
-            assertFalse(Arrays.equals(oldSalt, metadata.kekSalt()), "a fresh KEK salt, so KEK != DK");
+            assertFalse(Arrays.equals(oldSalt, metadata.tokenSalt()), "a new token salt: the old one is not stored in plain text");
+            assertFalse(Arrays.equals(oldSalt, metadata.kekSalt()), "a fresh KEK salt");
             assertEquals(withKeyFile, vault.requiresKeyFile());
 
-            // new tokens of a migrated vault use the old salt and DK = old VK
+            // new tokens use the new token salt and the new, random data key
             Entry added = vault.add(new EntryDraft("new.example", "", "", ""), PasswordPolicy.DEFAULT);
-            assertArrayEquals(oldSalt, added.token().salt());
+            assertFalse(Arrays.equals(oldSalt, added.token().salt()));
             String addedPassword = text(vault.password(added.id()));
             vault.lock();
 
-            // the migrated vault works as a version 4 vault, without the master for imported tokens
+            // the migrated vault works as a version 5 vault, without the master for imported tokens
             SqliteVault reopened = new SqliteVault(file(), kdf, RANDOM);
             try (Secret master = master(MASTER)) {
                 if (withKeyFile) {
@@ -176,7 +177,7 @@ class MigrationTest {
     }
 
     @Test
-    void migratedVaultTokensAreStillDerivableFromTheMasterAlone() throws Exception {
+    void newTokensOfAMigratedVaultNeedTheVaultFile() throws Exception {
         Fixture fixture = legacyVault(3, null);
         SqliteVault vault = new SqliteVault(file(), kdf, RANDOM);
         try (Secret master = master(MASTER)) {
@@ -186,9 +187,24 @@ class MigrationTest {
         try (Secret master = master(MASTER);
              Password outside = new PasswordManager(kdf, RANDOM).derive(master, added.token());
              Password inside = vault.password(added.id())) {
-            assertTrue(inside.matches(outside.characters()), "DK = Argon2id(master, old salt): documented in DESIGN.md 9.9");
+            assertFalse(inside.matches(outside.characters()), "DK is random, not Argon2id(master, salt): DESIGN.md 9.9");
         }
         assertEquals(fixture.entries().size() + 1, vault.entries().size());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"2, false", "3, false", "3, true"})
+    void noPlainTextSaltOfAMigratedVaultIsAnOracleForTheMaster(int version, boolean withKeyFile) throws Exception {
+        try (KeyFile keyFile = withKeyFile ? KeyFile.generate(RANDOM) : null) {
+            legacyVault(version, keyFile);
+            byte[] oldSalt = legacySalt();
+            SqliteVault vault = new SqliteVault(file(), kdf, RANDOM);
+            try (Secret master = master(MASTER)) {
+                vault.unlock(master, keyFile);
+            }
+            vault.lock();
+            Oracles.assertNoOracle(file(), kdf, MASTER, withKeyFile, oldSalt);
+        }
     }
 
     @Test

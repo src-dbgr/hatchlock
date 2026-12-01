@@ -59,7 +59,8 @@ public interface VaultService {
     /**
      * Unlocks the vault. The master passphrase is not kept. A vault of an older format is
      * migrated in the same call (one transaction; every password stays the same), which costs
-     * additional Argon2id runs once.
+     * additional Argon2id runs once. A vault of format 4 is re-keyed in the same way, without
+     * additional Argon2id runs (a new random data key; see DESIGN.md, section 9.9).
      *
      * @param keyFile the vault's key file; ignored if the vault has none, null if not available
      * @throws KeyFileRequiredException if the vault needs a key file and none is given
@@ -78,31 +79,39 @@ public interface VaultService {
 
     /**
      * Protects the vault with {@code keyFile}, replacing a previous key file. Only the data key
-     * is wrapped anew; no record is re-encrypted and no password changes.
+     * is wrapped anew, in one transaction; no record is re-encrypted and no password changes.
+     * Someone at an unlocked, unattended vault must not change how it is opened, so the
+     * current master passphrase is checked first.
+     *
+     * @throws WrongMasterException if {@code currentMaster} is not the vault's master passphrase
      */
-    void enableKeyFile(KeyFile keyFile);
+    void enableKeyFile(KeyFile keyFile, Secret currentMaster) throws WrongMasterException;
 
     /**
      * Removes the key file protection: the data key is wrapped with the master passphrase
-     * alone. No record is re-encrypted and no password changes.
+     * alone, in one transaction. No record is re-encrypted and no password changes.
      *
-     * @throws IllegalStateException if the vault has no key file
+     * @throws WrongMasterException if {@code currentMaster} is not the vault's master passphrase
+     * @throws NoKeyFileException   if the vault has no key file
      */
-    void disableKeyFile();
+    void disableKeyFile(Secret currentMaster) throws WrongMasterException;
 
     /**
-     * Replaces the master passphrase: a new Argon2id salt, a new key encryption key from
-     * {@code newMaster}, the data key wrapped anew, in one transaction. No record is
-     * re-encrypted and no password changes. The key file setting stays as it is; because the
-     * key file is part of the new unlock key, a vault with a key file needs it here (the vault
-     * does not keep a copy of it). The caller is responsible for confirming the new master
-     * (entered twice, minimum length) and, if it wants, the current one.
+     * Replaces the master passphrase in one call and one transaction: the current master is
+     * checked, then a new Argon2id salt, a new key encryption key from {@code newMaster} and the
+     * data key wrapped anew. On any error nothing has changed. No record is re-encrypted and no
+     * password changes. The key file setting stays as it is; because the key file is part of
+     * the new unlock key, a vault with a key file needs it here (the vault does not keep a copy
+     * of it). The caller is responsible for confirming the new master (entered twice, minimum
+     * length).
      *
      * @param keyFile the key file the vault currently uses; ignored if it has none
+     * @throws WrongMasterException     if {@code currentMaster} is not the vault's master passphrase
      * @throws KeyFileRequiredException if the vault needs a key file and none is given
      * @throws WrongKeyFileException    if the key file does not belong to this vault
      */
-    void changeMaster(Secret newMaster, KeyFile keyFile) throws WrongKeyFileException;
+    void changeMaster(Secret currentMaster, Secret newMaster, KeyFile keyFile)
+            throws WrongMasterException, WrongKeyFileException;
 
     /** Wipes all keys and decrypted data from memory. Idempotent. */
     void lock();
@@ -122,14 +131,28 @@ public interface VaultService {
     Entry addStored(EntryDraft draft, char[] password);
 
     /**
+     * Existing entries for the same account as {@code site} and {@code username} (see
+     * {@link AccountKey}: trimmed, case-insensitive), so that a client can warn before adding
+     * a duplicate. The CSV import uses the same rule.
+     */
+    List<Entry> duplicatesOf(String site, String username);
+
+    /**
      * Creates STORED entries for all items in one transaction: either all are stored or none
      * (an invalid item, e.g. an empty password, fails the whole batch before anything is
-     * written). The caller closes the items.
+     * written). Duplicates ({@link AccountKey}) of entries already in the vault are skipped
+     * or added according to {@code mode}, decided in the same transaction. Two equal items of
+     * one batch are not duplicates of each other. The caller closes the items.
      *
-     * @return the new entries, in the order of the items
-     * @throws IllegalArgumentException naming the first invalid item
+     * @throws IllegalArgumentException naming the first invalid item by its 1-based position
+     *                                  (and source line, if known); never containing a password
      */
-    List<Entry> importAll(List<ImportItem> items);
+    ImportOutcome importAll(List<ImportItem> items, DuplicateMode mode);
+
+    /** {@link #importAll(List, DuplicateMode)} with {@link DuplicateMode#ADD}: every item is imported. */
+    default List<Entry> importAll(List<ImportItem> items) {
+        return importAll(items, DuplicateMode.ADD).imported();
+    }
 
     /**
      * Creates an entry for an existing token whose key the vault already has: a token of this

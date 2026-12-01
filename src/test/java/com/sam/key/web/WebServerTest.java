@@ -229,15 +229,26 @@ class WebServerTest {
         assertEquals(400, unlock("/api/unlock", "spmk1:broken", MASTER).statusCode());
         assertEquals(204, unlock("/api/unlock", keyText, MASTER).statusCode());
 
-        assertEquals(204, send("DELETE", "/api/vault/keyfile", null).statusCode());
+        assertReason(deleteKeyFile(MASTER + "x"), 401, "WRONG_MASTER");
+        assertTrue(json(get("/api/state", true)).get("keyFile").get("required").asBoolean(), "unchanged");
+        assertEquals(204, deleteKeyFile(MASTER).statusCode());
         assertFalse(json(get("/api/state", true)).get("keyFile").get("required").asBoolean());
-        assertEquals(409, send("DELETE", "/api/vault/keyfile", null).statusCode(), "nothing to remove");
-        assertEquals(204, putKeyFile(keyText).statusCode());
+        assertEquals(409, deleteKeyFile(MASTER).statusCode(), "nothing to remove");
+        assertReason(putKeyFile(keyText, MASTER + "x"), 401, "WRONG_MASTER");
+        assertFalse(json(get("/api/state", true)).get("keyFile").get("required").asBoolean(), "unchanged");
+        assertEquals(204, putKeyFile(keyText, MASTER).statusCode());
         assertTrue(json(get("/api/state", true)).get("keyFile").get("required").asBoolean());
-        assertEquals(400, putKeyFile("not a key file").statusCode());
+        assertEquals(400, putKeyFile("not a key file", MASTER).statusCode());
 
         postRaw("/api/lock", "");
-        assertEquals(423, putKeyFile(keyText).statusCode());
+        assertEquals(423, putKeyFile(keyText, MASTER).statusCode());
+    }
+
+    private HttpResponse<String> deleteKeyFile(String master) throws Exception {
+        return client.send(HttpRequest.newBuilder(URI.create(base + "/api/vault/keyfile"))
+                .header("Authorization", "Bearer " + token).header("Content-Type", "application/octet-stream")
+                .method("DELETE", HttpRequest.BodyPublishers.ofByteArray(frame(master))).build(),
+                HttpResponse.BodyHandlers.ofString());
     }
 
     @Test
@@ -258,10 +269,8 @@ class WebServerTest {
         assertEquals(204, unlock("/api/unlock", null, MASTER).statusCode());
     }
 
-    private HttpResponse<String> putKeyFile(String text) throws Exception {
-        return client.send(HttpRequest.newBuilder(URI.create(base + "/api/vault/keyfile"))
-                .header("Authorization", "Bearer " + token).header("Content-Type", "application/octet-stream")
-                .PUT(HttpRequest.BodyPublishers.ofString(text)).build(), HttpResponse.BodyHandlers.ofString());
+    private HttpResponse<String> putKeyFile(String text, String master) throws Exception {
+        return putRaw("/api/vault/keyfile", frame(text, master));
     }
 
     @Test

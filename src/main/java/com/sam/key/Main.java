@@ -12,7 +12,7 @@ import com.sam.key.crypto.Argon2idKdf;
 import com.sam.key.vault.SqliteVault;
 import com.sam.key.vault.SwitchableVault;
 import com.sam.key.vault.VaultDirectory;
-import com.sam.key.vault.VaultLock;
+import com.sam.key.vault.VaultInUseException;
 import com.sam.key.web.BrowserLauncher;
 import com.sam.key.web.WebServer;
 
@@ -145,7 +145,7 @@ public final class Main {
             try (SqliteVault vault = SqliteVault.open(location.directory().fileOf(location.name()))) {
                 return new VaultCli(ConsoleTerminal.create(), vault, Randomness.drbg(), location.name()).run(arguments);
             }
-        } catch (VaultLock.VaultInUseException e) {
+        } catch (VaultInUseException e) {
             System.err.println(e.getMessage());
             return 1;
         } catch (OutOfMemoryError e) {

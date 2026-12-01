@@ -8,19 +8,15 @@ import com.sam.key.crypto.KeyDerivationFunction;
 import com.sam.key.crypto.KeyFile;
 import com.sam.key.crypto.Randomness;
 import com.sam.key.crypto.Secret;
+import com.sam.key.crypto.Utf8;
 import com.sam.key.password.Password;
 import com.sam.key.password.PasswordPolicy;
 import com.sam.key.token.Token;
+import com.sam.key.vault.Keyring.KeyId;
 import com.sam.key.vault.RecordCipher.InvalidRecordException;
 import com.sam.key.vault.VaultRepository.Metadata;
 import com.sam.key.vault.VaultRepository.Snapshot;
 
-import java.nio.ByteBuffer;
-import java.nio.CharBuffer;
-import java.nio.charset.CharacterCodingException;
-import java.nio.charset.CharsetDecoder;
-import java.nio.charset.CoderResult;
-import java.nio.charset.CodingErrorAction;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
@@ -30,9 +26,7 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.HexFormat;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
@@ -41,7 +35,6 @@ import java.util.Set;
 import java.util.UUID;
 
 import static java.nio.charset.StandardCharsets.US_ASCII;
-import static java.nio.charset.StandardCharsets.UTF_8;
 
 /**
  * {@link VaultService} backed by a SQLite file (schema version 4).
@@ -53,16 +46,17 @@ import static java.nio.charset.StandardCharsets.UTF_8;
  *   RK        = HKDF-Expand(DK, "seed-perm-pw-mgr/v1/vault/record-key", 64)
  *   entry     = RecordCipher.seal(RK, entry id, JSON(site, url, username, notes, token or secret id, history, times))
  *   secret    = RecordCipher.seal(RK, entry id + "/secret/" + secret id, UTF-8(stored password))
- *   keyring   = RecordCipher.seal(RK, "vault-keyring", (salt(32) || m(4) || t(1) || p(1) || K(64))*)
+ *   keyring   = RecordCipher.seal(RK, "vault-keyring", see {@link Keyring})
  *   manifest  = RecordCipher.seal(RK, "vault-manifest", see {@link Manifest})
  *   password  = PasswordManager.passwordFromKey(DK, token)              vault tokens (token salt, vault parameters)
- *             = PasswordManager.passwordFromKey(K, token)               imported tokens, K from the keyring
+ *             = PasswordManager.passwordFromKey(K, token)               other tokens, K from the keyring
  * </pre>
  * Opening {@code wrapped} is the check for the master passphrase and the key file. Changing
  * the master or turning the key file on, off or replacing it only re-wraps DK; no record is
  * re-encrypted and no password changes. The master passphrase is not kept after
  * {@link #unlock}: while unlocked the vault holds KEK (to re-wrap DK for a key file change and
- * to verify the master for {@link #importToken(EntryDraft, Token, Secret)}), DK and RK.
+ * to verify the master for {@link #importToken(EntryDraft, Token, Secret)}, a master change
+ * and a key file change), DK and RK.
  * Imported tokens with another salt or other parameters need K = Argon2id(master, their
  * salt, their parameters); it is derived once at import time and kept in the encrypted
  * keyring, which is opened only for the moment a password is derived.
@@ -71,12 +65,16 @@ import static java.nio.charset.StandardCharsets.UTF_8;
  * passwords in the history) each live in their own sealed secret record, which is opened
  * only inside {@link #password} and {@link #previousPassword}; they never become a String.
  * <p>
- * <b>Migration.</b> Vaults of versions 2 and 3 are migrated on the first unlock, in one
- * transaction: the old vault key VK = KDF(master, salt, parameters) is verified with the
- * old check record and becomes DK, so every password stays identical. A fresh KEK salt is
- * chosen (one extra Argon2id run), so KEK never equals DK and no key is encrypted under
- * itself. Keys of imported tokens are derived into the keyring, all records are re-sealed
- * under RK, and the old check record is overwritten and dropped.
+ * <b>Migration and re-keying.</b> Vaults of versions 2 and 3 are migrated on the first unlock,
+ * in one transaction: the old vault key VK = KDF(master, salt, parameters) is verified with
+ * the old check record. The vault gets a <em>new random</em> DK, a new token salt and a fresh
+ * KEK salt (one extra Argon2id run); VK goes into the keyring under the old salt, so every
+ * existing token keeps its password. Keys of imported tokens are derived into the keyring,
+ * all records are re-sealed under the new RK, and the old check record is overwritten and
+ * dropped. Version 4 vaults (whose DK may be VK of an earlier migration, with the old salt
+ * stored in plain text as token salt) are re-keyed the same way on their next unlock, without
+ * an Argon2id run: their DK moves into the keyring. Afterwards no plain-text salt leads to a
+ * key that verifies a record, so with a key file there is no offline oracle (DESIGN.md 9.9).
  * <p>
  * <b>Rollback and deletion.</b> Every write replaces the changed records and the
  * {@link Manifest} in one SQLite transaction and increments the generation. The manifest
@@ -98,17 +96,12 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 public final class SqliteVault implements VaultService, AutoCloseable {
 
     static final byte[] DATA_KEY_AAD = "vault-dk".getBytes(US_ASCII);
-    static final byte[] KEYRING_AAD = "vault-keyring".getBytes(US_ASCII);
     static final byte[] RECORD_KEY_LABEL = "seed-perm-pw-mgr/v1/vault/record-key".getBytes(US_ASCII);
     /** check record of vault versions 2 and 3, only read for the migration */
     static final byte[] LEGACY_CHECK_AAD = "vault-check".getBytes(US_ASCII);
     static final byte[] LEGACY_CHECK_PLAINTEXT = "seed-perm-pw-mgr vault v1".getBytes(US_ASCII);
 
     static final int DATA_KEY_LENGTH = KeyDerivationFunction.KEY_LENGTH;
-    /** salt (32) || memory KiB (4) || iterations (1) || parallelism (1) || key (64) */
-    static final int KEYRING_ENTRY_LENGTH = Token.SALT_LENGTH + 6 + KeyDerivationFunction.KEY_LENGTH;
-    /** As many keys as fit into one record: 160. */
-    static final int MAX_KEYRING_KEYS = RecordCipher.MAX_PLAINTEXT_LENGTH / KEYRING_ENTRY_LENGTH;
 
     private static final Comparator<Entry> ORDER = Comparator
             .comparing((Entry entry) -> entry.draft().site(), String.CASE_INSENSITIVE_ORDER)
@@ -116,13 +109,6 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             .thenComparing(entry -> entry.draft().site())
             .thenComparing(entry -> entry.draft().username())
             .thenComparing(Entry::id);
-
-    /** Identifies a key of the keyring: the salt and parameters of the tokens it belongs to (both public). */
-    private record KeyId(String salt, KdfParameters kdf) {
-        static KeyId of(Token token) {
-            return new KeyId(HexFormat.of().formatHex(token.salt()), token.kdf());
-        }
-    }
 
     private final VaultRepository repository;
     private VaultLock fileLock; // null for instances created directly (tests)
@@ -254,7 +240,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             rk = recordKeyOf(dk);
             Metadata created = Metadata.current(kekSalt, parameters, wrapped, tokenSalt,
                     keyFile == null ? null : keyFile.id(), Instant.now());
-            byte[] keyring = RecordCipher.seal(rk, KEYRING_AAD, new byte[0], random);
+            byte[] keyring = Keyring.seal(rk, new byte[0], random);
             Manifest initial = Manifest.of(0, created.headerDigest(), keyring, Map.of(), Map.of());
             repository.create(created, keyring, sealManifest(rk, initial));
             this.metadata = created;
@@ -290,6 +276,11 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             }
             rk = recordKeyOf(dk);
             Loaded loaded = load(rk, repository.loadSnapshot());
+            if (metadata.needsRekey()) {
+                done = true; // rekeyVersion4 owns the keys from here on
+                rekeyVersion4(kek, keyFile, dk, rk, loaded);
+                return;
+            }
             install(kek, dk, rk, loaded);
             done = true;
         } finally {
@@ -364,7 +355,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         if (!referenced.equals(secrets.keySet())) {
             throw new VaultCorruptedException("The vault contains secrets that belong to no entry");
         }
-        Set<KeyId> ids = keyringIdsOf(rk, snapshot.keyring());
+        Set<KeyId> ids = Keyring.ids(rk, snapshot.keyring());
         for (StoredEntry entry : loaded.values()) {
             if (!ids.containsAll(foreignKeys(entry))) {
                 throw new VaultCorruptedException("The keyring lacks the key of an imported token of entry " + entry.id());
@@ -373,7 +364,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         return new Loaded(verified, loaded, secrets, snapshot.keyring(), ids);
     }
 
-    // ------------------------------------------------------------------ migration from versions 2 and 3
+    // ------------------------------------------------------------------ migration and re-keying
 
     /**
      * Migrates a version 2 or 3 vault on its first unlock (see the class comment). Nothing is
@@ -385,10 +376,8 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         Secret vaultKey = kdf.deriveKey(master, metadata.kekSalt(), metadata.kdf());
         Secret oldRecordKey = null;
         Secret kek = null;
-        Secret dk = null;
         Secret uk = null;
-        Secret rk = null;
-        byte[] keyring = null;
+        byte[] keys = new byte[0];
         boolean done = false;
         try {
             oldRecordKey = withKeyFile ? keyFile.recordKey(vaultKey) : copyOf(vaultKey);
@@ -410,56 +399,160 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 }
             }
 
-            dk = copyOf(vaultKey); // every password stays identical
-            byte[] tokenSalt = metadata.kekSalt(); // the old vault salt: existing vault tokens use it
-            byte[] kekSalt = randomBytes(Token.SALT_LENGTH); // fresh: KEK != DK
-            kek = kdf.deriveKey(master, kekSalt, metadata.kdf());
-            uk = withKeyFile ? keyFile.unlockKey(kek) : copyOf(kek);
-            byte[] wrapped = RecordCipher.seal(uk, DATA_KEY_AAD, dk.bytes(), random);
-            rk = recordKeyOf(dk);
-            Metadata next = Metadata.current(kekSalt, metadata.kdf(), wrapped, tokenSalt, metadata.keyFileId(),
-                    metadata.created());
-
             // keys of imported tokens: derived once now, while the master is at hand
-            Map<KeyId, Token> foreign = new LinkedHashMap<>();
+            byte[] oldSalt = metadata.kekSalt(); // the old vault salt: VK is the key of the tokens with it
+            KeyId vaultTokens = KeyId.of(oldSalt, metadata.kdf());
+            Set<KeyId> derived = new HashSet<>();
             for (StoredEntry entry : migrated.values()) {
                 for (Token token : tokensOf(entry.entry())) {
-                    if (!isOwn(token, next)) {
-                        foreign.putIfAbsent(KeyId.of(token), token);
+                    KeyId id = KeyId.of(token);
+                    if (!id.equals(vaultTokens) && derived.add(id)) {
+                        try (Secret key = kdf.deriveKey(master, token.salt(), token.kdf())) {
+                            keys = replace(keys, Keyring.append(keys, id, key));
+                        }
                     }
                 }
             }
-            if (foreign.size() > MAX_KEYRING_KEYS) {
-                throw new IllegalStateException("The vault refers to more than " + MAX_KEYRING_KEYS + " foreign keys");
-            }
-            keyring = new byte[foreign.size() * KEYRING_ENTRY_LENGTH];
-            int offset = 0;
-            for (Token token : foreign.values()) {
-                try (Secret key = kdf.deriveKey(master, token.salt(), token.kdf())) {
-                    writeKeyringEntry(keyring, offset, token, key);
-                }
-                offset += KEYRING_ENTRY_LENGTH;
-            }
-            byte[] sealedKeyring = RecordCipher.seal(rk, KEYRING_AAD, keyring, random);
-
-            Map<String, byte[]> records = new LinkedHashMap<>();
-            for (StoredEntry entry : migrated.values()) {
-                records.put(entry.id().toString(), sealEntry(rk, entry));
-            }
-            Manifest manifestV4 = Manifest.of(Math.addExact(generation, 1), next.headerDigest(), sealedKeyring,
-                    records, Map.of());
-            repository.migrate(metadata.version(), next, sealedKeyring, records, sealManifest(rk, manifestV4));
-            this.metadata = next;
-            Set<KeyId> ids = new HashSet<>(foreign.keySet());
-            install(kek, dk, rk, new Loaded(manifestV4, migrated, Map.of(), sealedKeyring, ids));
-            done = true;
+            byte[] kekSalt = randomBytes(Token.SALT_LENGTH); // fresh: KEK != VK
+            kek = kdf.deriveKey(master, kekSalt, metadata.kdf());
+            uk = withKeyFile ? keyFile.unlockKey(kek) : copyOf(kek);
+            Rekeyed rekeyed = rekey(kekSalt, uk, migrated, null, Map.of(), keys, vaultKey, oldSalt, generation);
+            done = true; // commitRekey owns the keys from here on
+            commitRekey(kek, rekeyed);
         } finally {
             closeAll(vaultKey, oldRecordKey, uk);
-            wipe(keyring);
+            wipe(keys);
             if (!done) {
-                closeAll(kek, dk, rk);
+                closeAll(kek);
             }
         }
+    }
+
+    /**
+     * Re-keys a version 4 vault after it was unlocked and verified: its data key may be VK of
+     * an earlier migration, i.e. derivable from the old master and the token salt that was
+     * stored in plain text. Takes ownership of {@code kek}, {@code oldDataKey} and
+     * {@code oldRecordKey}. No Argon2id run.
+     */
+    private void rekeyVersion4(Secret kek, KeyFile keyFile, Secret oldDataKey, Secret oldRecordKey, Loaded loaded) {
+        byte[] keys = null;
+        Secret uk = null;
+        boolean done = false;
+        try {
+            keys = Keyring.open(oldRecordKey, loaded.keyring());
+            uk = requiresKeyFile() ? keyFile.unlockKey(kek) : copyOf(kek);
+            Rekeyed rekeyed = rekey(metadata.kekSalt(), uk, loaded.entries(), oldRecordKey, loaded.secrets(), keys,
+                    oldDataKey, metadata.tokenSalt(), loaded.manifest().generation());
+            done = true; // commitRekey owns the keys from here on
+            commitRekey(kek, rekeyed);
+        } finally {
+            wipe(keys);
+            closeAll(uk, oldDataKey, oldRecordKey);
+            if (!done) {
+                closeAll(kek);
+            }
+        }
+    }
+
+    /** A vault sealed under new keys, ready to be written; nothing is written yet. */
+    private record Rekeyed(Metadata metadata, Secret dataKey, Secret recordKey, Map<UUID, StoredEntry> entries,
+                           Map<String, byte[]> entryRecords, Map<UUID, byte[]> secretRecords, byte[] keyring,
+                           Set<KeyId> keyringIds, Manifest manifest) {
+
+        Map<String, byte[]> secretRows() {
+            return rowsOf(secretRecords);
+        }
+    }
+
+    private static Map<String, byte[]> rowsOf(Map<UUID, byte[]> records) {
+        Map<String, byte[]> rows = new LinkedHashMap<>();
+        records.forEach((id, record) -> rows.put(id.toString(), record));
+        return rows;
+    }
+
+    /**
+     * Seals the vault under a new random data key and a new token salt. The former data key
+     * goes into the keyring under the former token salt (if a token still needs it), so every
+     * password stays the same. Nothing is written.
+     *
+     * @param oldRecordKey opens the secret records in {@code oldSecrets}; null if there are none
+     * @param oldKeys      the keyring plaintext so far; not modified
+     */
+    private Rekeyed rekey(byte[] kekSalt, Secret uk, Map<UUID, StoredEntry> entries, Secret oldRecordKey,
+                          Map<UUID, byte[]> oldSecrets, byte[] oldKeys, Secret formerDataKey, byte[] formerTokenSalt,
+                          long generation) {
+        Secret dk = Secret.wrap(randomBytes(DATA_KEY_LENGTH));
+        Secret rk = null;
+        byte[] keys = null;
+        boolean done = false;
+        try {
+            rk = recordKeyOf(dk);
+            byte[] wrapped = RecordCipher.seal(uk, DATA_KEY_AAD, dk.bytes(), random);
+            // a new token salt: the former one is only in the encrypted tokens and keyring now
+            Metadata next = Metadata.current(kekSalt, metadata.kdf(), wrapped, randomBytes(Token.SALT_LENGTH),
+                    metadata.keyFileId(), metadata.created());
+
+            Set<KeyId> needed = new HashSet<>();
+            entries.values().forEach(entry -> tokensOf(entry.entry()).forEach(token -> needed.add(KeyId.of(token))));
+            KeyId former = KeyId.of(formerTokenSalt, metadata.kdf());
+            keys = needed.contains(former) ? Keyring.append(oldKeys, former, formerDataKey) : oldKeys.clone();
+            byte[] sealedKeyring = Keyring.seal(rk, keys, random);
+            Set<KeyId> ids = Keyring.ids(rk, sealedKeyring);
+            if (!ids.containsAll(needed)) {
+                throw new VaultCorruptedException("The keyring lacks the key of a token");
+            }
+
+            Map<String, byte[]> entryRecords = new LinkedHashMap<>();
+            Map<UUID, byte[]> secretRecords = new LinkedHashMap<>();
+            for (StoredEntry entry : entries.values()) {
+                entryRecords.put(entry.id().toString(), sealEntry(rk, entry));
+                for (UUID secret : entry.allSecrets()) {
+                    byte[] aad = secretAad(entry.id(), secret);
+                    byte[] plaintext = openRecord(oldRecordKey, aad, oldSecrets.get(secret),
+                            "The stored password of entry " + entry.id());
+                    try {
+                        secretRecords.put(secret, RecordCipher.seal(rk, aad, plaintext, random));
+                    } finally {
+                        wipe(plaintext);
+                    }
+                }
+            }
+            Manifest manifest = Manifest.of(Math.addExact(generation, 1), next.headerDigest(), sealedKeyring,
+                    entryRecords, rowsOf(secretRecords));
+            done = true;
+            return new Rekeyed(next, dk, rk, entries, entryRecords, secretRecords, sealedKeyring, ids, manifest);
+        } finally {
+            wipe(keys);
+            if (!done) {
+                closeAll(dk, rk);
+            }
+        }
+    }
+
+    /**
+     * Writes a re-keyed vault in one transaction (a crash leaves the old or the new vault,
+     * never a mix), then installs its keys. Takes ownership of {@code kek} and the new keys.
+     */
+    private void commitRekey(Secret kek, Rekeyed rekeyed) {
+        boolean done = false;
+        try {
+            repository.migrate(metadata.version(), rekeyed.metadata(), rekeyed.keyring(), rekeyed.entryRecords(),
+                    rekeyed.secretRows(), sealManifest(rekeyed.recordKey(), rekeyed.manifest()));
+            this.metadata = rekeyed.metadata();
+            install(kek, rekeyed.dataKey(), rekeyed.recordKey(), new Loaded(rekeyed.manifest(), rekeyed.entries(),
+                    rekeyed.secretRecords(), rekeyed.keyring(), rekeyed.keyringIds()));
+            done = true;
+        } finally {
+            if (!done) {
+                closeAll(kek, rekeyed.dataKey(), rekeyed.recordKey());
+            }
+        }
+    }
+
+    /** Returns {@code next} and wipes {@code previous}. */
+    private static byte[] replace(byte[] previous, byte[] next) {
+        wipe(previous);
+        return next;
     }
 
     private boolean opensLegacyCheckRecord(Secret oldRecordKey) {
@@ -476,9 +569,11 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     // ------------------------------------------------------------------ master and key file
 
     @Override
-    public synchronized void changeMaster(Secret newMaster, KeyFile keyFile) throws WrongKeyFileException {
+    public synchronized void changeMaster(Secret currentMaster, Secret newMaster, KeyFile keyFile)
+            throws WrongMasterException, WrongKeyFileException {
         requireUnlocked();
         Objects.requireNonNull(newMaster, "newMaster");
+        requireMaster(currentMaster);
         if (requiresKeyFile()) {
             requireMatchingKeyFile(keyFile);
             requireKeyFileOpensDataKey(keyFile);
@@ -503,23 +598,40 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     }
 
     @Override
-    public synchronized void enableKeyFile(KeyFile keyFile) {
+    public synchronized void enableKeyFile(KeyFile keyFile, Secret currentMaster) throws WrongMasterException {
         requireUnlocked();
         Objects.requireNonNull(keyFile, "keyFile");
+        requireMaster(currentMaster);
         Change change = new Change();
         change.setHeader(metadata.withHeader(metadata.kekSalt(), wrap(keyEncryptionKey, keyFile), keyFile.id()));
         change.commit();
     }
 
     @Override
-    public synchronized void disableKeyFile() {
+    public synchronized void disableKeyFile(Secret currentMaster) throws WrongMasterException {
         requireUnlocked();
         if (!requiresKeyFile()) {
-            throw new IllegalStateException("The vault has no key file");
+            throw new NoKeyFileException();
         }
+        requireMaster(currentMaster);
         Change change = new Change();
         change.setHeader(metadata.withHeader(metadata.kekSalt(), wrap(keyEncryptionKey, null), null));
         change.commit();
+    }
+
+    /**
+     * The master must be the vault's: its KEK (one Argon2id run) is compared with ours in
+     * constant time. The master is not kept.
+     *
+     * @throws WrongMasterException if it is not
+     */
+    private void requireMaster(Secret master) throws WrongMasterException {
+        Objects.requireNonNull(master, "master");
+        try (Secret candidate = kdf.deriveKey(master, metadata.kekSalt(), metadata.kdf())) {
+            if (!MessageDigest.isEqual(candidate.bytes(), keyEncryptionKey.bytes())) {
+                throw new WrongMasterException();
+            }
+        }
     }
 
     /** DK sealed under the unlock key of {@code kek} and the optional key file. */
@@ -605,24 +717,59 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     }
 
     @Override
-    public synchronized List<Entry> importAll(List<ImportItem> items) {
+    public synchronized List<Entry> duplicatesOf(String site, String username) {
+        requireUnlocked();
+        AccountKey account = AccountKey.of(site, username);
+        List<Entry> duplicates = new ArrayList<>();
+        entries.values().forEach(entry -> {
+            if (AccountKey.of(entry.entry().draft()).equals(account)) {
+                duplicates.add(entry.entry());
+            }
+        });
+        duplicates.sort(ORDER);
+        return List.copyOf(duplicates);
+    }
+
+    @Override
+    public synchronized ImportOutcome importAll(List<ImportItem> items, DuplicateMode mode) {
         requireUnlocked();
         Objects.requireNonNull(items, "items");
+        Objects.requireNonNull(mode, "mode");
         for (int i = 0; i < items.size(); i++) { // everything is checked before anything is sealed or written
             ImportItem item = Objects.requireNonNull(items.get(i), "item");
             try {
                 requireValidStoredPassword(item.password());
             } catch (IllegalArgumentException e) {
-                throw new IllegalArgumentException("Item " + (i + 1) + " (" + item.draft().site() + "): " + e.getMessage(), e);
+                throw itemFailed(i, item, e);
             }
         }
+        Set<AccountKey> existing = new HashSet<>();
+        entries.values().forEach(entry -> existing.add(AccountKey.of(entry.entry().draft())));
         Change change = new Change();
         List<Entry> imported = new ArrayList<>(items.size());
-        for (ImportItem item : items) {
-            imported.add(change.insertStored(item.draft(), item.password()));
+        int skipped = 0;
+        for (int i = 0; i < items.size(); i++) {
+            ImportItem item = items.get(i);
+            if (mode == DuplicateMode.SKIP && existing.contains(AccountKey.of(item.draft()))) {
+                skipped++;
+                continue;
+            }
+            try {
+                imported.add(change.insertStored(item.draft(), item.password()));
+            } catch (IllegalArgumentException e) {
+                throw itemFailed(i, item, e);
+            }
         }
-        change.commit();
-        return List.copyOf(imported);
+        if (!imported.isEmpty()) {
+            change.commit(); // one transaction: all or nothing
+        }
+        return new ImportOutcome(imported, skipped);
+    }
+
+    /** Names the item by its 1-based position and source line; the message never contains a password. */
+    private static IllegalArgumentException itemFailed(int index, ImportItem item, IllegalArgumentException cause) {
+        String where = "Item " + (index + 1) + (item.line() > 0 ? " (line " + item.line() + ")" : "");
+        return new IllegalArgumentException(where + ": " + cause.getMessage(), cause);
     }
 
     @Override
@@ -649,24 +796,18 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         if (master == null) {
             throw new MasterRequiredException();
         }
-        if (keyringIds.size() >= MAX_KEYRING_KEYS) {
-            throw new IllegalStateException("The keyring is full (" + MAX_KEYRING_KEYS + " keys of imported tokens)");
+        if (keyringIds.size() >= Keyring.MAX_KEYS) {
+            throw new IllegalStateException("The keyring is full (" + Keyring.MAX_KEYS + " keys of imported tokens)");
         }
-        // the master must be the vault's: compare its KEK with ours, in constant time
-        try (Secret candidate = kdf.deriveKey(master, metadata.kekSalt(), metadata.kdf())) {
-            if (!MessageDigest.isEqual(candidate.bytes(), keyEncryptionKey.bytes())) {
-                throw new WrongMasterException();
-            }
-        }
-        byte[] keys = openKeyring();
+        requireMaster(master);
+        byte[] keys = Keyring.open(recordKey, keyringRecord);
         byte[] extended = null;
         try (Secret key = kdf.deriveKey(master, token.salt(), token.kdf())) {
-            extended = Arrays.copyOf(keys, keys.length + KEYRING_ENTRY_LENGTH);
-            writeKeyringEntry(extended, keys.length, token, key);
+            extended = Keyring.append(keys, keyId, key);
             Set<KeyId> ids = new HashSet<>(keyringIds);
             ids.add(keyId);
             Change change = new Change();
-            change.setKeyring(RecordCipher.seal(recordKey, KEYRING_AAD, extended, random), ids);
+            change.setKeyring(Keyring.seal(recordKey, extended, random), ids);
             Entry entry = change.insertGenerated(draft, token);
             change.commit();
             return entry;
@@ -748,8 +889,14 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         if (isOwn(token, metadata)) {
             return PasswordManager.passwordFromKey(dataKey, token);
         }
-        try (Secret key = keyringKey(KeyId.of(token))) {
+        byte[] keys = Keyring.open(recordKey, keyringRecord);
+        try (Secret key = Keyring.key(keys, KeyId.of(token))) {
+            if (key == null) {
+                throw new IllegalStateException("The vault has no key for this token");
+            }
             return PasswordManager.passwordFromKey(key, token);
+        } finally {
+            wipe(keys);
         }
     }
 
@@ -760,23 +907,12 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             throw new VaultCorruptedException("The stored password of entry " + entryId + " is missing");
         }
         byte[] utf8 = openRecord(recordKey, secretAad(entryId, secretId), record, "The stored password of entry " + entryId);
-        char[] buffer = new char[utf8.length]; // UTF-8 never yields more chars than bytes
         try {
-            CharsetDecoder decoder = UTF_8.newDecoder()
-                    .onMalformedInput(CodingErrorAction.REPORT)
-                    .onUnmappableCharacter(CodingErrorAction.REPORT);
-            CharBuffer out = CharBuffer.wrap(buffer);
-            CoderResult result = decoder.decode(ByteBuffer.wrap(utf8), out, true);
-            if (result.isError()) {
-                result.throwException();
-            }
-            decoder.flush(out);
-            return new Password(Arrays.copyOf(buffer, out.position()));
-        } catch (CharacterCodingException e) {
+            return new Password(Utf8.decode(utf8));
+        } catch (Utf8.InvalidUtf8Exception e) {
             throw new VaultCorruptedException("The stored password of entry " + entryId + " is not valid UTF-8", e);
         } finally {
             wipe(utf8);
-            Arrays.fill(buffer, '\0');
         }
     }
 
@@ -804,73 +940,6 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     }
 
     // ------------------------------------------------------------------ keyring
-
-    /** @return the decrypted keyring; the caller wipes it */
-    private byte[] openKeyring() {
-        return openKeyring(recordKey, keyringRecord);
-    }
-
-    private static byte[] openKeyring(Secret rk, byte[] sealed) {
-        byte[] keys = openRecord(rk, KEYRING_AAD, sealed, "The keyring");
-        if (keys.length % KEYRING_ENTRY_LENGTH != 0) {
-            wipe(keys);
-            throw new VaultCorruptedException("The keyring is malformed");
-        }
-        return keys;
-    }
-
-    private static Set<KeyId> keyringIdsOf(Secret rk, byte[] sealed) {
-        byte[] keys = openKeyring(rk, sealed);
-        try {
-            Set<KeyId> ids = new HashSet<>();
-            for (int offset = 0; offset < keys.length; offset += KEYRING_ENTRY_LENGTH) {
-                if (!ids.add(keyIdAt(keys, offset))) {
-                    throw new VaultCorruptedException("The keyring contains a key twice");
-                }
-            }
-            return ids;
-        } finally {
-            wipe(keys);
-        }
-    }
-
-    private static KeyId keyIdAt(byte[] keys, int offset) {
-        ByteBuffer entry = ByteBuffer.wrap(keys, offset, KEYRING_ENTRY_LENGTH);
-        byte[] salt = new byte[Token.SALT_LENGTH];
-        entry.get(salt);
-        try {
-            KdfParameters parameters = new KdfParameters(entry.getInt(), Byte.toUnsignedInt(entry.get()),
-                    Byte.toUnsignedInt(entry.get()));
-            return new KeyId(HexFormat.of().formatHex(salt), parameters);
-        } catch (IllegalArgumentException e) {
-            throw new VaultCorruptedException("The keyring contains invalid parameters", e);
-        }
-    }
-
-    private static void writeKeyringEntry(byte[] keys, int offset, Token token, Secret key) {
-        ByteBuffer.wrap(keys, offset, KEYRING_ENTRY_LENGTH)
-                .put(token.salt())
-                .putInt(token.kdf().memoryKiB())
-                .put((byte) token.kdf().iterations())
-                .put((byte) token.kdf().parallelism())
-                .put(key.bytes());
-    }
-
-    /** A copy of one key of the keyring; the caller closes it. */
-    private Secret keyringKey(KeyId id) {
-        byte[] keys = openKeyring();
-        try {
-            for (int offset = 0; offset < keys.length; offset += KEYRING_ENTRY_LENGTH) {
-                if (keyIdAt(keys, offset).equals(id)) {
-                    int start = offset + KEYRING_ENTRY_LENGTH - KeyDerivationFunction.KEY_LENGTH;
-                    return Secret.wrap(Arrays.copyOfRange(keys, start, offset + KEYRING_ENTRY_LENGTH));
-                }
-            }
-            throw new IllegalStateException("The vault has no key for this token");
-        } finally {
-            wipe(keys);
-        }
-    }
 
     /** Keys of imported tokens the entry needs: its current and previous tokens that are not the vault's own. */
     private Set<KeyId> foreignKeys(StoredEntry entry) {
@@ -1047,19 +1116,13 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             if (needed.containsAll(current)) {
                 return;
             }
-            byte[] keys = newKeyring != null ? openKeyring(recordKey, newKeyring) : openKeyring();
-            byte[] kept = new byte[keys.length];
+            byte[] keys = Keyring.open(recordKey, newKeyring != null ? newKeyring : keyringRecord);
+            byte[] kept = null;
             try {
-                int length = 0;
-                for (int offset = 0; offset < keys.length; offset += KEYRING_ENTRY_LENGTH) {
-                    if (needed.contains(keyIdAt(keys, offset))) {
-                        System.arraycopy(keys, offset, kept, length, KEYRING_ENTRY_LENGTH);
-                        length += KEYRING_ENTRY_LENGTH;
-                    }
-                }
+                kept = Keyring.retain(keys, needed);
                 Set<KeyId> ids = new HashSet<>(current);
                 ids.retainAll(needed);
-                setKeyring(RecordCipher.seal(recordKey, KEYRING_AAD, Arrays.copyOf(kept, length), random), ids);
+                setKeyring(Keyring.seal(recordKey, kept, random), ids);
             } finally {
                 wipe(keys);
                 wipe(kept);

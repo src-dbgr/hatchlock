@@ -21,7 +21,7 @@ class VaultLockTest {
         Path file = dir.resolve("vault.db");
         try (SqliteVault first = SqliteVault.open(file, new FastTestKdf(), new SecureRandom())) {
             assertNotNull(first);
-            assertThrows(VaultLock.VaultInUseException.class,
+            assertThrows(VaultInUseException.class,
                     () -> SqliteVault.open(file, new FastTestKdf(), new SecureRandom()));
         }
         // released on close
@@ -47,5 +47,22 @@ class VaultLockTest {
                 assertEquals("rwx------", PosixFilePermissions.toString(Files.getPosixFilePermissions(nested.getParent())));
             }
         }
+    }
+
+    @Test
+    void theLockFileIsDeletedOnCloseAndAStaleOneIsReused() throws Exception {
+        Path file = dir.resolve("vault.db");
+        Path lockFile = dir.resolve("vault.db.lock");
+        try (VaultLock lock = VaultLock.acquire(file)) {
+            assertTrue(Files.exists(lockFile));
+            lock.close();
+            assertFalse(Files.exists(lockFile));
+        } // a second close does nothing
+        Files.writeString(lockFile, "left behind by a crash");
+        try (VaultLock lock = VaultLock.acquire(file)) {
+            assertNotNull(lock);
+            assertThrows(VaultInUseException.class, () -> VaultLock.acquire(file));
+        }
+        assertFalse(Files.exists(lockFile));
     }
 }

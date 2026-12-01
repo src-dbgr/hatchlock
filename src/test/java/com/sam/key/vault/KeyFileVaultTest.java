@@ -106,7 +106,7 @@ class KeyFileVaultTest {
         String previous = text(vault.previousPassword(id, 0));
 
         try (KeyFile keyFile = KeyFile.generate(RANDOM)) {
-            vault.enableKeyFile(keyFile);
+            vault.enableKeyFile(keyFile, master());
             assertTrue(vault.requiresKeyFile());
             assertEquals(password, text(vault.password(id)), "same session");
             vault.lock();
@@ -117,7 +117,7 @@ class KeyFileVaultTest {
             assertEquals(password, text(reopened.password(id)));
             assertEquals(previous, text(reopened.previousPassword(id, 0)));
 
-            reopened.disableKeyFile();
+            reopened.disableKeyFile(master());
             reopened.lock();
         }
         SqliteVault plain = vault();
@@ -139,17 +139,17 @@ class KeyFileVaultTest {
         byte[] kekSalt = column("kek_salt");
 
         try (KeyFile first = KeyFile.generate(RANDOM); KeyFile second = KeyFile.generate(RANDOM)) {
-            vault.enableKeyFile(first);
+            vault.enableKeyFile(first, master());
             assertRecordsUnchanged(records, keyring);
             byte[] withFirst = column("wrapped_dk");
             assertFalse(Arrays.equals(wrapped, withFirst), "the data key is wrapped anew");
             assertArrayEquals(kekSalt, column("kek_salt"), "the master is unchanged");
 
-            vault.enableKeyFile(second);
+            vault.enableKeyFile(second, master());
             assertRecordsUnchanged(records, keyring);
             assertFalse(Arrays.equals(withFirst, column("wrapped_dk")));
 
-            vault.disableKeyFile();
+            vault.disableKeyFile(master());
             assertRecordsUnchanged(records, keyring);
             vault.lock();
         }
@@ -171,7 +171,7 @@ class KeyFileVaultTest {
             SqliteVault vault = vault();
             vault.create(master(), first);
             vault.add(new EntryDraft("a.example", "", "", ""), PasswordPolicy.DEFAULT);
-            vault.enableKeyFile(second);
+            vault.enableKeyFile(second, master());
             vault.lock();
 
             SqliteVault reopened = vault();
@@ -199,9 +199,9 @@ class KeyFileVaultTest {
     void disablingWithoutKeyFileIsRejectedAndLockWipesTheKeys() throws Exception {
         SqliteVault vault = vault();
         vault.create(master());
-        assertThrows(IllegalStateException.class, vault::disableKeyFile);
+        assertThrows(NoKeyFileException.class, () -> vault.disableKeyFile(master()));
         try (KeyFile keyFile = KeyFile.generate(RANDOM)) {
-            vault.enableKeyFile(keyFile);
+            vault.enableKeyFile(keyFile, master());
         }
         var secrets = vault.secretsForTest();
         assertEquals(3, secrets.size(), "key encryption key, data key and record key");
@@ -218,7 +218,7 @@ class KeyFileVaultTest {
         vault.add(new EntryDraft("a.example", "", "", ""), PasswordPolicy.DEFAULT);
         long before = vault.generationForTest();
         try (KeyFile keyFile = KeyFile.generate(RANDOM)) {
-            vault.enableKeyFile(keyFile);
+            vault.enableKeyFile(keyFile, master());
             assertEquals(before + 1, vault.generationForTest());
             vault.lock();
             SqliteVault reopened = vault();
@@ -235,7 +235,7 @@ class KeyFileVaultTest {
             vault.add(new EntryDraft("a.example", "", "", ""), PasswordPolicy.DEFAULT);
             byte[] oldWrapped = column("wrapped_dk");
             byte[] oldId = column("key_file_id");
-            vault.disableKeyFile(); // e.g. because the key file was lost to an attacker... then turned off
+            vault.disableKeyFile(master()); // e.g. because the key file was lost to an attacker... then turned off
             vault.lock();
             // the attacker restores the header of the time with the key file, keeping the rest
             try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + file());
@@ -249,6 +249,27 @@ class KeyFileVaultTest {
             assertThrows(VaultCorruptedException.class, () -> reopened.unlock(master(), keyFile),
                     "the manifest covers the header");
             assertTrue(reopened.secretsForTest().isEmpty());
+        }
+    }
+
+    @Test
+    void keyFileChangesNeedTheCurrentMaster() throws Exception {
+        SqliteVault vault = vault();
+        vault.create(master());
+        byte[] wrapped = column("wrapped_dk");
+        try (KeyFile keyFile = KeyFile.generate(RANDOM); Secret wrong = master("not the master passphrase")) {
+            assertThrows(WrongMasterException.class, () -> vault.enableKeyFile(keyFile, wrong));
+            assertFalse(vault.requiresKeyFile());
+            assertArrayEquals(wrapped, column("wrapped_dk"), "nothing written");
+            assertThrows(NoKeyFileException.class, () -> vault.disableKeyFile(wrong), "checked before the master");
+
+            vault.enableKeyFile(keyFile, master());
+            byte[] withKeyFile = column("wrapped_dk");
+            assertThrows(WrongMasterException.class, () -> vault.disableKeyFile(wrong));
+            assertTrue(vault.requiresKeyFile());
+            assertArrayEquals(withKeyFile, column("wrapped_dk"), "nothing written");
+            vault.disableKeyFile(master());
+            assertFalse(vault.requiresKeyFile());
         }
     }
 

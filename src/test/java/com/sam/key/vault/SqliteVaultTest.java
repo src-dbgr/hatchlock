@@ -145,7 +145,7 @@ class SqliteVaultTest {
         assertThrows(IllegalStateException.class, () -> vault.setStoredPassword(id, "pw".toCharArray()));
         assertThrows(IllegalStateException.class, () -> vault.importAll(List.of()));
         try (Secret master = master(MASTER)) {
-            assertThrows(IllegalStateException.class, () -> vault.changeMaster(master, null));
+            assertThrows(IllegalStateException.class, () -> vault.changeMaster(master, master, null));
             assertThrows(IllegalStateException.class, () -> vault.importToken(draft("a.org", ""), entry.token(), master));
         }
     }
@@ -351,7 +351,7 @@ class SqliteVaultTest {
         for (int i = 0; i < Entry.MAX_HISTORY; i++) {
             vault.rotate(imported.id(), POLICY);
         }
-        assertEquals(withKey - SqliteVault.KEYRING_ENTRY_LENGTH, keyring().length, "the key left with the last foreign token");
+        assertEquals(withKey - Keyring.ENTRY_LENGTH, keyring().length, "the key left with the last foreign token");
         vault.lock();
         try (Secret master = master(MASTER)) {
             vault.unlock(master);
@@ -446,6 +446,70 @@ class SqliteVaultTest {
     }
 
     @Test
+    void importAllNamesTheFailingItemByPositionAndLineButNeverThePassword() {
+        SqliteVault vault = createdVault();
+        List<ImportItem> items = List.of(
+                new ImportItem(draft("one.org", ""), "first-secret".toCharArray(), 2),
+                new ImportItem(draft("two.org", ""), "broken\uD800secret".toCharArray(), 7));
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> vault.importAll(items));
+        assertTrue(error.getMessage().startsWith("Item 2 (line 7): "), error.getMessage());
+        assertFalse(error.getMessage().contains("secret"), error.getMessage());
+        assertTrue(vault.entries().isEmpty());
+    }
+
+    @Test
+    void importAllSkipsOrAddsDuplicatesInTheSameTransaction() {
+        SqliteVault vault = createdVault();
+        vault.add(new EntryDraft("GitHub.com", "", "Sam", ""), POLICY);
+        List<ImportItem> items = List.of(
+                new ImportItem(new EntryDraft(" github.com ", "", "sam", ""), "a".toCharArray()),
+                new ImportItem(new EntryDraft("gitlab.com", "", "sam", ""), "b".toCharArray()),
+                new ImportItem(new EntryDraft("gitlab.com", "", "sam", ""), "c".toCharArray()));
+        ImportOutcome skipped = vault.importAll(items, DuplicateMode.SKIP);
+        assertEquals(2, skipped.imported().size(), "equal rows of one batch are no duplicates of each other");
+        assertEquals(1, skipped.duplicatesSkipped());
+        assertEquals(3, vault.entries().size());
+
+        ImportOutcome added = vault.importAll(items, DuplicateMode.ADD);
+        assertEquals(3, added.imported().size());
+        assertEquals(0, added.duplicatesSkipped());
+        assertEquals(6, vault.entries().size());
+    }
+
+    @Test
+    void duplicatesOfUsesTheImportRule() {
+        SqliteVault vault = createdVault();
+        Entry existing = vault.add(new EntryDraft("GitHub.com", "", "Sam", ""), POLICY);
+        vault.add(new EntryDraft("github.com", "", "other", ""), POLICY);
+        assertEquals(List.of(existing), vault.duplicatesOf("  github.COM ", "sAm "));
+        assertEquals(List.of(), vault.duplicatesOf("github.com", ""));
+        assertEquals(List.of(), vault.duplicatesOf("gitlab.com", "sam"));
+    }
+
+    @Test
+    void aDraftThatPassesValidationAlwaysFitsIntoItsRecord() {
+        SqliteVault vault = createdVault();
+        // the worst case: control characters (6 bytes each in JSON) up to the byte budget ...
+        String notes = "\u0001".repeat((EntryDraft.MAX_ENCODED_LENGTH - 4) / 6);
+        EntryDraft largest = new EntryDraft("ab", "", "", notes + "x".repeat((EntryDraft.MAX_ENCODED_LENGTH - 4) % 6 + 2));
+        assertEquals(EntryDraft.MAX_ENCODED_LENGTH, EntryDraft.encodedLength(largest.site(), largest.url(),
+                largest.username(), largest.notes()));
+        // ... with the longest rest of the record: a full history of tokens
+        Entry entry = vault.addStored(new EntryDraft("ab", "", "", ""), "pw".toCharArray());
+        for (int i = 0; i <= Entry.MAX_HISTORY; i++) {
+            vault.rotate(entry.id(), POLICY);
+        }
+        assertDoesNotThrow(() -> vault.update(entry.id(), largest));
+        assertEquals(largest, vault.entries().getFirst().draft());
+
+        String emoji = "\uD83D\uDE00".repeat(EntryDraft.MAX_NOTES_LENGTH / 2); // 4000 chars, 24000 bytes
+        IllegalArgumentException tooLarge = assertThrows(IllegalArgumentException.class,
+                () -> new EntryDraft("ab", "", "", emoji));
+        assertTrue(tooLarge.getMessage().contains("too large"), tooLarge.getMessage());
+        assertThrows(IllegalArgumentException.class, () -> new EntryDraft("ab", "", "", "lone \uD800 surrogate"));
+    }
+
+    @Test
     void importAllIsAllOrNothing() throws Exception {
         SqliteVault vault = createdVault();
         long generation = vault.generationForTest();
@@ -454,7 +518,7 @@ class SqliteVaultTest {
                 new ImportItem(draft("two.org", ""), new char[0]),
                 new ImportItem(draft("three.org", ""), "three".toCharArray()));
         IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> vault.importAll(invalid));
-        assertTrue(error.getMessage().contains("two.org"), error.getMessage());
+        assertTrue(error.getMessage().startsWith("Item 2: "), error.getMessage());
         assertTrue(vault.entries().isEmpty());
         assertEquals(generation, vault.generationForTest());
         assertEquals(0, count("entries"));

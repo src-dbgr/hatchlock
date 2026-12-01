@@ -1,8 +1,9 @@
 package com.sam.key.cli;
 
-import com.sam.key.vault.SwitchableVault;
 import com.sam.key.vault.VaultDirectory;
-import com.sam.key.vault.VaultLock;
+import com.sam.key.vault.VaultExistsException;
+import com.sam.key.vault.VaultInUseException;
+import com.sam.key.vault.VaultNotFoundException;
 import com.sam.key.vault.VaultStorageException;
 
 import java.nio.file.Path;
@@ -23,8 +24,6 @@ import java.util.NoSuchElementException;
  */
 public final class VaultsCli {
 
-    /** Default folder for backups, inside the vault folder (same as the browser app). */
-    public static final String BACKUP_FOLDER = "backups";
 
     private final Terminal terminal;
     private final VaultDirectory directory;
@@ -54,15 +53,15 @@ public final class VaultsCli {
                 }
                 case "backup" -> {
                     requireArguments(words, 2, 3, "spm vaults backup <name> [<folder>]");
-                    backup(words.get(1), words.size() == 3 ? Path.of(words.get(2)) : directory.path().resolve(BACKUP_FOLDER));
+                    backup(words.get(1), words.size() == 3 ? Path.of(words.get(2)) : directory.backupFolder());
                 }
                 default -> throw new IllegalArgumentException(
                         "Usage: spm vaults [rename <from> <to> | delete <name> | backup <name> [<folder>]]");
             }
             return VaultCli.OK;
-        } catch (VaultLock.VaultInUseException e) {
+        } catch (VaultInUseException e) {
             terminal.error("The vault is open in another instance (browser app or command line). Quit it first.");
-        } catch (SwitchableVault.VaultExistsException | NoSuchElementException | IllegalArgumentException e) {
+        } catch (VaultExistsException | NoSuchElementException | IllegalArgumentException e) {
             terminal.error(e.getMessage());
         } catch (VaultStorageException e) {
             terminal.error("The vault file could not be changed: " + e.getMessage());
@@ -95,9 +94,9 @@ public final class VaultsCli {
     private void delete(String name, boolean yes) {
         VaultDirectory.requireValidName(name);
         if (!directory.exists(name)) {
-            throw new NoSuchElementException("There is no vault named " + name);
+            throw new VaultNotFoundException(name);
         }
-        terminal.warning("This moves the vault \"" + name + "\" into the trash folder " + directory.path().resolve(".trash")
+        terminal.warning("This moves the vault \"" + name + "\" into the trash folder " + directory.trashFolder()
                 + ". It can be moved back from there; nothing is erased.");
         if (!yes && !terminal.readLine("Type the vault name (" + name + ") to delete it:").equals(name)) {
             terminal.info("Nothing changed.");

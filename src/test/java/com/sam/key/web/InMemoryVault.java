@@ -8,7 +8,11 @@ import com.sam.key.crypto.Secret;
 import com.sam.key.password.Password;
 import com.sam.key.password.PasswordPolicy;
 import com.sam.key.token.Token;
+import com.sam.key.vault.AccountKey;
+import com.sam.key.vault.DuplicateMode;
 import com.sam.key.vault.Entry;
+import com.sam.key.vault.ImportOutcome;
+import com.sam.key.vault.NoKeyFileException;
 import com.sam.key.vault.EntryDraft;
 import com.sam.key.vault.ImportItem;
 import com.sam.key.vault.KeyFileRequiredException;
@@ -90,18 +94,26 @@ final class InMemoryVault implements VaultService {
     }
 
     @Override
-    public synchronized void enableKeyFile(KeyFile keyFile) {
+    public synchronized void enableKeyFile(KeyFile keyFile, Secret currentMaster) throws WrongMasterException {
         requireUnlocked();
+        requireMaster(currentMaster);
         keyFileId = keyFile.id();
     }
 
     @Override
-    public synchronized void disableKeyFile() {
+    public synchronized void disableKeyFile(Secret currentMaster) throws WrongMasterException {
         requireUnlocked();
         if (keyFileId == null) {
-            throw new IllegalStateException("The vault has no key file");
+            throw new NoKeyFileException();
         }
+        requireMaster(currentMaster);
         keyFileId = null;
+    }
+
+    private void requireMaster(Secret master) throws WrongMasterException {
+        if (!Arrays.equals(masterBytes, master.bytes())) {
+            throw new WrongMasterException();
+        }
     }
 
     @Override
@@ -177,8 +189,15 @@ final class InMemoryVault implements VaultService {
     // not used by the web layer yet
 
     @Override
-    public void changeMaster(Secret newMaster, KeyFile keyFile) {
+    public void changeMaster(Secret currentMaster, Secret newMaster, KeyFile keyFile) {
         throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public synchronized List<Entry> duplicatesOf(String site, String username) {
+        requireUnlocked();
+        AccountKey account = AccountKey.of(site, username);
+        return entries.values().stream().filter(e -> AccountKey.of(e.draft()).equals(account)).toList();
     }
 
     @Override
@@ -187,7 +206,7 @@ final class InMemoryVault implements VaultService {
     }
 
     @Override
-    public List<Entry> importAll(List<ImportItem> items) {
+    public ImportOutcome importAll(List<ImportItem> items, DuplicateMode mode) {
         throw new UnsupportedOperationException();
     }
 

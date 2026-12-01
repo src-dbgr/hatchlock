@@ -1,28 +1,26 @@
 package com.sam.key.importer;
 
-import java.nio.ByteBuffer;
-import java.nio.CharBuffer;
-import java.nio.charset.CharsetDecoder;
-import java.nio.charset.CoderResult;
-import java.nio.charset.CodingErrorAction;
+import com.sam.key.crypto.Utf8;
+
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 
-import static java.nio.charset.StandardCharsets.UTF_8;
-
 /**
  * RFC 4180 CSV parser for UTF-8 input (with or without byte order mark) that never
  * creates a {@link String} from a field.
  * <p>
- * Supported: quoted fields containing commas, line breaks and doubled quotes; CRLF, LF
+ * Supported: quoted fields containing delimiters, line breaks and doubled quotes; CRLF, LF
  * (and lone CR) line endings; empty fields; a trailing line break or none. Blank lines
- * are skipped. As a tolerance, a quote inside an unquoted field is kept literally.
+ * are skipped. As a tolerance, a quote inside an unquoted field is kept literally. The
+ * delimiter is a comma, or a semicolon if the header line has more semicolons than commas
+ * (spreadsheets saved in locales with a decimal comma).
  * <p>
- * Malformed input (an unterminated quoted field, a character other than a comma or
- * line break after a closing quote, invalid UTF-8) and inputs over the limits raise an
+ * Malformed input (an unterminated quoted field, a character other than the delimiter or a
+ * line break after a closing quote, invalid UTF-8) and inputs over the limits (size, rows,
+ * {@value #MAX_FIELDS} fields per row, field and row length) raise an
  * {@link IllegalArgumentException} naming the line. The message never contains field
  * contents, and nothing is returned in that case: rows parsed so far are wiped.
  * <p>
@@ -34,6 +32,10 @@ public final class CsvReader implements AutoCloseable {
     public static final int MAX_INPUT_BYTES = 5 * 1024 * 1024;
     public static final int MAX_ROWS = 50_000;
     public static final int MAX_FIELD_CHARS = 64 * 1024;
+    /** Fields per row; no supported export has more than about a dozen columns. */
+    public static final int MAX_FIELDS = 64;
+    /** Characters of one record (all its fields), which may span several physical lines. */
+    public static final int MAX_RECORD_CHARS = 128 * 1024;
 
     private final List<CsvRow> rows;
 
@@ -48,10 +50,14 @@ public final class CsvReader implements AutoCloseable {
             throw new IllegalArgumentException("CSV file is larger than " + MAX_INPUT_BYTES / (1024 * 1024) + " MiB");
         }
         int offset = hasBom(utf8) ? 3 : 0;
-        char[] text = new char[utf8.length - offset]; // UTF-8 never yields more chars than bytes
+        char[] text;
         try {
-            int length = decodeUtf8(utf8, offset, text);
-            return new CsvReader(new Parser(text, length).parse());
+            text = Utf8.decode(utf8, offset, utf8.length - offset);
+        } catch (Utf8.InvalidUtf8Exception e) {
+            throw new IllegalArgumentException("CSV file is not valid UTF-8 (line " + lineAt(utf8, offset + e.offset()) + ")");
+        }
+        try {
+            return new CsvReader(new Parser(text, text.length, delimiterOf(text)).parse());
         } finally {
             Arrays.fill(text, '\0');
         }
@@ -72,27 +78,37 @@ public final class CsvReader implements AutoCloseable {
         return bytes.length >= 3 && (bytes[0] & 0xFF) == 0xEF && (bytes[1] & 0xFF) == 0xBB && (bytes[2] & 0xFF) == 0xBF;
     }
 
-    private static int decodeUtf8(byte[] in, int offset, char[] out) {
-        CharsetDecoder decoder = UTF_8.newDecoder()
-                .onMalformedInput(CodingErrorAction.REPORT)
-                .onUnmappableCharacter(CodingErrorAction.REPORT);
-        CharBuffer chars = CharBuffer.wrap(out);
-        CoderResult result = decoder.decode(ByteBuffer.wrap(in, offset, in.length - offset), chars, true);
-        if (result.isError()) {
-            throw new IllegalArgumentException("CSV file is not valid UTF-8 (line " + lineAt(out, chars.position()) + ")");
-        }
-        decoder.flush(chars);
-        return chars.position();
-    }
-
-    private static int lineAt(char[] text, int end) {
+    /** Line breaks are ASCII, so counting them in the bytes gives the line of a byte offset. */
+    private static int lineAt(byte[] utf8, int end) {
         int line = 1;
         for (int i = 0; i < end; i++) {
-            if (text[i] == '\n') {
+            if (utf8[i] == '\n') {
                 line++;
             }
         }
         return line;
+    }
+
+    /**
+     * The delimiter, taken from the header line: a semicolon if it has more semicolons than
+     * commas outside quotes (spreadsheets in locales with a decimal comma), else a comma.
+     */
+    static char delimiterOf(char[] text) {
+        int commas = 0;
+        int semicolons = 0;
+        boolean quoted = false;
+        for (char c : text) {
+            if (c == '"') {
+                quoted = !quoted;
+            } else if (!quoted && (c == '\n' || c == '\r')) {
+                break;
+            } else if (!quoted && c == ',') {
+                commas++;
+            } else if (!quoted && c == ';') {
+                semicolons++;
+            }
+        }
+        return semicolons > commas ? ';' : ',';
     }
 
     private enum State { FIELD_START, UNQUOTED, QUOTED, AFTER_QUOTE }
@@ -102,6 +118,8 @@ public final class CsvReader implements AutoCloseable {
 
         private final char[] text;
         private final int length;
+        private final char delimiter;
+        private int recordChars = 0;
         // fixed size: the field limit means it never grows, so no stale copies are left behind
         private final char[] field = new char[MAX_FIELD_CHARS];
         private int fieldLength = 0;
@@ -113,9 +131,10 @@ public final class CsvReader implements AutoCloseable {
         private int recordLine = 1;
         private int quoteLine = 1;
 
-        Parser(char[] text, int length) {
+        Parser(char[] text, int length, char delimiter) {
             this.text = text;
             this.length = length;
+            this.delimiter = delimiter;
         }
 
         List<CsvRow> parse() {
@@ -142,7 +161,7 @@ public final class CsvReader implements AutoCloseable {
                             fieldQuoted = true;
                             quoteLine = line;
                             i++;
-                        } else if (c == ',') {
+                        } else if (c == delimiter) {
                             endField();
                             i++;
                         } else if (c == '\n' || c == '\r') {
@@ -169,7 +188,7 @@ public final class CsvReader implements AutoCloseable {
                         }
                     }
                     case AFTER_QUOTE -> {
-                        if (c == ',') {
+                        if (c == delimiter) {
                             endField();
                             i++;
                         } else if (c == '\n' || c == '\r') {
@@ -193,10 +212,19 @@ public final class CsvReader implements AutoCloseable {
                 throw new IllegalArgumentException(
                         "Field on line " + line + " is longer than " + MAX_FIELD_CHARS + " characters");
             }
+            if (recordChars == MAX_RECORD_CHARS) {
+                throw new IllegalArgumentException(
+                        "Row starting on line " + recordLine + " is longer than " + MAX_RECORD_CHARS + " characters");
+            }
             field[fieldLength++] = c;
+            recordChars++;
         }
 
         private void endField() {
+            if (fields.size() == MAX_FIELDS) {
+                throw new IllegalArgumentException(
+                        "Row starting on line " + recordLine + " has more than " + MAX_FIELDS + " fields");
+            }
             fields.add(Arrays.copyOf(field, fieldLength));
             Arrays.fill(field, 0, fieldLength, '\0');
             fieldLength = 0;
@@ -226,6 +254,7 @@ public final class CsvReader implements AutoCloseable {
             }
             rows.add(new CsvRow(recordLine, fields.toArray(char[][]::new)));
             fields.clear(); // the arrays now belong to the row
+            recordChars = 0;
         }
     }
 }

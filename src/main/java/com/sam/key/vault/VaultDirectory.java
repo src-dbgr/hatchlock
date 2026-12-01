@@ -12,26 +12,31 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.NoSuchElementException;
 import java.util.regex.Pattern;
 
 /**
- * The folder that holds the vaults: one file {@code <name>.db} per vault.
+ * The folder that holds the vaults: one file {@code <name>.db} per vault, plus
+ * {@code <name>.db.lock} while a vault is open (see {@link VaultLock}; never listed as a
+ * vault), the trash folder {@value #TRASH} and the default backup folder {@value #BACKUP_FOLDER}.
  * <p>
  * Names are restricted to {@code a-z 0-9 - _} (1-40 characters), so a name can never
  * become a path ("..", "/", drive letters) or clash with case-insensitive file systems.
  * <p>
- * {@link #rename}, {@link #delete} and {@link #backup} manage vault files. Renaming and
- * deleting take the vault's lock (see {@link VaultLock}) while they move the file, so they
- * fail with {@link VaultLock.VaultInUseException} for a vault that is open anywhere,
- * including in this process ({@link SwitchableVault} handles its current vault itself).
- * Deleting never destroys data: the file is moved to {@code .trash/}.
+ * {@link #rename}, {@link #delete} and {@link #backup} manage vault files that are not open
+ * in this process. Renaming and deleting take the vault's lock while they move the file, so
+ * they fail with {@link VaultInUseException} for a vault that is open in any instance,
+ * including this one: {@link SwitchableVault} renames its current vault itself (with the
+ * lock it holds) and refuses to delete it. A backup takes no lock and works on an open
+ * vault. Deleting never destroys data: the file is moved to {@value #TRASH}.
  */
 public final class VaultDirectory {
 
     public static final String DEFAULT_NAME = "vault";
     static final String SUFFIX = ".db";
-    static final String TRASH = ".trash";
+    /** Folder inside the vault directory that receives deleted vaults. */
+    public static final String TRASH = ".trash";
+    /** Default folder inside the vault directory for backups (web app and command line). */
+    public static final String BACKUP_FOLDER = "backups";
     private static final Pattern NAME = Pattern.compile("[a-z0-9][a-z0-9_-]{0,39}");
     private static final DateTimeFormatter TIMESTAMP = DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'")
             .withZone(ZoneOffset.UTC);
@@ -52,6 +57,25 @@ public final class VaultDirectory {
         return directory;
     }
 
+    /** {@code <directory>/backups}, where backups go unless the user chooses another folder. */
+    public Path backupFolder() {
+        return directory.resolve(BACKUP_FOLDER);
+    }
+
+    /** {@code <directory>/.trash}, where {@link #delete} moves vaults. */
+    public Path trashFolder() {
+        return directory.resolve(TRASH);
+    }
+
+    /**
+     * @throws VaultNotFoundException if there is no vault with this name
+     */
+    public void requireExists(String name) {
+        if (!exists(name)) {
+            throw new VaultNotFoundException(name);
+        }
+    }
+
     /**
      * @throws IllegalArgumentException if the name is not allowed
      */
@@ -70,7 +94,10 @@ public final class VaultDirectory {
         return Files.isRegularFile(fileOf(name));
     }
 
-    /** Names of all vault files in the directory, sorted. Files with other names are ignored. */
+    /**
+     * Names of all vault files in the directory, sorted. Files with other names (lock files,
+     * journals, anything else) and folders are ignored.
+     */
     public List<String> names() {
         List<String> names = new ArrayList<>();
         if (!Files.isDirectory(directory)) {
@@ -94,26 +121,45 @@ public final class VaultDirectory {
     /**
      * Renames a vault that is not open anywhere (atomic move of {@code <from>.db}).
      *
-     * @throws NoSuchElementException               if {@code from} does not exist
-     * @throws SwitchableVault.VaultExistsException if {@code to} exists already
-     * @throws VaultLock.VaultInUseException        if either name is open in an instance
-     * @throws IllegalArgumentException             if a name is invalid or both are the same
+     * @throws VaultNotFoundException   if {@code from} does not exist
+     * @throws VaultExistsException     if {@code to} exists already
+     * @throws VaultInUseException      if either name is open in an instance
+     * @throws IllegalArgumentException if a name is invalid or both are the same
      */
     public void rename(String from, String to) {
-        if (!exists(from)) { // checked before taking the lock, which would create a lock file
-            throw new NoSuchElementException("There is no vault named " + from);
+        if (requireValidName(to).equals(from)) {
+            throw new IllegalArgumentException("The new name is the old name");
         }
-        try (VaultLock fromLock = VaultLock.acquire(fileOf(from))) {
-            renameLocked(from, to, fromLock).close();
+        requireExists(from); // checked before taking the lock
+        try (VaultLock toLock = lockNewName(to);
+             VaultLock fromLock = VaultLock.acquire(fileOf(from))) {
+            renameLocked(from, to, fromLock, toLock);
         }
     }
 
     /**
-     * Renames a vault whose lock the caller holds. On success the lock file of {@code from}
-     * is deleted (the caller still closes {@code fromLock}) and the lock of {@code to} is
-     * returned, held; on failure nothing has changed.
+     * Takes the lock of a name that a vault is about to get, so that nobody creates or opens
+     * it meanwhile, and checks that no vault has it. Nothing else changes, so a caller can do
+     * this before anything it would have to undo.
+     *
+     * @throws VaultInUseException if another instance holds the name
+     * @throws VaultExistsException if a vault with this name exists
      */
-    VaultLock renameLocked(String from, String to, VaultLock fromLock) {
+    VaultLock lockNewName(String name) {
+        VaultLock lock = VaultLock.acquire(fileOf(name));
+        if (exists(name)) {
+            lock.close();
+            throw new VaultExistsException(name);
+        }
+        return lock;
+    }
+
+    /**
+     * Renames a vault while the caller holds both locks (the one of {@code to} from
+     * {@link #lockNewName}). On success the lock file of {@code from} is deleted; the caller
+     * still closes both locks. On failure nothing has changed.
+     */
+    void renameLocked(String from, String to, VaultLock fromLock, VaultLock toLock) {
         requireValidName(from);
         requireValidName(to);
         if (from.equals(to)) {
@@ -121,30 +167,19 @@ public final class VaultDirectory {
         }
         Path source = fileOf(from);
         if (!Files.isRegularFile(source)) {
-            throw new NoSuchElementException("There is no vault named " + from);
+            throw new VaultNotFoundException(from);
         }
         Path target = fileOf(to);
-        VaultLock toLock = VaultLock.acquire(target); // nobody may create or open "to" meanwhile
-        boolean done = false;
+        if (Files.exists(target)) {
+            throw new VaultExistsException(to);
+        }
+        requireNoHotJournal(source);
         try {
-            if (Files.exists(target)) {
-                throw new SwitchableVault.VaultExistsException(to);
-            }
-            requireNoHotJournal(source);
             Files.move(source, target, StandardCopyOption.ATOMIC_MOVE);
-            fromLock.deleteLockFile();
-            done = true;
-            return toLock;
         } catch (IOException e) {
             throw new VaultStorageException("Cannot rename the vault " + from + " to " + to + ": " + e.getMessage(), e);
-        } finally {
-            if (!done) {
-                if (!Files.exists(target)) {
-                    toLock.deleteLockFile();
-                }
-                toLock.close();
-            }
         }
+        fromLock.deleteLockFile();
     }
 
     /**
@@ -153,20 +188,16 @@ public final class VaultDirectory {
      * there with {@code --vault <file>} or moved back.
      *
      * @return the file in the trash
-     * @throws NoSuchElementException        if there is no such vault
-     * @throws VaultLock.VaultInUseException if the vault is open in an instance
+     * @throws VaultNotFoundException if there is no such vault
+     * @throws VaultInUseException    if the vault is open in an instance
      */
     public Path delete(String name) {
         Path source = fileOf(name);
-        if (!Files.isRegularFile(source)) {
-            throw new NoSuchElementException("There is no vault named " + name);
-        }
+        requireExists(name);
         try (VaultLock lock = VaultLock.acquire(source)) {
-            if (!Files.isRegularFile(source)) {
-                throw new NoSuchElementException("There is no vault named " + name);
-            }
+            requireExists(name);
             requireNoHotJournal(source);
-            Path trash = directory.resolve(TRASH);
+            Path trash = trashFolder();
             createPrivateDirectory(trash);
             String stamp = TIMESTAMP.format(clock.instant());
             for (int attempt = 1; ; attempt++) {
@@ -190,14 +221,12 @@ public final class VaultDirectory {
      * passphrase (and key file) the vault had at the time of the backup.
      *
      * @return the backup file
-     * @throws NoSuchElementException   if there is no such vault
+     * @throws VaultNotFoundException   if there is no such vault
      * @throws IllegalArgumentException if a backup with that name exists already
      */
     public Path backup(String name, Path targetDirectory) {
         Path source = fileOf(name);
-        if (!Files.isRegularFile(source)) {
-            throw new NoSuchElementException("There is no vault named " + name);
-        }
+        requireExists(name);
         Path folder = targetDirectory.toAbsolutePath().normalize();
         try {
             createPrivateDirectory(folder);
