@@ -17,20 +17,21 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 
-import static java.nio.charset.StandardCharsets.US_ASCII;
-
 /**
  * Local web server for the frontend and the API: loopback only, random port, a small
  * fixed thread pool (the vault itself is synchronized), bounded request time.
  * <ul>
  *   <li><b>Guard:</b> every request passes {@link RequestGuard} first.</li>
- *   <li><b>Rate limit:</b> requests without a valid session token (rejected ones, static
- *       files, the instance challenge) pass a {@link RateLimiter}; beyond it they are dropped
- *       without any work. Rejected requests are answered without reading their body.</li>
+ *   <li><b>Rate limit:</b> requests without a valid session token pass a {@link RateLimiter}:
+ *       rejected ones one bucket, static files and the instance challenge another, so a flood
+ *       of rejected requests never blocks a page load or a second start. Beyond the rate a
+ *       request gets {@code 429} without any work. Rejected requests are answered without
+ *       reading their body.</li>
  *   <li><b>Auto-lock:</b> the vault locks itself after a period without API requests.</li>
  *   <li><b>Memory budget:</b> under the non-collecting Epsilon GC the heap only grows. When
  *       85 % are used, the vault is locked and the server shuts down instead of running
- *       into an OutOfMemoryError in the middle of an operation.</li>
+ *       into an OutOfMemoryError in the middle of an operation. The heap is checked after
+ *       every request (rejected and rate-limited ones included) and once a second.</li>
  * </ul>
  */
 public final class WebServer implements AutoCloseable {
@@ -39,7 +40,10 @@ public final class WebServer implements AutoCloseable {
     static final int THREADS = 4;
     static final double MEMORY_BUDGET = 0.85;
     static final String STATIC_ROOT = "/web";
-    /** Requests without a valid token: burst (a page load fetches about ten files) and rate per second. */
+    /**
+     * Each of the two buckets for requests without a valid token (rejected ones; static files
+     * and the instance challenge): burst (a page load fetches about ten files) and rate per second.
+     */
     static final int UNAUTHENTICATED_BURST = 64;
     static final int UNAUTHENTICATED_PER_SECOND = 16;
     /** Request header of the instance challenge (docs/API.md, {@code POST /api/instance}). */
@@ -51,7 +55,9 @@ public final class WebServer implements AutoCloseable {
         // number of parallel connections and headers is bounded. The server itself never
         // drains an unread request body: our handlers read what they accept, and a request
         // that is answered early is closed (see Http.endRequestBody).
+        // A client that does not read its response is disconnected as well.
         System.setProperty("sun.net.httpserver.maxReqTime", System.getProperty("sun.net.httpserver.maxReqTime", "10"));
+        System.setProperty("sun.net.httpserver.maxRspTime", System.getProperty("sun.net.httpserver.maxRspTime", "10"));
         System.setProperty("jdk.httpserver.maxConnections", System.getProperty("jdk.httpserver.maxConnections", "32"));
         System.setProperty("sun.net.httpserver.maxReqHeaders", System.getProperty("sun.net.httpserver.maxReqHeaders", "50"));
         System.setProperty("sun.net.httpserver.drainAmount", System.getProperty("sun.net.httpserver.drainAmount", "0"));
@@ -70,7 +76,10 @@ public final class WebServer implements AutoCloseable {
     private final BooleanSupplier memoryBudgetExceeded;
     /** {@link System#nanoTime()}; replaceable in tests */
     private final LongSupplier nanoClock;
-    private final RateLimiter unauthenticated;
+    /** Requests the guard rejects. */
+    private final RateLimiter rejected;
+    /** Static files and the instance challenge: never drained by rejected requests. */
+    private final RateLimiter publicRequests;
     private final CountDownLatch stopped = new CountDownLatch(1);
 
     private volatile long lastActivityNanos;
@@ -83,7 +92,8 @@ public final class WebServer implements AutoCloseable {
         this.memoryBudgetExceeded = memoryBudgetExceeded;
         this.nanoClock = nanoClock;
         this.lastActivityNanos = nanoClock.getAsLong();
-        this.unauthenticated = new RateLimiter(UNAUTHENTICATED_BURST, UNAUTHENTICATED_PER_SECOND, nanoClock);
+        this.rejected = new RateLimiter(UNAUTHENTICATED_BURST, UNAUTHENTICATED_PER_SECOND, nanoClock);
+        this.publicRequests = new RateLimiter(UNAUTHENTICATED_BURST, UNAUTHENTICATED_PER_SECOND, nanoClock);
         this.idleLockSeconds = idleLockSeconds;
         this.server = HttpServer.create(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 0);
         this.token = new SessionToken(random);
@@ -130,7 +140,12 @@ public final class WebServer implements AutoCloseable {
                 memoryBudgetExceeded, nanoClock);
         webServer.server.start();
         long checkSeconds = Math.max(1, Math.min(5, idleLockSeconds));
-        webServer.scheduler.scheduleAtFixedRate(webServer::lockIfIdle, checkSeconds, checkSeconds, TimeUnit.SECONDS);
+        webServer.scheduler.scheduleAtFixedRate(() -> webServer.runMaintenance(webServer::lockIfIdle),
+                checkSeconds, checkSeconds, TimeUnit.SECONDS);
+        // Also without requests that reach dispatch: rejected ones and connections the JDK
+        // server closes by itself allocate memory as well.
+        webServer.scheduler.scheduleAtFixedRate(() -> webServer.runMaintenance(webServer::stopIfMemoryBudgetExceeded),
+                1, 1, TimeUnit.SECONDS);
         return webServer;
     }
 
@@ -158,19 +173,23 @@ public final class WebServer implements AutoCloseable {
         String path = exchange.getRequestURI().getRawPath();
         RequestGuard.Verdict verdict = guard.check(exchange.getRequestMethod(), path,
                 headers.getFirst("Host"), headers.getFirst("Origin"), headers.getFirst("Authorization"));
-        if (verdict != RequestGuard.Verdict.AUTHENTICATED && !unauthenticated.tryAcquire()) {
-            exchange.close(); // beyond the rate: closes the connection, no answer, no work
-            return;
-        }
-        if (verdict == RequestGuard.Verdict.FORBIDDEN) {
-            Http.reject(exchange);
-            return;
-        }
         try {
+            if (verdict == RequestGuard.Verdict.FORBIDDEN) {
+                if (rejected.tryAcquire()) {
+                    Http.reject(exchange);
+                } else {
+                    Http.tooManyRequests(exchange); // beyond the rate: no work
+                }
+                return;
+            }
+            if (verdict == RequestGuard.Verdict.PUBLIC && !publicRequests.tryAcquire()) {
+                Http.tooManyRequests(exchange);
+                return;
+            }
             dispatch(exchange, path, verdict);
         } finally {
-            // Every handled request counts, since under the Epsilon GC nothing is ever freed.
-            // Stop before the next operation could run out of memory.
+            // Every request counts, rejected ones included, since under the Epsilon GC nothing
+            // is ever freed. Stop before the next operation could run out of memory.
             stopIfMemoryBudgetExceeded();
         }
     }
@@ -194,9 +213,14 @@ public final class WebServer implements AutoCloseable {
         api.handle(exchange);
     }
 
+    /** Answer to the instance challenge: the proof and the name of the open vault. */
+    record InstanceProof(String proof, String vault) {
+    }
+
     /**
      * {@code POST /api/instance} with a random nonce in {@value #NONCE_HEADER}: proves that
-     * this server knows the session token, without sending it (see {@link InstanceFile}).
+     * this server knows the session token, without sending it, and names the open vault, so
+     * that a second start never needs to send the token at all (see {@link InstanceFile}).
      */
     private void answerInstanceChallenge(HttpExchange exchange) throws IOException {
         if (!exchange.getRequestMethod().equals("POST")) {
@@ -208,7 +232,7 @@ public final class WebServer implements AutoCloseable {
             Http.sendError(exchange, 400, "Invalid nonce");
             return;
         }
-        Http.sendPublic(exchange, 200, "text/plain; charset=utf-8", token.proof(nonce).getBytes(US_ASCII));
+        Http.sendJson(exchange, 200, new InstanceProof(token.proof(nonce), api.currentVaultName()));
     }
 
     /** Locks the vault if no API request came for {@code idleLockSeconds}; runs periodically. */
@@ -219,7 +243,27 @@ public final class WebServer implements AutoCloseable {
         }
     }
 
-    private void stopIfMemoryBudgetExceeded() {
+    /**
+     * Runs a periodic task so that a failure never ends it: a scheduled task that throws is
+     * never run again, which would leave the vault unlocked for good. An exception is logged
+     * and the task keeps running; an {@link Error} (OutOfMemoryError above all) locks the vault
+     * and stops the server.
+     */
+    void runMaintenance(Runnable task) {
+        try {
+            task.run();
+        } catch (Exception e) {
+            System.err.println("Maintenance task failed (" + e.getClass().getSimpleName() + "), retrying.");
+        } catch (Throwable e) {
+            try {
+                System.err.println("Fatal error (" + e.getClass().getSimpleName() + "): vault locked, shutting down.");
+            } finally {
+                close();
+            }
+        }
+    }
+
+    void stopIfMemoryBudgetExceeded() {
         if (!shuttingDown && memoryBudgetExceeded.getAsBoolean()) {
             vault.lock();
             System.err.println("Memory budget reached: vault locked, shutting down. Please restart the app.");
@@ -247,10 +291,13 @@ public final class WebServer implements AutoCloseable {
     @Override
     public void close() {
         shuttingDown = true;
-        vault.lock();
-        server.stop(0);
-        executor.shutdownNow();
-        scheduler.shutdownNow();
-        stopped.countDown();
+        try {
+            vault.lock();
+        } finally {
+            server.stop(0);
+            executor.shutdownNow();
+            scheduler.shutdownNow();
+            stopped.countDown();
+        }
     }
 }

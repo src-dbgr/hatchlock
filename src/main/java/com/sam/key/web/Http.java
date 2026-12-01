@@ -193,6 +193,20 @@ final class Http {
     }
 
     /**
+     * Answers a request beyond the rate limit: {@code 429} without a body and with
+     * {@code Connection: close}; nothing of the request is read. The answer matters: an
+     * exchange closed without one closes its connection behind the JDK server's back, which
+     * then keeps counting it against {@code jdk.httpserver.maxConnections} for good.
+     */
+    static void tooManyRequests(HttpExchange exchange) throws IOException {
+        Headers headers = exchange.getResponseHeaders();
+        securityHeaders(headers);
+        headers.set("Connection", "close");
+        exchange.sendResponseHeaders(429, -1);
+        exchange.close();
+    }
+
+    /**
      * Runs before every response. If the handler has not read the request body to its end
      * (an early answer such as 413, 415 or 423), the response carries
      * {@code Connection: close}, so the client never sends its next request into the unread

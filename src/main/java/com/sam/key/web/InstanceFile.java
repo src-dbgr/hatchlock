@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.sam.key.vault.VaultDirectory;
 import com.sam.key.vault.VaultInUseException;
 import com.sam.key.vault.VaultLock;
+import com.sam.key.vault.VaultStorageException;
 
 import java.io.IOException;
 import java.net.URI;
@@ -53,9 +54,10 @@ import static java.nio.charset.StandardCharsets.US_ASCII;
  * (lock file {@code .instance.lock}) for its whole life; the operating system releases it
  * when the process ends, also after a crash. A file whose lock is free is stale, whatever
  * listens on its port: after a crash another local user could bind the old port. And even
- * with the lock held, the token is never sent to the port before the server there has proved
- * that it knows it: a challenge with a random nonce, answered with
- * {@code HMAC-SHA-256(token, nonce)} ({@code POST /api/instance}).
+ * with the lock held, the token is never sent to the port at all: the server there proves that
+ * it knows it by answering a challenge with a random nonce with
+ * {@code HMAC-SHA-256(token, nonce)} ({@code POST /api/instance}), which also names its open
+ * vault.
  */
 public final class InstanceFile implements AutoCloseable {
 
@@ -76,11 +78,19 @@ public final class InstanceFile implements AutoCloseable {
         this.lock = lock;
     }
 
+    /** Another instance holds the folder's instance lock (two starts raced, the other one won). */
+    public static final class AlreadyRunningException extends IOException {
+        AlreadyRunningException(Throwable cause) {
+            super("another instance runs for this folder", cause);
+        }
+    }
+
     /**
      * Writes the file for a running server, replacing a stale one.
      *
      * @return the file, which {@link #close()} deletes again
-     * @throws IOException if it cannot be written, or another instance holds the folder
+     * @throws AlreadyRunningException if another instance holds the folder
+     * @throws IOException if it cannot be written
      */
     public static InstanceFile publish(Path directory, WebServer server) throws IOException {
         return publish(directory, server.port(), server.sessionToken());
@@ -91,7 +101,9 @@ public final class InstanceFile implements AutoCloseable {
         try {
             lock = VaultLock.acquire(directory.resolve(NAME));
         } catch (VaultInUseException e) {
-            throw new IOException("another instance runs for this folder", e);
+            throw new AlreadyRunningException(e);
+        } catch (VaultStorageException e) {
+            throw new IOException(e.getMessage(), e);
         }
         byte[] content = ("port=" + port + "\ntoken=" + token + "\n").getBytes(US_ASCII);
         Path file = directory.resolve(NAME);
@@ -128,11 +140,11 @@ public final class InstanceFile implements AutoCloseable {
             return Optional.empty(); // no instance (or it crashed): whatever is on that port is not ours
         }
         Optional<Address> address = read(file);
-        if (address.isEmpty() || !provesToken(address.get())) {
+        if (address.isEmpty()) {
             return Optional.empty();
         }
-        return Optional.of(new Running(address.get().origin() + "/#token=" + address.get().token(),
-                currentVault(address.get()).orElse(null)));
+        return challenge(address.get()).map(vaultName ->
+                new Running(address.get().origin() + "/#token=" + address.get().token(), vaultName.orElse(null)));
     }
 
     /**
@@ -212,8 +224,14 @@ public final class InstanceFile implements AutoCloseable {
                 .lookupPrincipalByName(System.getProperty("user.name"));
     }
 
-    /** The server on the port answers the challenge with HMAC-SHA-256(token, nonce). */
-    private static boolean provesToken(Address address) {
+    /**
+     * Sends the challenge: the server on the port must answer with HMAC-SHA-256(token, nonce).
+     * The token itself is never sent.
+     *
+     * @return empty if the server did not prove the token; otherwise the vault it names, empty
+     *         if that is not a valid vault name (it is printed)
+     */
+    private static Optional<Optional<String>> challenge(Address address) {
         String nonce = SessionToken.randomValue(NONCES);
         try (HttpClient client = client()) {
             HttpRequest request = HttpRequest.newBuilder(URI.create(address.origin() + RequestGuard.INSTANCE_PATH))
@@ -222,36 +240,31 @@ public final class InstanceFile implements AutoCloseable {
                     .timeout(TIMEOUT)
                     .build();
             HttpResponse<byte[]> response = client.send(request, HttpResponse.BodyHandlers.ofByteArray());
-            byte[] expected = SessionToken.proof(address.token(), nonce).getBytes(US_ASCII);
-            return response.statusCode() == 200 && MessageDigest.isEqual(response.body(), expected);
-        } catch (IOException | IllegalArgumentException e) {
-            return false; // nobody listens there any more, or not one of ours
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            return false;
-        }
-    }
-
-    /** The current vault of a server that has proved itself, if it names a valid vault. */
-    private static Optional<String> currentVault(Address address) {
-        try (HttpClient client = client()) {
-            HttpRequest request = HttpRequest.newBuilder(URI.create(address.origin() + "/api/state"))
-                    .header("Authorization", "Bearer " + address.token())
-                    .timeout(TIMEOUT)
-                    .build();
-            HttpResponse<byte[]> response = client.send(request, HttpResponse.BodyHandlers.ofByteArray());
             if (response.statusCode() != 200) {
                 return Optional.empty();
             }
-            JsonNode name = Http.JSON.readTree(response.body()).path("vault").path("name");
-            if (!name.isTextual()) {
-                return Optional.empty();
+            JsonNode answer = Http.JSON.readTree(response.body());
+            byte[] expected = SessionToken.proof(address.token(), nonce).getBytes(US_ASCII);
+            JsonNode proof = answer.path("proof");
+            if (!proof.isTextual() || !MessageDigest.isEqual(proof.asText().getBytes(US_ASCII), expected)) {
+                return Optional.empty(); // not one of ours
             }
-            return Optional.of(VaultDirectory.requireValidName(name.asText())); // safe to print
+            return Optional.of(validVaultName(answer.path("vault")));
         } catch (IOException | IllegalArgumentException e) {
-            return Optional.empty();
+            return Optional.empty(); // nobody listens there any more, or not one of ours
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+            return Optional.empty();
+        }
+    }
+
+    private static Optional<String> validVaultName(JsonNode name) {
+        if (!name.isTextual()) {
+            return Optional.empty();
+        }
+        try {
+            return Optional.of(VaultDirectory.requireValidName(name.asText())); // safe to print
+        } catch (IllegalArgumentException e) {
             return Optional.empty();
         }
     }

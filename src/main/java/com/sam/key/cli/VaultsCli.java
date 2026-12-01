@@ -61,9 +61,8 @@ public final class VaultsCli {
             return VaultCli.OK;
         } catch (VaultInUseException e) {
             terminal.error("The vault is open in another instance (browser app or command line). Quit it first.");
-        } catch (VaultExistsException | NoSuchElementException | IllegalArgumentException e) {
-            terminal.error(e.getMessage());
-        } catch (UnfinishedTransactionException e) {
+        } catch (VaultExistsException | NoSuchElementException | IllegalArgumentException
+                 | UnfinishedTransactionException e) {
             terminal.error(e.getMessage());
         } catch (VaultStorageException e) {
             terminal.error("The vault file could not be changed: " + e.getMessage());
@@ -77,7 +76,7 @@ public final class VaultsCli {
         List<String> names = directory.names();
         terminal.info("Vaults in " + directory.path() + ":");
         if (names.isEmpty()) {
-            terminal.info("  (none yet - start the app or run: spm init)");
+            terminal.info("  (none yet - start the app or run: spm init" + folderOption(VaultDirectory.DEFAULT_NAME) + ")");
         }
         for (String name : names) {
             terminal.info("  " + name);
@@ -85,7 +84,17 @@ public final class VaultsCli {
         String example = names.isEmpty() ? "work" : names.getLast();
         // a bare name always means the default folder, so outside of it the hint needs the path
         terminal.info("Use one with --vault, e.g. spm list --vault " + (defaultFolder ? example : directory.fileOf(example)));
-        terminal.info("Manage them with: spm vaults rename <from> <to> | delete <name> | backup <name> [<folder>]");
+        terminal.info("Manage them with: spm vaults rename <from> <to> | delete <name> | backup <name> [<folder>]"
+                + (defaultFolder ? "" : ", each with" + folderOption(example)));
+    }
+
+    /**
+     * Outside the default folder every command needs {@code --vault} with a vault file of this
+     * folder; without it, it would act on the default folder (where a vault of the same name
+     * may exist).
+     */
+    private String folderOption(String name) {
+        return defaultFolder ? "" : " --vault " + directory.fileOf(name);
     }
 
     private void rename(String from, String to) {

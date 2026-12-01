@@ -842,8 +842,9 @@ class WebServerTest {
 
     /**
      * A local process flooding the server with wrong tokens must neither drive it into its
-     * memory budget nor block the app: beyond the burst, rejected requests are dropped without
-     * any work (the budget probe is not even consulted), and the user's requests still work.
+     * memory budget nor block the app: beyond the burst, rejected requests get a bodiless 429
+     * without any work, and the user's requests still work. The heap is still checked after
+     * each of them.
      */
     @Test
     void aFloodOfWrongTokensIsDroppedCheaply() throws Exception {
@@ -857,28 +858,113 @@ class WebServerTest {
         int checksBefore = budgetChecks.get();
 
         int answered = 0;
-        int dropped = 0;
+        int limited = 0;
         String wrong = "Authorization: Bearer " + "A".repeat(43) + "\r\n";
         for (int i = 0; i < 300; i++) {
-            try {
-                // no body: an unread one would make the server's close a TCP reset, which may eat the answer
-                int status = rawRequest("GET /api/entries HTTP/1.1\r\nHost: 127.0.0.1:" + server.port() + "\r\n"
-                        + wrong + "\r\n");
-                assertEquals(403, status);
+            // no body: an unread one would make the server's close a TCP reset, which may eat the answer
+            int status = rawRequest("GET /api/entries HTTP/1.1\r\nHost: 127.0.0.1:" + server.port() + "\r\n"
+                    + wrong + "\r\n");
+            if (status == 403) {
                 answered++;
-            } catch (IOException | RuntimeException e) {
-                dropped++; // closed without an answer
+            } else {
+                assertEquals(429, status);
+                limited++;
             }
         }
         assertEquals(WebServer.UNAUTHENTICATED_BURST, answered);
-        assertEquals(300 - WebServer.UNAUTHENTICATED_BURST, dropped);
-        assertEquals(checksBefore, budgetChecks.get(), "rejected requests do no work");
+        assertEquals(300 - WebServer.UNAUTHENTICATED_BURST, limited);
+        assertTrue(budgetChecks.get() >= checksBefore + 300, "every rejected request checks the heap");
         assertFalse(server.isShuttingDown());
         assertEquals(200, get("/api/entries", true).statusCode(), "the token holder is never limited");
         assertEquals(State.UNLOCKED, vault.state());
+        assertEquals(200, get("/", false).statusCode(), "static files have a bucket of their own");
+        assertEquals(200, instanceChallenge("n".repeat(43)).statusCode(), "so has the instance challenge");
 
         clock.addAndGet(TimeUnit.SECONDS.toNanos(1));
-        assertEquals(200, get("/", false).statusCode(), "the bucket refills");
+        assertEquals(403, rawRequest("GET /api/entries HTTP/1.1\r\nHost: 127.0.0.1:" + server.port() + "\r\n"
+                + wrong + "\r\n"), "the bucket refills");
+    }
+
+    /** A flood of static requests is limited as well, but by its own bucket. */
+    @Test
+    void staticFilesAreRateLimitedSeparately() throws Exception {
+        AtomicLong clock = new AtomicLong();
+        restart(WebServer.start(vault, new SecureRandom(), 600, "/web-test", null, () -> false, clock::get));
+        for (int i = 0; i < WebServer.UNAUTHENTICATED_BURST; i++) {
+            assertEquals(200, get("/", false).statusCode());
+        }
+        assertEquals(429, get("/", false).statusCode());
+        assertEquals(429, instanceChallenge("n".repeat(43)).statusCode());
+        assertEquals(403, get("/api/entries", false).statusCode(), "rejected requests still get their answer");
+        assertEquals(200, get("/api/state", true).statusCode());
+    }
+
+    /**
+     * The heap is checked once a second even without any request reaching the app: wrong
+     * tokens and connections the JDK server closes by itself allocate memory as well.
+     */
+    @Test
+    void theMemoryBudgetIsCheckedWithoutRequests() throws Exception {
+        java.util.concurrent.atomic.AtomicBoolean exceeded = new java.util.concurrent.atomic.AtomicBoolean();
+        restart(WebServer.start(vault, new SecureRandom(), 600, "/web-test", null, exceeded::get));
+        unlock("/api/vault", null, MASTER);
+        exceeded.set(true);
+        server.runMaintenance(server::stopIfMemoryBudgetExceeded); // what the scheduler runs every second
+        assertEquals(State.LOCKED, vault.state());
+        assertTrue(server.isShuttingDown());
+    }
+
+    @Test
+    void aFailingMaintenanceTaskKeepsRunningAndAnErrorStopsTheServer() throws Exception {
+        unlock("/api/vault", null, MASTER);
+        server.runMaintenance(() -> {
+            throw new IllegalStateException("test");
+        });
+        assertFalse(server.isShuttingDown(), "an exception is logged, the task runs again");
+        assertEquals(State.UNLOCKED, vault.state());
+
+        server.runMaintenance(() -> {
+            throw new OutOfMemoryError("test");
+        });
+        assertEquals(State.LOCKED, vault.state(), "an error never leaves the vault open");
+        assertTrue(server.isShuttingDown());
+        assertDoesNotThrow(() -> CompletableFuture.runAsync(() -> {
+            try {
+                server.awaitStop();
+            } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+        }).get(5, TimeUnit.SECONDS), "the server stops");
+    }
+
+    private HttpResponse<String> instanceChallenge(String nonce) throws Exception {
+        return client.send(HttpRequest.newBuilder(URI.create(base + "/api/instance"))
+                .header("X-Spm-Nonce", nonce).POST(HttpRequest.BodyPublishers.noBody()).build(),
+                HttpResponse.BodyHandlers.ofString());
+    }
+
+    /**
+     * Requests beyond the rate are answered with 429 and the connection closed, so the JDK
+     * server forgets them: a connection dropped without an answer stayed counted against its
+     * connection limit, and after 32 of them the server refused everything, token or not.
+     */
+    @Test
+    void requestsBeyondTheRateNeverWedgeTheServer() throws Exception {
+        AtomicLong clock = new AtomicLong(); // frozen: the bucket never refills
+        restart(WebServer.start(vault, new SecureRandom(), 600, "/web-test", null, () -> false, clock::get));
+        int limited = 0;
+        for (int i = 0; i < 250; i++) {
+            int status = rawRequest("GET /api/entries HTTP/1.1\r\nHost: 127.0.0.1:" + server.port() + "\r\n\r\n");
+            assertTrue(status == 403 || status == 429, "status " + status);
+            if (status == 429) {
+                limited++;
+            }
+        }
+        assertEquals(250 - WebServer.UNAUTHENTICATED_BURST, limited);
+        HttpResponse<String> state = client.sendAsync(HttpRequest.newBuilder(URI.create(base + "/api/state"))
+                .header("Authorization", "Bearer " + token).build(), HttpResponse.BodyHandlers.ofString())
+                .get(5, TimeUnit.SECONDS);
+        assertEquals(200, state.statusCode(), "the token holder still gets through");
     }
 
     /** A rejected request's body is never read, so slow senders cannot pin the worker threads. */
@@ -916,9 +1002,10 @@ class WebServerTest {
                 .header("X-Spm-Nonce", nonce).POST(HttpRequest.BodyPublishers.noBody()).build(),
                 HttpResponse.BodyHandlers.ofString());
         assertEquals(200, proof.statusCode(), "no session token needed");
-        assertEquals(SessionToken.proof(token, nonce), proof.body());
+        assertEquals(SessionToken.proof(token, nonce), json(proof).path("proof").asText());
+        assertEquals("vault", json(proof).path("vault").asText(), "names the open vault: a second start needs no token");
         assertFalse(proof.body().contains(token));
-        assertNotEquals(SessionToken.proof(token, "m".repeat(43)), proof.body());
+        assertNotEquals(SessionToken.proof(token, "m".repeat(43)), json(proof).path("proof").asText());
         assertEquals(400, client.send(HttpRequest.newBuilder(URI.create(base + "/api/instance"))
                 .header("X-Spm-Nonce", "short").POST(HttpRequest.BodyPublishers.noBody()).build(),
                 HttpResponse.BodyHandlers.ofString()).statusCode());

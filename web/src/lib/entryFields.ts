@@ -34,7 +34,9 @@ export function storedPasswordProblem(password: string): string | null {
 
 /**
  * An entry with the same site and username, case-insensitive and ignoring surrounding
- * whitespace (the server's duplicate rule for the CSV import; it stores both trimmed), or null.
+ * whitespace (the server stores both trimmed), or null: the warning when an entry is added or
+ * edited. The CSV import's rule is broader (same site and username, or same username at the
+ * same web address; docs/API.md).
  */
 export function findDuplicate(entries: readonly Entry[], fields: Pick<EntryFields, "site" | "username">, exceptId?: string): Entry | null {
   const site = fields.site.trim().toLowerCase();

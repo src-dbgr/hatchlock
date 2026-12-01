@@ -56,6 +56,27 @@ class MainTest {
         assertTrue(Main.handOffNote(null, work, true).orElseThrow().startsWith("It may have another vault open."));
     }
 
+    /**
+     * Two starts for the same folder race: the one that loses the instance lock must not run
+     * as well (it stops and hands off), while any other failure to write the file only costs
+     * the hand-off of later starts.
+     */
+    @Test
+    void theLoserOfARaceForTheFolderDoesNotRun(@org.junit.jupiter.api.io.TempDir Path dir) throws Exception {
+        try (var first = new com.sam.key.vault.SwitchableVault(new VaultDirectory(dir), "vault", new FastTestKdf(),
+                new java.security.SecureRandom());
+             var second = new com.sam.key.vault.SwitchableVault(new VaultDirectory(dir), "work", new FastTestKdf(),
+                     new java.security.SecureRandom());
+             var winner = com.sam.key.web.WebServer.start(first, new java.security.SecureRandom(), 600, null);
+             var loser = com.sam.key.web.WebServer.start(second, new java.security.SecureRandom(), 600, null);
+             var instance = Main.publish(dir, winner)) {
+            assertNotNull(instance);
+            assertThrows(com.sam.key.web.InstanceFile.AlreadyRunningException.class, () -> Main.publish(dir, loser));
+            Path notAFolder = java.nio.file.Files.createFile(dir.resolve("file"));
+            assertNull(Main.publish(notAFolder, loser), "cannot be written: runs without the file");
+        }
+    }
+
     @Test
     void theVersionComesFromTheBuild() {
         assertTrue(Main.version().matches("\\d+\\.\\d+\\.\\d+.*"), Main.version());

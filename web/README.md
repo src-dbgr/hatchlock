@@ -4,7 +4,7 @@ React + TypeScript + Vite. Built to static files in `web/dist`, served by the Ja
 backend from `/`. Follows `docs/API.md` (token bootstrap, headers, CSP).
 
 ```sh
-mise x -- npm ci
+mise x -- npm ci --ignore-scripts
 mise x -- npm run dev     # dev server with in-memory mock API
 mise x -- npm run build   # typecheck + vite build -> dist/
 mise x -- npm test        # vitest unit tests

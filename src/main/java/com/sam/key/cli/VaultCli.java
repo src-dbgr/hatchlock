@@ -275,8 +275,7 @@ public final class VaultCli {
             return true;
         }
         terminal.warning("The vault already has " + (existing.size() == 1 ? "an entry" : existing.size() + " entries")
-                + " for " + draft.site() + (draft.username().isEmpty() ? " without username" : "  ·  " + draft.username())
-                + ".");
+                + " for " + accountOf(existing.getFirst().draft()) + ".");
         if (confirmed(args, "Add another entry for the same account? [y/N]:")) {
             return true;
         }
@@ -373,7 +372,7 @@ public final class VaultCli {
             try (ImportPlan plan = CsvImport.plan(csv, vault.entries(), mode)) {
                 Arrays.fill(csv, (byte) 0);
                 terminal.info("Format: " + plan.format());
-                terminal.info(plan.count() + " login(s); " + plan.duplicates() + " already in the vault (same site and username); "
+                terminal.info(plan.count() + " login(s); " + plan.duplicates() + " already in the vault (same account); "
                         + plan.skipped() + " row(s) skipped.");
                 plan.warnings().forEach(terminal::warning);
                 int toImport = plan.toImport();
@@ -619,6 +618,12 @@ public final class VaultCli {
     /** "site  ·  username" of data, safe to print (see {@link Printable}). */
     private static String siteAndUser(String site, String username) {
         return Printable.of(site) + (username.isEmpty() ? "" : "  ·  " + Printable.of(username));
+    }
+
+    /** The account of an existing entry, as it is stored (it may differ in case from what was typed). */
+    private static String accountOf(EntryDraft entry) {
+        return entry.username().isEmpty() ? Printable.of(entry.site()) + " without username"
+                : siteAndUser(entry.site(), entry.username());
     }
 
     private static String requireSearch(Arguments args) {

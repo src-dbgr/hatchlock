@@ -455,22 +455,26 @@ second start in web mode trusts the file only if it is a regular file, not a
 symbolic link, and (Linux, macOS) owned by the user with mode `600`; and only
 if the lock is held. After a crash the lock is free, so whatever another
 local user may have bound to the old port meanwhile gets nothing. Even then
-the token is never sent before the server on that port has proved that it
-knows it: the second start sends a random nonce (`POST /api/instance`) and
-expects `HMAC-SHA-256(token, nonce)`. Only then does it read the open vault
-(`GET /api/state`, with the token), open the browser at the running app and
-exit; closing the tab never locks the user out. The token in the file gives
-no more than the address the browser was opened with, and only the user can
-read it.
+the second start never sends the token: it sends a random nonce
+(`POST /api/instance`) and expects `HMAC-SHA-256(token, nonce)` together with
+the name of the open vault. Only then does it open the browser at the running
+app and exit; closing the tab never locks the user out. The token in the file
+gives no more than the address the browser was opened with, and only the user
+can read it. If two starts race and the other one wins the instance lock, the
+loser stops its own server again and hands off to the winner.
 
 Requests without the session token are cheap: a rejected one gets a constant
-`403` with `Connection: close`, its body is never read, and all requests
-without the token (rejected ones, static files, the instance challenge) share
-a token bucket (64 at once, 16 per second). Beyond it the connection is
-closed without any work. Under the Epsilon GC every request allocates memory
-for good, so without this a local process could flood the server with wrong
-tokens until the memory budget shuts it down. Requests with the token are
-never limited.
+`403` with `Connection: close`, its body is never read. Requests without the
+token pass a token bucket (64 at once, 16 per second): one bucket for rejected
+requests, another for static files and the instance challenge, so a flood of
+wrong tokens never blocks a page reload or a second start. Beyond its bucket a
+request gets a bodiless `429` with `Connection: close` and no work. (It must
+be answered: an exchange closed without an answer closes its connection behind
+the JDK server's back, which then counts it against its 32 connections for
+good.) Under the Epsilon GC every request allocates memory for good, so
+without this a local process could flood the server with wrong tokens until
+the memory budget shuts it down. Requests with the token are never limited.
+
 Lock files are never deleted (they are empty and harmless; a stale one is
 simply locked again): deleting a lock file while another process waits on it
 would let two processes lock two different files of the same name. A process
@@ -508,8 +512,12 @@ the Epsilon GC.
   so it works while the vault is open, and the copy contains no free pages
   with old data. A backup is a complete vault and opens with `--vault <file>`,
   with the master passphrase and key file it had at that time.
-* A file with an unfinished transaction (a `-journal` next to it) is not
-  moved, because SQLite needs the journal to roll the transaction back.
+* A file with an unfinished transaction (a hot `-journal` next to it: one
+  whose first byte is not zero) is not moved, because SQLite needs the
+  journal to roll the transaction back. SQLite ignores an empty or zeroed
+  journal, and so does this check. Opening the vault rolls a hot journal back,
+  and every successful unlock ends with an empty write transaction
+  (`BEGIN IMMEDIATE; COMMIT`), so a vault that was unlocked once can be moved.
 
 ### 9.5 Imported tokens and the keyring
 
@@ -562,9 +570,12 @@ passwords set by someone else. An entry is therefore either **generated**
   deleted in the same transaction.
 * A batch import (CSV) writes all entries and secrets in one transaction: one
   invalid password and nothing is written. The error names the item by
-  position and line, never by content. Duplicates (same site and username,
-  trimmed, case-insensitive; the same rule as the duplicate warning when an
-  entry is added) are skipped or added in that same transaction. The CSV
+  position and line, never by content. Duplicates (the same account: same
+  site and username, or same username at the same web address, i.e. the host
+  of the login's URL is an existing entry's site or URL host; trimmed,
+  case-insensitive) are skipped or added in that same transaction. This is
+  broader than the warning when an entry is added, which compares site and
+  username only. The CSV
   importer cuts over-long fields with a warning per line, so an import never
   fails after an innocent preview because of a field.
 * **Security difference.** A generated password exists nowhere but in the
@@ -687,8 +698,8 @@ the Java backend on `127.0.0.1`. docs/API.md specifies the API.
 | Other users on the machine | loopback only, random port; the token never appears in the process list (the browser opens a private `600` redirect file that is deleted again) |
 | Caching | `Cache-Control: no-store` everywhere; passwords only via `POST` |
 | Forgotten open session | auto-lock after 10 minutes without requests; Lock and Quit buttons |
-| Memory | under Epsilon GC the heap only grows. Argon2id reuses its blocks across unlocks, static files are cached, and before and after **every** request (rejected ones included) the server checks the heap: at 85 % the vault locks, the request gets `503` and the server stops, instead of failing in the middle of an operation |
-| Slow or many connections (slowloris) | 4 worker threads; incomplete requests are dropped after 10 s; at most 32 connections |
+| Memory | under Epsilon GC the heap only grows. Argon2id reuses its blocks across unlocks, static files are cached, and before and after every request that reaches the app, after every rejected or rate-limited one, and once a second in any case, the server checks the heap: at 85 % the vault locks, a request gets `503` and the server stops, instead of failing in the middle of an operation. The periodic tasks (memory check, auto-lock) survive their own exceptions; an `Error` such as an `OutOfMemoryError` in one of them locks the vault and stops the server |
+| Slow or many connections (slowloris) | 4 worker threads; incomplete requests are dropped after 10 s, as are clients that do not read their response within 10 s; at most 32 connections |
 | Early answers (413, 415, 403, 423 …) | the unread rest of the body is discarded (up to 8 MiB) and the answer carries `Connection: close`, so a keep-alive client never sends its next request into the old body, and closing sends no TCP reset that could destroy the answer |
 
 On the Java side the master passphrase arrives as raw bytes (not JSON) and

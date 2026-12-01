@@ -60,7 +60,9 @@ public final class Main {
               spm import-csv <file>       import a CSV export (Bitwarden, 1Password, Chrome/Edge/Brave,
                                           Firefox or a spreadsheet with name/url, username, password)
                 --dry-run                 only show what would be imported
-                --duplicates skip|add     same site and username as an existing entry (default: skip)
+                --duplicates skip|add     logins for an account already in the vault (same site and
+                                          username, or same username at the same web address;
+                                          default: skip)
                 --yes                     do not ask for confirmation
               spm export-csv <file>       write ALL entries with their passwords in plain text
                                           (Bitwarden CSV, file mode 600, never overwrites;
@@ -189,9 +191,14 @@ public final class Main {
                     return 0;
                 }
                 Path keyFile = arguments.value("--keyfile").map(file -> Path.of(file).toAbsolutePath()).orElse(null);
+                boolean ran;
                 try (SwitchableVault vault = new SwitchableVault(location.directory(), location.name(),
                         new Argon2idKdf(), Randomness.drbg())) {
-                    runWeb(vault, keyFile, openBrowser);
+                    ran = runWeb(vault, keyFile, openBrowser);
+                }
+                if (!ran) {
+                    // Two starts raced and the other one won the folder: use it, as if it had run before.
+                    return awaitRunningInstance(location, arguments.value("--vault").isPresent(), openBrowser) ? 0 : 1;
                 }
                 return 0;
             }
@@ -261,30 +268,70 @@ public final class Main {
                 + " in the vault menu at the top of the app.");
     }
 
-    private static void runWeb(SwitchableVault vault, Path keyFile, boolean openBrowser) throws Exception {
-        try (WebServer server = WebServer.start(vault, Randomness.drbg(), WebServer.DEFAULT_IDLE_LOCK_SECONDS, keyFile);
-             InstanceFile instance = publish(vault.directory().path(), server)) {
-            Runtime.getRuntime().addShutdownHook(new Thread(() -> {
-                server.close();
-                if (instance != null) {
-                    instance.close();
-                }
-            }, "shutdown"));
-            System.out.println("Seed Perm PW Mgr - vault \"" + vault.currentName() + "\" in " + vault.directory().path()
-                    + (keyFile == null ? "" : ", key file " + keyFile));
-            System.out.println("Running on http://127.0.0.1:" + server.port() + " (only reachable from this computer).");
-            if (!openBrowser || !BrowserLauncher.open(server.launchUrl())) {
-                printAddress(server.launchUrl());
+    /**
+     * The second start of a race that lost the folder to the other one: waits briefly for it
+     * to publish its instance file, then hands off to it.
+     *
+     * @return false if it never showed up (a message says so)
+     */
+    private static boolean awaitRunningInstance(VaultDirectory.Location location, boolean vaultChosen,
+                                                boolean openBrowser) throws InterruptedException {
+        for (int attempt = 0; attempt < 10; attempt++) {
+            if (handOffToRunningInstance(location, vaultChosen, openBrowser)) {
+                return true;
             }
-            System.out.println("Quit in the app or press Ctrl+C to stop.");
-            server.awaitStop();
+            Thread.sleep(200);
         }
+        System.err.println("Seed Perm PW Mgr has just been started a second time for " + location.directory().path()
+                + ", but that instance does not answer. Use its window, or quit it and start again.");
+        return false;
     }
 
-    /** The instance file for a second start; null if it cannot be written (the app works without it). */
-    private static InstanceFile publish(Path directory, WebServer server) {
+    /**
+     * Runs the web app until it stops.
+     *
+     * @return false if another start for the same vault folder won the race: nothing ran, the
+     *         server has been stopped again and the caller hands off to the other one
+     */
+    private static boolean runWeb(SwitchableVault vault, Path keyFile, boolean openBrowser) throws Exception {
+        try (WebServer server = WebServer.start(vault, Randomness.drbg(), WebServer.DEFAULT_IDLE_LOCK_SECONDS, keyFile)) {
+            InstanceFile published;
+            try {
+                published = publish(vault.directory().path(), server);
+            } catch (InstanceFile.AlreadyRunningException e) {
+                return false;
+            }
+            try (InstanceFile instance = published) {
+                Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+                    server.close();
+                    if (instance != null) {
+                        instance.close();
+                    }
+                }, "shutdown"));
+                System.out.println("Seed Perm PW Mgr - vault \"" + vault.currentName() + "\" in " + vault.directory().path()
+                        + (keyFile == null ? "" : ", key file " + keyFile));
+                System.out.println("Running on http://127.0.0.1:" + server.port() + " (only reachable from this computer).");
+                if (!openBrowser || !BrowserLauncher.open(server.launchUrl())) {
+                    printAddress(server.launchUrl());
+                }
+                System.out.println("Quit in the app or press Ctrl+C to stop.");
+                server.awaitStop();
+            }
+        }
+        return true;
+    }
+
+    /**
+     * The instance file for a second start; null if it cannot be written (the app works without it).
+     *
+     * @throws InstanceFile.AlreadyRunningException if another instance runs for the folder: this
+     *         one must not run as well
+     */
+    static InstanceFile publish(Path directory, WebServer server) throws InstanceFile.AlreadyRunningException {
         try {
             return InstanceFile.publish(directory, server);
+        } catch (InstanceFile.AlreadyRunningException e) {
+            throw e;
         } catch (IOException e) {
             System.err.println("Note: cannot write " + directory.resolve(InstanceFile.NAME) + " (" + e.getClass().getSimpleName()
                     + "). Starting the app again will not find this one; use this window instead.");

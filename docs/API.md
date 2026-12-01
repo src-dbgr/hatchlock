@@ -17,10 +17,12 @@ frontend (static files) and this JSON API under `/api`.
   Requests without a valid token get `403` (except `POST /api/instance`, below).
 - **Requests without a valid token are cheap and rate limited.** A rejected
   request (`403`) is answered with a constant body and `Connection: close`;
-  its body is never read. Requests without a valid token (rejected ones,
-  static files, `POST /api/instance`) share a budget of 64 at once and 16 per
-  second; beyond it the server closes the connection without an answer and
-  without doing any work. Requests with the token are never limited.
+  its body is never read. Requests without a valid token have two budgets of
+  64 at once and 16 per second each: one for rejected requests, one for static
+  files and `POST /api/instance`, so a flood of wrong tokens never blocks a
+  page load or a second start. Beyond its budget a request gets `429` without
+  a body, with `Connection: close` and without any work. Requests with the
+  token are never limited.
 - **Host and Origin.** `Host` must be `127.0.0.1:<port>`; this blocks DNS
   rebinding. If `Origin` is present it must be `http://127.0.0.1:<port>`.
   Other requests get `403`.
@@ -66,12 +68,11 @@ frontend (static files) and this JSON API under `/api`.
   2. the lock is held (after a crash the OS has released it: the file is
      stale, whatever listens on that port now), and
   3. the server on that port answers the challenge `POST /api/instance`
-     (below) correctly. The token is never sent to a server that has not
-     proved that it knows it.
+     (below) correctly. The second start never sends the token at all.
 
-  It then reads the current vault with `GET /api/state` (with the token;
-  the name must be a valid vault name) and opens the browser at that
-  instance instead of failing, so closing the tab never locks the user out.
+  The same answer names the open vault (printed only if it is a valid vault
+  name). The second start then opens the browser at that instance instead of
+  failing, so closing the tab never locks the user out.
   A stale file is ignored and replaced.
 
 ## Errors
@@ -91,6 +92,7 @@ of the message.
 | 413 | body too large |
 | 415 | wrong `Content-Type` |
 | 423 | vault is locked |
+| 429 | too many requests without a valid token (no body, see "Requests without a valid token") |
 | 500 | vault data failed its integrity check, the database cannot be accessed, or an internal error (no details are returned) |
 | 503 | server is shutting down (memory budget exhausted: the vault is locked and no operation starts); the user must restart the app |
 
@@ -99,7 +101,7 @@ Reasons: `KEY_FILE_REQUIRED` (400), `MASTER_REQUIRED` (400), `WRONG_MASTER`
 `VAULT_IN_USE`, `CURRENT_VAULT`, `NO_KEY_FILE`, `UNFINISHED_TRANSACTION` (409).
 
 `UNFINISHED_TRANSACTION`: a vault cannot be renamed or deleted because a
-transaction on it was interrupted (a `-journal` file lies next to it); the
+transaction on it was interrupted (a non-empty `-journal` file lies next to it); the
 `error` message says what to do (open and unlock the vault once, then try
 again). The frontend should show that message.
 
@@ -152,8 +154,10 @@ its older 2-byte prefix for the key file.
 Used by a second start of the app, not by the frontend. Header
 `X-Spm-Nonce: <nonce>`, where `<nonce>` is 43 base64url characters (32
 random bytes); no body. Host and Origin rules apply as everywhere.
-→ `200`, `text/plain`, body = `base64url(HMAC-SHA-256(key = token, message = nonce))`
-without padding, where token and nonce are taken as their ASCII characters.
+→ `200 {"proof": "<proof>", "vault": "<name>"}`, where `<proof>` =
+`base64url(HMAC-SHA-256(key = token, message = nonce))` without padding (token
+and nonce taken as their ASCII characters) and `vault` is the vault that is
+currently open, as `vault.name` of `GET /api/state`.
 · `400` missing or malformed nonce · `405` other methods. Does not count as
 activity for the auto-lock.
 

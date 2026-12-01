@@ -41,7 +41,7 @@ class InstanceFileTest {
                     assertEquals(List.of(".instance", ".instance.lock"),
                             files.map(path -> path.getFileName().toString()).sorted().toList(), "no temporary file left behind");
                 }
-                assertThrows(IOException.class, () -> InstanceFile.publish(dir, 1234, "B".repeat(43)),
+                assertThrows(InstanceFile.AlreadyRunningException.class, () -> InstanceFile.publish(dir, 1234, "B".repeat(43)),
                         "a second instance for the same folder");
             }
             assertFalse(Files.exists(dir.resolve(InstanceFile.NAME)), "deleted when the server stops");
@@ -88,6 +88,37 @@ class InstanceFileTest {
              InstanceFile instance = InstanceFile.publish(dir, server.port(), "A".repeat(43))) {
             assertNotNull(instance);
             assertTrue(InstanceFile.running(dir).isEmpty(), "a server with another token is not this one");
+        }
+    }
+
+    /** The hand-off is one request, the challenge; its answer names the vault, the token is never sent. */
+    @Test
+    void theHandOffNeverSendsTheToken(@TempDir Path dir) throws Exception {
+        String token = "T".repeat(43);
+        List<String> requests = new CopyOnWriteArrayList<>();
+        String[] vaultName = {"\"work\""};
+        HttpServer instance = HttpServer.create(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 0);
+        instance.createContext("/", exchange -> {
+            requests.add(exchange.getRequestMethod() + " " + exchange.getRequestURI() + " "
+                    + exchange.getRequestHeaders().getFirst("Authorization"));
+            String proof = SessionToken.proof(token, exchange.getRequestHeaders().getFirst(WebServer.NONCE_HEADER));
+            byte[] body = ("{\"proof\":\"" + proof + "\",\"vault\":" + vaultName[0] + "}").getBytes(US_ASCII);
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        instance.start();
+        try (InstanceFile file = InstanceFile.publish(dir, instance.getAddress().getPort(), token)) {
+            assertNotNull(file);
+            String url = "http://127.0.0.1:" + instance.getAddress().getPort() + "/#token=" + token;
+            assertEquals(Optional.of(new InstanceFile.Running(url, "work")), InstanceFile.running(dir));
+            assertEquals(List.of("POST /api/instance null"), requests);
+
+            vaultName[0] = "\"../evil\"";
+            assertEquals(Optional.of(new InstanceFile.Running(url, null)), InstanceFile.running(dir),
+                    "an invalid vault name is never printed");
+        } finally {
+            instance.stop(0);
         }
     }
 

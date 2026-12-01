@@ -171,11 +171,7 @@ public final class ConsoleTerminal implements Terminal {
         out.print(Printable.of(label) + " " + style);
         out.flush();
         char[] printable = value.clone(); // a saved password may contain anything
-        for (int i = 0; i < printable.length; i++) {
-            if (Printable.isControl(printable[i])) {
-                printable[i] = Printable.PLACEHOLDER;
-            }
-        }
+        Printable.replaceInPlace(printable);
         byte[] bytes = Secret.encodeUtf8(printable);
         try {
             rawOut.write(bytes);

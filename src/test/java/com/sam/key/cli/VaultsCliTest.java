@@ -37,10 +37,14 @@ class VaultsCliTest {
 
     @Test
     void listsTheVaults() {
-        assertTrue(vaults("").output.contains("  (none yet - start the app or run: spm init)"));
+        Path folder = dir.toAbsolutePath().normalize();
+        assertTrue(vaults("").output.contains("  (none yet - start the app or run: spm init --vault " + folder.resolve("vault.db") + ")"),
+                "outside the default folder, following the hint must not act on the default folder");
         createVault("vault");
         createVault("work");
         ScriptedTerminal list = vaults("");
+        assertTrue(list.output.contains("Manage them with: spm vaults rename <from> <to> | delete <name> | backup <name> [<folder>]"
+                + ", each with --vault " + folder.resolve("work.db")), list.output.toString());
         assertEquals("Vaults in " + dir.toAbsolutePath().normalize() + ":", list.output.getFirst());
         assertTrue(list.output.contains("  vault"));
         assertTrue(list.output.contains("  work"));
@@ -50,6 +54,11 @@ class VaultsCliTest {
         ScriptedTerminal inDefault = new ScriptedTerminal();
         new VaultsCli(inDefault, new VaultDirectory(dir), true).run(Arguments.parse(new String[]{"vaults"}));
         assertTrue(inDefault.output.contains("Use one with --vault, e.g. spm list --vault work"));
+        assertTrue(inDefault.output.contains("Manage them with: spm vaults rename <from> <to> | delete <name> | backup <name> [<folder>]"));
+
+        ScriptedTerminal emptyDefault = new ScriptedTerminal();
+        new VaultsCli(emptyDefault, new VaultDirectory(dir.resolve("empty")), true).run(Arguments.parse(new String[]{"vaults"}));
+        assertTrue(emptyDefault.output.contains("  (none yet - start the app or run: spm init)"));
     }
 
     @Test
@@ -62,6 +71,49 @@ class VaultsCliTest {
         assertEquals("The vault \"work\" has an unfinished transaction (it was interrupted, e.g. by a crash). "
                 + "Open and unlock it once so that it is completed, then try again.", terminal.errors.getFirst());
         assertTrue(Files.exists(dir.resolve("work.db")), "not moved");
+    }
+
+    /** Following the advice of the message clears the journal, and the rename works. */
+    @Test
+    void unlockingOnceCompletesAnUnfinishedTransaction() throws Exception {
+        createVault("work");
+        Path journal = dir.resolve("work.db-journal");
+        Files.writeString(journal, "hot");
+        assertEquals(VaultCli.FAILED, new VaultsCli(new ScriptedTerminal(), new VaultDirectory(dir), false)
+                .run(Arguments.parse(new String[]{"vaults", "rename", "work", "job"})));
+
+        try (SqliteVault vault = SqliteVault.open(dir.resolve("work.db"), new FastTestKdf(), new SecureRandom());
+             Secret master = Secret.fromPassphrase("a long master passphrase".toCharArray())) {
+            vault.unlock(master);
+        }
+        assertFalse(Files.exists(journal), "rolled back and removed");
+        vaults("rename work job");
+        assertTrue(Files.exists(dir.resolve("job.db")));
+    }
+
+    /** SQLite ignores an empty or zeroed journal, so it must not block a rename or delete for good. */
+    @Test
+    void anEmptyJournalIsNoUnfinishedTransaction() throws Exception {
+        createVault("work");
+        Files.createFile(dir.resolve("work.db-journal"));
+        vaults("rename work job");
+        assertTrue(Files.exists(dir.resolve("job.db")));
+
+        Files.write(dir.resolve("job.db-journal"), new byte[512]);
+        vaults("delete job --yes");
+        assertFalse(Files.exists(dir.resolve("job.db")));
+    }
+
+    /** A rename refused because the source is in use leaves nothing behind for the new name. */
+    @Test
+    void aRefusedRenameLeavesNoLockFileForTheNewName() throws Exception {
+        createVault("work");
+        try (var held = com.sam.key.vault.VaultLock.acquire(dir.resolve("work.db"))) {
+            ScriptedTerminal terminal = new ScriptedTerminal();
+            assertEquals(VaultCli.FAILED, new VaultsCli(terminal, new VaultDirectory(dir), false)
+                    .run(Arguments.parse(new String[]{"vaults", "rename", "work", "job"})));
+        }
+        assertFalse(Files.exists(dir.resolve("job.db.lock")));
     }
 
     @Test

@@ -283,6 +283,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             }
             install(kek, dk, rk, loaded);
             done = true;
+            repository.settleJournal(); // no unfinished transaction is left behind (rename, delete)
         } finally {
             if (!done) { // wrong master, corrupted data, already unlocked, or an Error
                 closeAll(kek, dk, rk);

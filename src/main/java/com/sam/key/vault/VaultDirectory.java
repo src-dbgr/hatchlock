@@ -1,9 +1,12 @@
 package com.sam.key.vault;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.file.DirectoryStream;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermissions;
@@ -131,8 +134,9 @@ public final class VaultDirectory {
             throw new IllegalArgumentException("The new name is the old name");
         }
         requireExists(from); // checked before taking the lock
-        try (VaultLock toLock = lockNewName(to);
-             VaultLock fromLock = VaultLock.acquire(fileOf(from))) {
+        // the source first: if it is in use, no lock file is created for the new name
+        try (VaultLock fromLock = VaultLock.acquire(fileOf(from));
+             VaultLock toLock = lockNewName(to)) {
             renameLocked(from, to, fromLock, toLock);
         }
     }
@@ -242,15 +246,32 @@ public final class VaultDirectory {
     }
 
     /**
-     * A journal next to the database means an interrupted transaction that SQLite rolls back
-     * on the next open. Moving the database without it would lose that rollback.
+     * A hot journal next to the database means an interrupted transaction that SQLite rolls
+     * back on the next open. Moving the database without it would lose that rollback.
      *
      * @throws UnfinishedTransactionException if there is one
      */
     private void requireNoHotJournal(String name) {
         Path vaultFile = fileOf(name);
-        if (Files.exists(vaultFile.resolveSibling(vaultFile.getFileName() + "-journal"))) {
+        if (isHotJournal(vaultFile.resolveSibling(vaultFile.getFileName() + "-journal"))) {
             throw new UnfinishedTransactionException(name);
+        }
+    }
+
+    /**
+     * Whether SQLite would roll this journal back (called while the vault's lock is held, so no
+     * transaction is running on it): it exists and its first byte is not zero. An empty or
+     * zeroed journal is ignored by SQLite and never goes away by opening the vault, so it must
+     * not block anything.
+     */
+    static boolean isHotJournal(Path journal) {
+        try (InputStream in = Files.newInputStream(journal, LinkOption.NOFOLLOW_LINKS)) {
+            int first = in.read();
+            return first > 0;
+        } catch (NoSuchFileException e) {
+            return false;
+        } catch (IOException e) {
+            return true; // cannot tell: the safe answer
         }
     }
 

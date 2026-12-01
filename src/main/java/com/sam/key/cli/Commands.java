@@ -90,8 +90,9 @@ public final class Commands {
                       Chrome/Edge/Brave, Firefox, or a spreadsheet with name/url, username and
                       password columns) as entries with saved passwords, all in one step.
                       --dry-run              only show what would be imported
-                      --duplicates skip|add  logins with the site and username of an existing
-                                             entry (default: skip)
+                      --duplicates skip|add  logins for the same account as an existing entry:
+                                             same site and username, or same username at
+                                             the same web address (default: skip)
                       --yes                  do not ask for confirmation"""),
             vaultCommand("export-csv", new Needs("the file to write", 1), Set.of("--yes"), """
                     spm export-csv <file> [--yes]

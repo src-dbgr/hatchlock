@@ -308,7 +308,12 @@ final class ApiHandler implements HttpHandler {
                 new KdfDto(kdf.memoryKiB() / 1024, kdf.iterations(), kdf.parallelism()),
                 idleLockSeconds, MasterPassphrase.MIN_CHARACTERS,
                 new KeyFileDto(vault.requiresKeyFile(), preloadedKeyFile != null),
-                new VaultNameDto(vaults == null ? VaultDirectory.DEFAULT_NAME : vaults.currentName()));
+                new VaultNameDto(currentVaultName()));
+    }
+
+    /** The vault that is currently open (also told to a second start, see {@link InstanceFile}). */
+    String currentVaultName() {
+        return vaults == null ? VaultDirectory.DEFAULT_NAME : vaults.currentName();
     }
 
     private void createVault(HttpExchange exchange) throws IOException {

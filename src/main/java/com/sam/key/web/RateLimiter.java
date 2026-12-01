@@ -4,11 +4,11 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
 
 /**
- * Token bucket for requests without a valid session token (rejected requests, static files,
- * the instance challenge). Under the non-collecting Epsilon GC every request allocates memory
- * for good, so a local process flooding the server with wrong tokens would otherwise drive it
- * into its memory budget and shut it down. Requests beyond the rate are dropped without any
- * work: the connection is closed without an answer. Authenticated requests are never limited.
+ * Token bucket for requests without a valid session token (one for rejected requests, one
+ * for static files and the instance challenge). Under the non-collecting Epsilon GC every
+ * request allocates memory for good, so a local process flooding the server with wrong tokens
+ * would otherwise drive it into its memory budget and shut it down. Requests beyond the rate
+ * get a bodiless {@code 429} without any work. Authenticated requests are never limited.
  * <p>
  * Allocation-free; the clock is injectable for deterministic tests.
  */
@@ -33,7 +33,7 @@ final class RateLimiter {
         this.lastRefill = nanoClock.getAsLong();
     }
 
-    /** @return true if the request may be handled, false if it must be dropped */
+    /** @return true if the request may be handled, false if it gets a 429 */
     synchronized boolean tryAcquire() {
         long now = nanoClock.getAsLong();
         long earned = (now - lastRefill) / nanosPerToken;

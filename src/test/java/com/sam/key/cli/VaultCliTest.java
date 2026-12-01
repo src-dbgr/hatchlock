@@ -317,7 +317,7 @@ class VaultCliTest {
 
         ScriptedTerminal dry = spm("import-csv " + file + " --dry-run", MASTER);
         assertTrue(dry.output.contains("Format: Chrome/Edge/Brave"), dry.output.toString());
-        assertTrue(dry.output.contains("2 login(s); 1 already in the vault (same site and username); 1 row(s) skipped."), dry.output.toString());
+        assertTrue(dry.output.contains("2 login(s); 1 already in the vault (same account); 1 row(s) skipped."), dry.output.toString());
         assertTrue(dry.output.contains("  github.com  ·  SAM  (duplicate, skipped)"), dry.output.toString());
         assertTrue(dry.output.contains("Dry run: 1 entry would be imported. Nothing changed."));
         assertTrue(dry.output.stream().noneMatch(line -> line.contains("csv pw")), "never a password");
@@ -461,7 +461,8 @@ class VaultCliTest {
         init();
         spm("add github.com --user sam", MASTER);
         ScriptedTerminal declined = spm("add GitHub.com --user SAM", MASTER, "n");
-        assertTrue(declined.output.contains("The vault already has an entry for GitHub.com  ·  SAM."), declined.output.toString());
+        assertTrue(declined.output.contains("The vault already has an entry for github.com  ·  sam."),
+                "names the existing entry, not what was typed: " + declined.output);
         assertTrue(declined.output.contains("Nothing changed."));
         assertEquals(2, spm("list", MASTER).output.size(), "header + 1");
 
@@ -603,6 +604,20 @@ class VaultCliTest {
 
         assertEquals("a?b?c?d\ne", Printable.keepingLineBreaks("a\u001bb\rc\u0085d\ne"));
         assertEquals("a?b", Printable.of("a\nb"));
+    }
+
+    /** Invisible formatting characters could make one site look like another. */
+    @Test
+    void invisibleFormattingCharactersAreReplaced() {
+        assertEquals("?moc.evil", Printable.of("‮moc.evil"), "bidi override");
+        assertEquals("a?b?c?d?e", Printable.of("a⁦b⁩c​d﻿e"), "isolates, zero width, BOM");
+        assertEquals("a?b?c", Printable.keepingLineBreaks("a b c"), "line and paragraph separator");
+        assertEquals("tag?", Printable.of("tag󠁁"), "a supplementary tag character, as one placeholder");
+        assertEquals("grüße, 日本, 😀", Printable.of("grüße, 日本, 😀"), "everything else stays");
+
+        char[] secret = "p‮w󠁁d".toCharArray();
+        Printable.replaceInPlace(secret);
+        assertEquals("p?w??d", new String(secret));
     }
 
     /** Entries that look the same in the list are told apart by kind, password and date. */

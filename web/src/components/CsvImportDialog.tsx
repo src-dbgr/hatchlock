@@ -208,7 +208,7 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
             <fieldset className="choice choice-compact" disabled={busy}>
               <legend>
                 {state.preview.duplicates} {state.preview.duplicates === 1 ? "entry is" : "entries are"} already in the vault
-                (same site and username)
+                (same account: same site and username, or same username at the same web address)
               </legend>
               {(["skip", "add"] as const satisfies readonly DuplicateMode[]).map((mode) => (
                 <label key={mode} className="choice-option">

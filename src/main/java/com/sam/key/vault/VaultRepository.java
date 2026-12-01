@@ -550,6 +550,23 @@ final class VaultRepository {
         }
     }
 
+    /**
+     * An empty write transaction ({@code BEGIN IMMEDIATE; COMMIT}). Taking the write lock
+     * makes SQLite roll back a hot journal that the reads before could not (e.g. because
+     * another connection was reading), so that a vault that could be unlocked has no
+     * unfinished transaction left (see {@link VaultDirectory#rename}). Best effort: a vault
+     * on a read-only medium can still be read.
+     */
+    void settleJournal() {
+        try (Connection connection = connect();
+             Statement statement = connection.createStatement()) {
+            statement.execute("BEGIN IMMEDIATE");
+            statement.execute("COMMIT");
+        } catch (SQLException e) {
+            // read-only or busy: nothing to settle now, the next writer does it
+        }
+    }
+
     private void expectOneRow(int rows) {
         if (rows != 1) {
             throw new VaultStorageException("Expected to change one row in " + file + ", changed " + rows);
