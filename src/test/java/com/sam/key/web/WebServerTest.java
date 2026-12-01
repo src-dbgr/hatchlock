@@ -174,6 +174,42 @@ class WebServerTest {
     }
 
     @Test
+    void anAnswerBeforeTheWholeBodyClosesTheConnection() throws Exception {
+        unlock("/api/vault", null, MASTER);
+        byte[] oversize = frame(FIELDS, "x".repeat(70_000));
+        try (Socket socket = new Socket("127.0.0.1", server.port())) {
+            socket.setSoTimeout(5_000);
+            OutputStream out = socket.getOutputStream();
+            out.write(("POST /api/entries/stored HTTP/1.1\r\nHost: 127.0.0.1:" + server.port()
+                    + "\r\nAuthorization: Bearer " + token + "\r\nContent-Type: application/octet-stream\r\n"
+                    + "Content-Length: " + oversize.length + "\r\n\r\n").getBytes(US_ASCII));
+            out.write(oversize);
+            out.flush();
+            // the server closes the connection after the answer, so this read ends
+            String response = new String(socket.getInputStream().readAllBytes(), US_ASCII);
+            assertTrue(response.startsWith("HTTP/1.1 413"), response);
+            assertTrue(response.toLowerCase(java.util.Locale.ROOT).contains("\r\nconnection: close\r\n"), response);
+        }
+        // the next request goes over a fresh connection
+        assertEquals(200, get("/api/state", true).statusCode());
+
+        // over a keep-alive client: never "Connection reset" for the requests after an early answer
+        for (int i = 0; i < 20; i++) {
+            HttpResponse<String> tooLarge = postRaw("/api/entries/stored", oversize);
+            assertEquals(413, tooLarge.statusCode());
+            assertEquals("close", tooLarge.headers().firstValue("Connection").orElse(""));
+            HttpResponse<String> wrongType = postJson("/api/entries/stored", FIELDS);
+            assertEquals(415, wrongType.statusCode());
+            assertEquals("close", wrongType.headers().firstValue("Connection").orElse(""));
+            assertEquals(200, get("/api/entries", true).statusCode());
+        }
+        assertTrue(get("/api/entries", true).headers().firstValue("Connection").isEmpty(),
+                "a request whose body was read keeps the connection");
+        assertTrue(postJson("/api/entries", "{\"site\":\"a\",\"url\":\"\",\"username\":\"\",\"notes\":\"\","
+                + "\"policy\":{\"length\":20,\"classes\":\"luds\"}}").headers().firstValue("Connection").isEmpty());
+    }
+
+    @Test
     void wrongContentTypeIsRejected() throws Exception {
         HttpResponse<String> jsonPassphrase = client.send(HttpRequest.newBuilder(URI.create(base + "/api/vault"))
                 .header("Authorization", "Bearer " + token).header("Content-Type", "application/json")
@@ -233,7 +269,10 @@ class WebServerTest {
         assertTrue(json(get("/api/state", true)).get("keyFile").get("required").asBoolean(), "unchanged");
         assertEquals(204, deleteKeyFile(MASTER).statusCode());
         assertFalse(json(get("/api/state", true)).get("keyFile").get("required").asBoolean());
-        assertEquals(409, deleteKeyFile(MASTER).statusCode(), "nothing to remove");
+        assertReason(deleteKeyFile(MASTER), 409, "NO_KEY_FILE");
+        assertEquals(415, send("DELETE", "/api/vault/keyfile", "{}").statusCode());
+        assertEquals(415, send("PUT", "/api/vault/keyfile", "{}").statusCode());
+        assertEquals(400, putRaw("/api/vault/keyfile", frame(keyText)).statusCode(), "the master is required");
         assertReason(putKeyFile(keyText, MASTER + "x"), 401, "WRONG_MASTER");
         assertFalse(json(get("/api/state", true)).get("keyFile").get("required").asBoolean(), "unchanged");
         assertEquals(204, putKeyFile(keyText, MASTER).statusCode());
@@ -242,6 +281,7 @@ class WebServerTest {
 
         postRaw("/api/lock", "");
         assertEquals(423, putKeyFile(keyText, MASTER).statusCode());
+        assertEquals(423, deleteKeyFile(MASTER).statusCode());
     }
 
     private HttpResponse<String> deleteKeyFile(String master) throws Exception {
@@ -643,6 +683,15 @@ class WebServerTest {
             assertReason(postJson("/api/vaults/rename", "{\"from\":\"other\",\"to\":\"free\"}"), 409, "VAULT_IN_USE");
         }
         assertEquals(204, postJson("/api/vaults/rename", "{\"from\":\"other\",\"to\":\"free\"}").statusCode());
+
+        // another instance is creating a vault with this name right now
+        try (com.sam.key.vault.SqliteVault creating = com.sam.key.vault.SqliteVault.open(
+                dir.resolve("fresh.db"), new com.sam.key.FastTestKdf(), new SecureRandom())) {
+            assertNotNull(creating);
+            assertReason(postJson("/api/vaults", "{\"name\":\"fresh\"}"), 409, "VAULT_IN_USE");
+            assertEquals("main", json(get("/api/state", true)).get("vault").get("name").asText(), "unchanged");
+        }
+        assertReason(postJson("/api/vaults", "{\"name\":\"main\"}"), 409, "VAULT_EXISTS");
     }
 
     @Test
@@ -706,6 +755,59 @@ class WebServerTest {
             }
         }).get(5, TimeUnit.SECONDS), "server stops after quit");
         assertEquals(com.sam.key.vault.VaultService.State.LOCKED, vault.state());
+    }
+
+    @Test
+    void pingCountsAsActivity() throws Exception {
+        restart(WebServer.start(vault, new SecureRandom(), 2, "/web-test"));
+        assertEquals(403, client.send(HttpRequest.newBuilder(URI.create(base + "/api/ping"))
+                .POST(HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString()).statusCode());
+        unlock("/api/vault", null, MASTER);
+        long keepUntil = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(4_500);
+        while (System.nanoTime() < keepUntil) { // more than twice the idle time
+            assertEquals(204, ping().statusCode());
+            assertEquals(com.sam.key.vault.VaultService.State.UNLOCKED, vault.state(), "pings keep it unlocked");
+            Thread.sleep(250);
+        }
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8);
+        while (vault.state() == com.sam.key.vault.VaultService.State.UNLOCKED && System.nanoTime() < deadline) {
+            Thread.sleep(100);
+        }
+        assertEquals(com.sam.key.vault.VaultService.State.LOCKED, vault.state(), "locks once the pings stop");
+        assertEquals(204, ping().statusCode(), "also when locked");
+    }
+
+    private HttpResponse<String> ping() throws Exception {
+        return client.send(HttpRequest.newBuilder(URI.create(base + "/api/ping")).header("Authorization", "Bearer " + token)
+                .POST(HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    @Test
+    void memoryBudgetLocksTheVaultAndStopsTheServer() throws Exception {
+        java.util.concurrent.atomic.AtomicBoolean exceeded = new java.util.concurrent.atomic.AtomicBoolean();
+        restart(WebServer.start(vault, new SecureRandom(), 600, "/web-test", null, exceeded::get));
+        unlock("/api/vault", null, MASTER);
+        assertEquals(200, get("/api/entries", true).statusCode());
+
+        exceeded.set(true);
+        HttpResponse<String> refused = get("/api/entries", true);
+        assertEquals(503, refused.statusCode(), "no operation starts beyond the budget");
+        assertEquals(com.sam.key.vault.VaultService.State.LOCKED, vault.state());
+        assertDoesNotThrow(() -> CompletableFuture.runAsync(() -> {
+            try {
+                server.awaitStop();
+            } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+        }).get(5, TimeUnit.SECONDS), "the server stops");
+    }
+
+    /** Replaces the server of {@link #start()} by another one. */
+    private void restart(WebServer replacement) {
+        server.close();
+        server = replacement;
+        base = "http://127.0.0.1:" + server.port();
+        token = server.launchUrl().substring(server.launchUrl().indexOf("#token=") + 7);
     }
 
     @Test

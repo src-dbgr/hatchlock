@@ -279,7 +279,9 @@ garbage collector.** What remains is listed at the end of this section.
   one-time migration.
 * **Outside the process:** the terminal emulator (screen content, scrollback),
   the operating system's terminal buffers, and the clipboard if you copy the
-  password. "Masked" output (black on black) still lands in the scrollback, so
+  password (`spm get --copy` hands it to the platform's clipboard tool through
+  its standard input and clears the clipboard after 20 s if it still holds the
+  password; clipboard managers may keep a copy). "Masked" output (black on black) still lands in the scrollback, so
   clear the terminal afterwards.
 * **Swap:** memory pages may be written to disk. macOS encrypts swap by
   default; on Linux and Windows use encrypted swap or full-disk encryption.
@@ -443,6 +445,15 @@ Only the open vault is locked, so different vaults can be used at the same
 time. The operating system releases the lock when the process ends, including
 after a crash, so the lock is the truth, not the file: a lock file left
 behind is simply locked again, and lock files are never listed as vaults.
+
+The web app runs once per vault folder. It writes `<vault folder>/.instance`
+(`600`; on Windows an owner-only ACL) with its port and session token, and
+deletes it when it stops. A second start in web mode reads it, checks that a
+server answers `GET /api/state` with that token, and then only opens the
+browser at the running app and exits; closing the tab never locks the user
+out. A file without such a server (after a crash) is ignored and replaced. The
+token in the file gives no more than the address the browser was opened with,
+and only the user can read it.
 On a clean close the lock file is deleted while the lock is still held.
 Because a deleted lock file could otherwise let two processes lock two
 different files of the same name, every holder writes a random marker into
@@ -651,8 +662,9 @@ the Java backend on `127.0.0.1`. docs/API.md specifies the API.
 | Other users on the machine | loopback only, random port; the token never appears in the process list (the browser opens a private `600` redirect file that is deleted again) |
 | Caching | `Cache-Control: no-store` everywhere; passwords only via `POST` |
 | Forgotten open session | auto-lock after 10 minutes without requests; Lock and Quit buttons |
-| Memory | under Epsilon GC the heap only grows. Argon2id reuses its blocks across unlocks, static files are cached, and after **every** request (rejected ones included) the server checks the heap: at 85 % the vault locks and the server stops, instead of failing in the middle of an operation |
+| Memory | under Epsilon GC the heap only grows. Argon2id reuses its blocks across unlocks, static files are cached, and before and after **every** request (rejected ones included) the server checks the heap: at 85 % the vault locks, the request gets `503` and the server stops, instead of failing in the middle of an operation |
 | Slow or many connections (slowloris) | 4 worker threads; incomplete requests are dropped after 10 s; at most 32 connections |
+| Early answers (413, 415, 403, 423 …) | the unread rest of the body is discarded (up to 8 MiB) and the answer carries `Connection: close`, so a keep-alive client never sends its next request into the old body, and closing sends no TCP reset that could destroy the answer |
 
 On the Java side the master passphrase arrives as raw bytes (not JSON) and
 passwords leave as raw bytes, so neither becomes a `String` (section 7).

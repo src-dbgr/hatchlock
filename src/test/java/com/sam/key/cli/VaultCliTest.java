@@ -134,9 +134,11 @@ class VaultCliTest {
         ScriptedTerminal rotated = spm("rotate github --yes --show", MASTER);
         String fresh = rotated.secrets.getFirst();
         assertNotEquals(old, fresh);
-        assertEquals(old, spm("get github --previous 0 --show", MASTER).secrets.getFirst());
+        assertEquals(old, spm("get github --previous 1 --show", MASTER).secrets.getFirst());
         assertEquals(fresh, spm("get github --show", MASTER).secrets.getFirst());
-        assertEquals("This entry has 1 previous password(s).", spm("get github --previous 3", MASTER).errors.getFirst());
+        assertEquals("This entry has 1 previous password(s): --previous 1 to 1.", spm("get github --previous 3", MASTER).errors.getFirst());
+        assertEquals("--previous counts from 1, the most recent previous password.",
+                spm("get github --previous 0").errors.getFirst(), "checked before the master is asked for");
     }
 
     @Test
@@ -244,7 +246,7 @@ class VaultCliTest {
 
         assertEquals("The passwords do not match.", spm("add other --stored", MASTER, "a", "b").errors.getFirst());
         assertEquals("The password must not be empty.", spm("add other --stored", MASTER, "", "").errors.getFirst());
-        assertTrue(spm("add other --stored --length 20", MASTER).errors.getFirst().contains("--length and --classes"));
+        assertTrue(spm("add other --stored --length 20", MASTER).errors.getFirst().contains("--length, --classes and --show"));
         assertEquals(2, spm("list", MASTER).output.size(), "header + 1 entry: nothing else was added");
     }
 
@@ -256,7 +258,7 @@ class VaultCliTest {
         ScriptedTerminal list = spm("list", MASTER);
         assertTrue(list.output.getFirst().contains("KIND"));
         assertTrue(list.output.get(1).contains("generated") && list.output.get(1).contains("20 · lud · 119 bits"), list.output.get(1));
-        assertTrue(list.output.get(2).contains("stored"), list.output.get(2));
+        assertTrue(list.output.get(2).contains("saved"), list.output.get(2));
     }
 
     @Test
@@ -265,7 +267,7 @@ class VaultCliTest {
         spm("add shop.example --stored", MASTER, "old pw", "old pw");
         spm("set-password shop", MASTER, "new pw", "new pw");
         assertEquals("new pw", spm("get shop --show", MASTER).secrets.getFirst());
-        assertEquals("old pw", spm("get shop --show --previous 0", MASTER).secrets.getFirst());
+        assertEquals("old pw", spm("get shop --show --previous 1", MASTER).secrets.getFirst());
         assertEquals("The passwords do not match.", spm("set-password shop", MASTER, "a", "b").errors.getFirst());
 
         spm("add github.com", MASTER);
@@ -280,7 +282,7 @@ class VaultCliTest {
         String fresh = spm("rotate shop --yes --show", MASTER).secrets.getFirst();
         assertEquals(PasswordPolicy.DEFAULT.length(), fresh.length(), "a stored entry gets the default policy");
         assertEquals(fresh, spm("get shop --show", MASTER).secrets.getFirst());
-        assertEquals("old pw", spm("get shop --show --previous 0", MASTER).secrets.getFirst());
+        assertEquals("old pw", spm("get shop --show --previous 1", MASTER).secrets.getFirst());
         assertTrue(spm("list", MASTER).output.get(1).contains("generated"));
     }
 
@@ -430,6 +432,167 @@ class VaultCliTest {
         assertEquals("There is no vault yet. Create one with: spm init", spm("master").errors.getFirst());
     }
 
+    // ---- review fixes: validation before the master, duplicates, search, import, clipboard ----
+
+    @Test
+    void invalidPolicyOptionsFailBeforeTheMasterIsAskedFor() {
+        init();
+        spm("add github.com", MASTER);
+        // no terminal input: an error about the master prompt ("Input ended") would mean it was asked for
+        assertTrue(spm("add x --length 4").errors.getFirst().startsWith("Length must be between"));
+        assertTrue(spm("add x --classes q").errors.getFirst().contains("q"));
+        assertEquals("--length must be between 8 and 128.", spm("rotate github --length 4").errors.getFirst());
+        assertEquals("--length must be between 8 and 128.", spm("rotate github --length 200").errors.getFirst());
+        assertTrue(spm("rotate github --classes q").errors.getFirst().contains("q"));
+        assertTrue(spm("rotate github --length 8 --classes d").errors.getFirst().startsWith("Policy is too weak"));
+        assertEquals("Use either --show or --copy.", spm("get github --show --copy").errors.getFirst());
+    }
+
+    @Test
+    void addWarnsAboutAnEntryForTheSameAccount() {
+        init();
+        spm("add github.com --user sam", MASTER);
+        ScriptedTerminal declined = spm("add GitHub.com --user SAM", MASTER, "n");
+        assertTrue(declined.output.contains("The vault already has an entry for GitHub.com  ·  SAM."), declined.output.toString());
+        assertTrue(declined.output.contains("Nothing changed."));
+        assertEquals(2, spm("list", MASTER).output.size(), "header + 1");
+
+        assertTrue(spm("add github.com --user sam", MASTER, "y").errors.isEmpty());
+        assertTrue(spm("add github.com --user sam --yes", MASTER).errors.isEmpty(), "--yes: no question");
+        assertEquals(4, spm("list", MASTER).output.size(), "header + 3");
+        assertTrue(spm("add github.com --user other", MASTER).errors.isEmpty(), "another account: no question");
+
+        ScriptedTerminal stored = spm("add github.com --user sam --stored", MASTER, "n");
+        assertTrue(stored.output.contains("The vault already has 3 entries for github.com  ·  sam."), stored.output.toString());
+        assertTrue(stored.output.contains("Nothing changed."), "asked before the password");
+        assertTrue(spm("add github.com --user sam --stored --yes", MASTER, "pw", "pw").errors.isEmpty());
+    }
+
+    @Test
+    void severalSearchWordsMustAllMatch() {
+        init();
+        spm("add github.com --user sam", MASTER);
+        spm("add gitlab.com --user sam", MASTER);
+        spm("add github.com --user work --notes office", MASTER);
+        assertEquals(3, spm("list git sam", MASTER).output.size(), "header + 2");
+        ScriptedTerminal office = spm("list hub office", MASTER);
+        assertEquals(2, office.output.size(), office.output.toString());
+        assertTrue(office.output.get(1).contains("work"));
+        assertEquals("No entry matches \"lab work\".", spm("list lab work", MASTER).output.getFirst());
+        assertTrue(spm("get github work --show", MASTER).output.contains("github.com  ·  work"), "no choice needed");
+    }
+
+    @Test
+    void importAsksForTheMasterOnlyOnce() {
+        init();
+        com.sam.key.PasswordManager manager = new com.sam.key.PasswordManager(new FastTestKdf(), new SecureRandom());
+        String token;
+        String expected;
+        try (com.sam.key.crypto.Secret master = com.sam.key.crypto.Secret.fromPassphrase(MASTER.toCharArray());
+             com.sam.key.PasswordManager.GeneratedPassword generated = manager.generate(master, PasswordPolicy.DEFAULT,
+                     com.sam.key.crypto.KdfParameters.MINIMUM, 1).getFirst()) {
+            token = com.sam.key.token.TokenCodec.encode(generated.token());
+            expected = new String(generated.password().characters());
+        }
+        ScriptedTerminal imported = spm("import foreign.example " + token, MASTER); // a second prompt would end the input
+        assertTrue(imported.errors.isEmpty(), imported.errors.toString());
+        assertEquals(expected, spm("get foreign --show", MASTER).secrets.getFirst());
+        assertEquals("Wrong master passphrase.", spm("import again.example " + token, MASTER + "x").errors.getFirst());
+    }
+
+    /** A clipboard in memory; {@code replacement} simulates the user copying something else meanwhile. */
+    private static class FakeClipboard implements Clipboard {
+        String content = "";
+        String replacement;
+        int clears;
+
+        @Override
+        public void write(char[] text) {
+            content = new String(text);
+        }
+
+        @Override
+        public char[] read() {
+            if (replacement != null) {
+                content = replacement;
+            }
+            return content.toCharArray();
+        }
+
+        @Override
+        public void clear() {
+            clears++;
+            content = "";
+        }
+    }
+
+    private ScriptedTerminal spmWithClipboard(FakeClipboard clipboard, String commandLine, String... input) {
+        ScriptedTerminal terminal = new ScriptedTerminal(input);
+        new VaultCli(terminal, vault, new SecureRandom(), "vault", () -> clipboard, java.time.Duration.ZERO)
+                .run(Arguments.parse(commandLine.split(" ")));
+        return terminal;
+    }
+
+    @Test
+    void copyPutsThePasswordOnTheClipboardAndClearsIt() {
+        init();
+        String password = spm("add github.com --show", MASTER).secrets.getFirst();
+        spm("rotate github --yes", MASTER);
+
+        FakeClipboard clipboard = new FakeClipboard() {
+            @Override
+            public void clear() {
+                assertEquals(password, content, "it held the password until it was cleared");
+                super.clear();
+            }
+        };
+        ScriptedTerminal copied = spmWithClipboard(clipboard, "get github --copy --previous 1", MASTER);
+        assertTrue(copied.errors.isEmpty(), copied.errors.toString());
+        assertTrue(copied.secrets.isEmpty(), "not printed");
+        assertTrue(copied.output.contains("Clipboard cleared."), copied.output.toString());
+        assertEquals(1, clipboard.clears);
+        assertEquals("", clipboard.content);
+        assertEquals(VaultService.State.LOCKED, vault.state());
+
+        FakeClipboard changed = new FakeClipboard();
+        changed.replacement = "something the user copied";
+        ScriptedTerminal kept = spmWithClipboard(changed, "get github --copy", MASTER);
+        assertTrue(kept.output.contains("The clipboard has changed meanwhile - left as it is."), kept.output.toString());
+        assertEquals(0, changed.clears);
+        assertEquals("something the user copied", changed.content);
+    }
+
+    @Test
+    void copyWithoutAClipboardToolFailsBeforeTheMaster() {
+        init();
+        ScriptedTerminal terminal = new ScriptedTerminal(); // no input: the master is never asked for
+        int exit = new VaultCli(terminal, vault, new SecureRandom(), "vault", () -> {
+            throw new IllegalStateException("No clipboard tool found.");
+        }, java.time.Duration.ZERO).run(Arguments.parse(new String[]{"get", "github", "--copy"}));
+        assertEquals(VaultCli.FAILED, exit);
+        assertEquals("No clipboard tool found.", terminal.errors.getFirst());
+    }
+
+    @Test
+    void newKeyFileNeedsNoVault() {
+        Path key = dir.resolve("first.key");
+        ScriptedTerminal terminal = new ScriptedTerminal();
+        assertTrue(NewKeyFile.isRequested(Arguments.parse(new String[]{"keyfile", "new", key.toString()})));
+        assertFalse(NewKeyFile.isRequested(Arguments.parse(new String[]{"keyfile", "on", key.toString()})));
+        assertEquals(VaultCli.OK, NewKeyFile.run(terminal, new SecureRandom(), Arguments.parse(new String[]{"keyfile", "new", key.toString()})));
+        assertTrue(Files.isRegularFile(key));
+        assertEquals(VaultCli.FAILED, NewKeyFile.run(terminal, new SecureRandom(), Arguments.parse(new String[]{"keyfile", "new", key.toString()})));
+        assertTrue(terminal.errors.getFirst().contains("already exists"));
+        assertEquals(VaultService.State.UNINITIALIZED, vault.state());
+    }
+
+    @Test
+    void keyFileStatusDoesNotOverpromise() {
+        init();
+        String text = String.join(" ", spm("keyfile").output);
+        assertTrue(text.contains("Copies and backups made before you added it still open with the master"), text);
+    }
+
     @Test
     void argumentsAreParsedStrictly() {
         Arguments args = Arguments.parse(new String[]{"get", "my", "bank", "--previous", "2", "--show", "--vault", "/x.db"});
@@ -439,7 +602,7 @@ class VaultCliTest {
         assertTrue(args.flag("--show"));
         assertEquals("/x.db", args.value("--vault").orElseThrow());
         assertEquals("", Arguments.parse(new String[0]).command(), "no command = web app");
-        assertEquals("token", Arguments.parse(new String[]{"--cli"}).command(), "old --cli still works");
+        assertThrows(IllegalArgumentException.class, () -> Arguments.parse(new String[]{"--cli"}), "the old flag is gone");
         assertThrows(IllegalArgumentException.class, () -> Arguments.parse(new String[]{"get", "--bogus"}));
         assertThrows(IllegalArgumentException.class, () -> Arguments.parse(new String[]{"add", "x", "--user"}));
         assertThrows(IllegalArgumentException.class, () -> Arguments.parse(new String[]{"add", "x", "--length", "abc"}).intValue("--length", 1));

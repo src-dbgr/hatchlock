@@ -1,5 +1,6 @@
 package com.sam.key;
 
+import com.sam.key.cli.Arguments;
 import com.sam.key.vault.VaultDirectory;
 import org.junit.jupiter.api.Test;
 
@@ -26,5 +27,25 @@ class MainTest {
 
         assertThrows(IllegalArgumentException.class, () -> Main.vaultLocation("Work Vault"));
         assertThrows(IllegalArgumentException.class, () -> Main.vaultLocation("/tmp/x.sqlite"));
+    }
+
+    @Test
+    void helpForAllCommandsOrOne() {
+        assertEquals(java.util.Optional.of(Main.USAGE), Main.help(Arguments.parse(new String[]{"--help"})));
+        assertEquals(java.util.Optional.of(Main.USAGE), Main.help(Arguments.parse(new String[]{"help"})));
+        String get = Main.help(Arguments.parse(new String[]{"get", "--help"})).orElseThrow();
+        assertTrue(get.startsWith("spm get <search>") && get.contains("--copy"), get);
+        assertEquals(get, Main.help(Arguments.parse(new String[]{"help", "get"})).orElseThrow());
+        assertTrue(Main.help(Arguments.parse(new String[]{"get", "x"})).isEmpty(), "no help asked for");
+        assertThrows(IllegalArgumentException.class, () -> Main.help(Arguments.parse(new String[]{"help", "nonsense"})));
+    }
+
+    @Test
+    void theOverviewMentionsEveryOption() {
+        for (String option : java.util.List.of("--no-browser", "--show", "--copy", "--previous", "--user", "--url", "--notes",
+                "--length", "--classes", "--stored", "--yes", "--dry-run", "--duplicates", "--keyfile", "--vault")) {
+            assertTrue(Main.USAGE.contains(option), option);
+        }
+        assertFalse(Main.USAGE.contains("--cli"));
     }
 }

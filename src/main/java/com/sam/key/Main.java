@@ -1,7 +1,9 @@
 package com.sam.key;
 
 import com.sam.key.cli.Arguments;
+import com.sam.key.cli.Commands;
 import com.sam.key.cli.ConsoleTerminal;
+import com.sam.key.cli.NewKeyFile;
 import com.sam.key.cli.TokenTool;
 import com.sam.key.cli.VaultCli;
 import com.sam.key.cli.VaultsCli;
@@ -14,37 +16,42 @@ import com.sam.key.vault.SwitchableVault;
 import com.sam.key.vault.VaultDirectory;
 import com.sam.key.vault.VaultInUseException;
 import com.sam.key.web.BrowserLauncher;
+import com.sam.key.web.InstanceFile;
 import com.sam.key.web.WebServer;
 
+import java.io.IOException;
 import java.nio.file.Path;
-import java.util.Set;
+import java.util.Optional;
 
 public final class Main {
 
     static final Path DEFAULT_DIRECTORY = Path.of(System.getProperty("user.home"), ".seed-perm-pw-mgr");
 
-    private static final Set<String> VAULT_COMMANDS = Set.of("init", "list", "get", "add", "rotate", "rm", "import",
-            "keyfile", "set-password", "import-csv", "export-csv", "master");
-
     static final String USAGE = """
-            Usage: spm [command] [options]
+            Usage: spm [command] [options]          spm <command> --help shows the details
 
             Vault in the browser
-              spm                         start the vault in your browser (default)
+              spm                         start the vault in your browser (default); if it runs
+                                          already, the browser opens the running app
                 --no-browser              only print the address, do not open the browser
 
             Entries (on the command line, entirely inside the hardened JVM)
-              spm list [search]           list entries (generated or stored password)
-              spm get <search>            show a password (masked; --show for plain text,
-                                          --previous <n> for an older one)
+              spm list [<word> ...]       list entries (all words must match)
+              spm get <search>            show a password, masked
+                --show                    in plain text
+                --copy                    copy it to the clipboard, cleared after 20 s
+                --previous <n>            a previous password, 1 = the most recent one
               spm add <site>              new entry with a generated password
-                --user <name> --url <url> --notes <text> --length <n> --classes <luds>
-              spm add <site> --stored     new entry with an existing password (asked twice)
-              spm set-password <search>   replace a stored password (asked twice)
-              spm rotate <search>         new generated password; the old one stays in the history
-                --length <n> --classes <luds> --yes
+                --user <name> --url <url> --notes <text>
+                --length <n> --classes <luds> --show
+                --stored                  with a saved password instead (typed in twice)
+                --yes                     also if an entry for the same site and username exists
+              spm set-password <search>   replace a saved password (typed in twice)
+              spm rotate <search>         new generated password; the old one becomes previous password 1
+                --length <n> --classes <luds> --show --yes
               spm rm <search> [--yes]     delete an entry
-              spm import <site> <token>   entry for an existing spm1: token (--user, --url)
+              spm import <site> <token>   entry for an existing spm1: token
+                --user <name> --url <url> --notes <text>
 
             Import and export
               spm import-csv <file>       import a CSV export (Bitwarden, 1Password, Chrome/Edge/Brave,
@@ -59,12 +66,11 @@ public final class Main {
             The vault
               spm init                    create the vault
               spm master                  change the master passphrase - no password changes
-              spm keyfile                 show whether the vault uses a key file (a second factor;
-                                          a stolen vault file is useless without it)
+              spm keyfile                 show whether the vault uses a key file (a second factor)
               spm keyfile new <file>      write a new key file (keep a backup of it!)
               spm keyfile on <file>       protect the vault with it - no password changes
               spm keyfile off             remove the protection - no password changes
-              --keyfile <file>            open a protected vault (any command, also the browser app)
+              --keyfile <file>            open a protected vault (any vault command, also the browser app)
 
             Several vaults
               spm vaults                  list the vaults
@@ -80,9 +86,6 @@ public final class Main {
               spm token                   generate tokens, show the password of a token,
                                           read legacy tokens (interactive)
 
-            Options for all commands
-              --help                      this text
-
             Only one instance can use a vault at a time.
             """;
 
@@ -93,14 +96,18 @@ public final class Main {
         Arguments arguments;
         try {
             arguments = Arguments.parse(args);
+            Optional<String> help = help(arguments);
+            if (help.isPresent()) {
+                System.out.print(help.get());
+                return;
+            }
+            Commands.check(arguments);
         } catch (IllegalArgumentException e) {
             System.err.println(e.getMessage());
-            System.err.print(USAGE);
+            if (!e.getMessage().contains("\n")) { // the command's usage is not part of it
+                System.err.println("Run spm --help for all commands.");
+            }
             System.exit(2);
-            return;
-        }
-        if (arguments.flag("--help") || arguments.command().equals("help")) {
-            System.out.print(USAGE);
             return;
         }
         if (!HardenedJvm.isActive()) {
@@ -110,6 +117,28 @@ public final class Main {
         System.exit(run(arguments));
     }
 
+    /**
+     * The help text for {@code --help}, {@code spm help} or {@code spm help <command>}.
+     *
+     * @throws IllegalArgumentException for help on an unknown command
+     */
+    static Optional<String> help(Arguments arguments) {
+        String topic;
+        if (arguments.command().equals("help")) {
+            topic = arguments.positional().isEmpty() ? "" : arguments.positional().getFirst();
+        } else if (arguments.flag("--help")) {
+            topic = arguments.command();
+        } else {
+            return Optional.empty();
+        }
+        if (topic.isEmpty() || topic.equals("help")) {
+            return Optional.of(USAGE);
+        }
+        return Optional.of(Commands.find(topic)
+                .orElseThrow(() -> new IllegalArgumentException("Unknown command \"" + topic + "\"."))
+                .usage() + "\n");
+    }
+
     private static int run(Arguments arguments) throws Exception {
         String command = arguments.command();
         if (command.equals("token")) {
@@ -117,10 +146,8 @@ public final class Main {
                     KdfParameters.DEFAULT).run();
             return 0;
         }
-        if (!command.isEmpty() && !command.equals("vaults") && !VAULT_COMMANDS.contains(command)) {
-            System.err.println("Unknown command \"" + command + "\"");
-            System.err.print(USAGE);
-            return 2;
+        if (NewKeyFile.isRequested(arguments)) {
+            return NewKeyFile.run(ConsoleTerminal.create(), Randomness.drbg(), arguments); // no vault needed
         }
         VaultDirectory.Location location;
         try {
@@ -133,12 +160,16 @@ public final class Main {
             boolean defaultFolder = location.directory().path().equals(DEFAULT_DIRECTORY.toAbsolutePath().normalize());
             return new VaultsCli(ConsoleTerminal.create(), location.directory(), defaultFolder).run(arguments);
         }
+        boolean openBrowser = !arguments.flag("--no-browser");
         try {
             if (command.isEmpty()) {
+                if (handOffToRunningInstance(location, arguments.value("--vault").isPresent(), openBrowser)) {
+                    return 0;
+                }
                 Path keyFile = arguments.value("--keyfile").map(file -> Path.of(file).toAbsolutePath()).orElse(null);
                 try (SwitchableVault vault = new SwitchableVault(location.directory(), location.name(),
                         new Argon2idKdf(), Randomness.drbg())) {
-                    runWeb(vault, keyFile, !arguments.flag("--no-browser"));
+                    runWeb(vault, keyFile, openBrowser);
                 }
                 return 0;
             }
@@ -146,7 +177,8 @@ public final class Main {
                 return new VaultCli(ConsoleTerminal.create(), vault, Randomness.drbg(), location.name()).run(arguments);
             }
         } catch (VaultInUseException e) {
-            System.err.println(e.getMessage());
+            System.err.println("The vault \"" + location.name() + "\" is open in another instance (the browser app or "
+                    + "an spm command). Quit it first" + (command.isEmpty() ? "." : ", or use the browser app."));
             return 1;
         } catch (OutOfMemoryError e) {
             System.err.println("Not enough memory for Argon2id.");
@@ -168,18 +200,65 @@ public final class Main {
         return VaultDirectory.locate(Path.of(option));
     }
 
+    /**
+     * If the browser app already runs for this vault folder, opens the browser there instead of
+     * starting a second one (docs/API.md, "One instance per vault directory").
+     *
+     * @return true if a running instance was found
+     */
+    private static boolean handOffToRunningInstance(VaultDirectory.Location location, boolean vaultChosen,
+                                                    boolean openBrowser) {
+        Optional<InstanceFile.Running> running = InstanceFile.running(location.directory().path());
+        if (running.isEmpty()) {
+            return false;
+        }
+        System.out.println("Seed Perm PW Mgr is already running for " + location.directory().path() + ".");
+        if (vaultChosen && !running.get().vaultName().equals(location.name())) {
+            System.out.println("It has the vault \"" + running.get().vaultName() + "\" open: switch to \"" + location.name()
+                    + "\" with the vault name at the top.");
+        }
+        if (openBrowser && BrowserLauncher.open(running.get().url())) {
+            System.out.println("Opened it in your browser.");
+        } else {
+            printAddress(running.get().url());
+        }
+        return true;
+    }
+
     private static void runWeb(SwitchableVault vault, Path keyFile, boolean openBrowser) throws Exception {
-        try (WebServer server = WebServer.start(vault, Randomness.drbg(), WebServer.DEFAULT_IDLE_LOCK_SECONDS, keyFile)) {
-            Runtime.getRuntime().addShutdownHook(new Thread(server::close, "shutdown"));
+        try (WebServer server = WebServer.start(vault, Randomness.drbg(), WebServer.DEFAULT_IDLE_LOCK_SECONDS, keyFile);
+             InstanceFile instance = publish(vault.directory().path(), server)) {
+            Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+                server.close();
+                if (instance != null) {
+                    instance.close();
+                }
+            }, "shutdown"));
             System.out.println("Seed Perm PW Mgr - vault \"" + vault.currentName() + "\" in " + vault.directory().path()
                     + (keyFile == null ? "" : ", key file " + keyFile));
             System.out.println("Running on http://127.0.0.1:" + server.port() + " (only reachable from this computer).");
             if (!openBrowser || !BrowserLauncher.open(server.launchUrl())) {
-                System.out.println("Open this address in your browser (it contains your session key, keep it private):");
-                System.out.println("  " + server.launchUrl());
+                printAddress(server.launchUrl());
             }
             System.out.println("Quit in the app or press Ctrl+C to stop.");
             server.awaitStop();
         }
+    }
+
+    /** The instance file for a second start; null if it cannot be written (the app works without it). */
+    private static InstanceFile publish(Path directory, WebServer server) {
+        try {
+            return InstanceFile.publish(directory, server);
+        } catch (IOException e) {
+            System.err.println("Note: cannot write " + directory.resolve(InstanceFile.NAME) + " (" + e.getClass().getSimpleName()
+                    + "). Starting the app again will not find this one; use this window instead.");
+            return null;
+        }
+    }
+
+    /** Prints the address with the session token, for the user to open by hand. */
+    private static void printAddress(String url) {
+        System.out.println("Open this address in your browser (it contains your session key, keep it private):");
+        System.out.println("  " + url);
     }
 }

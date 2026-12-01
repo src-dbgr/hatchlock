@@ -146,17 +146,34 @@ so the master passphrase and passwords stay inside the hardened JVM:
 ```sh
 spm init                                  # create the vault (alternative to the browser)
 spm add github.com --user octo-dev        # new entry with a generated password
-spm add bank.example --user jane --stored # new entry with an existing password
-spm list git                              # list entries matching "git"
+spm add bank.example --user jane --stored # new entry with a saved password (one you type in)
+spm list git jane                         # list entries matching "git" and "jane"
 spm get github                            # show the password (masked; --show for plain text)
-spm rotate github                         # new password; the old one: spm get github --previous 0
+spm get github --copy                     # copy it; the clipboard is cleared after 20 s
+spm rotate github                         # new password; the old one: spm get github --previous 1
 spm import-csv export.csv --dry-run       # preview an import from another manager
 spm master                                # change the master passphrase
 ```
 
-Every command asks for the master passphrase and locks the vault when it is
-done. `spm --help` lists all commands, including key files (`spm keyfile`),
-several vaults (`spm vaults`) and the export (`spm export-csv`).
+Every command asks for the master passphrase once and locks the vault when it
+is done. `spm --help` lists all commands, including key files (`spm keyfile`),
+several vaults (`spm vaults`) and the export (`spm export-csv`);
+`spm <command> --help` shows the details of one. An option a command does not
+use is an error, not ignored.
+
+- **Same account twice:** if the vault already has an entry with the same site
+  and username, `spm add` warns and asks; `--yes` adds it without asking.
+- **Previous passwords** are numbered as in the browser: `--previous 1` is the
+  most recent one.
+- **`--copy`** uses the system's clipboard tool (`pbcopy` on macOS, `clip.exe`
+  on Windows, `wl-copy`, `xclip` or `xsel` on Linux) and passes the password
+  through its input, never on its command line. The command waits 20 s and
+  then clears the clipboard, unless you copied something else meanwhile
+  (Ctrl+C clears it right away). Clipboard managers and the clipboard history
+  of your desktop (Windows: Win+V) may keep their own copy, which `spm` cannot
+  clear.
+- **`spm keyfile new <file>`** needs no vault, so you can create the key file
+  before `spm init --keyfile <file>`.
 
 **One instance per vault:** while the browser app has a vault open, the `spm`
 commands cannot use *that* vault (other vaults work). A second instance
@@ -170,9 +187,15 @@ stick. **You decide** whether to use one:
 | | Without key file | With key file |
 |---|---|---|
 | To open the vault | master passphrase | master passphrase **and** key file |
-| Someone steals the vault file | can guess the master passphrase offline (each guess costs 1 GiB of memory) | **useless on its own:** without the key file not a single guess can be checked, regardless of the computing power |
+| Someone steals the vault file | can guess the master passphrase offline (each guess costs 1 GiB of memory) | **useless on its own:** without the key file not a single guess can be checked, regardless of the computing power (\*) |
 | You lose the key file | – | the vault cannot be opened, so **keep a backup** |
 | Your passwords | – | unchanged: turning the key file on or off never changes a password |
+
+(\*) This holds for the vault file from the moment it is protected. Copies and
+backups made *before* you added the key file still open with the master
+passphrase alone, and the key inside them also opens the current vault. If
+such a copy may be in the wrong hands, create a new vault with a key file and
+move your entries there.
 
 Turn it on when you create the vault, or later under **Security** in the
 browser app (`spm keyfile on <file>` on the command line). Adding, replacing or

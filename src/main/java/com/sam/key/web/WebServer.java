@@ -14,6 +14,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 
 /**
  * Local web server for the frontend and the API: loopback only, random port, a small
@@ -51,14 +52,17 @@ public final class WebServer implements AutoCloseable {
     private final ApiHandler api;
     private final StaticHandler files;
     private final int idleLockSeconds;
+    /** true when the heap is used beyond {@link #MEMORY_BUDGET}; replaceable in tests */
+    private final BooleanSupplier memoryBudgetExceeded;
     private final CountDownLatch stopped = new CountDownLatch(1);
 
     private volatile long lastActivityNanos = System.nanoTime();
     private volatile boolean shuttingDown = false;
 
     private WebServer(VaultService vault, SecureRandom random, int idleLockSeconds, String staticRoot,
-                      Path preloadedKeyFile) throws IOException {
+                      Path preloadedKeyFile, BooleanSupplier memoryBudgetExceeded) throws IOException {
         this.vault = vault;
+        this.memoryBudgetExceeded = memoryBudgetExceeded;
         this.idleLockSeconds = idleLockSeconds;
         this.server = HttpServer.create(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 0);
         this.token = new SessionToken(random);
@@ -89,7 +93,13 @@ public final class WebServer implements AutoCloseable {
 
     static WebServer start(VaultService vault, SecureRandom random, int idleLockSeconds, String staticRoot,
                            Path preloadedKeyFile) throws IOException {
-        WebServer webServer = new WebServer(vault, random, idleLockSeconds, staticRoot, preloadedKeyFile);
+        return start(vault, random, idleLockSeconds, staticRoot, preloadedKeyFile, WebServer::heapBeyondBudget);
+    }
+
+    static WebServer start(VaultService vault, SecureRandom random, int idleLockSeconds, String staticRoot,
+                           Path preloadedKeyFile, BooleanSupplier memoryBudgetExceeded) throws IOException {
+        WebServer webServer = new WebServer(vault, random, idleLockSeconds, staticRoot, preloadedKeyFile,
+                memoryBudgetExceeded);
         webServer.server.start();
         long checkSeconds = Math.max(1, Math.min(5, idleLockSeconds));
         webServer.scheduler.scheduleAtFixedRate(webServer::lockIfIdle, checkSeconds, checkSeconds, TimeUnit.SECONDS);
@@ -98,6 +108,11 @@ public final class WebServer implements AutoCloseable {
 
     public int port() {
         return server.getAddress().getPort();
+    }
+
+    /** The session token, for the {@link InstanceFile}. */
+    String sessionToken() {
+        return token.value();
     }
 
     /** The address to open in the browser, including the session token in the fragment. */
@@ -115,16 +130,13 @@ public final class WebServer implements AutoCloseable {
             dispatch(exchange);
         } finally {
             // Every request counts - also rejected ones and static files - since under the
-            // Epsilon GC nothing is ever freed. Stop before an operation could run out of memory.
-            if (!shuttingDown && memoryBudgetExceeded()) {
-                vault.lock();
-                System.err.println("Memory budget reached: vault locked, shutting down. Please restart the app.");
-                shutdownSoon();
-            }
+            // Epsilon GC nothing is ever freed. Stop before the next operation could run out of memory.
+            stopIfMemoryBudgetExceeded();
         }
     }
 
     private void dispatch(HttpExchange exchange) throws IOException {
+        stopIfMemoryBudgetExceeded(); // never start an operation beyond the budget
         if (shuttingDown) {
             Http.sendError(exchange, 503, "The app is shutting down - please restart it");
             return;
@@ -152,7 +164,15 @@ public final class WebServer implements AutoCloseable {
         }
     }
 
-    static boolean memoryBudgetExceeded() {
+    private void stopIfMemoryBudgetExceeded() {
+        if (!shuttingDown && memoryBudgetExceeded.getAsBoolean()) {
+            vault.lock();
+            System.err.println("Memory budget reached: vault locked, shutting down. Please restart the app.");
+            shutdownSoon();
+        }
+    }
+
+    static boolean heapBeyondBudget() {
         Runtime runtime = Runtime.getRuntime();
         long used = runtime.totalMemory() - runtime.freeMemory();
         return used > runtime.maxMemory() * MEMORY_BUDGET;

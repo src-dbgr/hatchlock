@@ -20,6 +20,12 @@ final class Http {
 
     static final int MAX_BODY_BYTES = 64 * 1024;
 
+    /**
+     * Most bytes of an unread request body that are discarded before an early answer; a body
+     * larger than the largest accepted one (the CSV import) by more than this is cut off.
+     */
+    static final long MAX_DISCARDED_BYTES = 8L * 1024 * 1024;
+
     static final String CONTENT_SECURITY_POLICY = "default-src 'none'; script-src 'self'; style-src 'self'; "
             + "img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; "
             + "frame-ancestors 'none'";
@@ -62,7 +68,10 @@ final class Http {
         // Small start, grown on demand: under the non-collecting Epsilon GC every allocation counts
         byte[] buffer = new byte[declared >= 0 ? (int) declared + 1 : 1024];
         int length = 0;
-        try (InputStream in = exchange.getRequestBody()) {
+        // Not closed here: after a too large body the rest must stay readable for
+        // endRequestBody, and the exchange closes the stream itself.
+        InputStream in = exchange.getRequestBody();
+        try {
             int read;
             while ((read = in.read(buffer, length, buffer.length - length)) != -1) {
                 length += read;
@@ -118,6 +127,7 @@ final class Http {
     }
 
     static void sendNoContent(HttpExchange exchange) throws IOException {
+        endRequestBody(exchange);
         securityHeaders(exchange.getResponseHeaders());
         exchange.sendResponseHeaders(204, -1);
         exchange.close();
@@ -134,6 +144,7 @@ final class Http {
 
     /** Sends a body that is not secret and stays in use (e.g. a cached static file). */
     static void sendPublic(HttpExchange exchange, int status, String contentType, byte[] body) throws IOException {
+        endRequestBody(exchange);
         Headers headers = exchange.getResponseHeaders();
         securityHeaders(headers);
         headers.set("Content-Type", contentType);
@@ -144,6 +155,33 @@ final class Http {
             }
         }
         exchange.close();
+    }
+
+    /**
+     * Runs before every response. If the handler has not read the request body to its end
+     * (an early answer such as 413, 415, 403 or 423), the response carries
+     * {@code Connection: close}, so the client never sends its next request into the unread
+     * rest of this one, and the connection is closed after the response. The rest is read and
+     * discarded first (up to {@link #MAX_DISCARDED_BYTES}): closing a socket with unread data
+     * makes the operating system send a TCP reset, which can destroy the response before the
+     * client has read it (Linux).
+     */
+    static void endRequestBody(HttpExchange exchange) {
+        InputStream in = exchange.getRequestBody();
+        try {
+            if (in.read() == -1) {
+                return; // read completely (or no body): the connection can be reused
+            }
+            exchange.getResponseHeaders().set("Connection", "close");
+            byte[] discard = new byte[8192];
+            long total = 1;
+            int read;
+            while (total <= MAX_DISCARDED_BYTES && (read = in.read(discard)) != -1) {
+                total += read;
+            }
+        } catch (IOException e) {
+            exchange.getResponseHeaders().set("Connection", "close"); // broken or closed stream
+        }
     }
 
     /**

@@ -30,12 +30,14 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.security.SecureRandom;
+import java.time.Duration;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.NoSuchElementException;
+import java.util.function.Supplier;
 
 /**
  * The vault from the command line: a second client of the same {@link VaultService} as
@@ -43,9 +45,9 @@ import java.util.NoSuchElementException;
  * <pre>
  *   spm init                         create the vault
  *   spm list [search]                list entries
- *   spm get &lt;search&gt;                 show a password (masked unless --show)
- *   spm add &lt;site&gt; [options]         new entry with a generated password (--stored: one you type)
- *   spm set-password &lt;search&gt;        replace a stored password
+ *   spm get &lt;search&gt;                 show a password (masked unless --show; --copy: clipboard)
+ *   spm add &lt;site&gt; [options]         new entry with a generated password (--stored: a saved one you type)
+ *   spm set-password &lt;search&gt;        replace a saved password
  *   spm rotate &lt;search&gt; [options]    new password, the old one goes into the history
  *   spm rm &lt;search&gt;                  delete an entry
  *   spm import &lt;site&gt; &lt;token&gt;        entry for an existing spm1: token
@@ -54,8 +56,12 @@ import java.util.NoSuchElementException;
  *   spm master                       change the master passphrase
  *   spm keyfile [new|on|off] ...     optional key file (second factor)
  * </pre>
- * Every command that reads entries asks for the master passphrase, since the entries are
- * encrypted. Contains no cryptography.
+ * Every command that reads entries asks for the master passphrase once, since the entries are
+ * encrypted. Options are checked against the command by {@link Commands} before. Contains no
+ * cryptography.
+ * <p>
+ * Wording as in the web app: a <i>saved</i> password is one typed in or imported (kind
+ * STORED), previous passwords are numbered from 1, the most recent one.
  */
 public final class VaultCli {
 
@@ -69,6 +75,9 @@ public final class VaultCli {
     private final SecureRandom random;
     /** name of the vault, typed to confirm an export */
     private final String vaultName;
+    /** the clipboard for --copy, looked up only when needed */
+    private final Supplier<Clipboard> clipboard;
+    private final Duration clipboardClearAfter;
     /** --keyfile of the current command, null if not given */
     private Path keyFilePath;
 
@@ -77,10 +86,17 @@ public final class VaultCli {
     }
 
     public VaultCli(Terminal terminal, VaultService vault, SecureRandom random, String vaultName) {
+        this(terminal, vault, random, vaultName, SystemClipboard::detect, ClipboardCopy.CLEAR_AFTER);
+    }
+
+    VaultCli(Terminal terminal, VaultService vault, SecureRandom random, String vaultName,
+             Supplier<Clipboard> clipboard, Duration clipboardClearAfter) {
         this.terminal = terminal;
         this.vault = vault;
         this.random = random;
         this.vaultName = vaultName;
+        this.clipboard = clipboard;
+        this.clipboardClearAfter = clipboardClearAfter;
     }
 
     /** Runs one command and returns the exit code. */
@@ -144,7 +160,7 @@ public final class VaultCli {
         unlock();
         List<Entry> entries = matching(search);
         if (entries.isEmpty()) {
-            terminal.info(search.isEmpty() ? "The vault is empty." : "No entry matches \"" + search + "\".");
+            terminal.info(search.isBlank() ? "The vault is empty." : "No entry matches \"" + search + "\".");
             return;
         }
         int siteWidth = Math.max(4, entries.stream().mapToInt(e -> e.draft().site().length()).max().orElse(0));
@@ -154,22 +170,52 @@ public final class VaultCli {
         for (Entry entry : entries) {
             boolean stored = entry.kind() == Entry.Kind.STORED;
             terminal.info(String.format(format, entry.draft().site(), entry.draft().username(),
-                    stored ? "stored" : "generated", stored ? "-" : summary(entry.token().policy()),
+                    stored ? "saved" : "generated", stored ? "-" : summary(entry.token().policy()),
                     DATE.format(entry.updated())));
         }
     }
 
     private void get(Arguments args) throws WrongMasterException, WrongKeyFileException {
-        unlock();
-        Entry entry = select(requireSearch(args));
-        int previous = args.intValue("--previous", -1);
-        terminal.info(entry.draft().site() + (entry.draft().username().isEmpty() ? "" : "  ·  " + entry.draft().username()));
-        try (Password password = previous < 0 ? vault.password(entry.id()) : vault.previousPassword(entry.id(), previous)) {
-            terminal.secret(previous < 0 ? "Password:" : "Previous password " + previous + ":",
-                    password.characters(), !args.flag("--show"));
-        } catch (IndexOutOfBoundsException e) {
-            throw new IllegalArgumentException("This entry has " + entry.history().size() + " previous password(s).", e);
+        String search = requireSearch(args);
+        int previous = previousNumber(args);
+        boolean copy = args.flag("--copy");
+        if (copy && args.flag("--show")) {
+            throw new IllegalArgumentException("Use either --show or --copy.");
         }
+        Clipboard target = copy ? clipboard.get() : null; // no clipboard tool: fail before the master is asked for
+        unlock();
+        Entry entry = select(search);
+        if (previous > entry.history().size()) {
+            throw new IllegalArgumentException(entry.history().isEmpty() ? "This entry has no previous password."
+                    : "This entry has " + entry.history().size() + " previous password(s): --previous 1 to "
+                    + entry.history().size() + ".");
+        }
+        terminal.info(entry.draft().site() + (entry.draft().username().isEmpty() ? "" : "  ·  " + entry.draft().username()));
+        String label = previous == 0 ? "Password" : "Previous password " + previous;
+        ClipboardCopy copied = null;
+        try (Password password = previous == 0 ? vault.password(entry.id()) : vault.previousPassword(entry.id(), previous - 1)) {
+            if (copy) {
+                copied = ClipboardCopy.of(target, password.characters());
+            } else {
+                terminal.secret(label + ":", password.characters(), !args.flag("--show"));
+            }
+        }
+        if (copied != null) {
+            vault.lock(); // nothing else is needed while waiting
+            terminal.info(label + " copied to the clipboard. It is cleared in " + clipboardClearAfter.toSeconds()
+                    + " s if it still holds it - keep this running until then.");
+            terminal.info(copied.clearAfter(clipboardClearAfter) ? "Clipboard cleared."
+                    : "The clipboard has changed meanwhile - left as it is.");
+        }
+    }
+
+    /** --previous n: 1 = the most recent previous password; 0 if not given (the current password). */
+    private static int previousNumber(Arguments args) {
+        int previous = args.intValue("--previous", 0);
+        if (args.value("--previous").isPresent() && previous < 1) {
+            throw new IllegalArgumentException("--previous counts from 1, the most recent previous password.");
+        }
+        return previous;
     }
 
     private void add(Arguments args) throws WrongMasterException, WrongKeyFileException {
@@ -180,20 +226,26 @@ public final class VaultCli {
             addStored(draft, args);
             return;
         }
-        PasswordPolicy policy = policy(args, PasswordPolicy.DEFAULT);
+        PasswordPolicy policy = policy(args, PasswordPolicy.DEFAULT); // invalid options fail before the master
         Prompts.showStrength(terminal, policy);
         unlock();
+        if (!noDuplicateOrConfirmed(draft, args)) {
+            return;
+        }
         Entry entry = vault.add(draft, policy);
         terminal.info("Added " + entry.draft().site() + ".");
         showPassword(entry, args);
     }
 
-    /** An entry with a password chosen elsewhere, typed twice. */
+    /** An entry with a saved password chosen elsewhere, typed twice. */
     private void addStored(EntryDraft draft, Arguments args) throws WrongMasterException, WrongKeyFileException {
-        if (args.value("--length").isPresent() || args.value("--classes").isPresent()) {
-            throw new IllegalArgumentException("--length and --classes apply to generated passwords, not to --stored.");
+        if (args.value("--length").isPresent() || args.value("--classes").isPresent() || args.flag("--show")) {
+            throw new IllegalArgumentException("--length, --classes and --show apply to generated passwords, not to --stored.");
         }
         unlock();
+        if (!noDuplicateOrConfirmed(draft, args)) {
+            return;
+        }
         terminal.info("Enter the existing password of " + draft.site() + ".");
         char[] password = Prompts.newStoredPassword(terminal);
         try {
@@ -201,49 +253,72 @@ public final class VaultCli {
         } finally {
             Arrays.fill(password, '\0');
         }
-        terminal.info("Added " + draft.site() + " with a stored password. Show it with: spm get " + draft.site());
+        terminal.info("Added " + draft.site() + " with a saved password. Show it with: spm get " + draft.site());
+    }
+
+    /**
+     * Warns if the vault has an entry for the same account (site and username, ignoring case)
+     * already, as the web app does, and asks whether to add another one ({@code --yes}: add).
+     */
+    private boolean noDuplicateOrConfirmed(EntryDraft draft, Arguments args) {
+        List<Entry> existing = vault.duplicatesOf(draft.site(), draft.username());
+        if (existing.isEmpty()) {
+            return true;
+        }
+        terminal.warning("The vault already has " + (existing.size() == 1 ? "an entry" : existing.size() + " entries")
+                + " for " + draft.site() + (draft.username().isEmpty() ? " without username" : "  ·  " + draft.username())
+                + ".");
+        if (confirmed(args, "Add another entry for the same account? [y/N]:")) {
+            return true;
+        }
+        terminal.info("Nothing changed.");
+        return false;
     }
 
     /** Replaces the password of a STORED entry; the old one goes into the history. */
     private void setPassword(Arguments args) throws WrongMasterException, WrongKeyFileException {
+        String search = requireSearch(args);
         unlock();
-        Entry entry = select(requireSearch(args));
+        Entry entry = select(search);
         if (entry.kind() != Entry.Kind.STORED) {
             throw new IllegalArgumentException(entry.draft().site() + " has a generated password. Replace it with: spm rotate "
                     + entry.draft().site());
         }
-        terminal.info("Enter the new password of " + entry.draft().site() + ".");
+        terminal.info("Enter the new saved password of " + entry.draft().site() + ".");
         char[] password = Prompts.newStoredPassword(terminal);
         try {
             vault.setStoredPassword(entry.id(), password);
         } finally {
             Arrays.fill(password, '\0');
         }
-        terminal.info("Password of " + entry.draft().site() + " replaced. Show the old one with: spm get "
-                + entry.draft().site() + " --previous 0");
+        terminal.info("Saved password of " + entry.draft().site() + " replaced. Show the old one with: spm get "
+                + entry.draft().site() + " --previous 1");
     }
 
     private void rotate(Arguments args) throws WrongMasterException, WrongKeyFileException {
+        String search = requireSearch(args);
+        checkPolicyOptions(args); // before the master is asked for
         unlock();
-        Entry entry = select(requireSearch(args));
+        Entry entry = select(search);
         boolean stored = entry.kind() == Entry.Kind.STORED;
         PasswordPolicy policy = policy(args, stored ? PasswordPolicy.DEFAULT : entry.token().policy());
         String question = stored
-                ? "Replace the stored password of " + entry.draft().site() + " by a generated one? The old one stays in the history. [y/N]:"
-                : "Replace the password of " + entry.draft().site() + "? The old one stays in the history. [y/N]:";
+                ? "Replace the saved password of " + entry.draft().site() + " by a generated one? It becomes previous password 1. [y/N]:"
+                : "Replace the password of " + entry.draft().site() + "? The old one becomes previous password 1. [y/N]:";
         if (!confirmed(args, question)) {
             terminal.info("Nothing changed.");
             return;
         }
         Entry rotated = vault.rotate(entry.id(), policy);
         terminal.info("New password for " + rotated.draft().site() + ". Show the old one with: spm get "
-                + rotated.draft().site() + " --previous 0");
+                + rotated.draft().site() + " --previous 1");
         showPassword(rotated, args);
     }
 
     private void remove(Arguments args) throws WrongMasterException, WrongKeyFileException {
+        String search = requireSearch(args);
         unlock();
-        Entry entry = select(requireSearch(args));
+        Entry entry = select(search);
         if (!confirmed(args, "Delete " + entry.draft().site() + " permanently? [y/N]:")) {
             terminal.info("Nothing changed.");
             return;
@@ -259,14 +334,14 @@ public final class VaultCli {
         EntryDraft draft = new EntryDraft(args.positional().get(0), args.value("--url").orElse(""),
                 args.value("--user").orElse(""), args.value("--notes").orElse(""));
         var token = TokenCodec.decode(args.positional().get(1));
-        unlock();
         Entry entry;
-        try {
-            entry = vault.importToken(draft, token);
-        } catch (MasterRequiredException e) {
-            // a token created outside the vault: its key is derived once and kept in the vault's keyring
-            Prompts.requireHeapFor(token.kdf());
-            try (Secret master = Prompts.master(terminal)) {
+        // asked once: unlocks the vault, and derives the token's key if the vault does not have it yet
+        try (Secret master = unlockWithMaster("Master passphrase:")) {
+            try {
+                entry = vault.importToken(draft, token);
+            } catch (MasterRequiredException e) {
+                // a token created outside the vault: its key is derived once and kept in the vault's keyring
+                Prompts.requireHeapFor(token.kdf());
                 entry = vault.importToken(draft, token, master);
             }
         }
@@ -306,7 +381,7 @@ public final class VaultCli {
                     terminal.info("Nothing to import.");
                     return;
                 }
-                if (!confirmed(args, "Import " + toImport + " entr" + (toImport == 1 ? "y" : "ies") + " with stored passwords? [y/N]:")) {
+                if (!confirmed(args, "Import " + toImport + " entr" + (toImport == 1 ? "y" : "ies") + " with saved passwords? [y/N]:")) {
                     terminal.info("Nothing changed.");
                     return;
                 }
@@ -400,19 +475,14 @@ public final class VaultCli {
                 terminal.info(vault.requiresKeyFile()
                         ? "This vault is protected with a key file. Open it with --keyfile <file>."
                         : "This vault has no key file. Add one with: spm keyfile new <file>, then spm keyfile on <file>");
-                terminal.info("A key file is a second secret kept in a file, e.g. on a USB stick. With it, a stolen vault");
-                terminal.info("file is useless on its own - nobody can test guesses of your master passphrase without it.");
+                terminal.info("A key file is a second secret kept in a file, e.g. on a USB stick. Once the vault is protected");
+                terminal.info("with it, the vault file alone is useless: nobody can test guesses of your master passphrase");
+                terminal.info("without the key file. Copies and backups made before you added it still open with the master");
+                terminal.info("passphrase alone, and so does a copy from before the automatic re-key of a vault from an");
+                terminal.info("older version.");
                 terminal.info("Without the key file you cannot open the vault, so keep a backup. Passwords never change.");
             }
-            case "new" -> {
-                Path file = Path.of(requireFileArgument(args, "spm keyfile new <file>"));
-                try (KeyFile created = KeyFile.generate(random)) {
-                    created.write(file);
-                }
-                terminal.info("Key file written to " + file + " (readable only by you).");
-                terminal.warning("Keep a backup of it (second USB stick or a printout). Without it a protected vault cannot be opened.");
-                terminal.info("Protect the vault with it: spm keyfile on " + file);
-            }
+            case "new" -> NewKeyFile.write(terminal, random, args);
             case "on" -> {
                 Path file = Path.of(requireFileArgument(args, "spm keyfile on <file>"));
                 try (KeyFile keyFile = KeyFile.read(file)) {
@@ -489,16 +559,21 @@ public final class VaultCli {
         }
     }
 
-    /** Entries whose site, username, URL or notes contain the search text (case-insensitive). */
+    /**
+     * Entries that contain every word of the search (in site, username, URL or notes, ignoring
+     * case); all entries for an empty search.
+     */
     private List<Entry> matching(String search) {
-        String needle = search.toLowerCase(Locale.ROOT);
-        return vault.entries().stream()
-                .filter(e -> needle.isEmpty()
-                        || e.draft().site().toLowerCase(Locale.ROOT).contains(needle)
-                        || e.draft().username().toLowerCase(Locale.ROOT).contains(needle)
-                        || e.draft().url().toLowerCase(Locale.ROOT).contains(needle)
-                        || e.draft().notes().toLowerCase(Locale.ROOT).contains(needle))
-                .toList();
+        List<String> words = Arrays.stream(search.toLowerCase(Locale.ROOT).split("\\s+")).filter(w -> !w.isEmpty()).toList();
+        return vault.entries().stream().filter(e -> words.stream().allMatch(word -> contains(e, word))).toList();
+    }
+
+    private static boolean contains(Entry entry, String word) {
+        EntryDraft draft = entry.draft();
+        return draft.site().toLowerCase(Locale.ROOT).contains(word)
+                || draft.username().toLowerCase(Locale.ROOT).contains(word)
+                || draft.url().toLowerCase(Locale.ROOT).contains(word)
+                || draft.notes().toLowerCase(Locale.ROOT).contains(word);
     }
 
     /**
@@ -535,6 +610,22 @@ public final class VaultCli {
             throw new IllegalArgumentException("Which entry? Example: spm " + args.command() + " github");
         }
         return args.rest();
+    }
+
+    /**
+     * Checks --length and --classes before the master passphrase is asked for. Their
+     * combination with the entry's policy (rotate keeps it) is known only after unlocking.
+     */
+    private static void checkPolicyOptions(Arguments args) {
+        int length = args.intValue("--length", PasswordPolicy.DEFAULT.length());
+        if (length < PasswordPolicy.MIN_LENGTH || length > PasswordPolicy.MAX_LENGTH) {
+            throw new IllegalArgumentException("--length must be between " + PasswordPolicy.MIN_LENGTH + " and "
+                    + PasswordPolicy.MAX_LENGTH + ".");
+        }
+        var classes = args.value("--classes").map(CharacterClass::parse);
+        if (classes.isPresent() && args.value("--length").isPresent()) {
+            new PasswordPolicy(length, classes.get()); // e.g. too weak
+        }
     }
 
     private static PasswordPolicy policy(Arguments args, PasswordPolicy defaults) {

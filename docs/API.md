@@ -23,7 +23,9 @@ frontend (static files) and this JSON API under `/api`.
   `413`. Only the CSV import accepts up to 5 MiB. Whenever the server answers
   without reading the whole request body (`413`, `415`, early `4xx`), it sends
   `Connection: close` and closes the connection, so a keep-alive client never
-  sends its next request into the unread rest of the old body.
+  sends its next request into the unread rest of the old body. Before closing
+  it reads and discards that rest (up to 8 MiB), so the client receives the
+  answer instead of a connection reset.
 - **Content types.** JSON endpoints require `Content-Type: application/json`.
   The passphrase endpoints require `application/octet-stream`. Anything else
   gets `415`.
@@ -47,8 +49,10 @@ frontend (static files) and this JSON API under `/api`.
   as activity, including `POST /api/ping`, which the frontend sends (at most
   once a minute) while the user scrolls, types or moves the mouse in the tab.
 - **One instance per vault directory.** The running server writes
-  `<vault directory>/.instance` (permissions `600`, deleted on quit) with its
-  port and session token. A second start of the app (web mode) that finds a
+  `<vault directory>/.instance` (permissions `600`, on Windows an owner-only
+  ACL; deleted on quit) with its port and session token, as two lines
+  `port=<port>` and `token=<token>`. A live instance is one that answers
+  `GET /api/state` with that token. A second start of the app (web mode) that finds a
   live instance there opens the browser at that instance instead of failing,
   so closing the tab never locks the user out. A stale file (no server
   answering) is ignored and replaced.
@@ -71,7 +75,7 @@ of the message.
 | 415 | wrong `Content-Type` |
 | 423 | vault is locked |
 | 500 | vault data failed its integrity check, the database cannot be accessed, or an internal error (no details are returned) |
-| 503 | server is shutting down (memory budget exhausted); the user must restart the app |
+| 503 | server is shutting down (memory budget exhausted: the vault is locked and no operation starts); the user must restart the app |
 
 Reasons: `KEY_FILE_REQUIRED` (400), `MASTER_REQUIRED` (400), `WRONG_MASTER`
 (401), `WRONG_KEY_FILE` (401), `NO_SUCH_VAULT` (404), `VAULT_EXISTS`,

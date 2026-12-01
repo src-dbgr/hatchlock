@@ -15,16 +15,19 @@ import com.sam.key.password.PasswordPolicy;
 import com.sam.key.token.InvalidTokenException;
 import com.sam.key.token.Token;
 import com.sam.key.token.TokenCodec;
+import com.sam.key.vault.CurrentVaultException;
+import com.sam.key.vault.DuplicateMode;
 import com.sam.key.vault.Entry;
 import com.sam.key.vault.EntryDraft;
-import com.sam.key.vault.DuplicateMode;
 import com.sam.key.vault.KeyFileRequiredException;
 import com.sam.key.vault.MasterRequiredException;
+import com.sam.key.vault.NoKeyFileException;
 import com.sam.key.vault.SwitchableVault;
+import com.sam.key.vault.VaultCorruptedException;
+import com.sam.key.vault.VaultDirectory;
 import com.sam.key.vault.VaultExistsException;
 import com.sam.key.vault.VaultInUseException;
-import com.sam.key.vault.VaultDirectory;
-import com.sam.key.vault.VaultCorruptedException;
+import com.sam.key.vault.VaultNotFoundException;
 import com.sam.key.vault.VaultService;
 import com.sam.key.vault.VaultStorageException;
 import com.sam.key.vault.WrongKeyFileException;
@@ -166,6 +169,14 @@ final class ApiHandler implements HttpHandler {
             Http.sendError(exchange, 413, "Request body too large");
         } catch (Http.UnsupportedMediaTypeException e) {
             Http.sendError(exchange, 415, e.getMessage());
+        } catch (NotUnlockedException e) {
+            if (e.state == VaultService.State.UNINITIALIZED) {
+                Http.sendError(exchange, 409, "The vault does not exist yet");
+            } else {
+                Http.sendError(exchange, 423, "Vault is locked");
+            }
+        } catch (NotFoundException e) {
+            Http.sendError(exchange, 404, "Not found");
         } catch (WrongMasterException e) {
             Http.sendError(exchange, 401, "Wrong master passphrase", "WRONG_MASTER");
         } catch (WrongKeyFileException e) {
@@ -174,6 +185,17 @@ final class ApiHandler implements HttpHandler {
             Http.sendError(exchange, 400, "This vault needs its key file", "KEY_FILE_REQUIRED");
         } catch (MasterRequiredException e) {
             Http.sendError(exchange, 400, e.getMessage(), "MASTER_REQUIRED");
+        } catch (VaultNotFoundException e) {
+            Http.sendError(exchange, 404, e.getMessage(), "NO_SUCH_VAULT");
+        } catch (VaultExistsException e) {
+            Http.sendError(exchange, 409, e.getMessage(), "VAULT_EXISTS");
+        } catch (VaultInUseException e) {
+            Http.sendError(exchange, 409, "The vault is open in another instance (browser app or command line)",
+                    "VAULT_IN_USE");
+        } catch (CurrentVaultException e) {
+            Http.sendError(exchange, 409, e.getMessage(), "CURRENT_VAULT");
+        } catch (NoKeyFileException e) {
+            Http.sendError(exchange, 409, e.getMessage(), "NO_KEY_FILE");
         } catch (InvalidTokenException e) {
             Http.sendError(exchange, 400, e.getMessage());
         } catch (NoSuchElementException e) {
@@ -185,8 +207,10 @@ final class ApiHandler implements HttpHandler {
         } catch (VaultStorageException e) {
             Http.sendError(exchange, 500, "The vault database could not be accessed");
         } catch (IllegalArgumentException e) {
-            Http.sendError(exchange, 400, e.getMessage());
+            Http.sendError(exchange, 400, e.getMessage()); // validation messages say what is wrong
         } catch (IllegalStateException e) {
+            // the vault refused an operation in its current state: it was locked meanwhile (auto-lock),
+            // or the entry does not allow it (a GENERATED entry has no saved password to replace)
             switch (vault.state()) {
                 case UNINITIALIZED -> Http.sendError(exchange, 409, "The vault does not exist yet");
                 case LOCKED -> Http.sendError(exchange, 423, "Vault is locked");
@@ -198,12 +222,30 @@ final class ApiHandler implements HttpHandler {
         }
     }
 
+    /** An entry or key operation while the vault is not unlocked: 409 before it exists, 423 when locked. */
+    private static final class NotUnlockedException extends RuntimeException {
+        private final VaultService.State state;
+
+        NotUnlockedException(VaultService.State state) {
+            super("The vault is not unlocked", null, false, false);
+            this.state = state;
+        }
+    }
+
+    /** An unknown path, or an endpoint this server does not offer (vault selection of a single vault). */
+    private static final class NotFoundException extends RuntimeException {
+        NotFoundException() {
+            super("Not found", null, false, false);
+        }
+    }
+
     private void route(HttpExchange exchange, String method, String path)
             throws IOException, WrongMasterException, WrongKeyFileException, InvalidTokenException {
         switch (method + " " + path) {
             case "GET /api/state" -> Http.sendJson(exchange, 200, state());
             case "POST /api/vault" -> createVault(exchange);
             case "POST /api/unlock" -> unlock(exchange);
+            case "POST /api/ping" -> Http.sendNoContent(exchange); // activity, see WebServer
             case "POST /api/lock" -> {
                 vault.lock();
                 Http.sendNoContent(exchange);
@@ -237,8 +279,7 @@ final class ApiHandler implements HttpHandler {
     private void routeEntry(HttpExchange exchange, String method, String path) throws IOException {
         Matcher matcher = ENTRY_PATH.matcher(path);
         if (!matcher.matches()) {
-            Http.sendError(exchange, 404, "Not found");
-            return;
+            throw new NotFoundException();
         }
         UUID id = parseId(matcher.group(1));
         String action = matcher.group(2) == null ? "" : matcher.group(2);
@@ -300,71 +341,39 @@ final class ApiHandler implements HttpHandler {
     private void switchVault(HttpExchange exchange, boolean createNew) throws IOException {
         requireVaults();
         VaultNameDto request = Http.readJson(exchange, VaultNameDto.class);
-        manageVaults(exchange, request.name(), () -> {
-            if (createNew) {
-                vaults.openNew(request.name());
-            } else {
-                vaults.open(request.name());
-            }
-            Http.sendNoContent(exchange);
-        });
+        if (createNew) {
+            vaults.openNew(request.name());
+        } else {
+            vaults.open(request.name());
+        }
+        Http.sendNoContent(exchange);
     }
 
     private void renameVault(HttpExchange exchange) throws IOException {
         requireVaults();
         RenameVaultRequest request = Http.readJson(exchange, RenameVaultRequest.class);
-        manageVaults(exchange, request.from(), () -> {
-            vaults.rename(request.from(), request.to());
-            Http.sendNoContent(exchange);
-        });
+        vaults.rename(request.from(), request.to());
+        Http.sendNoContent(exchange);
     }
 
     private void deleteVault(HttpExchange exchange) throws IOException {
         requireVaults();
         VaultNameDto request = Http.readJson(exchange, VaultNameDto.class);
-        VaultDirectory.requireValidName(request.name());
-        if (request.name().equals(vaults.currentName())) {
-            Http.sendError(exchange, 409, "The open vault cannot be deleted; switch to another vault first",
-                    "CURRENT_VAULT");
-            return;
-        }
-        manageVaults(exchange, request.name(), () -> {
-            Path trashed = vaults.delete(request.name());
-            Http.sendJson(exchange, 200, new TrashedDto(trashed.toString()));
-        });
+        Path trashed = vaults.delete(request.name()); // CurrentVaultException for the open vault
+        Http.sendJson(exchange, 200, new TrashedDto(trashed.toString()));
     }
 
     private void backupVault(HttpExchange exchange) throws IOException {
         requireVaults();
         VaultNameDto request = Http.readJson(exchange, VaultNameDto.class);
         VaultDirectory.requireValidName(request.name());
-        manageVaults(exchange, request.name(), () -> {
-            Path file = vaults.backup(request.name(), vaults.directory().backupFolder());
-            Http.sendJson(exchange, 200, new BackupDto(file.toString()));
-        });
-    }
-
-    private interface VaultAction {
-        void run() throws IOException;
-    }
-
-    /** Runs a vault management action and maps its expected failures to the reasons of docs/API.md. */
-    private void manageVaults(HttpExchange exchange, String name, VaultAction action) throws IOException {
-        try {
-            action.run();
-        } catch (NoSuchElementException e) {
-            Http.sendError(exchange, 404, "There is no vault named " + name, "NO_SUCH_VAULT");
-        } catch (VaultInUseException e) {
-            Http.sendError(exchange, 409, "The vault is open in another instance (browser app or command line)",
-                    "VAULT_IN_USE");
-        } catch (VaultExistsException e) {
-            Http.sendError(exchange, 409, e.getMessage(), "VAULT_EXISTS");
-        }
+        Path file = vaults.backup(request.name(), vaults.directory().backupFolder());
+        Http.sendJson(exchange, 200, new BackupDto(file.toString()));
     }
 
     private void requireVaults() {
         if (vaults == null) {
-            throw new NoSuchElementException("Vault selection is not available");
+            throw new NotFoundException();
         }
     }
 
@@ -639,8 +648,9 @@ final class ApiHandler implements HttpHandler {
     }
 
     private void requireUnlocked() {
-        if (vault.state() != VaultService.State.UNLOCKED) {
-            throw new IllegalStateException("Vault is locked");
+        VaultService.State state = vault.state();
+        if (state != VaultService.State.UNLOCKED) {
+            throw new NotUnlockedException(state);
         }
     }
 
