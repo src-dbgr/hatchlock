@@ -79,3 +79,32 @@ describe("vault management", () => {
     expect(screen.getByRole("heading", { name: /Passwords/ })).toBeTruthy();
   });
 });
+
+describe("vault management: unfinished transaction", () => {
+  it("shows the server's message for 409 UNFINISHED_TRANSACTION on delete", async () => {
+    installMock();
+    const user = userEvent.setup();
+    renderApp();
+    await waitForVault();
+    await user.click(screen.getByRole("button", { name: /Switch vault/ }));
+    await user.click(await screen.findByRole("menuitem", { name: /Manage vaults/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Manage vaults" });
+    await user.click(await within(dialog).findByRole("button", { name: "Delete unfinished" }));
+    await user.type(within(dialog).getByLabelText(/Type/), "unfinished");
+    await user.click(within(dialog).getByRole("button", { name: /Delete vault/ }));
+    await waitFor(() => expect(toasts()).toContain("vault unfinished has an unfinished transaction – open it once first"));
+  });
+});
+
+describe("mock server", () => {
+  it("answers a JSON null body with 400, like the server", async () => {
+    const mock = installMock();
+    const res = await mock.server.handle({
+      method: "POST",
+      url: "/api/vaults/open",
+      headers: { authorization: "Bearer test-token", "content-type": "application/json" },
+      body: Buffer.from("null"),
+    });
+    expect(res.status).toBe(400);
+  });
+});

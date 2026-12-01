@@ -38,7 +38,7 @@ export interface Policy {
   classes: string;
 }
 
-/** GENERATED: derived from master + token. STORED: an imported or manually entered password, kept encrypted. */
+/** GENERATED: generated from the vault's own key + token (not from the master). STORED: an imported or manually entered password, kept encrypted. */
 export type EntryKind = "GENERATED" | "STORED";
 
 export interface Entry {

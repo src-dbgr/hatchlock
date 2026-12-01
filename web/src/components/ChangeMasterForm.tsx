@@ -3,6 +3,7 @@ import { api, ApiError, UNLOCK_FAILURE_MESSAGES, unlockFailure } from "../api/cl
 import { useApp } from "../context";
 import { readKeyFileInput } from "../lib/keyFileInput";
 import { EMPTY_STATS, newPassphraseProblem, passphraseStats, type PassphraseStats } from "../lib/passphrase";
+import { keyFileName } from "./KeyFile";
 import { NewPassphraseFields } from "./NewPassphraseFields";
 import { PassphraseInput } from "./PassphraseInput";
 
@@ -60,6 +61,11 @@ export function ChangeMasterForm({
     onDirtyChange?.(false);
   };
 
+  const clearCurrent = () => {
+    if (current.current) current.current.value = "";
+    reportDirty();
+  };
+
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     const cur = current.current?.value ?? "";
@@ -88,21 +94,27 @@ export function ChangeMasterForm({
         }
         keyFile = read;
       }
-      const sending = api.changeMaster(keyFile, cur, a);
+      // The inputs keep their values while the request runs (they are disabled), so that a
+      // failure clears only the field that was wrong.
+      await api.changeMaster(keyFile, cur, a);
       clearAll();
-      await sending;
       notify("Master passphrase changed. Your passwords stay the same.", "success");
       onDone();
     } catch (err) {
       setBusy(false);
       const failure = unlockFailure(err);
-      if (failure === "wrongMaster") fail("current", "The current master passphrase is wrong.");
-      else if (failure !== null) {
+      if (failure === "wrongMaster") {
+        clearCurrent();
+        fail("current", "The current master passphrase is wrong.");
+      } else if (failure !== null) {
         if (fileInput.current) fileInput.current.value = "";
         setForcePicker(true);
         fail("keyFile", UNLOCK_FAILURE_MESSAGES[failure]);
       } else if (err instanceof ApiError && err.kind === "invalid") fail("next", err.message);
-      else handleError(err);
+      else {
+        clearAll();
+        handleError(err);
+      }
     } finally {
       keyFile?.fill(0);
     }
@@ -152,7 +164,8 @@ export function ChangeMasterForm({
             }}
           />
           <p className="field-hint">
-            This vault is protected with a key file – choose <span className="mono">seed-perm.key</span>. It stays the same.
+            This vault is protected with a key file – choose its key file (saved as{" "}
+            <span className="mono">{keyFileName(info.vault.name)}</span>). It stays the same.
           </p>
         </div>
       ) : null}

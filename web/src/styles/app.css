@@ -61,6 +61,12 @@
   margin-top: 12px;
 }
 
+.auth-footer {
+  display: flex;
+  justify-content: center;
+  margin-top: 16px;
+}
+
 .auth-icon,
 .message-icon,
 .empty-icon {

@@ -1,8 +1,8 @@
-import { useId, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { api, ApiError, needsMasterForImport, UNLOCK_FAILURE_MESSAGES, unlockFailure } from "../api/client";
 import type { Entry, EntryFields, ImportEntry, Policy } from "../api/types";
 import { useApp } from "../context";
-import { entryFieldsProblem, FIELD_LIMITS, findDuplicate, MAX_STORED_PASSWORD, storedPasswordProblem, trimmedFields } from "../lib/entryFields";
+import { duplicateKey, entryFieldsProblem, FIELD_LIMITS, findDuplicate, MAX_STORED_PASSWORD, storedPasswordProblem, trimmedFields } from "../lib/entryFields";
 import { safeHttpUrl } from "../lib/format";
 import { Dialog } from "./Dialog";
 import { TextField } from "./Field";
@@ -105,8 +105,6 @@ function useSecretInput() {
 
 type PasswordSource = "generate" | "existing";
 
-const duplicateKey = (f: EntryFields): string => `${f.site.trim().toLowerCase()}\n${f.username.toLowerCase()}`;
-
 /**
  * New entry with a generated or a saved password. `entries` is the loaded list: an
  * entry with the same site and username (case-insensitive) asks for a second confirmation.
@@ -128,6 +126,15 @@ export function AddEntryDialog({ entries, onClose, onSaved }: { entries: readonl
   const siteMissing = fields.site.trim() === "";
   const duplicate = findDuplicate(entries, fields);
   const warned = duplicate !== null && warnedKey === duplicateKey(fields);
+  // The warning appears at the end of a possibly scrolled dialog: bring it into view and
+  // move focus to it, so the user notices why nothing was saved yet.
+  const warningRef = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (warnedKey === null) return;
+    const el = warningRef.current;
+    el?.scrollIntoView?.({ block: "nearest" });
+    el?.focus();
+  }, [warnedKey]);
   const dirty = !sameFields(fields, EMPTY_FIELDS) || !samePolicy(policy, DEFAULT_POLICY) || source !== "generate" || secret.filled;
 
   const onSubmit = (e: FormEvent) => {
@@ -161,7 +168,7 @@ export function AddEntryDialog({ entries, onClose, onSaved }: { entries: readonl
       dirty={dirty}
       description={
         source === "generate"
-          ? "A new random password is derived from your master passphrase and a fresh token."
+          ? "A new random password is generated from the vault's key and a fresh token."
           : "Keep a password you already use. It is saved encrypted in the vault."
       }
     >
@@ -173,7 +180,7 @@ export function AddEntryDialog({ entries, onClose, onSaved }: { entries: readonl
             <input type="radio" name={choiceName} checked={source === "generate"} onChange={() => choose("generate")} />
             <span>
               <strong>Generate a password</strong>
-              <span className="choice-hint">Random and derived from your master passphrase – the password itself is never saved.</span>
+              <span className="choice-hint">Random, generated from the vault's key – the password itself is never saved, and changing your master passphrase doesn't change it.</span>
             </span>
           </label>
           <label className="choice-option">
@@ -203,7 +210,7 @@ export function AddEntryDialog({ entries, onClose, onSaved }: { entries: readonl
           />
         )}
         {warned && duplicate ? (
-          <p className="warning small" role="alert">
+          <p ref={warningRef} className="warning small" role="alert" tabIndex={-1}>
             <AlertIcon />
             <span>
               There is already an entry for {duplicate.site}
@@ -293,7 +300,7 @@ export function ImportDialog({ onClose, onSaved }: { onClose: () => void; onSave
       onClose={onClose}
       busy={busy}
       dirty={!sameFields(fields, EMPTY_FIELDS) || token !== ""}
-      description="Add an entry for a token you already have. Your master passphrase turns it back into the same password."
+      description="Add an entry for a token you already have. It gives back the same password as before."
     >
       <form onSubmit={onSubmit} noValidate className="form">
         <EntryFieldInputs value={fields} onChange={setFields} siteInvalid={touched && siteMissing} />
@@ -445,7 +452,7 @@ export function RotateDialog({ entry, onClose, onSaved }: { entry: Entry; onClos
       description={
         stored ? (
           <p>
-            A generated password replaces the saved one: from now on it is derived from your master passphrase and a new
+            A generated password replaces the saved one: from now on it is generated from the vault's key and a new
             token. The saved password becomes <strong>Previous password 1</strong> (the last 5 are kept), so you can
             still log in to change it on the site.
           </p>

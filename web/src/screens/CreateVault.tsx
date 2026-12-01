@@ -94,8 +94,9 @@ export function CreateVault({ onCreated }: { onCreated: () => void }) {
           </button>
         </p>
         <p className="muted">
-          Choose one master passphrase. It derives every password together with each entry's token – nobody can
-          recover it for you, so pick something you will remember.
+          Choose one master passphrase. It opens the vault; the passwords are generated from the vault's own random
+          key, so changing the master passphrase later changes no password. Nobody can recover it for you, so pick
+          something you will remember.
         </p>
         <form onSubmit={submit} noValidate aria-busy={busy}>
           <NewPassphraseFields

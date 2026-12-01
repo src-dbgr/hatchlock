@@ -50,6 +50,14 @@ export function unlockFailure(err: unknown): UnlockFailure | null {
   return null;
 }
 
+/**
+ * True if the error ends this tab's session (invalid session, app not reachable or
+ * shutting down): App shows a full-page message, so re-reading state makes no sense.
+ */
+export function isFatal(err: unknown): boolean {
+  return err instanceof ApiError && (err.kind === "session" || err.kind === "network" || err.kind === "shutdown");
+}
+
 /** True if the error carries this machine-readable `reason` (docs/API.md "Errors"). */
 export function hasReason(err: unknown, reason: string): boolean {
   return err instanceof ApiError && err.reason === reason;
@@ -60,13 +68,14 @@ export function needsMasterForImport(err: unknown): boolean {
   return err instanceof ApiError && err.status === 400 && err.reason === "MASTER_REQUIRED";
 }
 
-export type VaultFailure = "inUse" | "noSuchVault" | "exists" | "invalidName" | "currentVault";
+export type VaultFailure = "inUse" | "noSuchVault" | "exists" | "invalidName" | "currentVault" | "unfinished";
 
 /** Maps errors of the /api/vaults endpoints (open, new, rename, delete, backup). */
 export function vaultFailure(err: unknown): VaultFailure | null {
   if (!(err instanceof ApiError)) return null;
   if (err.reason === "VAULT_IN_USE") return "inUse";
   if (err.reason === "CURRENT_VAULT") return "currentVault";
+  if (err.reason === "UNFINISHED_TRANSACTION") return "unfinished";
   if (err.reason === "NO_SUCH_VAULT" || err.status === 404) return "noSuchVault";
   if (err.reason === "VAULT_EXISTS") return "exists";
   if (err.status === 400) return "invalidName";
@@ -85,6 +94,8 @@ export function vaultFailureMessage(failure: VaultFailure, name: string): string
       return `“${name}” is not a valid vault name.`;
     case "currentVault":
       return `${name} is the open vault. Switch to another vault first.`;
+    case "unfinished":
+      return `${name} has an unfinished change (for example after a crash). Open and unlock it once, then try again.`;
   }
 }
 

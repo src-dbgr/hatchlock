@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { Entry } from "../api/types";
 import { useApp } from "../context";
@@ -42,6 +42,14 @@ export function EntryCard({ entry, expanded, onToggle, onAction }: EntryCardProp
   const summary = entryPolicySummary(entry);
   const maskLength = entry.policy?.length ?? 12;
 
+  // A rotation or password change replaces the current password and shifts the history
+  // (h0 becomes h1, …): a value shown before belongs to the old state. Hide it, and
+  // ignore a reveal that was requested before the change but answers after it.
+  const version = `${entry.updated}|${entry.kind}|${entry.token ?? ""}|${entry.historyCount}`;
+  const versionRef = useRef(version);
+  versionRef.current = version;
+  useEffect(() => hide(), [version, hide]);
+
   const copyPassword = async (history?: number) => {
     const key = keyFor(history);
     setPending(key);
@@ -69,10 +77,11 @@ export function EntryCard({ entry, expanded, onToggle, onAction }: EntryCardProp
 
   const togglePassword = async (history?: number) => {
     const key = keyFor(history);
-    if (revealed?.key === key) return hide();
+    if (revealed?.key === `${version}#${key}`) return hide();
     setPending(key);
     try {
-      show(key, await api.password(entry.id, history));
+      const value = await api.password(entry.id, history);
+      if (versionRef.current === version) show(`${version}#${key}`, value);
     } catch (err) {
       handleError(err);
     } finally {
@@ -89,7 +98,7 @@ export function EntryCard({ entry, expanded, onToggle, onAction }: EntryCardProp
     }
   };
 
-  const shown = (key: PasswordKey) => (revealed?.key === key ? revealed.value : null);
+  const shown = (key: PasswordKey) => (revealed?.key === `${version}#${key}` ? revealed.value : null);
 
   return (
     <li id={`entry-${entry.id}`} className={`entry${expanded ? " is-expanded" : ""}`}>

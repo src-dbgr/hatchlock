@@ -59,7 +59,6 @@ export function Vault() {
   // Keep-alive: while the user is active in this tab, tell the server (at most once a
   // minute), so its idle lock fires only when the user is really idle.
   useKeepAlive(
-    true,
     useCallback(() => {
       api.ping().catch((err: unknown) => handleError(err));
     }, [handleError]),
@@ -294,8 +293,8 @@ function EmptyState({ onAdd, onImportCsv, onImport }: { onAdd: () => void; onImp
       </div>
       <h2 id="empty-title">No entries yet</h2>
       <p className="muted">
-        Create an entry for each website. Generated passwords are derived from your master passphrase whenever you need
-        them – the vault stores only a token. Passwords you already use can be saved or imported from a CSV export.
+        Create an entry for each website. Generated passwords are generated from the vault's key and the entry's token
+        whenever you need them – the vault stores only the token. Passwords you already use can be saved or imported from a CSV export.
       </p>
       <div className="empty-actions">
         <button type="button" className="button button-primary" onClick={onAdd}>

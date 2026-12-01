@@ -124,3 +124,53 @@ describe("saved passwords", () => {
     expect(within(card).getByText("Previous password 2")).toBeTruthy();
   });
 });
+
+describe("shown passwords after a change", () => {
+  it("hides a shown current or previous password when the entry gets a new password", async () => {
+    installMock();
+    const user = userEvent.setup();
+    renderApp();
+    await waitForVault();
+    await user.click(await screen.findByRole("button", { name: "Show details for github.com" }));
+    const card = document.getElementById(screen.getByText("github.com", { selector: ".entry-site" }).closest("li")!.id)!;
+    const shownPasswords = () => [...card.querySelectorAll("code.password")].map((c) => c.textContent);
+
+    // Show the current password, then rotate: the old value must not stay on screen as "current".
+    await user.click(within(card).getAllByRole("button", { name: "Show" })[0]!);
+    await waitFor(() => expect(shownPasswords()).toHaveLength(1));
+    const old = shownPasswords()[0];
+
+    await user.click(within(card).getByRole("button", { name: /New password/ }));
+    const dialog = await screen.findByRole("dialog", { name: "New password for github.com" });
+    await user.click(within(dialog).getByRole("button", { name: "Create new password" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(shownPasswords()).toEqual([]);
+
+    // A shown "Previous password 1" is hidden as well (the history shifted).
+    await user.click(within(card).getAllByRole("button", { name: "Show" })[1]!);
+    await waitFor(() => expect(shownPasswords()).toEqual([old]));
+    await user.click(within(card).getByRole("button", { name: /New password/ }));
+    const again = await screen.findByRole("dialog", { name: "New password for github.com" });
+    await user.click(within(again).getByRole("button", { name: "Create new password" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(shownPasswords()).toEqual([]);
+  });
+});
+
+describe("duplicate warning", () => {
+  it("compares the trimmed username, moves focus to the warning and sends the trimmed username", async () => {
+    const mock = installMock();
+    const { user, dialog } = await openNewEntry();
+    await user.type(within(dialog).getByLabelText("Site"), "github.com");
+    await user.type(within(dialog).getByLabelText(/^Username/), "  octocat ");
+    await user.click(within(dialog).getByRole("button", { name: "Create entry" }));
+
+    const warning = within(dialog).getByText(/There is already an entry for github\.com/).closest("p")!;
+    expect(document.activeElement).toBe(warning);
+    expect(mock.callsTo("POST", "/api/entries")).toHaveLength(0);
+
+    await user.click(within(dialog).getByRole("button", { name: "Create entry anyway" }));
+    await waitFor(() => expect(mock.callsTo("POST", "/api/entries")).toHaveLength(1));
+    expect(JSON.parse(text(mock.callsTo("POST", "/api/entries")[0]!.body))).toMatchObject({ username: "octocat" });
+  });
+});

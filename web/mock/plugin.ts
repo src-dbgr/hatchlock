@@ -14,7 +14,8 @@ import { error, isApiPath, MockServer, type MockResponse } from "./server.ts";
  *   MOCK_IDLE   idleLockSeconds (default 600)
  *   MOCK_KEYFILE  required | preloaded – "vault" is protected with DEV_KEY_FILE
  *               (preloaded = as if started with --keyfile); implies MOCK_STATE=locked if unset
- * Further vaults: "work" (locked, key file DEV_KEY_FILE), "busy" (always VAULT_IN_USE).
+ * Further vaults: "work" (locked, key file DEV_KEY_FILE), "busy" (always VAULT_IN_USE),
+ *   "unfinished" (rename/delete answer 409 UNFINISHED_TRANSACTION).
  * Token import: tokens this vault never made answer 400 MASTER_REQUIRED ("other salt").
  * Sample master passphrase: "correct horse battery staple"
  */

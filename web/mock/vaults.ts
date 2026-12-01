@@ -2,7 +2,10 @@ import { HttpError, MockVault } from "./vault.ts";
 
 const NAME = /^[a-z0-9][a-z0-9_-]{0,39}$/;
 
-/** Several vaults in one "directory"; exactly one is open. A vault name "busy" simulates VAULT_IN_USE. */
+/**
+ * Several vaults in one "directory"; exactly one is open. A vault name "busy" simulates
+ * VAULT_IN_USE, a vault name "unfinished" an unfinished transaction (rename/delete: 409).
+ */
 export class VaultDirectory {
   readonly directory = "/home/dev/.seed-perm-pw-mgr";
   private vaults = new Map<string, MockVault>();
@@ -54,11 +57,19 @@ export class VaultDirectory {
     return this.vaults.get(name)!;
   }
 
+  /** Rename and delete refuse a vault whose last change did not finish (the server rolls it back on open). */
+  private settled(name: string): void {
+    if (name === "unfinished") {
+      throw new HttpError(409, `vault ${name} has an unfinished transaction – open it once first`, "UNFINISHED_TRANSACTION");
+    }
+  }
+
   /** Renaming the current vault locks it; it stays current under the new name. */
   rename(body: unknown): void {
     const from = this.validName(body, "from");
     const to = this.validName(body, "to");
     const vault = this.usable(from);
+    this.settled(from);
     if (from === to) return;
     if (this.vaults.has(to)) throw new HttpError(409, `vault ${to} already exists`, "VAULT_EXISTS");
     this.vaults.delete(from);
@@ -74,6 +85,7 @@ export class VaultDirectory {
     const name = this.validName(body);
     if (name === this.currentName) throw new HttpError(409, `vault ${name} is open – switch to another vault first`, "CURRENT_VAULT");
     this.usable(name);
+    this.settled(name);
     this.vaults.delete(name);
     return `${this.directory}/.trash/${name}-${stamp()}.db`;
   }

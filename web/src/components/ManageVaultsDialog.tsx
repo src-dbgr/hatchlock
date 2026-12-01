@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
-import { api, ApiError, vaultFailure, vaultFailureMessage } from "../api/client";
+import { useCallback, useEffect, useId, useState, type FormEvent } from "react";
+import { api, ApiError, isFatal, vaultFailure, vaultFailureMessage } from "../api/client";
 import type { VaultList } from "../api/types";
 import { useApp } from "../context";
 import { VAULT_NAME_RULE, vaultNameProblem } from "../lib/vaultName";
@@ -20,13 +20,6 @@ export function ManageVaultsDialog({ unlocked, onClose }: { unlocked: boolean; o
   const [list, setList] = useState<VaultList | null>(null);
   const [view, setView] = useState<View>({ kind: "list" });
   const [busy, setBusy] = useState<string | null>(null);
-  const bodyRef = useRef<HTMLDivElement>(null);
-
-  // Each view marks its first control with data-autofocus; move focus there when the view changes.
-  useEffect(() => {
-    bodyRef.current?.querySelector<HTMLElement>("[data-autofocus]")?.focus();
-  }, [view.kind]);
-
   const load = useCallback(async () => {
     try {
       setList(await api.listVaults());
@@ -47,8 +40,10 @@ export function ManageVaultsDialog({ unlocked, onClose }: { unlocked: boolean; o
   const failed = async (err: unknown, name: string) => {
     const failure = vaultFailure(err);
     if (failure === null) handleError(err);
+    // UNFINISHED_TRANSACTION: the server's message says what to do ("open it once first").
+    else if (failure === "unfinished" && err instanceof ApiError) notify(err.message, "error");
     else notify(vaultFailureMessage(failure, name), "error");
-    if (err instanceof ApiError && (err.kind === "session" || err.kind === "network" || err.kind === "shutdown")) return;
+    if (isFatal(err)) return;
     await Promise.all([load(), reload()]);
   };
 
@@ -99,8 +94,10 @@ export function ManageVaultsDialog({ unlocked, onClose }: { unlocked: boolean; o
       busy={anyBusy}
       dirty={(view.kind === "rename" || view.kind === "delete") && formDirty}
       tone={view.kind === "delete" ? "danger" : "default"}
+      // Each view marks its first control with data-autofocus; Dialog focuses it when the view changes.
+      viewKey={view.kind}
     >
-      <div ref={bodyRef}>
+      <>
       {view.kind === "list" ? (
         <>
           {list === null ? (
@@ -247,7 +244,7 @@ export function ManageVaultsDialog({ unlocked, onClose }: { unlocked: boolean; o
           </div>
         </>
       ) : null}
-      </div>
+      </>
     </Dialog>
   );
 }

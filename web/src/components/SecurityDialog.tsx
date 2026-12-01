@@ -132,7 +132,7 @@ export function SecurityDialog({ onClose }: { onClose: () => void }) {
   ) : null;
 
   return (
-    <Dialog title={title} onClose={onClose} busy={busy} dirty={dirty} tone={mode === "remove" ? "danger" : "default"}>
+    <Dialog title={title} onClose={onClose} busy={busy} dirty={dirty} tone={mode === "remove" ? "danger" : "default"} viewKey={mode}>
       {mode === "status" ? (
         <>
           <div className={`security-status${protectedByKey ? " is-on" : ""}`}>

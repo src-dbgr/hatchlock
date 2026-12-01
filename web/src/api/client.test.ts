@@ -3,6 +3,7 @@ import {
   api,
   ApiError,
   hasReason,
+  isFatal,
   kindForStatus,
   needsMasterForImport,
   setSessionToken,
@@ -186,6 +187,16 @@ describe("api client", () => {
     expect(vaultFailure(new ApiError(400, "invalid name"))).toBe("invalidName");
     expect(vaultFailure(new ApiError(423, "locked"))).toBeNull();
     expect(vaultFailure(new Error("x"))).toBeNull();
+  });
+
+  it("maps UNFINISHED_TRANSACTION and tells fatal errors apart", () => {
+    expect(vaultFailure(new ApiError(409, "x", "UNFINISHED_TRANSACTION"))).toBe("unfinished");
+    expect(isFatal(new ApiError(403, "x"))).toBe(true);
+    expect(isFatal(new ApiError(0, "x"))).toBe(true);
+    expect(isFatal(new ApiError(503, "x"))).toBe(true);
+    expect(isFatal(new ApiError(409, "x"))).toBe(false);
+    expect(isFatal(new ApiError(423, "x"))).toBe(false);
+    expect(isFatal(new Error("x"))).toBe(false);
   });
 
   it("maps CURRENT_VAULT and MASTER_REQUIRED", () => {

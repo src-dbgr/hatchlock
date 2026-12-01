@@ -1,14 +1,17 @@
 import { useId, useRef, useState, type FormEvent } from "react";
 import { api, ApiError, UNLOCK_FAILURE_MESSAGES, unlockFailure } from "../api/client";
 import { Brand } from "../components/Brand";
-import { LockIcon, ShieldIcon } from "../components/Icons";
+import { ConfirmDialog } from "../components/Dialog";
+import { LockIcon, PowerIcon, ShieldIcon } from "../components/Icons";
 import { PassphraseInput } from "../components/PassphraseInput";
+import { keyFileName } from "../components/KeyFile";
 import { VaultSwitcher } from "../components/VaultSwitcher";
 import { useApp } from "../context";
 import { readKeyFileInput } from "../lib/keyFileInput";
 
 export function Unlock({ notice, onUnlocked, onNoVault }: { notice: string | null; onUnlocked: () => void; onNoVault: () => void }) {
-  const { info, handleError } = useApp();
+  const { info, handleError, quit } = useApp();
+  const [quitting, setQuitting] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const fileId = useId();
@@ -53,13 +56,15 @@ export function Unlock({ notice, onUnlocked, onNoVault }: { notice: string | nul
         return;
       }
       keyFile = read;
-      const sending = api.unlock(field.value, keyFile);
+      // The input keeps the passphrase while the request runs (it is disabled), so that a
+      // key file problem only asks for the key file; it is cleared on every other outcome.
+      await api.unlock(field.value, keyFile);
       field.value = "";
-      await sending;
       onUnlocked();
     } catch (err) {
       setBusy(false);
       const failure = unlockFailure(err);
+      if (failure !== "wrongKeyFile" && failure !== "keyFileRequired") field.value = "";
       if (failure === "wrongMaster") {
         fail(UNLOCK_FAILURE_MESSAGES.wrongMaster, "passphrase");
       } else if (failure === "wrongKeyFile" || failure === "keyFileRequired") {
@@ -126,7 +131,8 @@ export function Unlock({ notice, onUnlocked, onNoVault }: { notice: string | nul
                 }}
               />
               <p id={fileHintId} className="field-hint">
-                This vault is protected with a key file – choose <span className="mono">seed-perm.key</span>.
+                This vault is protected with a key file – choose its key file (saved as{" "}
+                <span className="mono">{keyFileName(info.vault.name)}</span>).
               </p>
             </div>
           ) : info.keyFile.required && info.keyFile.preloaded ? (
@@ -144,7 +150,17 @@ export function Unlock({ notice, onUnlocked, onNoVault }: { notice: string | nul
             {busy ? "Unlocking…" : "Unlock"}
           </button>
         </form>
+        <div className="auth-footer">
+          <button type="button" className="button button-ghost button-sm" onClick={() => setQuitting(true)} disabled={busy}>
+            <PowerIcon /> Quit the app
+          </button>
+        </div>
       </section>
+      {quitting ? (
+        <ConfirmDialog title="Quit the app?" confirmLabel="Quit" onClose={() => setQuitting(false)} onConfirm={quit}>
+          <p>The app stops. Start it again when you need your passwords.</p>
+        </ConfirmDialog>
+      ) : null}
     </main>
   );
 }

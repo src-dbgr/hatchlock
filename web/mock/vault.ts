@@ -85,7 +85,7 @@ export function validatePolicy(value: unknown): Policy {
 function text(value: unknown, field: string, max: number, required = false): string {
   if (value === undefined || value === null) value = "";
   if (typeof value !== "string") throw new HttpError(400, `${field} must be a string`);
-  const length = [...value].length;
+  const length = value.length; // UTF-16 code units, like Java's String.length
   if (required && value.trim() === "") throw new HttpError(400, `${field} is required`);
   if (length > max) throw new HttpError(400, `${field} is longer than ${max} characters`);
   return value;
@@ -97,13 +97,13 @@ function fields(body: unknown): Fields {
   return {
     site: text(b.site, "site", 200, true).trim(),
     url: text(b.url, "url", 2000).trim(),
-    username: text(b.username, "username", 200),
+    username: text(b.username, "username", 200).trim(),
     notes: text(b.notes, "notes", 4000),
   };
 }
 
 function storedPassword(password: string): string {
-  const n = [...password].length;
+  const n = password.length; // UTF-16 code units, like the server
   if (n === 0) throw new HttpError(400, "the password is empty");
   if (n > MAX_STORED_PASSWORD) throw new HttpError(400, `the password is longer than ${MAX_STORED_PASSWORD} characters`);
   return password;

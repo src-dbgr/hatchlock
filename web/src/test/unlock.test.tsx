@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { parseUnlockFrame } from "../lib/unlockFrame";
@@ -51,5 +51,41 @@ describe("unlock", () => {
     await user.type(screen.getByLabelText("Master passphrase"), SAMPLE_MASTER);
     await user.click(screen.getByRole("button", { name: "Unlock" }));
     await waitFor(() => expect(formError()).toBe("Wrong key file"));
+  });
+});
+
+describe("lock screen", () => {
+  it("keeps the typed master passphrase when the server asks for the key file", async () => {
+    const mock = installMock({ initial: "locked" });
+    mock.overrides.push((method, url) =>
+      method === "POST" && url === "/api/unlock"
+        ? new Response(JSON.stringify({ error: "This vault needs its key file", reason: "KEY_FILE_REQUIRED" }), {
+            status: 400,
+            headers: { "Content-Type": "application/json" },
+          })
+        : null,
+    );
+    const user = userEvent.setup();
+    renderApp();
+    await screen.findByRole("heading", { name: /Unlock/ });
+    await user.type(screen.getByLabelText("Master passphrase"), SAMPLE_MASTER);
+    await user.click(screen.getByRole("button", { name: "Unlock" }));
+    await waitFor(() => expect(formError()).toBe("This vault needs its key file"));
+    expect((screen.getByLabelText("Master passphrase") as HTMLInputElement).value).toBe(SAMPLE_MASTER);
+    expect(screen.getByLabelText("Key file")).toBeTruthy();
+    // The key file is named after the vault.
+    expect(screen.getByText("vault.key")).toBeTruthy();
+  });
+
+  it("can quit the app while locked", async () => {
+    const mock = installMock({ initial: "locked" });
+    const user = userEvent.setup();
+    renderApp();
+    await screen.findByRole("heading", { name: /Unlock/ });
+    await user.click(screen.getByRole("button", { name: /Quit the app/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Quit the app?" });
+    await user.click(within(dialog).getByRole("button", { name: "Quit" }));
+    await screen.findByRole("heading", { name: "The app has been closed" });
+    expect(mock.callsTo("POST", "/api/quit")).toHaveLength(1);
   });
 });

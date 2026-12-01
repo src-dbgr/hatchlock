@@ -27,7 +27,7 @@ export const KIND_INFO: Record<EntryKind, { label: string; explanation: string }
   },
   GENERATED: {
     label: "generated",
-    explanation: "Generated: derived from your master passphrase and the token – the password itself is never saved.",
+    explanation: "Generated: generated from the vault's key and the token – the password itself is never saved, and changing your master passphrase doesn't change it.",
   },
 };
 

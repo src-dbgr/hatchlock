@@ -2,8 +2,7 @@ import { useEffect, useRef } from "react";
 
 export const PING_INTERVAL_MS = 60_000;
 
-/** User activity that keeps the vault open (docs/API.md "Auto-lock"). */
-export const KEEP_ALIVE_EVENTS = ["mousemove", "pointerdown", "keydown", "wheel", "scroll", "click", "input", "touchstart"] as const;
+import { ACTIVITY_EVENTS } from "./activity";
 
 export interface KeepAliveEnv {
   now(): number;
@@ -31,15 +30,14 @@ export function createKeepAlive(env: KeepAliveEnv, intervalMs = PING_INTERVAL_MS
   };
 }
 
-/** While `active`, sends `ping` on user activity in this tab, at most once a minute. */
-export function useKeepAlive(active: boolean, ping: () => void): void {
+/** Sends `ping` on user activity in this tab, at most once a minute. */
+export function useKeepAlive(ping: () => void): void {
   const pingRef = useRef(ping);
   useEffect(() => {
     pingRef.current = ping;
   }, [ping]);
 
   useEffect(() => {
-    if (!active) return;
     const keepAlive = createKeepAlive({
       now: () => Date.now(),
       visible: () => document.visibilityState !== "hidden",
@@ -48,9 +46,9 @@ export function useKeepAlive(active: boolean, ping: () => void): void {
     const onActivity = (): void => {
       keepAlive.activity();
     };
-    for (const name of KEEP_ALIVE_EVENTS) window.addEventListener(name, onActivity, { passive: true, capture: true });
+    for (const name of ACTIVITY_EVENTS) window.addEventListener(name, onActivity, { passive: true, capture: true });
     return () => {
-      for (const name of KEEP_ALIVE_EVENTS) window.removeEventListener(name, onActivity, { capture: true });
+      for (const name of ACTIVITY_EVENTS) window.removeEventListener(name, onActivity, { capture: true });
     };
-  }, [active]);
+  }, []);
 }

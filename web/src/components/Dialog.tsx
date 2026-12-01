@@ -16,6 +16,11 @@ interface DialogProps {
    * the backdrop then ask before discarding instead of closing right away.
    */
   dirty?: boolean;
+  /**
+   * Identifies the dialog's current view (step). When it changes, focus moves to the
+   * element marked with data-autofocus in the new view, like on the first open.
+   */
+  viewKey?: string;
   children: ReactNode;
 }
 
@@ -25,7 +30,7 @@ interface DialogProps {
  * "discard changes?" question for dirty forms and initial focus on the element marked
  * with data-autofocus.
  */
-export function Dialog({ title, description, onClose, busy = false, tone = "default", dirty = false, children }: DialogProps) {
+export function Dialog({ title, description, onClose, busy = false, tone = "default", dirty = false, viewKey, children }: DialogProps) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   const descId = useId();
@@ -60,13 +65,16 @@ export function Dialog({ title, description, onClose, busy = false, tone = "defa
     if (!dialog) return;
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     if (!dialog.open) dialog.showModal();
-    const target = dialog.querySelector<HTMLElement>("[data-autofocus]");
-    target?.focus();
     return () => {
       if (dialog.open) dialog.close();
       if (previous?.isConnected) previous.focus();
     };
   }, []);
+
+  // Initial focus on open, and again whenever the view changes.
+  useEffect(() => {
+    ref.current?.querySelector<HTMLElement>("[data-autofocus]")?.focus();
+  }, [viewKey]);
 
   const onKeyDown = (e: KeyboardEvent<HTMLDialogElement>) => {
     if (e.key !== "Tab" || !ref.current) return;

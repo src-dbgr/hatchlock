@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useImperativeHandle, useRef, useState, type KeyboardEvent, type Ref } from "react";
-import { api, ApiError, vaultFailure, vaultFailureMessage } from "../api/client";
+import { api, isFatal, vaultFailure, vaultFailureMessage } from "../api/client";
 import type { VaultList } from "../api/types";
 import { useApp } from "../context";
 import { ConfirmDialog } from "./Dialog";
@@ -116,7 +116,7 @@ export function VaultSwitcher({ unlocked, ref }: VaultSwitcherProps) {
       if (failure === null) handleError(err);
       else notify(vaultFailureMessage(failure, name), "error");
       // The server may have changed state before failing: re-read state and list.
-      if (!(err instanceof ApiError && (err.kind === "session" || err.kind === "network" || err.kind === "shutdown"))) {
+      if (!isFatal(err)) {
         void api.listVaults().then(setList, () => undefined);
         await reload();
       }

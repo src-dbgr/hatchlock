@@ -42,7 +42,8 @@ export const isApiPath = (pathname: string): boolean => pathname === "/api" || p
  * dev plugin and the component tests both drive it.
  *
  * Vaults: "vault" (see options), "work" (locked, key file DEV_KEY_FILE), "busy"
- * (always VAULT_IN_USE). Tokens this vault never made answer 400 MASTER_REQUIRED.
+ * (always VAULT_IN_USE), "unfinished" (rename/delete: 409 UNFINISHED_TRANSACTION).
+ * Tokens this vault never made answer 400 MASTER_REQUIRED.
  */
 export class MockServer {
   readonly token: string;
@@ -75,6 +76,9 @@ export class MockServer {
     const busy = this.dir.make();
     busy.seed(SAMPLE_MASTER, false);
     this.dir.add("busy", busy);
+    const unfinished = this.dir.make();
+    unfinished.seed(SAMPLE_MASTER, false);
+    this.dir.add("unfinished", unfinished);
     this.lastRequest = this.now();
   }
 
@@ -230,12 +234,16 @@ export class MockServer {
   }
 }
 
+/** Every JSON body is an object; `null` (or any other non-object) is a 400 like on the server. */
 function parseJson(body: Uint8Array): unknown {
+  let value: unknown;
   try {
-    return JSON.parse(utf8(body));
+    value = JSON.parse(utf8(body));
   } catch {
     throw new HttpError(400, "invalid JSON");
   }
+  if (typeof value !== "object" || value === null || Array.isArray(value)) throw new HttpError(400, "JSON object expected");
+  return value;
 }
 
 function frameFields(body: Uint8Array, n: number): Uint8Array[] {
