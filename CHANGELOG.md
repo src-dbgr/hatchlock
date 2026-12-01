@@ -1,6 +1,6 @@
 # Changelog
 
-## [1.0.0-rc1] - 2026-12-01
+## [1.0.0-rc2] - 2026-12-01
 
 First release candidate with native installers. Please report problems with the
 packages before 1.0.0.

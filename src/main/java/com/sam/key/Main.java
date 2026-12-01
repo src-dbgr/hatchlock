@@ -293,7 +293,7 @@ public final class Main {
         }
         System.out.println("Seed Perm PW Mgr is already running for " + location.directory().path() + ".");
         handOffNote(running.get().vaultName(), location, vaultChosen).ifPresent(System.out::println);
-        if (openBrowser && BrowserLauncher.open(running.get().url())) {
+        if (openBrowser && BrowserLauncher.openAndWait(running.get().url())) {
             System.out.println("Opened it in your browser.");
         } else {
             printAddress(running.get().url());

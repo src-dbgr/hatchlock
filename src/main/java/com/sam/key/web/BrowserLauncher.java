@@ -23,10 +23,33 @@ public final class BrowserLauncher {
     private BrowserLauncher() {
     }
 
+    /** How long the redirect file stays for the browser to read it. */
+    static final long GRACE_MILLIS = 30_000;
+    /** How long a start that hands off and then exits waits before deleting the file. */
+    static final long HAND_OFF_WAIT_MILLIS = 10_000;
+
     /**
+     * Opens the page for an app that keeps running: the file is deleted in the background.
+     *
      * @return true if a browser was asked to open the page
      */
     public static boolean open(String url) {
+        return open(url, false);
+    }
+
+    /**
+     * Opens the page for a start that exits right afterwards (it handed off to a running
+     * instance). Exiting would delete the file before the browser has read it
+     * (deleteOnExit, and the background cleanup dies with the JVM), so this waits
+     * {@link #HAND_OFF_WAIT_MILLIS} before deleting it and returning.
+     *
+     * @return true if a browser was asked to open the page
+     */
+    public static boolean openAndWait(String url) {
+        return open(url, true);
+    }
+
+    private static boolean open(String url, boolean wait) {
         Path redirect = null;
         try {
             redirect = writeRedirect(url);
@@ -34,7 +57,10 @@ public final class BrowserLauncher {
             Process process = new ProcessBuilder(command(redirect)).redirectErrorStream(true).start();
             process.getInputStream().transferTo(java.io.OutputStream.nullOutputStream());
             boolean started = process.waitFor(10, TimeUnit.SECONDS) && process.exitValue() == 0;
-            if (started) {
+            if (started && wait) {
+                Thread.sleep(HAND_OFF_WAIT_MILLIS); // the browser needs a moment to read it
+                Files.deleteIfExists(redirect);
+            } else if (started) {
                 deleteLater(redirect); // the browser needs a moment to read it
             } else {
                 Files.deleteIfExists(redirect);
@@ -85,7 +111,7 @@ public final class BrowserLauncher {
     private static void deleteLater(Path file) {
         Thread cleanup = new Thread(() -> {
             try {
-                Thread.sleep(30_000);
+                Thread.sleep(GRACE_MILLIS);
             } catch (InterruptedException ignored) {
                 // delete right away
             }

@@ -39,6 +39,19 @@ jobs:
           restore-keys: ${{ runner.os }}-npm
       - name: Build and test
         run: mvn -B verify
+      - name: Package the app image and start it
+        # the same jpackage step as a release (module check against jdeps included), so a
+        # packaging problem shows up here and not only when a release tag is pushed
+        shell: bash
+        run: |
+          java packaging/Package.java --no-build --image-only
+          case "${RUNNER_OS}" in
+            macOS)   spm="target/jpackage/image/Seed Perm.app/Contents/MacOS/spm" ;;
+            Windows) spm="target/jpackage/image/Seed Perm/spm.exe" ;;
+            *)       spm="target/jpackage/image/Seed Perm/bin/spm" ;;
+          esac
+          "$spm" --version
+          "$spm" --help > /dev/null
 #      - name: Analyze
 #        if: runner.os == 'Linux'
 #        env:
