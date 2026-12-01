@@ -20,7 +20,10 @@ frontend (static files) and this JSON API under `/api`.
   Other requests get `403`.
 - **No CORS.** The server never sends CORS headers. `OPTIONS` returns `403`.
 - **Body limit.** Request bodies are limited to 64 KiB; larger bodies get
-  `413`. Only the CSV import accepts up to 5 MiB.
+  `413`. Only the CSV import accepts up to 5 MiB. Whenever the server answers
+  without reading the whole request body (`413`, `415`, early `4xx`), it sends
+  `Connection: close` and closes the connection, so a keep-alive client never
+  sends its next request into the unread rest of the old body.
 - **Content types.** JSON endpoints require `Content-Type: application/json`.
   The passphrase endpoints require `application/octet-stream`. Anything else
   gets `415`.
@@ -40,16 +43,26 @@ frontend (static files) and this JSON API under `/api`.
   The frontend must therefore work without inline scripts, inline styles in
   HTML, `eval` or external resources (no CDN, no web fonts from elsewhere).
 - **Auto-lock.** After `idleLockSeconds` without API requests the vault locks
-  itself. Entry endpoints then answer `423`.
+  itself. Entry endpoints then answer `423`. Every authenticated request counts
+  as activity, including `POST /api/ping`, which the frontend sends (at most
+  once a minute) while the user scrolls, types or moves the mouse in the tab.
+- **One instance per vault directory.** The running server writes
+  `<vault directory>/.instance` (permissions `600`, deleted on quit) with its
+  port and session token. A second start of the app (web mode) that finds a
+  live instance there opens the browser at that instance instead of failing,
+  so closing the tab never locks the user out. A stale file (no server
+  answering) is ignored and replaced.
 
 ## Errors
 
-Error responses have the body `{"error": "<human readable message>"}`.
+Error responses have the body `{"error": "<human readable message>"}`, and
+some carry a machine readable `"reason"` (below) that the frontend uses instead
+of the message.
 
 | Status | Meaning |
 |---|---|
 | 400 | invalid input (message says what) |
-| 401 | wrong master passphrase |
+| 401 | wrong master passphrase (`WRONG_MASTER`) or wrong key file (`WRONG_KEY_FILE`) |
 | 403 | missing/invalid token, Host or Origin |
 | 404 | entry or previous password not found, unknown path |
 | 405 | method not allowed for this path |
@@ -59,6 +72,10 @@ Error responses have the body `{"error": "<human readable message>"}`.
 | 423 | vault is locked |
 | 500 | vault data failed its integrity check, the database cannot be accessed, or an internal error (no details are returned) |
 | 503 | server is shutting down (memory budget exhausted); the user must restart the app |
+
+Reasons: `KEY_FILE_REQUIRED` (400), `MASTER_REQUIRED` (400), `WRONG_MASTER`
+(401), `WRONG_KEY_FILE` (401), `NO_SUCH_VAULT` (404), `VAULT_EXISTS`,
+`VAULT_IN_USE`, `CURRENT_VAULT`, `NO_KEY_FILE` (409).
 
 Responses that the JDK HTTP server generates by itself, before our code runs
 (e.g. for a malformed request line), carry none of the headers above.
@@ -158,14 +175,20 @@ the vault. The frontend offers it as a download named `seed-perm.key`
 memory afterwards.
 
 ### `PUT /api/vault/keyfile` – protect the vault with a key file
-Vault must be unlocked. Body: the key file text as raw bytes,
-`application/octet-stream`. Re-encrypts the vault for this key file, which
-replaces an existing one. **No password changes.** → `204` · `400` invalid key
-file · `423` locked.
+Vault must be unlocked. Body: secret frame with two fields:
+1. the new key file text,
+2. the current master passphrase.
+
+Someone at an unlocked, unattended screen must not be able to change how the
+vault is opened, so the server checks the master first (`401 WRONG_MASTER`).
+Re-encrypts the vault for this key file, which replaces an existing one.
+**No password changes.** → `204` · `400` invalid key file · `401` · `423` locked.
 
 ### `DELETE /api/vault/keyfile` – remove key file protection
-Vault must be unlocked. Re-encrypts the vault without a key file. No password
-changes. → `204` · `409` the vault has no key file · `423` locked.
+Vault must be unlocked. Body: secret frame with one field, the current master
+passphrase (`401 WRONG_MASTER`). Re-encrypts the vault without a key file. No
+password changes. → `204` · `401` · `409 NO_KEY_FILE` the vault has no key file
+· `423` locked.
 
 ### Vaults
 
@@ -222,7 +245,8 @@ Writes a consistent copy into `<vault directory>/backups/` (folder `700`, file `
 A second backup within the same second gets a counter (`work-20261201T101500Z-2.db`);
 nothing is overwritten.
 → `200 { "file": "/…/backups/work-20261201T101500Z.db" }` · `400` invalid name ·
-`404 NO_SUCH_VAULT` · `409 VAULT_IN_USE`.
+`404 NO_SUCH_VAULT`. A backup reads the file through SQLite's online backup and
+works while another instance has the vault open, so there is no `409`.
 
 ### `POST /api/vault/master` – change the master passphrase
 Vault must be unlocked. Body: secret frame with three fields:
@@ -237,6 +261,7 @@ passphrase twice. **No password changes.** → `204`. Takes about 3 s (two
 Argon2id runs).
 
 ### `POST /api/lock` → `204`
+### `POST /api/ping` → `204` (keep-alive; counts as activity, no body)
 ### `POST /api/quit` → `204`, then the server stops. The frontend shows a "closed, you can close this tab" screen.
 
 ### `GET /api/entries` → `200 [Entry, …]` sorted by site, then username
@@ -287,7 +312,8 @@ above, (2) the master passphrase. `401 WRONG_MASTER` if it is wrong.
 Body: `{ "site", "url", "username", "notes" }` → `200 Entry`
 
 ### `POST /api/entries/{id}/rotate` – new password
-Body: `{ "policy": Policy }` → `200 Entry` (previous token moves into history)
+Body: `{ "policy": Policy }` → `200 Entry`. The previous password (token or
+stored password) moves into the history. A `STORED` entry becomes `GENERATED`.
 
 ### `DELETE /api/entries/{id}` → `204`
 
