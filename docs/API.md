@@ -174,7 +174,7 @@ Takes about 1.5 s.
 ### `POST /api/keyfile/new` – generate a key file
 No body. → `200`, `text/plain`, body = a new random key file text
 (`spmk1:` + 48 characters, followed by a line break). This does **not** change
-the vault. The frontend offers it as a download named `seed-perm.key`
+the vault. The frontend offers it as a download named `<vault name>.key`
 (`Blob` + `<a download>`), shows the text for a paper backup, and drops it from
 memory afterwards.
 
