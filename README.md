@@ -5,7 +5,7 @@
 <h1 align="center">Seed Perm PW Mgr</h1>
 
 <p align="center">
-  A local password manager that does not store your passwords.<br>
+  A local, hardened password manager.<br>
   One master passphrase. Strong random passwords. Nothing in the cloud.
 </p>
 
@@ -23,22 +23,64 @@
 
 ## What it is
 
-Most password managers encrypt your passwords and store them. Seed Perm stores
-**no passwords at all**. Each password is **derived** when you need it, from:
+Seed Perm keeps your logins in an encrypted **vault** on your computer. You
+use it in the browser or on the command line, and nothing is ever sent
+anywhere. An entry holds its password in one of two ways:
 
-1. your **master passphrase**, which only you know, and
-2. a **token** per account: random, non-secret data such as `spm1:AQAQAAAC…`.
+- **Generated:** the password is not stored at all. It is **derived** when you
+  need it from the vault's key and a random, non-secret **token** (such as
+  `spm1:AQAQAAAC…`). This is the default for new entries.
+- **Saved:** an existing password you imported or typed in. It is stored
+  encrypted in the vault, so you can move in from another password manager
+  without changing every password first.
 
-The tokens, together with site, username and notes, live in an encrypted
-**vault file** on your computer. You use the vault in the browser or on the
-command line. Nothing is sent anywhere.
+Your **master passphrase** (and, if you like, a **key file**) protects the
+vault key. Without them the vault file is useless.
 
-## Quick start
+## Install
 
-**You need:** Java 25, Maven and Node, plus about 1.5 GB of free memory while
-unlocking. The easiest way to get the exact versions is
-[mise](https://mise.jdx.dev). Tested on macOS; Linux and Windows are expected
-to work.
+Download the file for your system from the
+[latest release](https://github.com/src-dbgr/seed-perm-pw-mgr/releases/latest).
+Java is included, so nothing else is needed. Unlocking a vault needs about
+1.5 GB of free memory.
+
+**macOS** (Apple Silicon)
+
+1. Open `seed-perm-…-macos-arm64.dmg` and drag **Seed Perm** into
+   *Applications*.
+2. The app is not signed by Apple, so macOS blocks the first start
+   ("Apple could not verify …"):
+   1. Click *Done*.
+   2. Open *System Settings → Privacy & Security*, scroll down and click
+      **Open Anyway** next to "Seed Perm".
+   3. Confirm.
+
+   This is needed only once.
+3. Command line: `sudo ln -s "/Applications/Seed Perm.app/Contents/MacOS/spm" /usr/local/bin/spm`
+
+**Windows** (64-bit)
+
+1. Run `seed-perm-…-windows-x64.msi`. SmartScreen may warn because the
+   installer is not signed. Click **More info → Run anyway**.
+2. The installer works for your user only (no administrator rights) and
+   installs to `%LOCALAPPDATA%\Seed Perm`.
+3. Command line: `"%LOCALAPPDATA%\Seed Perm\spm.exe"`. You can also add the
+   folder to your `PATH`.
+
+**Linux** (x64)
+
+1. On Debian/Ubuntu: `sudo apt install ./seed-perm-…-linux-x64.deb`, then
+   `sudo ln -s /opt/seed-perm/bin/spm /usr/local/bin/spm`.
+2. On other distributions, unpack `seed-perm-…-linux-x64.tar.gz` and run
+   `"Seed Perm/bin/spm"`.
+
+`SHA256SUMS.txt` in the release lets you verify the download. Your vaults live
+in `~/.seed-perm-pw-mgr/` (Windows: `%USERPROFILE%\.seed-perm-pw-mgr\`), so
+updating or uninstalling the app never touches them. The full instructions are
+in [docs/RELEASING.md](docs/RELEASING.md#install-text-for-the-readme).
+
+<details>
+<summary><b>Build from source</b> (Java 25, Maven, Node via <a href="https://mise.jdx.dev">mise</a>)</summary>
 
 ```sh
 git clone https://github.com/src-dbgr/seed-perm-pw-mgr.git
@@ -48,34 +90,72 @@ mvn clean verify      # build and test (without mise activated: mise x -- mvn cl
 ./spm                 # opens the vault in your browser (Windows: spm.cmd)
 ```
 
-The first time, you choose your master passphrase and the vault is created. To
-call `spm` from anywhere, add the project folder to your `PATH`.
+</details>
 
 ## How to use it
 
 **1. Choose a strong master passphrase.** Everything depends on it. Take six
 or more **randomly chosen** words, for example with dice and the
 [EFF word list](https://www.eff.org/dice). Self-made sentences are much weaker
-than they look. **There is no recovery:** if you forget the passphrase, your
-passwords are gone.
+than they look. You can change it later, but **there is no recovery:** if you
+forget it, the vault cannot be opened.
 
-**2. Move your accounts in, one at a time.** Seed Perm cannot store an
-existing password; it only knows passwords it generated. For each account:
-
-1. create an entry in Seed Perm (*New entry*),
-2. log in to the website and change your password to the generated one.
+**2. Move your accounts in.**
+- **From another password manager:** export a CSV there and choose
+  *Import → Import from CSV…*. Bitwarden, 1Password, Chrome/Edge/Brave and
+  Firefox exports are recognised; you see a preview before anything is saved.
+  Afterwards delete the CSV, because it contains your passwords in plain text.
+- **By hand:** *New entry*, either with a new generated password (then change
+  it on the website) or with *Use an existing password*.
 
 **3. Daily use.** Open the vault, search, click *Copy*, paste. The vault
 locks itself after 10 minutes without activity.
 
-**4. Change a password** with *New password*. The old one stays under
-*Previous passwords*, so you can still log in while you change it on the
-website.
+**4. Upgrade weak or old passwords** with *New password*. The entry then has a
+generated password. The previous one stays under *Previous passwords*, so you
+can still log in while you change it on the website.
 
 **Websites with password rules.** If a site limits the length or forbids
-symbols, adjust *Length* and *Characters* when creating the entry (for
-example 20 characters without symbols). The app shows the resulting strength
-and warns below 128 bits.
+symbols, adjust *Length* and *Characters* (for example 20 characters without
+symbols). The app shows the resulting strength and warns below 128 bits.
+
+## The vault in the browser
+
+| Action | What happens |
+|---|---|
+| **New entry** | Site, username, URL and notes. Either a generated password (length and character classes adjustable) or an existing one. |
+| **Copy / Show** | Shown passwords hide again after 10 s, and the clipboard is cleared after 20 s. |
+| **New password** | A new generated password. The last five previous passwords stay available. |
+| **Change password** | For saved entries: type in a new existing password. |
+| **Edit / Delete** | Changes site, username, URL and notes, or removes the entry. |
+| **Import** | From a CSV export of another password manager, or an `spm1:` token. |
+| **Security** | Change the master passphrase; add, replace or remove the key file. No password changes. |
+| **Vault ▾** | Switch vaults, create a new one, rename, back up, or move one to the trash. |
+| **Lock / Quit** | Lock wipes all keys from memory. Quit also stops the app. |
+
+## The vault on the command line
+
+The same vaults in the terminal. The command line never touches the browser,
+so the master passphrase and passwords stay inside the hardened JVM:
+
+```sh
+spm init                                  # create the vault (alternative to the browser)
+spm add github.com --user octo-dev        # new entry with a generated password
+spm add bank.example --user jane --stored # new entry with an existing password
+spm list git                              # list entries matching "git"
+spm get github                            # show the password (masked; --show for plain text)
+spm rotate github                         # new password; the old one: spm get github --previous 0
+spm import-csv export.csv --dry-run       # preview an import from another manager
+spm master                                # change the master passphrase
+```
+
+Every command asks for the master passphrase and locks the vault when it is
+done. `spm --help` lists all commands, including key files (`spm keyfile`),
+several vaults (`spm vaults`) and the export (`spm export-csv`).
+
+**One instance per vault:** while the browser app has a vault open, the `spm`
+commands cannot use *that* vault (other vaults work). A second instance
+refuses to open the vault instead of risking damage.
 
 ## Optional: key file (second factor)
 
@@ -85,7 +165,7 @@ stick. **You decide** whether to use one:
 | | Without key file | With key file |
 |---|---|---|
 | To open the vault | master passphrase | master passphrase **and** key file |
-| Someone steals `vault.db` | can guess the master passphrase offline (each guess costs 1 GiB of memory) | **useless on its own:** without the key file not a single guess can be checked, regardless of the computing power |
+| Someone steals the vault file | can guess the master passphrase offline (each guess costs 1 GiB of memory) | **useless on its own:** without the key file not a single guess can be checked, regardless of the computing power |
 | You lose the key file | – | the vault cannot be opened, so **keep a backup** |
 | Your passwords | – | unchanged: turning the key file on or off never changes a password |
 
@@ -94,135 +174,87 @@ browser app (`spm keyfile on <file>` on the command line). Keep a backup: a
 second USB stick, or print the key text (`spmk1:` and 48 characters). If the
 app should find the key file by itself, start it with `--keyfile <file>`.
 
+**One key file for several vaults** is fine; the vaults stay independent. The
+browser app always creates a *new* key file. To reuse an existing one, use
+`spm init --vault work --keyfile <file>` or `spm keyfile on <file> --vault work`.
+
 ## Several vaults
 
 You can keep several vaults, for example one for private and one for work
-accounts. Each has its own master passphrase and optional key file.
+accounts. Each has its own master passphrase and optional key file. Each is one
+file `<name>.db` in `~/.seed-perm-pw-mgr/`; the first one is called `vault`.
 
-- **Browser:** the vault name at the top opens the switcher. It lists all
-  vaults and has **New vault…** at the bottom. Switching locks the current
-  vault first.
-- **Command line:** `spm vaults` lists them. Add `--vault <name>` to any
-  command, for example `spm list --vault work` or `spm init --vault work`.
+- **Browser:** the vault name at the top opens the switcher. You can create,
+  rename, back up and delete vaults there. Deleted vaults go to the `.trash`
+  folder; to restore one, move it back.
+- **Command line:** `spm vaults` lists them, and `--vault <name>` selects one
+  for any command (`spm list --vault work`).
 
-Every vault is one file `<name>.db` in `~/.seed-perm-pw-mgr/`; the first one
-is called `vault`. A vault can be open in only one instance at a time, but the
-browser app and the command line can use *different* vaults at the same time.
+## Backup, new computer, export
 
-**One key file for several vaults** is fine. The vaults stay independent,
-because each record key also depends on that vault's own key. The browser app
-always creates a *new* key file. To reuse an existing one, use the command
-line: `spm init --vault work --keyfile <file>` for a new vault, or
-`spm keyfile on <file> --vault work` for an existing one.
-
-## The vault in the browser
-
-| Action | What happens |
-|---|---|
-| **New entry** | Site, username, URL and notes, plus length and character classes. A random password is generated. |
-| **Copy / Show** | The password is derived on demand. Shown passwords hide again after 10 s, and the clipboard is cleared after 20 s. |
-| **New password** | Replaces the password. The last five previous passwords stay available. |
-| **Edit / Delete** | Changes site, username, URL and notes, or removes the entry. |
-| **Import token** | Adds an `spm1:` token created with `spm token`. |
-| **Security** | Shows whether a key file protects the vault; add, replace or remove it. |
-| **Lock / Quit** | Lock wipes all keys from memory. Quit also stops the app. |
-
-## The vault on the command line
-
-The same vault in the terminal. It never touches the browser, so the master
-passphrase and passwords stay inside the hardened JVM:
-
-```sh
-spm init                                  # create the vault (alternative to the browser)
-spm add github.com --user octo-dev        # new entry with a generated password
-spm list git                              # list entries matching "git"
-spm get github                            # show the password (masked; --show for plain text)
-spm rotate github                         # new password; the old one: spm get github --previous 0
-spm rm github                             # delete the entry
-```
-
-`spm add` and `spm rotate` accept `--length <n>` and `--classes <luds>`
-(**l**ower, **u**pper, **d**igits, **s**ymbols). Every command asks for the
-master passphrase and locks the vault when it is done. `spm --help` lists all
-commands and options.
-
-With a key file:
-
-```sh
-spm keyfile new /Volumes/USB/vault.key     # create a key file (never overwrites)
-spm keyfile on /Volumes/USB/vault.key      # protect the vault with it
-spm get github --keyfile /Volumes/USB/vault.key
-spm keyfile off --keyfile /Volumes/USB/vault.key
-```
-
-**One instance per vault:** while the browser app has a vault open, the `spm`
-commands cannot use *that* vault (other vaults work). A second instance
-refuses to open the vault instead of risking damage.
-
-## Backup, new computer, sync
-
-- **Back up `~/.seed-perm-pw-mgr/`** (one `.db` file per vault). Without a
-  vault file its passwords cannot be restored, even with the master passphrase. The file is encrypted,
-  so a backup on a USB stick or in the cloud is fine.
+- **Back up regularly:** *Vault ▾ → Back up* or `spm vaults backup <name>`
+  writes a consistent copy into `~/.seed-perm-pw-mgr/backups/`. Copy the
+  backups somewhere safe. They are encrypted, so a USB stick or a cloud folder
+  is fine. Without a vault file its passwords cannot be restored.
 - **With a key file, back it up too, but separately from the vault**
   (otherwise a thief gets both).
 - **New computer:** install Seed Perm, copy the `.db` files into
-  `~/.seed-perm-pw-mgr/` (or start with `--vault <file>`) and open them with
-  their master passphrases.
-- **Several computers:** copying the file is fine, but use **one copy as the
-  master** and copy it only while the app is closed. Changes made on two
+  `~/.seed-perm-pw-mgr/` and open them with their master passphrases.
+- **Several computers:** copying the file works, but keep **one copy as the
+  main one** and copy it only while the app is closed. Changes made on two
   computers cannot be merged; the copy you write last wins.
+- **Leaving Seed Perm:** `spm export-csv <file>` writes all entries with their
+  passwords in plain text, in Bitwarden's CSV format. The file is readable only
+  by you. Import it elsewhere, then delete it. It is meant for password
+  managers, not for opening in a spreadsheet.
 
 ## Without a vault: `spm token`
 
-`spm token` generates passwords as tokens that you keep yourself, for example
-on paper or in a text file. It shows the password of such a token, and it reads
-tokens of the old version of this project. A stolen token gives no way to test
-guesses of the master passphrase. The price: a mistyped master passphrase gives
-a different password instead of an error.
-
-**Old version (password + PIN):** read the old token with `spm token`, option
-3. Then log in with the shown password, change it to a new one, and add the
-account to the vault.
+`spm token` generates passwords as tokens you keep yourself, for example on
+paper. Such a token plus the master passphrase gives the password on any
+machine, and a stolen token gives no way to test guesses of the master
+passphrase. The price: a mistyped master passphrase gives a different password
+instead of an error. It also reads tokens of the very first version of this
+project (password + PIN) for migration.
 
 ## How it works
 
 ```
-              master passphrase
-                     │
-                     ▼
-     Argon2id  (1 GiB memory, ~1.5 s)   ← makes every guess expensive
-                     │
-                     ▼
-                 512-bit key ───────────┐
-                                        ▼
-  token (salt, seed, length, classes) → HKDF-SHA-512 → uniform encoding → password
+  master passphrase (+ key file)
+          │
+          ▼
+  Argon2id (1 GiB memory, ~1.5 s)        ← makes every guess expensive
+          │
+          ▼
+  unwraps the vault's random data key ──┬─→ HKDF-SHA-512 + token → uniform encoding → generated password
+                                        └─→ record key → encrypted entries and saved passwords
 ```
 
 - **Argon2id** (RFC 9106) turns the passphrase into a key. It is
   memory-hard: every guess costs 1 GiB of RAM, which makes attacks with GPUs
   and specialised hardware expensive.
+- That key only **unwraps** a random 512-bit data key. Changing the master
+  passphrase or the key file re-wraps the data key, so no password changes.
 - **HKDF-SHA-512** derives an independent password per token. Knowing one
-  password reveals nothing about the others.
-- **Rejection sampling** makes every password exactly uniformly random, and
-  the strength shown in bits is exact.
+  password reveals nothing about the others. **Rejection sampling** makes
+  every generated password exactly uniformly random.
+- Entries and saved passwords are encrypted and authenticated
+  (encrypt-then-MAC with HMAC-SHA-512). A manifest detects modified,
+  rolled-back or deleted records.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="misc/architecture-dark.svg">
   <img src="misc/architecture-light.svg" alt="Architecture: browser and terminal are clients of the vault service in a hardened JVM; the crypto core derives passwords and record keys; vault.db stores only encrypted records" width="100%">
 </picture>
 
-Browser and terminal are two clients of the same vault service. Keys exist
-only inside a hardened JVM, and the vault file holds nothing but encrypted
-records, a tamper-evident manifest and public parameters. The reasoning behind
-every choice is in **[DESIGN.md](DESIGN.md)**.
+The reasoning behind every choice is in **[DESIGN.md](DESIGN.md)**.
 
 ## Security
 
 | Threat | Protection |
 |---|---|
-| Someone steals the vault file | Everything is encrypted. Each guess of the master passphrase costs one Argon2id run with 1 GiB of memory. With a key file, guessing is impossible without it. |
-| Someone tampers with the vault file | Each entry is authenticated, and a manifest detects modified, rolled-back or deleted entries. |
+| Someone steals the vault file | Everything is encrypted, saved passwords included. Each guess of the master passphrase costs one Argon2id run with 1 GiB of memory. With a key file, guessing is impossible without it. |
+| Someone tampers with the vault file | Each record is authenticated, and a manifest detects modified, rolled-back or deleted records. |
 | A malicious website while the app runs | The app listens only on `127.0.0.1`, needs a secret session token, checks `Host` and `Origin`, and uses a strict CSP. |
 | Secrets lingering in memory | Secrets are never Java `String`s and are wiped after use. A non-moving garbage collector never copies them, and heap and core dumps are blocked. |
 | Future quantum computers | There is no public-key cryptography; keys keep 256-bit security against Grover's algorithm. |
@@ -231,10 +263,16 @@ every choice is in **[DESIGN.md](DESIGN.md)**.
 
 - **A weak master passphrase falls** if someone steals the vault file and you
   use no key file. Argon2id only makes each guess expensive.
+- **Changing the master passphrase does not protect old copies** of the vault
+  file: they still open with the old passphrase. Delete old backups if the
+  old passphrase may be known.
 - **In the browser,** the master passphrase and shown passwords become
   JavaScript strings that cannot be wiped. The `spm` commands avoid the
   browser entirely.
 - **No program protects against malware** already running on your computer.
+- **Not yet independently audited** by a third party. The packages are not
+  code-signed. Installers are built for macOS (Apple Silicon), Windows and
+  Linux, and CI tests all three; day-to-day use so far has been on macOS.
 
 ## Development
 
@@ -242,28 +280,34 @@ every choice is in **[DESIGN.md](DESIGN.md)**.
 mvn verify                    # Java + frontend, all tests
 mvn verify -DskipFrontend     # Java only
 npm --prefix web run dev      # frontend with a mock API → http://127.0.0.1:5173/#token=dev
+java packaging/Package.java   # native installer for this OS → target/dist
 python3 misc/architecture.py  # regenerate the architecture diagram
 ```
 
-The tests include:
+Releases are built by CI from a `v*` tag; see
+[docs/RELEASING.md](docs/RELEASING.md). The tests include:
 - the official vectors of RFC 9106 (Argon2id), RFC 5869 (HKDF) and RFC 4231
   (HMAC),
 - known answers recomputed independently in Python,
 - a chi-square test for uniformity,
+- migration from older vault formats,
 - tampering and rollback attacks on the vault,
 - the web server's security rules,
+- the CSV parsers,
 - frontend unit tests.
 
 ```
 src/main/java/com/sam/key/
-├── crypto/      Argon2id, HKDF, HMAC, secret handling
+├── crypto/      Argon2id, HKDF, HMAC, key file, secret handling
 ├── password/    character classes, policy with exact entropy, uniform encoding
 ├── token/       token model and versioned text format
-├── vault/       encrypted SQLite vault, record encryption, manifest, file lock
+├── vault/       encrypted SQLite vault: data key, records, manifest, vaults, file lock
+├── importer/    CSV import (Bitwarden, 1Password, Chrome, Firefox) and export
 ├── web/         local HTTP server: request guard, API, static files
 ├── cli/         spm commands and token mode
-└── legacy/      read-only support for the old token format
+└── legacy/      read-only support for the very first token format
 web/             React + TypeScript frontend (Vite)
+packaging/       native installers (jpackage) and app icons
 docs/API.md      HTTP API between frontend and backend
 DESIGN.md        security design and reasoning
 ```
