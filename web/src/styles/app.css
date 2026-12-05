@@ -21,6 +21,19 @@
   fill-rule: evenodd;
 }
 
+.brand-mark-shackle {
+  fill: none;
+  stroke: var(--accent-text);
+  stroke-width: 3;
+  stroke-linecap: round;
+}
+
+.brand-mark-gap {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.2;
+}
+
 /* Auth / message pages */
 .auth-page {
   min-height: 100vh;
@@ -886,7 +899,7 @@
 
 @media (prefers-color-scheme: dark) {
   .toast-success > .icon {
-    color: #18794e;
+    color: #3b7a12; /* light-mode --success: the toast is light here */
   }
   .toast-error {
     color: #1b0a0e;

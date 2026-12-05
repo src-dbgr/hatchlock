@@ -171,7 +171,7 @@ public class Package {
 
     /**
      * The app icon in the format jpackage expects on this OS. All three are rendered from
-     * packaging/icons/icon.svg (the egg-keyhole mark on the macOS icon grid) by
+     * packaging/icons/icon.svg (the egg-padlock mark on the macOS icon grid) by
      * packaging/icons/render-icons.mjs.
      */
     static Path icon() {

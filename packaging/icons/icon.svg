@@ -1,17 +1,22 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
-  <!-- App icon "egg keyhole": a white egg with a keyhole cut out, on the indigo tile.
-       macOS icon grid: 824 px tile, 100 px margin. The mark is drawn on a 120-unit tile
-       (scaled by 824/120). web/public/favicon.svg and BrandMark (web/src/components/Brand.tsx)
-       carry the same mark on a 32-unit tile with a slightly larger keyhole for small sizes.
-       Re-render icon.png / icon.icns / icon.ico with: node packaging/icons/render-icons.mjs -->
+  <!-- App icon "egg padlock": a white egg with a keyhole cut out and a padlock shackle that
+       goes behind it, on the teal tile. macOS icon grid: 824 px tile, 100 px margin; the mark
+       is drawn on a 120-unit tile (scaled by 824/120). The tile-coloured outline around the
+       egg separates it from the shackle legs. web/public/favicon.svg and BrandMark
+       (web/src/components/Brand.tsx) carry the same mark on a 32-unit tile, simplified for
+       small sizes. Re-render icon.png / icon.icns / icon.ico: node packaging/icons/render-icons.mjs -->
   <defs>
-    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#4f61e6"/>
-      <stop offset="1" stop-color="#3442b8"/>
+    <linearGradient id="tile" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="120">
+      <stop offset="0" stop-color="#14897f"/>
+      <stop offset="1" stop-color="#0b5e57"/>
     </linearGradient>
   </defs>
-  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#tile)"/>
-  <path transform="translate(100 100) scale(6.8666667)" fill="#fff" fill-rule="evenodd"
-        d="M60 24C77 24 90 46 90 66C90 85 77 100 60 100C43 100 30 85 30 66C30 46 43 24 60 24Z
-           M56 63.06A9 9 0 1 1 64 63.06L67.5 81H52.5Z"/>
+  <g transform="translate(100 100) scale(6.8666667)">
+    <rect width="120" height="120" rx="27" fill="url(#tile)"/>
+    <path d="M46 55.38V35.38A14 14 0 0 1 74 35.38V55.38" fill="none" stroke="#fff" stroke-width="7.5" stroke-linecap="round"/>
+    <path d="M60 42.38C75.31 42.38 87 60.29 87 76.66C87 92.16 75.31 104.38 60 104.38C44.69 104.38 33 92.16 33 76.66C33 60.29 44.69 42.38 60 42.38Z"
+          fill="none" stroke="url(#tile)" stroke-width="4.5"/>
+    <path d="M60 42.38C75.31 42.38 87 60.29 87 76.66C87 92.16 75.31 104.38 60 104.38C44.69 104.38 33 92.16 33 76.66C33 60.29 44.69 42.38 60 42.38Z
+             M56.4 74.94A8 8 0 1 1 63.6 74.94L66.4 88.88H53.6Z" fill="#fff" fill-rule="evenodd"/>
+  </g>
 </svg>
