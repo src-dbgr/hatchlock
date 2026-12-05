@@ -306,58 +306,17 @@ The reasoning behind every choice is in **[DESIGN.md](DESIGN.md)**.
   JavaScript strings that cannot be wiped. The `hatch` commands avoid the
   browser entirely.
 - **No program protects against malware** already running on your computer.
-- **Not yet independently audited** by a third party. The packages are not
-  code-signed. Installers are built for macOS (Apple Silicon), Windows and
+- **Not yet independently audited.** Reviews so far were done by AI models
+  during development; no human cryptographer or security firm has audited the
+  code. The packages are not code-signed. Installers are built for macOS (Apple Silicon), Windows and
   Linux, and CI tests all three; day-to-day use so far has been on macOS.
 
 ### Post-quantum status
 
-In December 2026 the U.S. government and nine large technology companies called for
-a fast move to post-quantum cryptography. That move replaces public-key cryptography
-(RSA, Diffie-Hellman, elliptic curves), which a large quantum computer breaks.
-Hatchlock uses none of it and needs no migration for it. Vaults, tokens, passwords and
-key files stay valid. The vault relies only on symmetric primitives and hash functions,
-and Hatchlock sends no secret over a network. The master passphrase stays the weakest
-link, as before. The full assessment, with the list of algorithms, is in
-[SECURITY.md](SECURITY.md#post-quantum-cryptography).
-
-### Cryptographic status (5 December 2026)
-
-On 5 December 2026, no practical attack had been published on any algorithm in
-Hatchlock's code, as Hatchlock uses it:
-
-- **Vault, passwords, key file:** Argon2id, HKDF-SHA-512, HMAC-SHA-512 and SHA-512.
-- **Handover to a running app:** HMAC-SHA-256. **Randomness:** Hash_DRBG with SHA-256
-  (NIST SP 800-90A), seeded by the operating system; it produces every key, salt, nonce
-  and session token. Truncated SHA-256 checksums in tokens and key files only catch
-  typos.
-- **Only to read tokens of earlier versions:** PBKDF2-HMAC-SHA-256 (210 000 iterations)
-  and AES-256-GCM, for decryption only. Such a token is only as strong as the password
-  it was created with: unlike Argon2id, PBKDF2 is cheap to attack with graphics cards.
-  The old format also uses SHA3-512 and Mersenne Twister, which is not a cryptographic
-  generator, to undo an obfuscation step; neither protects anything.
-
-None of these is public-key cryptography. Only the downloads rely on it: GitHub's HTTPS
-and the Sigstore signatures of the release files (see
-[SECURITY.md](SECURITY.md#post-quantum-cryptography)).
-
-On the same day, Anthropic and OpenAI reported weaknesses in the mathematics of some of
-the cryptography that protects the internet. Their statement names no algorithm, says
-nothing either way about symmetric ciphers and hash functions, and gives no date for
-details. That no attack has been published therefore does not show that these findings
-leave Hatchlock's algorithms untouched. If details are published, this section will be
-updated; if they affect an algorithm used here, we will publish an advisory and a fix.
-
-Vault records are not encrypted with a standard scheme such as AES-GCM, but with a
-construction of Hatchlock's own: a keystream from HKDF-SHA-512 and an HMAC-SHA-512 tag
-(encrypt-then-MAC), with new keys for every record ([DESIGN.md](DESIGN.md), section 9.2).
-Its security argument rests on standard results (HMAC as a pseudorandom function,
-Bellare and Namprempre on encrypt-then-MAC), but no cryptographer has checked it.
-
-This assessment is based on published research and on reviews of the source code by AI
-models during development. No human cryptographer or security firm has reviewed the code
-or this assessment. It does not cover a weak master passphrase, malware on the computer,
-or the limits listed above.
+Hatchlock uses no public-key cryptography, so the move to post-quantum cryptography that
+began in 2026 requires no change to it: vaults, tokens, passwords and key files stay
+valid. The algorithms, their strength against quantum computers and the date of the last
+review are in [SECURITY.md](SECURITY.md#cryptography).
 
 ## Development
 

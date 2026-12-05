@@ -33,13 +33,52 @@ already running on the computer), is described in the threat model in
 the release process are in scope too: the release files are built only by GitHub Actions
 and carry build provenance attestations (see [docs/RELEASING.md](docs/RELEASING.md)).
 
-## Post-quantum cryptography
+## Cryptography
 
-**Status: Hatchlock uses no public-key cryptography, so the move to post-quantum
-algorithms that began in 2026 requires no change to it. Vaults, tokens, passwords and key
-files stay valid.**
+*Last reviewed: 5 December 2026. This section is updated when the algorithms change or when
+new research concerns them.*
 
-### Background
+### Status
+
+On 5 December 2026, no practical attack had been published on any algorithm in
+Hatchlock's code, as Hatchlock uses it. Hatchlock uses no public-key cryptography, so the
+move to post-quantum algorithms that began in 2026 requires no change to it: vaults,
+tokens, passwords and key files stay valid. This is not a guarantee; the basis and limits
+of this assessment are described at the end of this section.
+
+### Algorithms
+
+Details are in [DESIGN.md](DESIGN.md), sections 2, 4, 8 and 9.
+
+| Purpose | Algorithm | Against Grover's algorithm |
+|---|---|---|
+| Master passphrase to key | Argon2id, by default 1 GiB memory and 2 passes | About half the passphrase's bits in the worst case; each guess is still a full Argon2id run |
+| Data key of a vault | 512 random bits | 256 bits |
+| Passwords of vault entries, record keys | HKDF and HMAC with SHA-512, keyed with the data key | 256 bits |
+| Passwords of `hatch token` and imported tokens | HKDF and HMAC with SHA-512, keyed with an Argon2id result | Limited by the master passphrase |
+| Encryption of vault records | A construction of Hatchlock's own from HKDF-SHA-512 and HMAC-SHA-512 (see below) | 256 bits |
+| Detecting tampering and rollback | SHA-512 digests in an authenticated manifest | At least 128 bits |
+| Optional key file | 256 random bits | 128 bits |
+| Handing over to a running app | HMAC-SHA-256 with a 256-bit session token | 128 bits |
+| Randomness for every key, salt, nonce and session token | Hash_DRBG with SHA-256 (NIST SP 800-90A), seeded by the operating system | Rated at 256-bit strength (at least 128 against Grover) |
+| Checksums in tokens and key files | Truncated SHA-256 | No security role (they only catch typos) |
+| Reading tokens of earlier versions only | PBKDF2-HMAC-SHA-256 (210 000 iterations), AES-256-GCM for decryption only | Limited by the password the token was created with; unlike Argon2id, PBKDF2 is cheap to attack with graphics cards |
+| Undoing an obfuscation step of the old token format | SHA3-512 and Mersenne Twister (not a cryptographic generator) | No security role |
+
+Generated passwords show their strength in classical bits and against Grover. The
+default of 32 characters from all classes gives about 208 bits classically and about
+104 bits against Grover; 40 characters or more give at least 128 bits against Grover.
+
+### Encryption of vault records
+
+Vault records are not encrypted with a standard scheme such as AES-GCM, but with a
+construction of Hatchlock's own: a keystream from HKDF-SHA-512 and an HMAC-SHA-512 tag
+(encrypt-then-MAC), with new keys for every record, a 256-bit nonce and a 512-bit tag
+([DESIGN.md](DESIGN.md), section 9.2). Its security argument rests on standard results
+(HMAC as a pseudorandom function, Bellare and Namprempre on encrypt-then-MAC), but no
+cryptographer has checked it.
+
+### Post-quantum cryptography
 
 In December 2026 the U.S. government (the Office of the National Cyber Director, the NSA
 and CISA) called for a quick upgrade of digital infrastructure against advanced
@@ -48,19 +87,10 @@ Amazon, Anthropic, Apple, Cloudflare, Google, Meta, Microsoft, OpenAI and Oracle
 this in a [joint statement](https://www.anthropic.com/news/joint-statement-post-quantum-cryptography)
 and called for moving to NIST's post-quantum cryptography standards as soon as possible.
 
-Separately, Anthropic and OpenAI reported [weaknesses they found](https://www.anthropic.com/news/joint-statement-cryptography)
-in the mathematics of some of the cryptography that protects the internet. According to
-them, NIST's post-quantum standards are not affected and there is no immediate threat to
-the public. These findings are not about quantum computers, and they have not been
-disclosed. Until they are, nobody can say which algorithms they concern (see
-*What we watch*).
-
-### Why the migration does not concern Hatchlock
-
 The migration replaces **public-key cryptography**: RSA, Diffie-Hellman and elliptic
 curves (ECDH, ECDSA, Ed25519). A large quantum computer breaks these with Shor's
 algorithm, and network traffic recorded today could be decrypted later ("harvest now,
-decrypt later").
+decrypt later"). It does not concern Hatchlock:
 
 - **No public-key cryptography.** The vault, the passwords and the key file rely only on
   symmetric primitives and hash functions. The best known quantum attack on them is
@@ -75,25 +105,6 @@ decrypt later").
   file (256 bits, at least 128 against Grover) or by the master passphrase. The master
   passphrase remains the weakest link, with or without quantum computers: each guess
   still costs a full Argon2id run, by default with 1 GiB of memory.
-
-Cryptographic inventory (details in [DESIGN.md](DESIGN.md), sections 2, 4 and 9):
-
-| Purpose | Algorithm | Against Grover |
-|---|---|---|
-| Master passphrase to key | Argon2id, by default 1 GiB memory and 2 passes | About half the passphrase's bits in the worst case; each guess is still a full Argon2id run |
-| Data key of a vault | 512 random bits from a NIST SP 800-90A DRBG | 256 bits for the key; the DRBG itself is rated at 256-bit strength (at least 128 against Grover) |
-| Passwords of vault entries, record keys | HKDF and HMAC with SHA-512, keyed with the data key | 256 bits |
-| Passwords of `hatch token` and imported tokens | HKDF and HMAC with SHA-512, keyed with an Argon2id result | Limited by the master passphrase |
-| Encryption of vault records | Encrypt-then-MAC: HKDF-SHA-512 keystream, HMAC-SHA-512 tag (512 bits), 256-bit nonce, a fresh key per record | 256 bits |
-| Detecting tampering and rollback | SHA-512 digests in an authenticated manifest | At least 128 bits |
-| Optional key file | 256 random bits | 128 bits |
-| Handing over to a running app | HMAC-SHA-256 with a 256-bit session token | 128 bits |
-| Checksums in tokens and key files | Truncated SHA-256 | No security role (they only catch typos) |
-| Reading tokens of earlier versions only | PBKDF2-HMAC-SHA-256, AES-256-GCM, SHA3-512 | Limited by the secret used back then, not by the algorithms |
-
-Generated passwords show their strength in classical bits and against Grover. The
-default of 32 characters from all classes gives about 208 bits classically and about
-104 bits against Grover; 40 characters or more give at least 128 bits against Grover.
 
 ### Outside the app
 
@@ -113,10 +124,28 @@ with the services involved:
 - SHA-256 itself is not weakened in a meaningful way, but `SHA256SUMS.txt` comes from the
   same GitHub release and is only as trustworthy as that download.
 
+### Undisclosed findings
+
+On 5 December 2026, Anthropic and OpenAI reported [weaknesses they found](https://www.anthropic.com/news/joint-statement-cryptography)
+in the mathematics of some of the cryptography that protects the internet. According to
+them, NIST's post-quantum standards are not affected and there is no immediate threat to
+the public. Their statement names no algorithm, says nothing either way about symmetric
+ciphers and hash functions, and gives no date for details. That no attack has been
+published therefore does not show that these findings leave Hatchlock's algorithms
+untouched.
+
 ### What we watch
 
-- If the undisclosed weaknesses turn out to affect a primitive used here, we will
-  publish an advisory and a fix.
+- If details of these findings are published, this section will be updated. If they, or
+  any other research, affect an algorithm used here, we will publish an advisory and a fix.
 - Every vault and every token carries a format version, so algorithms can be replaced:
   vaults with a one-time migration on unlock, as the move to vault format 5 did; tokens
   with a new token version next to the old one.
+
+### Basis of this assessment
+
+This assessment is based on published research and on reviews of the source code by AI
+models during development. No human cryptographer or security firm has reviewed the code
+or this assessment. It does not cover a weak master passphrase, malware on the computer,
+or the other limits listed in the README's *Security* section and in
+[DESIGN.md](DESIGN.md).
