@@ -87,8 +87,10 @@ public final class Scrypt {
         }
     }
 
-    /** ROMix of RFC 7914, section 5, on the block {@code x} (in place). */
-    /** ROMix memory: block {@code i} is {@code memory[i]}, 256 ints packed into 128 longs (little-endian pairs). */
+    /**
+     * ROMix of RFC 7914, section 5, on the block {@code x} (in place). Block {@code i} of the
+     * ROMix memory is {@code memory[i]}, 256 ints packed into 128 longs (little-endian pairs).
+     */
     private static void romix(int[] x, int logN, long[][] memory) {
         int n = 1 << logN;
         int[] y = new int[BLOCK_INTS];

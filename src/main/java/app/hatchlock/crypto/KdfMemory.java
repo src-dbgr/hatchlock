@@ -88,8 +88,9 @@ final class KdfMemory implements Argon2BytesGenerator.BlockPool {
         if (!free.isEmpty()) {
             return free.removeLast();
         }
+        Argon2BytesGenerator.Block block = new Argon2BytesGenerator.Block();
         created++;
-        return new Argon2BytesGenerator.Block();
+        return block;
     }
 
     /** BouncyCastle clears the block before it returns it. */
@@ -156,14 +157,25 @@ final class KdfMemory implements Argon2BytesGenerator.BlockPool {
                 leasedBlocks[taken] = block;
                 leasedArrays[taken] = (long[]) BLOCK_ARRAY.get(block);
             }
-        } catch (IllegalAccessException e) {
+        } catch (Throwable t) {
+            // e.g. an OutOfMemoryError while the pool grows: blocks already taken go back first
             for (int i = 0; i <= taken && i < count; i++) {
                 if (leasedBlocks[i] != null) {
                     free.add(leasedBlocks[i]);
                     leasedBlocks[i] = null;
                 }
+                leasedArrays[i] = null;
             }
-            throw new IllegalStateException(e); // checked when the field was found
+            if (t instanceof IllegalAccessException e) {
+                throw new IllegalStateException(e); // checked when the field was found
+            }
+            if (t instanceof RuntimeException e) {
+                throw e;
+            }
+            if (t instanceof Error e) {
+                throw e;
+            }
+            throw new IllegalStateException(t);
         }
         return new Lease(leasedArrays, count);
     }

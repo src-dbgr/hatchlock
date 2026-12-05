@@ -132,13 +132,30 @@ class AgeFileTest {
                 assertEquals(AgeException.Reason.AGE_DAMAGED, e.reason());
                 assertEquals(vector.one("payload"), sha256(released.toByteArray()), "plaintext released before the error");
             }
-            case "header failure" -> assertThrows(AgeException.class, () -> {
-                AgeHeader header = AgeHeader.parse(vector.file());
-                if (!header.macMatches(fileKey)) {
-                    throw AgeException.damaged("mac");
+            case "header failure" -> {
+                String name = vector.name();
+                if (name.startsWith("stanza_") || name.startsWith("hmac_") || name.equals("header_crlf")) {
+                    // malformed header: refused by the parser itself, before any MAC or payload
+                    AgeException e = assertThrows(AgeException.class, () -> AgeHeader.parse(vector.file()));
+                    assertEquals(AgeException.Reason.AGE_DAMAGED, e.reason(), name + ": " + e.getMessage());
+                } else if (name.equals("empty") || name.equals("version_unsupported")) {
+                    // not an age v1 file at all
+                    AgeException e = assertThrows(AgeException.class, () -> AgeHeader.parse(vector.file()));
+                    assertEquals(name.equals("empty") ? AgeException.Reason.NOT_AN_AGE_FILE : AgeException.Reason.AGE_UNSUPPORTED,
+                            e.reason(), name + ": " + e.getMessage());
+                } else if (name.equals("stream_no_nonce") || name.equals("stream_short_nonce")) {
+                    // the header is well-formed; the payload nonce is missing or short
+                    assertThrows(AgeException.class, () -> {
+                        AgeHeader header = AgeHeader.parse(vector.file());
+                        if (!header.macMatches(fileKey)) {
+                            throw AgeException.damaged("mac");
+                        }
+                        AgeStream.open(fileKey, vector.file(), header.end(), sink);
+                    });
+                } else {
+                    fail("unexpected header failure vector " + name);
                 }
-                AgeStream.open(fileKey, vector.file(), header.end(), sink); // stream_no_nonce, stream_short_nonce
-            });
+            }
             case "no match" -> {
                 // X25519-specific; nothing to check without X25519
             }
@@ -305,6 +322,22 @@ class AgeFileTest {
             assertEquals(AgeException.Reason.AGE_TOO_LARGE,
                     assertThrows(AgeException.class, () -> AgeFile.decrypt(file, passphrase, 999)).reason());
             assertEquals(1000, AgeFile.decrypt(file, passphrase, 1000).length);
+        }
+    }
+
+    @Test
+    void theFileLimitLeavesRoomSoThatTooMuchContentIsReportedAsSuch() throws Exception {
+        int max = 5 * 1024 * 1024;
+        assertEquals(max + 128 * 1024, AgeFile.maxFileLength(max)); // = MAX_AGE_BYTES in web/src/lib/csvImport.ts
+        byte[] full = encrypt(new byte[max], "correct horse battery staple");
+        assertTrue(full.length <= AgeFile.maxFileLength(max), "a full export fits");
+        byte[] over = encrypt(new byte[max + 64 * 1024], "correct horse battery staple");
+        assertTrue(over.length <= AgeFile.maxFileLength(max), "read in full, so that the reason can be given");
+        try (Secret passphrase = AgeFile.passphrase("correct horse battery staple".toCharArray())) {
+            assertEquals(AgeException.Reason.AGE_TOO_LARGE,
+                    assertThrows(AgeException.class, () -> AgeFile.decrypt(over, passphrase, max)).reason());
+            byte[] content = AgeFile.decrypt(full, passphrase, max);
+            assertEquals(max, content.length); // the buffer itself, not a copy
         }
     }
 

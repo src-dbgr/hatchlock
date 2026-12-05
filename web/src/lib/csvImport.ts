@@ -2,8 +2,12 @@
 import type { CsvImportResult, CsvPreview, DuplicateMode } from "../api/types";
 
 export const MAX_CSV_BYTES = 5 * 1024 * 1024;
-/** An encrypted export holding up to 5 MiB of CSV (plus the age overhead of 16 bytes per 64 KiB). */
-export const MAX_AGE_BYTES = MAX_CSV_BYTES + 100 * 1024;
+/**
+ * An encrypted export holding up to 5 MiB of CSV: 5 MiB + 128 KiB, the same limit as the
+ * server's (AgeFile.FILE_OVERHEAD_BYTES: room for the age header and the 16-byte tags). A file
+ * within it whose content is still too large gets the server's AGE_TOO_LARGE.
+ */
+export const MAX_AGE_BYTES = MAX_CSV_BYTES + 128 * 1024;
 
 const AGE_MAGIC = "age-encryption.org/";
 const AGE_ARMOR = "-----BEGIN AGE ENCRYPTED FILE-----";

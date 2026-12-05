@@ -113,11 +113,17 @@ public final class AgeFile {
     }
 
     /**
-     * The largest age file that can hold at most {@code maxPlaintext} bytes, with room for a
-     * header of up to 1 KiB (a passphrase header has about 140 bytes).
+     * Room above the content that an accepted age file may take: the largest header that is
+     * parsed (64 KiB) plus the nonce and the 16-byte tag per 64 KiB chunk (1296 bytes for 5 MiB),
+     * rounded up to 128 KiB. The web frontend uses the same number ({@code MAX_AGE_BYTES} in
+     * {@code web/src/lib/csvImport.ts}), so a file it lets through but whose content is too
+     * large is refused here with {@code AGE_TOO_LARGE}, not with a bare {@code 413}.
      */
+    public static final int FILE_OVERHEAD_BYTES = 128 * 1024;
+
+    /** The largest age file accepted for at most {@code maxPlaintext} bytes of content (up to about 100 MiB). */
     public static int maxFileLength(int maxPlaintext) {
-        return (int) Math.min(Integer.MAX_VALUE - 16, AgeStream.sealedLength(maxPlaintext) + 1024);
+        return (int) Math.min(Integer.MAX_VALUE - 16, (long) maxPlaintext + FILE_OVERHEAD_BYTES);
     }
 
     /** True if {@code data} begins like an age file, binary or ASCII armored (no further check). */
@@ -291,6 +297,8 @@ public final class AgeFile {
     private static final class Output implements AgeStream.Sink {
         private final byte[] bytes;
         private int length = 0;
+        /** True once {@link #toByteArray()} gave out the buffer itself: then the caller wipes it. */
+        private boolean handedOver = false;
 
         Output(int capacity) {
             this.bytes = new byte[capacity];
@@ -305,12 +313,20 @@ public final class AgeFile {
             length += count;
         }
 
+        /** The content: the buffer itself if it is exactly full (the usual case), else a copy. */
         byte[] toByteArray() {
+            if (length == bytes.length) {
+                handedOver = true;
+                return bytes;
+            }
             return Arrays.copyOf(bytes, length);
         }
 
+        /** Wipes the buffer, unless it was handed over as the result. */
         void wipe() {
-            Arrays.fill(bytes, (byte) 0);
+            if (!handedOver) {
+                Arrays.fill(bytes, (byte) 0);
+            }
         }
     }
 }

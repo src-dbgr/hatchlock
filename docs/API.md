@@ -29,7 +29,9 @@ frontend (static files) and this JSON API under `/api`.
 - **No CORS.** The server never sends CORS headers. `OPTIONS` returns `403`.
 - **Body limit.** Request bodies are limited to 64 KiB; larger bodies get
   `413`. Only the CSV import accepts up to 5 MiB, and the import of an
-  encrypted export 5 MiB plus the age overhead (`POST /api/import/age`). Whenever the server answers
+  encrypted export 5 MiB + 128 KiB for the age header and tags, plus the
+  frame (`POST /api/import/age`); a file within that limit whose content is
+  larger than 5 MiB gets `400 AGE_TOO_LARGE`. Whenever the server answers
   without reading the whole request body (`413`, `415`, early `4xx`), it sends
   `Connection: close` and closes the connection, so a keep-alive client never
   sends its next request into the unread rest of the old body. For a request
@@ -421,7 +423,7 @@ frame with two fields:
 2. the age file (binary, at most 5 MiB of content).
 
 Query, preview, response and the import itself are those of
-`POST /api/import/csv`: the server decrypts the file (scrypt, about 1.5 s),
+`POST /api/import/csv`: the server decrypts the file (scrypt, about 1.4 s),
 then treats the content as a CSV file. Nothing decrypted is kept; preview and
 import each decrypt again. Errors (`error` says what to do, never with
 content):

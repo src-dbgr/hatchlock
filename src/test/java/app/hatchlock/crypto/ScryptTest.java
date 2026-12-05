@@ -21,6 +21,15 @@ class ScryptTest {
                 14, 64));
     }
 
+    /** RFC 7914, section 12, fourth vector: N = 2^20, r = 8, p = 1, the work factor of exports (1 GiB, about 1.4 s). */
+    @Test
+    void matchesTheTestVectorOfRfc7914AtTheExportWorkFactor() {
+        byte[] expected = Hex.decode("2101cb9b6a511aaeaddbbe09cf70f881ec568d574a2ffd4dabe5ee9820adaa47"
+                + "8e56fd8f4ba5d09ffa1c6d927c40f4c337304049e8a952fbcbf45c6fa77a41a4");
+        assertArrayEquals(expected, Scrypt.derive("pleaseletmein".getBytes(US_ASCII), "SodiumChloride".getBytes(US_ASCII),
+                20, 64));
+    }
+
     @Test
     void matchesBouncyCastleForOtherInputsWorkFactorsAndLengths() {
         Random random = new Random(7);
