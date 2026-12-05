@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { scryptSync } from "node:crypto";
 import { entropyBits } from "./entropy.ts";
 import { suggestPassphrase } from "./passphrase.ts";
 import { parseSecretFrame } from "../src/lib/secretFrame.ts";
@@ -341,8 +341,13 @@ export function error(status: number, message: string, reason: string | null = n
  * passphrase and the CSV in base64. NOT encryption – dev and tests only; the real server
  * writes age v1 (docs/API.md).
  */
+/** A password-hashing KDF (scrypt), not a plain hash, even in the mock: the check never invites copying a weak pattern. */
+function mockPassphraseCheck(passphrase: string): string {
+  return scryptSync(passphrase, "hatchlock-mock-age", 32, { N: 1 << 14, r: 8, p: 1 }).toString("base64");
+}
+
 function mockAge(csv: string, passphrase: string): string {
-  const check = createHash("sha256").update(passphrase, "utf8").digest("base64");
+  const check = mockPassphraseCheck(passphrase);
   return `age-encryption.org/v1\n-> scrypt bW9jay1zYWx0LW5vdC1yZWFs 20\n${check}\n--- mock\n${Buffer.from(csv, "utf8").toString("base64")}`;
 }
 
@@ -352,7 +357,7 @@ function openMockAge(file: string, passphrase: string): Uint8Array {
   if (lines.length !== 5 || lines[3] !== "--- mock") {
     throw new HttpError(400, "The age file is damaged or was modified: malformed header line.", "AGE_DAMAGED");
   }
-  if (createHash("sha256").update(passphrase, "utf8").digest("base64") !== lines[2]) {
+  if (mockPassphraseCheck(passphrase) !== lines[2]) {
     throw new HttpError(401, "Wrong passphrase for this file (or it was not encrypted with a passphrase you know).", "WRONG_EXPORT_PASSPHRASE");
   }
   return new Uint8Array(Buffer.from(lines[4]!, "base64"));
