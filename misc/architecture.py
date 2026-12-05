@@ -9,11 +9,11 @@ from pathlib import Path
 
 THEMES = {
     "dark": dict(bg="#0f1115", card="#171a20", sunken="#12151a", border="#2a2f39", strong="#3a404c",
-                 text="#e9ebef", muted="#a1a8b5", faint="#7f8796", accent="#8c9bff",
-                 soft="#232a4d", soft_text="#c3caff", success="#5fd39a"),
+                 text="#e9ebef", muted="#a1a8b5", faint="#7f8796", accent="#2dd4bf",
+                 soft="#10302c", soft_text="#99f6e4", success="#a3d977"),
     "light": dict(bg="#f5f6f8", card="#ffffff", sunken="#eef0f3", border="#dfe2e7", strong="#c5cad3",
-                  text="#16181d", muted="#5b6270", faint="#7d8492", accent="#3f51d8",
-                  soft="#e9ecfd", soft_text="#2d3aa6", success="#18794e"),
+                  text="#16181d", muted="#5b6270", faint="#7d8492", accent="#0f766e",
+                  soft="#e0f2ef", soft_text="#0b5e57", success="#3b7a12"),
 }
 
 SANS = 'system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif'
