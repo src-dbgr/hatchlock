@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.1](https://github.com/src-dbgr/hatchlock/compare/v1.0.0...v1.0.1) (2026-12-05)
+
+
+### Documentation
+
+* post-quantum status in README and SECURITY.md ([#17](https://github.com/src-dbgr/hatchlock/issues/17)) ([7e79cba](https://github.com/src-dbgr/hatchlock/commit/7e79cbaf08cf2e151bcc88058b9ab793faddeb44))
+
 ## [1.0.0](https://github.com/src-dbgr/hatchlock/compare/v1.0.0-rc3...v1.0.0) (2026-12-01)
 
 
