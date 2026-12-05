@@ -116,7 +116,9 @@ app*):
 - **A vault file stolen today stays protected as before.** It is protected by the key
   file (256 bits, at least 128 against Grover) or by the master passphrase. The master
   passphrase remains the weakest link, with or without quantum computers: each guess
-  still costs a full Argon2id run, by default with 1 GiB of memory.
+  still costs a full Argon2id run, by default with 1 GiB of memory. The web app's strength
+  meter rates a new master passphrase for exactly this offline attack and refuses one
+  estimated below about 10^8 guesses (DESIGN.md §6.2).
 
 ### Outside the app
 
