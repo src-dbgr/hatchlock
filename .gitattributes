@@ -13,3 +13,7 @@
 *.png binary
 *.ico binary
 *.icns binary
+
+# age test vectors: exact bytes (some contain CR LF or binary data on purpose)
+src/test/resources/age/cctv/* binary
+src/test/resources/age/cctv/SOURCE.txt text eol=lf

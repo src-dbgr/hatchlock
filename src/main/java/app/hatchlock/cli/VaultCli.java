@@ -1,7 +1,10 @@
 package app.hatchlock.cli;
 
+import app.hatchlock.age.AgeException;
+import app.hatchlock.age.AgeFile;
 import app.hatchlock.crypto.KeyFile;
 import app.hatchlock.crypto.MasterPassphrase;
+import app.hatchlock.crypto.Scrypt;
 import app.hatchlock.crypto.Secret;
 import app.hatchlock.importer.CsvExport;
 import app.hatchlock.importer.CsvImport;
@@ -54,7 +57,8 @@ import java.util.function.Supplier;
  *   hatch rm &lt;search&gt;                delete an entry
  *   hatch import &lt;site&gt; &lt;token&gt;      entry for an existing spm1: token
  *   hatch import-csv &lt;file&gt;          import an export of another password manager
- *   hatch export-csv &lt;file&gt;          export all entries with passwords (Bitwarden CSV)
+ *   hatch export &lt;file&gt; [--plain]    export all entries with passwords (age-encrypted Bitwarden CSV)
+ *   hatch export-csv &lt;file&gt;          the same as hatch export --plain
  *   hatch master                     change the master passphrase
  *   hatch keyfile [new|on|off] ...   optional key file (second factor)
  * </pre>
@@ -82,6 +86,8 @@ public final class VaultCli {
     private final Duration clipboardClearAfter;
     /** --keyfile of the current command, null if not given */
     private Path keyFilePath;
+    /** scrypt work factor of encrypted exports; lower only in tests */
+    private int exportLogN = AgeFile.DEFAULT_LOG_N;
 
     public VaultCli(Terminal terminal, VaultService vault, SecureRandom random) {
         this(terminal, vault, random, VaultDirectory.DEFAULT_NAME);
@@ -119,7 +125,8 @@ public final class VaultCli {
                 case "import" -> importToken(args);
                 case "set-password" -> setPassword(args);
                 case "import-csv" -> importCsv(args);
-                case "export-csv" -> exportCsv(args);
+                case "export" -> export(args, args.flag("--plain"));
+                case "export-csv" -> export(args, true);
                 case "master" -> changeMaster();
                 case "keyfile" -> keyFile(args);
                 default -> throw new IllegalArgumentException("Unknown command \"" + args.command() + "\" - see --help");
@@ -136,6 +143,8 @@ public final class VaultCli {
         } catch (VaultStorageException e) {
             terminal.error("The vault could not be read or written: " + e.getMessage());
         } catch (InvalidTokenException | IllegalArgumentException | IllegalStateException | NoSuchElementException e) {
+            terminal.error(e.getMessage());
+        } catch (AgeException e) {
             terminal.error(e.getMessage());
         } catch (Terminal.EndOfInputException e) {
             terminal.error("Input ended unexpectedly.");
@@ -364,13 +373,24 @@ public final class VaultCli {
      * the warnings first; {@code --dry-run} stops there. The file bytes and every password are
      * wiped.
      */
-    private void importCsv(Arguments args) throws WrongMasterException, WrongKeyFileException {
+    private void importCsv(Arguments args) throws WrongMasterException, WrongKeyFileException, AgeException {
         if (args.positional().size() != 1) {
             throw new IllegalArgumentException("Usage: hatch import-csv <file> [--dry-run] [--duplicates skip|add] [--yes]");
         }
         DuplicateMode mode = DuplicateMode.parse(args.value("--duplicates").orElse("skip"));
-        byte[] csv = readCsvFile(Path.of(args.positional().getFirst()));
+        byte[] csv = readImportFile(Path.of(args.positional().getFirst()));
+        boolean encrypted = AgeFile.looksLikeAge(csv);
         try {
+            if (encrypted) {
+                byte[] file = csv;
+                terminal.info("This is an encrypted export (age file).");
+                try (Secret passphrase = AgeFile.passphrase(terminal.readSecret("Passphrase of the export:"))) {
+                    terminal.info("Decrypting (scrypt) ...");
+                    csv = AgeFile.decrypt(file, passphrase, CsvReader.MAX_INPUT_BYTES);
+                } finally {
+                    Arrays.fill(file, (byte) 0);
+                }
+            }
             unlock();
             try (ImportPlan plan = CsvImport.plan(csv, vault.entries(), mode)) {
                 Arrays.fill(csv, (byte) 0);
@@ -398,21 +418,25 @@ public final class VaultCli {
                 }
                 ImportReport report = plan.importInto(vault); // one transaction: all or nothing
                 terminal.info("Imported " + report.imported() + " entr" + (report.imported() == 1 ? "y" : "ies")
+                        + (report.generated() > 0 ? " (" + report.generated() + " restored as generated)" : "")
                         + (report.duplicatesSkipped() > 0 ? ", skipped " + report.duplicatesSkipped() + " duplicate(s)" : "") + ".");
-                terminal.warning("The CSV file contains your passwords in plain text - delete it now.");
+                if (!encrypted) {
+                    terminal.warning("The CSV file contains your passwords in plain text - delete it now.");
+                }
             }
         } finally {
             Arrays.fill(csv, (byte) 0);
         }
     }
 
-    private static byte[] readCsvFile(Path file) {
+    /** A CSV file or an encrypted export (age file), at most about 5 MiB. */
+    private static byte[] readImportFile(Path file) {
         try {
             if (!Files.isRegularFile(file)) {
                 throw new IllegalArgumentException("There is no file " + file);
             }
-            if (Files.size(file) > CsvReader.MAX_INPUT_BYTES) {
-                throw new IllegalArgumentException("The CSV file is larger than " + CsvReader.MAX_INPUT_BYTES / (1024 * 1024) + " MiB");
+            if (Files.size(file) > AgeFile.maxFileLength(CsvReader.MAX_INPUT_BYTES)) {
+                throw new IllegalArgumentException("The file is larger than " + CsvReader.MAX_INPUT_BYTES / (1024 * 1024) + " MiB");
             }
             return Files.readAllBytes(file);
         } catch (IOException e) {
@@ -421,35 +445,94 @@ public final class VaultCli {
     }
 
     /**
-     * Writes every entry with its current password to a new CSV file (Bitwarden format, see
-     * {@link CsvExport}), permissions 600, never overwriting. Requires typing the vault name.
+     * Writes every entry with its current password to a new file (Bitwarden CSV, see
+     * {@link CsvExport}), permissions 600, never overwriting: encrypted with a passphrase in the
+     * age format (default), or with {@code plain} in plain text after typing the vault name.
      */
-    private void exportCsv(Arguments args) throws WrongMasterException, WrongKeyFileException {
+    private void export(Arguments args, boolean plain) throws WrongMasterException, WrongKeyFileException {
+        String usage = args.command().equals("export-csv") ? "hatch export-csv <file> [--yes]" : "hatch export <file> [--plain] [--yes]";
         if (args.positional().size() != 1) {
-            throw new IllegalArgumentException("Usage: hatch export-csv <file> [--yes]");
+            throw new IllegalArgumentException("Usage: " + usage);
         }
         Path file = Path.of(args.positional().getFirst());
         if (Files.exists(file, LinkOption.NOFOLLOW_LINKS)) {
             throw new IllegalArgumentException("The file " + file + " exists already; an export never overwrites a file.");
         }
-        terminal.warning("The export contains ALL passwords of the vault \"" + hint.name() + "\" in plain text.");
-        terminal.warning("Anyone who can read the file can use them. Import it where you need it and delete it right away.");
-        if (!args.flag("--yes") && !terminal.readLine("Type the vault name (" + hint.name() + ") to export:").equals(hint.name())) {
-            terminal.info("Nothing exported.");
-            return;
+        if (plain) {
+            terminal.warning("The export contains ALL passwords of the vault \"" + hint.name() + "\" in plain text.");
+            terminal.warning("Anyone who can read the file can use them. Import it where you need it and delete it right away.");
+            terminal.info("An encrypted export is safer: hatch export <file> (without --plain).");
+            if (!args.flag("--yes") && !terminal.readLine("Type the vault name (" + hint.name() + ") to export:").equals(hint.name())) {
+                terminal.info("Nothing exported.");
+                return;
+            }
         }
         unlock();
         List<Entry> entries = vault.entries();
-        byte[] csv = CsvExport.build(vault, entries);
+        byte[] content;
+        if (plain) {
+            content = CsvExport.build(vault, entries);
+        } else {
+            terminal.info("Choose a passphrase for the export (at least " + AgeFile.MIN_PASSPHRASE_CHARACTERS
+                    + " characters). Several random words are best; for a suggestion: hatch passphrase");
+            terminal.info("Better not your master passphrase: you may need to tell it to someone or keep it with the file.");
+            try (Secret passphrase = newExportPassphrase()) {
+                terminal.info("Encrypting (scrypt, " + (Scrypt.memoryBytes(exportLogN) >> 20) + " MiB) ...");
+                byte[] csv = CsvExport.build(vault, entries);
+                try {
+                    content = AgeFile.encrypt(csv, passphrase, exportLogN, random);
+                } finally {
+                    Arrays.fill(csv, (byte) 0);
+                }
+            }
+        }
         try {
-            CsvExport.writeNewFile(file, csv);
+            CsvExport.writeNewFile(file, content);
         } catch (IOException e) {
             throw new IllegalArgumentException("Cannot write " + file + ": " + e.getMessage(), e);
         } finally {
-            Arrays.fill(csv, (byte) 0);
+            Arrays.fill(content, (byte) 0);
         }
-        terminal.info("Exported " + entries.size() + " entr" + (entries.size() == 1 ? "y" : "ies") + " to " + file
-                + " (Bitwarden CSV, readable only by you). Previous passwords are not exported.");
+        String count = entries.size() + " entr" + (entries.size() == 1 ? "y" : "ies");
+        if (plain) {
+            terminal.info("Exported " + count + " to " + file + " (Bitwarden CSV, readable only by you)."
+                    + " Previous passwords are not exported.");
+        } else {
+            terminal.info("Exported " + count + " to " + file + " (Bitwarden CSV encrypted with age, readable only by you)."
+                    + " Previous passwords are not exported.");
+            terminal.info("Import it with: hatch import-csv " + file + "   Or decrypt it with the age tool: age -d -o export.csv " + file);
+        }
+    }
+
+    /** The export passphrase, asked twice, at least {@link AgeFile#MIN_PASSPHRASE_CHARACTERS} characters; not normalised. */
+    private Secret newExportPassphrase() {
+        char[] first = terminal.readSecret("Export passphrase:");
+        char[] second = null;
+        try {
+            second = terminal.readSecret("Repeat export passphrase:");
+            if (!Prompts.sameChars(first, second)) {
+                throw new IllegalArgumentException("The passphrases do not match.");
+            }
+            Secret passphrase = AgeFile.passphrase(first);
+            try {
+                AgeFile.requireStrongEnough(passphrase);
+            } catch (IllegalArgumentException e) {
+                passphrase.close();
+                throw e;
+            }
+            return passphrase;
+        } finally {
+            Arrays.fill(first, '\0');
+            if (second != null) {
+                Arrays.fill(second, '\0');
+            }
+        }
+    }
+
+    /** For tests: encrypted exports with a lower scrypt work factor. */
+    VaultCli exportWorkFactor(int logN) {
+        this.exportLogN = logN;
+        return this;
     }
 
     /**

@@ -1,11 +1,14 @@
 package app.hatchlock.web;
 
 import app.hatchlock.Version;
+import app.hatchlock.age.AgeException;
+import app.hatchlock.age.AgeFile;
 import app.hatchlock.crypto.KdfParameters;
 import app.hatchlock.crypto.KeyFile;
 import app.hatchlock.crypto.MasterPassphrase;
 import app.hatchlock.crypto.PassphraseGenerator;
 import app.hatchlock.crypto.Secret;
+import app.hatchlock.importer.CsvExport;
 import app.hatchlock.importer.CsvImport;
 import app.hatchlock.importer.CsvReader;
 import app.hatchlock.importer.ImportPlan;
@@ -42,6 +45,7 @@ import com.sun.net.httpserver.HttpHandler;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.security.SecureRandom;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -72,6 +76,8 @@ final class ApiHandler implements HttpHandler {
     private final Path preloadedKeyFile;
     /** vault selection, if the app manages several vaults; null otherwise */
     private final SwitchableVault vaults;
+    /** scrypt work factor of encrypted exports; lower only in tests */
+    private volatile int exportLogN = AgeFile.DEFAULT_LOG_N;
 
     ApiHandler(VaultService vault, int idleLockSeconds, Runnable onQuit, SecureRandom random, Path preloadedKeyFile) {
         this.vault = vault;
@@ -160,7 +166,7 @@ final class ApiHandler implements HttpHandler {
                          List<CsvItemDto> items) {
     }
 
-    record CsvImportDto(int imported, int duplicatesSkipped, int skipped, List<String> warnings) {
+    record CsvImportDto(int imported, int duplicatesSkipped, int skipped, List<String> warnings, int generated) {
     }
 
     // ---- dispatch ----
@@ -204,6 +210,9 @@ final class ApiHandler implements HttpHandler {
             Http.sendError(exchange, 400, e.getMessage(), "SAME_MASTER");
         } catch (NoKeyFileException e) {
             Http.sendError(exchange, 409, e.getMessage(), "NO_KEY_FILE");
+        } catch (AgeException e) {
+            Http.sendError(exchange, e.reason() == AgeException.Reason.WRONG_EXPORT_PASSPHRASE ? 401 : 400,
+                    e.getMessage(), e.reason().name());
         } catch (InvalidTokenException e) {
             Http.sendError(exchange, 400, e.getMessage());
         } catch (NoSuchElementException e) {
@@ -250,7 +259,7 @@ final class ApiHandler implements HttpHandler {
     }
 
     private void route(HttpExchange exchange, String method, String path)
-            throws IOException, WrongMasterException, WrongKeyFileException, InvalidTokenException {
+            throws IOException, WrongMasterException, WrongKeyFileException, InvalidTokenException, AgeException {
         switch (method + " " + path) {
             case "GET /api/state" -> Http.sendJson(exchange, 200, state());
             case "POST /api/vault" -> createVault(exchange);
@@ -271,6 +280,9 @@ final class ApiHandler implements HttpHandler {
             case "POST /api/entries/import-with-master" -> importEntryWithMaster(exchange);
             case "POST /api/entries/stored" -> createStoredEntry(exchange);
             case "POST /api/import/csv" -> importCsv(exchange);
+            case "POST /api/import/age" -> importAge(exchange);
+            case "POST /api/export/age" -> exportAge(exchange);
+            case "POST /api/export/csv" -> exportCsv(exchange);
             case "POST /api/vault/master" -> changeMaster(exchange);
             case "POST /api/policy" -> strength(exchange);
             case "POST /api/keyfile/new" -> newKeyFile(exchange);
@@ -536,6 +548,43 @@ final class ApiHandler implements HttpHandler {
         Http.requireContentType(exchange, "application/octet-stream");
         CsvQuery query = CsvQuery.parse(exchange.getRequestURI().getRawQuery());
         byte[] csv = Http.readBody(exchange, CsvReader.MAX_INPUT_BYTES);
+        try {
+            previewOrImport(exchange, query, csv);
+        } finally {
+            Arrays.fill(csv, (byte) 0);
+        }
+    }
+
+    /**
+     * Import of an encrypted export (an age file with a passphrase). Frame: (1) the export
+     * passphrase, (2) the file. It is decrypted here, then previewed or imported exactly like a
+     * CSV file; the decrypted CSV and the passphrase are wiped.
+     */
+    private void importAge(HttpExchange exchange) throws IOException, AgeException {
+        requireUnlocked();
+        Http.requireContentType(exchange, "application/octet-stream");
+        CsvQuery query = CsvQuery.parse(exchange.getRequestURI().getRawQuery());
+        byte[] body = Http.readBody(exchange, AgeFile.maxFileLength(CsvReader.MAX_INPUT_BYTES) + 4096);
+        byte[] csv = null;
+        try (SecretFrame frame = SecretFrame.parse(body, 2)) {
+            Arrays.fill(body, (byte) 0);
+            if (frame.isEmpty(0)) {
+                throw new IllegalArgumentException("The export passphrase is required");
+            }
+            try (Secret passphrase = AgeFile.passphraseFromUtf8(frame.field(0).clone())) {
+                csv = AgeFile.decrypt(frame.field(1), passphrase, CsvReader.MAX_INPUT_BYTES);
+            }
+            previewOrImport(exchange, query, csv);
+        } finally {
+            Arrays.fill(body, (byte) 0);
+            if (csv != null) {
+                Arrays.fill(csv, (byte) 0);
+            }
+        }
+    }
+
+    /** Preview or import of a CSV file (not modified; the caller wipes it). */
+    private void previewOrImport(HttpExchange exchange, CsvQuery query, byte[] csv) throws IOException {
         try (ImportPlan plan = CsvImport.plan(csv, vault.entries(), query.duplicates())) {
             if (query.preview()) {
                 List<CsvItemDto> items = new ArrayList<>(plan.count());
@@ -549,10 +598,71 @@ final class ApiHandler implements HttpHandler {
             }
             ImportReport report = plan.importInto(vault); // one transaction
             Http.sendJson(exchange, 200, new CsvImportDto(report.imported(), report.duplicatesSkipped(), report.skipped(),
-                    report.warnings()));
-        } finally {
-            Arrays.fill(csv, (byte) 0);
+                    report.warnings(), report.generated()));
         }
+    }
+
+    /**
+     * Encrypted export: every entry with its current password as Bitwarden CSV, encrypted to an
+     * age file with the export passphrase. Frame: (1) the master passphrase, checked first (an
+     * unattended unlocked vault must not hand out its passwords), (2) the export passphrase, at
+     * least {@link AgeFile#MIN_PASSPHRASE_CHARACTERS} characters. The CSV is wiped; the file is
+     * not secret without the passphrase.
+     */
+    private void exportAge(HttpExchange exchange) throws IOException, WrongMasterException {
+        requireUnlocked();
+        byte[] file;
+        int count;
+        try (SecretFrame frame = readFrame(exchange, 2);
+             Secret master = frame.passphrase(0, "master passphrase")) {
+            if (frame.isEmpty(1)) {
+                throw new IllegalArgumentException("The export passphrase is required");
+            }
+            try (Secret passphrase = AgeFile.passphraseFromUtf8(frame.field(1).clone())) {
+                AgeFile.requireStrongEnough(passphrase);
+                vault.verifyMaster(master);
+                List<Entry> entries = vault.entries();
+                count = entries.size();
+                byte[] csv = CsvExport.build(vault, entries);
+                try {
+                    file = AgeFile.encrypt(csv, passphrase, exportLogN, random);
+                } finally {
+                    Arrays.fill(csv, (byte) 0);
+                }
+            }
+        }
+        sendExport(exchange, "application/octet-stream", ".csv.age", count, file);
+    }
+
+    /**
+     * Unencrypted export: the Bitwarden CSV in plain text. Frame: (1) the master passphrase,
+     * checked first. The frontend makes the user type the vault name before it asks.
+     */
+    private void exportCsv(HttpExchange exchange) throws IOException, WrongMasterException {
+        requireUnlocked();
+        byte[] csv;
+        int count;
+        try (SecretFrame frame = readFrame(exchange, 1);
+             Secret master = frame.passphrase(0, "master passphrase")) {
+            vault.verifyMaster(master);
+            List<Entry> entries = vault.entries();
+            count = entries.size();
+            csv = CsvExport.build(vault, entries);
+        }
+        sendExport(exchange, "text/csv; charset=utf-8", ".csv", count, csv); // wiped after sending
+    }
+
+    private void sendExport(HttpExchange exchange, String contentType, String extension, int count, byte[] body)
+            throws IOException {
+        exchange.getResponseHeaders().set("Content-Disposition", "attachment; filename=\"hatchlock-"
+                + currentVaultName() + "-" + LocalDate.now() + extension + "\"");
+        exchange.getResponseHeaders().set("X-Export-Entries", Integer.toString(count));
+        Http.send(exchange, 200, contentType, body);
+    }
+
+    /** For tests: a lower scrypt work factor than {@link AgeFile#DEFAULT_LOG_N}. */
+    void exportWorkFactor(int logN) {
+        this.exportLogN = logN;
     }
 
     /** Query of POST /api/import/csv: {@code mode=preview|import}, optional {@code duplicates=skip|add}. */

@@ -1,0 +1,12 @@
+age test vectors from the C2SP CCTV project (Community Cryptography Test Vectors):
+https://github.com/C2SP/CCTV/tree/main/age/testdata, commit b88c4b206254ac543df240097e0f1fcc6a664821.
+
+Copyright (c) 2022 The age Authors. Available under the Zero-Clause BSD license,
+CC0 1.0 or the Unlicense, at the user's choice (see age/README.md of that repository);
+the license allows copying them without attribution, which is given here anyway.
+
+Only the vectors that a passphrase-only (scrypt) implementation can use are copied, unchanged:
+scrypt_*, the generic header (stanza_*, hmac_*, header_crlf, empty, version_unsupported) and
+payload (stream_*) vectors, x25519 (a valid file for a key) and armor_scrypt (ASCII armor).
+The generic ones are encrypted to an X25519 key; AgeFileTest checks them with the file key that
+each vector states. Test files only: they are not part of the app.

@@ -106,6 +106,11 @@ public final class WebServer implements AutoCloseable {
         server.setExecutor(executor);
     }
 
+    /** For tests: encrypted exports with a lower scrypt work factor (fast, little memory). */
+    void exportWorkFactor(int logN) {
+        api.exportWorkFactor(logN);
+    }
+
     /**
      * @param preloadedKeyFile key file given at start (--keyfile), used when a request brings none; may be null
      */

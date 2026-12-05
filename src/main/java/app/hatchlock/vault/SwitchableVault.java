@@ -243,6 +243,11 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     }
 
     @Override
+    public synchronized void verifyMaster(Secret master) throws WrongMasterException {
+        current.verifyMaster(master);
+    }
+
+    @Override
     public synchronized Entry importToken(EntryDraft draft, Token token) {
         return current.importToken(draft, token);
     }

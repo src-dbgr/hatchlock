@@ -24,6 +24,25 @@ class CsvImportTest {
     }
 
     @Test
+    void theTokenOfAHatchlockExportIsReadFromTheCustomFields() throws Exception {
+        String token = "spm1:AQABAAADBFpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpapaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaUgD-k1cQI";
+        String csv = CsvExport.HEADER + "\r\n"
+                + "\"\",\"\",\"login\",\"a.org\",\"\",\"other: x\nhatchlock-token: " + token + "\",\"0\",\"\",\"\",\"pw1\",\"\"\r\n"
+                + "\"\",\"\",\"login\",\"b.org\",\"\",\"hatchlock-token: spm1:broken\",\"0\",\"\",\"\",\"pw2\",\"\"\r\n"
+                + "\"\",\"\",\"login\",\"c.org\",\"\",\"\",\"0\",\"\",\"\",\"pw3\",\"\"\r\n";
+        try (ImportResult result = parse(csv)) {
+            assertEquals(app.hatchlock.token.TokenCodec.decode(token), result.logins().get(0).token());
+            assertNull(result.logins().get(1).token());
+            assertNull(result.logins().get(2).token());
+            assertEquals(List.of("Line 4: the Hatchlock token is not readable; imported as a saved password"), result.warnings());
+        }
+        // other formats have no custom fields
+        try (ImportResult result = parse("name,url,username,password\nx,,,hatchlock-token: " + token + "\n")) {
+            assertNull(result.logins().getFirst().token());
+        }
+    }
+
+    @Test
     void bitwarden() {
         String csv = """
                 folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp
