@@ -307,10 +307,13 @@ file `<name>.db` in `~/.hatchlock/`; the first one is called `vault`.
   Files are written readable only by you and never overwrite an existing file.
   Previous passwords are not exported: Bitwarden's CSV format has no place for
   them. A generated entry carries its token in a Bitwarden custom field
-  (`hatchlock-token`). Imported into the *same* vault (for example after
-  deleting entries), such an entry becomes a generated entry again; in another
-  vault its password is kept as a saved password, because the token's password
-  comes from the vault's own data key.
+  (`hatchlock-token`). On import, such an entry becomes a generated entry again
+  only if the vault has the token's key (the vault that exported it derives it
+  from its own data key; another vault has it only in its keyring, from an
+  earlier import of a token with the same salt and parameters) and the token
+  derives exactly the exported password; otherwise its
+  password is kept as a saved password. In practice: generated again in the
+  same vault (for example after deleting entries), saved in any other vault.
 
 ## Without a vault: `hatch token`
 
