@@ -308,8 +308,9 @@ The reasoning behind every choice is in **[DESIGN.md](DESIGN.md)**.
 - **No program protects against malware** already running on your computer.
 - **Not yet independently audited.** Reviews so far were done by AI models
   during development; no human cryptographer or security firm has audited the
-  code. The packages are not code-signed. Installers are built for macOS (Apple Silicon), Windows and
-  Linux, and CI tests all three; day-to-day use so far has been on macOS.
+  code. The packages are not code-signed. Installers are built for macOS
+  (Apple Silicon), Windows and Linux, and CI tests all three; day-to-day use so
+  far has been on macOS.
 
 ### Post-quantum status
 
