@@ -211,8 +211,13 @@ Everything stands or falls with it. Guidance:
 button of the web app) share one implementation, `PassphraseGenerator`:
 
 * N words (default 6, allowed 5–10) are drawn independently and uniformly
-  from the **EFF Large Wordlist** (7776 = 6^5 words, by the Electronic Frontier
-  Foundation, CC BY 3.0 US, see NOTICE) with the DRBG of `Randomness.drbg()`.
+  from the **EFF Large Wordlist** (7776 = 6^5 words) with the DRBG of
+  `Randomness.drbg()`. The list is © Electronic Frontier Foundation, used
+  under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/), as EFF's
+  copyright policy offers its original material (https://www.eff.org/copyright;
+  in 2016 the site named CC BY 3.0 US). Source:
+  https://www.eff.org/files/2016/07/18/eff_large_wordlist.txt. Changes: dice
+  numbers removed; words and order unchanged. See NOTICE.
   `SecureRandom.nextInt(7776)` rejects the values that would favour some
   words, so every word has probability exactly 1/7776.
 * The words are joined with `-`. Four list words contain a hyphen themselves
@@ -223,7 +228,12 @@ button of the web app) share one implementation, `PassphraseGenerator`:
 * The passphrase is built straight into a `char[]` that is wiped after it
   was printed or sent; the words themselves are public data. The list is a
   class path resource (words only, one per line), read once on first use and
-  checked (7776 unique lower-case words); a test pins its SHA-256.
+  checked (7776 lower-case words in strict alphabetical order, hence unique;
+  plain loops, so that the check leaves about 0.5 MiB instead of 13 MiB on the
+  Epsilon heap); a test pins its SHA-256. A missing or damaged list is an
+  `IllegalStateException` on every call, never a class initialisation error:
+  `POST /api/passphrase` answers `500` with that message and
+  `hatch passphrase` prints it.
 
 ### 6.2 Strength estimate and policy
 
@@ -243,10 +253,17 @@ names, keyboard patterns, dates, l33t), **only in the browser**:
   ten, labelled as an estimate. No crack times: they would depend on the
   attacker's hardware; instead the meter says that each guess costs one
   Argon2id run with the vault's memory setting.
-* **Policy.** The web app refuses scores 0 and 1 before anything is sent and
-  points to the suggestion; score 2 gets a visible warning; 3 and 4 pass. A
-  suggested passphrase is not estimated (its strength is known exactly);
-  once edited it is estimated like any other.
+* **Policy.** The web app refuses scores 0, 1 and 2 (fewer than about 10^8
+  estimated guesses) before anything is sent and points to the suggestion;
+  score 3 passes with a visible warning; 4 (10^10 and more) passes without one.
+  A suggested passphrase is not estimated: its strength is known exactly
+  (77.5 bits for 6 words; zxcvbn itself rates every 5-word suggestion 4 in a
+  sample of 2000). Once edited it is estimated like any other. The value that
+  was checked is the value that is sent; the fields are locked meanwhile.
+* **If zxcvbn cannot be loaded** (a damaged installation), the meter says
+  "Strength could not be estimated" and the web app accepts any passphrase
+  that meets the minimum length: the same rule the server enforces anyway.
+  Refusing would lock the user out of creating a vault for no security gain.
 * **The server only enforces the minimum length** (`MasterPassphrase`,
   12 characters) for every client, the command line included. The command
   line shows no estimate; `hatch init` and `hatch master` point to
