@@ -235,6 +235,15 @@
   text-align: center;
 }
 
+.vault-footer-version {
+  margin-top: 4px;
+}
+
+/* Version and release links below the lock, unlock and create screens */
+.auth-page-footer {
+  text-align: center;
+}
+
 /* Search */
 .search {
   position: relative;
@@ -1712,4 +1721,22 @@
 
 .field-counter.is-low {
   color: var(--warning);
+}
+
+/* text for screen readers only */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* links in the version line: underlined, so they do not stand out by colour alone */
+.app-version .link {
+  text-decoration: underline;
 }

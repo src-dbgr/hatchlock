@@ -1,5 +1,5 @@
 import { useId, useRef, useState, type FormEvent } from "react";
-import { api, ApiError, UNLOCK_FAILURE_MESSAGES, unlockFailure } from "../api/client";
+import { api, ApiError, hasReason, UNLOCK_FAILURE_MESSAGES, unlockFailure } from "../api/client";
 import { useApp } from "../context";
 import { readKeyFileInput } from "../lib/keyFileInput";
 import { keyFileName } from "./KeyFile";
@@ -7,6 +7,9 @@ import { NewPassphraseFields, useNewPassphrase } from "./NewPassphraseFields";
 import { PassphraseInput } from "./PassphraseInput";
 
 type ErrorField = "current" | "next" | "keyFile" | null;
+
+/** Also the server's message for the reason SAME_MASTER (docs/API.md). */
+export const SAME_MASTER_MESSAGE = "The new master passphrase is the same as the current one.";
 
 /** POST /api/vault/master: current master, new master twice, key file if needed. Passwords do not change. */
 export function ChangeMasterForm({
@@ -80,7 +83,8 @@ export function ChangeMasterForm({
     const checked = await passphrase.check(min);
     if (!checked.ok) return stop("next", checked.problem.message);
     const next = checked.passphrase; // exactly the value that was checked is sent
-    if (next === cur) return stop("next", "The new passphrase is the same as the current one.");
+    // Same rule as the server (SAME_MASTER): equal after the NFC normalisation the key derivation applies.
+    if (next.normalize("NFC") === cur.normalize("NFC")) return stop("next", SAME_MASTER_MESSAGE);
 
     setError(null);
     let keyFile: Uint8Array | null = null;
@@ -105,7 +109,8 @@ export function ChangeMasterForm({
       setSending(false);
       setBusy(false);
       const failure = unlockFailure(err);
-      if (failure === "wrongMaster") {
+      if (hasReason(err, "SAME_MASTER")) fail("next", SAME_MASTER_MESSAGE);
+      else if (failure === "wrongMaster") {
         clearCurrent();
         fail("current", "The current master passphrase is wrong.");
       } else if (failure !== null) {

@@ -411,7 +411,11 @@ check for the master passphrase (and key file): a wrong one fails the tag.
   new kek salt, derives `KEK'` and wraps the same `DK` again, in one
   transaction. On any error nothing has changed. No record is re-encrypted,
   no password changes. A vault with a key file needs the key file for this,
-  because it is part of `UK'` and the vault keeps no copy of it.
+  because it is part of `UK'` and the vault keeps no copy of it. A new
+  master that is the same passphrase as the given current one (compared in
+  constant time on their NFC-normalised UTF-8, the KDF input) is refused
+  before the new key is derived: in the browser and the API before any
+  Argon2id run; the command line has already checked the current one.
 * **What a master change does not do.** `DK` stays the same. Anyone who has a
   copy of the vault file from before the change *and* the old master
   passphrase still gets `DK`, which opens the current file as well. Changing

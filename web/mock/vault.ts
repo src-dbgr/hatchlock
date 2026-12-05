@@ -203,8 +203,16 @@ export class MockVault {
     this.state = "UNLOCKED";
   }
 
+  /** Like the server: the same passphrase after NFC is refused, whether or not it is the current one. */
+  requireNewMaster(current: string, next: string): void {
+    if (current.normalize("NFC") === next.normalize("NFC")) {
+      throw new HttpError(400, "The new master passphrase is the same as the current one.", "SAME_MASTER");
+    }
+  }
+
   changeMaster(keyFile: string, current: string, next: string): void {
     this.requireUnlocked();
+    this.requireNewMaster(current, next);
     this.checkCredentials(current, keyFile);
     this.checkMinLength(next);
     this.master = next.normalize("NFC");

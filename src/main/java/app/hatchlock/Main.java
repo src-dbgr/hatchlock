@@ -22,12 +22,10 @@ import app.hatchlock.web.InstanceFile;
 import app.hatchlock.web.WebServer;
 
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.PrintStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Optional;
-import java.util.Properties;
 
 public final class Main {
 
@@ -139,17 +137,7 @@ public final class Main {
 
     /** The version of this build (from the Maven project), "unknown" outside of a build. */
     static String version() {
-        try (InputStream in = Main.class.getResourceAsStream("version.properties")) {
-            if (in == null) {
-                return "unknown";
-            }
-            Properties properties = new Properties();
-            properties.load(in);
-            String version = properties.getProperty("version", "unknown");
-            return version.startsWith("${") ? "unknown" : version;
-        } catch (IOException e) {
-            return "unknown";
-        }
+        return Version.current().orElse("unknown");
     }
 
     /**

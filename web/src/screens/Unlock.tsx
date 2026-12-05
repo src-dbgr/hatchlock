@@ -1,5 +1,6 @@
 import { useId, useRef, useState, type FormEvent } from "react";
 import { api, ApiError, UNLOCK_FAILURE_MESSAGES, unlockFailure } from "../api/client";
+import { AuthFooter } from "../components/AppVersion";
 import { Brand } from "../components/Brand";
 import { ConfirmDialog } from "../components/Dialog";
 import { LockIcon, PowerIcon, ShieldIcon } from "../components/Icons";
@@ -161,6 +162,7 @@ export function Unlock({ notice, onUnlocked, onNoVault }: { notice: string | nul
           <p>The app stops. Start it again when you need your passwords.</p>
         </ConfirmDialog>
       ) : null}
+      <AuthFooter version={info.version} />
     </main>
   );
 }

@@ -429,6 +429,25 @@ class VaultCliTest {
     }
 
     @Test
+    void masterRefusesTheSamePassphraseAndChangesNothing() {
+        init();
+        ScriptedTerminal same = hatch("master", MASTER, MASTER, MASTER); // the helper checks: exit code FAILED
+        assertEquals(List.of("The new master passphrase is the same as the current one."), same.errors);
+        assertFalse(same.output.toString().contains("Changing the master passphrase"), same.output.toString());
+        assertEquals("The vault is empty.", hatch("list", MASTER).output.getFirst());
+    }
+
+    @Test
+    void masterTreatsUnicodeNormalisationVariantsAsTheSamePassphrase() {
+        String composed = "café au lait sous la pluie"; // é as one code point (NFC)
+        String decomposed = "café au lait sous la pluie"; // e + combining acute (NFD)
+        hatch("init", composed, composed);
+        ScriptedTerminal same = hatch("master", composed, decomposed, decomposed);
+        assertEquals(List.of("The new master passphrase is the same as the current one."), same.errors);
+        assertEquals("The vault is empty.", hatch("list", decomposed).output.getFirst());
+    }
+
+    @Test
     void masterOfAKeyFileVaultNeedsTheKeyFile() {
         Path key = dir.resolve("vault.key");
         hatch("keyfile new " + key);

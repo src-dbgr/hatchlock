@@ -1,5 +1,6 @@
 import { useId, useRef, useState, type FormEvent } from "react";
 import { api, ApiError } from "../api/client";
+import { AuthFooter } from "../components/AppVersion";
 import { Brand } from "../components/Brand";
 import { ChevronIcon, ShieldIcon } from "../components/Icons";
 import { KeyFileExplainer, KeyFileSetup } from "../components/KeyFile";
@@ -139,6 +140,7 @@ export function CreateVault({ onCreated }: { onCreated: () => void }) {
           ) : null}
         </form>
       </section>
+      <AuthFooter version={info.version} />
     </main>
   );
 }

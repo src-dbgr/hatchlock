@@ -83,6 +83,56 @@ describe("security dialog: change master", () => {
   });
 });
 
+describe("security dialog: the same master passphrase", () => {
+  async function openChangeMaster() {
+    const { user, dialog } = await openSecurity();
+    await user.click(within(dialog).getByRole("button", { name: "Change master passphrase" }));
+    const fill = async (current: string, next: string) => {
+      await user.type(within(dialog).getByLabelText("Current master passphrase"), current);
+      await user.type(within(dialog).getByLabelText("New master passphrase"), next);
+      await user.type(within(dialog).getByLabelText("Repeat new master passphrase"), next);
+      await user.click(within(dialog).getByRole("button", { name: "Change master passphrase" }));
+    };
+    return { dialog, fill };
+  }
+
+  it("is refused in the form, also when it differs only in Unicode normalisation", async () => {
+    const mock = installMock();
+    mock.server.dir.current.seed("café au lait sous la pluie", true);
+    const { fill } = await openChangeMaster();
+    await fill("café au lait sous la pluie", "café au lait sous la pluie");
+    await waitFor(() => expect(formError()).toBe("The new master passphrase is the same as the current one."));
+    expect(mock.callsTo("POST", "/api/vault/master")).toHaveLength(0);
+  });
+
+  it("shows the server's SAME_MASTER refusal at the new passphrase and keeps the dialog open", async () => {
+    const mock = installMock();
+    mock.overrides.push((method, url) =>
+      method === "POST" && url === "/api/vault/master"
+        ? new Response(JSON.stringify({ error: "same", reason: "SAME_MASTER" }), {
+            status: 400,
+            headers: { "Content-Type": "application/json" },
+          })
+        : null,
+    );
+    const { dialog, fill } = await openChangeMaster();
+    await fill(SAMPLE_MASTER, "a much better passphrase");
+    await waitFor(() => expect(formError()).toBe("The new master passphrase is the same as the current one."));
+    await waitFor(() => expect(document.activeElement).toBe(within(dialog).getByLabelText("New master passphrase")));
+    expect(mock.callsTo("POST", "/api/vault/master")).toHaveLength(1);
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(toasts()).toEqual([]);
+  });
+
+  it("the mock refuses it like the server (400 SAME_MASTER)", () => {
+    const mock = installMock();
+    mock.server.dir.current.seed(SAMPLE_MASTER, true);
+    expect(() => mock.server.dir.current.changeMaster("", SAMPLE_MASTER, SAMPLE_MASTER.normalize("NFD"))).toThrow(
+      expect.objectContaining({ status: 400, reason: "SAME_MASTER" }),
+    );
+  });
+});
+
 describe("security dialog: polish", () => {
   it("a wrong current master clears only that field and keeps the new passphrase", async () => {
     installMock();

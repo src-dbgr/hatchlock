@@ -1,5 +1,7 @@
 package app.hatchlock.crypto;
 
+import java.security.MessageDigest;
+
 /**
  * Rules for a new master passphrase, shared by the command line and the web frontend.
  */
@@ -19,5 +21,15 @@ public final class MasterPassphrase {
             throw new IllegalArgumentException("The master passphrase needs at least " + MIN_CHARACTERS
                     + " characters - better several random words.");
         }
+    }
+
+    /**
+     * True if both are the same passphrase: compared in constant time on their canonical
+     * encoding ({@link Secret#fromPassphrase}: NFC, then UTF-8), which is exactly what the key
+     * derivation receives. So two inputs that differ only in Unicode normalisation are the same.
+     * No copy is made; neither secret is closed.
+     */
+    public static boolean same(Secret first, Secret second) {
+        return MessageDigest.isEqual(first.bytes(), second.bytes());
     }
 }

@@ -145,6 +145,12 @@ generated password, also if it had a saved one before. The previous password
 stays under *Previous passwords*, so you can still log in while you change it
 on the website.
 
+**5. Version and updates.** The footer of every screen (and *Security → About*)
+shows the version, e.g. *Hatchlock 1.1.0* (`hatch --version` in the terminal),
+with links to its *Release notes* and to *Check for updates* (the latest
+release on GitHub). By design the app never checks for updates on its own;
+it makes no network requests, so only your click opens that page.
+
 **Websites with password rules.** If a site limits the length or forbids
 symbols, adjust *Length* and *Characters* (for example 20 characters without
 symbols). The app shows the resulting strength and warns below 128 bits.

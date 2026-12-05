@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { Entry } from "../api/types";
+import { AppVersion } from "../components/AppVersion";
 import { Brand } from "../components/Brand";
 import { ConfirmDialog } from "../components/Dialog";
 import { CsvImportDialog } from "../components/CsvImportDialog";
@@ -225,7 +226,13 @@ export function Vault() {
       </main>
 
       <footer className="vault-footer muted small">
-        Locks after {formatDuration(info.idleLockSeconds)} without activity · Copied passwords are cleared from the clipboard after 20 s
+        <p>
+          Locks after {formatDuration(info.idleLockSeconds)} without activity · Copied passwords are cleared from the
+          clipboard after 20 s
+        </p>
+        <p className="vault-footer-version">
+          <AppVersion version={info.version} />
+        </p>
       </footer>
 
       {dialog?.kind === "add" ? <AddEntryDialog entries={entries ?? []} onClose={closeDialog} onSaved={saved("Entry created.")} /> : null}

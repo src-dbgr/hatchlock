@@ -1,5 +1,6 @@
 package app.hatchlock.web;
 
+import app.hatchlock.Version;
 import app.hatchlock.crypto.KdfParameters;
 import app.hatchlock.crypto.KeyFile;
 import app.hatchlock.crypto.MasterPassphrase;
@@ -23,6 +24,7 @@ import app.hatchlock.vault.EntryDraft;
 import app.hatchlock.vault.KeyFileRequiredException;
 import app.hatchlock.vault.MasterRequiredException;
 import app.hatchlock.vault.NoKeyFileException;
+import app.hatchlock.vault.SameMasterException;
 import app.hatchlock.vault.SwitchableVault;
 import app.hatchlock.vault.UnfinishedTransactionException;
 import app.hatchlock.vault.VaultCorruptedException;
@@ -116,8 +118,9 @@ final class ApiHandler implements HttpHandler {
     record VaultNameDto(String name) {
     }
 
+    /** {@code version} is null for a build without a version (see {@link Version}). */
     record StateDto(String state, KdfDto kdf, int idleLockSeconds, int minMasterLength, KeyFileDto keyFile,
-                    VaultNameDto vault) {
+                    VaultNameDto vault, String version) {
     }
 
     record VaultsDto(String current, List<VaultNameDto> vaults, String directory) {
@@ -197,6 +200,8 @@ final class ApiHandler implements HttpHandler {
                     "VAULT_IN_USE");
         } catch (CurrentVaultException e) {
             Http.sendError(exchange, 409, e.getMessage(), "CURRENT_VAULT");
+        } catch (SameMasterException e) {
+            Http.sendError(exchange, 400, e.getMessage(), "SAME_MASTER");
         } catch (NoKeyFileException e) {
             Http.sendError(exchange, 409, e.getMessage(), "NO_KEY_FILE");
         } catch (InvalidTokenException e) {
@@ -311,7 +316,7 @@ final class ApiHandler implements HttpHandler {
                 new KdfDto(kdf.memoryKiB() / 1024, kdf.iterations(), kdf.parallelism()),
                 idleLockSeconds, MasterPassphrase.MIN_CHARACTERS,
                 new KeyFileDto(vault.requiresKeyFile(), preloadedKeyFile != null),
-                new VaultNameDto(currentVaultName()));
+                new VaultNameDto(currentVaultName()), Version.current().orElse(null));
     }
 
     /** The vault that is currently open (also told to a second start, see {@link InstanceFile}). */

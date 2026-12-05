@@ -106,6 +106,8 @@ public interface VaultService {
      * length).
      *
      * @param keyFile the key file the vault currently uses; ignored if it has none
+     * @throws SameMasterException      if {@code newMaster} is the same passphrase as {@code currentMaster}
+     *                                  (NFC, UTF-8); checked before anything else, before any Argon2id run
      * @throws WrongMasterException     if {@code currentMaster} is not the vault's master passphrase
      * @throws KeyFileRequiredException if the vault needs a key file and none is given
      * @throws WrongKeyFileException    if the key file does not belong to this vault

@@ -96,8 +96,8 @@ of the message.
 | 500 | vault data failed its integrity check, the database cannot be accessed, or an internal error (no details are returned) |
 | 503 | server is shutting down (memory budget exhausted: the vault is locked and no operation starts); the user must restart the app |
 
-Reasons: `KEY_FILE_REQUIRED` (400), `MASTER_REQUIRED` (400), `WRONG_MASTER`
-(401), `WRONG_KEY_FILE` (401), `NO_SUCH_VAULT` (404), `VAULT_EXISTS`,
+Reasons: `KEY_FILE_REQUIRED` (400), `MASTER_REQUIRED` (400), `SAME_MASTER`
+(400, see `POST /api/vault/master`), `WRONG_MASTER` (401), `WRONG_KEY_FILE` (401), `NO_SUCH_VAULT` (404), `VAULT_EXISTS`,
 `VAULT_IN_USE`, `CURRENT_VAULT`, `NO_KEY_FILE`, `UNFINISHED_TRANSACTION` (409).
 
 `UNFINISHED_TRANSACTION`: a vault cannot be renamed or deleted because a
@@ -169,8 +169,18 @@ activity for the auto-lock.
   "idleLockSeconds": 600,
   "minMasterLength": 12,
   "keyFile": { "required": false, "preloaded": false },
-  "vault": { "name": "vault" } }
+  "vault": { "name": "vault" },
+  "version": "1.1.0" }
 ```
+- `version`: the version of the running app (`hatch --version`), or `null` for
+  a build without one (e.g. compiled by an IDE without Maven resource
+  filtering); the frontend then shows "development build". Only sent with the
+  session token, like every response of this endpoint; `POST /api/instance`
+  and rejected requests never contain it. The app never checks for updates
+  itself: the frontend only links to
+  `https://github.com/src-dbgr/hatchlock/releases/tag/v<version>` (release
+  notes) and `https://github.com/src-dbgr/hatchlock/releases/latest`; the
+  browser opens them in a new tab when the user clicks.
 - `vault.name`: the vault that is currently open (see "Vaults" below). `state`
   and `keyFile` always refer to this vault.
 - `keyFile.required`: the vault is protected with a key file. Always `false`
@@ -326,9 +336,15 @@ Vault must be unlocked. Body: secret frame with three fields:
 2. current master passphrase,
 3. new master passphrase.
 
-The server checks the current master (`401 WRONG_MASTER`) and the key file
-(`401 WRONG_KEY_FILE`, `400 KEY_FILE_REQUIRED`). The new passphrase must be at
-least `minMasterLength` characters (`400`). The frontend asks for the new
+The new passphrase must be at least `minMasterLength` characters (`400`) and
+must differ from the current one: if both are the same passphrase after
+Unicode NFC normalisation (the encoding the key derivation uses), the answer
+is `400 SAME_MASTER` ("The new master passphrase is the same as the current
+one."), before any Argon2id run, whether or not the current one is right;
+nothing changes. Then the server checks the current master
+(`401 WRONG_MASTER`) and the key file (`401 WRONG_KEY_FILE`,
+`400 KEY_FILE_REQUIRED`). The command line (`hatch master`) refuses the same
+passphrase with the same message. The frontend asks for the new
 passphrase twice and applies the same strength rule as when creating the
 vault. **No password changes.** → `204`. Takes about 3 s (two
 Argon2id runs).

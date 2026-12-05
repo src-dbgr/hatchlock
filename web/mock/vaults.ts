@@ -10,6 +10,8 @@ export class VaultDirectory {
   readonly directory = "/home/dev/.hatchlock";
   private vaults = new Map<string, MockVault>();
   currentName = "vault";
+  /** GET /api/state "version"; null like a development build. */
+  version: string | null = null;
 
   constructor(
     private readonly idleLockSeconds: number,
@@ -36,7 +38,7 @@ export class VaultDirectory {
   }
 
   info() {
-    return { ...this.current.info(), vault: { name: this.currentName } };
+    return { ...this.current.info(), vault: { name: this.currentName }, version: this.version };
   }
 
   list() {
