@@ -3,9 +3,7 @@ package app.hatchlock.crypto;
 import org.bouncycastle.crypto.digests.SHA256Digest;
 import org.bouncycastle.crypto.engines.Salsa20Engine;
 
-import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.List;
 
 /**
  * scrypt (RFC 7914) with {@code r = 8} and {@code p = 1}, the parameters of the age file format
@@ -18,32 +16,25 @@ import java.util.List;
  * Why not BouncyCastle's {@code SCrypt.generate}: it allocates the {@code N} KiB of ROMix memory
  * anew on every call. Under the non-collecting Epsilon GC (see {@code HardenedJvm}) every call
  * would leave up to 1 GiB behind for good, so the second export would exhaust the heap. Here
- * the memory is a process-wide pool of 1 MiB chunks that grows to the largest {@code N} used so
- * far and is reused (and wiped) by every run, like the Argon2id block pool. The Salsa20/8 core is
+ * the ROMix memory is borrowed from {@link KdfMemory}, the pool that Argon2id uses as well: with
+ * {@code r = 8} a scrypt block is 1 KiB, the size of an Argon2 block. The Salsa20/8 core is
  * BouncyCastle's; HMAC is the wipeable {@link Hmac}. Verified against the test vectors of RFC 7914
  * and against BouncyCastle.
  * <p>
- * Every intermediate buffer, the ROMix memory included, is wiped after each run. Runs are
- * serialised (one pool).
+ * Every intermediate buffer, the ROMix memory included, is wiped after each run. A run holds the
+ * pool's lock, so it never overlaps with another scrypt or Argon2id run.
  */
 public final class Scrypt {
 
     /** r: the block size parameter; a block is 128 r bytes = 32 r ints. */
     static final int R = 8;
     private static final int BLOCK_INTS = 32 * R;
-    /** 1 MiB chunks: 1024 blocks of 1 KiB. */
-    private static final int BLOCKS_PER_CHUNK_LOG = 10;
-    private static final int BLOCKS_PER_CHUNK = 1 << BLOCKS_PER_CHUNK_LOG;
-    private static final int CHUNK_INTS = BLOCKS_PER_CHUNK * BLOCK_INTS;
     /** Largest supported work factor: 2^20 blocks of 1 KiB = 1 GiB. */
     public static final int MAX_LOG_N = 20;
-    /** Smallest supported work factor (one chunk). */
-    public static final int MIN_LOG_N = BLOCKS_PER_CHUNK_LOG;
+    /** Smallest supported work factor. */
+    public static final int MIN_LOG_N = 10;
     /** Share of the maximum heap that the pool may bring the used heap up to (see {@code WebServer}'s budget). */
     static final double HEAP_LIMIT = 0.80;
-
-    /** The ROMix memory, grown on demand and never released (Epsilon GC could not reclaim it anyway). */
-    private static final List<int[]> POOL = new ArrayList<>();
 
     private Scrypt() {
     }
@@ -74,16 +65,17 @@ public final class Scrypt {
             for (int i = 0; i < BLOCK_INTS; i++) {
                 x[i] = littleEndian(b, 4 * i);
             }
-            synchronized (POOL) {
-                List<int[]> memory = reserve(logN);
+            KdfMemory memory = KdfMemory.SHARED;
+            memory.lock();
+            try {
+                KdfMemory.Lease lease = memory.borrow(1 << logN, HEAP_LIMIT, memoryBytes(logN));
                 try {
-                    romix(x, logN, memory);
+                    romix(x, logN, lease.arrays);
                 } finally {
-                    int chunks = chunksFor(logN);
-                    for (int i = 0; i < chunks; i++) {
-                        Arrays.fill(memory.get(i), 0);
-                    }
+                    memory.giveBack(lease); // wiped
                 }
+            } finally {
+                memory.unlock();
             }
             for (int i = 0; i < BLOCK_INTS; i++) {
                 writeLittleEndian(x[i], b, 4 * i);
@@ -95,46 +87,27 @@ public final class Scrypt {
         }
     }
 
-    private static int chunksFor(int logN) {
-        return 1 << (logN - BLOCKS_PER_CHUNK_LOG);
-    }
-
-    /** The pool, grown to {@code 2^logN} blocks if necessary, after checking that the heap has room. */
-    private static List<int[]> reserve(int logN) {
-        int missing = chunksFor(logN) - POOL.size();
-        if (missing > 0) {
-            Runtime runtime = Runtime.getRuntime();
-            long used = runtime.totalMemory() - runtime.freeMemory();
-            long additional = (long) missing * CHUNK_INTS * Integer.BYTES;
-            if (used + additional > HEAP_LIMIT * runtime.maxMemory()) {
-                throw new IllegalStateException("Not enough memory for scrypt: it needs " + (memoryBytes(logN) >> 20)
-                        + " MiB; the app has " + (runtime.maxMemory() >> 20) + " MiB in total and uses "
-                        + (used >> 20) + " MiB. Use the hatch command line, or restart the app first.");
-            }
-            for (int i = 0; i < missing; i++) {
-                POOL.add(new int[CHUNK_INTS]);
-            }
-        }
-        return POOL;
-    }
-
     /** ROMix of RFC 7914, section 5, on the block {@code x} (in place). */
-    private static void romix(int[] x, int logN, List<int[]> memory) {
+    /** ROMix memory: block {@code i} is {@code memory[i]}, 256 ints packed into 128 longs (little-endian pairs). */
+    private static void romix(int[] x, int logN, long[][] memory) {
         int n = 1 << logN;
         int[] y = new int[BLOCK_INTS];
         int[] t = new int[16];
         try {
             for (int i = 0; i < n; i++) {
-                System.arraycopy(x, 0, memory.get(i >>> BLOCKS_PER_CHUNK_LOG), (i & (BLOCKS_PER_CHUNK - 1)) * BLOCK_INTS,
-                        BLOCK_INTS);
+                long[] block = memory[i];
+                for (int k = 0; k < BLOCK_INTS / 2; k++) {
+                    block[k] = (x[2 * k] & 0xFFFFFFFFL) | ((long) x[2 * k + 1] << 32);
+                }
                 blockMix(x, y, t);
             }
             for (int i = 0; i < n; i++) {
                 int j = x[BLOCK_INTS - 16] & (n - 1); // Integerify: first word of the last 64-byte block, mod N
-                int[] chunk = memory.get(j >>> BLOCKS_PER_CHUNK_LOG);
-                int offset = (j & (BLOCKS_PER_CHUNK - 1)) * BLOCK_INTS;
-                for (int k = 0; k < BLOCK_INTS; k++) {
-                    x[k] ^= chunk[offset + k];
+                long[] block = memory[j];
+                for (int k = 0; k < BLOCK_INTS / 2; k++) {
+                    long v = block[k];
+                    x[2 * k] ^= (int) v;
+                    x[2 * k + 1] ^= (int) (v >>> 32);
                 }
                 blockMix(x, y, t);
             }

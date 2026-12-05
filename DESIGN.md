@@ -285,14 +285,14 @@ garbage collector.** What remains is listed at the end of this section.
 | Secret | Held in | Wiped |
 |---|---|---|
 | master passphrase | `char[]` from the console → `Secret` (NFC, UTF-8 `byte[]`) | input array immediately, `Secret` after Argon2id |
-| Argon2id working memory (1 GiB) | BouncyCastle blocks | by BouncyCastle after every run |
+| Argon2id working memory (1 GiB) | BouncyCastle blocks from the shared KDF pool (`crypto/KdfMemory`) | by BouncyCastle after every run |
 | key `K` | `Secret` | after the last password of a run |
 | HMAC key blocks (from `K`) | own `Hmac` class | when the HKDF stream is closed |
 | HKDF output block | `Hkdf.ExpandStream` | when the stream is closed |
 | password | `char[]` in `Password` | after it has been shown |
 | suggested master passphrase (`hatch passphrase`, `POST /api/passphrase`) | `char[]` from `PassphraseGenerator`, its UTF-8 `byte[]` for the response | after printing / sending |
 | export passphrase (9.10) | `char[]` from the console or the request's frame → `Secret` (UTF-8 as typed, not normalised) | input array immediately, `Secret` after scrypt |
-| scrypt memory (1 GiB at `logN = 20`) | pooled `int[]` chunks of `crypto/Scrypt` | after every run |
+| scrypt memory (1 GiB at `logN = 20`) | the same pooled blocks as Argon2id (`crypto/KdfMemory`, 9.10) | after every run |
 | export: wrap key, file key, payload key, CSV | `byte[]`, Bouncy Castle `KeyParameter` (its own array, wiped through `getKey()`) | after the file is written / read |
 | legacy password, PIN, plaintext | `char[]` / `byte[]` | after reading |
 
@@ -332,6 +332,11 @@ garbage collector.** What remains is listed at the end of this section.
   The flags are defined only in `HardenedJvm`, so `java -jar` is hardened as
   well.
 * Library behaviour, checked in the sources:
+  * One memory pool for both memory-hard functions (`crypto/KdfMemory`):
+    Argon2id and scrypt use the same 1 KiB blocks, one run at a time (a
+    fair lock; a second unlock, master change, token import, export or
+    import waits), so the process holds the memory of one hard key derivation
+    (1 GiB by default), not one per function (9.10).
   * BouncyCastle clears the Argon2 memory blocks and the BLAKE2b state after
     use.
   * The JDK console overwrites its line buffer and the decoder buffer in
@@ -873,23 +878,42 @@ of 3 GiB that never frees anything (Epsilon GC, section 7). Files made with
 `age -p` at the default 18 import; files with 21 or 22 are refused with
 `AGE_WORK_FACTOR_TOO_HIGH` and must be decrypted with `age -d`.
 
-**Own scrypt, pooled memory.** Bouncy Castle's `SCrypt` allocates its 1 GiB
-anew on every call; under the non-collecting Epsilon GC every export or
-import would leave 1 GiB behind and the second one would exhaust the heap (or
-trip the web server's memory budget, section 10). `crypto/Scrypt` therefore
-implements RFC 7914 (PBKDF2-HMAC-SHA-256 with the wipeable `Hmac`, ROMix and
-BlockMix with Bouncy Castle's Salsa20/8 core) over a process-wide pool of
-1 MiB chunks that grows to the largest `N` used so far and is wiped and reused
-by every run, like the Argon2id block pool. Measured under the app's JVM
-flags (Epsilon, 3 GiB): after one Argon2id run (1150 MiB used), five
-encrypt-and-decrypt round trips at `logN = 20` (ten scrypt runs, about 1.4 s
-each) allocated 1025 MiB in the first round and less than 1 MiB in each
-later one; the used heap stayed at 2.1 GiB. Before the pool grows, the run
-checks that the heap stays below 80 %, and otherwise fails with a message
-instead of an `OutOfMemoryError`. In the web app, the first export or import
-of a session therefore adds 1 GiB to the heap for good, next to the Argon2id
-memory (71 % of the heap in all); the memory budget (85 %) still leaves about
-430 MiB for everything else.
+**Own scrypt, one memory pool with Argon2id.** Bouncy Castle's `SCrypt`
+allocates its 1 GiB anew on every call; under the non-collecting Epsilon GC
+every export or import would leave 1 GiB behind and the second one would
+exhaust the heap (or trip the web server's memory budget, section 10).
+`crypto/Scrypt` therefore implements RFC 7914 (PBKDF2-HMAC-SHA-256 with the
+wipeable `Hmac`, ROMix and BlockMix with Bouncy Castle's Salsa20/8 core) on
+memory it borrows from `crypto/KdfMemory`, the block pool of Argon2id. With
+`r = 8` a scrypt block is `128 · r` = 1024 bytes, exactly an Argon2 block
+(`long[128]`), so ROMix keeps block `i` in the `i`-th pooled Argon2 block (two
+32-bit words per `long`). The array inside Bouncy Castle's block is private
+and is reached by reflection; if a later version changed that, scrypt would
+fall back to blocks of its own (same results, more memory), and
+`KdfMemoryTest` fails so that it is noticed.
+
+* **One run at a time.** Every Argon2id and scrypt run holds the pool's fair
+  lock for its whole duration: unlock, master change, key file change, token
+  import (Argon2id) and export or import of an encrypted file (scrypt) never
+  use the memory at the same time; a second caller waits. Bouncy Castle
+  clears each Argon2 block before it returns it to the pool; scrypt wipes the
+  blocks it borrowed before it gives them back. Tests run both functions
+  from several threads at once and check every result, and check that a run
+  waits while another holds the memory.
+* **Measured** under the app's JVM flags (Epsilon, `-Xmx3g`) with a real
+  vault of 50 entries: 1143 MiB used after the first unlock (Argon2id,
+  1 GiB), 1151 MiB after the first export at `logN = 20` (scrypt took no new
+  block), then about 7 MiB more per round of unlock, import of the encrypted
+  file and new export (two scrypt runs and one Argon2id run per round; the 7
+  MiB are Bouncy Castle's per-run index array of Argon2id, 4 MiB, and the
+  ordinary garbage of SQLite and the CSV), 1187 MiB after five rounds. That
+  is 39 % of the heap, 1.4 GiB below the memory budget of 85 % (2611 MiB).
+  Before this pool, scrypt had a pool of its own and the same sequence used
+  2.2 GiB (71 %), leaving about 430 MiB.
+* Before the pool grows for scrypt, the run checks that the heap stays below
+  80 %, and otherwise fails with a message instead of an `OutOfMemoryError`.
+  With the default parameters it never grows: Argon2id's 1 GiB already holds
+  the 2^20 blocks of `logN = 20`.
 
 **The export passphrase is not normalised.** age passes the passphrase's
 bytes as typed (UTF-8) to scrypt; the master passphrase is normalised to NFC
@@ -939,7 +963,7 @@ the Java backend on `127.0.0.1`. docs/API.md specifies the API.
 | Other users on the machine | loopback only, random port; the token never appears in the process list (the browser opens a private `600` redirect file that is deleted again) |
 | Caching | `Cache-Control: no-store` everywhere; passwords only via `POST` |
 | Forgotten open session | auto-lock after 10 minutes without requests; Lock and Quit buttons |
-| Memory | under Epsilon GC the heap only grows. Argon2id reuses its blocks across unlocks, static files are cached, and before and after every request that reaches the app, after every rejected or rate-limited one, and once a second in any case, the server checks the heap: at 85 % the vault locks, a request gets `503` and the server stops, instead of failing in the middle of an operation. The periodic tasks (memory check, auto-lock) survive their own exceptions; an `Error` such as an `OutOfMemoryError` in one of them locks the vault and stops the server |
+| Memory | under Epsilon GC the heap only grows. Argon2id and scrypt share one block pool that is reused across runs (9.10), static files are cached, and before and after every request that reaches the app, after every rejected or rate-limited one, and once a second in any case, the server checks the heap: at 85 % the vault locks, a request gets `503` and the server stops, instead of failing in the middle of an operation. The periodic tasks (memory check, auto-lock) survive their own exceptions; an `Error` such as an `OutOfMemoryError` in one of them locks the vault and stops the server |
 | Slow or many connections (slowloris) | 4 worker threads; incomplete requests are dropped after 10 s, as are clients that do not read their response within 10 s; at most 32 connections; a rejected request's body is never read (the JDK server drains nothing). The JDK reads these limits once, with the first server of the JVM, so the app's JVM gets them on its command line |
 | A local process flooding the server | requests without the token pass a token bucket (64 at once, 16 per second), so they never block the user's own requests. It cannot protect the memory: every connection costs about 60 KiB that the Epsilon GC never frees, so a flood forces the clean stop of the memory budget within a minute: the vault locks, nothing leaks, the user restarts the app (availability only) |
 | Early answers (413, 415, 403, 423 …) | the unread rest of the body is discarded (up to 8 MiB) and the answer carries `Connection: close`, so a keep-alive client never sends its next request into the old body, and closing sends no TCP reset that could destroy the answer |
