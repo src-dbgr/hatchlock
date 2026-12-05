@@ -172,9 +172,14 @@ interface NewPassphraseFieldsProps {
   note?: string;
   /** What the passphrase protects, for the time to crack: "If someone stole your vault file, …". */
   fileNoun?: string;
+  /**
+   * What one guess costs, for the assumptions under the time to crack; default: one Argon2id
+   * run with the vault's memory (e.g. "one scrypt run with 1 GiB of memory" for an export).
+   */
+  guessCost?: string;
 }
 
-/** New passphrase twice with the strength checklist and meter (create screen and "Change master passphrase"). */
+/** New passphrase twice with the strength checklist and meter (create screen, "Change master passphrase", export dialog). */
 export function NewPassphraseFields({
   model,
   min,
@@ -187,6 +192,7 @@ export function NewPassphraseFields({
   keyFileNote = false,
   note,
   fileNoun = "vault file",
+  guessCost,
 }: NewPassphraseFieldsProps) {
   const { handleError } = useApp();
   const hintId = useId();
@@ -227,7 +233,7 @@ export function NewPassphraseFields({
           </span>
         </li>
       </ul>
-      <StrengthMeter model={model} id={strengthId} fileNoun={fileNoun} />
+      <StrengthMeter model={model} id={strengthId} fileNoun={fileNoun} guessCost={guessCost} />
       {suggested !== null ? <SuggestionNote model={model} /> : null}
       <div className="suggest-row">
         <button type="button" className="button button-sm" onClick={suggest} disabled={locked}>
@@ -272,7 +278,17 @@ const ANNOUNCE_DELAY_MS = 600;
  * which changes with almost every key, is not read out on every key. Neither contains the
  * passphrase.
  */
-function StrengthMeter({ model, id, fileNoun }: { model: NewPassphrase; id: string; fileNoun: string }) {
+function StrengthMeter({
+  model,
+  id,
+  fileNoun,
+  guessCost,
+}: {
+  model: NewPassphrase;
+  id: string;
+  fileNoun: string;
+  guessCost: string | undefined;
+}) {
   const { info } = useApp();
   const { suggested, rating, stats } = model;
   const estimate = suggested === null && stats.length > 0 && rating.kind === "done" ? rating.estimate : null;
@@ -357,7 +373,7 @@ function StrengthMeter({ model, id, fileNoun }: { model: NewPassphrase; id: stri
         ) : null}
         {time !== null ? (
           <p className="small muted">
-            Assumes every guess costs one Argon2id run with {memory} of memory, about 1 second on a fast computer, and
+            Assumes every guess costs {guessCost ?? `one Argon2id run with ${memory} of memory`}, about 1 second on a fast computer, and
             that half of all possibilities are tried on average.{" "}
             {suggested !== null ? "Possibilities counted exactly." : "Possibilities estimated by zxcvbn."}
           </p>

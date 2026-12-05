@@ -118,7 +118,8 @@ app*):
   passphrase remains the weakest link, with or without quantum computers: each guess
   still costs a full Argon2id run, by default with 1 GiB of memory. The web app's strength
   meter rates a new master passphrase for exactly this offline attack and refuses one
-  estimated below about 10^8 guesses (DESIGN.md §6.2).
+  estimated below about 10^8 guesses (DESIGN.md §6.2). It rates a new export passphrase
+  the same way, at one scrypt run per guess (DESIGN.md §9.10).
 
 ### Outside the app
 

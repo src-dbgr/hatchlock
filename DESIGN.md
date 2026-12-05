@@ -247,8 +247,9 @@ names, keyboard patterns, dates, l33t), **only in the browser**:
   estimate adds no copy that could be avoided. A server-side check would need
   the passphrase as a `String` (every strength library works on strings),
   against section 7; no Java strength library is used.
-* zxcvbn is loaded with a dynamic import by the two screens that ask for a new
-  master passphrase, not with the main bundle. Nothing is looked up online
+* zxcvbn is loaded with a dynamic import by the screens that ask for a new
+  master passphrase and by the export dialog (export passphrase, 9.10), not
+  with the main bundle. Nothing is looked up online
   (no breach lists): nothing leaves the computer.
 * **Only zxcvbn's guess estimate is used, not its 0–4 score.** zxcvbn's score
   bands are made for logins on websites (score 4 from 10^10 guesses). Here the
@@ -282,8 +283,9 @@ names, keyboard patterns, dates, l33t), **only in the browser**:
   are words, never powers of ten: "less than a minute", minutes, hours, days,
   months, years (two significant digits), "thousands/millions/billions of
   years" and "longer than the age of the universe" (≈ 1.38 × 10^10 years).
-  The component takes the noun of what it protects ("vault file" by default),
-  so it can be reused for other files. Screen readers hear verdict and time
+  The component takes the noun of what it protects ("vault file" by default)
+  and what one guess costs: the export dialog says "export file" and "one
+  scrypt run with 1 GiB of memory" (9.10), with the same bands and policy. Screen readers hear verdict and time
   from a hidden live region once typing pauses (600 ms), not on every key.
 * "6 or more random words" is a **tip**, not a requirement: it is never shown
   as unmet next to a Strong verdict. The only requirement in the checklist is
@@ -958,7 +960,9 @@ file key, payload key, plaintext CSV and the scrypt memory are wiped after
 use, and the ChaCha20-Poly1305 state that Bouncy Castle keeps is overwritten
 by initialising it once more with a zero key. A new export passphrase needs
 at least 12 characters (code points); the browser rates it with the same
-zxcvbn rule as a new master passphrase (6.2) and recommends, without
+bands and policy as a new master passphrase (6.2: Too weak below about 10^8
+guesses is refused, Fair is accepted with a warning), with the time to crack
+for a stolen export file at one scrypt run per guess, and recommends, without
 enforcing, a passphrase other than the master, since it may be shared or kept
 with the file. Decryption accepts any passphrase, because a file made with
 `age -p` may have a shorter one.
@@ -1009,7 +1013,7 @@ headers.
 
 The strength meter for a new master passphrase (section 6.2) runs zxcvbn-ts
 in the page; it and its dictionaries are separate chunks, loaded only by the
-create screen and "Change master passphrase".
+create screen, "Change master passphrase" and the export dialog.
 
 **What the web UI costs.** The browser is not under our control. The typed
 master passphrase and every password that is shown or copied become
