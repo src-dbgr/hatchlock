@@ -2,6 +2,17 @@
 import type { CsvImportResult, CsvPreview, DuplicateMode } from "../api/types";
 
 export const MAX_CSV_BYTES = 5 * 1024 * 1024;
+/** An encrypted export holding up to 5 MiB of CSV (plus the age overhead of 16 bytes per 64 KiB). */
+export const MAX_AGE_BYTES = MAX_CSV_BYTES + 100 * 1024;
+
+const AGE_MAGIC = "age-encryption.org/";
+const AGE_ARMOR = "-----BEGIN AGE ENCRYPTED FILE-----";
+
+/** True if the bytes begin like an age file (binary, or ASCII armored after whitespace). */
+export function isAgeFile(bytes: Uint8Array): boolean {
+  const head = new TextDecoder("latin1").decode(bytes.subarray(0, 128));
+  return head.startsWith(AGE_MAGIC) || head.trimStart().startsWith(AGE_ARMOR);
+}
 
 export const SUPPORTED_EXPORTS = [
   { name: "Bitwarden", how: "Tools → Export vault → File format .csv" },
@@ -14,11 +25,16 @@ export const SUPPORTED_EXPORTS = [
 export type CsvState =
   | { step: "choose"; error: string | null }
   | { step: "reading"; fileName: string }
+  /** An encrypted export: its passphrase is asked before the preview. */
+  | { step: "passphrase"; fileName: string; error: string | null; checking: boolean }
   | { step: "preview"; fileName: string; preview: CsvPreview; duplicates: DuplicateMode; error: string | null }
   | { step: "importing"; fileName: string; preview: CsvPreview; duplicates: DuplicateMode };
 
 export type CsvEvent =
   | { type: "fileChosen"; fileName: string }
+  | { type: "encrypted" }
+  | { type: "passphraseChecking" }
+  | { type: "passphraseFailed"; message: string }
   | { type: "previewLoaded"; preview: CsvPreview }
   | { type: "failed"; message: string }
   | { type: "setDuplicates"; duplicates: DuplicateMode }
@@ -31,8 +47,17 @@ export function csvReducer(state: CsvState, event: CsvEvent): CsvState {
   switch (event.type) {
     case "fileChosen":
       return { step: "reading", fileName: event.fileName };
-    case "previewLoaded":
+    case "encrypted":
       if (state.step !== "reading") return state;
+      return { step: "passphrase", fileName: state.fileName, error: null, checking: false };
+    case "passphraseChecking":
+      if (state.step !== "passphrase") return state;
+      return { ...state, error: null, checking: true };
+    case "passphraseFailed":
+      if (state.step !== "passphrase") return state;
+      return { ...state, error: event.message, checking: false };
+    case "previewLoaded":
+      if (state.step !== "reading" && state.step !== "passphrase") return state;
       return { step: "preview", fileName: state.fileName, preview: event.preview, duplicates: "skip", error: null };
     case "failed":
       // A failed import keeps the preview so the user can retry; anything else starts over.
@@ -52,8 +77,8 @@ export function csvReducer(state: CsvState, event: CsvEvent): CsvState {
 /** Problem with the chosen file before it is read, or null. */
 export function csvFileProblem(file: { name: string; size: number }): string | null {
   if (file.size === 0) return "The file is empty.";
-  if (file.size > MAX_CSV_BYTES) return "The file is larger than 5 MiB.";
-  if (!/\.csv$/i.test(file.name)) return "Choose a .csv file.";
+  if (file.size > (/\.age$/i.test(file.name) ? MAX_AGE_BYTES : MAX_CSV_BYTES)) return "The file is larger than 5 MiB.";
+  if (!/\.(csv|age)$/i.test(file.name)) return "Choose a .csv file (or an encrypted export, .age).";
   return null;
 }
 
@@ -79,7 +104,8 @@ export function importButtonLabel(preview: CsvPreview, duplicates: DuplicateMode
 
 /** Toast after the import: "39 entries imported. 3 duplicates skipped, 1 row skipped." */
 export function importResultMessage(result: CsvImportResult): string {
-  const head = `${plural(result.imported, "entry", "entries")} imported.`;
+  const restored = result.generated > 0 ? ` (${result.generated} restored as generated)` : "";
+  const head = `${plural(result.imported, "entry", "entries")} imported${restored}.`;
   const rest: string[] = [];
   if (result.duplicatesSkipped > 0) rest.push(`${plural(result.duplicatesSkipped, "duplicate", "duplicates")} skipped`);
   if (result.skipped > 0) rest.push(`${plural(result.skipped, "unusable row", "unusable rows")} skipped`);

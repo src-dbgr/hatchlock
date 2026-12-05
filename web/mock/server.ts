@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { entropyBits } from "./entropy.ts";
 import { suggestPassphrase } from "./passphrase.ts";
 import { parseSecretFrame } from "../src/lib/secretFrame.ts";
@@ -7,6 +8,8 @@ import { VaultDirectory } from "./vaults.ts";
 
 export const BODY_LIMIT = 64 * 1024;
 export const CSV_LIMIT = 5 * 1024 * 1024;
+/** An encrypted export of up to 5 MiB of CSV, plus its passphrase, in a secret frame. */
+export const AGE_IMPORT_LIMIT = CSV_LIMIT + 128 * 1024;
 export const SAMPLE_MASTER = "correct horse battery staple";
 
 export interface MockRequest {
@@ -90,6 +93,7 @@ export class MockServer {
   }
 
   bodyLimit(method: string, pathname: string): number {
+    if (method === "POST" && pathname === "/api/import/age") return AGE_IMPORT_LIMIT;
     return method === "POST" && pathname === "/api/import/csv" ? CSV_LIMIT : BODY_LIMIT;
   }
 
@@ -222,6 +226,35 @@ export class MockServer {
       const parsed = parseJson(Buffer.from(fields!));
       return json(201, roundEntry(vault.createStored(parsed, utf8(password!))));
     }
+    if (route === "POST /api/export/age") {
+      vault.requireUnlocked();
+      const [master, passphrase] = frameFields(body, 2);
+      const pass = utf8(passphrase!);
+      if ([...pass].length < 12) throw new HttpError(400, "The export passphrase needs at least 12 characters");
+      await this.delay(1500); // Argon2id for the master
+      vault.verifyMaster(utf8(master!));
+      await this.delay(1500); // scrypt
+      return exportResponse("application/octet-stream", ".csv.age", dir.info().vault.name, vault.size(), mockAge(vault.exportCsv(), pass));
+    }
+    if (route === "POST /api/export/csv") {
+      vault.requireUnlocked();
+      const [master] = frameFields(body, 1);
+      await this.delay(1500);
+      vault.verifyMaster(utf8(master!));
+      return exportResponse("text/csv; charset=utf-8", ".csv", dir.info().vault.name, vault.size(), vault.exportCsv());
+    }
+    if (route === "POST /api/import/age") {
+      vault.requireUnlocked();
+      const mode = url.searchParams.get("mode");
+      const duplicates = url.searchParams.get("duplicates") ?? "skip";
+      if (mode !== "preview" && mode !== "import") throw new HttpError(400, "mode must be preview or import");
+      if (duplicates !== "skip" && duplicates !== "add") throw new HttpError(400, "duplicates must be skip or add");
+      const [passphrase, file] = frameFields(body, 2);
+      if (passphrase!.length === 0) throw new HttpError(400, "The export passphrase is required");
+      await this.delay(1500); // scrypt
+      const csv = openMockAge(utf8(file!), utf8(passphrase!));
+      return json(200, vault.csv(csv, mode, duplicates));
+    }
     if (route === "POST /api/import/csv") {
       const mode = url.searchParams.get("mode");
       const duplicates = url.searchParams.get("duplicates") ?? "skip";
@@ -303,6 +336,42 @@ export function error(status: number, message: string, reason: string | null = n
   return json(status, reason === null ? { error: message } : { error: message, reason });
 }
 
+/**
+ * The mock's stand-in for an age file: the real header line, then the SHA-256 of the
+ * passphrase and the CSV in base64. NOT encryption – dev and tests only; the real server
+ * writes age v1 (docs/API.md).
+ */
+function mockAge(csv: string, passphrase: string): string {
+  const check = createHash("sha256").update(passphrase, "utf8").digest("base64");
+  return `age-encryption.org/v1\n-> scrypt bW9jay1zYWx0LW5vdC1yZWFs 20\n${check}\n--- mock\n${Buffer.from(csv, "utf8").toString("base64")}`;
+}
+
+function openMockAge(file: string, passphrase: string): Uint8Array {
+  if (!file.startsWith("age-encryption.org/")) throw new HttpError(400, "This is not an age file.", "NOT_AN_AGE_FILE");
+  const lines = file.split("\n");
+  if (lines.length !== 5 || lines[3] !== "--- mock") {
+    throw new HttpError(400, "The age file is damaged or was modified: malformed header line.", "AGE_DAMAGED");
+  }
+  if (createHash("sha256").update(passphrase, "utf8").digest("base64") !== lines[2]) {
+    throw new HttpError(401, "Wrong passphrase for this file (or it was not encrypted with a passphrase you know).", "WRONG_EXPORT_PASSPHRASE");
+  }
+  return new Uint8Array(Buffer.from(lines[4]!, "base64"));
+}
+
+function exportResponse(type: string, extension: string, vaultName: string, count: number, body: string): MockResponse {
+  const date = new Date().toISOString().slice(0, 10);
+  return {
+    status: 200,
+    headers: {
+      ...SECURITY_HEADERS,
+      "Content-Type": type,
+      "Content-Disposition": `attachment; filename="hatchlock-${vaultName}-${date}${extension}"`,
+      "X-Export-Entries": String(count),
+    },
+    body,
+  };
+}
+
 const OCTET_ROUTES = new Set([
   "POST /api/vault",
   "POST /api/unlock",
@@ -312,6 +381,9 @@ const OCTET_ROUTES = new Set([
   "POST /api/entries/stored",
   "POST /api/entries/import-with-master",
   "POST /api/import/csv",
+  "POST /api/import/age",
+  "POST /api/export/age",
+  "POST /api/export/csv",
 ]);
 
 const isOctetRoute = (route: string): boolean => OCTET_ROUTES.has(route) || /^PUT \/api\/entries\/[^/]+\/password$/.test(route);

@@ -1,5 +1,5 @@
-import { useEffect, useId, useReducer, useRef, type ChangeEvent } from "react";
-import { api, ApiError } from "../api/client";
+import { useEffect, useId, useReducer, useRef, type ChangeEvent, type FormEvent } from "react";
+import { api, ApiError, hasReason } from "../api/client";
 import type { DuplicateMode } from "../api/types";
 import { useApp } from "../context";
 import {
@@ -10,11 +10,13 @@ import {
   importCount,
   importResultMessage,
   INITIAL_CSV_STATE,
+  isAgeFile,
   previewSummary,
   SUPPORTED_EXPORTS,
 } from "../lib/csvImport";
 import { Dialog } from "./Dialog";
 import { AlertIcon } from "./Icons";
+import { PassphraseInput } from "./PassphraseInput";
 
 /** Rows shown in the preview list; the rest is summarised. */
 const MAX_LISTED = 500;
@@ -23,12 +25,18 @@ const MAX_LISTED = 500;
  * CSV import: pick a file, preview (no passwords leave the server), import.
  * The file bytes live in one buffer that is zeroed after the import, on
  * "Choose another file", on errors that end the flow, and when the dialog closes.
+ * An encrypted export (an age file) asks for its passphrase first; the server decrypts
+ * it for the preview and again for the import, so the passphrase is kept (as a string,
+ * which JavaScript cannot wipe) until then and dropped with the buffer.
  */
 export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; onImported: () => void }) {
   const { notify, handleError } = useApp();
   const [state, dispatch] = useReducer(csvReducer, INITIAL_CSV_STATE);
   const fileRef = useRef<HTMLInputElement>(null);
   const buffer = useRef<Uint8Array<ArrayBuffer> | null>(null);
+  /** The export passphrase of an encrypted file, once it opened the file; null for a CSV file. */
+  const passphrase = useRef<string | null>(null);
+  const passphraseInput = useRef<HTMLInputElement>(null);
   const alive = useRef(true);
   const fileId = useId();
   const hintId = useId();
@@ -43,6 +51,8 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
   const wipe = () => {
     buffer.current?.fill(0);
     buffer.current = null;
+    passphrase.current = null;
+    if (passphraseInput.current) passphraseInput.current.value = "";
     if (fileRef.current) fileRef.current.value = "";
   };
 
@@ -52,6 +62,7 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
       alive.current = false;
       buffer.current?.fill(0);
       buffer.current = null;
+      passphrase.current = null;
     };
   }, []);
 
@@ -70,6 +81,7 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
     if (!file) return;
     buffer.current?.fill(0);
     buffer.current = null;
+    passphrase.current = null;
     const problem = csvFileProblem(file);
     if (problem !== null) {
       wipe();
@@ -84,10 +96,40 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
         return;
       }
       buffer.current = bytes;
+      if (isAgeFile(bytes)) {
+        dispatch({ type: "encrypted" });
+        return;
+      }
       const preview = await api.previewCsv(bytes, "skip");
       if (alive.current) dispatch({ type: "previewLoaded", preview });
     } catch (err) {
       if (alive.current) fail(err);
+    }
+  };
+
+  /** Decrypts the encrypted export on the server for the preview; a wrong passphrase stays on this step. */
+  const openEncrypted = async (e: FormEvent) => {
+    e.preventDefault();
+    const typed = passphraseInput.current?.value ?? "";
+    if (state.step !== "passphrase" || state.checking || buffer.current === null) return;
+    if (typed === "") {
+      dispatch({ type: "passphraseFailed", message: "Enter the passphrase of the export." });
+      return;
+    }
+    dispatch({ type: "passphraseChecking" });
+    try {
+      const preview = await api.previewAge(buffer.current, typed, "skip");
+      if (!alive.current) return;
+      passphrase.current = typed;
+      if (passphraseInput.current) passphraseInput.current.value = "";
+      dispatch({ type: "previewLoaded", preview });
+    } catch (err) {
+      if (!alive.current) return;
+      if (hasReason(err, "WRONG_EXPORT_PASSPHRASE")) {
+        if (passphraseInput.current) passphraseInput.current.value = "";
+        dispatch({ type: "passphraseFailed", message: "Wrong passphrase for this file." });
+        window.setTimeout(() => passphraseInput.current?.focus(), 0);
+      } else fail(err);
     }
   };
 
@@ -96,10 +138,13 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
     const duplicates = state.duplicates;
     dispatch({ type: "importStarted" });
     try {
-      const result = await api.importCsv(buffer.current, duplicates);
+      const encrypted = passphrase.current !== null;
+      const result = encrypted
+        ? await api.importAge(buffer.current, passphrase.current ?? "", duplicates)
+        : await api.importCsv(buffer.current, duplicates);
       wipe();
       notify(importResultMessage(result), "success");
-      notify("Now delete the exported CSV file – it contains your passwords in plain text.", "info");
+      if (!encrypted) notify("Now delete the exported CSV file – it contains your passwords in plain text.", "info");
       onImported();
     } catch (err) {
       if (err instanceof ApiError && err.kind === "invalid") dispatch({ type: "failed", message: err.message });
@@ -112,13 +157,49 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
     dispatch({ type: "reset" });
   };
 
-  const busy = state.step === "reading" || state.step === "importing";
+  const busy = state.step === "reading" || state.step === "importing" || (state.step === "passphrase" && state.checking);
 
   return (
     <Dialog title="Import from CSV" onClose={onClose} busy={busy} dirty={state.step === "preview"}>
-      {state.step === "choose" || state.step === "reading" ? (
+      {state.step === "passphrase" ? (
+        <form className="form" onSubmit={(e) => void openEncrypted(e)} noValidate aria-busy={busy}>
+          <p className="small dialog-lead">
+            <span className="mono small csv-file">{state.fileName}</span> is an encrypted export (age format). Enter the
+            passphrase it was exported with.
+          </p>
+          <PassphraseInput
+            label="Export passphrase"
+            inputRef={passphraseInput}
+            disabled={busy}
+            autoFocus
+            invalid={state.error !== null}
+          />
+          {state.error ? (
+            <p className="form-error" role="alert">
+              {state.error}
+            </p>
+          ) : null}
+          {state.checking ? (
+            <p className="loading-line small" role="status">
+              <span className="spinner" aria-hidden="true" /> Decrypting (scrypt) – this takes a few seconds…
+            </p>
+          ) : null}
+          <div className="dialog-actions">
+            <button type="button" className="button" onClick={startOver} disabled={busy}>
+              Choose another file
+            </button>
+            <button type="submit" className="button button-primary" disabled={busy}>
+              {state.checking ? <span className="spinner" aria-hidden="true" /> : null}
+              {state.checking ? "Decrypting…" : "Decrypt and preview"}
+            </button>
+          </div>
+        </form>
+      ) : state.step === "choose" || state.step === "reading" ? (
         <div className="form">
-          <p className="small dialog-lead">Export your passwords from another password manager or browser as CSV, then choose the file here.</p>
+          <p className="small dialog-lead">
+            Export your passwords from another password manager or browser as CSV, then choose the file here. An
+            encrypted export of Hatchlock (<span className="mono">.age</span>) works too.
+          </p>
           <ul className="csv-guide small">
             {SUPPORTED_EXPORTS.map((s) => (
               <li key={s.name}>
@@ -127,8 +208,8 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
             ))}
           </ul>
           <p className="warning small">
-            <AlertIcon /> The exported file contains your passwords in plain text. Delete it (and empty the trash) after
-            the import.
+            <AlertIcon /> A CSV export contains your passwords in plain text. Delete it (and empty the trash) after the
+            import.
           </p>
           <div className="field">
             <label htmlFor={fileId}>CSV file</label>
@@ -137,7 +218,7 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
               id={fileId}
               className="input file-input"
               type="file"
-              accept=".csv,text/csv"
+              accept=".csv,.age,text/csv"
               disabled={busy}
               aria-describedby={hintId}
               aria-invalid={(state.step === "choose" && state.error !== null) || undefined}
@@ -223,7 +304,10 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
               ))}
             </fieldset>
           ) : null}
-          <p className="small muted">Imported passwords are saved encrypted in the vault and marked “saved”.</p>
+          <p className="small muted">
+            Imported passwords are saved encrypted in the vault and marked “saved”. Entries exported from this vault with
+            a generated password come back as generated entries.
+          </p>
           {state.step === "preview" && state.error ? (
             <p className="form-error" role="alert">
               {state.error}

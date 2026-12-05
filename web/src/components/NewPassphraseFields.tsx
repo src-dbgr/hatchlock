@@ -52,9 +52,10 @@ export interface NewPassphrase {
   suggest: () => Promise<void>;
   /**
    * Length, match and (unless suggested) zxcvbn score of the current value; on a mismatch the
-   * repeat field is cleared. Without zxcvbn only length and match are checked.
+   * repeat field is cleared. Without zxcvbn only length and match are checked. `what` names
+   * the passphrase in messages (default "master passphrase").
    */
-  check: (min: number) => Promise<CheckResult>;
+  check: (min: number, what?: string) => Promise<CheckResult>;
   clear: () => void;
 }
 
@@ -119,9 +120,9 @@ export function useNewPassphrase(): NewPassphrase {
     }
   };
 
-  const check = async (min: number): Promise<CheckResult> => {
+  const check = async (min: number, what?: string): Promise<CheckResult> => {
     const passphrase = value(first);
-    const problem = newPassphraseProblem(passphrase, value(second), min);
+    const problem = newPassphraseProblem(passphrase, value(second), min, what);
     if (problem !== null) {
       if (problem.kind === "mismatch" && second.current) {
         second.current.value = "";
@@ -164,6 +165,8 @@ interface NewPassphraseFieldsProps {
   errorId?: string | undefined;
   /** Create screen: mention that a key file protects the vault file even with a weaker passphrase. */
   keyFileNote?: boolean;
+  /** Replaces the note about the master passphrase (e.g. for the export passphrase). */
+  note?: string;
 }
 
 /** New passphrase twice with the strength checklist and meter (create screen and "Change master passphrase"). */
@@ -177,6 +180,7 @@ export function NewPassphraseFields({
   secondLabel = "Repeat master passphrase",
   errorId,
   keyFileNote = false,
+  note,
 }: NewPassphraseFieldsProps) {
   const { handleError } = useApp();
   const hintId = useId();
@@ -227,7 +231,7 @@ export function NewPassphraseFields({
         <span className="muted small">random words, made on this computer</span>
       </div>
       <p className="field-hint passphrase-note">
-        Nobody can recover your master passphrase if you forget it.
+        {note ?? "Nobody can recover your master passphrase if you forget it."}
         {keyFileNote
           ? " With a key file (below), the vault file alone is not enough to test guesses, so a weaker passphrase is less of a risk."
           : null}
