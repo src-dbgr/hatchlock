@@ -187,6 +187,10 @@ Linux needs `fakeroot` and `dpkg-deb` for the .deb; Windows needs the
 [WiX Toolset](https://wixtoolset.org) for the .msi (without it only the zip is built, with a
 warning; `--require-msi`, which the release workflow uses, makes that an error).
 
+The app icons in `packaging/icons` (`icon.png`, `icon.icns`, `icon.ico`) are committed
+renders of `packaging/icons/icon.svg`; after changing the SVG, re-render them on a Mac with
+Google Chrome via `node packaging/icons/render-icons.mjs`.
+
 ## Install (text for the README)
 
 > Download the file for your system from the
