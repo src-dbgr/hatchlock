@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.1.0](https://github.com/src-dbgr/hatchlock/compare/v1.0.3...v1.1.0) (2026-12-05)
+
+
+### Features
+
+* strength meter for a new master passphrase that refuses weak ones (zxcvbn, offline in the browser) ([61a1c1e](https://github.com/src-dbgr/hatchlock/commit/61a1c1ecbf1f48118a2f5a654bc222f3b810416a))
+* suggest a master passphrase of random words from the EFF Large Wordlist, in the web app and with `hatch passphrase` ([61a1c1e](https://github.com/src-dbgr/hatchlock/commit/61a1c1ecbf1f48118a2f5a654bc222f3b810416a))
+
+
+### Build and Dependencies
+
+* ship NOTICE, LICENSE and the third-party licence texts in the jar and in every app package ([61a1c1e](https://github.com/src-dbgr/hatchlock/commit/61a1c1ecbf1f48118a2f5a654bc222f3b810416a))
+
 ## [1.0.3](https://github.com/src-dbgr/hatchlock/compare/v1.0.2...v1.0.3) (2026-12-05)
 
 

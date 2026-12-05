@@ -5,7 +5,7 @@
 
     <groupId>app.hatchlock</groupId>
     <artifactId>hatchlock</artifactId>
-    <version>1.0.3</version><!-- x-release-please-version (kept in sync by Release Please) -->
+    <version>1.1.0</version><!-- x-release-please-version (kept in sync by Release Please) -->
     <packaging>jar</packaging>
 
     <name>Hatchlock</name>
