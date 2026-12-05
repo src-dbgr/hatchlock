@@ -293,9 +293,9 @@ The reasoning behind every choice is in **[DESIGN.md](DESIGN.md)**.
 | Someone tampers with the vault file | Each record is authenticated, and a manifest detects modified, rolled-back or deleted records. |
 | A malicious website while the app runs | The app listens only on `127.0.0.1`, needs a secret session token, checks `Host` and `Origin`, and uses a strict CSP. |
 | Secrets lingering in memory | Secrets are never Java `String`s and are wiped after use. A non-moving garbage collector never copies them, and heap and core dumps are blocked. |
-| Future quantum computers | There is no public-key cryptography, nothing that Shor's algorithm breaks. Every random key keeps at least 128 bits against Grover's algorithm; keys derived from the master passphrase are as strong as the passphrase (see [Post-quantum status](#post-quantum-status)). |
+| Future quantum computers | There is no public-key cryptography, nothing that Shor's algorithm breaks. Every random key keeps at least 128 bits against Grover's algorithm; keys derived from the master passphrase keep about half of its bits against Grover, and each guess still costs a full Argon2id run (see [Post-quantum status](#post-quantum-status)). |
 
-**Limits**, all documented in DESIGN.md:
+**Limits** (details in DESIGN.md and SECURITY.md):
 
 - **A weak master passphrase falls** if someone steals the vault file and you
   use no key file. Argon2id only makes each guess expensive.
@@ -306,20 +306,17 @@ The reasoning behind every choice is in **[DESIGN.md](DESIGN.md)**.
   JavaScript strings that cannot be wiped. The `hatch` commands avoid the
   browser entirely.
 - **No program protects against malware** already running on your computer.
-- **Not yet independently audited** by a third party. The packages are not
-  code-signed. Installers are built for macOS (Apple Silicon), Windows and
-  Linux, and CI tests all three; day-to-day use so far has been on macOS.
+- **Not yet independently audited.** Besides the author's own, reviews so far
+  were done by AI models during development; no human cryptographer or security firm has audited the
+  code. The packages are not code-signed. Installers are built for macOS
+  (Apple Silicon), Windows and Linux, and CI tests all three; day-to-day use so
+  far has been on macOS.
 
 ### Post-quantum status
 
-In December 2026 the U.S. government and nine large technology companies called for
-a fast move to post-quantum cryptography. That move replaces public-key cryptography
-(RSA, Diffie-Hellman, elliptic curves), which a large quantum computer breaks.
-Hatchlock uses none of it and needs no migration for it. Vaults, tokens, passwords and
-key files stay valid. The vault relies only on symmetric primitives and hash functions,
-and Hatchlock sends no secret over a network. The master passphrase stays the weakest
-link, as before. The full assessment, with the list of algorithms, is in
-[SECURITY.md](SECURITY.md#post-quantum-cryptography).
+Hatchlock uses no public-key cryptography, so the move to post-quantum cryptography
+requires no change to it: vaults, tokens, passwords and key files stay valid. The algorithms, their strength against quantum computers and the date of the last
+review are in [SECURITY.md](SECURITY.md#cryptography).
 
 ## Development
 
