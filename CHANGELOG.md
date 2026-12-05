@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.3.0](https://github.com/src-dbgr/hatchlock/compare/v1.2.1...v1.3.0) (2026-12-05)
+
+
+### Features
+
+* encrypted export in the open age format and unencrypted CSV export, in the web app and with `hatch export` ([f72599f](https://github.com/src-dbgr/hatchlock/commit/f72599fe1ab04b256d6405eed68b37887e59055c))
+* import encrypted exports (.age) with preview and duplicate detection; generated entries are restored as generated in the same vault ([f72599f](https://github.com/src-dbgr/hatchlock/commit/f72599fe1ab04b256d6405eed68b37887e59055c))
+* new egg-shaped padlock logo and a teal colour throughout the app ([f72599f](https://github.com/src-dbgr/hatchlock/commit/f72599fe1ab04b256d6405eed68b37887e59055c))
+* the strength meter rates passphrases for an offline attack on a stolen file and shows only the verdict ([f72599f](https://github.com/src-dbgr/hatchlock/commit/f72599fe1ab04b256d6405eed68b37887e59055c))
+
+
+### Bug Fixes
+
+* Argon2id and scrypt share one memory pool, so exporting does not use up the app's memory ([f72599f](https://github.com/src-dbgr/hatchlock/commit/f72599fe1ab04b256d6405eed68b37887e59055c))
+
 ## [1.2.1](https://github.com/src-dbgr/hatchlock/compare/v1.2.0...v1.2.1) (2026-12-05)
 
 
