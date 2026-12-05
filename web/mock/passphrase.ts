@@ -21,9 +21,13 @@ function wordlist(): string[] {
   return words;
 }
 
-/** `words` from the query (null: default); 400 unless 5 to 10, like the server. */
-export function suggestPassphrase(query: string | null): { passphrase: string; words: number; bits: number } {
-  const count = query === null ? DEFAULT_WORDS : /^\d{1,2}$/.test(query) ? Number(query) : -1;
+/**
+ * The raw query ("" for none, else exactly `words=<n>`, 5 to 10 without a leading zero); any
+ * other query is a 400, like the server (also a repeated `words`).
+ */
+export function suggestPassphrase(query: string): { passphrase: string; words: number; bits: number } {
+  if (query !== "" && !/^words=[1-9]\d?$/.test(query)) throw new HttpError(400, "Invalid query: use words=<n>");
+  const count = query === "" ? DEFAULT_WORDS : Number(query.slice("words=".length));
   if (count < MIN_WORDS || count > MAX_WORDS) throw new HttpError(400, `The number of words must be ${MIN_WORDS} to ${MAX_WORDS}.`);
   const list = wordlist();
   const chosen = Array.from({ length: count }, () => list[randomInt(list.length)]!);

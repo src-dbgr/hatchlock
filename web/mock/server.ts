@@ -160,7 +160,7 @@ export class MockServer {
     if (route === "POST /api/keyfile/new") return text(200, newKeyFileText());
     if (route === "POST /api/passphrase") {
       // any vault state, like the server: the create screen asks before the vault exists
-      const suggestion = suggestPassphrase(url.search === "" ? null : (url.searchParams.get("words") ?? ""));
+      const suggestion = suggestPassphrase(url.search.replace(/^\?/, ""));
       const res = text(200, suggestion.passphrase);
       res.headers["X-Passphrase-Words"] = String(suggestion.words);
       res.headers["X-Passphrase-Bits"] = String(suggestion.bits);

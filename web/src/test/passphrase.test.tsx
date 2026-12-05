@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { api } from "../api/client";
 import { parseSecretFrame } from "../lib/secretFrame";
 import { parseUnlockFrame } from "../lib/unlockFrame";
 import { formError, installMock, renderApp, SAMPLE_MASTER, text, waitForVault } from "./harness";
@@ -30,24 +31,37 @@ describe("new master passphrase: strength meter", () => {
     expect(screen.getByText(/Estimated guesses to find it: about 10/)).toBeTruthy();
 
     await create();
-    await waitFor(() => expect(formError()).toMatch(/easy to guess .*“Suggest a passphrase”/));
+    await waitFor(() => expect(formError()).toMatch(/could guess it\. .*“Suggest a passphrase”/));
     expect(mock.callsTo("POST", "/api/vault")).toHaveLength(0);
-    expect(document.activeElement).toBe(first);
+    await waitFor(() => expect(document.activeElement).toBe(first));
 
     await user.clear(first);
     await user.type(first, "aaaaaaaaaaaa");
     expect(await screen.findByText("Strength: Very weak")).toBeTruthy();
   });
 
-  it("warns about a fair passphrase but accepts it", async () => {
+  it("refuses a fair passphrase too", async () => {
     const { mock, user, first, second, create } = await openCreate();
     await user.type(first, "password2024!");
     await user.type(second, "password2024!");
     expect(await screen.findByText("Strength: Fair")).toBeTruthy();
-    expect(screen.getByText(/Fair is the minimum/)).toBeTruthy();
+    expect(screen.getByText(/too easy to guess, the app will not accept it/)).toBeTruthy();
+    await create();
+    await waitFor(() => expect(formError()).toMatch(/^This passphrase is rated fair: /));
+    expect(mock.callsTo("POST", "/api/vault")).toHaveLength(0);
+    expect(first.disabled).toBe(false);
+  });
+
+  it("warns about a strong passphrase but accepts it, sending exactly the checked value", async () => {
+    const { mock, user, first, second, create } = await openCreate();
+    await user.type(first, "summer2024!!");
+    await user.type(second, "summer2024!!");
+    expect(await screen.findByText("Strength: Strong")).toBeTruthy();
+    expect(screen.getByText(/Strong is the minimum/)).toBeTruthy();
     await create();
     await waitForVault();
-    expect(text(parseUnlockFrame(mock.callsTo("POST", "/api/vault")[0]!.body).passphrase)).toBe("password2024!");
+    expect(mock.callsTo("POST", "/api/vault")).toHaveLength(1);
+    expect(text(parseUnlockFrame(mock.callsTo("POST", "/api/vault")[0]!.body).passphrase)).toBe("summer2024!!");
   });
 
   it("rates several random words as very strong; the meter describes the field", async () => {
@@ -58,6 +72,7 @@ describe("new master passphrase: strength meter", () => {
     const meterId = label.closest("[aria-live]")!.id;
     expect(first.getAttribute("aria-describedby")!.split(" ")).toContain(meterId);
     expect(screen.queryByText(/too easy to guess/)).toBeNull();
+    expect(screen.queryByText(/is the minimum/)).toBeNull(); // no warning at 4
     expect(screen.getByText(/With a key file \(below\)/)).toBeTruthy(); // create screen only
     expect(screen.getByText(/Nobody can recover your master passphrase/)).toBeTruthy();
   });
@@ -75,13 +90,28 @@ describe("new master passphrase: suggestion", () => {
     expect(first.type).toBe("text"); // shown once in plain text, to be written down
     expect(second.type).toBe("password");
     expect(screen.getByText(/Write this passphrase down now/)).toBeTruthy();
-    expect(document.querySelector(".suggestion-text")?.textContent).toBe(suggestion); // in full, to write down
+    const note = document.querySelector(".suggestion-text")!;
+    expect(note.textContent).toBe(suggestion); // in full, to write down
     expect(screen.getByText("Passphrases match.")).toBeTruthy();
-    expect(screen.getByText(/\(6 words\)/)).toBeTruthy();
+    expect(screen.getByText(/\(6 words\)/)).toBeTruthy(); // the suggestion's count, also with t-shirt or yo-yo
 
-    // hide it again with the eye button
+    // announced without the passphrase; the note is neither announced nor part of the description
+    const live = [...document.querySelectorAll("[aria-live]")];
+    expect(live.some((region) => /Suggestion filled in; shown below/.test(region.textContent ?? ""))).toBe(true);
+    expect(live.some((region) => (region.textContent ?? "").includes(suggestion))).toBe(false);
+    expect(note.closest("[aria-live]")).toBeNull();
+    for (const describedBy of first.getAttribute("aria-describedby")!.split(" ")) {
+      expect(document.getElementById(describedBy)!.contains(note)).toBe(false);
+    }
+
+    // "Hide" hides it in the note too
     await user.click(screen.getByRole("button", { name: "Hide master passphrase" }));
     expect(first.type).toBe("password");
+    expect(document.querySelector(".suggestion-text")).toBeNull();
+    expect(document.body.textContent).not.toContain(suggestion);
+    expect(screen.getByText(/The suggestion is hidden/)).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Show master passphrase" }));
+    expect(document.querySelector(".suggestion-text")?.textContent).toBe(suggestion);
 
     await create();
     await waitForVault();
@@ -104,6 +134,18 @@ describe("new master passphrase: suggestion", () => {
     expect(document.querySelector(".suggestion-text")).toBeNull();
     expect(await screen.findByText(/^Strength: (Strong|Very strong)$/)).toBeTruthy();
     expect(screen.getByText("Passphrases do not match yet.")).toBeTruthy();
+  });
+
+  it("locks both fields while the suggestion is on its way", async () => {
+    const { user, first, second } = await openCreate();
+    let answer: (value: { passphrase: string; words: number; bits: number }) => void = () => undefined;
+    vi.spyOn(api, "suggestPassphrase").mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    await user.click(screen.getByRole("button", { name: "Suggest a passphrase" }));
+    expect(first.disabled && second.disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Suggest a passphrase" }) as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => answer({ passphrase: "abacus-zoom-abdomen-abacus-zoom-abdomen", words: 6, bits: 77.5 }));
+    expect(first.disabled || second.disabled).toBe(false);
+    expect(second.value).toBe("abacus-zoom-abdomen-abacus-zoom-abdomen");
   });
 
   it("works in the change master passphrase dialog", async () => {
@@ -139,7 +181,7 @@ describe("new master passphrase: suggestion", () => {
     await user.type(within(dialog).getByLabelText("New master passphrase"), "qwertyuiop12");
     await user.type(within(dialog).getByLabelText("Repeat new master passphrase"), "qwertyuiop12");
     await user.click(within(dialog).getByRole("button", { name: "Change master passphrase" }));
-    await waitFor(() => expect(formError()).toMatch(/easy to guess/));
+    await waitFor(() => expect(formError()).toMatch(/^This passphrase is rated weak: /));
     expect(mock.callsTo("POST", "/api/vault/master")).toHaveLength(0);
   });
 });

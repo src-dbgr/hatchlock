@@ -34,6 +34,7 @@ export function ChangeMasterForm({
   const needsPicker = (info.keyFile.required && !info.keyFile.preloaded) || forcePicker;
   const min = info.minMasterLength;
 
+  const submitting = useRef(false);
   const setBusy = (value: boolean) => {
     setBusyState(value);
     onBusyChange(value);
@@ -65,32 +66,40 @@ export function ChangeMasterForm({
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
+    if (submitting.current) return; // no second submit while the first is checked or sent
     const cur = current.current?.value ?? "";
-    const a = first.current?.value ?? "";
     if (cur === "") return fail("current", "Enter your current master passphrase.");
-    const problem = await passphrase.check(min);
-    if (problem !== null) return fail("next", problem.message);
-    if (a === cur) return fail("next", "The new passphrase is the same as the current one.");
+    submitting.current = true;
+    setBusy(true); // before awaiting the check: the fields cannot change meanwhile
+    const stop = (field: ErrorField, message: string) => {
+      submitting.current = false;
+      setBusy(false);
+      fail(field, message);
+    };
+    const checked = await passphrase.check(min);
+    if (!checked.ok) return stop("next", checked.problem.message);
+    const next = checked.passphrase; // exactly the value that was checked is sent
+    if (next === cur) return stop("next", "The new passphrase is the same as the current one.");
 
-    setBusy(true);
     setError(null);
     let keyFile: Uint8Array | null = null;
     try {
       if (needsPicker) {
         const read = await readKeyFileInput(fileInput.current);
         if (read === "missing" || read === "invalid") {
-          setBusy(false);
-          return fail("keyFile", read === "missing" ? "Choose your key file." : "This does not look like a key file.");
+          return stop("keyFile", read === "missing" ? "Choose your key file." : "This does not look like a key file.");
         }
         keyFile = read;
       }
       // The inputs keep their values while the request runs (they are disabled), so that a
       // failure clears only the field that was wrong.
-      await api.changeMaster(keyFile, cur, a);
+      await api.changeMaster(keyFile, cur, next);
+      submitting.current = false;
       clearAll();
       notify("Master passphrase changed. Your passwords stay the same.", "success");
       onDone();
     } catch (err) {
+      submitting.current = false;
       setBusy(false);
       const failure = unlockFailure(err);
       if (failure === "wrongMaster") {

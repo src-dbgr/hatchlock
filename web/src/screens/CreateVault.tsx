@@ -15,6 +15,7 @@ export function CreateVault({ onCreated }: { onCreated: () => void }) {
   const { first, second } = passphrase;
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const submitting = useRef(false);
   // Key file (optional): section open, key file in use, confirmed key text (null until "saved").
   const [keyOpen, setKeyOpen] = useState(false);
   const [useKeyFile, setUseKeyFile] = useState(false);
@@ -26,24 +27,26 @@ export function CreateVault({ onCreated }: { onCreated: () => void }) {
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    const problem = await passphrase.check(min);
-    if (problem !== null) {
-      setError(problem.message);
-      (problem.kind === "mismatch" ? second : first).current?.focus();
-      return;
-    }
-    if (useKeyFile && keyText === null) {
-      setError("Save the key file and tick “I have saved the key file” first.");
-      return;
-    }
-    setBusy(true);
+    if (submitting.current) return; // no second submit while the first is checked or sent
+    submitting.current = true;
+    setBusy(true); // before awaiting the check: the fields cannot change meanwhile
+    const checked = await passphrase.check(min);
+    const stop = (message: string, focus: typeof first | null) => {
+      submitting.current = false;
+      setBusy(false);
+      setError(message);
+      if (focus) window.setTimeout(() => focus.current?.focus(), 0); // once enabled again
+    };
+    if (!checked.ok) return stop(checked.problem.message, checked.problem.kind === "mismatch" ? second : first);
+    if (useKeyFile && keyText === null) return stop("Save the key file and tick “I have saved the key file” first.", null);
     const keyBytes = useKeyFile && keyText !== null ? keyFileBytesFromText(keyText) : null;
-    const sending = api.createVault(first.current?.value ?? "", keyBytes);
+    const sending = api.createVault(checked.passphrase, keyBytes); // exactly the value that was checked
     passphrase.clear();
     try {
       await sending;
       onCreated();
     } catch (err) {
+      submitting.current = false;
       setBusy(false);
       if (err instanceof ApiError && (err.kind === "invalid" || err.kind === "other")) {
         setError(err.message);
