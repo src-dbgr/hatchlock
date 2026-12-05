@@ -106,7 +106,7 @@ class VaultsCliTest {
 
         try (SqliteVault vault = SqliteVault.open(dir.resolve("work.db"), new FastTestKdf(), new SecureRandom());
              Secret master = Secret.fromPassphrase("a long master passphrase".toCharArray())) {
-            vault.unlock(master);
+            vault.unlockVault(master);
         }
         assertFalse(Files.exists(journal), "rolled back and removed");
         vaults("rename work job");
@@ -202,7 +202,7 @@ class VaultsCliTest {
         }
         try (SqliteVault copy = SqliteVault.open(file, new FastTestKdf(), new SecureRandom());
              Secret master = Secret.fromPassphrase("a long master passphrase".toCharArray())) {
-            copy.unlock(master);
+            copy.unlockVault(master);
         }
 
         Path elsewhere = dir.resolve("usb");

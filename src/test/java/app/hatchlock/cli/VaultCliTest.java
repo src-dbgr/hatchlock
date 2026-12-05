@@ -470,11 +470,11 @@ class VaultCliTest {
     }
 
     private static Entry generatedEntry(VaultService target, String site) throws Exception {
-        target.unlock(Secret.fromPassphrase(MASTER.toCharArray()));
+        target.unlockVault(Secret.fromPassphrase(MASTER.toCharArray()));
         try {
             return target.entries().stream().filter(e -> e.draft().site().equals(site)).findFirst().orElseThrow();
         } finally {
-            target.lock();
+            target.lockVault();
         }
     }
 
@@ -695,10 +695,10 @@ class VaultCliTest {
     void dataCannotSendEscapeSequencesToTheTerminal() throws Exception {
         init();
         hatch("add x --user alice", MASTER);
-        vault.unlock(Secret.fromPassphrase(MASTER.toCharArray()));
+        vault.unlockVault(Secret.fromPassphrase(MASTER.toCharArray()));
         Entry entry = vault.entries().getFirst();
         vault.update(entry.id(), new EntryDraft("evil\u001b]0;owned\u0007.example", "", "alice\u009b2J", ""));
-        vault.lock();
+        vault.lockVault();
 
         String listed = String.join("\n", hatch("list", MASTER).output);
         assertTrue(listed.contains("evil?]0;owned?.example") && listed.contains("alice?2J"), listed);

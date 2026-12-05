@@ -149,7 +149,7 @@ public final class VaultCli {
         } catch (Terminal.EndOfInputException e) {
             terminal.error("Input ended unexpectedly.");
         } finally {
-            vault.lock();
+            vault.lockVault();
         }
         return FAILED;
     }
@@ -218,7 +218,7 @@ public final class VaultCli {
             }
         }
         if (copied != null) {
-            vault.lock(); // nothing else is needed while waiting
+            vault.lockVault(); // nothing else is needed while waiting
             terminal.info(label + " copied to the clipboard. It is cleared in " + clipboardClearAfter.toSeconds()
                     + " s if it still holds it - keep this running until then.");
             terminal.info(switch (copied.clearAfter(clipboardClearAfter)) {
@@ -627,7 +627,7 @@ public final class VaultCli {
                 }
                 try (KeyFile keyFile = vault.requiresKeyFile() ? KeyFile.read(keyFilePath) : null;
                      Secret master = Prompts.master(terminal, prompt)) {
-                    vault.unlock(master, keyFile);
+                    vault.unlockVault(master, keyFile);
                 }
             }
         }
@@ -648,7 +648,7 @@ public final class VaultCli {
         Secret master = Prompts.master(terminal, prompt);
         try (KeyFile keyFile = vault.requiresKeyFile() ? KeyFile.read(keyFilePath) : null) {
             if (vault.state() == VaultService.State.LOCKED) {
-                vault.unlock(master, keyFile);
+                vault.unlockVault(master, keyFile);
             }
             return master;
         } catch (WrongMasterException | WrongKeyFileException | RuntimeException e) {

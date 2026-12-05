@@ -192,8 +192,8 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     }
 
     @Override
-    public synchronized void unlock(Secret master, KeyFile keyFile) throws WrongMasterException, WrongKeyFileException {
-        current.unlock(master, keyFile);
+    public synchronized void unlockVault(Secret master, KeyFile keyFile) throws WrongMasterException, WrongKeyFileException {
+        current.unlockVault(master, keyFile);
     }
 
     @Override
@@ -213,8 +213,8 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     }
 
     @Override
-    public synchronized void lock() {
-        current.lock();
+    public synchronized void lockVault() {
+        current.lockVault();
     }
 
     @Override

@@ -55,7 +55,7 @@ import static java.nio.charset.StandardCharsets.US_ASCII;
  * Opening {@code wrapped} is the check for the master passphrase and the key file. Changing
  * the master or turning the key file on, off or replacing it only re-wraps DK; no record is
  * re-encrypted and no password changes. The master passphrase is not kept after
- * {@link #unlock}: while unlocked the vault holds KEK (to re-wrap DK for a key file change and
+ * {@link #unlockVault}: while unlocked the vault holds KEK (to re-wrap DK for a key file change and
  * to verify the master for {@link #importToken(EntryDraft, Token, Secret)}, a master change
  * and a key file change), DK and RK.
  * Imported tokens with another salt or other parameters need K = Argon2id(master, their
@@ -181,7 +181,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     /** Locks the vault (wiping all keys) and releases the file lock. */
     @Override
     public synchronized void close() {
-        lock();
+        lockVault();
         if (fileLock != null) {
             fileLock.close();
             fileLock = null;
@@ -193,7 +193,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
      * nobody else can open it. The instance must not be used afterwards.
      */
     synchronized VaultLock detachFileLock() {
-        lock();
+        lockVault();
         VaultLock detached = fileLock;
         fileLock = null;
         return detached;
@@ -258,7 +258,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     }
 
     @Override
-    public synchronized void unlock(Secret master, KeyFile keyFile) throws WrongMasterException, WrongKeyFileException {
+    public synchronized void unlockVault(Secret master, KeyFile keyFile) throws WrongMasterException, WrongKeyFileException {
         if (metadata == null) {
             throw new IllegalStateException("The vault has not been created yet");
         }
@@ -295,7 +295,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     }
 
     @Override
-    public synchronized void lock() {
+    public synchronized void lockVault() {
         closeAll(keyEncryptionKey, dataKey, recordKey);
         keyEncryptionKey = null;
         dataKey = null;

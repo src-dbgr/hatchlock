@@ -142,7 +142,7 @@ class MigrationTest {
         byte[] before = Files.readAllBytes(file());
         try (SqliteVault vault = SqliteVault.open(file(), kdf, RANDOM); Secret master = master(MASTER)) {
             int calls = kdf.calls();
-            IllegalStateException refused = assertThrows(IllegalStateException.class, () -> vault.unlock(master));
+            IllegalStateException refused = assertThrows(IllegalStateException.class, () -> vault.unlockVault(master));
             assertTrue(refused.getMessage().contains("This vault has " + (Keyring.MAX_IMPORTED_KEYS + 1)), refused.getMessage());
             assertEquals(calls + 1, kdf.calls(), "only the vault key was derived");
         }
@@ -162,16 +162,16 @@ class MigrationTest {
             assertEquals(version, userVersion(), "opening writes nothing");
             if (withKeyFile) {
                 try (Secret master = master(MASTER)) {
-                    assertThrows(KeyFileRequiredException.class, () -> vault.unlock(master, null));
+                    assertThrows(KeyFileRequiredException.class, () -> vault.unlockVault(master, null));
                 }
             }
             try (Secret wrong = master("a wrong master passphrase")) {
-                assertThrows(WrongMasterException.class, () -> vault.unlock(wrong, keyFile));
+                assertThrows(WrongMasterException.class, () -> vault.unlockVault(wrong, keyFile));
             }
             assertEquals(version, userVersion(), "a failed unlock migrates nothing");
 
             try (Secret master = master(MASTER)) {
-                vault.unlock(master, keyFile);
+                vault.unlockVault(master, keyFile);
             }
             assertEquals(5, userVersion());
             assertEquals(fixture.expected(), passwords(vault), "every password, current and previous, is unchanged");
@@ -186,15 +186,15 @@ class MigrationTest {
             Entry added = vault.add(new EntryDraft("new.example", "", "", ""), PasswordPolicy.DEFAULT);
             assertFalse(Arrays.equals(oldSalt, added.token().salt()));
             String addedPassword = text(vault.password(added.id()));
-            vault.lock();
+            vault.lockVault();
 
             // the migrated vault works as a version 5 vault, without the master for imported tokens
             SqliteVault reopened = new SqliteVault(file(), kdf, RANDOM);
             try (Secret master = master(MASTER)) {
                 if (withKeyFile) {
-                    assertThrows(KeyFileRequiredException.class, () -> reopened.unlock(master, null));
+                    assertThrows(KeyFileRequiredException.class, () -> reopened.unlockVault(master, null));
                 }
-                reopened.unlock(master, keyFile);
+                reopened.unlockVault(master, keyFile);
             }
             Map<UUID, List<String>> after = passwords(reopened);
             assertEquals(addedPassword, after.remove(added.id()).getFirst());
@@ -207,7 +207,7 @@ class MigrationTest {
         Fixture fixture = legacyVault(3, null);
         SqliteVault vault = new SqliteVault(file(), kdf, RANDOM);
         try (Secret master = master(MASTER)) {
-            vault.unlock(master);
+            vault.unlockVault(master);
         }
         Entry added = vault.add(new EntryDraft("new.example", "", "", ""), PasswordPolicy.DEFAULT);
         try (Secret master = master(MASTER);
@@ -226,9 +226,9 @@ class MigrationTest {
             byte[] oldSalt = legacySalt();
             SqliteVault vault = new SqliteVault(file(), kdf, RANDOM);
             try (Secret master = master(MASTER)) {
-                vault.unlock(master, keyFile);
+                vault.unlockVault(master, keyFile);
             }
-            vault.lock();
+            vault.lockVault();
             Oracles.assertNoOracle(file(), kdf, MASTER, withKeyFile, oldSalt);
         }
     }
@@ -243,7 +243,7 @@ class MigrationTest {
         }
         SqliteVault vault = new SqliteVault(file(), kdf, RANDOM);
         try (Secret master = master(MASTER)) {
-            assertThrows(VaultCorruptedException.class, () -> vault.unlock(master));
+            assertThrows(VaultCorruptedException.class, () -> vault.unlockVault(master));
         }
         assertEquals(VaultService.State.LOCKED, vault.state());
         assertTrue(vault.secretsForTest().isEmpty());
@@ -260,7 +260,7 @@ class MigrationTest {
         byte[] before = Files.readAllBytes(file());
         SqliteVault vault = new SqliteVault(file(), kdf, RANDOM);
         try (Secret master = master(MASTER)) {
-            assertThrows(VaultStorageException.class, () -> vault.unlock(master));
+            assertThrows(VaultStorageException.class, () -> vault.unlockVault(master));
         }
         assertEquals(VaultService.State.LOCKED, vault.state());
         assertEquals(3, userVersion());

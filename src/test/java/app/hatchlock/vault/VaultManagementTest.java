@@ -67,7 +67,7 @@ class VaultManagementTest {
             assertFalse(VaultLock.isHeld(dir.resolve("work.db")), "the old name is released");
             assertEquals("vault", vaults.currentName());
             vaults.open("job");
-            vaults.unlock(master("work passphrase!"));
+            vaults.unlockVault(master("work passphrase!"));
             assertEquals("jira.example", vaults.entries().getFirst().draft().site());
         }
     }
@@ -75,7 +75,7 @@ class VaultManagementTest {
     @Test
     void renamingTheCurrentVaultLocksItAndKeepsItCurrent() throws Exception {
         try (SwitchableVault vaults = twoVaults()) {
-            vaults.unlock(master("private passphrase"));
+            vaults.unlockVault(master("private passphrase"));
             UUID id = vaults.entries().getFirst().id();
             String password = text(vaults.password(id));
 
@@ -88,7 +88,7 @@ class VaultManagementTest {
                     () -> SqliteVault.open(dir.resolve("private.db"), new FastTestKdf(), RANDOM),
                     "the renamed current vault is locked for other instances");
 
-            vaults.unlock(master("private passphrase"));
+            vaults.unlockVault(master("private passphrase"));
             assertEquals(password, text(vaults.password(id)));
         }
     }
@@ -114,7 +114,7 @@ class VaultManagementTest {
             assertThrows(IllegalArgumentException.class, () -> vaults.rename("work", "../evil"));
             assertEquals(List.of("vault", "work"), vaults.names());
             // the current vault is still usable after the failed attempts
-            vaults.unlock(master("private passphrase"));
+            vaults.unlockVault(master("private passphrase"));
             assertEquals(1, vaults.entries().size());
         }
     }
@@ -122,7 +122,7 @@ class VaultManagementTest {
     @Test
     void aRefusedRenameOfTheCurrentVaultLeavesItUnlocked() throws Exception {
         try (SwitchableVault vaults = twoVaults()) {
-            vaults.unlock(master("private passphrase"));
+            vaults.unlockVault(master("private passphrase"));
             assertThrows(VaultExistsException.class, () -> vaults.rename("vault", "work"));
             assertEquals(VaultService.State.UNLOCKED, vaults.state(), "the name was checked before locking");
             try (SqliteVault other = SqliteVault.open(dir.resolve("job.db"), new FastTestKdf(), RANDOM)) {
@@ -150,7 +150,7 @@ class VaultManagementTest {
         try (SwitchableVault vaults = vaults()) {
             assertEquals(List.of("vault", "work"), vaults.names(), "lock files are never vaults");
             vaults.open("work");
-            vaults.unlock(master("work passphrase!"));
+            vaults.unlockVault(master("work passphrase!"));
             assertEquals(1, vaults.entries().size());
             assertThrows(VaultNotFoundException.class, () -> vaults.open("ghost"));
         }
@@ -181,7 +181,7 @@ class VaultManagementTest {
 
             // a trashed vault is still a complete vault
             try (SqliteVault restored = SqliteVault.open(trashed, new FastTestKdf(), RANDOM)) {
-                restored.unlock(master("work passphrase!"));
+                restored.unlockVault(master("work passphrase!"));
                 assertEquals("jira.example", restored.entries().getFirst().draft().site());
             }
 
@@ -214,7 +214,7 @@ class VaultManagementTest {
     @Test
     void backupOfTheOpenVaultIsAConsistentPrivateCopy() throws Exception {
         try (SwitchableVault vaults = twoVaults()) {
-            vaults.unlock(master("private passphrase"));
+            vaults.unlockVault(master("private passphrase"));
             vaults.addStored(new EntryDraft("shop.example", "", "", ""), "stored password".toCharArray());
             UUID id = vaults.entries().getFirst().id();
             String password = text(vaults.password(id));
@@ -230,7 +230,7 @@ class VaultManagementTest {
             vaults.add(new EntryDraft("later.example", "", "", ""), PasswordPolicy.DEFAULT);
 
             try (SqliteVault copy = SqliteVault.open(backup, new FastTestKdf(), RANDOM)) {
-                copy.unlock(master("private passphrase"));
+                copy.unlockVault(master("private passphrase"));
                 assertEquals(2, copy.entries().size(), "the state at the time of the backup");
                 assertEquals(password, text(copy.password(id)));
             }
@@ -247,11 +247,11 @@ class VaultManagementTest {
     void backupOfAVaultOpenInAnotherInstance() throws Exception {
         try (SwitchableVault vaults = twoVaults();
              SqliteVault other = SqliteVault.open(dir.resolve("work.db"), new FastTestKdf(), RANDOM)) {
-            other.unlock(master("work passphrase!"));
+            other.unlockVault(master("work passphrase!"));
             Path backup = vaults.backup("work", dir.resolve("backups"));
             other.add(new EntryDraft("after.example", "", "", ""), PasswordPolicy.DEFAULT);
             try (SqliteVault copy = new SqliteVault(backup, new FastTestKdf(), RANDOM)) {
-                copy.unlock(master("work passphrase!"));
+                copy.unlockVault(master("work passphrase!"));
                 assertEquals(1, copy.entries().size());
             }
         }

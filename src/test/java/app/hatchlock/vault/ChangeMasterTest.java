@@ -103,14 +103,14 @@ class ChangeMasterTest {
         Map<String, byte[]> after = records();
         assertEquals(records.keySet(), after.keySet());
         records.forEach((id, record) -> assertArrayEquals(record, after.get(id), "no record is re-encrypted"));
-        vault.lock();
+        vault.lockVault();
 
         SqliteVault reopened = vault();
         try (Secret old = master(OLD)) {
-            assertThrows(WrongMasterException.class, () -> reopened.unlock(old));
+            assertThrows(WrongMasterException.class, () -> reopened.unlockVault(old));
         }
         try (Secret newMaster = master(NEW)) {
-            reopened.unlock(newMaster);
+            reopened.unlockVault(newMaster);
         }
         assertEquals(before, passwords(reopened, List.copyOf(before.keySet())));
     }
@@ -131,13 +131,13 @@ class ChangeMasterTest {
                 vault.changeMaster(master(OLD), newMaster, keyFile);
             }
             assertTrue(vault.requiresKeyFile());
-            vault.lock();
+            vault.lockVault();
 
             SqliteVault reopened = vault();
             try (Secret old = master(OLD); Secret newMaster = master(NEW)) {
-                assertThrows(WrongMasterException.class, () -> reopened.unlock(old, keyFile));
-                assertThrows(KeyFileRequiredException.class, () -> reopened.unlock(newMaster, null));
-                reopened.unlock(newMaster, keyFile);
+                assertThrows(WrongMasterException.class, () -> reopened.unlockVault(old, keyFile));
+                assertThrows(KeyFileRequiredException.class, () -> reopened.unlockVault(newMaster, null));
+                reopened.unlockVault(newMaster, keyFile);
             }
             assertEquals(before, passwords(reopened, List.copyOf(before.keySet())));
 
@@ -167,10 +167,10 @@ class ChangeMasterTest {
         }
         assertEquals(3, vault.secretsForTest().size());
         vault.add(new EntryDraft("still.works", "", "", ""), PasswordPolicy.DEFAULT);
-        vault.lock();
+        vault.lockVault();
         SqliteVault reopened = vault();
         try (Secret old = master(OLD)) {
-            reopened.unlock(old);
+            reopened.unlockVault(old);
         }
         assertEquals(2, reopened.entries().size());
     }
@@ -192,9 +192,9 @@ class ChangeMasterTest {
         assertArrayEquals(kekSalt, column("kek_salt"));
         assertArrayEquals(wrapped, column("wrapped_dk"));
         assertEquals(VaultService.State.UNLOCKED, vault.state(), "still unlocked, with its keys");
-        vault.lock();
+        vault.lockVault();
         try (Secret old = master(OLD)) {
-            vault.unlock(old);
+            vault.unlockVault(old);
         }
     }
 
@@ -221,9 +221,9 @@ class ChangeMasterTest {
         assertEquals(generation, vault.generationForTest());
         assertArrayEquals(kekSalt, column("kek_salt"));
         assertArrayEquals(wrapped, column("wrapped_dk"));
-        vault.lock();
+        vault.lockVault();
         try (Secret old = master(OLD)) {
-            vault.unlock(old);
+            vault.unlockVault(old);
         }
     }
 

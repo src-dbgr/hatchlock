@@ -67,11 +67,11 @@ public interface VaultService {
      * @throws WrongKeyFileException    if the key file does not belong to this vault
      * @throws WrongMasterException     if the passphrase does not open the vault
      */
-    void unlock(Secret master, KeyFile keyFile) throws WrongMasterException, WrongKeyFileException;
+    void unlockVault(Secret master, KeyFile keyFile) throws WrongMasterException, WrongKeyFileException;
 
-    default void unlock(Secret master) throws WrongMasterException {
+    default void unlockVault(Secret master) throws WrongMasterException {
         try {
-            unlock(master, null);
+            unlockVault(master, null);
         } catch (WrongKeyFileException e) {
             throw new IllegalStateException("unreachable without key file", e);
         }
@@ -116,7 +116,7 @@ public interface VaultService {
             throws WrongMasterException, WrongKeyFileException;
 
     /** Wipes all keys and decrypted data from memory. Idempotent. */
-    void lock();
+    void lockVault();
 
     /** All entries, sorted by site (case-insensitive), then username. */
     List<Entry> entries();

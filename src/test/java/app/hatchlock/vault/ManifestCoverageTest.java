@@ -57,7 +57,7 @@ class ManifestCoverageTest {
     private void assertUnlockFailsAsCorrupted() {
         SqliteVault vault = new SqliteVault(file(), kdf, RANDOM);
         try (Secret master = master()) {
-            assertThrows(VaultCorruptedException.class, () -> vault.unlock(master));
+            assertThrows(VaultCorruptedException.class, () -> vault.unlockVault(master));
         }
         assertEquals(VaultService.State.LOCKED, vault.state());
         assertTrue(vault.secretsForTest().isEmpty(), "all keys wiped");
@@ -67,7 +67,7 @@ class ManifestCoverageTest {
     void deletedSecretRecordIsDetected() throws Exception {
         SqliteVault vault = created();
         vault.addStored(draft("a.example"), "password a".toCharArray());
-        vault.lock();
+        vault.lockVault();
         execute("DELETE FROM secrets");
         assertUnlockFailsAsCorrupted();
     }
@@ -80,7 +80,7 @@ class ManifestCoverageTest {
         for (int i = 1; i <= Entry.MAX_HISTORY + 1; i++) {
             vault.setStoredPassword(entry.id(), ("p" + i).toCharArray());
         }
-        vault.lock();
+        vault.lockVault();
         Map.Entry<String, byte[]> dropped = original.entrySet().iterator().next();
         assertFalse(secrets().containsKey(dropped.getKey()));
         try (Connection connection = database();
@@ -97,7 +97,7 @@ class ManifestCoverageTest {
         SqliteVault vault = created();
         vault.addStored(draft("a.example"), "password a".toCharArray());
         vault.addStored(draft("b.example"), "password b".toCharArray());
-        vault.lock();
+        vault.lockVault();
         Map<String, byte[]> secrets = secrets();
         String[] ids = secrets.keySet().toArray(String[]::new);
         setSecret(ids[0], secrets.get(ids[1]));
@@ -114,14 +114,14 @@ class ManifestCoverageTest {
                     .getFirst().token();
             vault.importToken(draft("cli.example"), token, master);
         }
-        vault.lock();
+        vault.lockVault();
         setKeyring(emptyKeyring);
         assertUnlockFailsAsCorrupted();
     }
 
     @Test
     void deletedKeyringIsDetected() throws Exception {
-        created().lock();
+        created().lockVault();
         execute("UPDATE vault SET keyring_record = X''");
         assertUnlockFailsAsCorrupted();
     }
@@ -130,7 +130,7 @@ class ManifestCoverageTest {
     void manipulatedTokenSaltIsDetected() throws Exception {
         SqliteVault vault = created();
         vault.add(draft("a.example"), PasswordPolicy.DEFAULT);
-        vault.lock();
+        vault.lockVault();
         execute("UPDATE vault SET token_salt = randomblob(32)");
         assertUnlockFailsAsCorrupted();
     }

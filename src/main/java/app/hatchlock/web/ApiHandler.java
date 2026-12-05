@@ -266,11 +266,11 @@ final class ApiHandler implements HttpHandler {
             case "POST /api/unlock" -> unlock(exchange);
             case "POST /api/ping" -> Http.sendNoContent(exchange); // activity, see WebServer
             case "POST /api/lock" -> {
-                vault.lock();
+                vault.lockVault();
                 Http.sendNoContent(exchange);
             }
             case "POST /api/quit" -> {
-                vault.lock();
+                vault.lockVault();
                 Http.sendNoContent(exchange);
                 onQuit.run();
             }
@@ -354,7 +354,7 @@ final class ApiHandler implements HttpHandler {
             return;
         }
         try (UnlockRequest request = readUnlockRequest(exchange)) {
-            vault.unlock(request.master(), request.keyFile());
+            vault.unlockVault(request.master(), request.keyFile());
         }
         Http.sendNoContent(exchange);
     }
