@@ -132,20 +132,20 @@ class RekeyTest {
 
             SqliteVault vault = new SqliteVault(file(), kdf, RANDOM);
             try (Secret master = master(current)) {
-                vault.unlock(master, keyFile);
+                vault.unlockVault(master, keyFile);
             }
             assertEquals(5, userVersion(), "re-keyed");
             assertEquals(fixture.expected(), passwords(vault), "same session");
             Entry added = vault.add(new EntryDraft("new.example", "", "", ""), PasswordPolicy.DEFAULT);
             assertFalse(java.util.Arrays.equals(fixture.salt(), added.token().salt()), "new tokens get the new salt");
             String addedPassword = text(vault.password(added.id()));
-            vault.lock();
+            vault.lockVault();
 
             Oracles.assertNoOracle(file(), kdf, OLD, withKeyFile, fixture.salt());
 
             SqliteVault reopened = new SqliteVault(file(), kdf, RANDOM);
             try (Secret master = master(current)) {
-                reopened.unlock(master, keyFile);
+                reopened.unlockVault(master, keyFile);
             }
             Map<UUID, List<String>> after = passwords(reopened);
             assertEquals(addedPassword, after.remove(added.id()).getFirst());
@@ -184,12 +184,12 @@ class RekeyTest {
             expected = text(PasswordManager.passwordFromKey(dataKey, entries.getFirst().token()));
         }
         try (SqliteVault vault = SqliteVault.open(file(), kdf, RANDOM)) {
-            vault.unlock(master(OLD)); // full keyring (MAX_KEYS keys) plus the former data key
+            vault.unlockVault(master(OLD)); // full keyring (MAX_KEYS keys) plus the former data key
             assertEquals(entries.size(), vault.entries().size());
             assertEquals(expected, text(vault.password(entries.getFirst().id())));
         }
         try (SqliteVault vault = SqliteVault.open(file(), kdf, RANDOM)) {
-            vault.unlock(master(OLD));
+            vault.unlockVault(master(OLD));
             assertEquals(expected, text(vault.password(entries.getFirst().id())), "re-keyed and still the same");
         }
     }
@@ -200,7 +200,7 @@ class RekeyTest {
         byte[] before = Files.readAllBytes(file());
         SqliteVault vault = new SqliteVault(file(), kdf, RANDOM);
         try (Secret wrong = master("not the master at all")) {
-            assertThrows(WrongMasterException.class, () -> vault.unlock(wrong));
+            assertThrows(WrongMasterException.class, () -> vault.unlockVault(wrong));
         }
         assertEquals(4, userVersion());
         assertArrayEquals(before, Files.readAllBytes(file()));
@@ -213,7 +213,7 @@ class RekeyTest {
         byte[] manifest = manifestRecord();
         SqliteVault vault = new SqliteVault(file(), kdf, RANDOM);
         try (Secret master = master(OLD)) {
-            assertThrows(VaultStorageException.class, () -> vault.unlock(master));
+            assertThrows(VaultStorageException.class, () -> vault.unlockVault(master));
         }
         assertEquals(VaultService.State.LOCKED, vault.state());
         assertTrue(vault.secretsForTest().isEmpty(), "every key wiped");
@@ -223,7 +223,7 @@ class RekeyTest {
         sql("DROP TRIGGER refuse");
         SqliteVault retried = new SqliteVault(file(), kdf, RANDOM);
         try (Secret master = master(OLD)) {
-            retried.unlock(master);
+            retried.unlockVault(master);
         }
         assertEquals(5, userVersion());
         assertEquals(fixture.expected(), passwords(retried));
@@ -238,12 +238,12 @@ class RekeyTest {
         }
         Entry entry = created.add(new EntryDraft("a.example", "", "", ""), PasswordPolicy.DEFAULT);
         String password = text(created.password(entry.id()));
-        created.lock();
+        created.lockVault();
         sql("PRAGMA user_version = 4");
 
         SqliteVault vault = new SqliteVault(file(), kdf, RANDOM);
         try (Secret master = master(OLD)) {
-            vault.unlock(master);
+            vault.unlockVault(master);
         }
         assertEquals(5, userVersion());
         assertEquals(password, text(vault.password(entry.id())));

@@ -361,6 +361,30 @@ export class MockVault {
     return source.kind === "STORED" ? source.password : derive(this.seedSecret, source.token, source.policy);
   }
 
+  /** Checks the master of the unlocked vault (re-authentication before an export): 401 WRONG_MASTER. */
+  verifyMaster(master: string): void {
+    this.requireUnlocked();
+    this.checkCredentials(master, null);
+  }
+
+  /** Every entry with its current password as Bitwarden CSV, like the server (token in "fields"). */
+  exportCsv(): string {
+    this.requireUnlocked();
+    const quote = (v: string) => `"${v.replaceAll('"', '""')}"`;
+    const header = "folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp";
+    const rows = [...this.entries.values()].map((e) => {
+      const password = e.current.kind === "STORED" ? e.current.password : derive(this.seedSecret, e.current.token, e.current.policy);
+      const fields = e.current.kind === "GENERATED" ? `hatchlock-token: ${e.current.token}` : "";
+      return ["", "", "login", e.site, e.notes, fields, "0", e.url, e.username, password, ""].map(quote).join(",");
+    });
+    return [header, ...rows].map((line) => `${line}\r\n`).join("");
+  }
+
+  /** Number of entries (for X-Export-Entries). */
+  size(): number {
+    return this.entries.size;
+  }
+
   /** CSV preview (no passwords) or import (all rows at once, after validating the whole file). */
   csv(bytes: Uint8Array, mode: "preview" | "import", duplicates: DuplicateMode) {
     this.requireUnlocked();
@@ -389,7 +413,13 @@ export class MockVault {
       this.store({ site: row.site, url: row.url, username: row.username, notes: row.notes }, { kind: "STORED", password: row.password });
       imported++;
     }
-    return { imported, duplicatesSkipped: duplicates === "skip" ? dupCount : 0, skipped: parsed.skipped, warnings: parsed.warnings };
+    return {
+      imported,
+      duplicatesSkipped: duplicates === "skip" ? dupCount : 0,
+      skipped: parsed.skipped,
+      warnings: parsed.warnings,
+      generated: 0, // the mock keeps every imported password as a saved one
+    };
   }
 }
 

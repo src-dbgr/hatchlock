@@ -88,13 +88,13 @@ class SqliteVaultTest {
         assertEquals(State.UNLOCKED, vault.state());
         assertEquals(KdfParameters.DEFAULT, vault.kdfParameters());
 
-        vault.lock();
+        vault.lockVault();
         assertEquals(State.LOCKED, vault.state());
-        vault.lock(); // idempotent
+        vault.lockVault(); // idempotent
         assertEquals(State.LOCKED, vault.state());
 
         try (Secret master = master(MASTER)) {
-            vault.unlock(master);
+            vault.unlockVault(master);
         }
         assertEquals(State.UNLOCKED, vault.state());
     }
@@ -102,9 +102,9 @@ class SqliteVaultTest {
     @Test
     void wrongMasterIsRejectedAndVaultStaysLocked() {
         SqliteVault vault = createdVault();
-        vault.lock();
+        vault.lockVault();
         try (Secret wrong = master("correct horse battery stapler")) {
-            assertThrows(WrongMasterException.class, () -> vault.unlock(wrong));
+            assertThrows(WrongMasterException.class, () -> vault.unlockVault(wrong));
         }
         assertEquals(State.LOCKED, vault.state());
         assertThrows(IllegalStateException.class, vault::entries);
@@ -115,7 +115,7 @@ class SqliteVaultTest {
         SqliteVault vault = createdVault();
         Entry entry = vault.add(draft("example.org", "alice"), POLICY);
         try (Secret wrong = master("not the master at all")) {
-            assertThrows(WrongMasterException.class, () -> vault.unlock(wrong));
+            assertThrows(WrongMasterException.class, () -> vault.unlockVault(wrong));
         }
         assertEquals(State.UNLOCKED, vault.state());
         assertEquals(List.of(entry), vault.entries());
@@ -126,12 +126,12 @@ class SqliteVaultTest {
         SqliteVault uninitialized = newVault();
         assertThrows(IllegalStateException.class, uninitialized::entries);
         try (Secret master = master(MASTER)) {
-            assertThrows(IllegalStateException.class, () -> uninitialized.unlock(master));
+            assertThrows(IllegalStateException.class, () -> uninitialized.unlockVault(master));
         }
 
         SqliteVault vault = createdVault();
         Entry entry = vault.add(draft("example.org", "alice"), POLICY);
-        vault.lock();
+        vault.lockVault();
         UUID id = entry.id();
         assertThrows(IllegalStateException.class, vault::entries);
         assertThrows(IllegalStateException.class, () -> vault.add(draft("a.org", ""), POLICY));
@@ -176,7 +176,7 @@ class SqliteVaultTest {
         assertEquals(State.LOCKED, reopened.state());
         assertEquals(KdfParameters.DEFAULT, reopened.kdfParameters());
         try (Secret master = master(MASTER)) {
-            reopened.unlock(master);
+            reopened.unlockVault(master);
         }
         assertEquals(before, reopened.entries());
         try (Password p = reopened.password(first.id())) {
@@ -346,9 +346,9 @@ class SqliteVaultTest {
         vault.importToken(draft("sibling.org", ""), sibling);
 
         // after lock and unlock: the master is not kept, the keyring still has the key
-        vault.lock();
+        vault.lockVault();
         try (Secret master = master(MASTER)) {
-            vault.unlock(master);
+            vault.unlockVault(master);
         }
         try (Secret master = master(MASTER)) {
             for (Secret secret : vault.secretsForTest()) {
@@ -379,9 +379,9 @@ class SqliteVaultTest {
             vault.rotate(imported.id(), POLICY);
         }
         assertEquals(withKey - Keyring.ENTRY_LENGTH, keyring().length, "the key left with the last foreign token");
-        vault.lock();
+        vault.lockVault();
         try (Secret master = master(MASTER)) {
-            vault.unlock(master);
+            vault.unlockVault(master);
         }
         assertEquals(1, vault.entries().size());
     }
@@ -422,10 +422,10 @@ class SqliteVaultTest {
         }
 
         // everything survives a new instance
-        vault.lock();
+        vault.lockVault();
         SqliteVault reopened = newVault();
         try (Secret master = master(MASTER)) {
-            reopened.unlock(master);
+            reopened.unlockVault(master);
         }
         assertEquals(List.of(rotated), reopened.entries());
         try (Password current = reopened.password(stored.id()); Password previous = reopened.previousPassword(stored.id(), 0);
@@ -504,6 +504,46 @@ class SqliteVaultTest {
     }
 
     @Test
+    void importAllRestoresAGeneratedEntryOnlyIfItsTokenDerivesTheSamePassword() throws Exception {
+        SqliteVault vault = createdVault();
+        Entry original = vault.add(draft("github.com", "alice"), POLICY);
+        char[] password;
+        try (Password current = vault.password(original.id())) {
+            password = current.characters().clone();
+        }
+        Token foreign = foreignToken(); // no key in this vault
+        List<ImportItem> items = List.of(
+                new ImportItem(draft("restored.org", ""), password.clone(), 2, original.token()),
+                new ImportItem(draft("changed.org", ""), "another password".toCharArray(), 3, original.token()),
+                new ImportItem(draft("foreign.org", ""), password.clone(), 4, foreign),
+                new ImportItem(draft("plain.org", ""), password.clone(), 5));
+        List<Entry> imported = vault.importAll(items);
+        assertEquals(List.of(Entry.Kind.GENERATED, Entry.Kind.STORED, Entry.Kind.STORED, Entry.Kind.STORED),
+                imported.stream().map(Entry::kind).toList());
+        assertEquals(original.token(), imported.getFirst().token());
+        try (Password restored = vault.password(imported.get(0).id());
+             Password changed = vault.password(imported.get(1).id())) {
+            assertTrue(restored.matches(password));
+            assertTrue(changed.matches("another password".toCharArray()), "the password is never changed");
+        }
+
+        vault.lockVault();
+        vault.unlockVault(master(MASTER)); // the manifest covers the new entries
+        assertEquals(5, vault.entries().size());
+    }
+
+    @Test
+    void verifyMasterChecksThePassphraseOfTheUnlockedVault() throws Exception {
+        SqliteVault vault = createdVault();
+        try (Secret right = master(MASTER); Secret wrong = master("not the master at all")) {
+            vault.verifyMaster(right);
+            assertThrows(WrongMasterException.class, () -> vault.verifyMaster(wrong));
+            vault.lockVault();
+            assertThrows(IllegalStateException.class, () -> vault.verifyMaster(right));
+        }
+    }
+
+    @Test
     void duplicatesOfUsesTheImportRule() {
         SqliteVault vault = createdVault();
         Entry existing = vault.add(new EntryDraft("GitHub.com", "", "Alice", ""), POLICY);
@@ -563,9 +603,9 @@ class SqliteVaultTest {
         try (Password password = vault.password(imported.get(7).id())) {
             assertTrue(password.matches("password-7".toCharArray()));
         }
-        vault.lock();
+        vault.lockVault();
         try (Secret master = master(MASTER)) {
-            vault.unlock(master);
+            vault.unlockVault(master);
         }
         assertEquals(50, vault.entries().size());
     }
@@ -585,9 +625,9 @@ class SqliteVaultTest {
         assertEquals(1, vault.entries().size(), "memory unchanged");
         assertEquals(0, count("secrets"));
         assertEquals(1, count("entries"));
-        vault.lock();
+        vault.lockVault();
         try (Secret master = master(MASTER)) {
-            vault.unlock(master); // the manifest still matches
+            vault.unlockVault(master); // the manifest still matches
         }
         assertEquals(1, vault.entries().size());
     }
@@ -607,7 +647,7 @@ class SqliteVaultTest {
             vault.importAll(List.of(item));
         }
         vault.rotate(stored.id(), POLICY);
-        vault.lock();
+        vault.lockVault();
 
         byte[] raw = Files.readAllBytes(file());
         for (String needle : List.of("very-unique-site-name", "very-unique-url", "very-unique-user-name",
@@ -644,7 +684,7 @@ class SqliteVaultTest {
         SqliteVault vault = createdVault();
         Entry first = vault.add(draft("example.org", "alice"), POLICY);
         Entry second = vault.add(draft("other.org", "bob"), POLICY);
-        vault.lock();
+        vault.lockVault();
 
         // swap the two records: each is authentic, but bound to the other id
         try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + file())) {
@@ -654,7 +694,7 @@ class SqliteVaultTest {
             setRecord(connection, second.id(), a);
         }
         try (Secret master = master(MASTER)) {
-            assertThrows(VaultCorruptedException.class, () -> vault.unlock(master));
+            assertThrows(VaultCorruptedException.class, () -> vault.unlockVault(master));
         }
         assertEquals(State.LOCKED, vault.state());
         assertTrue(vault.secretsForTest().isEmpty());
@@ -662,7 +702,7 @@ class SqliteVaultTest {
 
     @Test
     void manipulatedKdfParametersAreRejected() throws Exception {
-        createdVault().lock();
+        createdVault().lockVault();
         try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + file());
              PreparedStatement update = connection.prepareStatement("UPDATE vault SET kdf_memory_kib = ? WHERE id = 1")) {
             update.setInt(1, 1024);
@@ -693,7 +733,7 @@ class SqliteVaultTest {
             assertFalse(allZero(bytes));
         }
 
-        vault.lock();
+        vault.lockVault();
 
         for (byte[] bytes : raw) {
             assertTrue(allZero(bytes), "key material is wiped");
@@ -723,9 +763,9 @@ class SqliteVaultTest {
             pool.shutdown();
         }
         assertEquals(40, vault.entries().size());
-        vault.lock();
+        vault.lockVault();
         try (Secret master = master(MASTER)) {
-            vault.unlock(master);
+            vault.unlockVault(master);
         }
         assertEquals(40, vault.entries().size());
     }
@@ -743,7 +783,7 @@ class SqliteVaultTest {
 
     private void assertUnlockFailsAsCorrupted(SqliteVault vault) {
         try (Secret master = master(MASTER)) {
-            assertThrows(VaultCorruptedException.class, () -> vault.unlock(master));
+            assertThrows(VaultCorruptedException.class, () -> vault.unlockVault(master));
         }
         assertEquals(State.LOCKED, vault.state());
         assertTrue(vault.secretsForTest().isEmpty(), "all keys wiped");
@@ -751,7 +791,7 @@ class SqliteVaultTest {
         // also a fresh instance refuses
         try (Secret master = master(MASTER)) {
             SqliteVault reopened = newVault();
-            assertThrows(VaultCorruptedException.class, () -> reopened.unlock(master));
+            assertThrows(VaultCorruptedException.class, () -> reopened.unlockVault(master));
             assertEquals(State.LOCKED, reopened.state());
         }
     }
@@ -770,7 +810,7 @@ class SqliteVaultTest {
             old = record(connection, entry.id());
         }
         vault.rotate(entry.id(), POLICY);
-        vault.lock();
+        vault.lockVault();
         try (Connection connection = database(file())) {
             setRecord(connection, entry.id(), old);
         }
@@ -783,7 +823,7 @@ class SqliteVaultTest {
         Entry entry = vault.add(draft("example.org", "alice"), POLICY);
         byte[] oldManifest = manifest();
         vault.rotate(entry.id(), POLICY);
-        vault.lock();
+        vault.lockVault();
         setManifest(oldManifest);
         assertUnlockFailsAsCorrupted(vault);
     }
@@ -793,7 +833,7 @@ class SqliteVaultTest {
         SqliteVault vault = createdVault();
         Entry entry = vault.add(draft("example.org", "alice"), POLICY);
         vault.add(draft("other.org", "bob"), POLICY);
-        vault.lock();
+        vault.lockVault();
         try (Connection connection = database(file());
              PreparedStatement delete = connection.prepareStatement("DELETE FROM entries WHERE id = ?")) {
             delete.setString(1, entry.id().toString());
@@ -806,7 +846,7 @@ class SqliteVaultTest {
     void insertedForeignRowIsDetected() throws Exception {
         SqliteVault vault = createdVault();
         Entry entry = vault.add(draft("example.org", "alice"), POLICY);
-        vault.lock();
+        vault.lockVault();
         try (Connection connection = database(file())) {
             insertRow(connection, UUID.randomUUID().toString(), record(connection, entry.id()));
         }
@@ -824,7 +864,7 @@ class SqliteVaultTest {
 
         SqliteVault vault = createdVault();
         vault.add(draft("example.org", "alice"), POLICY);
-        vault.lock();
+        vault.lockVault();
         byte[] foreignRecord;
         try (Connection connection = database(otherFile)) {
             foreignRecord = record(connection, foreign.id());
@@ -839,7 +879,7 @@ class SqliteVaultTest {
     void tamperedManifestIsDetected() throws Exception {
         SqliteVault vault = createdVault();
         vault.add(draft("example.org", "alice"), POLICY);
-        vault.lock();
+        vault.lockVault();
         byte[] manifest = manifest();
         manifest[manifest.length / 2] ^= 1;
         setManifest(manifest);
@@ -861,14 +901,14 @@ class SqliteVaultTest {
 
         SqliteVault reopened = newVault();
         try (Secret master = master(MASTER)) {
-            reopened.unlock(master);
+            reopened.unlockVault(master);
         }
         assertEquals(before, reopened.entries());
         assertEquals(6, reopened.generationForTest());
         reopened.delete(second.id());
-        reopened.lock();
+        reopened.lockVault();
         try (Secret master = master(MASTER)) {
-            reopened.unlock(master);
+            reopened.unlockVault(master);
         }
         assertEquals(7, reopened.generationForTest());
         assertEquals(1, reopened.entries().size());
@@ -876,10 +916,10 @@ class SqliteVaultTest {
 
     @Test
     void emptyVaultUnlocksWithInitialManifest() throws WrongMasterException {
-        createdVault().lock();
+        createdVault().lockVault();
         SqliteVault vault = newVault();
         try (Secret master = master(MASTER)) {
-            vault.unlock(master);
+            vault.unlockVault(master);
         }
         assertEquals(0, vault.generationForTest());
         assertTrue(vault.entries().isEmpty());

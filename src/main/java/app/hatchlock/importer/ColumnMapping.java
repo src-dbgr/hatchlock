@@ -13,7 +13,14 @@ package app.hatchlock.importer;
  * @param type         item type (Bitwarden); rows whose type is not {@code login} are skipped
  * @param archived     archived flag (1Password); archived items are skipped
  * @param multipleUrls whether the URL column may hold several comma-separated URLs (Bitwarden)
+ * @param fields       custom fields, {@code name: value} per line (Bitwarden); only the Hatchlock
+ *                     token ({@link CsvExport#TOKEN_FIELD}) is read from it
  */
 record ColumnMapping(String format, int site, int url, int username, int password, int notes,
-                     int totp, int type, int archived, boolean multipleUrls) {
+                     int totp, int type, int archived, boolean multipleUrls, int fields) {
+
+    ColumnMapping(String format, int site, int url, int username, int password, int notes,
+                  int totp, int type, int archived, boolean multipleUrls) {
+        this(format, site, url, username, password, notes, totp, type, archived, multipleUrls, -1);
+    }
 }

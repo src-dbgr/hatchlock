@@ -122,11 +122,14 @@ forget it, the vault cannot be opened.
   (`hatch passphrase --words 8` gives 8 words, 103.4 bits). Change a word or
   ask for another one if you like; then **write it down** and keep the paper
   somewhere safe until you know it by heart.
-- **Or type your own:** the browser rates it while you type (Very weak to
-  Very strong), with hints and a rough estimate of how many guesses it would
-  take. The estimate is computed in the page; nothing is sent anywhere. The
-  app does not accept *Very weak*, *Weak* or *Fair* passphrases and warns at
-  *Strong*; only *Very strong* passes without a warning. The command line
+- **Or type your own:** the browser rates it while you type (*Too weak*,
+  *Fair*, *Strong*, *Very strong*), with hints, for the attack that matters:
+  someone with a copy of your vault file trying guesses, each one costing a
+  full Argon2id run. The estimate is computed in the page; nothing is sent
+  anywhere. The app does not accept
+  *Too weak* passphrases (fewer than about 10^8 guesses) and warns at *Fair*
+  (up to 10^12); *Strong* (from 10^12) and *Very strong* (from 10^16) pass
+  without a warning. A suggested passphrase is *Very strong*. The command line
   only requires the minimum of 12 characters (and so does the web app in the
   rare case that the strength checker cannot be loaded).
 - **With a key file** (see below) a stolen vault file alone is useless, so
@@ -135,7 +138,7 @@ forget it, the vault cannot be opened.
 
 **2. Move your accounts in.**
 - **From another password manager:** export a CSV there and choose
-  *Import → Import from CSV…*. Bitwarden, 1Password, Chrome/Edge/Brave and
+  *Import / Export → Import from CSV…*. Bitwarden, 1Password, Chrome/Edge/Brave and
   Firefox exports are recognised; you see a preview before anything is saved.
   Afterwards delete the CSV, because it contains your passwords in plain text.
 - **By hand:** *New entry*, either with a new generated password (then change
@@ -170,7 +173,7 @@ symbols). The app shows the resulting strength and warns below 128 bits.
 | **New password** | A new generated password; a saved password becomes a generated one. The last five previous passwords stay available. |
 | **Change password** | For saved entries: type in a new existing password. |
 | **Edit / Delete** | Changes site, username, URL and notes, or removes the entry. |
-| **Import** | From a CSV export of another password manager, or an `spm1:` token. |
+| **Import / Export** | Import a CSV export of another password manager, an encrypted Hatchlock export (`.age`) or an `spm1:` token. *Export…* downloads all entries with their passwords, encrypted with a passphrase (recommended) or as plain CSV; it asks for the master passphrase again. |
 | **Security** | Change the master passphrase; add, replace or remove the key file (each asks for the master passphrase). No password changes. |
 | **Vault ▾** | Switch vaults or create a new one. *Manage vaults…* renames, backs up or deletes (moves to the trash) a vault. |
 | **Lock / Quit** | Lock wipes all keys from memory. Quit also stops the app. |
@@ -189,13 +192,14 @@ hatch get github                            # show the password (masked; --show 
 hatch get github --copy                     # copy it; the clipboard is cleared after 20 s
 hatch rotate github                         # new password; the old one: hatch get github --previous 1
 hatch import-csv export.csv --dry-run       # preview an import from another manager
+hatch export backup.csv.age                 # all entries, encrypted with a passphrase you choose
 hatch master                                # change the master passphrase
 hatch passphrase                            # suggest a master passphrase (6 random words; --words 5 to 10)
 ```
 
 Every command asks for the master passphrase once and locks the vault when it
 is done. `hatch --help` lists all commands, including key files (`hatch keyfile`),
-several vaults (`hatch vaults`) and the export (`hatch export-csv`);
+several vaults (`hatch vaults`) and the export (`hatch export`, `hatch export --plain`);
 `hatch <command> --help` shows the details of one, `hatch --version` the version.
 An option a command does not use is an error, not ignored.
 
@@ -275,10 +279,41 @@ file `<name>.db` in `~/.hatchlock/`; the first one is called `vault`.
 - **Several computers:** copying the file works, but keep **one copy as the
   main one** and copy it only while the app is closed. Changes made on two
   computers cannot be merged; the copy you write last wins.
-- **Leaving Hatchlock:** `hatch export-csv <file>` writes all entries with their
-  passwords in plain text, in Bitwarden's CSV format. The file is readable only
-  by you. Import it elsewhere, then delete it. It is meant for password
-  managers, not for opening in a spreadsheet.
+- **Export:** *Import / Export → Export…* in the browser, or `hatch export <file>`,
+  writes all entries with their current passwords (generated ones included) as a
+  CSV file in Bitwarden's format. It asks for the master passphrase again.
+  - **Encrypted (default, recommended):** the CSV is encrypted with an export
+    passphrase you choose (at least 12 characters; the browser applies the same
+    strength check as for the master passphrase), in the open
+    [age](https://age-encryption.org) file format (`.csv.age`). Better use a
+    passphrase other than your master passphrase, since you may have to share it
+    or keep it with the file. Import it again with *Import from CSV…* or
+    `hatch import-csv <file>`, or decrypt it anywhere with the official `age`
+    tool, without Hatchlock:
+
+    ```sh
+    age -d hatchlock-vault-2026-12-05.csv.age > export.csv   # asks for the export passphrase
+    ```
+
+    Files that you encrypt yourself with `age -p` import as well (up to age's
+    work factor 2^20; age uses 2^18 by default).
+  - **Plain CSV** (`hatch export <file> --plain`, the same as the older
+    `hatch export-csv <file>`): for leaving Hatchlock. Bitwarden, 1Password,
+    Proton Pass and others import it. Anyone who gets the file sees all
+    passwords, so you type the vault name to confirm; import it where you need
+    it, then delete it. It is meant for password managers, not for opening in a
+    spreadsheet.
+
+  Files are written readable only by you and never overwrite an existing file.
+  Previous passwords are not exported: Bitwarden's CSV format has no place for
+  them. A generated entry carries its token in a Bitwarden custom field
+  (`hatchlock-token`). On import, such an entry becomes a generated entry again
+  only if the vault has the token's key (the vault that exported it derives it
+  from its own data key; another vault has it only in its keyring, from an
+  earlier import of a token with the same salt and parameters) and the token
+  derives exactly the exported password; otherwise its
+  password is kept as a saved password. In practice: generated again in the
+  same vault (for example after deleting entries), saved in any other vault.
 
 ## Without a vault: `hatch token`
 
@@ -329,12 +364,15 @@ The reasoning behind every choice is in **[DESIGN.md](DESIGN.md)**.
 | Someone tampers with the vault file | Each record is authenticated, and a manifest detects modified, rolled-back or deleted records. |
 | A malicious website while the app runs | The app listens only on `127.0.0.1`, needs a secret session token, checks `Host` and `Origin`, and uses a strict CSP. |
 | Secrets lingering in memory | Secrets are never Java `String`s and are wiped after use. A non-moving garbage collector never copies them, and heap and core dumps are blocked. |
-| Future quantum computers | There is no public-key cryptography, nothing that Shor's algorithm breaks. Every random key keeps at least 128 bits against Grover's algorithm; keys derived from the master passphrase keep about half of its bits against Grover, and each guess still costs a full Argon2id run (see [Post-quantum status](#post-quantum-status)). |
+| Future quantum computers | There is no public-key cryptography, nothing that Shor's algorithm breaks. Every random key of the vault keeps at least 128 bits against Grover's algorithm (an encrypted export's 128-bit file key keeps about 64, as in the age format); keys derived from the master passphrase keep about half of its bits against Grover, and each guess still costs a full Argon2id run (see [Post-quantum status](#post-quantum-status)). |
 
 **Limits** (details in DESIGN.md and SECURITY.md):
 
 - **A weak master passphrase falls** if someone steals the vault file and you
   use no key file. Argon2id only makes each guess expensive.
+- **An encrypted export is only as strong as its export passphrase:** whoever
+  has the file can guess it offline (each guess costs scrypt with 1 GiB). A key
+  file does not protect exports.
 - **Changing the master passphrase does not protect old copies** of the vault
   file: they still open with the old passphrase. Delete old backups if the
   old passphrase may be known.
@@ -381,11 +419,12 @@ installers in CI. See [CONTRIBUTING.md](CONTRIBUTING.md) and
 
 ```
 src/main/java/app/hatchlock/
-├── crypto/      Argon2id, HKDF, HMAC, key file, secret handling
+├── crypto/      Argon2id, scrypt, HKDF, HMAC, key file, secret handling
 ├── password/    character classes, policy with exact entropy, uniform encoding
 ├── token/       token model and versioned text format
 ├── vault/       encrypted SQLite vault: data key, records, manifest, vaults, file lock
 ├── importer/    CSV import (Bitwarden, 1Password, Chrome, Firefox) and export
+├── age/         age v1 file format (passphrase/scrypt only) for encrypted exports
 ├── web/         local HTTP server: request guard, API, static files
 ├── cli/         hatch commands and token mode
 └── legacy/      read-only support for the very first token format

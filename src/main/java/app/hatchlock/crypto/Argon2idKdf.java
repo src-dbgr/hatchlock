@@ -28,13 +28,31 @@ public final class Argon2idKdf implements KeyDerivationFunction {
      * Recycles the 1 KiB memory blocks across runs, so repeated derivations (e.g. unlocking
      * the vault several times) reuse the same memory instead of allocating it again. This
      * matters with the non-moving, non-collecting Epsilon GC (see {@code HardenedJvm}).
-     * BouncyCastle zeroises every block before returning it to the pool.
+     * BouncyCastle zeroises every block before returning it to the pool. The pool is the one
+     * of the process, shared with scrypt ({@link KdfMemory}); a run holds its lock throughout,
+     * so no two runs of either function use the memory at the same time.
      */
-    private final Argon2BytesGenerator.BlockPool blockPool = new Argon2BytesGenerator.FixedBlockPool(
-            Argon2BytesGenerator.getBlockCount(KdfParameters.MAX_MEMORY_KIB, KdfParameters.MAX_PARALLELISM));
+    private final KdfMemory blockPool;
+
+    public Argon2idKdf() {
+        this(KdfMemory.SHARED);
+    }
+
+    Argon2idKdf(KdfMemory blockPool) {
+        this.blockPool = blockPool;
+    }
 
     @Override
     public Secret deriveKey(Secret passphrase, byte[] salt, KdfParameters parameters) {
+        blockPool.lock();
+        try {
+            return derive(passphrase, salt, parameters);
+        } finally {
+            blockPool.unlock();
+        }
+    }
+
+    private Secret derive(Secret passphrase, byte[] salt, KdfParameters parameters) {
         Argon2Parameters argon2 = new Argon2Parameters.Builder(Argon2Parameters.ARGON2_id)
                 .withVersion(Argon2Parameters.ARGON2_VERSION_13)
                 .withSalt(salt)

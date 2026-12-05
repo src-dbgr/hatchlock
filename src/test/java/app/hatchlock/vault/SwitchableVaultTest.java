@@ -79,13 +79,13 @@ class SwitchableVaultTest {
 
             vaults.open("vault");
             assertEquals(VaultService.State.LOCKED, vaults.state(), "a vault opened by switching is locked");
-            assertThrows(WrongMasterException.class, () -> vaults.unlock(master("work passphrase!")), "own master per vault");
-            vaults.unlock(master("private passphrase"));
+            assertThrows(WrongMasterException.class, () -> vaults.unlockVault(master("work passphrase!")), "own master per vault");
+            vaults.unlockVault(master("private passphrase"));
             assertEquals("bank.example", vaults.entries().getFirst().draft().site());
 
             vaults.open("work");
             assertEquals(VaultService.State.LOCKED, vaults.state(), "switching away locked the private vault");
-            vaults.unlock(master("work passphrase!"));
+            vaults.unlockVault(master("work passphrase!"));
             assertEquals("jira.example", vaults.entries().getFirst().draft().site());
         }
     }

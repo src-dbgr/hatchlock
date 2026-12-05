@@ -106,6 +106,11 @@ public final class WebServer implements AutoCloseable {
         server.setExecutor(executor);
     }
 
+    /** For tests: encrypted exports with a lower scrypt work factor (fast, little memory). */
+    void exportWorkFactor(int logN) {
+        api.exportWorkFactor(logN);
+    }
+
     /**
      * @param preloadedKeyFile key file given at start (--keyfile), used when a request brings none; may be null
      */
@@ -235,7 +240,7 @@ public final class WebServer implements AutoCloseable {
     void lockIfIdle() {
         long idleNanos = nanoClock.getAsLong() - lastActivityNanos;
         if (idleNanos > TimeUnit.SECONDS.toNanos(idleLockSeconds) && vault.state() == VaultService.State.UNLOCKED) {
-            vault.lock();
+            vault.lockVault();
         }
     }
 
@@ -263,7 +268,7 @@ public final class WebServer implements AutoCloseable {
         // Several worker threads and the scheduler check at the same time: one of them stops.
         if (!shuttingDown && memoryBudgetExceeded.getAsBoolean() && memoryBudgetReached.compareAndSet(false, true)) {
             shuttingDown = true; // first: from now on no request is served, also while the vault is being locked
-            vault.lock();
+            vault.lockVault();
             System.err.println("Memory budget reached: vault locked, shutting down. Please restart the app.");
             shutdownSoon();
         }
@@ -290,7 +295,7 @@ public final class WebServer implements AutoCloseable {
     public void close() {
         shuttingDown = true;
         try {
-            vault.lock();
+            vault.lockVault();
         } finally {
             server.stop(0);
             executor.shutdownNow();

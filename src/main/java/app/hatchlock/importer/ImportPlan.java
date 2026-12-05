@@ -114,10 +114,12 @@ public final class ImportPlan implements AutoCloseable {
         try {
             for (ImportedLogin login : result.logins()) {
                 EntryDraft draft = new EntryDraft(login.site(), login.url(), login.username(), login.notes());
-                items.add(new ImportItem(draft, Arrays.copyOf(login.password(), login.password().length), login.line()));
+                items.add(new ImportItem(draft, Arrays.copyOf(login.password(), login.password().length), login.line(),
+                        login.token()));
             }
             ImportOutcome outcome = items.isEmpty() ? new ImportOutcome(List.of(), 0) : vault.importAll(items, mode);
-            return new ImportReport(outcome.imported().size(), outcome.duplicatesSkipped(), skipped(), warnings());
+            int generated = (int) outcome.imported().stream().filter(entry -> entry.kind() == Entry.Kind.GENERATED).count();
+            return new ImportReport(outcome.imported().size(), outcome.duplicatesSkipped(), skipped(), warnings(), generated);
         } finally {
             items.forEach(ImportItem::close);
         }

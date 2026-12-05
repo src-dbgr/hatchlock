@@ -28,7 +28,10 @@ frontend (static files) and this JSON API under `/api`.
   Other requests get `403`.
 - **No CORS.** The server never sends CORS headers. `OPTIONS` returns `403`.
 - **Body limit.** Request bodies are limited to 64 KiB; larger bodies get
-  `413`. Only the CSV import accepts up to 5 MiB. Whenever the server answers
+  `413`. Only the CSV import accepts up to 5 MiB, and the import of an
+  encrypted export 5 MiB + 128 KiB for the age header and tags, plus the
+  frame (`POST /api/import/age`); a file within that limit whose content is
+  larger than 5 MiB gets `400 AGE_TOO_LARGE`. Whenever the server answers
   without reading the whole request body (`413`, `415`, early `4xx`), it sends
   `Connection: close` and closes the connection, so a keep-alive client never
   sends its next request into the unread rest of the old body. For a request
@@ -36,7 +39,8 @@ frontend (static files) and this JSON API under `/api`.
   2 s), so the client receives the answer instead of a connection reset.
   The body of a request without a valid token is never read.
 - **Content types.** JSON endpoints require `Content-Type: application/json`.
-  The passphrase endpoints require `application/octet-stream`. Anything else
+  The passphrase endpoints (secret frames, the CSV import, the export) require
+  `application/octet-stream`. Anything else
   gets `415`.
 - **Slow clients.** A request whose line and headers are not complete within
   10 s is disconnected. At most 32 connections and 50 headers per request are
@@ -84,7 +88,7 @@ of the message.
 | Status | Meaning |
 |---|---|
 | 400 | invalid input (message says what) |
-| 401 | wrong master passphrase (`WRONG_MASTER`) or wrong key file (`WRONG_KEY_FILE`) |
+| 401 | wrong master passphrase (`WRONG_MASTER`), wrong key file (`WRONG_KEY_FILE`) or wrong passphrase of an encrypted export (`WRONG_EXPORT_PASSPHRASE`) |
 | 403 | missing/invalid token, Host or Origin |
 | 404 | entry or previous password not found, unknown path |
 | 405 | method not allowed for this path |
@@ -99,6 +103,9 @@ of the message.
 Reasons: `KEY_FILE_REQUIRED` (400), `MASTER_REQUIRED` (400), `SAME_MASTER`
 (400, see `POST /api/vault/master`), `WRONG_MASTER` (401), `WRONG_KEY_FILE` (401), `NO_SUCH_VAULT` (404), `VAULT_EXISTS`,
 `VAULT_IN_USE`, `CURRENT_VAULT`, `NO_KEY_FILE`, `UNFINISHED_TRANSACTION` (409).
+Import of an encrypted export (`POST /api/import/age`): `WRONG_EXPORT_PASSPHRASE`
+(401), `NOT_AN_AGE_FILE`, `AGE_UNSUPPORTED`, `AGE_WORK_FACTOR_TOO_HIGH`,
+`AGE_DAMAGED`, `AGE_TOO_LARGE` (400); see there.
 
 `UNFINISHED_TRANSACTION`: a vault cannot be renamed or deleted because a
 transaction on it was interrupted (a non-empty `-journal` file lies next to it); the
@@ -207,8 +214,8 @@ buffers with zeros after sending.
 ### `POST /api/vault` – create the vault
 Body: unlock body (key file optional). The frontend asks for the passphrase
 twice and compares the two locally, and refuses a passphrase that its strength
-estimate rates 0, 1 or 2 (DESIGN.md §6.2) – a rule of the frontend, not of the
-server. If the user chose a key file, the
+estimate rates *Too weak*, fewer than about 10^8 guesses (DESIGN.md §6.2) – a
+rule of the frontend, not of the server. If the user chose a key file, the
 frontend gets it from `POST /api/keyfile/new` first and lets the user save it.
 → `204` (vault created and unlocked) · `400` too short / invalid key file ·
 `409` exists. Argon2id takes about 1.5 s.
@@ -393,10 +400,86 @@ counts rows that are not logins or have no password; `imported` =
 - `preview` → `200 { "format": "Bitwarden", "count": 42, "duplicates": 3,
   "skipped": 1, "warnings": ["line 7: …"], "items": [ { "site", "username", "url", "duplicate": false } ] }`.
   Contains no passwords. Nothing is stored.
-- `import` → `200 { "imported": 39, "duplicatesSkipped": 3, "skipped": 1, "warnings": [...] }`.
-  All in one transaction.
+- `import` → `200 { "imported": 39, "duplicatesSkipped": 3, "skipped": 1, "warnings": [...], "generated": 0 }`.
+  All in one transaction. `generated`: of the imported entries, those restored
+  as generated entries (below).
+
+A Bitwarden row whose `fields` column has the line
+`hatchlock-token: spm1:…` (written by the export, below) becomes a `GENERATED`
+entry with that token if the vault has the token's key (its own token, or the
+salt and parameters of an earlier import) and the token derives exactly the
+row's password; otherwise the row's password is saved (`STORED`) as for any
+other row. An unreadable token is a warning, never an error. In practice this
+restores generated entries when an export goes back into the same vault.
 → `400` unreadable CSV or unknown format (message with line number, never
 with secrets) · `413` too large · `423` locked.
+
+#### `POST /api/import/age?mode=preview` and `?mode=import` – encrypted export
+Imports a file written by `POST /api/export/age` or `hatch export`, or any CSV
+file encrypted with a passphrase by the `age` tool (`age -p`). Body: secret
+frame with two fields:
+1. the export passphrase (UTF-8, taken exactly as typed: not normalised,
+   not trimmed, as age does),
+2. the age file (binary, at most 5 MiB of content).
+
+Query, preview, response and the import itself are those of
+`POST /api/import/csv`: the server decrypts the file (scrypt, about 1.4 s),
+then treats the content as a CSV file. Nothing decrypted is kept; preview and
+import each decrypt again. Errors (`error` says what to do, never with
+content):
+- `401 WRONG_EXPORT_PASSPHRASE` – the passphrase does not open the file,
+- `400 NOT_AN_AGE_FILE` – the field is not an age file,
+- `400 AGE_UNSUPPORTED` – an age file this app does not open: ASCII armored,
+  encrypted to a key (X25519, SSH, post-quantum) instead of a passphrase,
+  another format version, or a work factor below 2^10,
+- `400 AGE_WORK_FACTOR_TOO_HIGH` – scrypt work factor above 2^20 (1 GiB),
+  which the app's fixed heap cannot run; the age tool accepts up to 2^22,
+  so such a file can be decrypted with `age -d` and imported as CSV,
+- `400 AGE_DAMAGED` – malformed, truncated or modified (header, header MAC,
+  or a payload chunk failed its check),
+- `400 AGE_TOO_LARGE` – more than 5 MiB of content,
+- `400` an empty passphrase, a malformed frame or an unreadable CSV inside,
+  `413` body too large, `423` locked.
+
+The frontend recognises the file by its first bytes (`age-encryption.org/`),
+asks for the passphrase and sends the same file and passphrase again for the
+import; it drops both when the dialog closes.
+
+### Export
+
+Both exports write every entry with its current password (generated ones
+derived) as a CSV file in Bitwarden's format (`folder,favorite,type,name,notes,
+fields,reprompt,login_uri,login_username,login_password,login_totp`; every
+field quoted, CRLF, UTF-8 without BOM). For a `GENERATED` entry `fields` holds
+`hatchlock-token: <token>`. Previous passwords are not exported. The vault
+must be unlocked, and the master passphrase is checked first (one Argon2id
+run): someone at an unlocked, unattended vault must not get every password.
+
+Response: `200` with the file as the body and the headers
+- `Content-Disposition: attachment; filename="hatchlock-<vault>-<YYYY-MM-DD>.csv.age"`
+  (or `.csv`; the frontend names its download the same way with the local date),
+- `X-Export-Entries: <n>` – the number of entries,
+- `Cache-Control: no-store` like every response.
+
+The frontend makes the download itself (`Blob` + `<a download>`) and zeroes
+the response bytes afterwards.
+
+#### `POST /api/export/age` – encrypted (recommended)
+Body: secret frame with two fields: (1) the master passphrase, (2) the export
+passphrase (UTF-8, at least 12 characters, not normalised). → `200`,
+`application/octet-stream`: an age v1 file (https://age-encryption.org/v1)
+with one scrypt stanza, work factor 2^20 (`age -d` opens it).
+· `400` export passphrase empty or shorter than 12 characters (checked before
+the master) · `401 WRONG_MASTER` · `423` locked. Takes about 3 s (Argon2id,
+then scrypt). The frontend asks for the export passphrase twice and applies the
+strength rule of a new master passphrase (DESIGN.md §6.2), and recommends a
+passphrase other than the master; the server enforces only the length.
+
+#### `POST /api/export/csv` – plain text
+Body: secret frame with one field, the master passphrase. → `200`,
+`text/csv; charset=utf-8`. · `401 WRONG_MASTER` · `423` locked. The frontend
+warns that anyone with the file sees every password and asks the user to type
+the vault name before it sends the request.
 
 ### `POST /api/entries/import` – entry for an existing `spm1:` token
 Body: `{ "site", "url", "username", "notes", "token": "spm1:…" }` → `201 Entry` · `400` invalid token
