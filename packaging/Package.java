@@ -4,9 +4,12 @@ import java.lang.reflect.Field;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.PosixFilePermission;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -133,6 +136,7 @@ public class Package {
         }
 
         Path image = appImage(input, appVersion, flags);
+        makeOwnerWritable(image);
         System.out.println("App image: " + image);
         if (options.contains("--image-only")) {
             return;
@@ -365,6 +369,33 @@ public class Package {
             throw new IllegalStateException(String.join(" ", command) + " failed:\n" + text);
         }
         return text;
+    }
+
+    /**
+     * jlink leaves the runtime's legal notices (runtime/.../legal) read-only (r--r--r--). Then
+     * {@code xattr -dr com.apple.quarantine Hatchlock.app}, which the install text offers, prints
+     * "Permission denied" for each of them although it worked on the app itself. Every other file
+     * of the image is already writable by its owner; this gives these files the same mode. Only
+     * the owner's write bit is added (no group or other bits), and links are not followed.
+     */
+    static void makeOwnerWritable(Path image) throws IOException {
+        if (!FileSystems.getDefault().supportedFileAttributeViews().contains("posix")) {
+            return; // Windows: no POSIX modes, nothing to do
+        }
+        int changed = 0;
+        try (Stream<Path> files = Files.walk(image)) {
+            for (Path file : files.toList()) {
+                if (Files.isSymbolicLink(file)) {
+                    continue;
+                }
+                Set<PosixFilePermission> mode = Files.getPosixFilePermissions(file, LinkOption.NOFOLLOW_LINKS);
+                if (mode.add(PosixFilePermission.OWNER_WRITE)) {
+                    Files.setPosixFilePermissions(file, mode);
+                    changed++;
+                }
+            }
+        }
+        System.out.println("Made " + changed + " read-only file(s) of the app image writable by their owner");
     }
 
     static void deleteRecursively(Path dir) throws IOException {

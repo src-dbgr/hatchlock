@@ -197,8 +197,11 @@ warning; `--require-msi`, which the release workflow uses, makes that an error).
 > 1. Open `hatchlock-…-macos-arm64.dmg` and drag **Hatchlock** into *Applications*.
 > 2. The app is not signed by Apple, so the first start is blocked ("Apple could not
 >    verify …"). Click *Done*, open *System Settings → Privacy & Security*, scroll down
->    and click **Open Anyway** next to "Hatchlock", then confirm. This is needed only once.
->    (Alternatively in the Terminal: `xattr -dr com.apple.quarantine "/Applications/Hatchlock.app"`.)
+>    and click **Open Anyway** next to "Hatchlock", then confirm. This is needed once for each
+>    new version. (Alternatively in the Terminal: `xattr -dr com.apple.quarantine
+>    "/Applications/Hatchlock.app"`; if it says "Operation not permitted", allow the Terminal
+>    *App Management* in *Privacy & Security*. Up to version 1.2.0 it also prints "Permission
+>    denied" for the license files of the bundled Java runtime, which is harmless.)
 > 3. Command line: the `hatch` command is
 >    `/Applications/Hatchlock.app/Contents/MacOS/hatch`. To call it as `hatch`:
 >    `sudo ln -s "/Applications/Hatchlock.app/Contents/MacOS/hatch" /usr/local/bin/hatch`

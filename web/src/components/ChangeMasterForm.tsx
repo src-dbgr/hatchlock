@@ -52,19 +52,32 @@ export function ChangeMasterForm({
 
   const reportDirty = () => onDirtyChange?.([current, first, second].some((r) => (r.current?.value ?? "") !== ""));
 
+  // Shown while typing: the new passphrase equals the current one as typed in this form (the same
+  // NFC rule as the server's SAME_MASTER). It compares the two fields with each other, never with
+  // the stored master, so it reveals nothing; the server checks again on submit.
+  const [sameAsCurrent, setSameAsCurrent] = useState(false);
+  const compareWithCurrent = () => {
+    const cur = current.current?.value ?? "";
+    const next = first.current?.value ?? "";
+    setSameAsCurrent(cur !== "" && next !== "" && next.normalize("NFC") === cur.normalize("NFC"));
+  };
+
   const update = () => {
     if (error?.field === "next") setError(null);
+    compareWithCurrent();
     reportDirty();
   };
 
   const clearAll = () => {
     if (current.current) current.current.value = "";
+    setSameAsCurrent(false);
     passphrase.clear();
     onDirtyChange?.(false);
   };
 
   const clearCurrent = () => {
     if (current.current) current.current.value = "";
+    setSameAsCurrent(false);
     reportDirty();
   };
 
@@ -141,6 +154,7 @@ export function ChangeMasterForm({
         invalid={error?.field === "current"}
         onInput={() => {
           if (error?.field === "current") setError(null);
+          compareWithCurrent();
           reportDirty();
         }}
       />
@@ -153,6 +167,11 @@ export function ChangeMasterForm({
         secondLabel="Repeat new master passphrase"
         errorId={error ? errorId : undefined}
       />
+      <div role="status" aria-live="polite">
+        {sameAsCurrent && error === null ? (
+          <p className="warning">This is your current master passphrase. Choose a different one.</p>
+        ) : null}
+      </div>
       {needsPicker ? (
         <div className="field">
           <label htmlFor={fileId}>Key file</label>
@@ -188,7 +207,7 @@ export function ChangeMasterForm({
         <button type="button" className="button" onClick={onBack} disabled={busy}>
           Back
         </button>
-        <button type="submit" className="button button-primary" disabled={busy || passphrase.suggesting}>
+        <button type="submit" className="button button-primary" disabled={busy || passphrase.suggesting || sameAsCurrent}>
           {sending ? <span className="spinner" aria-hidden="true" /> : null}
           {sending ? "Changing…" : "Change master passphrase"}
         </button>

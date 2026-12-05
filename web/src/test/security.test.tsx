@@ -96,13 +96,26 @@ describe("security dialog: the same master passphrase", () => {
     return { dialog, fill };
   }
 
-  it("is refused in the form, also when it differs only in Unicode normalisation", async () => {
+  it("is pointed out while typing and cannot be submitted, also when it differs only in Unicode normalisation", async () => {
     const mock = installMock();
     mock.server.dir.current.seed("café au lait sous la pluie", true);
-    const { fill } = await openChangeMaster();
+    const { dialog, fill } = await openChangeMaster();
     await fill("café au lait sous la pluie", "café au lait sous la pluie");
-    await waitFor(() => expect(formError()).toBe("The new master passphrase is the same as the current one."));
+    expect(within(dialog).getByText("This is your current master passphrase. Choose a different one.")).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: "Change master passphrase" })).toHaveProperty("disabled", true);
     expect(mock.callsTo("POST", "/api/vault/master")).toHaveLength(0);
+  });
+
+  it("drops the hint as soon as the new passphrase differs", async () => {
+    const mock = installMock();
+    mock.server.dir.current.seed("café au lait sous la pluie", true);
+    const { dialog } = await openChangeMaster();
+    const user = userEvent.setup();
+    await user.type(within(dialog).getByLabelText("Current master passphrase"), "café au lait sous la pluie");
+    await user.type(within(dialog).getByLabelText("New master passphrase"), "café au lait sous la pluie");
+    expect(within(dialog).queryByText("This is your current master passphrase. Choose a different one.")).toBeTruthy();
+    await user.type(within(dialog).getByLabelText("New master passphrase"), " et le vent");
+    expect(within(dialog).queryByText("This is your current master passphrase. Choose a different one.")).toBeNull();
   });
 
   it("shows the server's SAME_MASTER refusal at the new passphrase and keeps the dialog open", async () => {
