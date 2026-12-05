@@ -35,22 +35,27 @@ and carry build provenance attestations (see [docs/RELEASING.md](docs/RELEASING.
 
 ## Post-quantum cryptography
 
-**Status: Hatchlock uses no public-key cryptography, so the current move to post-quantum
-algorithms requires no change to it. Vaults, passwords and key files stay valid.**
+**Status: Hatchlock uses no public-key cryptography, so the move to post-quantum
+algorithms that began in 2026 requires no change to it. Vaults, tokens, passwords and key
+files stay valid.**
 
 ### Background
 
 In December 2026 the U.S. government (the Office of the National Cyber Director, the NSA
-and CISA) urged organizations to accelerate their move to the NIST post-quantum
-cryptography standards ([CISA](https://www.cisa.gov/news-events/news/joint-statement-recent-advances-cryptographic-and-cybersecurity-capabilities)).
+and CISA) called for a quick upgrade of digital infrastructure against advanced
+cryptographic attacks ([CISA](https://www.cisa.gov/news-events/news/joint-statement-recent-advances-cryptographic-and-cybersecurity-capabilities)).
 Amazon, Anthropic, Apple, Cloudflare, Google, Meta, Microsoft, OpenAI and Oracle backed
-the call in a [joint statement](https://www.anthropic.com/news/joint-statement-post-quantum-cryptography).
-Anthropic and OpenAI also reported [weaknesses they found](https://www.anthropic.com/news/joint-statement-cryptography)
-in some of the cryptography that protects the internet. According to them, NIST's
-post-quantum standards are not affected and there is no immediate threat to the public.
-They have not disclosed which algorithms are affected.
+this in a [joint statement](https://www.anthropic.com/news/joint-statement-post-quantum-cryptography)
+and called for moving to NIST's post-quantum cryptography standards as soon as possible.
 
-### Why Hatchlock is not affected
+Separately, Anthropic and OpenAI reported [weaknesses they found](https://www.anthropic.com/news/joint-statement-cryptography)
+in the mathematics of some of the cryptography that protects the internet. According to
+them, NIST's post-quantum standards are not affected and there is no immediate threat to
+the public. These findings are not about quantum computers, and they have not been
+disclosed. Until they are, nobody can say which algorithms they concern (see
+*What we watch*).
+
+### Why the migration does not concern Hatchlock
 
 The migration replaces **public-key cryptography**: RSA, Diffie-Hellman and elliptic
 curves (ECDH, ECDSA, Ed25519). A large quantum computer breaks these with Shor's
@@ -58,28 +63,32 @@ algorithm, and network traffic recorded today could be decrypted later ("harvest
 decrypt later").
 
 - **No public-key cryptography.** The vault, the passwords and the key file rely only on
-  symmetric primitives and hash functions with keys of 256 bits or more. The best known
-  quantum attack on them is Grover's search, which at most halves their strength in bits.
-  Every key keeps at least 128 bits against it.
-- **No secret crosses a network.** The browser reaches the app only over `127.0.0.1`.
-  There is no account, no server, no sync and no key exchange whose traffic could be
-  recorded and decrypted later.
+  symmetric primitives and hash functions. The best known quantum attack on them is
+  Grover's search, which at most halves their strength in bits. Every random key keeps at
+  least 128 bits against it. Keys derived from the master passphrase keep about half of
+  the passphrase's bits.
+- **Hatchlock sends no secret over a network.** The browser reaches the app only over
+  `127.0.0.1`. There is no account, no server and no key exchange whose traffic could be
+  recorded and decrypted later. A vault copy that you sync through a cloud service and
+  that someone records today is, decrypted later, just a stolen vault file (next point).
 - **A vault file stolen today stays protected as before.** It is protected by the key
   file (256 bits, at least 128 against Grover) or by the master passphrase. The master
   passphrase remains the weakest link, with or without quantum computers: each guess
-  still costs a full Argon2id run with 1 GiB of memory.
+  still costs a full Argon2id run, by default with 1 GiB of memory.
 
 Cryptographic inventory (details in [DESIGN.md](DESIGN.md), sections 2, 4 and 9):
 
 | Purpose | Algorithm | Against Grover |
 |---|---|---|
-| Master passphrase to key | Argon2id, 1 GiB memory, 2 passes | At most half the passphrase's strength; each guess is still a full Argon2id run |
-| Data key of a vault | 512 random bits from a NIST SP 800-90A DRBG | 256 bits |
-| Passwords and record keys | HKDF and HMAC with SHA-512, 512-bit keys | 256 bits |
+| Master passphrase to key | Argon2id, by default 1 GiB memory and 2 passes | About half the passphrase's bits in the worst case; each guess is still a full Argon2id run |
+| Data key of a vault | 512 random bits from a NIST SP 800-90A DRBG | 256 bits for the key; the DRBG itself is rated at 256-bit strength (at least 128 against Grover) |
+| Passwords of vault entries, record keys | HKDF and HMAC with SHA-512, keyed with the data key | 256 bits |
+| Passwords of `hatch token` and imported tokens | HKDF and HMAC with SHA-512, keyed with an Argon2id result | Limited by the master passphrase |
 | Encryption of vault records | Encrypt-then-MAC: HKDF-SHA-512 keystream, HMAC-SHA-512 tag (512 bits), 256-bit nonce, a fresh key per record | 256 bits |
-| Detecting tampering and rollback | SHA-512 digests in an authenticated manifest | 256 bits |
+| Detecting tampering and rollback | SHA-512 digests in an authenticated manifest | At least 128 bits |
 | Optional key file | 256 random bits | 128 bits |
 | Handing over to a running app | HMAC-SHA-256 with a 256-bit session token | 128 bits |
+| Checksums in tokens and key files | Truncated SHA-256 | No security role (they only catch typos) |
 | Reading tokens of earlier versions only | PBKDF2-HMAC-SHA-256, AES-256-GCM, SHA3-512 | Limited by the secret used back then, not by the algorithms |
 
 Generated passwords show their strength in classical bits and against Grover. The
@@ -88,20 +97,26 @@ default of 32 characters from all classes gives about 208 bits classically and a
 
 ### Outside the app
 
-Two parts of getting Hatchlock use public-key cryptography. Their migration lies with
-the services involved:
+Getting Hatchlock involves public-key cryptography in two places. Their migration lies
+with the services involved:
 
-- **Downloading a release** uses TLS between your browser and GitHub. Its protection
-  depends on the post-quantum key exchange that GitHub and your browser support.
-- **Build provenance attestations** of the release files are signed with Sigstore using
-  ECDSA. A future quantum computer could forge such signatures. It could not change
-  downloads that were verified before. The release workflow uses GitHub's attestation
-  action and receives its updates through Dependabot. The SHA-256 checksums are not
-  affected.
+- **Downloading a release** uses TLS between your browser and GitHub. A release is
+  public, so recording the traffic reveals nothing. What matters is that the file is
+  genuine, and that rests on GitHub's certificates. They are not post-quantum yet; an
+  attacker would have to break them at the time of the download.
+- **Build provenance attestations** of the release files are signed with Sigstore, whose
+  signing keys, certificates (Fulcio) and transparency log (Rekor) use elliptic-curve
+  signatures (ECDSA). A large quantum computer could forge attestations for new,
+  malicious files. It cannot change files you have already downloaded and verified. The
+  release workflow pins GitHub's attestation action, and Dependabot proposes its updates,
+  so a post-quantum Sigstore would arrive that way.
+- SHA-256 itself is not weakened in a meaningful way, but `SHA256SUMS.txt` comes from the
+  same GitHub release and is only as trustworthy as that download.
 
 ### What we watch
 
 - If the undisclosed weaknesses turn out to affect a primitive used here, we will
   publish an advisory and a fix.
-- Every token and every vault carries a format version. Algorithms can therefore be
-  replaced, with a one-time migration on unlock, as the move to vault format 5 did.
+- Every vault and every token carries a format version, so algorithms can be replaced:
+  vaults with a one-time migration on unlock, as the move to vault format 5 did; tokens
+  with a new token version next to the old one.
