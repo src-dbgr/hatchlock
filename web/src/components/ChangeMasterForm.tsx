@@ -2,9 +2,8 @@ import { useId, useRef, useState, type FormEvent } from "react";
 import { api, ApiError, UNLOCK_FAILURE_MESSAGES, unlockFailure } from "../api/client";
 import { useApp } from "../context";
 import { readKeyFileInput } from "../lib/keyFileInput";
-import { EMPTY_STATS, newPassphraseProblem, passphraseStats, type PassphraseStats } from "../lib/passphrase";
 import { keyFileName } from "./KeyFile";
-import { NewPassphraseFields } from "./NewPassphraseFields";
+import { NewPassphraseFields, useNewPassphrase } from "./NewPassphraseFields";
 import { PassphraseInput } from "./PassphraseInput";
 
 type ErrorField = "current" | "next" | "keyFile" | null;
@@ -24,18 +23,19 @@ export function ChangeMasterForm({
 }) {
   const { info, notify, handleError } = useApp();
   const current = useRef<HTMLInputElement>(null);
-  const first = useRef<HTMLInputElement>(null);
-  const second = useRef<HTMLInputElement>(null);
+  const passphrase = useNewPassphrase();
+  const { first, second } = passphrase;
   const fileInput = useRef<HTMLInputElement>(null);
-  const [stats, setStats] = useState<PassphraseStats>(EMPTY_STATS);
   const [error, setError] = useState<{ field: ErrorField; message: string } | null>(null);
   const [busy, setBusyState] = useState(false);
+  const [sending, setSending] = useState(false); // the request runs (not just the strength check)
   const [forcePicker, setForcePicker] = useState(false);
   const fileId = useId();
   const errorId = useId();
   const needsPicker = (info.keyFile.required && !info.keyFile.preloaded) || forcePicker;
   const min = info.minMasterLength;
 
+  const submitting = useRef(false);
   const setBusy = (value: boolean) => {
     setBusyState(value);
     onBusyChange(value);
@@ -50,14 +50,13 @@ export function ChangeMasterForm({
   const reportDirty = () => onDirtyChange?.([current, first, second].some((r) => (r.current?.value ?? "") !== ""));
 
   const update = () => {
-    setStats(passphraseStats(first.current?.value ?? "", second.current?.value ?? ""));
     if (error?.field === "next") setError(null);
     reportDirty();
   };
 
   const clearAll = () => {
-    for (const r of [current, first, second]) if (r.current) r.current.value = "";
-    setStats(EMPTY_STATS);
+    if (current.current) current.current.value = "";
+    passphrase.clear();
     onDirtyChange?.(false);
   };
 
@@ -68,39 +67,42 @@ export function ChangeMasterForm({
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
+    if (submitting.current) return; // no second submit while the first is checked or sent
     const cur = current.current?.value ?? "";
-    const a = first.current?.value ?? "";
-    const b = second.current?.value ?? "";
     if (cur === "") return fail("current", "Enter your current master passphrase.");
-    const problem = newPassphraseProblem(a, b, min);
-    if (problem !== null) {
-      if (problem.kind === "mismatch" && second.current) {
-        second.current.value = "";
-        setStats(passphraseStats(a, ""));
-      }
-      return fail("next", problem.message);
-    }
-    if (a === cur) return fail("next", "The new passphrase is the same as the current one.");
+    submitting.current = true;
+    setBusy(true); // before awaiting the check: the fields cannot change meanwhile
+    const stop = (field: ErrorField, message: string) => {
+      submitting.current = false;
+      setBusy(false);
+      fail(field, message);
+    };
+    const checked = await passphrase.check(min);
+    if (!checked.ok) return stop("next", checked.problem.message);
+    const next = checked.passphrase; // exactly the value that was checked is sent
+    if (next === cur) return stop("next", "The new passphrase is the same as the current one.");
 
-    setBusy(true);
     setError(null);
     let keyFile: Uint8Array | null = null;
     try {
       if (needsPicker) {
         const read = await readKeyFileInput(fileInput.current);
         if (read === "missing" || read === "invalid") {
-          setBusy(false);
-          return fail("keyFile", read === "missing" ? "Choose your key file." : "This does not look like a key file.");
+          return stop("keyFile", read === "missing" ? "Choose your key file." : "This does not look like a key file.");
         }
         keyFile = read;
       }
       // The inputs keep their values while the request runs (they are disabled), so that a
       // failure clears only the field that was wrong.
-      await api.changeMaster(keyFile, cur, a);
+      setSending(true);
+      await api.changeMaster(keyFile, cur, next);
+      submitting.current = false;
       clearAll();
       notify("Master passphrase changed. Your passwords stay the same.", "success");
       onDone();
     } catch (err) {
+      submitting.current = false;
+      setSending(false);
       setBusy(false);
       const failure = unlockFailure(err);
       if (failure === "wrongMaster") {
@@ -138,9 +140,7 @@ export function ChangeMasterForm({
         }}
       />
       <NewPassphraseFields
-        first={first}
-        second={second}
-        stats={stats}
+        model={passphrase}
         min={min}
         onInput={update}
         disabled={busy}
@@ -174,7 +174,7 @@ export function ChangeMasterForm({
           {error.message}
         </p>
       ) : null}
-      {busy ? (
+      {sending ? (
         <p className="muted small" role="status">
           Re-encrypting the vault with Argon2id – this takes a few seconds.
         </p>
@@ -183,9 +183,9 @@ export function ChangeMasterForm({
         <button type="button" className="button" onClick={onBack} disabled={busy}>
           Back
         </button>
-        <button type="submit" className="button button-primary" disabled={busy}>
-          {busy ? <span className="spinner" aria-hidden="true" /> : null}
-          {busy ? "Changing…" : "Change master passphrase"}
+        <button type="submit" className="button button-primary" disabled={busy || passphrase.suggesting}>
+          {sending ? <span className="spinner" aria-hidden="true" /> : null}
+          {sending ? "Changing…" : "Change master passphrase"}
         </button>
       </div>
     </form>

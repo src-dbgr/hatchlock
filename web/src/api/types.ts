@@ -81,6 +81,14 @@ export interface PolicyStrength {
   recommended: boolean;
 }
 
+/** POST /api/passphrase: a suggested master passphrase and its exact strength. */
+export interface PassphraseSuggestion {
+  /** Drop every reference once it is in the input fields. */
+  passphrase: string;
+  words: number;
+  bits: number;
+}
+
 export type DuplicateMode = "skip" | "add";
 
 export interface CsvPreviewItem {

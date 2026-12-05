@@ -3,6 +3,7 @@ package app.hatchlock.web;
 import app.hatchlock.crypto.KdfParameters;
 import app.hatchlock.crypto.KeyFile;
 import app.hatchlock.crypto.MasterPassphrase;
+import app.hatchlock.crypto.PassphraseGenerator;
 import app.hatchlock.crypto.Secret;
 import app.hatchlock.importer.CsvImport;
 import app.hatchlock.importer.CsvReader;
@@ -59,6 +60,7 @@ final class ApiHandler implements HttpHandler {
 
     private static final Pattern ENTRY_PATH = Pattern.compile("/api/entries/([0-9a-fA-F-]{36})(/rotate|/password)?");
     private static final Pattern HISTORY_QUERY = Pattern.compile("history=(\\d{1,2})");
+    private static final Pattern WORDS_QUERY = Pattern.compile("words=([1-9]\\d?)");
 
     private final VaultService vault;
     private final int idleLockSeconds;
@@ -267,6 +269,7 @@ final class ApiHandler implements HttpHandler {
             case "POST /api/vault/master" -> changeMaster(exchange);
             case "POST /api/policy" -> strength(exchange);
             case "POST /api/keyfile/new" -> newKeyFile(exchange);
+            case "POST /api/passphrase" -> suggestPassphrase(exchange);
             case "PUT /api/vault/keyfile" -> enableKeyFile(exchange);
             case "GET /api/vaults" -> Http.sendJson(exchange, 200, vaultList());
             case "POST /api/vaults/open" -> switchVault(exchange, false);
@@ -387,6 +390,31 @@ final class ApiHandler implements HttpHandler {
     private void newKeyFile(HttpExchange exchange) throws IOException {
         try (KeyFile keyFile = KeyFile.generate(random)) {
             Http.send(exchange, 200, "text/plain; charset=utf-8", keyFile.encode()); // the byte[] is wiped
+        }
+    }
+
+    /**
+     * A suggested master passphrase (random words, see {@link PassphraseGenerator}). Like a
+     * revealed password: raw UTF-8 in the body, never a String; the strength goes into headers.
+     * Needs no vault: the create screen uses it before the vault exists.
+     */
+    private void suggestPassphrase(HttpExchange exchange) throws IOException {
+        int words = wordCount(exchange.getRequestURI().getRawQuery());
+        char[] passphrase;
+        try {
+            passphrase = new PassphraseGenerator(random).generate(words);
+        } catch (IllegalStateException e) {
+            // a missing or damaged word list; not a vault state (the generic handler would say so)
+            Http.sendError(exchange, 500, e.getMessage());
+            return;
+        }
+        try {
+            exchange.getResponseHeaders().set("X-Passphrase-Words", Integer.toString(words));
+            exchange.getResponseHeaders().set("X-Passphrase-Bits", Double.toString(round(PassphraseGenerator.entropyBits(words))));
+            // raw bytes straight from the char[]; Http.send wipes the byte[] afterwards
+            Http.send(exchange, 200, "text/plain; charset=utf-8", Secret.encodeUtf8(passphrase));
+        } finally {
+            Arrays.fill(passphrase, '\0');
         }
     }
 
@@ -684,6 +712,20 @@ final class ApiHandler implements HttpHandler {
             throw new IllegalArgumentException("Invalid query");
         }
         return Integer.parseInt(matcher.group(1));
+    }
+
+    /** Query of POST /api/passphrase: none (the default) or {@code words=<n>}, 5 to 10. */
+    static int wordCount(String query) {
+        if (query == null || query.isEmpty()) {
+            return PassphraseGenerator.DEFAULT_WORDS;
+        }
+        Matcher matcher = WORDS_QUERY.matcher(query);
+        if (!matcher.matches()) {
+            throw new IllegalArgumentException("Invalid query: use words=<n>");
+        }
+        int words = Integer.parseInt(matcher.group(1));
+        PassphraseGenerator.requireWordCount(words);
+        return words;
     }
 
     private static double round(double bits) {

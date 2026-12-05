@@ -1,0 +1,34 @@
+Hatchlock is licensed under the GNU General Public License, version 3 (see LICENSE).
+
+It includes third-party material, listed below. The full license texts and the
+notices the packages ask to be retained are in THIRD-PARTY-LICENSES. In the jar
+these files are under META-INF/hatchlock/; the installed app has them next to
+hatchlock.jar.
+
+EFF Large Wordlist for passphrases (used by hatch passphrase and POST /api/passphrase)
+  File:    src/main/resources/app/hatchlock/crypto/eff_large_wordlist.txt
+           (in the jar: app/hatchlock/crypto/eff_large_wordlist.txt)
+  © Electronic Frontier Foundation. Used under CC BY 4.0
+  (https://creativecommons.org/licenses/by/4.0/), as EFF's copyright policy
+  offers its original material (https://www.eff.org/copyright; in 2016 the site
+  named CC BY 3.0 US).
+  Source:  https://www.eff.org/files/2016/07/18/eff_large_wordlist.txt
+  Changes: dice numbers removed; words and order unchanged.
+
+Passphrase strength estimate of the web app (in web/dist, loaded only by the
+screens that ask for a new master passphrase)
+  @zxcvbn-ts/core 4.3.0                     MIT License, https://github.com/zxcvbn-ts/zxcvbn
+                                            Copyright (c) 2012-2016 Dan Wheeler and Dropbox, Inc.
+                                            Copyright (c) 2021 @zxcvbn-ts
+  @zxcvbn-ts/language-common 4.2.0          MIT License, same repository and copyright
+  @zxcvbn-ts/language-en 4.1.2              MIT License, same repository and copyright
+  @zxcvbn-ts/dictionary-compression 3.0.1   MIT License, Copyright (c) 2024 zxcvbn-ts
+  fastest-levenshtein 1.0.16                MIT License, Copyright (c) 2020 Kasper Unn Weihe
+
+  The language packages contain data from third parties (Mark Burnett's ten
+  million passwords, public domain; the EFF passphrase word lists; OpenSubtitles
+  2024 via OPUS, ODC-BY). Their NOTICE.md files are reproduced verbatim in
+  THIRD-PARTY-LICENSES.
+
+The Java libraries in the jar (Jackson, BouncyCastle, SQLite JDBC) are not covered
+here; the license and notice files they ship are under META-INF/ in the jar.

@@ -22,8 +22,8 @@ export function passphraseStats(first: string, second: string): PassphraseStats 
 }
 
 export interface PassphraseProblem {
-  /** "mismatch": the repeat field should be cleared and focused. */
-  kind: "tooShort" | "mismatch";
+  /** "mismatch": the repeat field should be cleared and focused. "weak": zxcvbn score 0 or 1. */
+  kind: "tooShort" | "mismatch" | "weak";
   message: string;
 }
 

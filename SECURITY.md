@@ -49,7 +49,7 @@ assessment* below.
 
 ### Algorithms
 
-Details are in [DESIGN.md](DESIGN.md), sections 2, 4, 8, 9 and 10.
+Details are in [DESIGN.md](DESIGN.md), sections 2, 4, 6, 8, 9 and 10.
 
 | Purpose | Algorithm | Against Grover's algorithm |
 |---|---|---|
@@ -63,6 +63,7 @@ Details are in [DESIGN.md](DESIGN.md), sections 2, 4, 8, 9 and 10.
 | Access from the browser tab | 256-bit session token, compared in constant time | 128 bits |
 | Handing over to a running app | HMAC-SHA-256 with the session token | 128 bits |
 | Randomness for every key, salt, nonce and session token | Hash_DRBG with SHA-256 (NIST SP 800-90A), seeded by the operating system | Rated at 256-bit strength (at least 128 against Grover) |
+| Suggested master passphrases (`hatch passphrase`) | Words drawn uniformly from the EFF Large Wordlist (7776 words) with that generator | log2 7776 ≈ 12.925 bits per word (an exact count, rounded); 77.5 bits for the default 6 words, half against Grover |
 | Checksums in tokens and key files; detecting clipboard changes | SHA-256 (truncated for checksums) | No security role |
 | Reading tokens of earlier versions only | PBKDF2-HMAC-SHA-256 (210 000 iterations), AES-256-GCM for decryption only | Limited by the password the token was created with; unlike Argon2id, PBKDF2 is cheap to attack with graphics cards |
 | Undoing an obfuscation step of the old token format | SHA3-512 and Mersenne Twister (not a cryptographic generator) | No security role |

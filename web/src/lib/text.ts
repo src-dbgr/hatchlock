@@ -5,7 +5,7 @@ export function countCodePoints(value: string): number {
   return count;
 }
 
-/** Number of whitespace-separated words. */
+/** Number of words separated by whitespace or hyphens (as in a suggested passphrase). */
 export function countWords(value: string): number {
-  return value.split(/\s+/u).filter((w) => w.length > 0).length;
+  return value.split(/[\s-]+/u).filter((w) => w.length > 0).length;
 }

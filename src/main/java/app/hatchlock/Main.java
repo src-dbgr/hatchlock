@@ -4,6 +4,7 @@ import app.hatchlock.cli.Arguments;
 import app.hatchlock.cli.Commands;
 import app.hatchlock.cli.ConsoleTerminal;
 import app.hatchlock.cli.NewKeyFile;
+import app.hatchlock.cli.PassphraseSuggestion;
 import app.hatchlock.cli.TokenTool;
 import app.hatchlock.cli.VaultCli;
 import app.hatchlock.cli.VaultHint;
@@ -96,6 +97,8 @@ public final class Main {
               --vault <file>.db           a vault file somewhere else
 
             Without a vault
+              hatch passphrase            suggest a master passphrase of random words
+                --words <n>               5 to 10 words (default 6, about 77.5 bits)
               hatch token                 generate tokens, show the password of a token,
                                           read legacy tokens (interactive)
 
@@ -177,6 +180,9 @@ public final class Main {
             new TokenTool(ConsoleTerminal.create(), PasswordManager.createDefault(), new LegacyTokenReader(),
                     KdfParameters.DEFAULT).run();
             return 0;
+        }
+        if (command.equals("passphrase")) {
+            return PassphraseSuggestion.run(ConsoleTerminal.create(), Randomness.drbg(), arguments); // no vault needed
         }
         if (NewKeyFile.isRequested(arguments)) {
             return NewKeyFile.run(ConsoleTerminal.create(), Randomness.drbg(), arguments); // no vault needed

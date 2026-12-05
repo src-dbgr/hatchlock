@@ -46,5 +46,7 @@ More mock behaviour for testing:
 
 - Changing the master passphrase takes 3 s and keeps every password. Vault rename/backup/delete return
   paths under the mock directory; `busy` answers `VAULT_IN_USE`.
+- *Suggest a passphrase* (`POST /api/passphrase`) draws words from the real EFF list in
+  `src/main/resources/app/hatchlock/crypto/`, like the server. The strength meter (zxcvbn) runs in the page.
 
 After *Quit* the mock refuses all API connections until the dev server restarts.

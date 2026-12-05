@@ -10,15 +10,34 @@ interface PassphraseInputProps {
   invalid?: boolean;
   onInput?: (e: FormEvent<HTMLInputElement>) => void;
   maxLength?: number | undefined;
+  /** Shown in plain text, if the parent controls it (e.g. a suggested passphrase); else the input's own toggle. */
+  visible?: boolean | undefined;
+  onVisibleChange?: ((visible: boolean) => void) | undefined;
 }
 
 /**
  * Uncontrolled password input: the passphrase never enters React state. The parent
  * reads `inputRef.current.value` on submit and clears it right away.
  */
-export function PassphraseInput({ label, inputRef, disabled, autoFocus, describedBy, invalid, onInput, maxLength }: PassphraseInputProps) {
+export function PassphraseInput({
+  label,
+  inputRef,
+  disabled,
+  autoFocus,
+  describedBy,
+  invalid,
+  onInput,
+  maxLength,
+  visible: controlledVisible,
+  onVisibleChange,
+}: PassphraseInputProps) {
   const id = useId();
-  const [visible, setVisible] = useState(false);
+  const [ownVisible, setOwnVisible] = useState(false);
+  const visible = controlledVisible ?? ownVisible;
+  const setVisible = (update: (v: boolean) => boolean) => {
+    if (onVisibleChange) onVisibleChange(update(visible));
+    else setOwnVisible(update);
+  };
   return (
     <div className="field">
       <label htmlFor={id}>{label}</label>

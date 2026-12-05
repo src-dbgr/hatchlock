@@ -107,6 +107,26 @@ or more **randomly chosen** words, for example with dice and the
 than they look. You can change it later, but **there is no recovery:** if you
 forget it, the vault cannot be opened.
 
+- **Let the app suggest one:** *Suggest a passphrase* on the create screen
+  (and in *Security → Change master passphrase*), or `hatch passphrase` in the
+  terminal. You get six random words from the EFF Large Wordlist
+  (© Electronic Frontier Foundation, CC BY 4.0, see NOTICE), such as
+  `cradle-unpaved-sulfur-thimble-reborn-glider`, made on your computer with
+  its secure random generator. Their strength is exact: 77.5 bits
+  (`hatch passphrase --words 8` gives 8 words, 103.4 bits). Change a word or
+  ask for another one if you like; then **write it down** and keep the paper
+  somewhere safe until you know it by heart.
+- **Or type your own:** the browser rates it while you type (Very weak to
+  Very strong), with hints and a rough estimate of how many guesses it would
+  take. The estimate is computed in the page; nothing is sent anywhere. The
+  app does not accept *Very weak*, *Weak* or *Fair* passphrases and warns at
+  *Strong*; only *Very strong* passes without a warning. The command line
+  only requires the minimum of 12 characters (and so does the web app in the
+  rare case that the strength checker cannot be loaded).
+- **With a key file** (see below) a stolen vault file alone is useless, so
+  the passphrase matters less; it still protects the vault if someone gets
+  both.
+
 **2. Move your accounts in.**
 - **From another password manager:** export a CSV there and choose
   *Import → Import from CSV…*. Bitwarden, 1Password, Chrome/Edge/Brave and
@@ -158,6 +178,7 @@ hatch get github --copy                     # copy it; the clipboard is cleared 
 hatch rotate github                         # new password; the old one: hatch get github --previous 1
 hatch import-csv export.csv --dry-run       # preview an import from another manager
 hatch master                                # change the master passphrase
+hatch passphrase                            # suggest a master passphrase (6 random words; --words 5 to 10)
 ```
 
 Every command asks for the master passphrase once and locks the vault when it
@@ -179,6 +200,9 @@ An option a command does not use is an error, not ignored.
   clear.
 - **`hatch keyfile new <file>`** needs no vault, so you can create the key file
   before `hatch init --keyfile <file>`.
+- **`hatch passphrase`** needs no vault either: it prints one suggested master
+  passphrase with its strength (classical and against a quantum computer) for
+  `hatch init` or `hatch master`. Run it again for another one.
 
 **One instance per vault:** while the browser app has a vault open, the `hatch`
 commands cannot use *that* vault (other vaults work). A second instance
@@ -361,4 +385,13 @@ DESIGN.md        security design and reasoning
 
 ## License
 
-[GPL-3.0](LICENSE)
+[GPL-3.0](LICENSE). Third-party material is listed in [NOTICE](NOTICE), with
+the full license texts in [THIRD-PARTY-LICENSES](THIRD-PARTY-LICENSES); both
+ship in the jar (`META-INF/hatchlock/`) and next to it in the installed app.
+The EFF Large Wordlist is © Electronic Frontier Foundation, used under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), as EFF's
+[copyright policy](https://www.eff.org/copyright) offers its original material
+(in 2016 the site named CC BY 3.0 US); source:
+<https://www.eff.org/files/2016/07/18/eff_large_wordlist.txt>; changes: dice
+numbers removed, words and order unchanged. zxcvbn-ts and its dictionaries are
+MIT licensed.

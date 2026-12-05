@@ -6,6 +6,7 @@ import type {
   EntryFields,
   ImportEntry,
   NewEntry,
+  PassphraseSuggestion,
   Policy,
   PolicyStrength,
   StateInfo,
@@ -345,6 +346,21 @@ export const api = {
     const query = history === undefined ? "" : `?history=${history}`;
     const res = await request("POST", `${entryPath(id)}/password${query}`);
     return res.text();
+  },
+
+  /**
+   * A suggested master passphrase of random words (works without an unlocked vault). The
+   * strength comes in headers; the body is the passphrase, like a revealed password.
+   */
+  suggestPassphrase: async (words?: number): Promise<PassphraseSuggestion> => {
+    const res = await request("POST", `/api/passphrase${words === undefined ? "" : `?words=${words}`}`);
+    const count = Number(res.headers.get("X-Passphrase-Words"));
+    const bits = Number(res.headers.get("X-Passphrase-Bits"));
+    const passphrase = await res.text();
+    if (!Number.isInteger(count) || count <= 0 || !Number.isFinite(bits) || bits <= 0 || passphrase === "") {
+      throw new ApiError(500, "Unexpected answer from the app.");
+    }
+    return { passphrase, words: count, bits };
   },
 
   policyStrength: async (policy: Policy): Promise<PolicyStrength> =>

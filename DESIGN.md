@@ -195,7 +195,8 @@ body:  1  version = 1
 
 Everything stands or falls with it. Guidance:
 
-* Use 6 or more words chosen **randomly** (dice, e.g. EFF diceware list):
+* Use 6 or more words chosen **randomly** (dice and the EFF list, or
+  `hatch passphrase`, section 6.1):
   6 words ≈ 77 bits, 8 words ≈ 103 bits. Self-made sentences have much
   less entropy than they seem to.
 * With Argon2id at 1 GiB, one guess costs about one GiB-second. 77 bits then
@@ -203,6 +204,73 @@ Everything stands or falls with it. Guidance:
   ≈ 2^38.5 *sequential* quantum Argon2id runs on 1 GiB of quantum memory in
   the Grover worst case.
 * The program requires at least 12 characters, which is a floor, not a goal.
+
+### 6.1 Suggested passphrases
+
+`hatch passphrase` and `POST /api/passphrase` (the "Suggest a passphrase"
+button of the web app) share one implementation, `PassphraseGenerator`:
+
+* N words (default 6, allowed 5–10) are drawn independently and uniformly
+  from the **EFF Large Wordlist** (7776 = 6^5 words) with the DRBG of
+  `Randomness.drbg()`. The list is © Electronic Frontier Foundation, used
+  under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/), as EFF's
+  copyright policy offers its original material (https://www.eff.org/copyright;
+  in 2016 the site named CC BY 3.0 US). Source:
+  https://www.eff.org/files/2016/07/18/eff_large_wordlist.txt. Changes: dice
+  numbers removed; words and order unchanged. See NOTICE.
+  `SecureRandom.nextInt(7776)` rejects the values that would favour some
+  words, so every word has probability exactly 1/7776.
+* The words are joined with `-`. Four list words contain a hyphen themselves
+  (`drop-down`, `felt-tip`, `t-shirt`, `yo-yo`), but none of their first halves
+  is a list word, so every passphrase has exactly one reading and the
+  strength is exact, not an estimate: **N · log2 7776 ≈ 12.925 bits per word**,
+  77.5 bits for 6 words, 129.2 bits for 10. Against Grover search, half.
+* The passphrase is built straight into a `char[]` that is wiped after it
+  was printed or sent; the words themselves are public data. The list is a
+  class path resource (words only, one per line), read once on first use and
+  checked (7776 lower-case words in strict alphabetical order, hence unique;
+  plain loops, so that the check leaves under 1 MiB instead of 13 MiB on the
+  Epsilon heap); a test pins its SHA-256. A missing or damaged list is an
+  `IllegalStateException` on every call, never a class initialisation error:
+  `POST /api/passphrase` answers `500` with that message and
+  `hatch passphrase` prints it.
+
+### 6.2 Strength estimate and policy
+
+Passphrases that people choose themselves have no exact strength. The web
+app estimates it with zxcvbn-ts (dictionaries of common passwords, words and
+names, keyboard patterns, dates, l33t), **only in the browser**:
+
+* The passphrase is already a JavaScript string there (section 10), so the
+  estimate adds no copy that could be avoided. A server-side check would need
+  the passphrase as a `String` (every strength library works on strings),
+  against section 7; no Java strength library is used.
+* zxcvbn is loaded with a dynamic import by the two screens that ask for a new
+  master passphrase, not with the main bundle. Nothing is looked up online
+  (no breach lists): nothing leaves the computer.
+* Shown: zxcvbn's score 0–4 as words (Very weak, Weak, Fair, Strong, Very
+  strong), its warning and suggestions, and its guess estimate as a power of
+  ten, labelled as an estimate. No crack times: they would depend on the
+  attacker's hardware; instead the meter says that each guess costs one
+  Argon2id run with the vault's memory setting.
+* **Policy.** The web app refuses scores 0, 1 and 2 (fewer than about 10^8
+  estimated guesses) before anything is sent and points to the suggestion;
+  score 3 passes with a visible warning; 4 (10^10 and more) passes without one.
+  A suggested passphrase is not estimated: its strength is known exactly
+  (77.5 bits for 6 words; zxcvbn itself rates every 5-word suggestion 4 in a
+  sample of 2000). Once edited it is estimated like any other. The value that
+  was checked is the value that is sent; the fields are locked meanwhile.
+* **If zxcvbn cannot be loaded** (a damaged installation), the meter says
+  "Strength could not be estimated" and the web app accepts any passphrase
+  that meets the minimum length: the same rule the server enforces anyway.
+  Refusing would lock the user out of creating a vault for no security gain.
+* **The server only enforces the minimum length** (`MasterPassphrase`,
+  12 characters) for every client, the command line included. The command
+  line shows no estimate; `hatch init` and `hatch master` point to
+  `hatch passphrase` instead.
+* With a key file (section 9.3) the vault file alone gives no offline oracle
+  (section 9.8), so a weaker passphrase is less of a risk; the create screen
+  says so in one sentence, without relaxing the policy.
 
 ## 7. Secrets in memory
 
@@ -220,6 +288,7 @@ garbage collector.** What remains is listed at the end of this section.
 | HMAC key blocks (from `K`) | own `Hmac` class | when the HKDF stream is closed |
 | HKDF output block | `Hkdf.ExpandStream` | when the stream is closed |
 | password | `char[]` in `Password` | after it has been shown |
+| suggested master passphrase (`hatch passphrase`, `POST /api/passphrase`) | `char[]` from `PassphraseGenerator`, its UTF-8 `byte[]` for the response | after printing / sending |
 | legacy password, PIN, plaintext | `char[]` / `byte[]` | after reading |
 
 ### 7.2 Measures
@@ -724,7 +793,14 @@ the Java backend on `127.0.0.1`. docs/API.md specifies the API.
 | Early answers (413, 415, 403, 423 …) | the unread rest of the body is discarded (up to 8 MiB) and the answer carries `Connection: close`, so a keep-alive client never sends its next request into the old body, and closing sends no TCP reset that could destroy the answer |
 
 On the Java side the master passphrase arrives as raw bytes (not JSON) and
-passwords leave as raw bytes, so neither becomes a `String` (section 7).
+passwords leave as raw bytes, so neither becomes a `String` (section 7). A
+suggested master passphrase leaves the same way as a password (`POST`, raw
+`text/plain` body, `no-store`); its word count and bits travel in response
+headers.
+
+The strength meter for a new master passphrase (section 6.2) runs zxcvbn-ts
+in the page; it and its dictionaries are separate chunks, loaded only by the
+create screen and "Change master passphrase".
 
 **What the web UI costs.** The browser is not under our control. The typed
 master passphrase and every password that is shown or copied become

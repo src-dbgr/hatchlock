@@ -196,7 +196,9 @@ buffers with zeros after sending.
 
 ### `POST /api/vault` – create the vault
 Body: unlock body (key file optional). The frontend asks for the passphrase
-twice and compares the two locally. If the user chose a key file, the
+twice and compares the two locally, and refuses a passphrase that its strength
+estimate rates 0, 1 or 2 (DESIGN.md §6.2) – a rule of the frontend, not of the
+server. If the user chose a key file, the
 frontend gets it from `POST /api/keyfile/new` first and lets the user save it.
 → `204` (vault created and unlocked) · `400` too short / invalid key file ·
 `409` exists. Argon2id takes about 1.5 s.
@@ -216,6 +218,30 @@ No body. → `200`, `text/plain`, body = a new random key file text
 the vault. The frontend offers it as a download named `<vault name>.key`
 (`Blob` + `<a download>`), shows the text for a paper backup, and drops it from
 memory afterwards.
+
+### `POST /api/passphrase` – suggest a master passphrase
+No body. Optional query `?words=<n>`, `n` from 5 to 10 without a leading zero
+(default 6); any other query, including a repeated `words`, is a `400`. Works in every vault state (`UNINITIALIZED`, `LOCKED`,
+`UNLOCKED`) and changes nothing.
+→ `200`, `Content-Type: text/plain; charset=utf-8`, body = the passphrase,
+nothing else: `n` words drawn uniformly at random from the EFF Large Wordlist
+(7776 words), joined with `-`, e.g. `cradle-unpaved-sulfur-thimble-reborn-glider`.
+Headers:
+- `X-Passphrase-Words: 6` – the number of words,
+- `X-Passphrase-Bits: 77.5` – its exact strength, `n · log2(7776)`, rounded to
+  one decimal (half of it against Grover search).
+
+· `400` invalid query · `500 {"error": "The word list eff_large_wordlist.txt is …"}`
+if the word list of the installation is missing or damaged.
+
+POST (not GET), like revealing a password, so that nothing caches or
+prefetches it. The frontend requests it only on an explicit click ("Suggest a
+passphrase"), puts it into both passphrase fields, shows it in plain text with
+a note to write it down (hidden again with the field's eye button, never in a
+live region), and drops every other reference. There is no
+endpoint that rates a passphrase: the strength estimate of a typed passphrase
+runs in the browser (DESIGN.md §6.2); the server only enforces
+`minMasterLength`.
 
 ### `PUT /api/vault/keyfile` – protect the vault with a key file
 Vault must be unlocked. Body: secret frame with two fields:
@@ -303,7 +329,8 @@ Vault must be unlocked. Body: secret frame with three fields:
 The server checks the current master (`401 WRONG_MASTER`) and the key file
 (`401 WRONG_KEY_FILE`, `400 KEY_FILE_REQUIRED`). The new passphrase must be at
 least `minMasterLength` characters (`400`). The frontend asks for the new
-passphrase twice. **No password changes.** → `204`. Takes about 3 s (two
+passphrase twice and applies the same strength rule as when creating the
+vault. **No password changes.** → `204`. Takes about 3 s (two
 Argon2id runs).
 
 ### `POST /api/lock` → `204`

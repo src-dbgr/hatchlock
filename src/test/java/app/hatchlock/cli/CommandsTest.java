@@ -59,7 +59,7 @@ class CommandsTest {
     @Test
     void everyCommandHasAUsageThatNamesItsOptions() {
         for (String name : List.of("", "init", "list", "get", "add", "set-password", "rotate", "rm", "import", "import-csv",
-                "export-csv", "master", "keyfile", "vaults", "token", "help")) {
+                "export-csv", "master", "keyfile", "vaults", "passphrase", "token", "help")) {
             Commands.Command command = Commands.find(name).orElseThrow(() -> new AssertionError(name));
             for (String option : command.options()) {
                 assertTrue(command.usage().contains(option), name + " documents " + option);

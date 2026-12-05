@@ -3,20 +3,19 @@ import { api, ApiError } from "../api/client";
 import { Brand } from "../components/Brand";
 import { ChevronIcon, ShieldIcon } from "../components/Icons";
 import { KeyFileExplainer, KeyFileSetup } from "../components/KeyFile";
-import { NewPassphraseFields } from "../components/NewPassphraseFields";
+import { NewPassphraseFields, useNewPassphrase } from "../components/NewPassphraseFields";
 import { VaultSwitcher, type SwitcherHandle } from "../components/VaultSwitcher";
 import { useApp } from "../context";
-import { EMPTY_STATS, newPassphraseProblem, passphraseStats, type PassphraseStats } from "../lib/passphrase";
 import { keyFileBytesFromText } from "../lib/unlockFrame";
 
 export function CreateVault({ onCreated }: { onCreated: () => void }) {
   const { info, handleError } = useApp();
-  const first = useRef<HTMLInputElement>(null);
-  const second = useRef<HTMLInputElement>(null);
   // Only derived numbers live in state, never the passphrase itself.
-  const [stats, setStats] = useState<PassphraseStats>(EMPTY_STATS);
+  const passphrase = useNewPassphrase();
+  const { first, second } = passphrase;
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const submitting = useRef(false);
   // Key file (optional): section open, key file in use, confirmed key text (null until "saved").
   const [keyOpen, setKeyOpen] = useState(false);
   const [useKeyFile, setUseKeyFile] = useState(false);
@@ -26,45 +25,28 @@ export function CreateVault({ onCreated }: { onCreated: () => void }) {
   const errorId = useId();
   const min = info.minMasterLength;
 
-  const update = () => {
-    const a = first.current?.value ?? "";
-    const b = second.current?.value ?? "";
-    setStats(passphraseStats(a, b));
-    setError(null);
-  };
-
-  const clearInputs = () => {
-    if (first.current) first.current.value = "";
-    if (second.current) second.current.value = "";
-    setStats(EMPTY_STATS);
-  };
-
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    const a = first.current?.value ?? "";
-    const b = second.current?.value ?? "";
-    const problem = newPassphraseProblem(a, b, min);
-    if (problem !== null) {
-      setError(problem.message);
-      if (problem.kind === "mismatch") {
-        if (second.current) second.current.value = "";
-        second.current?.focus();
-        setStats((s) => ({ ...s, matches: false, confirmTouched: false }));
-      }
-      return;
-    }
-    if (useKeyFile && keyText === null) {
-      setError("Save the key file and tick “I have saved the key file” first.");
-      return;
-    }
-    setBusy(true);
+    if (submitting.current) return; // no second submit while the first is checked or sent
+    submitting.current = true;
+    setBusy(true); // before awaiting the check: the fields cannot change meanwhile
+    const checked = await passphrase.check(min);
+    const stop = (message: string, focus: typeof first | null) => {
+      submitting.current = false;
+      setBusy(false);
+      setError(message);
+      if (focus) window.setTimeout(() => focus.current?.focus(), 0); // once enabled again
+    };
+    if (!checked.ok) return stop(checked.problem.message, checked.problem.kind === "mismatch" ? second : first);
+    if (useKeyFile && keyText === null) return stop("Save the key file and tick “I have saved the key file” first.", null);
     const keyBytes = useKeyFile && keyText !== null ? keyFileBytesFromText(keyText) : null;
-    const sending = api.createVault(a, keyBytes);
-    clearInputs();
+    const sending = api.createVault(checked.passphrase, keyBytes); // exactly the value that was checked
+    passphrase.clear();
     try {
       await sending;
       onCreated();
     } catch (err) {
+      submitting.current = false;
       setBusy(false);
       if (err instanceof ApiError && (err.kind === "invalid" || err.kind === "other")) {
         setError(err.message);
@@ -100,14 +82,13 @@ export function CreateVault({ onCreated }: { onCreated: () => void }) {
         </p>
         <form onSubmit={submit} noValidate aria-busy={busy}>
           <NewPassphraseFields
-            first={first}
-            second={second}
-            stats={stats}
+            model={passphrase}
             min={min}
-            onInput={update}
+            onInput={() => setError(null)}
             disabled={busy}
             autoFocus
             errorId={error ? errorId : undefined}
+            keyFileNote
           />
           <section className={`keyfile-section${keyOpen ? " is-open" : ""}`}>
             <button

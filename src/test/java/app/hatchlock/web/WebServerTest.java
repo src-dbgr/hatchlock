@@ -1070,6 +1070,51 @@ class WebServerTest {
         }
     }
 
+    // ---- passphrase suggestion ----
+
+    @Test
+    void suggestsAPassphraseInEveryVaultStateButOnlyWithTheToken() throws Exception {
+        assertEquals(State.UNINITIALIZED, vault.state());
+        assertSuggestion(postRaw("/api/passphrase", ""), 6, "77.5");
+
+        HttpResponse<String> anonymous = client.send(HttpRequest.newBuilder(URI.create(base + "/api/passphrase"))
+                .POST(HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(403, anonymous.statusCode());
+        assertTrue(anonymous.headers().firstValue("X-Passphrase-Bits").isEmpty());
+
+        assertEquals(204, unlock("/api/vault", null, MASTER).statusCode());
+        assertSuggestion(postRaw("/api/passphrase?words=10", ""), 10, "129.2");
+        postRaw("/api/lock", "");
+        assertEquals(State.LOCKED, vault.state());
+        assertSuggestion(postRaw("/api/passphrase?words=5", ""), 5, "64.6");
+        assertEquals(State.LOCKED, vault.state(), "nothing unlocked");
+    }
+
+    @Test
+    void passphraseSuggestionsAreRandomAndCheckTheirQuery() throws Exception {
+        String first = postRaw("/api/passphrase", "").body();
+        assertNotEquals(first, postRaw("/api/passphrase", "").body(), "random every time");
+        for (String query : new String[]{"words=4", "words=11", "words=", "words=six", "words=6&words=7", "count=6", "words=06",
+                "words=006"}) {
+            HttpResponse<String> response = postRaw("/api/passphrase?" + query, "");
+            assertEquals(400, response.statusCode(), query);
+            assertTrue(response.headers().firstValue("X-Passphrase-Bits").isEmpty(), query);
+        }
+        assertEquals(404, get("/api/passphrase", true).statusCode(), "POST only, so nothing caches or prefetches it");
+    }
+
+    private static void assertSuggestion(HttpResponse<String> response, int words, String bits) {
+        assertEquals(200, response.statusCode());
+        assertEquals("text/plain; charset=utf-8", response.headers().firstValue("Content-Type").orElseThrow());
+        assertEquals("no-store", response.headers().firstValue("Cache-Control").orElseThrow());
+        assertEquals(String.valueOf(words), response.headers().firstValue("X-Passphrase-Words").orElseThrow());
+        assertEquals(bits, response.headers().firstValue("X-Passphrase-Bits").orElseThrow());
+        String passphrase = response.body();
+        assertTrue(passphrase.matches("[a-z]+(-[a-z]+)+"), passphrase);
+        int parts = passphrase.split("-").length; // a few words contain a hyphen themselves (t-shirt)
+        assertTrue(parts >= words && parts <= 2 * words, passphrase);
+    }
+
     // ---- helpers ----
 
     private HttpResponse<String> get(String path, boolean withToken) throws Exception {

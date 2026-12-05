@@ -70,6 +70,28 @@
                 <!-- filtered: version.properties gets the project version, for the version flag of hatch -->
                 <directory>src/main/resources</directory>
                 <filtering>true</filtering>
+                <includes>
+                    <include>**/version.properties</include>
+                </includes>
+            </resource>
+            <resource>
+                <!-- data such as the word list: copied byte for byte, never filtered -->
+                <directory>src/main/resources</directory>
+                <filtering>false</filtering>
+                <excludes>
+                    <exclude>**/version.properties</exclude>
+                </excludes>
+            </resource>
+            <!-- license and third-party notices; not META-INF/NOTICE, which the shaded jar has from Jackson -->
+            <resource>
+                <directory>${project.basedir}</directory>
+                <targetPath>META-INF/hatchlock</targetPath>
+                <filtering>false</filtering>
+                <includes>
+                    <include>NOTICE</include>
+                    <include>LICENSE</include>
+                    <include>THIRD-PARTY-LICENSES</include>
+                </includes>
             </resource>
             <!-- the built frontend, served from the class path under /web -->
             <resource>
