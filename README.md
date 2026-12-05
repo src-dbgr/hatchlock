@@ -323,21 +323,41 @@ link, as before. The full assessment, with the list of algorithms, is in
 
 ### Cryptographic status (5 December 2026)
 
-As of 5 December 2026, no practical attack is publicly known on any of the algorithms
-Hatchlock uses: Argon2id, HKDF and HMAC with SHA-512, SHA-512 and SHA-256, and, only to
-read tokens of earlier versions, PBKDF2, AES-256-GCM and SHA3-512. None of them belongs
-to the public-key cryptography that the post-quantum migration replaces. The weaknesses
-that Anthropic and OpenAI reported in December 2026 have not been disclosed; this
-section will be revisited once they are.
+On 5 December 2026, no practical attack had been published on any algorithm in
+Hatchlock's code, as Hatchlock uses it:
 
-The encryption of vault records combines these algorithms in a construction of its own
-(encrypt-then-MAC with HMAC-SHA-512, [DESIGN.md](DESIGN.md), section 9.2). Its security
-argument rests on standard results, but outside cryptographers have not reviewed it.
+- **Vault, passwords, key file:** Argon2id, HKDF-SHA-512, HMAC-SHA-512 and SHA-512.
+- **Handover to a running app:** HMAC-SHA-256. **Randomness:** Hash_DRBG with SHA-256
+  (NIST SP 800-90A), seeded by the operating system; it produces every key, salt, nonce
+  and session token. Truncated SHA-256 checksums in tokens and key files only catch
+  typos.
+- **Only to read tokens of earlier versions:** PBKDF2-HMAC-SHA-256 (210 000 iterations)
+  and AES-256-GCM, for decryption only. Such a token is only as strong as the password
+  it was created with: unlike Argon2id, PBKDF2 is cheap to attack with graphics cards.
+  The old format also uses SHA3-512 and Mersenne Twister, which is not a cryptographic
+  generator, to undo an obfuscation step; neither protects anything.
 
-This is an assessment of the algorithms and of how Hatchlock combines them, based on
-public research and on reviews of the source code during development. It is not an
-independent audit of the implementation, and it does not cover a weak master
-passphrase, malware on the computer, or the limits listed above.
+None of these is public-key cryptography. Only the downloads rely on it: GitHub's HTTPS
+and the Sigstore signatures of the release files (see
+[SECURITY.md](SECURITY.md#post-quantum-cryptography)).
+
+On the same day, Anthropic and OpenAI reported weaknesses in the mathematics of some of
+the cryptography that protects the internet. Their statement names no algorithm, says
+nothing either way about symmetric ciphers and hash functions, and gives no date for
+details. That no attack has been published therefore does not show that these findings
+leave Hatchlock's algorithms untouched. If details are published, this section will be
+updated; if they affect an algorithm used here, we will publish an advisory and a fix.
+
+Vault records are not encrypted with a standard scheme such as AES-GCM, but with a
+construction of Hatchlock's own: a keystream from HKDF-SHA-512 and an HMAC-SHA-512 tag
+(encrypt-then-MAC), with new keys for every record ([DESIGN.md](DESIGN.md), section 9.2).
+Its security argument rests on standard results (HMAC as a pseudorandom function,
+Bellare and Namprempre on encrypt-then-MAC), but no cryptographer has checked it.
+
+This assessment is based on published research and on reviews of the source code by AI
+models during development. No human cryptographer or security firm has reviewed the code
+or this assessment. It does not cover a weak master passphrase, malware on the computer,
+or the limits listed above.
 
 ## Development
 

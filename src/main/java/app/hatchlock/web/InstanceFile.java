@@ -1,6 +1,7 @@
 package app.hatchlock.web;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import app.hatchlock.crypto.Randomness;
 import app.hatchlock.vault.VaultDirectory;
 import app.hatchlock.vault.VaultInUseException;
 import app.hatchlock.vault.VaultLock;
@@ -65,7 +66,7 @@ public final class InstanceFile implements AutoCloseable {
 
     private static final int MAX_SIZE = 256;
     private static final Duration TIMEOUT = Duration.ofSeconds(3);
-    private static final SecureRandom NONCES = new SecureRandom();
+    private static final SecureRandom NONCES = Randomness.drbg(); // the same DRBG as every other secret value
 
     private final Path file;
     private final byte[] content;
