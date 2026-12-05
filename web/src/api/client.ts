@@ -3,6 +3,7 @@ import type {
   CsvPreview,
   DuplicateMode,
   Entry,
+  ExportFile,
   EntryFields,
   ImportEntry,
   NewEntry,
@@ -216,6 +217,13 @@ async function sendSecret(method: string, path: string, bytes: Uint8Array<ArrayB
   }
 }
 
+/** Reads a binary export response into an owned array. */
+async function exportFile(res: Response): Promise<ExportFile> {
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  const entries = Number(res.headers.get("X-Export-Entries") ?? "0");
+  return { bytes, entries: Number.isFinite(entries) ? entries : 0 };
+}
+
 /** Sends the unlock frame (docs/API.md "Unlock body"). The caller zeroes `keyFile`. */
 async function postUnlockFrame(path: string, passphrase: string, keyFile: Uint8Array | null): Promise<void> {
   await sendSecret("POST", path, buildUnlockFrame(passphrase, keyFile));
@@ -307,6 +315,27 @@ export const api = {
 
   importCsv: async (csv: Uint8Array<ArrayBuffer>, duplicates: DuplicateMode): Promise<CsvImportResult> =>
     json<CsvImportResult>(await request("POST", `/api/import/csv?mode=import&duplicates=${duplicates}`, { kind: "bytes", value: csv })),
+
+  /**
+   * Import of an encrypted export (age file). Secret frame: export passphrase, file. The
+   * frame is zeroed after sending; `file` is NOT (preview and import send it), the caller wipes it.
+   */
+  previewAge: async (file: Uint8Array<ArrayBuffer>, passphrase: string, duplicates: DuplicateMode): Promise<CsvPreview> =>
+    json<CsvPreview>(await sendSecret("POST", `/api/import/age?mode=preview&duplicates=${duplicates}`, buildSecretFrame([passphrase, file]))),
+
+  importAge: async (file: Uint8Array<ArrayBuffer>, passphrase: string, duplicates: DuplicateMode): Promise<CsvImportResult> =>
+    json<CsvImportResult>(await sendSecret("POST", `/api/import/age?mode=import&duplicates=${duplicates}`, buildSecretFrame([passphrase, file]))),
+
+  /**
+   * Encrypted export (age file with the export passphrase). Secret frame: master passphrase
+   * (checked first, 401 WRONG_MASTER), export passphrase. The caller zeroes the returned bytes.
+   */
+  exportEncrypted: async (master: string, passphrase: string): Promise<ExportFile> =>
+    exportFile(await sendSecret("POST", "/api/export/age", buildSecretFrame([master, passphrase]))),
+
+  /** Unencrypted export (Bitwarden CSV in plain text). Secret frame: master passphrase. */
+  exportPlain: async (master: string): Promise<ExportFile> =>
+    exportFile(await sendSecret("POST", "/api/export/csv", buildSecretFrame([master]))),
 
   /**
    * Changes the master passphrase. `keyFile`: trimmed key file bytes (zeroed by the

@@ -1,6 +1,7 @@
 package app.hatchlock.crypto;
 
 import org.bouncycastle.crypto.ExtendedDigest;
+import org.bouncycastle.crypto.digests.SHA256Digest;
 import org.bouncycastle.crypto.digests.SHA512Digest;
 
 import java.util.Arrays;
@@ -33,6 +34,11 @@ public final class Hkdf {
     /** HKDF with HMAC-SHA-512: 512-bit blocks, 256-bit security even against Grover's algorithm. */
     public static Hkdf sha512() {
         return new Hkdf(SHA512Digest::new);
+    }
+
+    /** HKDF with HMAC-SHA-256, as the age file format uses it (export, see {@code app.hatchlock.age}). */
+    public static Hkdf sha256() {
+        return new Hkdf(SHA256Digest::new);
     }
 
     /** HKDF-Extract: PRK = HMAC(salt, IKM). */

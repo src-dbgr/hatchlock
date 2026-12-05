@@ -504,6 +504,46 @@ class SqliteVaultTest {
     }
 
     @Test
+    void importAllRestoresAGeneratedEntryOnlyIfItsTokenDerivesTheSamePassword() throws Exception {
+        SqliteVault vault = createdVault();
+        Entry original = vault.add(draft("github.com", "alice"), POLICY);
+        char[] password;
+        try (Password current = vault.password(original.id())) {
+            password = current.characters().clone();
+        }
+        Token foreign = foreignToken(); // no key in this vault
+        List<ImportItem> items = List.of(
+                new ImportItem(draft("restored.org", ""), password.clone(), 2, original.token()),
+                new ImportItem(draft("changed.org", ""), "another password".toCharArray(), 3, original.token()),
+                new ImportItem(draft("foreign.org", ""), password.clone(), 4, foreign),
+                new ImportItem(draft("plain.org", ""), password.clone(), 5));
+        List<Entry> imported = vault.importAll(items);
+        assertEquals(List.of(Entry.Kind.GENERATED, Entry.Kind.STORED, Entry.Kind.STORED, Entry.Kind.STORED),
+                imported.stream().map(Entry::kind).toList());
+        assertEquals(original.token(), imported.getFirst().token());
+        try (Password restored = vault.password(imported.get(0).id());
+             Password changed = vault.password(imported.get(1).id())) {
+            assertTrue(restored.matches(password));
+            assertTrue(changed.matches("another password".toCharArray()), "the password is never changed");
+        }
+
+        vault.lock();
+        vault.unlock(master(MASTER)); // the manifest covers the new entries
+        assertEquals(5, vault.entries().size());
+    }
+
+    @Test
+    void verifyMasterChecksThePassphraseOfTheUnlockedVault() throws Exception {
+        SqliteVault vault = createdVault();
+        try (Secret right = master(MASTER); Secret wrong = master("not the master at all")) {
+            vault.verifyMaster(right);
+            assertThrows(WrongMasterException.class, () -> vault.verifyMaster(wrong));
+            vault.lock();
+            assertThrows(IllegalStateException.class, () -> vault.verifyMaster(right));
+        }
+    }
+
+    @Test
     void duplicatesOfUsesTheImportRule() {
         SqliteVault vault = createdVault();
         Entry existing = vault.add(new EntryDraft("GitHub.com", "", "Alice", ""), POLICY);

@@ -1,5 +1,8 @@
 package app.hatchlock.importer;
 
+import app.hatchlock.token.InvalidTokenException;
+import app.hatchlock.token.Token;
+import app.hatchlock.token.TokenCodec;
 import app.hatchlock.vault.EntryDraft;
 import app.hatchlock.vault.Hosts;
 
@@ -93,7 +96,29 @@ final class LoginMapper {
                 limit(notes, EntryDraft.MAX_NOTES_LENGTH, "notes", line));
         fields.fitIntoBudget();
         return Optional.of(new ImportedLogin(line, fields.site, fields.url, fields.username, fields.notes,
-                Arrays.copyOf(password, password.length)));
+                Arrays.copyOf(password, password.length), token(row, line)));
+    }
+
+    /**
+     * The token of a generated entry, from the line {@code hatchlock-token: spm1:...} of the
+     * custom fields of a Hatchlock export; null if there is none. An unreadable token is
+     * reported and ignored: the login is then imported with its password as a saved one.
+     */
+    private Token token(CsvRow row, int line) {
+        if (columns.fields() < 0) {
+            return null;
+        }
+        for (String field : text(row, columns.fields()).split("\\R")) {
+            if (field.startsWith(CsvExport.TOKEN_FIELD + ": ")) {
+                try {
+                    return TokenCodec.decode(field.substring(CsvExport.TOKEN_FIELD.length() + 2).strip());
+                } catch (InvalidTokenException | RuntimeException e) {
+                    warnings.add("Line " + line + ": the Hatchlock token is not readable; imported as a saved password");
+                    return null;
+                }
+            }
+        }
+        return null;
     }
 
     /** More fields than the header, not counting empty ones at the end (a trailing separator). */

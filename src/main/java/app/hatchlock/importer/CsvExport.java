@@ -2,6 +2,8 @@ package app.hatchlock.importer;
 
 import app.hatchlock.crypto.Secret;
 import app.hatchlock.password.Password;
+import app.hatchlock.token.Token;
+import app.hatchlock.token.TokenCodec;
 import app.hatchlock.vault.Entry;
 import app.hatchlock.vault.VaultService;
 
@@ -25,8 +27,16 @@ import static java.nio.charset.StandardCharsets.UTF_8;
  * folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp
  * </pre>
  * Every row is a {@code login}; {@code name} is the site, {@code login_uri} the URL.
- * {@code folder}, {@code favorite}, {@code fields} and {@code login_totp} stay empty,
- * {@code reprompt} is 0. Previous passwords are not exported. Every field is quoted
+ * {@code folder}, {@code favorite} and {@code login_totp} stay empty, {@code reprompt} is 0.
+ * {@code login_password} is the current password, derived for a generated entry.
+ * <p>
+ * For a generated entry, {@code fields} holds one Bitwarden custom field,
+ * {@code hatchlock-token: spm1:...} ({@link #TOKEN_FIELD}), the entry's token. Tokens are not
+ * secret (DESIGN.md, section 1). Bitwarden imports it as a text field, other managers ignore the
+ * column; this app's import uses it to recreate the entry as a generated one, but only if the
+ * vault derives exactly the exported password from it (the same vault, or a token whose key the
+ * vault has; see {@code VaultService.importAll}). Otherwise the password is imported as a saved
+ * one. Previous passwords are not exported: Bitwarden's CSV format has no column for them. Every field is quoted
  * (RFC 4180, quotes doubled), lines end with CRLF, the encoding is UTF-8 without byte
  * order mark. Values are written as they are; the file is meant for import into a password
  * manager, not for a spreadsheet (which might interpret values starting with {@code =}).
@@ -38,6 +48,9 @@ public final class CsvExport {
 
     public static final String HEADER =
             "folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp";
+
+    /** Name of the Bitwarden custom field that carries the token of a generated entry. */
+    public static final String TOKEN_FIELD = "hatchlock-token";
 
     private CsvExport() {
     }
@@ -55,7 +68,8 @@ public final class CsvExport {
                 out.field("login", true);                   // type
                 out.field(entry.draft().site(), true);      // name
                 out.field(entry.draft().notes(), true);     // notes
-                out.field("", true);                        // fields
+                Token token = entry.token();                // fields
+                out.field(token == null ? "" : TOKEN_FIELD + ": " + TokenCodec.encode(token), true);
                 out.field("0", true);                       // reprompt
                 out.field(entry.draft().url(), true);       // login_uri
                 out.field(entry.draft().username(), true);  // login_username

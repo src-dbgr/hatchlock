@@ -780,7 +780,9 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 continue;
             }
             try {
-                imported.add(change.insertStored(item.draft(), item.password()));
+                imported.add(derives(item.token(), item.password())
+                        ? change.insertGenerated(item.draft(), item.token())
+                        : change.insertStored(item.draft(), item.password()));
             } catch (IllegalArgumentException e) {
                 throw itemFailed(i, item, e);
             }
@@ -789,6 +791,25 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             change.commit(); // one transaction: all or nothing
         }
         return new ImportOutcome(imported, skipped);
+    }
+
+    /**
+     * True if the vault has the key of {@code token} (its own, or one in the keyring) and the
+     * token derives exactly {@code password}; constant-time comparison.
+     */
+    private boolean derives(Token token, char[] password) {
+        if (token == null || !(isOwn(token, metadata) || keyringIds.contains(KeyId.of(token)))) {
+            return false;
+        }
+        try (Password derived = derive(token)) {
+            return derived.matches(password);
+        }
+    }
+
+    @Override
+    public synchronized void verifyMaster(Secret master) throws WrongMasterException {
+        requireUnlocked();
+        requireMaster(master);
     }
 
     /** Names the item by its 1-based position and source line; the message never contains a password. */

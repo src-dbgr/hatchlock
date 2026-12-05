@@ -53,7 +53,8 @@ final class FormatDetector {
      * type {@code login} are passwords (others are notes, cards, identities). The site is
      * the item name; {@code login_uri} may list several URLs separated by commas: the first
      * becomes the URL, the others are appended to the notes. Folders, favourites and custom
-     * fields are not imported.
+     * fields are not imported, except the custom field {@code hatchlock-token} of a Hatchlock
+     * export (see {@link CsvExport}).
      */
     private static boolean isBitwarden(HeaderColumns h) {
         return h.containsAll("type", "name", "login_uri", "login_username", "login_password");
@@ -61,7 +62,8 @@ final class FormatDetector {
 
     private static ColumnMapping bitwarden(HeaderColumns h) {
         return new ColumnMapping(BITWARDEN, h.indexOf("name"), h.indexOf("login_uri"), h.indexOf("login_username"),
-                h.indexOf("login_password"), h.indexOf("notes"), h.indexOf("login_totp"), h.indexOf("type"), -1, true);
+                h.indexOf("login_password"), h.indexOf("notes"), h.indexOf("login_totp"), h.indexOf("type"), -1, true,
+                h.indexOf("fields"));
     }
 
     /**

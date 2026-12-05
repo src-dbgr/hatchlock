@@ -7,6 +7,7 @@ import { ConfirmDialog } from "../components/Dialog";
 import { CsvImportDialog } from "../components/CsvImportDialog";
 import { AddEntryDialog, ChangePasswordDialog, EditEntryDialog, ImportDialog, RotateDialog } from "../components/EntryDialogs";
 import { EntryCard, type EntryAction } from "../components/EntryCard";
+import { ExportDialog } from "../components/ExportDialog";
 import { ImportIcon, KeyIcon, LockIcon, PlusIcon, PowerIcon, SearchIcon, ShieldIcon } from "../components/Icons";
 import { MenuButton } from "../components/MenuButton";
 import { SecurityDialog } from "../components/SecurityDialog";
@@ -21,6 +22,7 @@ type DialogState =
   | { kind: "add" }
   | { kind: "import" }
   | { kind: "csv" }
+  | { kind: "export" }
   | { kind: "quit" }
   | { kind: "security" }
   | { kind: EntryAction; entry: Entry }
@@ -144,15 +146,16 @@ export function Vault() {
           </h1>
           <div className="vault-head-actions">
             <MenuButton
-              name="Import"
+              name="Import and export"
               label={
                 <>
-                  <ImportIcon /> Import
+                  <ImportIcon /> Import / Export
                 </>
               }
               items={[
                 { label: "Import from CSV…", onSelect: () => setDialog({ kind: "csv" }) },
                 { label: "Import token…", onSelect: () => setDialog({ kind: "import" }) },
+                { label: "Export…", onSelect: () => setDialog({ kind: "export" }) },
               ]}
             />
             <button type="button" className="button button-primary" onClick={() => setDialog({ kind: "add" })}>
@@ -246,6 +249,7 @@ export function Vault() {
           }}
         />
       ) : null}
+      {dialog?.kind === "export" ? <ExportDialog onClose={closeDialog} /> : null}
       {dialog?.kind === "changePassword" ? (
         <ChangePasswordDialog
           entry={dialog.entry}

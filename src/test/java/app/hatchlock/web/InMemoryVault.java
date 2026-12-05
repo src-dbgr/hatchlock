@@ -110,6 +110,12 @@ final class InMemoryVault implements VaultService {
         keyFileId = null;
     }
 
+    @Override
+    public synchronized void verifyMaster(Secret master) throws WrongMasterException {
+        requireUnlocked();
+        requireMaster(master);
+    }
+
     private void requireMaster(Secret master) throws WrongMasterException {
         if (!Arrays.equals(masterBytes, master.bytes())) {
             throw new WrongMasterException();

@@ -6,32 +6,65 @@
  *
  * If they cannot be loaded, nothing is estimated (null): the app says so and accepts the
  * passphrase if it meets the minimum length, the only rule the server enforces anyway.
+ *
+ * Only zxcvbn's guess estimate is used. Its own 0–4 score is not: its bands are made for
+ * logins on websites (score 4 from 10^10 guesses), not for an offline attack on a stolen vault
+ * file. The verdict comes from {@link STRENGTH_BANDS} instead. Only the verdict is shown, no
+ * time to crack: that would depend on assumptions about the attacker's hardware.
  */
-
-export type StrengthScore = 0 | 1 | 2 | 3 | 4;
 
 /** Derived numbers and texts only, never the passphrase itself. */
 export interface StrengthEstimate {
-  score: StrengthScore;
   /** log10 of zxcvbn's estimated number of guesses. */
   guessesLog10: number;
   warning: string | null;
   suggestions: string[];
 }
 
-export const SCORE_LABELS: Record<StrengthScore, string> = {
-  0: "Very weak",
-  1: "Weak",
-  2: "Fair",
-  3: "Strong",
-  4: "Very strong",
+export type Verdict = "tooWeak" | "fair" | "strong" | "veryStrong";
+
+export const VERDICT_LABELS: Record<Verdict, string> = {
+  tooWeak: "Too weak",
+  fair: "Fair",
+  strong: "Strong",
+  veryStrong: "Very strong",
 };
 
 /**
- * Lowest score the web app accepts for a new master passphrase: 3, about 10^8 guesses or more
- * (0 to 2 are refused). 3 gets a warning, 4 (10^10 and more) none.
+ * Lower bounds of the verdicts, as log10 of the estimated guesses. The attack they are about:
+ * someone has a copy of the vault file (or of an export) and tries guesses offline, where every
+ * guess costs a full key derivation (Argon2id for the vault, scrypt for an export; DESIGN.md
+ * §6.2). The bands are set relative to the app's suggestion, 6 random words (77.5 bits,
+ * ≈ 10^23 guesses), which stays far above every boundary:
+ *
+ * - below 10^8: **Too weak**, refused. The floor the web app has always had (zxcvbn scores 0–2).
+ * - 10^8 to 10^12: **Fair**, accepted with a warning and a pointer to the suggestion.
+ * - 10^12 to 10^16: **Strong**.
+ * - from 10^16: **Very strong**, like every suggestion (5 words, 64.6 bits, ≈ 10^19, too).
+ *
+ * A suggestion is rated by its exact strength (2^bits guesses), not by zxcvbn.
  */
-export const MIN_ACCEPTED_SCORE: StrengthScore = 3;
+export const STRENGTH_BANDS = {
+  fair: 8,
+  strong: 12,
+  veryStrong: 16,
+} as const;
+
+/** The web app refuses a passphrase estimated below 10^this guesses (verdict "Too weak"). */
+export const MIN_ACCEPTED_GUESSES_LOG10 = STRENGTH_BANDS.fair;
+
+/** The verdict for log10 of the number of guesses. */
+export function verdictFor(guessesLog10: number): Verdict {
+  if (guessesLog10 >= STRENGTH_BANDS.veryStrong) return "veryStrong";
+  if (guessesLog10 >= STRENGTH_BANDS.strong) return "strong";
+  if (guessesLog10 >= STRENGTH_BANDS.fair) return "fair";
+  return "tooWeak";
+}
+
+/** log10 of the number of guesses for an exact strength in bits (2^bits). */
+export function bitsToGuessesLog10(bits: number): number {
+  return bits * Math.log10(2);
+}
 
 type Estimator = (passphrase: string) => StrengthEstimate;
 
@@ -54,7 +87,6 @@ export function loadEstimator(): Promise<Estimator | null> {
       return (passphrase: string): StrengthEstimate => {
         const result = zxcvbn.check(passphrase);
         return {
-          score: result.score as StrengthScore,
           guessesLog10: result.guessesLog10,
           warning: result.feedback.warning || null,
           suggestions: result.feedback.suggestions,
@@ -76,9 +108,9 @@ export async function estimateStrength(passphrase: string): Promise<StrengthEsti
 
 /** Why the web app refuses a passphrase with this estimate; null if it is accepted. */
 export function strengthProblem(estimate: StrengthEstimate | null): string | null {
-  if (estimate === null || estimate.score >= MIN_ACCEPTED_SCORE) return null;
+  if (estimate === null || estimate.guessesLog10 >= MIN_ACCEPTED_GUESSES_LOG10) return null;
   return (
-    `This passphrase is rated ${SCORE_LABELS[estimate.score].toLowerCase()}: someone with a copy of the vault file could ` +
-    "guess it. Add more random words, or use “Suggest a passphrase”."
+    "This passphrase is too weak: someone with a copy of the file it protects could guess it. " +
+    "Add more random words, or use “Suggest a passphrase”."
   );
 }

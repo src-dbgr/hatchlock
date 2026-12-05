@@ -140,9 +140,13 @@ public interface VaultService {
     List<Entry> duplicatesOf(String site, String username);
 
     /**
-     * Creates STORED entries for all items in one transaction: either all are stored or none
+     * Creates entries for all items in one transaction: either all are stored or none
      * (an invalid item, e.g. an empty password, fails the whole batch before anything is
-     * written). Duplicates ({@link ImportDuplicates}) of entries already in the vault are skipped
+     * written). An entry is STORED, unless the item carries a token ({@link ImportItem#token()})
+     * whose key the vault has (a token of this vault, or one with the salt and parameters of an
+     * earlier import) and that derives exactly the item's password (compared in constant time):
+     * then it becomes a GENERATED entry with that token, as it was before the export. The
+     * password is never changed by this. Duplicates ({@link ImportDuplicates}) of entries already in the vault are skipped
      * or added according to {@code mode}, decided in the same transaction. Two equal items of
      * one batch are not duplicates of each other. The caller closes the items.
      *
@@ -155,6 +159,14 @@ public interface VaultService {
     default List<Entry> importAll(List<ImportItem> items) {
         return importAll(items, DuplicateMode.ADD).imported();
     }
+
+    /**
+     * Checks the master passphrase of the unlocked vault (one Argon2id run, compared in
+     * constant time), e.g. before an export. Changes nothing; the master is not kept.
+     *
+     * @throws WrongMasterException if it is not the vault's master passphrase
+     */
+    void verifyMaster(Secret master) throws WrongMasterException;
 
     /**
      * Creates an entry for an existing token whose key the vault already has: a token of this

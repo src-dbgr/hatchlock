@@ -1,0 +1,332 @@
+package app.hatchlock.age;
+
+import app.hatchlock.crypto.Scrypt;
+import app.hatchlock.crypto.Secret;
+import app.hatchlock.crypto.Utf8;
+import org.bouncycastle.crypto.InvalidCipherTextException;
+import org.bouncycastle.crypto.modes.ChaCha20Poly1305;
+import org.bouncycastle.crypto.params.KeyParameter;
+import org.bouncycastle.crypto.params.ParametersWithIV;
+
+import java.security.SecureRandom;
+import java.util.Arrays;
+import java.util.List;
+import java.util.regex.Pattern;
+
+import static java.nio.charset.StandardCharsets.US_ASCII;
+
+/**
+ * Passphrase encryption in the age v1 file format (https://age-encryption.org/v1, specified as
+ * C2SP "age"), used for the encrypted export. Only the scrypt recipient is implemented:
+ * <pre>
+ * age-encryption.org/v1
+ * -> scrypt &lt;base64 salt (16 bytes)&gt; &lt;log2 N&gt;
+ * &lt;base64 ChaCha20-Poly1305(wrap key, nonce 0, file key)&gt;
+ * --- &lt;base64 header MAC&gt;
+ * &lt;payload: 16-byte nonce, STREAM of ChaCha20-Poly1305 chunks&gt;
+ *
+ * file key = 16 random bytes
+ * wrap key = scrypt(N = 2^logN, r = 8, p = 1, dkLen = 32,
+ *                   S = "age-encryption.org/v1/scrypt" || salt, P = passphrase)
+ * </pre>
+ * The files open with the official tool ({@code age -d}), and files made with {@code age -p}
+ * open here, as long as their work factor is within {@link #MIN_LOG_N}..{@link #MAX_LOG_N}
+ * (the tool's default is 18).
+ * <p>
+ * <b>Passphrase bytes.</b> age takes the passphrase as the UTF-8 bytes typed, without Unicode
+ * normalisation, so the passphrase here is not normalised either (unlike the master passphrase,
+ * {@link Secret#fromPassphrase}). Normalising would make a file whose passphrase contains a
+ * decomposed character unreadable for the age tool.
+ * <p>
+ * Secrets (passphrase, wrap key, file key, payload key, plaintext) live in owned arrays and are
+ * wiped after use; see {@link AgeStream#scrub} for the cipher state.
+ */
+public final class AgeFile {
+
+    /**
+     * Work factor of exports: 2^20, i.e. 1 GiB of scrypt memory, close to the vault's Argon2id
+     * (1 GiB). The reference implementation decrypts up to 2^22 by default.
+     */
+    public static final int DEFAULT_LOG_N = 20;
+    /** Highest work factor this app decrypts: bounded by its heap (scrypt needs 128 r N bytes). */
+    public static final int MAX_LOG_N = Scrypt.MAX_LOG_N;
+    /** Lowest work factor this app decrypts (the age tool writes 18, the official test files 10). */
+    public static final int MIN_LOG_N = Scrypt.MIN_LOG_N;
+    /** The shortest passphrase for a new export, in characters (code points), as for the master. */
+    public static final int MIN_PASSPHRASE_CHARACTERS = 12;
+
+    static final String SCRYPT = "scrypt";
+    private static final byte[] SCRYPT_LABEL = "age-encryption.org/v1/scrypt".getBytes(US_ASCII);
+    private static final Pattern WORK_FACTOR = Pattern.compile("[1-9][0-9]*");
+    private static final int FILE_KEY_LENGTH = 16;
+    private static final int SALT_LENGTH = 16;
+
+    private AgeFile() {
+    }
+
+    /**
+     * A passphrase as age uses it: the UTF-8 bytes of exactly what was typed (not normalised,
+     * not trimmed). The input array is wiped.
+     *
+     * @throws IllegalArgumentException if it is empty or not valid UTF-16
+     */
+    public static Secret passphrase(char[] typed) {
+        try {
+            if (typed.length == 0) {
+                throw new IllegalArgumentException("The export passphrase must not be empty.");
+            }
+            return Secret.wrap(Utf8.encode(typed));
+        } finally {
+            Arrays.fill(typed, '\0');
+        }
+    }
+
+    /**
+     * A passphrase received as UTF-8 bytes (e.g. in a request); checked to be valid UTF-8,
+     * otherwise taken as it is. The input array is wiped.
+     *
+     * @throws IllegalArgumentException if it is empty or not valid UTF-8
+     */
+    public static Secret passphraseFromUtf8(byte[] utf8) {
+        try {
+            if (utf8.length == 0) {
+                throw new IllegalArgumentException("The export passphrase must not be empty.");
+            }
+            char[] check = Utf8.decode(utf8);
+            Arrays.fill(check, '\0');
+            return Secret.wrap(utf8.clone());
+        } finally {
+            Arrays.fill(utf8, (byte) 0);
+        }
+    }
+
+    /**
+     * Requires a passphrase for a new export of at least {@link #MIN_PASSPHRASE_CHARACTERS}
+     * characters. Decryption accepts any passphrase, because a file made with the age tool may
+     * have a shorter one.
+     */
+    public static void requireStrongEnough(Secret passphrase) {
+        if (passphrase.characterCount() < MIN_PASSPHRASE_CHARACTERS) {
+            throw new IllegalArgumentException("The export passphrase needs at least " + MIN_PASSPHRASE_CHARACTERS
+                    + " characters; several random words are best (for a suggestion: hatch passphrase).");
+        }
+    }
+
+    /**
+     * Room above the content that an accepted age file may take: the largest header that is
+     * parsed (64 KiB) plus the nonce and the 16-byte tag per 64 KiB chunk (1296 bytes for 5 MiB),
+     * rounded up to 128 KiB. The web frontend uses the same number ({@code MAX_AGE_BYTES} in
+     * {@code web/src/lib/csvImport.ts}), so a file it lets through but whose content is too
+     * large is refused here with {@code AGE_TOO_LARGE}, not with a bare {@code 413}.
+     */
+    public static final int FILE_OVERHEAD_BYTES = 128 * 1024;
+
+    /** The largest age file accepted for at most {@code maxPlaintext} bytes of content (up to about 100 MiB). */
+    public static int maxFileLength(int maxPlaintext) {
+        return (int) Math.min(Integer.MAX_VALUE - 16, (long) maxPlaintext + FILE_OVERHEAD_BYTES);
+    }
+
+    /** True if {@code data} begins like an age file, binary or ASCII armored (no further check). */
+    public static boolean looksLikeAge(byte[] data) {
+        try {
+            AgeHeader.parse(data);
+            return true;
+        } catch (AgeException e) {
+            return e.reason() != AgeException.Reason.NOT_AN_AGE_FILE;
+        }
+    }
+
+    /**
+     * Encrypts {@code plaintext} with {@code passphrase} (scrypt work factor 2^{@code logN}).
+     * The inputs are not modified; the caller wipes them. The result is not secret.
+     */
+    public static byte[] encrypt(byte[] plaintext, Secret passphrase, int logN, SecureRandom random) {
+        if (logN < MIN_LOG_N || logN > MAX_LOG_N) {
+            throw new IllegalArgumentException("Work factor 2^" + logN + " outside 2^" + MIN_LOG_N + " to 2^" + MAX_LOG_N);
+        }
+        byte[] fileKey = new byte[FILE_KEY_LENGTH];
+        byte[] salt = new byte[SALT_LENGTH];
+        byte[] nonce = new byte[AgeStream.NONCE_LENGTH];
+        random.nextBytes(fileKey);
+        random.nextBytes(salt);
+        random.nextBytes(nonce);
+        try {
+            byte[] body = wrap(passphrase, salt, logN, fileKey);
+            byte[] header = AgeHeader.write(
+                    List.of(new AgeHeader.Stanza(List.of(SCRYPT, AgeHeader.encode(salt), Integer.toString(logN)), body)),
+                    fileKey);
+            long length = header.length + AgeStream.sealedLength(plaintext.length);
+            if (length > Integer.MAX_VALUE - 16) {
+                throw new IllegalArgumentException("Too large to encrypt");
+            }
+            byte[] file = Arrays.copyOf(header, (int) length);
+            AgeStream.seal(fileKey, nonce, plaintext, file, header.length);
+            return file;
+        } finally {
+            Arrays.fill(fileKey, (byte) 0);
+        }
+    }
+
+    /**
+     * Decrypts an age file made with a passphrase. The result is wiped by the caller; on any
+     * error nothing is returned and every buffer is wiped.
+     *
+     * @param maxPlaintext the largest content accepted, in bytes
+     * @throws AgeException with the reason (see {@link AgeException.Reason})
+     */
+    public static byte[] decrypt(byte[] file, Secret passphrase, int maxPlaintext) throws AgeException {
+        AgeHeader header = AgeHeader.parse(file);
+        AgeHeader.Stanza stanza = scryptStanza(header);
+        byte[] salt = AgeHeader.decodeCanonical(stanza.arguments().get(1));
+        if (salt.length != SALT_LENGTH) {
+            throw AgeException.damaged("the scrypt salt is not 16 bytes long");
+        }
+        int logN = workFactor(stanza.arguments().get(2));
+        if (stanza.body().length != FILE_KEY_LENGTH + AgeStream.TAG) { // before decrypting: partitioning oracles
+            throw AgeException.damaged("the wrapped file key has the wrong length");
+        }
+        long plaintextLength = AgeStream.plaintextLength(file.length - header.end());
+        if (plaintextLength > maxPlaintext) {
+            throw new AgeException(AgeException.Reason.AGE_TOO_LARGE, "The encrypted file is larger than "
+                    + (maxPlaintext >> 20) + " MiB.");
+        }
+        byte[] fileKey = unwrap(passphrase, salt, logN, stanza.body());
+        try {
+            if (!header.macMatches(fileKey)) {
+                throw AgeException.damaged("the header MAC does not match");
+            }
+            Output output = new Output(Math.max(0, (int) plaintextLength));
+            try {
+                AgeStream.open(fileKey, file, header.end(), output);
+                return output.toByteArray();
+            } finally {
+                output.wipe();
+            }
+        } finally {
+            Arrays.fill(fileKey, (byte) 0);
+        }
+    }
+
+    /** The single scrypt stanza; an scrypt stanza next to any other stanza is refused, as the specification requires. */
+    static AgeHeader.Stanza scryptStanza(AgeHeader header) throws AgeException {
+        List<AgeHeader.Stanza> stanzas = header.stanzas();
+        boolean anyScrypt = stanzas.stream().anyMatch(stanza -> stanza.type().equals(SCRYPT));
+        if (!anyScrypt) {
+            throw new AgeException(AgeException.Reason.AGE_UNSUPPORTED, "This age file is encrypted to a key ("
+                    + stanzas.getFirst().type() + "), not with a passphrase; this app only opens passphrase-encrypted files."
+                    + " Decrypt it with age -d and import the CSV file.");
+        }
+        if (stanzas.size() != 1) {
+            throw AgeException.damaged("a passphrase (scrypt) stanza must be the only one in the header");
+        }
+        AgeHeader.Stanza stanza = stanzas.getFirst();
+        if (stanza.arguments().size() != 3) {
+            throw AgeException.damaged("the scrypt stanza must have exactly two arguments");
+        }
+        return stanza;
+    }
+
+    /** log2 N: decimal digits without leading zeros, within the accepted range. */
+    static int workFactor(String text) throws AgeException {
+        if (!WORK_FACTOR.matcher(text).matches()) {
+            throw AgeException.damaged("invalid scrypt work factor");
+        }
+        if (text.length() > 2 || Integer.parseInt(text) > MAX_LOG_N) {
+            throw new AgeException(AgeException.Reason.AGE_WORK_FACTOR_TOO_HIGH, "The file's scrypt work factor (2^"
+                    + text + ") is higher than this app can run (2^" + MAX_LOG_N + ", 1 GiB of memory). Decrypt it with"
+                    + " age -d and import the CSV file.");
+        }
+        int logN = Integer.parseInt(text);
+        if (logN < MIN_LOG_N) {
+            throw new AgeException(AgeException.Reason.AGE_UNSUPPORTED, "The file's scrypt work factor (2^" + logN
+                    + ") is lower than this app accepts (2^" + MIN_LOG_N + ").");
+        }
+        return logN;
+    }
+
+    private static byte[] wrap(Secret passphrase, byte[] salt, int logN, byte[] fileKey) {
+        KeyParameter key = wrapKey(passphrase, salt, logN);
+        ChaCha20Poly1305 cipher = new ChaCha20Poly1305();
+        try {
+            cipher.init(true, new ParametersWithIV(key, new byte[12]));
+            byte[] body = new byte[FILE_KEY_LENGTH + AgeStream.TAG];
+            int written = cipher.processBytes(fileKey, 0, fileKey.length, body, 0);
+            cipher.doFinal(body, written);
+            return body;
+        } catch (InvalidCipherTextException e) {
+            throw new IllegalStateException(e); // never when sealing
+        } finally {
+            AgeStream.scrub(cipher);
+            Arrays.fill(key.getKey(), (byte) 0);
+        }
+    }
+
+    private static byte[] unwrap(Secret passphrase, byte[] salt, int logN, byte[] body) throws AgeException {
+        KeyParameter key = wrapKey(passphrase, salt, logN);
+        ChaCha20Poly1305 cipher = new ChaCha20Poly1305();
+        byte[] fileKey = new byte[FILE_KEY_LENGTH];
+        try {
+            cipher.init(false, new ParametersWithIV(key, new byte[12]));
+            int written = cipher.processBytes(body, 0, body.length, fileKey, 0);
+            cipher.doFinal(fileKey, written);
+            return fileKey;
+        } catch (InvalidCipherTextException e) {
+            Arrays.fill(fileKey, (byte) 0);
+            throw new AgeException(AgeException.Reason.WRONG_EXPORT_PASSPHRASE,
+                    "Wrong passphrase for this file (or it was not encrypted with a passphrase you know).");
+        } finally {
+            AgeStream.scrub(cipher);
+            Arrays.fill(key.getKey(), (byte) 0);
+        }
+    }
+
+    /** scrypt(passphrase, "age-encryption.org/v1/scrypt" || salt, 2^logN, 8, 1, 32); the caller wipes the key. */
+    private static KeyParameter wrapKey(Secret passphrase, byte[] salt, int logN) {
+        byte[] labelledSalt = new byte[SCRYPT_LABEL.length + salt.length];
+        System.arraycopy(SCRYPT_LABEL, 0, labelledSalt, 0, SCRYPT_LABEL.length);
+        System.arraycopy(salt, 0, labelledSalt, SCRYPT_LABEL.length, salt.length);
+        byte[] key = Scrypt.derive(passphrase.bytes(), labelledSalt, logN, 32);
+        try {
+            return new KeyParameter(key);
+        } finally {
+            Arrays.fill(key, (byte) 0);
+        }
+    }
+
+    /** The decrypted content, in one array of the expected size. */
+    private static final class Output implements AgeStream.Sink {
+        private final byte[] bytes;
+        private int length = 0;
+        /** True once {@link #toByteArray()} gave out the buffer itself: then the caller wipes it. */
+        private boolean handedOver = false;
+
+        Output(int capacity) {
+            this.bytes = new byte[capacity];
+        }
+
+        @Override
+        public void write(byte[] plaintext, int count) throws AgeException {
+            if (count > bytes.length - length) {
+                throw AgeException.damaged("the content is longer than expected");
+            }
+            System.arraycopy(plaintext, 0, bytes, length, count);
+            length += count;
+        }
+
+        /** The content: the buffer itself if it is exactly full (the usual case), else a copy. */
+        byte[] toByteArray() {
+            if (length == bytes.length) {
+                handedOver = true;
+                return bytes;
+            }
+            return Arrays.copyOf(bytes, length);
+        }
+
+        /** Wipes the buffer, unless it was handed over as the result. */
+        void wipe() {
+            if (!handedOver) {
+                Arrays.fill(bytes, (byte) 0);
+            }
+        }
+    }
+}

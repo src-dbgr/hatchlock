@@ -17,10 +17,21 @@
 }
 
 .brand-mark-fg {
+  fill: var(--accent-text);
+  fill-rule: evenodd;
+}
+
+.brand-mark-shackle {
   fill: none;
   stroke: var(--accent-text);
-  stroke-width: 2.4;
+  stroke-width: 3;
   stroke-linecap: round;
+}
+
+.brand-mark-gap {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.2;
 }
 
 /* Auth / message pages */
@@ -151,6 +162,14 @@
 .checklist li.ok::before {
   border-color: var(--success);
   background: var(--success);
+}
+
+/* A tip, not a requirement: a dash instead of a circle that could look unmet. */
+.checklist li.tip::before {
+  top: 0.65em;
+  height: 0;
+  border-width: 1.5px 0 0;
+  border-radius: 0;
 }
 
 /* Vault layout */
@@ -779,6 +798,11 @@
   margin-bottom: 14px;
 }
 
+/* Export dialog: the field spacing between "Passphrases match." and the master passphrase field. */
+.passphrase-fields-end {
+  margin-bottom: 14px;
+}
+
 .strength-error,
 .warning {
   display: flex;
@@ -888,7 +912,7 @@
 
 @media (prefers-color-scheme: dark) {
   .toast-success > .icon {
-    color: #18794e;
+    color: #3b7a12; /* light-mode --success: the toast is light here */
   }
   .toast-error {
     color: #1b0a0e;

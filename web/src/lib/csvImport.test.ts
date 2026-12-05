@@ -8,6 +8,8 @@ import {
   importCount,
   importResultMessage,
   INITIAL_CSV_STATE,
+  isAgeFile,
+  MAX_AGE_BYTES,
   MAX_CSV_BYTES,
   previewSummary,
   type CsvState,
@@ -70,7 +72,35 @@ describe("csv file check", () => {
   it("rejects empty, too large and other files", () => {
     expect(csvFileProblem({ name: "x.csv", size: 0 })).toBe("The file is empty.");
     expect(csvFileProblem({ name: "x.csv", size: MAX_CSV_BYTES + 1 })).toBe("The file is larger than 5 MiB.");
-    expect(csvFileProblem({ name: "x.json", size: 10 })).toBe("Choose a .csv file.");
+    expect(csvFileProblem({ name: "x.json", size: 10 })).toBe("Choose a .csv file (or an encrypted export, .age).");
+  });
+
+  it("accepts an encrypted export (.age) with room for the encryption overhead", () => {
+    expect(csvFileProblem({ name: "hatchlock-vault-2026-12-05.csv.age", size: MAX_CSV_BYTES + 1000 })).toBeNull();
+    expect(csvFileProblem({ name: "x.age", size: MAX_AGE_BYTES + 1 })).toBe("The file is larger than 5 MiB.");
+  });
+
+  it("recognises age files by their first line, binary or armored", () => {
+    const bytes = (s: string) => new TextEncoder().encode(s);
+    expect(isAgeFile(bytes("age-encryption.org/v1\n-> scrypt abc 18\n"))).toBe(true);
+    expect(isAgeFile(bytes("\n-----BEGIN AGE ENCRYPTED FILE-----\nYWdl\n"))).toBe(true);
+    expect(isAgeFile(bytes("folder,favorite,type,name\n"))).toBe(false);
+    expect(isAgeFile(new Uint8Array(0))).toBe(false);
+  });
+});
+
+describe("encrypted export in the import dialog", () => {
+  const reading: CsvState = { step: "reading", fileName: "x.csv.age" };
+  it("asks for the passphrase, keeps errors there, then shows the preview", () => {
+    const asking = csvReducer(reading, { type: "encrypted" });
+    expect(asking).toEqual({ step: "passphrase", fileName: "x.csv.age", error: null, checking: false });
+    const checking = csvReducer(asking, { type: "passphraseChecking" });
+    expect(checking).toEqual({ ...asking, checking: true });
+    const wrong = csvReducer(checking, { type: "passphraseFailed", message: "Wrong passphrase" });
+    expect(wrong).toEqual({ ...asking, error: "Wrong passphrase" });
+    const shown = csvReducer(csvReducer(wrong, { type: "passphraseChecking" }), { type: "previewLoaded", preview: preview() });
+    expect(shown.step).toBe("preview");
+    expect(csvReducer(INITIAL_CSV_STATE, { type: "encrypted" })).toBe(INITIAL_CSV_STATE);
   });
 });
 
@@ -96,11 +126,14 @@ describe("csv texts", () => {
   });
 
   it("formats the import result", () => {
-    expect(importResultMessage({ imported: 39, duplicatesSkipped: 3, skipped: 1, warnings: ["w"] })).toBe(
+    expect(importResultMessage({ imported: 2, duplicatesSkipped: 0, skipped: 0, warnings: [], generated: 1 })).toBe(
+      "2 entries imported (1 restored as generated).",
+    );
+    expect(importResultMessage({ imported: 39, duplicatesSkipped: 3, skipped: 1, warnings: ["w"], generated: 0 })).toBe(
       "39 entries imported. 3 duplicates skipped, 1 unusable row skipped, 1 warning.",
     );
-    expect(importResultMessage({ imported: 1, duplicatesSkipped: 0, skipped: 0, warnings: [] })).toBe("1 entry imported.");
-    expect(importResultMessage({ imported: 0, duplicatesSkipped: 1, skipped: 2, warnings: [] })).toBe(
+    expect(importResultMessage({ imported: 1, duplicatesSkipped: 0, skipped: 0, warnings: [], generated: 0 })).toBe("1 entry imported.");
+    expect(importResultMessage({ imported: 0, duplicatesSkipped: 1, skipped: 2, warnings: [], generated: 0 })).toBe(
       "0 entries imported. 1 duplicate skipped, 2 unusable rows skipped.",
     );
   });

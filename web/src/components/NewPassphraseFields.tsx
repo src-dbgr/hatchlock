@@ -3,12 +3,14 @@ import { api } from "../api/client";
 import { useApp } from "../context";
 import { EMPTY_STATS, newPassphraseProblem, passphraseStats, RECOMMENDED_WORDS, type PassphraseProblem, type PassphraseStats } from "../lib/passphrase";
 import {
+  bitsToGuessesLog10,
   estimateStrength,
   loadEstimator,
-  MIN_ACCEPTED_SCORE,
-  SCORE_LABELS,
   strengthProblem,
+  VERDICT_LABELS,
+  verdictFor,
   type StrengthEstimate,
+  type Verdict,
 } from "../lib/strength";
 import { AlertIcon } from "./Icons";
 import { PassphraseInput } from "./PassphraseInput";
@@ -51,10 +53,11 @@ export interface NewPassphrase {
    */
   suggest: () => Promise<void>;
   /**
-   * Length, match and (unless suggested) zxcvbn score of the current value; on a mismatch the
-   * repeat field is cleared. Without zxcvbn only length and match are checked.
+   * Length, match and (unless suggested) the strength verdict of the current value; on a mismatch the
+   * repeat field is cleared. Without zxcvbn only length and match are checked. `what` names
+   * the passphrase in messages (default "master passphrase").
    */
-  check: (min: number) => Promise<CheckResult>;
+  check: (min: number, what?: string) => Promise<CheckResult>;
   clear: () => void;
 }
 
@@ -119,9 +122,9 @@ export function useNewPassphrase(): NewPassphrase {
     }
   };
 
-  const check = async (min: number): Promise<CheckResult> => {
+  const check = async (min: number, what?: string): Promise<CheckResult> => {
     const passphrase = value(first);
-    const problem = newPassphraseProblem(passphrase, value(second), min);
+    const problem = newPassphraseProblem(passphrase, value(second), min, what);
     if (problem !== null) {
       if (problem.kind === "mismatch" && second.current) {
         second.current.value = "";
@@ -164,9 +167,13 @@ interface NewPassphraseFieldsProps {
   errorId?: string | undefined;
   /** Create screen: mention that a key file protects the vault file even with a weaker passphrase. */
   keyFileNote?: boolean;
+  /** Replaces the note about the master passphrase (e.g. for the export passphrase). */
+  note?: string;
+  /** What the passphrase protects, for the Fair warning: "someone with a copy of your vault file". */
+  fileNoun?: string;
 }
 
-/** New passphrase twice with the strength checklist and meter (create screen and "Change master passphrase"). */
+/** New passphrase twice with the strength checklist and meter (create screen, "Change master passphrase", export dialog). */
 export function NewPassphraseFields({
   model,
   min,
@@ -177,6 +184,8 @@ export function NewPassphraseFields({
   secondLabel = "Repeat master passphrase",
   errorId,
   keyFileNote = false,
+  note,
+  fileNoun = "vault file",
 }: NewPassphraseFieldsProps) {
   const { handleError } = useApp();
   const hintId = useId();
@@ -184,7 +193,6 @@ export function NewPassphraseFields({
   const { stats, suggested } = model;
   const words = suggested?.words ?? stats.words;
   const lengthOk = stats.length >= min;
-  const wordsOk = words >= RECOMMENDED_WORDS;
   const locked = disabled || model.suggesting;
 
   const suggest = () => {
@@ -210,14 +218,15 @@ export function NewPassphraseFields({
         <li className={lengthOk ? "ok" : ""}>
           At least {min} characters <span className="muted">({stats.length}/{min})</span>
         </li>
-        <li className={wordsOk ? "ok" : ""}>
-          Several random words – {RECOMMENDED_WORDS} or more, e.g. picked with dice{" "}
+        {/* A tip, not a requirement: never shown as unmet next to a Strong verdict. */}
+        <li className="tip">
+          Tip: {RECOMMENDED_WORDS} or more random words, e.g. picked with dice{" "}
           <span className="muted">
             ({words} {words === 1 ? "word" : "words"})
           </span>
         </li>
       </ul>
-      <StrengthMeter model={model} id={strengthId} />
+      <StrengthMeter model={model} id={strengthId} fileNoun={fileNoun} />
       {suggested !== null ? <SuggestionNote model={model} /> : null}
       <div className="suggest-row">
         <button type="button" className="button button-sm" onClick={suggest} disabled={locked}>
@@ -227,7 +236,7 @@ export function NewPassphraseFields({
         <span className="muted small">random words, made on this computer</span>
       </div>
       <p className="field-hint passphrase-note">
-        Nobody can recover your master passphrase if you forget it.
+        {note ?? "Nobody can recover your master passphrase if you forget it."}
         {keyFileNote
           ? " With a key file (below), the vault file alone is not enough to test guesses, so a weaker passphrase is less of a risk."
           : null}
@@ -250,30 +259,57 @@ export function NewPassphraseFields({
   );
 }
 
+const METER_LEVELS: Record<Verdict, number> = { tooWeak: 1, fair: 2, strong: 3, veryStrong: 4 };
+
+/** Pause after the last change before screen readers hear the new rating. */
+const ANNOUNCE_DELAY_MS = 600;
+
 /**
- * The meter: an exact value for a suggestion, else zxcvbn's rating. Its text is a live region
- * and describes the first field, so it never contains the passphrase.
+ * The meter: only the verdict, from the exact strength of a suggestion or else from zxcvbn's
+ * guess estimate (bands in lib/strength.ts), plus zxcvbn's own warning and suggestions. The
+ * visible text describes the first field; a hidden live region repeats verdict and warning once
+ * typing pauses, not on every key. Neither contains the passphrase.
  */
-function StrengthMeter({ model, id }: { model: NewPassphrase; id: string }) {
-  const { info } = useApp();
+function StrengthMeter({ model, id, fileNoun }: { model: NewPassphrase; id: string; fileNoun: string }) {
   const { suggested, rating, stats } = model;
-  const estimate = rating.kind === "done" ? rating.estimate : null;
-  const level = suggested !== null ? 4 : estimate === null ? 0 : Math.max(1, estimate.score);
+  const estimate = suggested === null && stats.length > 0 && rating.kind === "done" ? rating.estimate : null;
+  const guessesLog10 = suggested !== null ? bitsToGuessesLog10(suggested.bits) : (estimate?.guessesLog10 ?? null);
+  const verdict = guessesLog10 === null ? null : verdictFor(guessesLog10);
+
+  let announcement = "";
+  if (suggested !== null && verdict !== null) {
+    announcement = `Strength: ${VERDICT_LABELS[verdict]}, exact. Suggestion filled in; shown below.`;
+  } else if (stats.length > 0 && rating.kind === "failed") {
+    announcement = "Strength could not be estimated. Only the minimum length is checked.";
+  } else if (estimate !== null && verdict !== null) {
+    announcement = [
+      `Strength: ${VERDICT_LABELS[verdict]}.`,
+      verdict === "tooWeak" ? "Too easy to guess, the app will not accept it." : null,
+      estimate.warning,
+    ]
+      .filter((part) => part !== null)
+      .join(" ");
+  }
+  const [announced, setAnnounced] = useState("");
+  useEffect(() => {
+    const timer = setTimeout(() => setAnnounced(announcement), ANNOUNCE_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [announcement]);
+
   return (
     <div className="strength passphrase-strength">
-      <div className={`meter level-${level}`} aria-hidden="true">
+      <div className={`meter level-${verdict === null ? 0 : METER_LEVELS[verdict]}`} aria-hidden="true">
         <span />
         <span />
         <span />
         <span />
       </div>
-      <div id={id} aria-live="polite">
-        {suggested !== null ? (
+      <div id={id}>
+        {suggested !== null && verdict !== null ? (
           <p className="small">
-            <strong>Strength: {SCORE_LABELS[4]}</strong>{" "}
+            <strong>Strength: {VERDICT_LABELS[verdict]}</strong>{" "}
             <span className="muted">
-              · {suggested.words} random words, {suggested.bits} bits – exact, not an estimate. Suggestion filled in;
-              shown below.
+              · {suggested.words} random words – exact, not an estimate. Suggestion filled in; shown below.
             </span>
           </p>
         ) : stats.length === 0 ? (
@@ -282,39 +318,38 @@ function StrengthMeter({ model, id }: { model: NewPassphrase; id: string }) {
           <p className="small muted">
             Strength could not be estimated (the strength checker did not load). Only the minimum length is checked.
           </p>
-        ) : estimate === null ? (
+        ) : estimate === null || verdict === null ? (
           <p className="small muted">Estimating strength…</p>
         ) : (
           <>
             <p className="small">
-              <strong>Strength: {SCORE_LABELS[estimate.score]}</strong>
-              {estimate.score < MIN_ACCEPTED_SCORE ? (
+              <strong>Strength: {VERDICT_LABELS[verdict]}</strong>
+              {verdict === "tooWeak" ? (
                 <span className="strength-too-weak"> – too easy to guess, the app will not accept it</span>
               ) : null}
             </p>
-            {estimate.score === MIN_ACCEPTED_SCORE ? (
+            {verdict === "fair" ? (
               <p className="warning small">
-                <AlertIcon /> Strong is the minimum. Someone with a copy of the vault file and a lot of computing power
-                might still guess it: a few more random words add a large margin.
+                <AlertIcon /> Fair is accepted, but someone with a copy of your {fileNoun} could guess it with enough
+                effort. Try “Suggest a passphrase”.
               </p>
-            ) : null}
-            {estimate.warning !== null ? <p className="small strength-feedback">{estimate.warning}</p> : null}
-            {estimate.suggestions.length > 0 ? (
-              <ul className="small muted strength-suggestions">
-                {estimate.suggestions.map((s) => (
-                  <li key={s}>{s}</li>
-                ))}
-              </ul>
             ) : null}
           </>
         )}
+        {estimate !== null && estimate.warning !== null ? (
+          <p className="small strength-feedback">{estimate.warning}</p>
+        ) : null}
+        {estimate !== null && estimate.suggestions.length > 0 ? (
+          <ul className="small muted strength-suggestions">
+            {estimate.suggestions.map((s) => (
+              <li key={s}>{s}</li>
+            ))}
+          </ul>
+        ) : null}
       </div>
-      {suggested === null && estimate !== null ? (
-        <p className="small muted">
-          Estimated guesses to find it: about 10<sup>{Math.max(0, Math.floor(estimate.guessesLog10))}</sup> (zxcvbn
-          estimate; every guess costs an attacker one Argon2id run with {info.kdf.memoryMiB} MiB)
-        </p>
-      ) : null}
+      <p className="visually-hidden" aria-live="polite">
+        {announced}
+      </p>
     </div>
   );
 }

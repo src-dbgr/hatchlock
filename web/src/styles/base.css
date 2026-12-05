@@ -14,21 +14,23 @@
   --text-muted: #5b6270;
   --text-faint: #7d8492;
 
-  --accent: #3f51d8;
-  --accent-hover: #3442b8;
+  /* Brand: deep teal (app icon tile #14897f -> #0b5e57). Success is a yellow-green so it
+     stays distinct from the teal accent. */
+  --accent: #0f766e;
+  --accent-hover: #0b5e57;
   --accent-text: #ffffff;
-  --accent-soft: #e9ecfd;
-  --accent-soft-text: #2d3aa6;
+  --accent-soft: #e0f2ef;
+  --accent-soft-text: #0b5e57;
 
-  --success: #18794e;
-  --success-soft: #e3f4ea;
+  --success: #3b7a12;
+  --success-soft: #edf5e3;
   --warning: #8a5a00;
   --warning-soft: #fdf3dc;
   --danger: #c4314b;
   --danger-hover: #a82840;
   --danger-soft: #fce8eb;
 
-  --focus: #3f51d8;
+  --focus: #0f766e;
   --shadow-sm: 0 1px 2px rgb(16 24 40 / 0.06);
   --shadow-md: 0 1px 3px rgb(16 24 40 / 0.06), 0 8px 24px rgb(16 24 40 / 0.08);
   --shadow-lg: 0 24px 64px rgb(16 24 40 / 0.22);
@@ -51,21 +53,21 @@
     --text-muted: #a1a8b5;
     --text-faint: #7f8796;
 
-    --accent: #8c9bff;
-    --accent-hover: #a7b2ff;
-    --accent-text: #0c0f1d;
-    --accent-soft: #232a4d;
-    --accent-soft-text: #c3caff;
+    --accent: #2dd4bf;
+    --accent-hover: #5eead4;
+    --accent-text: #04201d;
+    --accent-soft: #10302c;
+    --accent-soft-text: #99f6e4;
 
-    --success: #5fd39a;
-    --success-soft: #15291f;
+    --success: #a3d977;
+    --success-soft: #1c2914;
     --warning: #f1c35b;
     --warning-soft: #2c2412;
     --danger: #ff7a8f;
     --danger-hover: #ff97a7;
     --danger-soft: #34171d;
 
-    --focus: #a7b2ff;
+    --focus: #5eead4;
     --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.4);
     --shadow-md: 0 1px 3px rgb(0 0 0 / 0.4), 0 8px 24px rgb(0 0 0 / 0.3);
     --shadow-lg: 0 24px 64px rgb(0 0 0 / 0.6);

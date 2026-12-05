@@ -544,6 +544,96 @@ class WebServerTest {
         assertEquals(423, postRaw("/api/import/csv?mode=preview", BITWARDEN_CSV.getBytes(UTF_8)).statusCode());
     }
 
+    private static final String EXPORT_PASSPHRASE = "an export passphrase";
+
+    private HttpResponse<byte[]> postForBytes(String path, byte[] body) throws Exception {
+        return client.send(HttpRequest.newBuilder(URI.create(base + path))
+                .header("Authorization", "Bearer " + token)
+                .header("Content-Type", "application/octet-stream")
+                .POST(HttpRequest.BodyPublishers.ofByteArray(body)).build(), HttpResponse.BodyHandlers.ofByteArray());
+    }
+
+    private static byte[] frameOf(byte[]... fields) {
+        return SecretFrameTest.frame(fields);
+    }
+
+    @Test
+    void exportAndImportOfAnEncryptedFileOverHttp(@org.junit.jupiter.api.io.TempDir Path dir) throws Exception {
+        startRealVault(dir, null);
+        server.exportWorkFactor(10);
+        unlock("/api/vault", null, MASTER);
+        JsonNode generated = json(postJson("/api/entries",
+                "{\"site\":\"github.com\",\"url\":\"\",\"username\":\"alice\",\"notes\":\"\",\"policy\":{\"length\":20,\"classes\":\"lud\"}}"));
+        String generatedPassword = postRaw("/api/entries/" + generated.get("id").asText() + "/password", "").body();
+        postRaw("/api/entries/stored", frame(FIELDS, "stored-secret"));
+
+        // the master is checked first, and the export passphrase needs 12 characters
+        HttpResponse<String> wrongMaster = postRaw("/api/export/age", frame(MASTER + "x", EXPORT_PASSPHRASE));
+        assertEquals(401, wrongMaster.statusCode());
+        assertEquals("WRONG_MASTER", json(wrongMaster).get("reason").asText());
+        assertEquals(400, postRaw("/api/export/age", frame(MASTER, "short")).statusCode());
+        assertEquals(400, postRaw("/api/export/age", frame(MASTER, "")).statusCode());
+        assertEquals(400, postRaw("/api/export/age", frame(MASTER)).statusCode(), "malformed frame");
+
+        HttpResponse<byte[]> export = postForBytes("/api/export/age", frame(MASTER, EXPORT_PASSPHRASE));
+        assertEquals(200, export.statusCode());
+        assertEquals("application/octet-stream", export.headers().firstValue("Content-Type").orElseThrow());
+        assertEquals("no-store", export.headers().firstValue("Cache-Control").orElseThrow());
+        assertEquals("2", export.headers().firstValue("X-Export-Entries").orElseThrow());
+        assertTrue(export.headers().firstValue("Content-Disposition").orElseThrow()
+                .matches("attachment; filename=\"hatchlock-vault-\\d{4}-\\d{2}-\\d{2}\\.csv\\.age\""));
+        byte[] file = export.body();
+        String text = new String(file, java.nio.charset.StandardCharsets.ISO_8859_1);
+        assertTrue(text.startsWith("age-encryption.org/v1\n-> scrypt "));
+        assertFalse(text.contains("stored-secret") || text.contains(generatedPassword), "encrypted");
+
+        // import: wrong passphrase, not an age file, damaged
+        HttpResponse<String> wrong = postRaw("/api/import/age?mode=preview", frameOf("wrong".getBytes(UTF_8), file));
+        assertEquals(401, wrong.statusCode());
+        assertEquals("WRONG_EXPORT_PASSPHRASE", json(wrong).get("reason").asText());
+        HttpResponse<String> notAge = postRaw("/api/import/age?mode=preview",
+                frameOf(EXPORT_PASSPHRASE.getBytes(UTF_8), BITWARDEN_CSV.getBytes(UTF_8)));
+        assertEquals(400, notAge.statusCode());
+        assertEquals("NOT_AN_AGE_FILE", json(notAge).get("reason").asText());
+        byte[] damaged = file.clone();
+        damaged[damaged.length - 1] ^= 1;
+        HttpResponse<String> broken = postRaw("/api/import/age?mode=preview", frameOf(EXPORT_PASSPHRASE.getBytes(UTF_8), damaged));
+        assertEquals("AGE_DAMAGED", json(broken).get("reason").asText());
+        assertEquals(400, postRaw("/api/import/age?mode=preview", frameOf(new byte[0], file)).statusCode());
+
+        // preview and import into the same vault after deleting the generated entry
+        assertEquals(204, send("DELETE", "/api/entries/" + generated.get("id").asText(), "").statusCode());
+        HttpResponse<String> preview = postRaw("/api/import/age?mode=preview", frameOf(EXPORT_PASSPHRASE.getBytes(UTF_8), file));
+        assertEquals(200, preview.statusCode(), preview.body());
+        assertEquals("Bitwarden", json(preview).get("format").asText());
+        assertEquals(2, json(preview).get("count").asInt());
+        assertEquals(1, json(preview).get("duplicates").asInt());
+        assertNoSecret(preview, "stored-secret", generatedPassword);
+        HttpResponse<String> imported = postRaw("/api/import/age?mode=import", frameOf(EXPORT_PASSPHRASE.getBytes(UTF_8), file));
+        assertEquals(200, imported.statusCode(), imported.body());
+        assertEquals(1, json(imported).get("imported").asInt());
+        assertEquals(1, json(imported).get("generated").asInt());
+        JsonNode restored = json(get("/api/entries", true)).get(0);
+        assertEquals("github.com", restored.get("site").asText());
+        assertEquals("GENERATED", restored.get("kind").asText());
+        assertEquals(generated.get("token").asText(), restored.get("token").asText());
+        assertEquals(generatedPassword, postRaw("/api/entries/" + restored.get("id").asText() + "/password", "").body());
+
+        // unencrypted export: the master is required as well
+        assertEquals(401, postRaw("/api/export/csv", frame(MASTER + "x")).statusCode());
+        HttpResponse<String> csv = postRaw("/api/export/csv", frame(MASTER));
+        assertEquals(200, csv.statusCode());
+        assertEquals("text/csv; charset=utf-8", csv.headers().firstValue("Content-Type").orElseThrow());
+        assertTrue(csv.headers().firstValue("Content-Disposition").orElseThrow().endsWith(".csv\""));
+        assertTrue(csv.body().startsWith(app.hatchlock.importer.CsvExport.HEADER + "\r\n"));
+        assertTrue(csv.body().contains("stored-secret") && csv.body().contains(generatedPassword));
+
+        postRaw("/api/lock", "");
+        assertEquals(423, postRaw("/api/export/age", frame(MASTER, EXPORT_PASSPHRASE)).statusCode());
+        assertEquals(423, postRaw("/api/export/csv", frame(MASTER)).statusCode());
+        assertEquals(423, postRaw("/api/import/age?mode=preview", frameOf(EXPORT_PASSPHRASE.getBytes(UTF_8), file)).statusCode());
+    }
+
     @Test
     void importWithMasterOverHttp(@org.junit.jupiter.api.io.TempDir Path dir) throws Exception {
         startRealVault(dir, null);

@@ -1,5 +1,7 @@
 package app.hatchlock.importer;
 
+import app.hatchlock.token.Token;
+
 import java.util.Arrays;
 import java.util.Objects;
 
@@ -14,9 +16,14 @@ import java.util.Objects;
  * @param username "" if absent
  * @param notes    "" if absent
  * @param password never empty; callers must not keep a reference after {@link #close()}
+ * @param token    the token of a generated entry in a Hatchlock export, null otherwise
  */
-public record ImportedLogin(int line, String site, String url, String username, String notes, char[] password)
-        implements AutoCloseable {
+public record ImportedLogin(int line, String site, String url, String username, String notes, char[] password,
+                            Token token) implements AutoCloseable {
+
+    public ImportedLogin(int line, String site, String url, String username, String notes, char[] password) {
+        this(line, site, url, username, notes, password, null);
+    }
 
     public ImportedLogin {
         Objects.requireNonNull(site, "site");

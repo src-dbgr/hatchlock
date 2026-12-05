@@ -22,14 +22,14 @@ export function passphraseStats(first: string, second: string): PassphraseStats 
 }
 
 export interface PassphraseProblem {
-  /** "mismatch": the repeat field should be cleared and focused. "weak": zxcvbn score 0 or 1. */
+  /** "mismatch": the repeat field should be cleared and focused. "weak": rated too weak by the strength estimate (lib/strength.ts). */
   kind: "tooShort" | "mismatch" | "weak";
   message: string;
 }
 
-/** Validation of a new master passphrase before sending; null if fine. */
-export function newPassphraseProblem(first: string, second: string, min: number): PassphraseProblem | null {
-  if (countCodePoints(first) < min) return { kind: "tooShort", message: `The master passphrase needs at least ${min} characters.` };
+/** Validation of a new master (or export) passphrase before sending; null if fine. */
+export function newPassphraseProblem(first: string, second: string, min: number, what = "master passphrase"): PassphraseProblem | null {
+  if (countCodePoints(first) < min) return { kind: "tooShort", message: `The ${what} needs at least ${min} characters.` };
   if (first !== second) return { kind: "mismatch", message: "The two passphrases do not match." };
   return null;
 }
