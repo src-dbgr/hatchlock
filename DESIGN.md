@@ -855,7 +855,11 @@ files, CC0/0BSD, see `src/test/resources/age/cctv/SOURCE.txt`), the test
 vector of RFC 7914 and a comparison with Bouncy Castle's scrypt, round trips
 across every chunk boundary, and tampering tests. The `age` tool itself was
 not available on the development machine, so interoperability rests on the
-official vectors (which the reference implementation is tested against).
+official vectors (which the reference implementation is tested against) and
+on a one-off check during development: an export of the packaged `hatch`,
+decrypted by a separate implementation from the specification (OpenSSL's
+scrypt, a ChaCha20-Poly1305 of its own, Python's HMAC), gave the plain export
+byte for byte.
 
 **Work factor.** Exports use `logN = 20`: scrypt needs `128 · r · N` = 1 GiB
 of memory and about 1.4 s per guess on an Apple M-series machine, close to
