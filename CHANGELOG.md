@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.2.0](https://github.com/src-dbgr/hatchlock/compare/v1.1.0...v1.2.0) (2026-12-05)
+
+
+### Features
+
+* refuse a new master passphrase that is the same as the current one, in the browser, the API and `hatch master` ([c3857a2](https://github.com/src-dbgr/hatchlock/commit/c3857a284ace9e0a1aee9b1128c419ca4c9e68b8))
+* show the app version with links to its release notes and to the latest release, in every footer and in the Security dialog ([c3857a2](https://github.com/src-dbgr/hatchlock/commit/c3857a284ace9e0a1aee9b1128c419ca4c9e68b8))
+
 ## [1.1.0](https://github.com/src-dbgr/hatchlock/compare/v1.0.3...v1.1.0) (2026-12-05)
 
 
