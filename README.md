@@ -56,7 +56,13 @@ Java is included, so nothing else is needed. Unlocking a vault needs about
       **Open Anyway** next to "Hatchlock".
    3. Confirm.
 
-   This is needed only once.
+   This is needed once for each new version. Alternatively, in the Terminal:
+   `xattr -dr com.apple.quarantine "/Applications/Hatchlock.app"`. If it says
+   "Operation not permitted", give Terminal the *App Management* permission
+   (*System Settings → Privacy & Security → App Management*). Up to version
+   1.2.0 it also prints "Permission denied" for the license files of the
+   bundled Java runtime; that is harmless, the app itself is no longer
+   quarantined.
 3. Command line: `sudo ln -s "/Applications/Hatchlock.app/Contents/MacOS/hatch" /usr/local/bin/hatch`
 
 **Windows** (64-bit)
