@@ -293,7 +293,7 @@ The reasoning behind every choice is in **[DESIGN.md](DESIGN.md)**.
 | Someone tampers with the vault file | Each record is authenticated, and a manifest detects modified, rolled-back or deleted records. |
 | A malicious website while the app runs | The app listens only on `127.0.0.1`, needs a secret session token, checks `Host` and `Origin`, and uses a strict CSP. |
 | Secrets lingering in memory | Secrets are never Java `String`s and are wiped after use. A non-moving garbage collector never copies them, and heap and core dumps are blocked. |
-| Future quantum computers | There is no public-key cryptography; keys keep 256-bit security against Grover's algorithm. |
+| Future quantum computers | There is no public-key cryptography, nothing that Shor's algorithm breaks. Every key keeps at least 128 bits against Grover's algorithm (see *Post-quantum status*). |
 
 **Limits**, all documented in DESIGN.md:
 
@@ -309,6 +309,17 @@ The reasoning behind every choice is in **[DESIGN.md](DESIGN.md)**.
 - **Not yet independently audited** by a third party. The packages are not
   code-signed. Installers are built for macOS (Apple Silicon), Windows and
   Linux, and CI tests all three; day-to-day use so far has been on macOS.
+
+### Post-quantum status
+
+In December 2026 the U.S. government and nine large technology companies called for
+a fast move to post-quantum cryptography. That move replaces public-key cryptography
+(RSA, Diffie-Hellman, elliptic curves), which a large quantum computer breaks.
+**Hatchlock uses none of it**, so it needs no migration. Vaults, passwords and key
+files stay valid. The vault relies only on symmetric primitives and hash functions
+with keys of 256 bits or more. No secret ever crosses a network. The full assessment,
+with the list of algorithms, is in
+[SECURITY.md](SECURITY.md#post-quantum-cryptography).
 
 ## Development
 
