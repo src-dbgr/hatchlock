@@ -1,4 +1,5 @@
 import { entropyBits } from "./entropy.ts";
+import { suggestPassphrase } from "./passphrase.ts";
 import { parseSecretFrame } from "../src/lib/secretFrame.ts";
 import { parseUnlockFrame } from "../src/lib/unlockFrame.ts";
 import { DEV_KEY_FILE, HttpError, newKeyFileText, validatePolicy } from "./vault.ts";
@@ -157,6 +158,14 @@ export class MockServer {
       return empty();
     }
     if (route === "POST /api/keyfile/new") return text(200, newKeyFileText());
+    if (route === "POST /api/passphrase") {
+      // any vault state, like the server: the create screen asks before the vault exists
+      const suggestion = suggestPassphrase(url.search === "" ? null : (url.searchParams.get("words") ?? ""));
+      const res = text(200, suggestion.passphrase);
+      res.headers["X-Passphrase-Words"] = String(suggestion.words);
+      res.headers["X-Passphrase-Bits"] = String(suggestion.bits);
+      return res;
+    }
     if (route === "PUT /api/vault/keyfile") {
       vault.requireUnlocked();
       const [keyFile, master] = frameFields(body, 2);

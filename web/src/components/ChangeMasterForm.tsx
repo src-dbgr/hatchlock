@@ -2,9 +2,8 @@ import { useId, useRef, useState, type FormEvent } from "react";
 import { api, ApiError, UNLOCK_FAILURE_MESSAGES, unlockFailure } from "../api/client";
 import { useApp } from "../context";
 import { readKeyFileInput } from "../lib/keyFileInput";
-import { EMPTY_STATS, newPassphraseProblem, passphraseStats, type PassphraseStats } from "../lib/passphrase";
 import { keyFileName } from "./KeyFile";
-import { NewPassphraseFields } from "./NewPassphraseFields";
+import { NewPassphraseFields, useNewPassphrase } from "./NewPassphraseFields";
 import { PassphraseInput } from "./PassphraseInput";
 
 type ErrorField = "current" | "next" | "keyFile" | null;
@@ -24,10 +23,9 @@ export function ChangeMasterForm({
 }) {
   const { info, notify, handleError } = useApp();
   const current = useRef<HTMLInputElement>(null);
-  const first = useRef<HTMLInputElement>(null);
-  const second = useRef<HTMLInputElement>(null);
+  const passphrase = useNewPassphrase();
+  const { first, second } = passphrase;
   const fileInput = useRef<HTMLInputElement>(null);
-  const [stats, setStats] = useState<PassphraseStats>(EMPTY_STATS);
   const [error, setError] = useState<{ field: ErrorField; message: string } | null>(null);
   const [busy, setBusyState] = useState(false);
   const [forcePicker, setForcePicker] = useState(false);
@@ -50,14 +48,13 @@ export function ChangeMasterForm({
   const reportDirty = () => onDirtyChange?.([current, first, second].some((r) => (r.current?.value ?? "") !== ""));
 
   const update = () => {
-    setStats(passphraseStats(first.current?.value ?? "", second.current?.value ?? ""));
     if (error?.field === "next") setError(null);
     reportDirty();
   };
 
   const clearAll = () => {
-    for (const r of [current, first, second]) if (r.current) r.current.value = "";
-    setStats(EMPTY_STATS);
+    if (current.current) current.current.value = "";
+    passphrase.clear();
     onDirtyChange?.(false);
   };
 
@@ -70,16 +67,9 @@ export function ChangeMasterForm({
     e.preventDefault();
     const cur = current.current?.value ?? "";
     const a = first.current?.value ?? "";
-    const b = second.current?.value ?? "";
     if (cur === "") return fail("current", "Enter your current master passphrase.");
-    const problem = newPassphraseProblem(a, b, min);
-    if (problem !== null) {
-      if (problem.kind === "mismatch" && second.current) {
-        second.current.value = "";
-        setStats(passphraseStats(a, ""));
-      }
-      return fail("next", problem.message);
-    }
+    const problem = await passphrase.check(min);
+    if (problem !== null) return fail("next", problem.message);
     if (a === cur) return fail("next", "The new passphrase is the same as the current one.");
 
     setBusy(true);
@@ -138,9 +128,7 @@ export function ChangeMasterForm({
         }}
       />
       <NewPassphraseFields
-        first={first}
-        second={second}
-        stats={stats}
+        model={passphrase}
         min={min}
         onInput={update}
         disabled={busy}

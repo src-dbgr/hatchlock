@@ -10,5 +10,7 @@ describe("countCodePoints", () => {
 
 describe("countWords", () => {
   it("splits on any whitespace", () => expect(countWords("  correct horse\tbattery\nstaple ")).toBe(4));
+  it("splits on hyphens too", () => expect(countWords("cradle-unpaved-sulfur thimble")).toBe(4));
   it("is zero for blank input", () => expect(countWords("   ")).toBe(0));
+  it("does not count lone hyphens as words", () => expect(countWords("- -- -")).toBe(0));
 });

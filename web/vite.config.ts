@@ -14,6 +14,9 @@ export default defineConfig({
     modulePreload: { polyfill: false },
     assetsInlineLimit: 0,
     cssCodeSplit: false,
+    // The zxcvbn dictionaries (src/lib/strength.ts) are large on purpose; they are separate
+    // chunks, loaded only by the screens that ask for a new master passphrase.
+    chunkSizeWarningLimit: 1300,
   },
   server: {
     host: "127.0.0.1",

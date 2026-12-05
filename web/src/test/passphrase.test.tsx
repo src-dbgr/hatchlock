@@ -1,0 +1,145 @@
+// @vitest-environment jsdom
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it } from "vitest";
+import { parseSecretFrame } from "../lib/secretFrame";
+import { parseUnlockFrame } from "../lib/unlockFrame";
+import { formError, installMock, renderApp, SAMPLE_MASTER, text, waitForVault } from "./harness";
+
+const SUGGESTION = /^[a-z]+(-[a-z]+){5,11}$/;
+
+async function openCreate() {
+  const mock = installMock({ initial: "uninitialized" });
+  const user = userEvent.setup();
+  renderApp();
+  await screen.findByRole("heading", { name: /Create vault/ });
+  const first = screen.getByLabelText("Master passphrase") as HTMLInputElement;
+  const second = screen.getByLabelText("Repeat master passphrase") as HTMLInputElement;
+  const create = () => user.click(screen.getByRole("button", { name: "Create vault" }));
+  return { mock, user, first, second, create };
+}
+
+describe("new master passphrase: strength meter", () => {
+  it("rates a weak passphrase and refuses to create the vault with it", async () => {
+    const { mock, user, first, second, create } = await openCreate();
+    await user.type(first, "password1234");
+    await user.type(second, "password1234");
+    expect(await screen.findByText("Strength: Weak")).toBeTruthy();
+    expect(screen.getByText(/too easy to guess, the app will not accept it/)).toBeTruthy();
+    expect(screen.getByText(/similar to a commonly used password/)).toBeTruthy();
+    expect(screen.getByText(/Estimated guesses to find it: about 10/)).toBeTruthy();
+
+    await create();
+    await waitFor(() => expect(formError()).toMatch(/easy to guess .*“Suggest a passphrase”/));
+    expect(mock.callsTo("POST", "/api/vault")).toHaveLength(0);
+    expect(document.activeElement).toBe(first);
+
+    await user.clear(first);
+    await user.type(first, "aaaaaaaaaaaa");
+    expect(await screen.findByText("Strength: Very weak")).toBeTruthy();
+  });
+
+  it("warns about a fair passphrase but accepts it", async () => {
+    const { mock, user, first, second, create } = await openCreate();
+    await user.type(first, "password2024!");
+    await user.type(second, "password2024!");
+    expect(await screen.findByText("Strength: Fair")).toBeTruthy();
+    expect(screen.getByText(/Fair is the minimum/)).toBeTruthy();
+    await create();
+    await waitForVault();
+    expect(text(parseUnlockFrame(mock.callsTo("POST", "/api/vault")[0]!.body).passphrase)).toBe("password2024!");
+  });
+
+  it("rates several random words as very strong; the meter describes the field", async () => {
+    const { user, first } = await openCreate();
+    expect(screen.getByText(/Strength: type a passphrase, or let the app suggest one/)).toBeTruthy();
+    await user.type(first, "a much better passphrase");
+    const label = await screen.findByText("Strength: Very strong");
+    const meterId = label.closest("[aria-live]")!.id;
+    expect(first.getAttribute("aria-describedby")!.split(" ")).toContain(meterId);
+    expect(screen.queryByText(/too easy to guess/)).toBeNull();
+    expect(screen.getByText(/With a key file \(below\)/)).toBeTruthy(); // create screen only
+    expect(screen.getByText(/Nobody can recover your master passphrase/)).toBeTruthy();
+  });
+});
+
+describe("new master passphrase: suggestion", () => {
+  it("fills both fields, shows the passphrase with its exact strength and creates the vault with it", async () => {
+    const { mock, user, first, second, create } = await openCreate();
+    await user.click(screen.getByRole("button", { name: "Suggest a passphrase" }));
+    expect(await screen.findByText(/6 random words, 77.5 bits – exact, not an estimate/)).toBeTruthy();
+    expect(mock.callsTo("POST", "/api/passphrase")).toHaveLength(1);
+    const suggestion = first.value;
+    expect(suggestion).toMatch(SUGGESTION);
+    expect(second.value).toBe(suggestion);
+    expect(first.type).toBe("text"); // shown once in plain text, to be written down
+    expect(second.type).toBe("password");
+    expect(screen.getByText(/Write this passphrase down now/)).toBeTruthy();
+    expect(document.querySelector(".suggestion-text")?.textContent).toBe(suggestion); // in full, to write down
+    expect(screen.getByText("Passphrases match.")).toBeTruthy();
+    expect(screen.getByText(/\(6 words\)/)).toBeTruthy();
+
+    // hide it again with the eye button
+    await user.click(screen.getByRole("button", { name: "Hide master passphrase" }));
+    expect(first.type).toBe("password");
+
+    await create();
+    await waitForVault();
+    expect(text(parseUnlockFrame(mock.callsTo("POST", "/api/vault")[0]!.body).passphrase)).toBe(suggestion);
+  });
+
+  it("can be edited or replaced; an edited suggestion is estimated like any passphrase", async () => {
+    const { mock, user, first, second } = await openCreate();
+    await user.click(screen.getByRole("button", { name: "Suggest a passphrase" }));
+    await screen.findByText(/exact, not an estimate/);
+    const firstSuggestion = first.value;
+
+    await user.click(screen.getByRole("button", { name: "Suggest a passphrase" }));
+    await waitFor(() => expect(first.value).not.toBe(firstSuggestion));
+    expect(second.value).toBe(first.value);
+    expect(mock.callsTo("POST", "/api/passphrase")).toHaveLength(2);
+
+    await user.type(first, "-mine");
+    await waitFor(() => expect(screen.queryByText(/exact, not an estimate/)).toBeNull());
+    expect(document.querySelector(".suggestion-text")).toBeNull();
+    expect(await screen.findByText(/^Strength: (Strong|Very strong)$/)).toBeTruthy();
+    expect(screen.getByText("Passphrases do not match yet.")).toBeTruthy();
+  });
+
+  it("works in the change master passphrase dialog", async () => {
+    const mock = installMock();
+    const user = userEvent.setup();
+    renderApp();
+    await waitForVault();
+    await user.click(screen.getByRole("button", { name: /Security/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Security" });
+    await user.click(within(dialog).getByRole("button", { name: "Change master passphrase" }));
+    expect(within(dialog).queryByText(/With a key file \(below\)/)).toBeNull();
+
+    await user.type(within(dialog).getByLabelText("Current master passphrase"), SAMPLE_MASTER);
+    await user.click(within(dialog).getByRole("button", { name: "Suggest a passphrase" }));
+    await within(dialog).findByText(/6 random words, 77.5 bits/);
+    const suggestion = (within(dialog).getByLabelText("New master passphrase") as HTMLInputElement).value;
+    expect(suggestion).toMatch(SUGGESTION);
+    await user.click(within(dialog).getByRole("button", { name: "Change master passphrase" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const [call] = mock.callsTo("POST", "/api/vault/master");
+    expect(parseSecretFrame(call!.body, 3).map(text)).toEqual(["", SAMPLE_MASTER, suggestion]);
+  });
+
+  it("refuses a weak new master passphrase in the dialog", async () => {
+    const mock = installMock();
+    const user = userEvent.setup();
+    renderApp();
+    await waitForVault();
+    await user.click(screen.getByRole("button", { name: /Security/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Security" });
+    await user.click(within(dialog).getByRole("button", { name: "Change master passphrase" }));
+    await user.type(within(dialog).getByLabelText("Current master passphrase"), SAMPLE_MASTER);
+    await user.type(within(dialog).getByLabelText("New master passphrase"), "qwertyuiop12");
+    await user.type(within(dialog).getByLabelText("Repeat new master passphrase"), "qwertyuiop12");
+    await user.click(within(dialog).getByRole("button", { name: "Change master passphrase" }));
+    await waitFor(() => expect(formError()).toMatch(/easy to guess/));
+    expect(mock.callsTo("POST", "/api/vault/master")).toHaveLength(0);
+  });
+});

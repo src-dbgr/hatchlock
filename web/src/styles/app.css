@@ -714,6 +714,62 @@
   opacity: 0.6;
 }
 
+/* New master passphrase: zxcvbn meter, suggestion */
+.passphrase-strength {
+  margin-top: -6px;
+}
+
+.passphrase-strength > div {
+  display: grid;
+  gap: 6px;
+}
+
+.strength-too-weak {
+  color: var(--danger);
+  font-weight: 550;
+}
+
+.strength-feedback {
+  color: var(--text);
+}
+
+.strength-suggestions {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 2px;
+}
+
+.suggestion-note > div {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.suggestion-text {
+  display: block;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 14px;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.suggest-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  margin-bottom: 6px;
+}
+
+.passphrase-note {
+  margin-bottom: 14px;
+}
+
 .strength-error,
 .warning {
   display: flex;
