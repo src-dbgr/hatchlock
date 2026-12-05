@@ -229,7 +229,7 @@ button of the web app) share one implementation, `PassphraseGenerator`:
   was printed or sent; the words themselves are public data. The list is a
   class path resource (words only, one per line), read once on first use and
   checked (7776 lower-case words in strict alphabetical order, hence unique;
-  plain loops, so that the check leaves about 0.5 MiB instead of 13 MiB on the
+  plain loops, so that the check leaves under 1 MiB instead of 13 MiB on the
   Epsilon heap); a test pins its SHA-256. A missing or damaged list is an
   `IllegalStateException` on every call, never a class initialisation error:
   `POST /api/passphrase` answers `500` with that message and

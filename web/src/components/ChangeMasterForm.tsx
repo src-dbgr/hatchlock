@@ -28,6 +28,7 @@ export function ChangeMasterForm({
   const fileInput = useRef<HTMLInputElement>(null);
   const [error, setError] = useState<{ field: ErrorField; message: string } | null>(null);
   const [busy, setBusyState] = useState(false);
+  const [sending, setSending] = useState(false); // the request runs (not just the strength check)
   const [forcePicker, setForcePicker] = useState(false);
   const fileId = useId();
   const errorId = useId();
@@ -93,6 +94,7 @@ export function ChangeMasterForm({
       }
       // The inputs keep their values while the request runs (they are disabled), so that a
       // failure clears only the field that was wrong.
+      setSending(true);
       await api.changeMaster(keyFile, cur, next);
       submitting.current = false;
       clearAll();
@@ -100,6 +102,7 @@ export function ChangeMasterForm({
       onDone();
     } catch (err) {
       submitting.current = false;
+      setSending(false);
       setBusy(false);
       const failure = unlockFailure(err);
       if (failure === "wrongMaster") {
@@ -171,7 +174,7 @@ export function ChangeMasterForm({
           {error.message}
         </p>
       ) : null}
-      {busy ? (
+      {sending ? (
         <p className="muted small" role="status">
           Re-encrypting the vault with Argon2id – this takes a few seconds.
         </p>
@@ -180,9 +183,9 @@ export function ChangeMasterForm({
         <button type="button" className="button" onClick={onBack} disabled={busy}>
           Back
         </button>
-        <button type="submit" className="button button-primary" disabled={busy}>
-          {busy ? <span className="spinner" aria-hidden="true" /> : null}
-          {busy ? "Changing…" : "Change master passphrase"}
+        <button type="submit" className="button button-primary" disabled={busy || passphrase.suggesting}>
+          {sending ? <span className="spinner" aria-hidden="true" /> : null}
+          {sending ? "Changing…" : "Change master passphrase"}
         </button>
       </div>
     </form>
