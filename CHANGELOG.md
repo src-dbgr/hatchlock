@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.2](https://github.com/src-dbgr/hatchlock/compare/v1.0.1...v1.0.2) (2026-12-05)
+
+
+### Bug Fixes
+
+* mark the server as shutting down before it locks the vault on memory pressure ([#20](https://github.com/src-dbgr/hatchlock/issues/20)) ([5b0921d](https://github.com/src-dbgr/hatchlock/commit/5b0921d7d397bb3e3ed13713bd48b0d258aeb085))
+
 ## [1.0.1](https://github.com/src-dbgr/hatchlock/compare/v1.0.0...v1.0.1) (2026-12-05)
 
 
