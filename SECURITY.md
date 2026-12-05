@@ -42,13 +42,14 @@ new research concerns them.*
 
 On 5 December 2026, no practical attack had been published on any algorithm in
 Hatchlock's code, as Hatchlock uses it. Hatchlock uses no public-key cryptography, so the
-move to post-quantum algorithms that began in 2026 requires no change to it: vaults,
-tokens, passwords and key files stay valid. This is not a guarantee; the basis and limits
-of this assessment are described at the end of this section.
+move to post-quantum algorithms, which governments and industry called in December 2026
+to speed up, requires no change to it: vaults, tokens, passwords and key files stay
+valid. This is not a guarantee: see *Undisclosed findings* and *Basis of this
+assessment* below.
 
 ### Algorithms
 
-Details are in [DESIGN.md](DESIGN.md), sections 2, 4, 8 and 9.
+Details are in [DESIGN.md](DESIGN.md), sections 2, 4, 8, 9 and 10.
 
 | Purpose | Algorithm | Against Grover's algorithm |
 |---|---|---|
@@ -58,10 +59,11 @@ Details are in [DESIGN.md](DESIGN.md), sections 2, 4, 8 and 9.
 | Passwords of `hatch token` and imported tokens | HKDF and HMAC with SHA-512, keyed with an Argon2id result | Limited by the master passphrase |
 | Encryption of vault records | A construction of Hatchlock's own from HKDF-SHA-512 and HMAC-SHA-512 (see below) | 256 bits |
 | Detecting tampering and rollback | SHA-512 digests in an authenticated manifest | At least 128 bits |
-| Optional key file | 256 random bits | 128 bits |
-| Handing over to a running app | HMAC-SHA-256 with a 256-bit session token | 128 bits |
+| Optional key file | 256 random bits; the vault stores a 64-bit SHA-512 identifier of it | 128 bits |
+| Access from the browser tab | 256-bit session token, compared in constant time | 128 bits |
+| Handing over to a running app | HMAC-SHA-256 with the session token | 128 bits |
 | Randomness for every key, salt, nonce and session token | Hash_DRBG with SHA-256 (NIST SP 800-90A), seeded by the operating system | Rated at 256-bit strength (at least 128 against Grover) |
-| Checksums in tokens and key files | Truncated SHA-256 | No security role (they only catch typos) |
+| Checksums in tokens and key files; detecting clipboard changes | SHA-256 (truncated for checksums) | No security role |
 | Reading tokens of earlier versions only | PBKDF2-HMAC-SHA-256 (210 000 iterations), AES-256-GCM for decryption only | Limited by the password the token was created with; unlike Argon2id, PBKDF2 is cheap to attack with graphics cards |
 | Undoing an obfuscation step of the old token format | SHA3-512 and Mersenne Twister (not a cryptographic generator) | No security role |
 
@@ -73,7 +75,8 @@ default of 32 characters from all classes gives about 208 bits classically and a
 
 Vault records are not encrypted with a standard scheme such as AES-GCM, but with a
 construction of Hatchlock's own: a keystream from HKDF-SHA-512 and an HMAC-SHA-512 tag
-(encrypt-then-MAC), with new keys for every record, a 256-bit nonce and a 512-bit tag
+(encrypt-then-MAC), with new keys and a new 256-bit nonce for every write of a record
+and a 512-bit tag
 ([DESIGN.md](DESIGN.md), section 9.2). Its security argument rests on standard results
 (HMAC as a pseudorandom function, Bellare and Namprempre on encrypt-then-MAC), but no
 cryptographer has checked it.
@@ -90,14 +93,15 @@ and called for moving to NIST's post-quantum cryptography standards as soon as p
 The migration replaces **public-key cryptography**: RSA, Diffie-Hellman and elliptic
 curves (ECDH, ECDSA, Ed25519). A large quantum computer breaks these with Shor's
 algorithm, and network traffic recorded today could be decrypted later ("harvest now,
-decrypt later"). It does not concern Hatchlock:
+decrypt later"). It does not concern the app itself (for downloads, see *Outside the
+app*):
 
 - **No public-key cryptography.** The vault, the passwords and the key file rely only on
   symmetric primitives and hash functions. The best known quantum attack on them is
   Grover's search, which at most halves their strength in bits. Every random key keeps at
   least 128 bits against it. Keys derived from the master passphrase keep about half of
   the passphrase's bits.
-- **Hatchlock sends no secret over a network.** The browser reaches the app only over
+- **No secret leaves the computer.** The browser reaches the app only over
   `127.0.0.1`. There is no account, no server and no key exchange whose traffic could be
   recorded and decrypted later. A vault copy that you sync through a cloud service and
   that someone records today is, decrypted later, just a stolen vault file (next point).
@@ -134,7 +138,7 @@ ciphers and hash functions, and gives no date for details. That no attack has be
 published therefore does not show that these findings leave Hatchlock's algorithms
 untouched.
 
-### What we watch
+### Updates and replacing algorithms
 
 - If details of these findings are published, this section will be updated. If they, or
   any other research, affect an algorithm used here, we will publish an advisory and a fix.

@@ -66,7 +66,7 @@ public final class InstanceFile implements AutoCloseable {
 
     private static final int MAX_SIZE = 256;
     private static final Duration TIMEOUT = Duration.ofSeconds(3);
-    private static final SecureRandom NONCES = Randomness.drbg(); // the same DRBG as every other secret value
+    private static final SecureRandom NONCES = Randomness.drbg(); // a NIST SP 800-90A DRBG, like every other random value
 
     private final Path file;
     private final byte[] content;
