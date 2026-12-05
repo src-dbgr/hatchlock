@@ -23,8 +23,8 @@ function expectExternal(link: HTMLElement, href: string) {
 
 function expectVersionLinks(container: HTMLElement) {
   expect(container.textContent).toContain("Hatchlock 1.1.0");
-  expectExternal(within(container).getByRole("link", { name: "Release notes" }), NOTES);
-  expectExternal(within(container).getByRole("link", { name: "Check for updates" }), LATEST);
+  expectExternal(within(container).getByRole("link", { name: /^Release notes/ }), NOTES);
+  expectExternal(within(container).getByRole("link", { name: /^Check for updates/ }), LATEST);
 }
 
 describe("version in the footer", () => {
@@ -55,8 +55,8 @@ describe("version in the footer", () => {
     renderApp();
     await waitForVault();
     expect(footer().textContent).toContain("Hatchlock (development build)");
-    expect(within(footer()).queryByRole("link", { name: "Release notes" })).toBeNull();
-    expectExternal(within(footer()).getByRole("link", { name: "Check for updates" }), LATEST);
+    expect(within(footer()).queryByRole("link", { name: /^Release notes/ })).toBeNull();
+    expectExternal(within(footer()).getByRole("link", { name: /^Check for updates/ }), LATEST);
   });
 
   it("makes no request for updates on its own", async () => {

@@ -24,13 +24,13 @@ export function AppVersion({ version }: { version: string | null | undefined }) 
         <>
           {" · "}
           <a className="link" href={releaseNotesUrl(version)} target="_blank" rel="noopener noreferrer">
-            Release notes
+            Release notes<span className="visually-hidden"> (opens in a new tab)</span>
           </a>
         </>
       ) : null}
       {" · "}
       <a className="link" href={LATEST_RELEASE_URL} target="_blank" rel="noopener noreferrer">
-        Check for updates
+        Check for updates<span className="visually-hidden"> (opens in a new tab)</span>
       </a>
     </span>
   );

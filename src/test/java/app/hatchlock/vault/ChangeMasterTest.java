@@ -123,6 +123,8 @@ class ChangeMasterTest {
                 vault.create(master, keyFile);
             }
             Map<UUID, List<String>> before = fill(vault);
+            // the same passphrase is refused before the key file is even asked for
+            assertThrows(SameMasterException.class, () -> vault.changeMaster(master(OLD), master(OLD), null));
             try (Secret newMaster = master(NEW)) {
                 assertThrows(KeyFileRequiredException.class, () -> vault.changeMaster(master(OLD), newMaster, null));
                 assertThrows(WrongKeyFileException.class, () -> vault.changeMaster(master(OLD), newMaster, other));
