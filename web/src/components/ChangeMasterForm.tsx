@@ -168,7 +168,7 @@ export function ChangeMasterForm({
         errorId={error ? errorId : undefined}
       />
       <div role="status" aria-live="polite">
-        {sameAsCurrent && error === null ? (
+        {sameAsCurrent && error?.message !== SAME_MASTER_MESSAGE ? (
           <p className="warning">This is your current master passphrase. Choose a different one.</p>
         ) : null}
       </div>

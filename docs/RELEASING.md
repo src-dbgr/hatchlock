@@ -199,9 +199,10 @@ warning; `--require-msi`, which the release workflow uses, makes that an error).
 >    verify …"). Click *Done*, open *System Settings → Privacy & Security*, scroll down
 >    and click **Open Anyway** next to "Hatchlock", then confirm. This is needed once for each
 >    new version. (Alternatively in the Terminal: `xattr -dr com.apple.quarantine
->    "/Applications/Hatchlock.app"`; if it says "Operation not permitted", allow the Terminal
->    *App Management* in *Privacy & Security*. Up to version 1.2.0 it also prints "Permission
->    denied" for the license files of the bundled Java runtime, which is harmless.)
+>    "/Applications/Hatchlock.app"`; if it says "Operation not permitted", give Terminal the
+>    *App Management* permission (*System Settings → Privacy & Security → App Management*).
+>    Up to version 1.2.0 it also prints "Permission denied" for the license files of the
+>    bundled Java runtime, which is harmless.)
 > 3. Command line: the `hatch` command is
 >    `/Applications/Hatchlock.app/Contents/MacOS/hatch`. To call it as `hatch`:
 >    `sudo ln -s "/Applications/Hatchlock.app/Contents/MacOS/hatch" /usr/local/bin/hatch`

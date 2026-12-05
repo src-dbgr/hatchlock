@@ -113,9 +113,11 @@ describe("security dialog: the same master passphrase", () => {
     const user = userEvent.setup();
     await user.type(within(dialog).getByLabelText("Current master passphrase"), "café au lait sous la pluie");
     await user.type(within(dialog).getByLabelText("New master passphrase"), "café au lait sous la pluie");
-    expect(within(dialog).queryByText("This is your current master passphrase. Choose a different one.")).toBeTruthy();
+    expect(within(dialog).getByText("This is your current master passphrase. Choose a different one.")).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: "Change master passphrase" })).toHaveProperty("disabled", true);
     await user.type(within(dialog).getByLabelText("New master passphrase"), " et le vent");
     expect(within(dialog).queryByText("This is your current master passphrase. Choose a different one.")).toBeNull();
+    expect(within(dialog).getByRole("button", { name: "Change master passphrase" })).toHaveProperty("disabled", false);
   });
 
   it("shows the server's SAME_MASTER refusal at the new passphrase and keeps the dialog open", async () => {

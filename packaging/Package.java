@@ -395,7 +395,7 @@ public class Package {
                 }
             }
         }
-        System.out.println("Made " + changed + " read-only file(s) of the app image writable by their owner");
+        System.out.println("Made " + changed + " read-only entries of the app image writable by their owner");
     }
 
     static void deleteRecursively(Path dir) throws IOException {
