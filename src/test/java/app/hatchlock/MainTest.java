@@ -67,6 +67,9 @@ class MainTest {
         assertEquals(get, Main.help(Arguments.parse(new String[]{"help", "get"})).orElseThrow());
         assertTrue(Main.help(Arguments.parse(new String[]{"get", "x"})).isEmpty(), "no help asked for");
         assertThrows(IllegalArgumentException.class, () -> Main.help(Arguments.parse(new String[]{"help", "nonsense"})));
+        String passphrase = Main.help(Arguments.parse(new String[]{"passphrase", "--help"})).orElseThrow();
+        assertTrue(passphrase.startsWith("hatch passphrase [--words <n>]") && passphrase.contains("5 to 10 words"), passphrase);
+        assertTrue(Main.USAGE.contains("hatch passphrase            suggest a master passphrase"), "aligned in the overview");
     }
 
     @Test
@@ -141,7 +144,7 @@ class MainTest {
     @Test
     void theOverviewMentionsEveryOption() {
         for (String option : java.util.List.of("--no-browser", "--show", "--copy", "--previous", "--user", "--url", "--notes",
-                "--length", "--classes", "--stored", "--yes", "--dry-run", "--duplicates", "--keyfile", "--vault")) {
+                "--length", "--classes", "--stored", "--yes", "--dry-run", "--duplicates", "--keyfile", "--vault", "--words")) {
             assertTrue(Main.USAGE.contains(option), option);
         }
         assertFalse(Main.USAGE.contains("--cli"));

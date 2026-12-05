@@ -118,6 +118,11 @@ public final class Commands {
                       --vault <name or file.db>  the vault folder (default ~/.hatchlock;
                                                  hatch vaults shows the folder in use)
                       --yes                      delete without typing the vault name"""),
+            command("passphrase", Set.of("--words"), """
+                    hatch passphrase [--words <n>]
+                      Suggests a master passphrase: random words from the EFF word list, with its
+                      exact strength. Write it down and keep it safe. Works without a vault.
+                      --words <n>   5 to 10 words (default 6, about 77.5 bits)"""),
             command("token", Set.of(), """
                     hatch token
                       Generates tokens, shows the password of a token, reads legacy tokens

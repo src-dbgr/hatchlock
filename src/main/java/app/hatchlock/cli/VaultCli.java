@@ -150,7 +150,8 @@ public final class VaultCli {
             throw new IllegalStateException("The vault already exists.");
         }
         Prompts.requireHeapFor(vault.kdfParameters());
-        terminal.info("Choose your master passphrase. It cannot be recovered - several random words are best.");
+        terminal.info("Choose your master passphrase. It cannot be recovered - several random words are best."
+                + " For a suggestion: hatch passphrase");
         try (KeyFile keyFile = keyFilePath == null ? null : KeyFile.read(keyFilePath);
              Secret master = Prompts.newMaster(terminal)) {
             terminal.info("Creating the vault (Argon2id, " + vault.kdfParameters().memoryKiB() / 1024 + " MiB) ...");
@@ -459,7 +460,8 @@ public final class VaultCli {
         }
         try (Secret current = unlockWithMaster("Current master passphrase:");
              KeyFile keyFile = vault.requiresKeyFile() ? KeyFile.read(keyFilePath) : null) {
-            terminal.info("Choose the new master passphrase. It cannot be recovered - several random words are best.");
+            terminal.info("Choose the new master passphrase. It cannot be recovered - several random words are best."
+                    + " For a suggestion: hatch passphrase");
             try (Secret next = Prompts.newMaster(terminal, "New master passphrase:", "Repeat new master passphrase:")) {
                 terminal.info("Changing the master passphrase (Argon2id) ...");
                 vault.changeMaster(current, next, keyFile);

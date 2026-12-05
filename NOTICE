@@ -1,0 +1,13 @@
+Hatchlock is licensed under the GNU General Public License, version 3 (see LICENSE).
+
+It includes third-party material under the following licenses.
+
+EFF Large Wordlist for passphrases
+  File:    src/main/resources/app/hatchlock/crypto/eff_large_wordlist.txt
+  Source:  https://www.eff.org/files/2016/07/18/eff_large_wordlist.txt
+           (described at https://www.eff.org/dice)
+  Author:  Electronic Frontier Foundation
+  License: Creative Commons Attribution 3.0 United States (CC BY 3.0 US),
+           https://creativecommons.org/licenses/by/3.0/us/
+  Changes: only the words are kept, one per line; the dice numbers in front
+           of them are removed. The words and their order are unchanged.
