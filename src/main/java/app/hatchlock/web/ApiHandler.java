@@ -60,7 +60,7 @@ final class ApiHandler implements HttpHandler {
 
     private static final Pattern ENTRY_PATH = Pattern.compile("/api/entries/([0-9a-fA-F-]{36})(/rotate|/password)?");
     private static final Pattern HISTORY_QUERY = Pattern.compile("history=(\\d{1,2})");
-    private static final Pattern WORDS_QUERY = Pattern.compile("words=(\\d{1,2})");
+    private static final Pattern WORDS_QUERY = Pattern.compile("words=([1-9]\\d?)");
 
     private final VaultService vault;
     private final int idleLockSeconds;
@@ -400,7 +400,14 @@ final class ApiHandler implements HttpHandler {
      */
     private void suggestPassphrase(HttpExchange exchange) throws IOException {
         int words = wordCount(exchange.getRequestURI().getRawQuery());
-        char[] passphrase = new PassphraseGenerator(random).generate(words);
+        char[] passphrase;
+        try {
+            passphrase = new PassphraseGenerator(random).generate(words);
+        } catch (IllegalStateException e) {
+            // a missing or damaged word list; not a vault state (the generic handler would say so)
+            Http.sendError(exchange, 500, e.getMessage());
+            return;
+        }
         try {
             exchange.getResponseHeaders().set("X-Passphrase-Words", Integer.toString(words));
             exchange.getResponseHeaders().set("X-Passphrase-Bits", Double.toString(round(PassphraseGenerator.entropyBits(words))));

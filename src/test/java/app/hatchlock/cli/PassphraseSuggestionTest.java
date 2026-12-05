@@ -25,6 +25,7 @@ class PassphraseSuggestionTest {
         assertEquals("6 random words from the EFF word list: 77.5 bits (38.8 bits against a quantum computer using Grover search).",
                 terminal.output.get(0));
         assertTrue(terminal.output.get(1).startsWith("Write it down and keep it somewhere safe"), terminal.output.get(1));
+        assertEquals("It stays in this terminal's scrollback until you clear it or close the window.", terminal.output.get(2));
         assertNotEquals(terminal.secrets.getFirst(), run("passphrase", VaultCli.OK).secrets.getFirst(), "random every time");
     }
 
@@ -34,7 +35,7 @@ class PassphraseSuggestionTest {
                 .startsWith("5 random words from the EFF word list: 64.6 bits (32.3 bits"));
         assertTrue(run("passphrase --words 10", VaultCli.OK).output.getFirst()
                 .startsWith("10 random words from the EFF word list: 129.2 bits (64.6 bits"));
-        for (String words : List.of("4", "11", "six", "-6", "006")) {
+        for (String words : List.of("4", "11", "six", "-6", "006", "06")) {
             ScriptedTerminal terminal = run("passphrase --words " + words, VaultCli.FAILED);
             assertEquals("The number of words must be 5 to 10.", terminal.errors.getFirst(), words);
             assertTrue(terminal.secrets.isEmpty());

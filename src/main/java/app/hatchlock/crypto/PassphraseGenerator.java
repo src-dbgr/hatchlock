@@ -4,19 +4,21 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
-import java.io.UncheckedIOException;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashSet;
 import java.util.List;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 
 /**
  * Suggests a master passphrase: words picked uniformly at random from the EFF Large Wordlist
- * (7776 words, by the Electronic Frontier Foundation, CC BY 3.0 US; see NOTICE), joined with
- * {@code -}, e.g. {@code cradle-unpaved-sulfur-thimble-reborn-glider}.
+ * (7776 words), joined with {@code -}, e.g. {@code cradle-unpaved-sulfur-thimble-reborn-glider}.
+ * The list is © Electronic Frontier Foundation, used under CC BY 4.0
+ * (https://creativecommons.org/licenses/by/4.0/), as EFF's copyright policy offers its original
+ * material (https://www.eff.org/copyright; in 2016 the site named CC BY 3.0 US). Source:
+ * https://www.eff.org/files/2016/07/18/eff_large_wordlist.txt. Changes: dice numbers removed;
+ * words and order unchanged. See NOTICE.
  * <p>
  * Every word is an independent, unbiased choice ({@link SecureRandom#nextInt(int)} rejects
  * the values that would favour some words), so the strength is exact and needs no estimate:
@@ -37,6 +39,11 @@ public final class PassphraseGenerator {
     public static final double BITS_PER_WORD = Math.log(WORDLIST_SIZE) / Math.log(2);
 
     static final String WORDLIST_RESOURCE = "eff_large_wordlist.txt";
+
+    /** The word list once loaded; null before the first use or after a failure. */
+    private static volatile List<String> wordlist;
+    /** Why the word list could not be loaded; kept so that every later call fails the same way. */
+    private static String failure;
 
     private final SecureRandom random;
 
@@ -63,10 +70,11 @@ public final class PassphraseGenerator {
      * A new passphrase of {@code words} words; the caller wipes the returned array.
      *
      * @throws IllegalArgumentException unless {@code MIN_WORDS <= words <= MAX_WORDS}
+     * @throws IllegalStateException    if the word list is missing or damaged
      */
     public char[] generate(int words) {
         requireWordCount(words);
-        List<String> list = Wordlist.WORDS;
+        List<String> list = words();
         int[] chosen = new int[words];
         try {
             int length = words - 1; // separators
@@ -90,39 +98,89 @@ public final class PassphraseGenerator {
         }
     }
 
-    /** The word list, in its order; read from the class path once, on first use. */
+    /**
+     * The word list, in its order; read from the class path once, on first use (not at start).
+     *
+     * @throws IllegalStateException if it is missing or damaged, on this and every later call
+     */
     static List<String> words() {
-        return Wordlist.WORDS;
+        List<String> loaded = wordlist;
+        if (loaded != null) {
+            return loaded;
+        }
+        synchronized (PassphraseGenerator.class) {
+            if (wordlist == null) {
+                if (failure != null) {
+                    throw new IllegalStateException(failure);
+                }
+                try {
+                    wordlist = load(WORDLIST_RESOURCE);
+                } catch (IllegalStateException e) {
+                    failure = e.getMessage();
+                    throw e;
+                }
+            }
+            return wordlist;
+        }
     }
 
-    /** Lazy holder: the list is read when a passphrase is first generated, not at start. */
-    private static final class Wordlist {
-        static final List<String> WORDS = load();
+    /**
+     * Reads and checks a word list resource next to this class.
+     *
+     * @throws IllegalStateException if it is missing, unreadable or damaged
+     */
+    static List<String> load(String resource) {
+        try (InputStream in = PassphraseGenerator.class.getResourceAsStream(resource)) {
+            if (in == null) {
+                throw new IllegalStateException("The word list " + resource + " is missing.");
+            }
+            BufferedReader reader = new BufferedReader(new InputStreamReader(in, UTF_8));
+            List<String> words = new ArrayList<>(WORDLIST_SIZE);
+            String line;
+            while ((line = reader.readLine()) != null && words.size() <= WORDLIST_SIZE) {
+                words.add(line);
+            }
+            if (!isValid(words)) {
+                throw new IllegalStateException("The word list " + resource + " is damaged.");
+            }
+            return List.copyOf(words);
+        } catch (IOException e) {
+            throw new IllegalStateException("The word list " + resource + " cannot be read.", e);
+        }
+    }
 
-        private static List<String> load() {
-            try (InputStream in = PassphraseGenerator.class.getResourceAsStream(WORDLIST_RESOURCE)) {
-                if (in == null) {
-                    throw new IllegalStateException("The word list " + WORDLIST_RESOURCE + " is missing");
+    /**
+     * Exactly 7776 words of lower case letters, at most one inner hyphen, sorted and therefore
+     * unique (the EFF list is in alphabetical order). A damaged list would silently weaken every
+     * passphrase. Plain loops: under the non-collecting Epsilon GC a regular expression per word
+     * would leave megabytes behind.
+     */
+    static boolean isValid(List<String> words) {
+        if (words.size() != WORDLIST_SIZE) {
+            return false;
+        }
+        String previous = null;
+        for (String word : words) {
+            if (!isWord(word) || previous != null && previous.compareTo(word) >= 0) {
+                return false;
+            }
+            previous = word;
+        }
+        return true;
+    }
+
+    private static boolean isWord(String word) {
+        int hyphens = 0;
+        for (int i = 0; i < word.length(); i++) {
+            char c = word.charAt(i);
+            if (c == '-') {
+                if (i == 0 || i == word.length() - 1 || ++hyphens > 1) {
+                    return false;
                 }
-                BufferedReader reader = new BufferedReader(new InputStreamReader(in, UTF_8));
-                List<String> words = new ArrayList<>(WORDLIST_SIZE);
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    words.add(line);
-                }
-                validate(words);
-                return List.copyOf(words);
-            } catch (IOException e) {
-                throw new UncheckedIOException("The word list cannot be read", e);
+            } else if (c < 'a' || c > 'z') {
+                return false;
             }
         }
-
-        /** A damaged list would silently weaken every passphrase: refuse it instead. */
-        private static void validate(List<String> words) {
-            if (words.size() != WORDLIST_SIZE || new HashSet<>(words).size() != WORDLIST_SIZE
-                    || !words.stream().allMatch(word -> word.matches("[a-z]+(-[a-z]+)?"))) {
-                throw new IllegalStateException("The word list " + WORDLIST_RESOURCE + " is damaged");
-            }
-        }
+        return !word.isEmpty();
     }
 }

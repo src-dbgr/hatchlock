@@ -1094,7 +1094,7 @@ class WebServerTest {
     void passphraseSuggestionsAreRandomAndCheckTheirQuery() throws Exception {
         String first = postRaw("/api/passphrase", "").body();
         assertNotEquals(first, postRaw("/api/passphrase", "").body(), "random every time");
-        for (String query : new String[]{"words=4", "words=11", "words=", "words=six", "words=6&words=7", "count=6",
+        for (String query : new String[]{"words=4", "words=11", "words=", "words=six", "words=6&words=7", "count=6", "words=06",
                 "words=006"}) {
             HttpResponse<String> response = postRaw("/api/passphrase?" + query, "");
             assertEquals(400, response.statusCode(), query);

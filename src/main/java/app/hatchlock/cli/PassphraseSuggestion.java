@@ -20,7 +20,7 @@ public final class PassphraseSuggestion {
         try {
             suggest(terminal, random, args);
             return VaultCli.OK;
-        } catch (IllegalArgumentException e) {
+        } catch (IllegalArgumentException | IllegalStateException e) { // a wrong count; a damaged word list
             terminal.error(e.getMessage());
             return VaultCli.FAILED;
         }
@@ -42,6 +42,7 @@ public final class PassphraseSuggestion {
                 "%d random words from the EFF word list: %.1f bits (%.1f bits against a quantum computer using Grover search).",
                 words, bits, bits / 2));
         terminal.info("Write it down and keep it somewhere safe: nobody can recover it for you. Run again for another one.");
+        terminal.info("It stays in this terminal's scrollback until you clear it or close the window.");
     }
 
     private static int wordCount(Arguments args) {
@@ -49,7 +50,7 @@ public final class PassphraseSuggestion {
         if (value == null) {
             return PassphraseGenerator.DEFAULT_WORDS;
         }
-        int words = value.matches("\\d{1,2}") ? Integer.parseInt(value) : -1;
+        int words = value.matches("[1-9]\\d?") ? Integer.parseInt(value) : -1;
         PassphraseGenerator.requireWordCount(words);
         return words;
     }

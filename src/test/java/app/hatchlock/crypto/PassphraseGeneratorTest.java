@@ -145,6 +145,31 @@ class PassphraseGeneratorTest {
     }
 
     @Test
+    void aMissingOrDamagedListIsAnIllegalStateNotAnError() {
+        IllegalStateException missing = assertThrows(IllegalStateException.class, () -> PassphraseGenerator.load("missing.txt"));
+        assertEquals("The word list missing.txt is missing.", missing.getMessage());
+        IllegalStateException damaged = assertThrows(IllegalStateException.class,
+                () -> PassphraseGenerator.load("short_wordlist.txt"));
+        assertEquals("The word list short_wordlist.txt is damaged.", damaged.getMessage());
+    }
+
+    @Test
+    void theCheckRefusesEveryKindOfDamage() {
+        List<String> good = PassphraseGenerator.words();
+        assertTrue(PassphraseGenerator.isValid(good));
+        assertFalse(PassphraseGenerator.isValid(good.subList(1, good.size())), "a word missing");
+        java.util.function.Function<String, List<String>> replacingFirst = word -> {
+            List<String> copy = new java.util.ArrayList<>(good);
+            copy.set(0, word);
+            return copy;
+        };
+        for (String bad : List.of("", "Abacus", "abacüs", "-abacus", "abacus-", "a-b-c", "aba cus", good.get(1), "zzz")) {
+            assertFalse(PassphraseGenerator.isValid(replacingFirst.apply(bad)), bad);
+        }
+        assertTrue(PassphraseGenerator.isValid(replacingFirst.apply("aaa-bb")), "one inner hyphen, still sorted");
+    }
+
+    @Test
     void theDrbgWorksAsSource() {
         char[] passphrase = new PassphraseGenerator(Randomness.drbg()).generate(PassphraseGenerator.DEFAULT_WORDS);
         assertTrue(passphrase.length >= 6 * 3 + 5);
