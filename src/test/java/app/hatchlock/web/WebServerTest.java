@@ -94,6 +94,21 @@ class WebServerTest {
     }
 
     @Test
+    void theStateNamesTheVersionOnlyWithTheSessionToken() throws Exception {
+        String version = app.hatchlock.Version.current().orElseThrow(); // the build filters version.properties
+        assertTrue(version.matches("\\d+\\.\\d+\\.\\d+.*"), version);
+        assertEquals(version, json(get("/api/state", true)).get("version").asText());
+        HttpResponse<String> rejected = get("/api/state", false);
+        assertEquals(403, rejected.statusCode());
+        assertFalse(rejected.body().contains(version), rejected.body());
+        HttpResponse<String> instance = client.send(HttpRequest.newBuilder(URI.create(base + "/api/instance"))
+                .header("X-Spm-Nonce", "n".repeat(43)).POST(HttpRequest.BodyPublishers.noBody()).build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, instance.statusCode());
+        assertFalse(json(instance).has("version"), "not on the request without a token");
+    }
+
+    @Test
     void foreignHostOriginAndPreflightAreRejected() throws Exception {
         String auth = "Authorization: Bearer " + token + "\r\n";
         int port = server.port();

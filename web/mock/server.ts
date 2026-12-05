@@ -33,7 +33,12 @@ export interface MockOptions {
   /** Simulated server latency (Argon2id etc.); tests pass a no-op. */
   delay?: (ms: number) => Promise<void>;
   now?: () => number;
+  /** Version in GET /api/state; null like a development build. Default MOCK_VERSION. */
+  version?: string | null;
 }
+
+/** The version the mock reports (a real release, so the release-notes link works in dev). */
+export const MOCK_VERSION = "1.1.0";
 
 /** True when the request is a route the mock answers (everything under /api). */
 export const isApiPath = (pathname: string): boolean => pathname === "/api" || pathname.startsWith("/api/");
@@ -63,6 +68,7 @@ export class MockServer {
     this.now = options.now ?? (() => Date.now());
     const idle = options.idleLockSeconds ?? 600;
     this.dir = new VaultDirectory(Number.isFinite(idle) && idle > 0 ? idle : 600, 12);
+    this.dir.version = options.version === undefined ? MOCK_VERSION : options.version;
     const keyFileMode = options.keyFile ?? "";
     const withKeyFile = keyFileMode === "required" || keyFileMode === "preloaded";
     const initial = options.initial ?? (withKeyFile ? "locked" : "unlocked");

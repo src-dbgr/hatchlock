@@ -139,6 +139,21 @@ class MainTest {
     @Test
     void theVersionComesFromTheBuild() {
         assertTrue(Main.version().matches("\\d+\\.\\d+\\.\\d+.*"), Main.version());
+        assertEquals(Version.current().orElseThrow(), Main.version());
+    }
+
+    @Test
+    void anUnfilteredOrMalformedVersionIsUnknown() throws Exception {
+        assertEquals(java.util.Optional.of("1.2.3"), Version.parse(properties("version=1.2.3")));
+        assertEquals(java.util.Optional.of("1.2.0-SNAPSHOT"), Version.parse(properties("version=1.2.0-SNAPSHOT")));
+        for (String content : new String[]{"version=${project.version}", "", "version=", "version=1.2",
+                "version=1.2.3/../../x", "version=1.2.3 <script>"}) {
+            assertEquals(java.util.Optional.empty(), Version.parse(properties(content)), content);
+        }
+    }
+
+    private static java.io.InputStream properties(String content) {
+        return new java.io.ByteArrayInputStream(content.getBytes(java.nio.charset.StandardCharsets.ISO_8859_1));
     }
 
     @Test

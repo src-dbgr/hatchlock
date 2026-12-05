@@ -1,5 +1,6 @@
 package app.hatchlock.web;
 
+import app.hatchlock.Version;
 import app.hatchlock.crypto.KdfParameters;
 import app.hatchlock.crypto.KeyFile;
 import app.hatchlock.crypto.MasterPassphrase;
@@ -116,8 +117,9 @@ final class ApiHandler implements HttpHandler {
     record VaultNameDto(String name) {
     }
 
+    /** {@code version} is null for a build without a version (see {@link Version}). */
     record StateDto(String state, KdfDto kdf, int idleLockSeconds, int minMasterLength, KeyFileDto keyFile,
-                    VaultNameDto vault) {
+                    VaultNameDto vault, String version) {
     }
 
     record VaultsDto(String current, List<VaultNameDto> vaults, String directory) {
@@ -311,7 +313,7 @@ final class ApiHandler implements HttpHandler {
                 new KdfDto(kdf.memoryKiB() / 1024, kdf.iterations(), kdf.parallelism()),
                 idleLockSeconds, MasterPassphrase.MIN_CHARACTERS,
                 new KeyFileDto(vault.requiresKeyFile(), preloadedKeyFile != null),
-                new VaultNameDto(currentVaultName()));
+                new VaultNameDto(currentVaultName()), Version.current().orElse(null));
     }
 
     /** The vault that is currently open (also told to a second start, see {@link InstanceFile}). */

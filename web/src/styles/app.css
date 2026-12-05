@@ -235,6 +235,15 @@
   text-align: center;
 }
 
+.vault-footer-version {
+  margin-top: 4px;
+}
+
+/* Version and release links below the lock, unlock and create screens */
+.auth-page-footer {
+  text-align: center;
+}
+
 /* Search */
 .search {
   position: relative;

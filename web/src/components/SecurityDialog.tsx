@@ -2,6 +2,7 @@ import { useRef, useState, type FormEvent } from "react";
 import { api, ApiError, hasReason } from "../api/client";
 import { useApp } from "../context";
 import { keyFileBytesFromText } from "../lib/unlockFrame";
+import { AppVersion } from "./AppVersion";
 import { ChangeMasterForm } from "./ChangeMasterForm";
 import { Dialog } from "./Dialog";
 import { AlertIcon, KeyIcon, ShieldIcon } from "./Icons";
@@ -179,6 +180,13 @@ export function SecurityDialog({ onClose }: { onClose: () => void }) {
                 Change master passphrase
               </button>
             </div>
+          </div>
+          <div className="security-section security-about">
+            <h3>About</h3>
+            <p className="small muted">
+              <AppVersion version={info.version} />
+            </p>
+            <p className="small muted">The app does not check for updates on its own.</p>
           </div>
         </>
       ) : null}

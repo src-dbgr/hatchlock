@@ -21,6 +21,8 @@ export interface StateInfo {
   keyFile: KeyFileState;
   /** The vault that is currently open; `state` and `keyFile` refer to it. */
   vault: { name: string };
+  /** Version of the running app (e.g. "1.1.0"); null for a development build without one. */
+  version: string | null;
 }
 
 export interface VaultList {

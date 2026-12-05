@@ -169,8 +169,18 @@ activity for the auto-lock.
   "idleLockSeconds": 600,
   "minMasterLength": 12,
   "keyFile": { "required": false, "preloaded": false },
-  "vault": { "name": "vault" } }
+  "vault": { "name": "vault" },
+  "version": "1.1.0" }
 ```
+- `version`: the version of the running app (`hatch --version`), or `null` for
+  a build without one (e.g. compiled by an IDE without Maven resource
+  filtering); the frontend then shows "development build". Only sent with the
+  session token, like every response of this endpoint; `POST /api/instance`
+  and rejected requests never contain it. The app never checks for updates
+  itself: the frontend only links to
+  `https://github.com/src-dbgr/hatchlock/releases/tag/v<version>` (release
+  notes) and `https://github.com/src-dbgr/hatchlock/releases/latest`; the
+  browser opens them in a new tab when the user clicks.
 - `vault.name`: the vault that is currently open (see "Vaults" below). `state`
   and `keyFile` always refer to this vault.
 - `keyFile.required`: the vault is protected with a key file. Always `false`
