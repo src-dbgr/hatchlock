@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.0.3](https://github.com/src-dbgr/hatchlock/compare/v1.0.2...v1.0.3) (2026-12-05)
+
+
+### Security
+
+* nonces for handing over to a running app come from the NIST SP 800-90A DRBG like every other random value ([5bcee1f](https://github.com/src-dbgr/hatchlock/commit/5bcee1fb46fe1ed219ef3f893d3c5466d2b94028))
+
+
+### Documentation
+
+* dated cryptography section in SECURITY.md with the complete list of algorithms, the post-quantum assessment and the basis of the review ([5bcee1f](https://github.com/src-dbgr/hatchlock/commit/5bcee1fb46fe1ed219ef3f893d3c5466d2b94028))
+
 ## [1.0.2](https://github.com/src-dbgr/hatchlock/compare/v1.0.1...v1.0.2) (2026-12-05)
 
 
