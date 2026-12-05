@@ -71,9 +71,12 @@ public final class Main {
                                           username, or same username at the same web address;
                                           default: skip)
                 --yes                     do not ask for confirmation
-              hatch export-csv <file>     write ALL entries with their passwords in plain text
-                                          (Bitwarden CSV, file mode 600, never overwrites;
-                                          asks you to type the vault name unless --yes)
+                                          also opens an encrypted export (asks for its passphrase)
+              hatch export <file>         write ALL entries with their passwords, encrypted with a
+                                          passphrase you choose (Bitwarden CSV in the age format,
+                                          file mode 600, never overwrites; open it with age -d)
+                --plain                   in plain text instead (type the vault name, or --yes)
+              hatch export-csv <file>     the same as hatch export <file> --plain
 
             The vault
               hatch init                  create the vault

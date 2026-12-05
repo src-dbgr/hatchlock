@@ -110,10 +110,18 @@ export interface CsvPreview {
   items: CsvPreviewItem[];
 }
 
-/** POST /api/import/csv?mode=import */
+/** POST /api/import/csv?mode=import and POST /api/import/age?mode=import */
 export interface CsvImportResult {
   imported: number;
   duplicatesSkipped: number;
   skipped: number;
   warnings: string[];
+  /** Of the imported entries, those restored as generated entries from the token in a Hatchlock export. */
+  generated: number;
+}
+
+/** An export as the server sent it: the file bytes (zeroed by the caller after the download) and the entry count. */
+export interface ExportFile {
+  bytes: Uint8Array<ArrayBuffer>;
+  entries: number;
 }

@@ -148,6 +148,8 @@ preimage among `N` candidates with about `√N` evaluations of the function:
 | HMAC-SHA-512 / HKDF key `K` (512 bit) | 512 bit | 256 bit |
 | Default password, 207.7 bit | 207.7 bit | ≈ 104 bit |
 | Master passphrase with `H` bits | `H` bits · Argon2id | ≤ `H/2` bits · Argon2id |
+| Encrypted export: file key (128 bit, age) | 128 bit | ≈ 64 bit (9.10) |
+| Encrypted export: passphrase with `H` bits | `H` bits · scrypt (1 GiB) | ≤ `H/2` bits · scrypt |
 
 * Grover gives a square-root speedup only on *sequential* evaluations;
   parallel quantum machines gain much less, and each evaluation here is a full
@@ -283,12 +285,15 @@ garbage collector.** What remains is listed at the end of this section.
 | Secret | Held in | Wiped |
 |---|---|---|
 | master passphrase | `char[]` from the console → `Secret` (NFC, UTF-8 `byte[]`) | input array immediately, `Secret` after Argon2id |
-| Argon2id working memory (1 GiB) | BouncyCastle blocks | by BouncyCastle after every run |
+| Argon2id working memory (1 GiB) | BouncyCastle blocks from the shared KDF pool (`crypto/KdfMemory`) | by BouncyCastle after every run |
 | key `K` | `Secret` | after the last password of a run |
 | HMAC key blocks (from `K`) | own `Hmac` class | when the HKDF stream is closed |
 | HKDF output block | `Hkdf.ExpandStream` | when the stream is closed |
 | password | `char[]` in `Password` | after it has been shown |
 | suggested master passphrase (`hatch passphrase`, `POST /api/passphrase`) | `char[]` from `PassphraseGenerator`, its UTF-8 `byte[]` for the response | after printing / sending |
+| export passphrase (9.10) | `char[]` from the console or the request's frame → `Secret` (UTF-8 as typed, not normalised) | input array immediately, `Secret` after scrypt |
+| scrypt memory (1 GiB at `logN = 20`) | the same pooled blocks as Argon2id (`crypto/KdfMemory`, 9.10) | after every run |
+| export: wrap key, file key, payload key, CSV | `byte[]`, Bouncy Castle `KeyParameter` (its own array, wiped through `getKey()`) | after the file is written / read |
 | legacy password, PIN, plaintext | `char[]` / `byte[]` | after reading |
 
 ### 7.2 Measures
@@ -327,6 +332,11 @@ garbage collector.** What remains is listed at the end of this section.
   The flags are defined only in `HardenedJvm`, so `java -jar` is hardened as
   well.
 * Library behaviour, checked in the sources:
+  * One memory pool for both memory-hard functions (`crypto/KdfMemory`):
+    Argon2id and scrypt use the same 1 KiB blocks, one run at a time (a
+    fair lock; a second unlock, master change, token import, export or
+    import waits), so the process holds the memory of one hard key derivation
+    (1 GiB by default), not one per function (9.10).
   * BouncyCastle clears the Argon2 memory blocks and the BLAKE2b state after
     use.
   * The JDK console overwrites its line buffer and the decoder buffer in
@@ -776,6 +786,168 @@ vault tokens and imported tokens) are still derivable with `hatch token`
 from the master of their time, as described in section 2. New tokens are
 not. Whoever needs a clean break replaces those passwords by rotating them.
 
+### 9.10 Export and import
+
+Two exports, both of every entry with its **current** password (generated
+ones derived), in Bitwarden's CSV format (`folder,favorite,type,name,notes,
+fields,reprompt,login_uri,login_username,login_password,login_totp`), so that
+Bitwarden, 1Password, Proton Pass and this app's own import read them:
+
+* **Encrypted (default):** that CSV encrypted with an export passphrase in the
+  **age v1 file format** (`.csv.age`).
+* **Plain:** the CSV itself, for leaving Hatchlock.
+
+Both need the master passphrase again: the browser sends it with the request
+(`POST /api/export/…`, checked with one Argon2id run, `VaultService.verifyMaster`)
+and the command line asks for it anyway. Someone at an unlocked, unattended
+vault must not walk away with every password. The plain export also needs the
+vault name typed. Files are written with mode `600` and never overwrite; the
+browser builds its download from the response in a `Blob`.
+
+**What the CSV holds.** Site (`name`), URL (`login_uri`), username, notes and
+the current password. For a generated entry, `fields` holds one Bitwarden
+custom field, `hatchlock-token: spm1:…`, its token (tokens are not secret,
+section 1). Bitwarden keeps it as a text field; other managers ignore the
+column. Previous passwords are **not** exported: Bitwarden's CSV has no place
+for them (only its JSON export has a password history).
+
+**Import of the token.** A row's token is used only if this vault has its key
+(its own token salt, or a key in the keyring, 9.5) **and** the token derives
+exactly the password in the row (constant-time comparison); the entry is then
+GENERATED with that token, otherwise STORED with the row's password. The
+password in the file is therefore always what the entry gets, and a forged
+token can at most produce a generated entry with the same password. In
+practice this restores generated entries in the *same* vault (after deleting
+entries, or from an older export); another vault has another random `DK`
+(9.1), so there they become saved passwords. All of it happens in the one
+transaction of `importAll` (9.6).
+
+**Why age.** A documented, versioned format with independent implementations
+(the reference `age` in Go, `rage` in Rust, and others), so an export opens
+without Hatchlock: `age -d file.csv.age > file.csv`. It needs only symmetric
+primitives that Bouncy Castle already provides, and no own construction. The
+file format is specified in C2SP (`age.md`, https://age-encryption.org/v1);
+`app.hatchlock.age` implements its scrypt recipient only, from that text:
+
+```
+file key   = 16 random bytes (CSPRNG), new for every file
+wrap key   = scrypt(P = passphrase, S = "age-encryption.org/v1/scrypt" || salt(16),
+                    N = 2^20, r = 8, p = 1, dkLen = 32)
+stanza     = "-> scrypt" base64(salt) "20", body = ChaCha20-Poly1305(wrap key, nonce 0^12, file key)
+header MAC = HMAC-SHA-256(HKDF-SHA-256(ikm = file key, salt = "", info = "header"),
+                          header up to and including "---")
+payload    = nonce(16) || STREAM: chunks of 64 KiB, ChaCha20-Poly1305 under
+             HKDF-SHA-256(ikm = file key, salt = nonce, info = "payload"),
+             nonce = 11-byte big-endian counter || 0x01 for the last chunk, else 0x00
+```
+
+Parsing is strict, as the specification demands: LF line ends only, canonical
+base64 without padding (non-canonical encodings are refused), body lines of
+exactly 64 columns ended by a shorter one, the MAC line exactly `--- ` plus 43
+characters, an scrypt stanza only as the single stanza, its salt exactly 16
+bytes, its work factor `^[1-9][0-9]*$`, its body exactly 32 bytes before it is
+decrypted (partitioning oracles). The payload must end with exactly one final
+chunk, which is empty only if the whole content is; truncation, reordered,
+modified, missing or extra chunks and trailing data are errors. Plaintext is
+used only after the whole file verified; on any error every buffer is wiped
+and nothing is imported. ASCII armor and recipients other than scrypt (X25519,
+SSH, post-quantum) are refused with a clear message (`AGE_UNSUPPORTED`).
+
+Tests: the official test vectors of the C2SP CCTV project (all `scrypt_*`
+vectors with their passphrases, and the format-generic `stanza_*`, `hmac_*`
+and `stream_*` vectors checked with the file key each vector states, 80
+files, CC0/0BSD, see `src/test/resources/age/cctv/SOURCE.txt`), the test
+vector of RFC 7914 and a comparison with Bouncy Castle's scrypt, round trips
+across every chunk boundary, and tampering tests. The `age` tool itself was
+not available on the development machine, so interoperability rests on the
+official vectors (which the reference implementation is tested against) and
+on a one-off check during development: an export of the packaged `hatch`,
+decrypted by a separate implementation from the specification (OpenSSL's
+scrypt, a ChaCha20-Poly1305 of its own, Python's HMAC), gave the plain export
+byte for byte.
+
+**Work factor.** Exports use `logN = 20`: scrypt needs `128 · r · N` = 1 GiB
+of memory and about 1.4 s per guess on an Apple M-series machine, close to
+the vault's Argon2id (1 GiB, about 1.5 s). The reference implementation
+writes 18 by default and decrypts up to 22 (`maxWorkFactor: 22` in
+`filippo.io/age`'s `scrypt.go`), so its default decryptor opens these files.
+Decryption here accepts `10 ≤ logN ≤ 20`: below 10 nothing that age or
+Hatchlock writes (the official test files use 10), above 20 the memory does
+not fit: 2^21 needs 2 GiB, 2^22 4 GiB, next to the Argon2id memory, in a heap
+of 3 GiB that never frees anything (Epsilon GC, section 7). Files made with
+`age -p` at the default 18 import; files with 21 or 22 are refused with
+`AGE_WORK_FACTOR_TOO_HIGH` and must be decrypted with `age -d`.
+
+**Own scrypt, one memory pool with Argon2id.** Bouncy Castle's `SCrypt`
+allocates its 1 GiB anew on every call; under the non-collecting Epsilon GC
+every export or import would leave 1 GiB behind and the second one would
+exhaust the heap (or trip the web server's memory budget, section 10).
+`crypto/Scrypt` therefore implements RFC 7914 (PBKDF2-HMAC-SHA-256 with the
+wipeable `Hmac`, ROMix and BlockMix with Bouncy Castle's Salsa20/8 core) on
+memory it borrows from `crypto/KdfMemory`, the block pool of Argon2id. With
+`r = 8` a scrypt block is `128 · r` = 1024 bytes, exactly an Argon2 block
+(`long[128]`), so ROMix keeps block `i` in the `i`-th pooled Argon2 block (two
+32-bit words per `long`). The array inside Bouncy Castle's block is private
+and is reached by reflection; if a later version changed that, scrypt would
+fall back to blocks of its own (same results, more memory), and
+`KdfMemoryTest` fails so that it is noticed.
+
+* **One run at a time.** Every Argon2id and scrypt run holds the pool's fair
+  lock for its whole duration: unlock, master change, key file change, token
+  import (Argon2id) and export or import of an encrypted file (scrypt) never
+  use the memory at the same time; a second caller waits. Bouncy Castle
+  clears each Argon2 block before it returns it to the pool; scrypt wipes the
+  blocks it borrowed before it gives them back. Tests run both functions
+  from several threads at once and check every result, and check that a run
+  waits while another holds the memory.
+* **Measured** under the app's JVM flags (Epsilon, `-Xmx3g`) with a real
+  vault of 50 entries: 1143 MiB used after the first unlock (Argon2id,
+  1 GiB), 1151 MiB after the first export at `logN = 20` (scrypt took no new
+  block), then about 7 MiB more per round of unlock, import of the encrypted
+  file and new export (two scrypt runs and one Argon2id run per round; the 7
+  MiB are Bouncy Castle's per-run index array of Argon2id, 4 MiB, and the
+  ordinary garbage of SQLite and the CSV), 1187 MiB after five rounds. That
+  is 39 % of the heap, 1.4 GiB below the memory budget of 85 % (2611 MiB).
+  Before this pool, scrypt had a pool of its own and the same sequence used
+  2.2 GiB (71 %), leaving about 430 MiB.
+* Before the pool grows for scrypt, the run checks that the heap stays below
+  80 %, and otherwise fails with a message instead of an `OutOfMemoryError`.
+  With the default parameters it never grows: Argon2id's 1 GiB already holds
+  the 2^20 blocks of `logN = 20`.
+
+**The export passphrase is not normalised.** age passes the passphrase's
+bytes as typed (UTF-8) to scrypt; the master passphrase is normalised to NFC
+(section 6). Normalising the export passphrase would make a file whose
+passphrase contains a decomposed character unreadable for `age -d`, so it is
+taken exactly as typed. Keyboards produce NFC anyway. It is a `char[]`, then
+UTF-8 bytes in a `Secret`, never a `String` on the Java side; the wrap key,
+file key, payload key, plaintext CSV and the scrypt memory are wiped after
+use, and the ChaCha20-Poly1305 state that Bouncy Castle keeps is overwritten
+by initialising it once more with a zero key. A new export passphrase needs
+at least 12 characters (code points); the browser rates it with the same
+zxcvbn rule as a new master passphrase (6.2) and recommends, without
+enforcing, a passphrase other than the master, since it may be shared or kept
+with the file. Decryption accepts any passphrase, because a file made with
+`age -p` may have a shorter one.
+
+**Security of the encrypted file.** Whoever has the file can guess the export
+passphrase offline at the cost of one scrypt run (1 GiB) per guess, the same
+kind of oracle as a stolen vault without key file (9.8); a key file does not
+protect an export. The file key has 128 bits (age's design): about 64 bits
+against an idealised Grover search, below the 128 bits that every other
+random key of Hatchlock keeps (section 4). Grover's search would have to run
+HKDF-SHA-256, HMAC-SHA-256 or ChaCha20 sequentially about 2^64 times; this is
+the same margin as AES-128, which NIST rates as its lowest post-quantum
+category. The weaker link is the export passphrase. Keep exports short-lived
+or in a safe place, like backups.
+
+**Import.** The import dialog and `hatch import-csv` recognise an age file by
+its first line, ask for its passphrase, decrypt it in the backend and then run
+the ordinary CSV import (preview, duplicates, one transaction). The browser
+sends the passphrase and the file in one secret frame; preview and import
+decrypt again (no decrypted CSV is kept between the two requests). A file has
+at most 5 MiB of CSV, as for the CSV import, plus the age overhead.
+
 ## 10. Local web app
 
 The frontend is a static React app inside the jar. The browser talks only to
@@ -791,7 +963,7 @@ the Java backend on `127.0.0.1`. docs/API.md specifies the API.
 | Other users on the machine | loopback only, random port; the token never appears in the process list (the browser opens a private `600` redirect file that is deleted again) |
 | Caching | `Cache-Control: no-store` everywhere; passwords only via `POST` |
 | Forgotten open session | auto-lock after 10 minutes without requests; Lock and Quit buttons |
-| Memory | under Epsilon GC the heap only grows. Argon2id reuses its blocks across unlocks, static files are cached, and before and after every request that reaches the app, after every rejected or rate-limited one, and once a second in any case, the server checks the heap: at 85 % the vault locks, a request gets `503` and the server stops, instead of failing in the middle of an operation. The periodic tasks (memory check, auto-lock) survive their own exceptions; an `Error` such as an `OutOfMemoryError` in one of them locks the vault and stops the server |
+| Memory | under Epsilon GC the heap only grows. Argon2id and scrypt share one block pool that is reused across runs (9.10), static files are cached, and before and after every request that reaches the app, after every rejected or rate-limited one, and once a second in any case, the server checks the heap: at 85 % the vault locks, a request gets `503` and the server stops, instead of failing in the middle of an operation. The periodic tasks (memory check, auto-lock) survive their own exceptions; an `Error` such as an `OutOfMemoryError` in one of them locks the vault and stops the server |
 | Slow or many connections (slowloris) | 4 worker threads; incomplete requests are dropped after 10 s, as are clients that do not read their response within 10 s; at most 32 connections; a rejected request's body is never read (the JDK server drains nothing). The JDK reads these limits once, with the first server of the JVM, so the app's JVM gets them on its command line |
 | A local process flooding the server | requests without the token pass a token bucket (64 at once, 16 per second), so they never block the user's own requests. It cannot protect the memory: every connection costs about 60 KiB that the Epsilon GC never frees, so a flood forces the clean stop of the memory budget within a minute: the vault locks, nothing leaks, the user restarts the app (availability only) |
 | Early answers (413, 415, 403, 423 …) | the unread rest of the body is discarded (up to 8 MiB) and the answer carries `Connection: close`, so a keep-alive client never sends its next request into the old body, and closing sends no TCP reset that could destroy the answer |

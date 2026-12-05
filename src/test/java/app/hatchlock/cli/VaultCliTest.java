@@ -354,8 +354,10 @@ class VaultCliTest {
     @Test
     void exportCsvWritesAllPasswordsAfterConfirmation() throws Exception {
         init();
-        String generated = hatch("add github.com --user alice --url https://github.com --notes x --classes lud --show", MASTER)
-                .secrets.getFirst();
+        ScriptedTerminal added = hatch("add github.com --user alice --url https://github.com --notes x --classes lud --show", MASTER);
+        String generated = added.secrets.getFirst();
+        String token = added.output.stream().filter(line -> line.startsWith("Token:")).findFirst().orElseThrow()
+                .substring("Token:".length()).strip();
         hatch("add shop.example --stored --user jane", MASTER, "a \"quoted\", pw", "a \"quoted\", pw");
         Path file = dir.resolve("out").resolve("all.csv");
         Files.createDirectories(file.getParent());
@@ -372,8 +374,8 @@ class VaultCliTest {
         }
         String csv = Files.readString(file);
         assertTrue(csv.startsWith(app.hatchlock.importer.CsvExport.HEADER + "\r\n"), csv);
-        assertTrue(csv.contains("\"\",\"\",\"login\",\"github.com\",\"x\",\"\",\"0\",\"https://github.com\",\"alice\",\""
-                + generated + "\",\"\"\r\n"), csv);
+        assertTrue(csv.contains("\"\",\"\",\"login\",\"github.com\",\"x\",\"hatchlock-token: " + token
+                + "\",\"0\",\"https://github.com\",\"alice\",\"" + generated + "\",\"\"\r\n"), csv);
         assertTrue(csv.contains("\"a \"\"quoted\"\", pw\""), csv);
 
         assertTrue(hatch("export-csv " + file + " --yes", MASTER).errors.getFirst().contains("exists already"), "never overwrites");
@@ -406,6 +408,85 @@ class VaultCliTest {
         assertEquals(VaultCli.OK, new VaultCli(terminal, vault, new SecureRandom(), "work")
                 .run(Arguments.parse(new String[]{"export-csv", file.toString(), "--yes"})));
         assertTrue(Files.readString(file).startsWith(app.hatchlock.importer.CsvExport.HEADER));
+    }
+
+    private static final String EXPORT_PASSPHRASE = "export passphrase for the backup";
+
+    /** Runs "hatch <args>" with a low scrypt work factor for encrypted exports. */
+    private ScriptedTerminal hatchFast(VaultService target, String commandLine, String... input) {
+        ScriptedTerminal terminal = new ScriptedTerminal(input);
+        int exit = new VaultCli(terminal, target, new SecureRandom()).exportWorkFactor(10)
+                .run(Arguments.parse(commandLine.split(" ")));
+        assertEquals(terminal.errors.isEmpty() ? VaultCli.OK : VaultCli.FAILED, exit, terminal.errors.toString());
+        return terminal;
+    }
+
+    @Test
+    void exportEncryptsWithAPassphraseAndImportCsvOpensTheFile() throws Exception {
+        init();
+        String generated = hatch("add github.com --user alice --show", MASTER).secrets.getFirst();
+        hatch("add shop.example --stored --user jane", MASTER, "saved pw", "saved pw");
+        Path file = dir.resolve("all.csv.age");
+
+        assertEquals("The passphrases do not match.",
+                hatchFast(vault, "export " + file, MASTER, EXPORT_PASSPHRASE, EXPORT_PASSPHRASE + "x").errors.getFirst());
+        assertTrue(hatchFast(vault, "export " + file, MASTER, "too short", "too short").errors.getFirst()
+                .startsWith("The export passphrase needs at least 12 characters"));
+        assertFalse(Files.exists(file));
+
+        ScriptedTerminal exported = hatchFast(vault, "export " + file, MASTER, EXPORT_PASSPHRASE, EXPORT_PASSPHRASE);
+        assertTrue(exported.output.stream().anyMatch(line -> line.startsWith("Exported 2 entries") && line.contains("age")),
+                exported.output.toString());
+        assertTrue(exported.output.stream().anyMatch(line -> line.contains("hatch passphrase")), "suggestion hint");
+        if (file.getFileSystem().supportedFileAttributeViews().contains("posix")) {
+            assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(file)));
+        }
+        byte[] bytes = Files.readAllBytes(file);
+        assertTrue(new String(bytes, 0, 32, java.nio.charset.StandardCharsets.US_ASCII).startsWith("age-encryption.org/v1\n-> scrypt "));
+        assertFalse(new String(bytes, java.nio.charset.StandardCharsets.ISO_8859_1).contains(generated), "encrypted");
+        assertTrue(hatchFast(vault, "export " + file, MASTER).errors.getFirst().contains("exists already"), "never overwrites");
+
+        // wrong passphrase: nothing imported, the master is not even asked
+        assertTrue(hatch("import-csv " + file + " --yes", "wrong passphrase").errors.getFirst().startsWith("Wrong passphrase"));
+
+        // the same vault: the deleted generated entry comes back as a generated one
+        hatch("rm github --yes", MASTER);
+        ScriptedTerminal restored = hatch("import-csv " + file + " --yes", EXPORT_PASSPHRASE, MASTER);
+        assertTrue(restored.output.contains("Imported 1 entry (1 restored as generated), skipped 1 duplicate(s)."),
+                restored.output.toString());
+        assertFalse(restored.output.stream().anyMatch(line -> line.contains("plain text")), "no plain text file to delete");
+        assertEquals(Entry.Kind.GENERATED, generatedEntry(vault, "github.com").kind());
+        assertEquals(generated, hatch("get github.com --show", MASTER).secrets.getFirst());
+
+        // another vault: the same passwords, saved (its data key cannot derive the token)
+        try (SqliteVault other = SqliteVault.open(dir.resolve("other.db"), new FastTestKdf(), new SecureRandom())) {
+            hatchFast(other, "init", MASTER, MASTER);
+            ScriptedTerminal imported = hatchFast(other, "import-csv " + file + " --yes", EXPORT_PASSPHRASE, MASTER);
+            assertTrue(imported.output.contains("Imported 2 entries."), imported.output.toString());
+            assertEquals(generated, hatchFast(other, "get github.com --show", MASTER).secrets.getFirst());
+            assertEquals("saved pw", hatchFast(other, "get shop --show", MASTER).secrets.getFirst());
+            hatchFast(other, "list", MASTER); // unlock to look at the kinds
+        }
+    }
+
+    private static Entry generatedEntry(VaultService target, String site) throws Exception {
+        target.unlock(Secret.fromPassphrase(MASTER.toCharArray()));
+        try {
+            return target.entries().stream().filter(e -> e.draft().site().equals(site)).findFirst().orElseThrow();
+        } finally {
+            target.lock();
+        }
+    }
+
+    @Test
+    void exportPlainIsTheSameAsExportCsv() throws Exception {
+        init();
+        hatch("add shop.example --stored --user jane", MASTER, "saved pw", "saved pw");
+        Path file = dir.resolve("plain.csv");
+        assertTrue(hatch("export " + file + " --plain", "wrong name").output.contains("Nothing exported."));
+        hatch("export " + file + " --plain", "vault", MASTER);
+        assertTrue(Files.readString(file).startsWith(app.hatchlock.importer.CsvExport.HEADER));
+        assertTrue(Files.readString(file).contains("\"saved pw\""));
     }
 
     // ---- master passphrase ----

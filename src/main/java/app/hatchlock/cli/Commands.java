@@ -89,15 +89,24 @@ public final class Commands {
                       Imports a CSV export of another password manager (Bitwarden, 1Password,
                       Chrome/Edge/Brave, Firefox, or a spreadsheet with name/url, username and
                       password columns) as entries with saved passwords, all in one step.
+                      Also takes an encrypted export (hatch export, or a CSV file encrypted
+                      with age -p) and asks for its passphrase.
                       --dry-run              only show what would be imported
                       --duplicates skip|add  logins for the same account as an existing entry:
                                              same site and username, or same username at
                                              the same web address (default: skip)
                       --yes                  do not ask for confirmation"""),
+            vaultCommand("export", new Needs("the file to write", 1), Set.of("--plain", "--yes"), """
+                    hatch export <file> [--plain] [--yes]
+                      Writes ALL entries with their current passwords as a Bitwarden CSV file,
+                      encrypted with a passphrase you choose (age format: open it with
+                      hatch import-csv or age -d). Readable only by you, never overwrites a file.
+                      --plain   in plain text instead (asks you to type the vault name)
+                      --yes     with --plain: do not ask for the vault name"""),
             vaultCommand("export-csv", new Needs("the file to write", 1), Set.of("--yes"), """
                     hatch export-csv <file> [--yes]
-                      Writes ALL entries with their passwords in plain text (Bitwarden CSV,
-                      readable only by you, never overwrites a file).
+                      The same as hatch export <file> --plain: ALL entries with their passwords
+                      in plain text (Bitwarden CSV, readable only by you, never overwrites a file).
                       --yes   do not ask you to type the vault name"""),
             vaultCommand("master", Set.of(), """
                     hatch master
