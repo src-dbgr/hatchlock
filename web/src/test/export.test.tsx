@@ -62,23 +62,20 @@ describe("export", () => {
     expect(toasts().some((t) => /^Exported \d+ entries to hatchlock-vault-.*\.csv\.age/.test(t))).toBe(true);
   });
 
-  it("rates the export passphrase for a stolen export file and accepts Fair with a warning", async () => {
+  it("rates the export passphrase with the same bands, names the export file and accepts Fair with a warning", async () => {
     const { mock, user, dialog } = await openExport();
     captureDownloads();
     await user.type(within(dialog).getByLabelText("Export passphrase"), "summer2024!!");
     await user.type(within(dialog).getByLabelText("Repeat export passphrase"), "summer2024!!");
     expect(await within(dialog).findByText("Strength: Fair")).toBeTruthy();
     expect(
-      within(dialog).getByText(/Fair is accepted, but an attacker with many computers and a copy of your export file/),
-    ).toBeTruthy();
-    expect(
       within(dialog).getByText(
-        "If someone stole your export file, guessing this passphrase would take about 2 years on one computer, " +
-          "or about 1 hour with 10 000 computers.",
+        "Fair is accepted, but someone with a copy of your export file could guess it with enough effort. " +
+          "Try “Suggest a passphrase”.",
       ),
     ).toBeTruthy();
-    expect(within(dialog).getByText(/^Assumes every guess costs one scrypt run with 1 GiB of memory/)).toBeTruthy();
     expect(within(dialog).queryByText(/vault file/)).toBeNull();
+    expect(dialog.textContent).not.toMatch(/stole your|computers?\b|years|per guess|scrypt run/); // verdict only
     await user.type(within(dialog).getByLabelText("Master passphrase"), SAMPLE_MASTER);
     await user.click(within(dialog).getByRole("button", { name: "Export encrypted file" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());

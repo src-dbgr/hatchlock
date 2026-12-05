@@ -160,7 +160,6 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
               secondLabel="Repeat export passphrase"
               errorId={error?.field === "passphrase" ? errorId : undefined}
               fileNoun="export file"
-              guessCost="one scrypt run with 1 GiB of memory"
               note="Anyone with the file and this passphrase sees all your passwords. Use a different passphrase than your master passphrase: you may need to tell it to someone or keep it with the file."
             />
             <div role="status" aria-live="polite">

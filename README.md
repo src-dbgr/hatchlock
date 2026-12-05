@@ -123,12 +123,10 @@ forget it, the vault cannot be opened.
   ask for another one if you like; then **write it down** and keep the paper
   somewhere safe until you know it by heart.
 - **Or type your own:** the browser rates it while you type (*Too weak*,
-  *Fair*, *Strong*, *Very strong*), with hints and how long guessing it would
-  take if someone stole your vault file, e.g. "about 2 years on one computer,
-  or about 1 hour with 10 000 computers". This assumes every guess costs one
-  second of a fast computer (the vault's 1 GiB Argon2id key derivation) and
-  that half of all possibilities are tried on average. The estimate is
-  computed in the page; nothing is sent anywhere. The app does not accept
+  *Fair*, *Strong*, *Very strong*), with hints, for the attack that matters:
+  someone with a copy of your vault file trying guesses, each one costing a
+  full Argon2id run. The estimate is computed in the page; nothing is sent
+  anywhere. The app does not accept
   *Too weak* passphrases (fewer than about 10^8 guesses) and warns at *Fair*
   (up to 10^12); *Strong* (from 10^12) and *Very strong* (from 10^16) pass
   without a warning. A suggested passphrase is *Very strong*. The command line

@@ -4,7 +4,6 @@ import { useApp } from "../context";
 import { EMPTY_STATS, newPassphraseProblem, passphraseStats, RECOMMENDED_WORDS, type PassphraseProblem, type PassphraseStats } from "../lib/passphrase";
 import {
   bitsToGuessesLog10,
-  crackTimeSentence,
   estimateStrength,
   loadEstimator,
   strengthProblem,
@@ -170,13 +169,8 @@ interface NewPassphraseFieldsProps {
   keyFileNote?: boolean;
   /** Replaces the note about the master passphrase (e.g. for the export passphrase). */
   note?: string;
-  /** What the passphrase protects, for the time to crack: "If someone stole your vault file, …". */
+  /** What the passphrase protects, for the Fair warning: "someone with a copy of your vault file". */
   fileNoun?: string;
-  /**
-   * What one guess costs, for the assumptions under the time to crack; default: one Argon2id
-   * run with the vault's memory (e.g. "one scrypt run with 1 GiB of memory" for an export).
-   */
-  guessCost?: string;
 }
 
 /** New passphrase twice with the strength checklist and meter (create screen, "Change master passphrase", export dialog). */
@@ -192,7 +186,6 @@ export function NewPassphraseFields({
   keyFileNote = false,
   note,
   fileNoun = "vault file",
-  guessCost,
 }: NewPassphraseFieldsProps) {
   const { handleError } = useApp();
   const hintId = useId();
@@ -233,7 +226,7 @@ export function NewPassphraseFields({
           </span>
         </li>
       </ul>
-      <StrengthMeter model={model} id={strengthId} fileNoun={fileNoun} guessCost={guessCost} />
+      <StrengthMeter model={model} id={strengthId} fileNoun={fileNoun} />
       {suggested !== null ? <SuggestionNote model={model} /> : null}
       <div className="suggest-row">
         <button type="button" className="button button-sm" onClick={suggest} disabled={locked}>
@@ -272,42 +265,26 @@ const METER_LEVELS: Record<Verdict, number> = { tooWeak: 1, fair: 2, strong: 3, 
 const ANNOUNCE_DELAY_MS = 600;
 
 /**
- * The meter: the verdict and the time to crack, from the exact strength of a suggestion or
- * else from zxcvbn's guess estimate (bands in lib/strength.ts). The visible text describes the
- * first field; a hidden live region repeats verdict and time once typing pauses, so the time,
- * which changes with almost every key, is not read out on every key. Neither contains the
- * passphrase.
+ * The meter: only the verdict, from the exact strength of a suggestion or else from zxcvbn's
+ * guess estimate (bands in lib/strength.ts), plus zxcvbn's own warning and suggestions. The
+ * visible text describes the first field; a hidden live region repeats verdict and warning once
+ * typing pauses, not on every key. Neither contains the passphrase.
  */
-function StrengthMeter({
-  model,
-  id,
-  fileNoun,
-  guessCost,
-}: {
-  model: NewPassphrase;
-  id: string;
-  fileNoun: string;
-  guessCost: string | undefined;
-}) {
-  const { info } = useApp();
+function StrengthMeter({ model, id, fileNoun }: { model: NewPassphrase; id: string; fileNoun: string }) {
   const { suggested, rating, stats } = model;
   const estimate = suggested === null && stats.length > 0 && rating.kind === "done" ? rating.estimate : null;
   const guessesLog10 = suggested !== null ? bitsToGuessesLog10(suggested.bits) : (estimate?.guessesLog10 ?? null);
   const verdict = guessesLog10 === null ? null : verdictFor(guessesLog10);
-  const time = guessesLog10 === null ? null : crackTimeSentence(guessesLog10, fileNoun);
-  const memoryMiB = info.kdf.memoryMiB;
-  const memory = memoryMiB % 1024 === 0 ? `${memoryMiB / 1024} GiB` : `${memoryMiB} MiB`;
 
   let announcement = "";
-  if (suggested !== null) {
-    announcement = `Strength: ${VERDICT_LABELS.veryStrong}, exact. ${time} Suggestion filled in; shown below.`;
+  if (suggested !== null && verdict !== null) {
+    announcement = `Strength: ${VERDICT_LABELS[verdict]}, exact. Suggestion filled in; shown below.`;
   } else if (stats.length > 0 && rating.kind === "failed") {
     announcement = "Strength could not be estimated. Only the minimum length is checked.";
   } else if (estimate !== null && verdict !== null) {
     announcement = [
       `Strength: ${VERDICT_LABELS[verdict]}.`,
       verdict === "tooWeak" ? "Too easy to guess, the app will not accept it." : null,
-      time,
       estimate.warning,
     ]
       .filter((part) => part !== null)
@@ -328,12 +305,11 @@ function StrengthMeter({
         <span />
       </div>
       <div id={id}>
-        {suggested !== null ? (
+        {suggested !== null && verdict !== null ? (
           <p className="small">
-            <strong>Strength: {VERDICT_LABELS.veryStrong}</strong>{" "}
+            <strong>Strength: {VERDICT_LABELS[verdict]}</strong>{" "}
             <span className="muted">
-              · {suggested.words} random words, {suggested.bits} bits – exact, not an estimate. Suggestion filled in;
-              shown below.
+              · {suggested.words} random words – exact, not an estimate. Suggestion filled in; shown below.
             </span>
           </p>
         ) : stats.length === 0 ? (
@@ -354,13 +330,12 @@ function StrengthMeter({
             </p>
             {verdict === "fair" ? (
               <p className="warning small">
-                <AlertIcon /> Fair is accepted, but an attacker with many computers and a copy of your {fileNoun} could
-                find it. {RECOMMENDED_WORDS} random words are far safer: try “Suggest a passphrase”.
+                <AlertIcon /> Fair is accepted, but someone with a copy of your {fileNoun} could guess it with enough
+                effort. Try “Suggest a passphrase”.
               </p>
             ) : null}
           </>
         )}
-        {time !== null ? <p className="small strength-time">{time}</p> : null}
         {estimate !== null && estimate.warning !== null ? (
           <p className="small strength-feedback">{estimate.warning}</p>
         ) : null}
@@ -370,13 +345,6 @@ function StrengthMeter({
               <li key={s}>{s}</li>
             ))}
           </ul>
-        ) : null}
-        {time !== null ? (
-          <p className="small muted">
-            Assumes every guess costs {guessCost ?? `one Argon2id run with ${memory} of memory`}, about 1 second on a fast computer, and
-            that half of all possibilities are tried on average.{" "}
-            {suggested !== null ? "Possibilities counted exactly." : "Possibilities estimated by zxcvbn."}
-          </p>
         ) : null}
       </div>
       <p className="visually-hidden" aria-live="polite">

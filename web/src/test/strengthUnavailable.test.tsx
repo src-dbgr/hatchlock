@@ -20,8 +20,7 @@ describe("strength estimate unavailable", () => {
     await user.type(screen.getByLabelText("Repeat master passphrase"), "password1234");
     await waitFor(() => expect(screen.getByText(/Strength could not be estimated/)).toBeTruthy());
     expect(screen.queryByText(/Estimating strength/)).toBeNull();
-    expect(screen.queryByText(/^Strength: /)).toBeNull(); // no verdict and no time to crack without an estimate
-    expect(screen.queryByText(/If someone stole your vault file/)).toBeNull();
+    expect(screen.queryByText(/^Strength: /)).toBeNull(); // no verdict without an estimate
     const live = () => document.querySelector(".passphrase-strength [aria-live]")?.textContent;
     await waitFor(() => expect(live()).toBe("Strength could not be estimated. Only the minimum length is checked."));
 

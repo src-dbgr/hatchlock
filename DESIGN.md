@@ -266,26 +266,23 @@ names, keyboard patterns, dates, l33t), **only in the browser**:
   | 10^12 to 10^16 | Strong | accepted |
   | 10^16 and more | Very strong | accepted |
 
-* **Assumptions of the bands and of the time shown.** One guess is one
-  Argon2id run with 1 GiB (section 2.1, ≈ 1.5 s on a current laptop), rounded
-  down to **1 s on one fast computer**, in the attacker's favour. A large,
-  well-funded attacker has **10 000 such computers**, so 10 000 guesses per
-  second. On average **half** of all possibilities are tried before the right
-  one. So 10^8 guesses take about 2 years on one computer but only about an
-  hour on 10 000: anything below is refused (the same floor as before, where
-  zxcvbn's score 3 starts), and just above it is only Fair. 10^12 take
-  thousands of years on one computer and about 2 years on 10 000; 10^16
-  take thousands of years even on 10 000.
-* Shown: the verdict, one plain sentence with the time to crack, e.g. "If
-  someone stole your vault file, guessing this passphrase would take about 2
-  years on one computer, or about 1 hour with 10 000 computers.", zxcvbn's
-  warning and suggestions, and the assumptions in one small line. Durations
-  are words, never powers of ten: "less than a minute", minutes, hours, days,
-  months, years (two significant digits), "thousands/millions/billions of
-  years" and "longer than the age of the universe" (≈ 1.38 × 10^10 years).
-  The component takes the noun of what it protects ("vault file" by default)
-  and what one guess costs: the export dialog says "export file" and "one
-  scrypt run with 1 GiB of memory" (9.10), with the same bands and policy. Screen readers hear verdict and time
+* **What the bands are about.** Someone with a copy of the vault file (or of
+  an export, 9.10) tries guesses offline; every guess costs one full key
+  derivation, an Argon2id run with the vault's memory (section 2.1) or one
+  scrypt run for an export. The bands are set relative to the app's own
+  suggestion, 6 random words (77.5 bits, ≈ 10^23 guesses), which is far
+  above all of them: below 10^8 is refused (the same floor as before, where
+  zxcvbn's score 3 starts), up to 10^12 is only Fair, and Very strong starts
+  at 10^16, still millions of times fewer guesses than a suggestion.
+* **Shown: only the verdict**, the bar, and zxcvbn's own warning and
+  suggestions. No time to crack, no powers of ten and no assumptions about
+  the attacker's hardware: such figures depend on numbers nobody can
+  promise and read as more exact than an estimate is. A Fair verdict adds a
+  warning without numbers ("Fair is accepted, but someone with a copy of
+  your vault file could guess it with enough effort. Try “Suggest a
+  passphrase”."). The component takes the noun of what it protects ("vault
+  file" by default; "export file" in the export dialog, 9.10), with the same
+  bands and policy. Screen readers hear the verdict and zxcvbn's warning
   from a hidden live region once typing pauses (600 ms), not on every key.
 * "6 or more random words" is a **tip**, not a requirement: it is never shown
   as unmet next to a Strong verdict. The only requirement in the checklist is
@@ -961,8 +958,8 @@ use, and the ChaCha20-Poly1305 state that Bouncy Castle keeps is overwritten
 by initialising it once more with a zero key. A new export passphrase needs
 at least 12 characters (code points); the browser rates it with the same
 bands and policy as a new master passphrase (6.2: Too weak below about 10^8
-guesses is refused, Fair is accepted with a warning), with the time to crack
-for a stolen export file at one scrypt run per guess, and recommends, without
+guesses is refused, Fair is accepted with a warning that names the export
+file), and recommends, without
 enforcing, a passphrase other than the master, since it may be shared or kept
 with the file. Decryption accepts any passphrase, because a file made with
 `age -p` may have a shorter one.
