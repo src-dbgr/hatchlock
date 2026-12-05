@@ -207,8 +207,8 @@ buffers with zeros after sending.
 ### `POST /api/vault` – create the vault
 Body: unlock body (key file optional). The frontend asks for the passphrase
 twice and compares the two locally, and refuses a passphrase that its strength
-estimate rates 0, 1 or 2 (DESIGN.md §6.2) – a rule of the frontend, not of the
-server. If the user chose a key file, the
+estimate rates *Too weak*, fewer than about 10^8 guesses (DESIGN.md §6.2) – a
+rule of the frontend, not of the server. If the user chose a key file, the
 frontend gets it from `POST /api/keyfile/new` first and lets the user save it.
 → `204` (vault created and unlocked) · `400` too short / invalid key file ·
 `409` exists. Argon2id takes about 1.5 s.

@@ -153,6 +153,14 @@
   background: var(--success);
 }
 
+/* A tip, not a requirement: a dash instead of a circle that could look unmet. */
+.checklist li.tip::before {
+  top: 0.65em;
+  height: 0;
+  border-width: 1.5px 0 0;
+  border-radius: 0;
+}
+
 /* Vault layout */
 .vault-page {
   min-height: 100vh;

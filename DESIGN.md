@@ -248,18 +248,51 @@ names, keyboard patterns, dates, l33t), **only in the browser**:
 * zxcvbn is loaded with a dynamic import by the two screens that ask for a new
   master passphrase, not with the main bundle. Nothing is looked up online
   (no breach lists): nothing leaves the computer.
-* Shown: zxcvbn's score 0–4 as words (Very weak, Weak, Fair, Strong, Very
-  strong), its warning and suggestions, and its guess estimate as a power of
-  ten, labelled as an estimate. No crack times: they would depend on the
-  attacker's hardware; instead the meter says that each guess costs one
-  Argon2id run with the vault's memory setting.
-* **Policy.** The web app refuses scores 0, 1 and 2 (fewer than about 10^8
-  estimated guesses) before anything is sent and points to the suggestion;
-  score 3 passes with a visible warning; 4 (10^10 and more) passes without one.
-  A suggested passphrase is not estimated: its strength is known exactly
-  (77.5 bits for 6 words; zxcvbn itself rates every 5-word suggestion 4 in a
-  sample of 2000). Once edited it is estimated like any other. The value that
-  was checked is the value that is sent; the fields are locked meanwhile.
+* **Only zxcvbn's guess estimate is used, not its 0–4 score.** zxcvbn's score
+  bands are made for logins on websites (score 4 from 10^10 guesses). Here the
+  attack that matters is offline: someone with a copy of the vault file
+  (section 9.8) tries guesses as fast as their hardware allows. The verdict
+  therefore comes from the app's own bands on the estimated number of guesses
+  (`STRENGTH_BANDS` in `web/src/lib/strength.ts`, the only place they are
+  defined):
+
+  | Estimated guesses | Verdict | Web app |
+  |---|---|---|
+  | below 10^8 | Too weak | refused |
+  | 10^8 to 10^12 | Fair | accepted, with a warning and a pointer to the suggestion |
+  | 10^12 to 10^16 | Strong | accepted |
+  | 10^16 and more | Very strong | accepted |
+
+* **Assumptions of the bands and of the time shown.** One guess is one
+  Argon2id run with 1 GiB (section 2.1, ≈ 1.5 s on a current laptop), rounded
+  down to **1 s on one fast computer**, in the attacker's favour. A large,
+  well-funded attacker has **10 000 such computers**, so 10 000 guesses per
+  second. On average **half** of all possibilities are tried before the right
+  one. So 10^8 guesses take about 2 years on one computer but only about an
+  hour on 10 000: anything below is refused (the same floor as before, where
+  zxcvbn's score 3 starts), and just above it is only Fair. 10^12 take
+  thousands of years on one computer and about 2 years on 10 000; 10^16
+  take thousands of years even on 10 000.
+* Shown: the verdict, one plain sentence with the time to crack, e.g. "If
+  someone stole your vault file, guessing this passphrase would take about 2
+  years on one computer, or about 1 hour with 10 000 computers.", zxcvbn's
+  warning and suggestions, and the assumptions in one small line. Durations
+  are words, never powers of ten: "less than a minute", minutes, hours, days,
+  months, years (two significant digits), "thousands/millions/billions of
+  years" and "longer than the age of the universe" (≈ 1.38 × 10^10 years).
+  The component takes the noun of what it protects ("vault file" by default),
+  so it can be reused for other files. Screen readers hear verdict and time
+  from a hidden live region once typing pauses (600 ms), not on every key.
+* "6 or more random words" is a **tip**, not a requirement: it is never shown
+  as unmet next to a Strong verdict. The only requirement in the checklist is
+  the minimum length.
+* **Policy.** The web app refuses Too weak passphrases before anything is
+  sent and points to the suggestion; Fair passes with a visible warning;
+  Strong and Very strong pass without one. A suggested passphrase is not
+  estimated: its strength is known exactly, 2^bits guesses (77.5 bits ≈ 10^23
+  for 6 words, Very strong; 5 words, 64.6 bits ≈ 10^19, too). Once edited it
+  is estimated like any other. The value that was checked is the value that
+  is sent; the fields are locked meanwhile.
 * **If zxcvbn cannot be loaded** (a damaged installation), the meter says
   "Strength could not be estimated" and the web app accepts any passphrase
   that meets the minimum length: the same rule the server enforces anyway.
