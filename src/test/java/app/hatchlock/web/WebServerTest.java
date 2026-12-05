@@ -603,6 +603,10 @@ class WebServerTest {
         assertEquals(400, postRaw("/api/vault/master", frame("", MASTER)).statusCode(), "malformed");
         assertEquals(400, postRaw("/api/vault/master", frame("spmk1:broken", MASTER, newMaster)).statusCode());
         assertEquals(415, postJson("/api/vault/master", "{}").statusCode());
+        HttpResponse<String> same = postRaw("/api/vault/master", frame("", MASTER, MASTER));
+        assertReason(same, 400, "SAME_MASTER");
+        assertEquals("The new master passphrase is the same as the current one.", json(same).get("error").asText());
+        assertNoSecret(same, MASTER);
 
         assertEquals(204, postRaw("/api/vault/master", frame("", MASTER, newMaster)).statusCode());
         assertEquals("UNLOCKED", json(get("/api/state", true)).get("state").asText());

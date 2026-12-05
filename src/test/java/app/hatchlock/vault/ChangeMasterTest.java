@@ -196,6 +196,35 @@ class ChangeMasterTest {
         }
     }
 
+    @Test
+    void theSameMasterIsRefusedBeforeAnyKeyDerivationAndChangesNothing() throws Exception {
+        SqliteVault vault = vault();
+        try (Secret master = master(OLD)) {
+            vault.create(master);
+        }
+        byte[] kekSalt = column("kek_salt");
+        byte[] wrapped = column("wrapped_dk");
+        long generation = vault.generationForTest();
+        int calls = kdf.calls();
+        // the same passphrase, also when the new one differs only in Unicode normalisation (NFD vs NFC)
+        for (String[] pair : new String[][]{{OLD, OLD}, {"café master phrase", "café master phrase"},
+                {"wrong but equal twice", "wrong but equal twice"}}) {
+            try (Secret current = master(pair[0]); Secret newMaster = master(pair[1])) {
+                SameMasterException e = assertThrows(SameMasterException.class,
+                        () -> vault.changeMaster(current, newMaster, null));
+                assertEquals("The new master passphrase is the same as the current one.", e.getMessage());
+            }
+        }
+        assertEquals(calls, kdf.calls(), "no Argon2id run");
+        assertEquals(generation, vault.generationForTest());
+        assertArrayEquals(kekSalt, column("kek_salt"));
+        assertArrayEquals(wrapped, column("wrapped_dk"));
+        vault.lock();
+        try (Secret old = master(OLD)) {
+            vault.unlock(old);
+        }
+    }
+
     private Map<String, byte[]> records() throws Exception {
         Map<String, byte[]> records = new TreeMap<>();
         try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + file());

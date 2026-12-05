@@ -6,6 +6,7 @@ import app.hatchlock.crypto.Hkdf;
 import app.hatchlock.crypto.KdfParameters;
 import app.hatchlock.crypto.KeyDerivationFunction;
 import app.hatchlock.crypto.KeyFile;
+import app.hatchlock.crypto.MasterPassphrase;
 import app.hatchlock.crypto.Randomness;
 import app.hatchlock.crypto.Secret;
 import app.hatchlock.crypto.Utf8;
@@ -591,7 +592,13 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     public synchronized void changeMaster(Secret currentMaster, Secret newMaster, KeyFile keyFile)
             throws WrongMasterException, WrongKeyFileException {
         requireUnlocked();
+        Objects.requireNonNull(currentMaster, "currentMaster");
         Objects.requireNonNull(newMaster, "newMaster");
+        // Before any Argon2id run, on the canonical (NFC, UTF-8) encoding the KDF receives. Says
+        // nothing about the stored master: refused whether or not currentMaster is the right one.
+        if (MasterPassphrase.same(currentMaster, newMaster)) {
+            throw new SameMasterException();
+        }
         requireMaster(currentMaster);
         if (requiresKeyFile()) {
             requireMatchingKeyFile(keyFile);

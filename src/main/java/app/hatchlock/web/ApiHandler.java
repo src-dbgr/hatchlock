@@ -24,6 +24,7 @@ import app.hatchlock.vault.EntryDraft;
 import app.hatchlock.vault.KeyFileRequiredException;
 import app.hatchlock.vault.MasterRequiredException;
 import app.hatchlock.vault.NoKeyFileException;
+import app.hatchlock.vault.SameMasterException;
 import app.hatchlock.vault.SwitchableVault;
 import app.hatchlock.vault.UnfinishedTransactionException;
 import app.hatchlock.vault.VaultCorruptedException;
@@ -199,6 +200,8 @@ final class ApiHandler implements HttpHandler {
                     "VAULT_IN_USE");
         } catch (CurrentVaultException e) {
             Http.sendError(exchange, 409, e.getMessage(), "CURRENT_VAULT");
+        } catch (SameMasterException e) {
+            Http.sendError(exchange, 400, e.getMessage(), "SAME_MASTER");
         } catch (NoKeyFileException e) {
             Http.sendError(exchange, 409, e.getMessage(), "NO_KEY_FILE");
         } catch (InvalidTokenException e) {

@@ -1,6 +1,7 @@
 package app.hatchlock.cli;
 
 import app.hatchlock.crypto.KeyFile;
+import app.hatchlock.crypto.MasterPassphrase;
 import app.hatchlock.crypto.Secret;
 import app.hatchlock.importer.CsvExport;
 import app.hatchlock.importer.CsvImport;
@@ -18,6 +19,7 @@ import app.hatchlock.vault.EntryDraft;
 import app.hatchlock.vault.DuplicateMode;
 import app.hatchlock.vault.KeyFileRequiredException;
 import app.hatchlock.vault.MasterRequiredException;
+import app.hatchlock.vault.SameMasterException;
 import app.hatchlock.vault.VaultCorruptedException;
 import app.hatchlock.vault.VaultDirectory;
 import app.hatchlock.vault.VaultService;
@@ -463,6 +465,9 @@ public final class VaultCli {
             terminal.info("Choose the new master passphrase. It cannot be recovered - several random words are best."
                     + " For a suggestion: hatch passphrase");
             try (Secret next = Prompts.newMaster(terminal, "New master passphrase:", "Repeat new master passphrase:")) {
+                if (MasterPassphrase.same(current, next)) {
+                    throw new SameMasterException(); // the vault refuses it too; here before the message below
+                }
                 terminal.info("Changing the master passphrase (Argon2id) ...");
                 vault.changeMaster(current, next, keyFile);
             }

@@ -145,6 +145,7 @@ export class MockServer {
       vault.requireUnlocked();
       const [keyFile, current, next] = frameFields(body, 3);
       const strings = [ascii(keyFile!), utf8(current!), utf8(next!)] as const;
+      vault.requireNewMaster(strings[1], strings[2]); // 400 SAME_MASTER before any Argon2id run
       await this.delay(3000); // two Argon2id runs
       vault.changeMaster(...strings);
       return empty();
