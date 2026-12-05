@@ -913,6 +913,12 @@ class WebServerTest {
         unlock("/api/vault", null, MASTER);
         exceeded.set(true);
         server.runMaintenance(server::stopIfMemoryBudgetExceeded); // what the scheduler runs every second
+        // the scheduler may run the same check at this moment and win it: then this call returns
+        // at once, while the scheduler is still locking the vault, so wait for the winner
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while ((vault.state() != State.LOCKED || !server.isShuttingDown()) && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+        }
         assertEquals(State.LOCKED, vault.state());
         assertTrue(server.isShuttingDown());
     }

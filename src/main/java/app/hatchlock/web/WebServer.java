@@ -262,6 +262,7 @@ public final class WebServer implements AutoCloseable {
     void stopIfMemoryBudgetExceeded() {
         // Several worker threads and the scheduler check at the same time: one of them stops.
         if (!shuttingDown && memoryBudgetExceeded.getAsBoolean() && memoryBudgetReached.compareAndSet(false, true)) {
+            shuttingDown = true; // first: from now on no request is served, also while the vault is being locked
             vault.lock();
             System.err.println("Memory budget reached: vault locked, shutting down. Please restart the app.");
             shutdownSoon();
