@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.2.1](https://github.com/src-dbgr/hatchlock/compare/v1.2.0...v1.2.1) (2026-12-05)
+
+
+### Bug Fixes
+
+* the change-master form points out an unchanged master passphrase while typing and disables the button ([d9afd38](https://github.com/src-dbgr/hatchlock/commit/d9afd38c7691b728d9182e5866a2d79902cc1315))
+* the macOS app's bundled runtime license files are writable, so removing the quarantine with xattr prints no errors ([d9afd38](https://github.com/src-dbgr/hatchlock/commit/d9afd38c7691b728d9182e5866a2d79902cc1315))
+
 ## [1.2.0](https://github.com/src-dbgr/hatchlock/compare/v1.1.0...v1.2.0) (2026-12-05)
 
 
