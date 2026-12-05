@@ -321,6 +321,24 @@ and Hatchlock sends no secret over a network. The master passphrase stays the we
 link, as before. The full assessment, with the list of algorithms, is in
 [SECURITY.md](SECURITY.md#post-quantum-cryptography).
 
+### Cryptographic status (5 December 2026)
+
+As of 5 December 2026, no practical attack is publicly known on any of the algorithms
+Hatchlock uses: Argon2id, HKDF and HMAC with SHA-512, SHA-512 and SHA-256, and, only to
+read tokens of earlier versions, PBKDF2, AES-256-GCM and SHA3-512. None of them belongs
+to the public-key cryptography that the post-quantum migration replaces. The weaknesses
+that Anthropic and OpenAI reported in December 2026 have not been disclosed; this
+section will be revisited once they are.
+
+The encryption of vault records combines these algorithms in a construction of its own
+(encrypt-then-MAC with HMAC-SHA-512, [DESIGN.md](DESIGN.md), section 9.2). Its security
+argument rests on standard results, but outside cryptographers have not reviewed it.
+
+This is an assessment of the algorithms and of how Hatchlock combines them, based on
+public research and on reviews of the source code during development. It is not an
+independent audit of the implementation, and it does not cover a weak master
+passphrase, malware on the computer, or the limits listed above.
+
 ## Development
 
 ```sh
