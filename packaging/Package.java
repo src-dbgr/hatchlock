@@ -127,6 +127,10 @@ public class Package {
         Files.createDirectories(DIST);
         Path input = Files.createDirectories(WORK.resolve("input"));
         Files.copy(jar, input.resolve(JAR));
+        // license and third-party notices next to the jar, in every package (dmg, msi, deb, zip, tar.gz)
+        for (String notice : List.of("NOTICE", "LICENSE", "THIRD-PARTY-LICENSES")) {
+            Files.copy(ROOT.resolve(notice), input.resolve(notice));
+        }
 
         Path image = appImage(input, appVersion, flags);
         System.out.println("App image: " + image);
