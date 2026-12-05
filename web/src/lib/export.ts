@@ -27,3 +27,13 @@ export function exportedMessage(entries: number, fileName: string): string {
 export function confirmsVaultName(typed: string, vault: string): boolean {
   return typed.trim() === vault;
 }
+
+/**
+ * Whether a 400 of the export is about the export passphrase (shown under its field) or about
+ * something else (shown as a general form error). The server's 400s carry no reason code
+ * here; its passphrase messages name it ("The export passphrase is required", "The export
+ * passphrase needs at least 12 characters…").
+ */
+export function isExportPassphraseError(message: string): boolean {
+  return /\bexport passphrase\b/i.test(message);
+}

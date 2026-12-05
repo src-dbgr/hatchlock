@@ -7,6 +7,7 @@ import {
   exportedMessage,
   exportFileName,
   exportMediaType,
+  isExportPassphraseError,
   MIN_EXPORT_PASSPHRASE,
   type ExportFormat,
 } from "../lib/export";
@@ -103,8 +104,9 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
       if (unlockFailure(err) === "wrongMaster") {
         if (master.current) master.current.value = "";
         fail("master", "The master passphrase is wrong.");
-      } else if (err instanceof ApiError && err.kind === "invalid") fail(format === "encrypted" ? "passphrase" : "master", err.message);
-      else {
+      } else if (err instanceof ApiError && err.kind === "invalid") {
+        fail(format === "encrypted" && isExportPassphraseError(err.message) ? "passphrase" : null, err.message);
+      } else {
         clearAll();
         handleError(err);
       }
@@ -162,7 +164,7 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
               fileNoun="export file"
               note="Anyone with the file and this passphrase sees all your passwords. Use a different passphrase than your master passphrase: you may need to tell it to someone or keep it with the file."
             />
-            <div role="status" aria-live="polite">
+            <div className="passphrase-fields-end" role="status" aria-live="polite">
               {sameAsMaster ? (
                 <p className="warning small">
                   <AlertIcon /> This is the master passphrase you typed below. A different one is recommended.

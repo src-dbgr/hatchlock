@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { confirmsVaultName, exportedMessage, exportFileName, exportMediaType } from "./export";
+import { confirmsVaultName, exportedMessage, exportFileName, exportMediaType, isExportPassphraseError } from "./export";
 
 describe("export naming", () => {
   it("names the file after the vault and the local date", () => {
@@ -22,5 +22,14 @@ describe("export naming", () => {
     expect(confirmsVaultName(" vault ", "vault")).toBe(true);
     expect(confirmsVaultName("Vault", "vault")).toBe(false);
     expect(confirmsVaultName("", "vault")).toBe(false);
+  });
+});
+
+describe("export errors", () => {
+  it("puts only errors about the export passphrase under its field", () => {
+    expect(isExportPassphraseError("The export passphrase is required")).toBe(true);
+    expect(isExportPassphraseError("The export passphrase needs at least 12 characters; several random words are best")).toBe(true);
+    expect(isExportPassphraseError("The master passphrase is required")).toBe(false);
+    expect(isExportPassphraseError("Request body is not a valid frame")).toBe(false);
   });
 });
