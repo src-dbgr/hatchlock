@@ -849,7 +849,13 @@ the Epsilon GC.
   header, and a source with a hot journal or in write-ahead-logging mode is
   refused, since SQLite would have to change it to read it. Every connection
   sets `trusted_schema = OFF`. Without a name, the file name is turned into one
-  (`vault (conflicted copy 2026-12-24).db` → `vault-conflicted-copy-2026-12-24`).
+  (`vault (conflicted copy 2026-12-24).db` → `vault-conflicted-copy-2026-12-24`); a copy's
+  suffix is dropped first (`vault-20261206T101500Z.db` and `vault-before-format-6-g6-f7634ffc.db`
+  → `vault`), and if that vault exists the command asks for a name. A new vault (create, rename,
+  restore, the app's *New vault*) never gets a name that looks like a copy's
+  (`<name>-before-format-6-g…-…`): it would open read-only. A vault that already has such a name
+  (only possible by renaming the file by hand) keeps opening, read-only; restore it under
+  another name to change it.
 * *Possible sync conflict copies.* Sync services write copies such as
   `vault (conflicted copy 2026-12-24).db` (Dropbox), `vault 2.db` (iCloud
   Drive), `vault-LAPTOP.db` (OneDrive) or

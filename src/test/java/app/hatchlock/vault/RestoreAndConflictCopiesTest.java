@@ -202,7 +202,7 @@ class RestoreAndConflictCopiesTest {
         assertEquals(Optional.of("vault-conflicted-copy-2026-12-24"),
                 VaultDirectory.suggestedName(Path.of("vault (conflicted copy 2026-12-24).db")));
         assertEquals(Optional.of("vault-2"), VaultDirectory.suggestedName(Path.of("vault 2.db")));
-        assertEquals(Optional.of("vault-20261201t101500z"), VaultDirectory.suggestedName(Path.of("vault-20261201T101500Z.db")));
+        assertEquals(Optional.of("vault"), VaultDirectory.suggestedName(Path.of("vault-20261201T101500Z.db")), "a backup's time is dropped");
         assertEquals(Optional.of("work"), VaultDirectory.suggestedName(Path.of("(work).db")));
         assertEquals(40, VaultDirectory.suggestedName(Path.of("a".repeat(60) + ".db")).orElseThrow().length());
         assertEquals(Optional.empty(), VaultDirectory.suggestedName(Path.of("äöü.db")));

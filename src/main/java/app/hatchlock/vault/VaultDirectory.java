@@ -155,6 +155,7 @@ public final class VaultDirectory {
      * @throws VaultExistsException if a vault with this name exists
      */
     VaultLock lockNewName(String name) {
+        requireNewName(name);
         VaultLock lock = VaultLock.acquire(fileOf(name));
         if (exists(name)) {
             lock.close();
@@ -326,6 +327,9 @@ public final class VaultDirectory {
     public static java.util.Optional<String> suggestedName(Path file) {
         String fileName = file.getFileName() == null ? "" : file.getFileName().toString();
         String stem = fileName.endsWith(SUFFIX) ? fileName.substring(0, fileName.length() - SUFFIX.length()) : fileName;
+        // a copy's suffix (a backup's time, "-before-format-6-g…-…") is dropped: vault-20261206T101500Z.db
+        // and vault-before-format-6-g12-0a1b2c3d.db become "vault", not a name that looks like a copy
+        stem = COPY_SUFFIX.matcher(stem).replaceFirst("");
         String name = stem.toLowerCase(java.util.Locale.ROOT).replaceAll("[^a-z0-9_-]+", "-");
         name = name.replaceAll("^[-_]+", "");
         if (name.length() > 40) {
@@ -361,7 +365,7 @@ public final class VaultDirectory {
 
     /** {@link #restore}, running {@code beforeCommit} right before the copy is put in place (tests). */
     Path restore(Path source, String name, Runnable beforeCommit) {
-        requireValidName(name);
+        requireNewName(name);
         Path from = source.toAbsolutePath().normalize();
         if (!Files.isRegularFile(from)) {
             throw new IllegalArgumentException("There is no file " + from);
@@ -549,6 +553,26 @@ public final class VaultDirectory {
      * never updated (concept 15.4). A vault that merely lies in a folder called {@code backups}
      * (a live vault under a vault name) is not a copy.
      */
+    /** The suffix of a copy's stem: a backup's UTC time or the pre-update part, with an optional counter. */
+    private static final Pattern COPY_SUFFIX = Pattern.compile(
+            "(-\\d{8}T\\d{6}Z|-before-format-\\d+-g\\d+-[0-9a-f]{8})(-\\d+)?$");
+
+    /**
+     * A name for a new vault (create, rename, restore): a valid vault name that does not look like
+     * the name of a copy ({@code <name>-before-format-6-g…-…}), since such a file would be opened
+     * as a copy, read-only. A vault that already has such a name keeps opening, read-only.
+     *
+     * @throws IllegalArgumentException if not
+     */
+    public static String requireNewName(String name) {
+        requireValidName(name);
+        if (PRE_UPDATE_COPY.matcher(name + SUFFIX).matches() || TIMESTAMPED_COPY.matcher(name + SUFFIX).matches()) {
+            throw new IllegalArgumentException("\"" + name + "\" looks like the name of a copy that Hatchlock saves before"
+                    + " an update (…-before-format-…), which opens read-only. Choose another name.");
+        }
+        return name;
+    }
+
     public static boolean isCopy(Path file) {
         Path absolute = file.toAbsolutePath().normalize();
         Path folder = absolute.getParent();

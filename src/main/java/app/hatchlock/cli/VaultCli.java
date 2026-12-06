@@ -147,6 +147,9 @@ public final class VaultCli {
             if (vault.state() == VaultService.State.TOO_NEW) {
                 throw new VaultTooNewException(vault.tooNewFormat()); // before any prompt
             }
+            if (args.command().equals("init") && !hint.byPath()) {
+                VaultDirectory.requireNewName(hint.name()); // not a name that would open as a copy
+            }
             if (writes(args)) {
                 Optional<ReadOnly> readOnly = vault.readOnly(); // before any prompt (concept 15.3)
                 if (readOnly.isPresent()) {

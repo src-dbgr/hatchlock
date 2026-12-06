@@ -286,4 +286,58 @@ class ReviewFindingsTest {
         }
         assertEquals(before, NewerFormats.sha256(file));
     }
+
+    @Test
+    void newVaultsNeverGetTheNameOfACopy() throws Exception {
+        String copyName = "x-before-format-6-g1-deadbeef";
+        assertEquals(copyName, VaultDirectory.requireValidName(copyName), "a legal vault name ...");
+        assertThrows(IllegalArgumentException.class, () -> VaultDirectory.requireNewName(copyName), "... but not for a new vault");
+        assertThrows(IllegalArgumentException.class, () -> VaultDirectory.requireNewName("work-before-format-6-g12-0a1b2c3d-2"));
+        assertEquals("work", VaultDirectory.requireNewName("work"));
+
+        VaultDirectory directory = new VaultDirectory(dir.resolve("vaults"));
+        Path live = directory.fileOf("work");
+        Files.createDirectories(live.getParent());
+        try (SqliteVault vault = SqliteVault.open(live, kdf, RANDOM); Secret master = master()) {
+            vault.create(master);
+        }
+        assertThrows(IllegalArgumentException.class, () -> directory.rename("work", copyName));
+        assertThrows(IllegalArgumentException.class, () -> directory.restore(live, copyName));
+        try (SwitchableVault vaults = new SwitchableVault(directory, "work", kdf, RANDOM)) {
+            assertThrows(IllegalArgumentException.class, () -> vaults.openNew(copyName));
+            assertThrows(IllegalArgumentException.class, () -> vaults.rename("work", copyName));
+            assertEquals("work", vaults.currentName());
+        }
+        assertTrue(directory.exists("work"));
+        assertFalse(directory.exists(copyName));
+    }
+
+    @Test
+    void restoreDerivesTheNameWithoutTheSuffixOfACopy() {
+        assertEquals(java.util.Optional.of("vault"), VaultDirectory.suggestedName(Path.of("vault-20261206T101500Z.db")));
+        assertEquals(java.util.Optional.of("vault"), VaultDirectory.suggestedName(Path.of("vault-20261206T101500Z-2.db")));
+        assertEquals(java.util.Optional.of("vault"), VaultDirectory.suggestedName(Path.of("vault-before-format-6-g6-f7634ffc.db")));
+        assertEquals(java.util.Optional.of("work"), VaultDirectory.suggestedName(Path.of("work-before-format-6-g6-f7634ffc-3.db")));
+        assertEquals(java.util.Optional.of("vault-conflicted-copy-2026-12-24"),
+                VaultDirectory.suggestedName(Path.of("vault (conflicted copy 2026-12-24).db")), "as before");
+    }
+
+    @Test
+    void aVaultThatAlreadyHasSuchANameStillOpensReadOnly() throws Exception {
+        Path made = dir.resolve("made").resolve("vault.db");
+        try (SqliteVault vault = SqliteVault.open(made, kdf, RANDOM); Secret master = master()) {
+            vault.create(master);
+            vault.add(new EntryDraft("a.example", "", "", ""), PasswordPolicy.DEFAULT);
+        }
+        Path named = Files.copy(made, dir.resolve("x-before-format-6-g1-deadbeef.db"));
+        try (SqliteVault vault = SqliteVault.open(named, kdf, RANDOM); Secret master = master()) {
+            assertEquals(ReadOnly.Reason.BACKUP_COPY, vault.readOnly().orElseThrow().reason());
+            vault.unlockVault(master);
+            assertEquals(1, vault.entries().size());
+        }
+        Path restored = new VaultDirectory(dir.resolve("vaults")).restore(named, "x");
+        try (SqliteVault vault = SqliteVault.open(restored, kdf, RANDOM); Secret master = master()) {
+            assertTrue(vault.readOnly().isEmpty(), "taken in under a new name, it is a vault again");
+        }
+    }
 }

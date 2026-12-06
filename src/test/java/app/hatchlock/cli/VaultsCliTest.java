@@ -233,13 +233,16 @@ class VaultsCliTest {
                 .run(Arguments.parse(new String[]{"vaults", "restore", backup.toString(), "old"})));
         assertEquals("A vault named old exists already", again.errors.getFirst().replace("\"", ""));
 
-        ScriptedTerminal suggested = vaults("restore " + backup);
+        // without a name: the backup's name without its time, "vault", which exists here
         String name = VaultDirectory.suggestedName(backup).orElseThrow();
-        assertTrue(suggested.output.getFirst().contains("as the vault \"" + name + "\""), suggested.output.toString());
+        assertEquals("vault", name);
         ScriptedTerminal clash = new ScriptedTerminal();
         assertEquals(VaultCli.FAILED, new VaultsCli(clash, new VaultDirectory(dir), false)
                 .run(Arguments.parse(new String[]{"vaults", "restore", backup.toString()})));
         assertTrue(clash.errors.getFirst().startsWith("A vault \"" + name + "\" exists already. Choose another name"));
+        new VaultDirectory(dir).delete("vault");
+        ScriptedTerminal suggested = vaults("restore " + backup);
+        assertTrue(suggested.output.getFirst().contains("as the vault \"vault\""), suggested.output.toString());
     }
 
     @Test

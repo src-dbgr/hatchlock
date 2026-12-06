@@ -85,7 +85,7 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
      * @throws VaultInUseException  if another instance holds this name
      */
     public synchronized void openNew(String name) {
-        VaultDirectory.requireValidName(name);
+        VaultDirectory.requireNewName(name);
         if (directory.exists(name) || name.equals(currentName)) {
             throw new VaultExistsException(name);
         }
@@ -105,7 +105,7 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
      */
     public synchronized void rename(String from, String to) {
         VaultDirectory.requireValidName(from);
-        VaultDirectory.requireValidName(to);
+        VaultDirectory.requireNewName(to);
         if (from.equals(to)) {
             throw new IllegalArgumentException("The new name is the old name");
         }

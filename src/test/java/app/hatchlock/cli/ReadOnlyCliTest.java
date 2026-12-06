@@ -91,6 +91,18 @@ class ReadOnlyCliTest {
     }
 
     @Test
+    void initRefusesTheNameOfACopy() {
+        Path file = dir.resolve("x-before-format-6-g1-deadbeef.db");
+        ScriptedTerminal terminal = new ScriptedTerminal(MASTER, MASTER);
+        try (SqliteVault vault = SqliteVault.open(file, new FastTestKdf(), new SecureRandom(), true)) {
+            VaultHint hint = new VaultHint(new VaultDirectory(dir), "x-before-format-6-g1-deadbeef", false);
+            assertEquals(VaultCli.FAILED, new VaultCli(terminal, vault, new SecureRandom(), hint).run(Arguments.parse(new String[] {"init"})));
+        }
+        assertTrue(terminal.errors.getFirst().contains("looks like the name of a copy"), terminal.errors.toString());
+        assertFalse(Files.exists(file));
+    }
+
+    @Test
     void aCopyUnderBackupsIsReadOnlyAlsoInATerminal() throws Exception {
         Path file = dir.resolve("backups").resolve("vault-20261206T100000Z.db");
         NewerFormats.format5(file, new FastTestKdf(), MASTER);
