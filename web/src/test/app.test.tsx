@@ -28,6 +28,38 @@ describe("session token", () => {
   });
 });
 
+describe("lock on wake", () => {
+  it("asks the server when the tab becomes visible again and shows the lock screen if it locked meanwhile", async () => {
+    const mock = installMock();
+    renderApp();
+    await waitForVault();
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(mock.callsTo("GET", "/api/state")).toHaveLength(1); // the first load only: a hidden tab asks nothing
+
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    visibility.mockReturnValue("visible");
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await waitFor(() => expect(mock.callsTo("GET", "/api/state")).toHaveLength(2));
+    expect(screen.getByRole("heading", { name: /Passwords/ })).toBeTruthy(); // still unlocked: nothing changes
+
+    mock.server.dir.current.lock(); // the server locked on wake
+    act(() => {
+      window.dispatchEvent(new Event("pageshow"));
+    });
+    await screen.findByRole("heading", { name: /Unlock/ });
+    expect(screen.getByText("Locked while this tab was in the background")).toBeTruthy();
+    expect(mock.callsTo("GET", "/api/state")).toHaveLength(3);
+    expect(mock.callsTo("GET", "/api/entries")).toHaveLength(1); // no request was needed to notice
+  });
+});
+
 describe("keep-alive", () => {
   it("pings at most once a minute while the user is active, never while hidden", async () => {
     const mock = installMock();

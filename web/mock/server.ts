@@ -69,8 +69,8 @@ export class MockServer {
     this.token = options.token ?? "dev";
     this.delay = options.delay ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
     this.now = options.now ?? (() => Date.now());
-    const idle = options.idleLockSeconds ?? 600;
-    this.dir = new VaultDirectory(Number.isFinite(idle) && idle > 0 ? idle : 600, 12);
+    const idle = options.idleLockSeconds ?? 300;
+    this.dir = new VaultDirectory(Number.isFinite(idle) && idle > 0 ? idle : 300, 12);
     this.dir.version = options.version === undefined ? MOCK_VERSION : options.version;
     const keyFileMode = options.keyFile ?? "";
     const withKeyFile = keyFileMode === "required" || keyFileMode === "preloaded";

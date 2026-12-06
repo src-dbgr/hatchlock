@@ -947,6 +947,134 @@ class WebServerTest {
         assertEquals(State.LOCKED, vault.state());
     }
 
+    @Test
+    void theDefaultIdleLockIsFiveMinutes() {
+        assertEquals(300, WebServer.DEFAULT_IDLE_LOCK_SECONDS);
+    }
+
+    /**
+     * Lock on wake: a jump of the wall clock beyond {@link WebServer#TIME_JUMP_MILLIS} between two
+     * observations (sleep, a stopped process, a clock change), forwards or back, locks the vault;
+     * a smaller gap does not.
+     */
+    @Test
+    void aJumpOfTheWallClockLocks() throws Exception {
+        AtomicLong nanos = new AtomicLong();
+        AtomicLong millis = new AtomicLong(1_700_000_000_000L);
+        restart(WebServer.start(vault, new SecureRandom(), 600, "/web-test", null, () -> false, nanos::get, millis::get));
+        unlock("/api/vault", null, MASTER);
+        millis.addAndGet(WebServer.TIME_JUMP_MILLIS);
+        server.lockIfClockJumped();
+        assertEquals(State.UNLOCKED, vault.state(), "not beyond the threshold");
+        millis.addAndGet(WebServer.TIME_JUMP_MILLIS + 1);
+        server.lockIfClockJumped();
+        assertEquals(State.LOCKED, vault.state(), "slept: the monotonic clock did not move at all");
+
+        unlock("/api/unlock", null, MASTER);
+        assertEquals(State.UNLOCKED, vault.state());
+        server.lockIfClockJumped();
+        assertEquals(State.UNLOCKED, vault.state(), "a jump is seen once: the unlock after it stays");
+        millis.addAndGet(-(WebServer.TIME_JUMP_MILLIS + 1));
+        server.lockIfClockJumped();
+        assertEquals(State.LOCKED, vault.state(), "the clock was set back");
+    }
+
+    /** The first request after waking must not overtake the next tick: it is refused and the vault locks. */
+    @Test
+    void theFirstRequestAfterWakingFindsTheVaultLocked() throws Exception {
+        AtomicLong nanos = new AtomicLong();
+        AtomicLong millis = new AtomicLong(1_700_000_000_000L);
+        restart(WebServer.start(vault, new SecureRandom(), 600, "/web-test", null, () -> false, nanos::get, millis::get));
+        unlock("/api/vault", null, MASTER);
+        assertEquals(200, get("/api/entries", true).statusCode());
+
+        millis.addAndGet(TimeUnit.HOURS.toMillis(8)); // a night with the lid closed
+        nanos.addAndGet(TimeUnit.MILLISECONDS.toNanos(20)); // the monotonic clock paused
+        assertEquals(423, get("/api/entries", true).statusCode());
+        assertEquals(State.LOCKED, vault.state());
+        JsonNode state = Http.JSON.readTree(get("/api/state", true).body());
+        assertEquals("LOCKED", state.path("state").asText(), "what the tab sees when it becomes visible again");
+    }
+
+    /**
+     * Idle time counts on the wall clock too, so time asleep counts even when the sleep was
+     * observed in steps below the jump threshold; setting the clock back does not extend it.
+     */
+    @Test
+    void idleTimeCountsOnTheWallClock() throws Exception {
+        AtomicLong nanos = new AtomicLong();
+        AtomicLong millis = new AtomicLong(1_700_000_000_000L);
+        restart(WebServer.start(vault, new SecureRandom(), 60, "/web-test", null, () -> false, nanos::get, millis::get));
+        unlock("/api/vault", null, MASTER);
+        for (int i = 0; i < 6; i++) {
+            millis.addAndGet(10_000);
+            server.lockIfClockJumped();
+            server.lockIfIdle();
+        }
+        assertEquals(State.UNLOCKED, vault.state(), "exactly the idle time");
+        millis.addAndGet(1);
+        server.lockIfIdle();
+        assertEquals(State.LOCKED, vault.state(), "the monotonic clock never moved");
+
+        unlock("/api/unlock", null, MASTER);
+        millis.addAndGet(-TimeUnit.MINUTES.toMillis(10));
+        server.lockIfClockJumped();
+        assertEquals(State.LOCKED, vault.state(), "set back by ten minutes: a jump");
+        unlock("/api/unlock", null, MASTER);
+        nanos.addAndGet(TimeUnit.SECONDS.toNanos(61));
+        server.lockIfIdle();
+        assertEquals(State.LOCKED, vault.state(), "the monotonic clock still counts when the wall clock lags");
+    }
+
+    /** A request after the idle time (before the next tick) does not count as activity that keeps the vault open. */
+    @Test
+    void aRequestAfterTheIdleTimeDoesNotReopenTheVault() throws Exception {
+        AtomicLong nanos = new AtomicLong();
+        restart(WebServer.start(vault, new SecureRandom(), 60, "/web-test", null, () -> false, nanos::get));
+        unlock("/api/vault", null, MASTER);
+        nanos.addAndGet(TimeUnit.SECONDS.toNanos(61));
+        assertEquals(423, get("/api/entries", true).statusCode(), "the tick has not run yet");
+        assertEquals(State.LOCKED, vault.state());
+    }
+
+    /**
+     * Sets {@link WebServer#TIME_JUMP_MILLIS}: while another thread runs an Argon2id with the
+     * work of a default unlock (1 GiB × 2 passes, here as 256 MiB × 8 passes, so that the test
+     * JVM's shared heap is not filled for the tests after it), the maintenance task keeps
+     * observing the wall clock about once a second. The largest gap must stay far below the
+     * threshold.
+     */
+    @Test
+    void aLongArgon2idRunIsNoJump() throws Exception {
+        AtomicLong largestGap = new AtomicLong();
+        AtomicLong last = new AtomicLong(System.currentTimeMillis());
+        java.util.function.LongSupplier recording = () -> {
+            long now = System.currentTimeMillis();
+            largestGap.accumulateAndGet(now - last.getAndSet(now), Math::max);
+            return now;
+        };
+        restart(WebServer.start(vault, new SecureRandom(), 600, "/web-test", null, () -> false, System::nanoTime, recording));
+        unlock("/api/vault", null, MASTER);
+        last.set(System.currentTimeMillis());
+        largestGap.set(0);
+
+        app.hatchlock.crypto.KdfParameters kdf = app.hatchlock.crypto.KdfParameters.DEFAULT;
+        org.bouncycastle.crypto.generators.Argon2BytesGenerator argon2 = new org.bouncycastle.crypto.generators.Argon2BytesGenerator();
+        argon2.init(new org.bouncycastle.crypto.params.Argon2Parameters.Builder(org.bouncycastle.crypto.params.Argon2Parameters.ARGON2_id)
+                .withVersion(org.bouncycastle.crypto.params.Argon2Parameters.ARGON2_VERSION_13)
+                .withSalt(new byte[16]).withMemoryAsKB(kdf.memoryKiB() / 4).withIterations(kdf.iterations() * 4)
+                .withParallelism(kdf.parallelism()).build());
+        long started = System.nanoTime();
+        CompletableFuture<Void> run = CompletableFuture.runAsync(() -> argon2.generateBytes(MASTER.getBytes(UTF_8), new byte[32]));
+        run.get(5, TimeUnit.MINUTES);
+        long seconds = TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - started);
+        Thread.sleep(1_500); // one more tick after the run
+
+        assertEquals(State.UNLOCKED, vault.state());
+        assertTrue(largestGap.get() < WebServer.TIME_JUMP_MILLIS / 5,
+                "largest gap " + largestGap.get() + " ms during a " + seconds + " s run");
+    }
+
     // ---- unauthenticated traffic ----
 
     /**

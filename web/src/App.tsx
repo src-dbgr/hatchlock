@@ -5,7 +5,7 @@ import { AlertIcon, PowerIcon } from "./components/Icons";
 import { ToastRegion, useToasts } from "./components/Toasts";
 import { AppContext, type AppServices } from "./context";
 import { browserClipboardEnv, createSecretClipboard } from "./lib/clipboard";
-import { lockedMessage } from "./lib/format";
+import { AWAY_NOTICE, lockedMessage } from "./lib/format";
 import { TOKEN_KEY, bootstrapToken, browserTokenEnv, tokenFromHash } from "./lib/token";
 import { CreateVault } from "./screens/CreateVault";
 import { LoadingScreen, MessageScreen } from "./screens/MessageScreen";
@@ -116,6 +116,33 @@ export function App() {
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
   }, [refresh]);
+
+  // Lock on wake: the server locks the vault after the computer slept (or after the idle
+  // time), but this tab would only learn it with its next request. When the tab becomes
+  // visible again, or is restored from the back/forward cache, ask the server at once, so
+  // the lock screen shows instead of the entry list (DESIGN.md, section 10).
+  const screenRef = useRef(screen);
+  screenRef.current = screen;
+  useEffect(() => {
+    const check = () => {
+      if (document.visibilityState === "hidden" || screenRef.current.kind !== "vault") return;
+      api.state().then(
+        (next) => {
+          if (next.state === "UNLOCKED" || screenRef.current.kind !== "vault") return;
+          setInfo(next);
+          void clipboard.flush();
+          setScreen(screenFor(next, next.state === "LOCKED" ? AWAY_NOTICE : null));
+        },
+        (err: unknown) => handleError(err),
+      );
+    };
+    document.addEventListener("visibilitychange", check);
+    window.addEventListener("pageshow", check);
+    return () => {
+      document.removeEventListener("visibilitychange", check);
+      window.removeEventListener("pageshow", check);
+    };
+  }, [clipboard, handleError]);
 
   // Leaving the page (unmount): do not leave a copied password behind.
   useEffect(() => () => void clipboard.flush(), [clipboard]);

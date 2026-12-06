@@ -36,7 +36,7 @@ afterEach(() => {
 
 describe("api client", () => {
   it("sends the bearer token with every request", async () => {
-    const fetch = mockFetch(jsonResponse(200, { state: "LOCKED", kdf: {}, idleLockSeconds: 600, minMasterLength: 12 }));
+    const fetch = mockFetch(jsonResponse(200, { state: "LOCKED", kdf: {}, idleLockSeconds: 300, minMasterLength: 12 }));
     const state = await api.state();
     expect(state.state).toBe("LOCKED");
     const [url, init] = fetch.mock.calls[0]!;

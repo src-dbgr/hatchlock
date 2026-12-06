@@ -17,6 +17,7 @@ describe("format helpers", () => {
   });
   it("normalises class order", () => expect(normaliseClasses(["s", "l", "d"])).toBe("lds"));
   it("formats the lock message", () => {
+    expect(lockedMessage(300)).toBe("Locked (inactive for 5 minutes)");
     expect(lockedMessage(600)).toBe("Locked (inactive for 10 minutes)");
     expect(formatDuration(60)).toBe("1 minute");
     expect(formatDuration(90)).toBe("90 seconds");
