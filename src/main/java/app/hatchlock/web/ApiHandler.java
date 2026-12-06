@@ -168,6 +168,16 @@ final class ApiHandler implements HttpHandler {
         }
     }
 
+    /** Copies of the open vault that open with the master (and key file) of their time. */
+    record BackupsDto(List<String> files) {
+    }
+
+    record TrashRequest(List<String> files) {
+    }
+
+    record TrashedFilesDto(List<String> trashed) {
+    }
+
     /** The update of the format by the last unlock, told once: the old format and where its copy is. */
     record FormatUpdateDto(int fromFormat, String backup) {
     }
@@ -351,6 +361,8 @@ final class ApiHandler implements HttpHandler {
             case "POST /api/export/csv" -> exportCsv(exchange);
             case "PUT /api/vault/master" -> setMaster(exchange);
             case "POST /api/vault/update" -> updateFormat(exchange);
+            case "GET /api/vault/backups" -> Http.sendJson(exchange, 200, new BackupsDto(oldCopies().stream().map(Path::toString).toList()));
+            case "POST /api/vault/backups/trash" -> trashOldCopies(exchange);
             case "POST /api/policy" -> strength(exchange);
             case "POST /api/keyfile/new" -> newKeyFile(exchange);
             case "POST /api/passphrase" -> suggestPassphrase(exchange);
@@ -588,6 +600,57 @@ final class ApiHandler implements HttpHandler {
             vault.updateFormat(master.passphrase(), master.keyFile(), folder);
         }
         Http.sendJson(exchange, 200, state());
+    }
+
+    /**
+     * The copies of the open vault that still open with an earlier master passphrase or key file
+     * (concept 15.4): its backups in {@code backups/} and the copies saved before an update of the
+     * format, also in a folder the user chose (listed in the vault's state). Unlocked vault only.
+     */
+    private List<Path> oldCopies() {
+        requireUnlocked();
+        java.util.Set<Path> copies = new java.util.TreeSet<>();
+        if (vaults != null) {
+            copies.addAll(vaults.directory().backupsOf(vaults.currentName()));
+        }
+        for (Path recorded : vault.recordedBackups()) {
+            if (java.nio.file.Files.isRegularFile(recorded, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                copies.add(recorded.toAbsolutePath().normalize());
+            }
+        }
+        return List.copyOf(copies);
+    }
+
+    /**
+     * Moves copies of the open vault into the trash folder of the vault folder, e.g. after a change
+     * of the master passphrase. Only files that {@link #oldCopies} lists are accepted, so the request
+     * cannot move anything else.
+     */
+    private void trashOldCopies(HttpExchange exchange) throws IOException {
+        requireVaults();
+        TrashRequest request = Http.readJson(exchange, TrashRequest.class);
+        if (request.files() == null || request.files().isEmpty()) {
+            throw new IllegalArgumentException("No files given");
+        }
+        List<Path> known = oldCopies();
+        List<Path> chosen = new ArrayList<>();
+        for (String file : request.files()) {
+            Path path;
+            try {
+                path = Path.of(file).toAbsolutePath().normalize();
+            } catch (java.nio.file.InvalidPathException e) {
+                throw new IllegalArgumentException("Not a copy of this vault: " + file, e);
+            }
+            if (!known.contains(path)) {
+                throw new IllegalArgumentException("Not a copy of this vault: " + file);
+            }
+            chosen.add(path);
+        }
+        List<String> trashed = new ArrayList<>();
+        for (Path copy : chosen) {
+            trashed.add(vaults.directory().moveToTrash(copy).toString());
+        }
+        Http.sendJson(exchange, 200, new TrashedFilesDto(trashed));
     }
 
     /** An absolute folder path from UTF-8 bytes. */

@@ -436,14 +436,25 @@ class WebServerTest {
 
     @Test
     void aReadOnlyVaultCanBeReadAndExportedButNotChanged(@org.junit.jupiter.api.io.TempDir Path dir) throws Exception {
-        Path folder = dir.resolve("backups"); // a copy in backups/ is opened read-only
+        org.junit.jupiter.api.Assumptions.assumeTrue(dir.getFileSystem().supportedFileAttributeViews().contains("posix"));
+        Path folder = dir.resolve("stick"); // a folder that cannot be written: the vault opens read-only
         Path file = folder.resolve("vault.db");
         app.hatchlock.vault.NewerFormats.format5(file, new app.hatchlock.FastTestKdf(), MASTER);
         String before = app.hatchlock.vault.NewerFormats.sha256(file);
+        java.nio.file.Files.setPosixFilePermissions(folder, java.nio.file.attribute.PosixFilePermissions.fromString("r-x------"));
+        org.junit.jupiter.api.Assumptions.assumeFalse(java.nio.file.Files.isWritable(folder), "not running as root");
+        try {
+            readOnlyVaultOverHttp(folder, file, before);
+        } finally {
+            java.nio.file.Files.setPosixFilePermissions(folder, java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"));
+        }
+    }
+
+    private void readOnlyVaultOverHttp(Path folder, Path file, String before) throws Exception {
         startRealVault(folder, null);
         server.exportWorkFactor(10);
         JsonNode readOnly = json(get("/api/state", true)).get("readOnly");
-        assertEquals("BACKUP_COPY", readOnly.get("reason").asText(), "known before the unlock");
+        assertEquals("NOT_WRITABLE", readOnly.get("reason").asText(), "known before the unlock");
         assertFalse(readOnly.get("mayUpdate").asBoolean());
         assertEquals(204, unlock("/api/unlock", null, MASTER).statusCode());
         JsonNode entries = json(get("/api/entries", true));
@@ -459,9 +470,9 @@ class WebServerTest {
                 putMaster("", MASTER, NONE, "", "a brand new master passphrase"))) {
             assertEquals(409, refused.statusCode(), refused.body());
             assertEquals("VAULT_READ_ONLY", json(refused).get("reason").asText());
-            assertTrue(json(refused).get("error").asText().contains("hatch vaults restore"));
+            assertTrue(json(refused).get("error").asText().contains("read-only"));
         }
-        HttpResponse<String> update = postRaw("/api/vault/update", frame(M, "", MASTER, dir.resolve("elsewhere").toString()));
+        HttpResponse<String> update = postRaw("/api/vault/update", frame(M, "", MASTER, folder.resolveSibling("elsewhere").toString()));
         assertReason(update, 409, "VAULT_READ_ONLY");
         server.close();
         realVaults.close();
@@ -483,6 +494,7 @@ class WebServerTest {
         assertEquals(400, postRaw("/api/vault/update", frame(M, "", MASTER, " ")).statusCode());
         assertReason(postRaw("/api/vault/update", frame(M, "", MASTER + "x", dir.resolve("elsewhere").toString())), 401,
                 "WRONG_MASTER");
+        assertEquals(400, postRaw("/api/vault/update", frame(M, "", MASTER, dir.toString())).statusCode(), "the vault's own folder");
         HttpResponse<String> updated = postRaw("/api/vault/update", frame(M, "", MASTER, dir.resolve("elsewhere").toString()));
         assertEquals(200, updated.statusCode(), updated.body());
         JsonNode state = json(updated);
@@ -490,6 +502,28 @@ class WebServerTest {
         assertEquals(6, state.get("format").asInt());
         assertTrue(state.get("formatUpdate").get("backup").asText().startsWith(dir.resolve("elsewhere").toString()));
         assertEquals(201, postJson("/api/entries", "{\"site\":\"x\",\"policy\":{\"length\":20,\"classes\":\"l\"}}").statusCode());
+
+        // the copies that open with the master of their time, and moving them to the trash
+        Files.delete(dir.resolve("backups"));
+        Path backup = Path.of(json(postJson("/api/vaults/backup", "{\"name\":\"vault\"}")).get("file").asText());
+        JsonNode copies = json(get("/api/vault/backups", true)).get("files");
+        assertEquals(2, copies.size(), copies.toString());
+        String preUpdate = state.get("formatUpdate").get("backup").asText();
+        assertTrue(copies.toString().contains(backup.getFileName().toString()));
+        assertEquals(400, postJson("/api/vault/backups/trash", jsonFiles(dir.resolve("vault.db").toString())).statusCode(),
+                "only listed copies");
+        assertEquals(400, postJson("/api/vault/backups/trash", "{\"files\":[]}").statusCode());
+        HttpResponse<String> trashed = postJson("/api/vault/backups/trash", jsonFiles(preUpdate));
+        assertEquals(200, trashed.statusCode(), trashed.body());
+        assertFalse(Files.exists(Path.of(preUpdate)));
+        assertTrue(Files.exists(Path.of(json(trashed).get("trashed").get(0).asText())));
+        assertEquals(1, json(get("/api/vault/backups", true)).get("files").size());
+        postRaw("/api/lock", "");
+        assertEquals(423, get("/api/vault/backups", true).statusCode());
+    }
+
+    private static String jsonFiles(String file) throws Exception {
+        return "{\"files\":[" + new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(file) + "]}";
     }
 
     @Test

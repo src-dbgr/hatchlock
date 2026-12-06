@@ -15,7 +15,17 @@ import java.util.List;
  * @param name          the vault the command works on
  * @param defaultFolder true if {@code directory} is the default folder
  */
-public record VaultHint(VaultDirectory directory, String name, boolean defaultFolder) {
+public record VaultHint(VaultDirectory directory, String name, boolean defaultFolder, Path file) {
+
+    /** A vault of a folder, by name. */
+    public VaultHint(VaultDirectory directory, String name, boolean defaultFolder) {
+        this(directory, name, defaultFolder, null);
+    }
+
+    /** Whether the vault was given by a path whose name is no vault name (a backup, opened as it is). */
+    boolean byPath() {
+        return file != null;
+    }
 
     /** A hint for a vault of the default folder whose folder is not known (tests). */
     static VaultHint named(String name) {
@@ -24,11 +34,14 @@ public record VaultHint(VaultDirectory directory, String name, boolean defaultFo
 
     public static VaultHint of(VaultDirectory.Location location, Path defaultDirectory) {
         return new VaultHint(location.directory(), location.name(),
-                location.directory().path().equals(defaultDirectory.toAbsolutePath().normalize()));
+                location.directory().path().equals(defaultDirectory.toAbsolutePath().normalize()), location.explicitFile());
     }
 
     /** The option that selects this vault, with a leading space; "" for the default vault in the default folder. */
     String option() {
+        if (file != null) {
+            return " --vault " + file;
+        }
         return option(name);
     }
 
@@ -46,7 +59,7 @@ public record VaultHint(VaultDirectory directory, String name, boolean defaultFo
      */
     String tooNewMessage(int format) {
         String message = VaultFormat.tooNewMessage(format);
-        List<Path> backups = directory == null ? List.of() : VaultFormat.preUpdateBackups(directory, name);
+        List<Path> backups = directory == null || file != null ? List.of() : VaultFormat.preUpdateBackups(directory, name);
         if (backups.isEmpty()) {
             return message;
         }

@@ -209,6 +209,10 @@ public final class SqliteVault implements VaultService, AutoCloseable {
      * @throws VaultLock.VaultInUseException if another instance has the vault open
      */
     public static SqliteVault open(Path file, KeyDerivationFunction kdf, SecureRandom random, boolean interactive) {
+        if (VaultDirectory.isCopy(file) && Files.isRegularFile(file)) {
+            // a copy is opened read-only and never written: no lock file inside backups/ or .trash/
+            return new SqliteVault(file, kdf, random, null, interactive);
+        }
         VaultLock lock;
         try {
             lock = VaultLock.acquire(file);
@@ -239,11 +243,10 @@ public final class SqliteVault implements VaultService, AutoCloseable {
      */
     private static ReadOnly locationReadOnly(Path file) {
         Path folder = file.getParent();
-        String folderName = folder == null || folder.getFileName() == null ? "" : folder.getFileName().toString();
-        if (folderName.equals(VaultDirectory.BACKUP_FOLDER) || folderName.equals(VaultDirectory.TRASH)) {
-            return new ReadOnly(ReadOnly.Reason.BACKUP_COPY, "This file is a copy in " + folderName + "/, which is opened"
-                    + " read-only and never updated. To use it as a vault, take it in under a new name: hatch vaults restore "
-                    + file + " <name>");
+        if (VaultDirectory.isCopy(file)) {
+            return new ReadOnly(ReadOnly.Reason.BACKUP_COPY, "This file is a copy that Hatchlock saved (in "
+                    + folder.getFileName() + "/), which is opened read-only and never updated. To use it as a vault, take it"
+                    + " in under a new name: hatch vaults restore " + file + " <name>");
         }
         boolean fileReadOnly = Files.exists(file) && !Files.isWritable(file);
         boolean folderReadOnly = folder != null && Files.isDirectory(folder) && !Files.isWritable(folder);
@@ -369,6 +372,23 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             return Optional.of(newerSlot());
         }
         return Optional.empty();
+    }
+
+    /** The copies saved before an update of the format that the state record lists (unlocked format 6). */
+    @Override
+    public synchronized List<Path> recordedBackups() {
+        if (state == null) {
+            return List.of();
+        }
+        List<Path> files = new ArrayList<>();
+        for (VaultState.Backup backup : state.preUpdateBackups()) {
+            try {
+                files.add(Path.of(backup.file()));
+            } catch (java.nio.file.InvalidPathException e) {
+                // a path of another system (a synced vault): not listed here
+            }
+        }
+        return files;
     }
 
     @Override
@@ -508,6 +528,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         if (blocked != null) {
             throw new VaultReadOnlyException(blocked);
         }
+        requireBackupFolder(backupFolder);
         verifyReEntry(new ReEntry.Master(master, keyFile)); // before the keys are wiped: a typo changes nothing
         lockVault();
         backupFolderOverride = Objects.requireNonNull(backupFolder, "backupFolder");
@@ -515,6 +536,37 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             unlockVault(master, keyFile);
         } finally {
             backupFolderOverride = null;
+        }
+    }
+
+    /**
+     * Sets the folder for the backup before an update of the format by the next unlock, instead of
+     * {@code backups/} next to the vault ({@code hatch --backup-to <folder>}); null resets it.
+     *
+     * @throws IllegalArgumentException for the vault's own folder (a copy there would be listed and
+     *                                  opened as a vault of its own)
+     */
+    public synchronized void backupFolderForUpdate(Path folder) {
+        if (folder != null) {
+            requireBackupFolder(folder);
+        }
+        backupFolderOverride = folder;
+    }
+
+    private void requireBackupFolder(Path folder) {
+        Path chosen = Objects.requireNonNull(folder, "backupFolder").toAbsolutePath().normalize();
+        Path vaultFolder = repository.file().getParent();
+        boolean same = chosen.equals(vaultFolder);
+        if (!same && Files.isDirectory(chosen) && vaultFolder != null) {
+            try {
+                same = Files.isSameFile(chosen, vaultFolder);
+            } catch (java.io.IOException e) {
+                same = false;
+            }
+        }
+        if (same) {
+            throw new IllegalArgumentException("Choose another folder than the vault's own: a copy there would be taken"
+                    + " for a vault.");
         }
     }
 
@@ -700,7 +752,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             Manifest next = Manifest.ofSlots(Math.addExact(loaded.manifest().generation(), 1), updated.tokenHeaderDigest(),
                     loaded.keyring(), sealedState, updated.slots(), entryRows, secretRows);
             try {
-                repository.migrateToSlots(manifestRecord, entryRows.size(), secretRows.size(), master, sealedState,
+                repository.migrateToSlots(manifestRecord, entryRows.size(), secretRows.size(), updated, loaded.keyring(), sealedState,
                         sealManifest(rk, next));
             } catch (VaultStorageException e) {
                 install(dk, rk, loaded); // format 5 as it is on disk, read-only
@@ -978,13 +1030,21 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                     keys = replace(keys, Keyring.append(keys, imported.getKey(), key));
                 }
             }
-            byte[] kekSalt = randomBytes(Token.SALT_LENGTH); // fresh: KEK != VK
-            try (Secret kek = kdf.deriveKey(master, kekSalt, metadata.kdf())) {
-                uk = withKeyFile ? keyFile.unlockKey(kek) : copyOf(kek);
+            ReadOnly blocked = updateBlocker();
+            byte[] kekSalt;
+            if (blocked == null) {
+                kekSalt = randomBytes(Token.SALT_LENGTH); // fresh: KEK != VK in the file
+                try (Secret kek = kdf.deriveKey(master, kekSalt, metadata.kdf())) {
+                    uk = withKeyFile ? keyFile.unlockKey(kek) : copyOf(kek);
+                }
+            } else {
+                // read-only: the migrated state exists in memory only and is never written, so the old
+                // salt may stay the kek salt (KEK = VK): no further Argon2id run on every read-only unlock
+                kekSalt = oldSalt;
+                uk = withKeyFile ? keyFile.unlockKey(vaultKey) : copyOf(vaultKey);
             }
             rekeyed = rekey(kekSalt, uk, migrated, null, Map.of(), keys, vaultKey, oldSalt, generation);
 
-            ReadOnly blocked = updateBlocker();
             Path backup = null;
             if (blocked == null) {
                 try {
@@ -1430,6 +1490,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             change.commit();
             return entry;
         }
+        requireNoSlotSalt(token);
         if (reEntry == null) {
             throw new MasterRequiredException();
         }
@@ -1458,6 +1519,34 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             wipe(opened);
             wipe(keys);
             wipe(extended);
+        }
+    }
+
+    /**
+     * A token whose salt and parameters are those of a slot's Argon2id (the master slot's kek salt,
+     * a recovery slot's salt) would make the import derive that slot's key from the master and store
+     * it in the keyring, where it no longer depends on the master: refused (a crafted token; real
+     * tokens have random salts of their own).
+     */
+    private void requireNoSlotSalt(Token token) {
+        for (Slot slot : slots) {
+            Optional<SlotParams> params;
+            try {
+                params = slot.decodedParams();
+            } catch (IllegalArgumentException e) {
+                continue;
+            }
+            boolean clash = switch (params.orElse(null)) {
+                case SlotParams.Master master -> Arrays.equals(master.kekSalt(), token.salt());
+                case SlotParams.Recovery recovery -> Arrays.equals(recovery.salt(), token.salt());
+                case null, default -> false;
+            };
+            if (clash) {
+                throw new IllegalArgumentException("This token cannot be imported: its salt is one of the vault's own keys.");
+            }
+        }
+        if (!metadata.hasSlots() && metadata.kekSalt() != null && Arrays.equals(metadata.kekSalt(), token.salt())) {
+            throw new IllegalArgumentException("This token cannot be imported: its salt is one of the vault's own keys.");
         }
     }
 

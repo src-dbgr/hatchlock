@@ -109,6 +109,10 @@ public final class VaultCli {
     private final Duration clipboardClearAfter;
     /** --keyfile of the current command, null if not given */
     private Path keyFilePath;
+    /** whether the current command writes the vault */
+    private boolean writing;
+    /** --trash-backups of the current command */
+    private boolean trashBackups;
     /** scrypt work factor of encrypted exports; lower only in tests */
     private int exportLogN = AgeFile.DEFAULT_LOG_N;
 
@@ -137,6 +141,8 @@ public final class VaultCli {
     /** Runs one command and returns the exit code. */
     public int run(Arguments args) {
         keyFilePath = args.value("--keyfile").map(Path::of).orElse(null);
+        writing = writes(args);
+        trashBackups = args.flag("--trash-backups");
         try {
             if (vault.state() == VaultService.State.TOO_NEW) {
                 throw new VaultTooNewException(vault.tooNewFormat()); // before any prompt
@@ -208,12 +214,27 @@ public final class VaultCli {
 
     /** What a refused writing command prints: why, and how to lift it. */
     private String readOnlyMessage(ReadOnly readOnly) {
-        String message = "The vault is read-only, nothing was changed. " + readOnly.message();
-        if (readOnly.reason() == ReadOnly.Reason.NOT_INTERACTIVE) {
-            message = "This vault must be updated first; run any hatch command in a terminal, or open it in the app. "
-                    + readOnly.message();
+        return switch (readOnly.reason()) {
+            case NOT_INTERACTIVE -> "This vault must be updated first; run any hatch command in a terminal, or open it in"
+                    + " the app. It has an older format, which only an interactive run updates (to format "
+                    + app.hatchlock.vault.VaultFormat.CURRENT + "); until then it is read-only and nothing was changed."
+                    + noConsoleHint();
+            case UPDATE_FAILED -> "The vault is read-only, nothing was changed. " + readOnly.message()
+                    + " To save the copy elsewhere: add --backup-to <folder>, or open the vault in the app.";
+            default -> "The vault is read-only, nothing was changed. " + readOnly.message();
+        };
+    }
+
+    /**
+     * Why a run in what looks like a terminal is not interactive: on Windows, Git Bash and other
+     * mintty terminals give Java no console.
+     */
+    static String noConsoleHint() {
+        if (System.console() != null || !System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("windows")) {
+            return "";
         }
-        return message;
+        return " No console was detected: in Git Bash or another mintty terminal, run hatch in Windows Terminal,"
+                + " PowerShell or cmd, or through winpty (winpty hatch ...).";
     }
 
     // ---- commands ----
@@ -621,6 +642,7 @@ public final class VaultCli {
         }
         terminal.info("Master passphrase changed. No password changed" + (vault.requiresKeyFile() ? "; the key file stays the same." : "."));
         terminal.warning("Backups and copies of the vault file made before still open with the old master passphrase.");
+        offerToTrashOldCopies();
     }
 
     /**
@@ -656,6 +678,7 @@ public final class VaultCli {
                 }
                 terminal.info("The vault is now protected with " + file + ". No password changed.");
                 terminal.info("From now on open it with --keyfile " + file);
+                offerToTrashOldCopies();
             }
             case "off" -> {
                 if (vault.state() != VaultService.State.UNINITIALIZED && !vault.requiresKeyFile()) {
@@ -666,6 +689,7 @@ public final class VaultCli {
                     vault.setMaster(new ReEntry.Master(master, current), master, null);
                 }
                 terminal.info("Key file protection removed. No password changed; the master passphrase alone opens the vault.");
+                offerToTrashOldCopies();
             }
             default -> throw new IllegalArgumentException("Usage: hatch keyfile [new <file> | on <file> | off]");
         }
@@ -715,8 +739,57 @@ public final class VaultCli {
             terminal.warning("If you use this vault on another computer, update Hatchlock there too: older versions"
                     + " cannot open the updated vault.");
         });
-        vault.readOnly().filter(readOnly -> readOnly.reason() == ReadOnly.Reason.UPDATE_FAILED)
-                .ifPresent(readOnly -> terminal.warning(readOnly.message()));
+        Optional<ReadOnly> readOnly = vault.readOnly();
+        if (readOnly.isPresent() && writing) {
+            throw new VaultReadOnlyException(readOnly.get()); // before anything else is asked (a new master, a password)
+        }
+        readOnly.ifPresent(reason -> terminal.note(reason.reason() == ReadOnly.Reason.NOT_INTERACTIVE
+                ? "Note: this vault is read-only until it is updated (run hatch in a terminal, or open it in the app)."
+                + noConsoleHint()
+                : "Note: " + reason.message()));
+    }
+
+    /**
+     * After a change of the master or the key file: the copies of the vault made before (backups,
+     * copies saved before an update of the format) still open with the old master and key file,
+     * and give the same data key. Lists them and moves them to the trash folder if the user wants
+     * ({@code --trash-backups}, or a yes). A leak is only closed by a re-key, which a copy of the
+     * old data key survives.
+     */
+    private void offerToTrashOldCopies() {
+        if (hint.directory() == null || hint.byPath()) {
+            return;
+        }
+        java.util.Set<Path> copies = new java.util.TreeSet<>(hint.directory().backupsOf(hint.name()));
+        for (Path recorded : vault.recordedBackups()) {
+            if (Files.isRegularFile(recorded, LinkOption.NOFOLLOW_LINKS)) {
+                copies.add(recorded.toAbsolutePath().normalize());
+            }
+        }
+        if (copies.isEmpty()) {
+            return;
+        }
+        terminal.warning("These copies of the vault still open with the old master passphrase (and key file), and give"
+                + " everything in the vault:");
+        copies.forEach(copy -> terminal.warning("  " + Printable.of(copy.toString())));
+        terminal.info("If you changed it because it may have leaked, moving them away is not enough: other copies"
+                + " (sync history, other backups) may exist; only a new vault (a re-key) with new passwords closes that.");
+        boolean move = trashBackups;
+        if (!move) {
+            try {
+                move = terminal.readLine("Move them to the trash folder (" + hint.directory().trashFolder() + ")? [y/N]:")
+                        .equalsIgnoreCase("y");
+            } catch (Terminal.EndOfInputException e) {
+                move = false;
+            }
+        }
+        if (!move) {
+            terminal.info("They stay where they are.");
+            return;
+        }
+        for (Path copy : copies) {
+            terminal.info("Moved to " + Printable.of(hint.directory().moveToTrash(copy).toString()));
+        }
     }
 
     /**

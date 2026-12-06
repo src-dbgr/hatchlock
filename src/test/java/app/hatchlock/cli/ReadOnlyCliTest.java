@@ -92,10 +92,52 @@ class ReadOnlyCliTest {
 
     @Test
     void aCopyUnderBackupsIsReadOnlyAlsoInATerminal() throws Exception {
-        Path file = dir.resolve("backups").resolve("vault.db");
+        Path file = dir.resolve("backups").resolve("vault-20261206T100000Z.db");
         NewerFormats.format5(file, new FastTestKdf(), MASTER);
         ScriptedTerminal terminal = new ScriptedTerminal();
         assertEquals(VaultCli.READ_ONLY, run(file, true, terminal, "add", "site"));
         assertTrue(terminal.errors.getFirst().contains("hatch vaults restore"), terminal.errors.getFirst());
+    }
+
+    @Test
+    void aWritingCommandStopsRightAfterAFailedUpdateBeforeItAsksForAnythingElse() throws Exception {
+        Path file = dir.resolve("vault.db");
+        NewerFormats.format5(file, new FastTestKdf(), MASTER);
+        Files.writeString(dir.resolve("backups"), "a file where the backup folder should be");
+        ScriptedTerminal terminal = new ScriptedTerminal(MASTER); // the new master would be the next prompt
+        assertEquals(VaultCli.READ_ONLY, run(file, true, terminal, "master"));
+        assertTrue(terminal.errors.getFirst().contains("--backup-to <folder>"), terminal.errors.toString());
+        assertEquals(5, NewerFormats.format(file));
+    }
+
+    @Test
+    void readingCommandsOnAReadOnlyVaultSayWhyBesideTheOutput() throws Exception {
+        Path file = dir.resolve("vault.db");
+        NewerFormats.format5(file, new FastTestKdf(), MASTER);
+        ScriptedTerminal list = new ScriptedTerminal(MASTER);
+        assertEquals(VaultCli.OK, run(file, false, list, "list"));
+        assertEquals(1, list.output.stream().filter(line -> line.startsWith("Note: this vault is read-only")).count(),
+                list.output.toString());
+    }
+
+    @Test
+    void afterAMasterChangeTheOldCopiesAreListedAndMovedToTheTrashOnRequest() throws Exception {
+        Path file = dir.resolve("vault.db");
+        NewerFormats.format5(file, new FastTestKdf(), MASTER);
+        assertEquals(VaultCli.OK, run(file, true, new ScriptedTerminal(MASTER), "list")); // updated: a pre-update copy
+        Path backup = new VaultDirectory(dir).backup("vault", dir.resolve("backups"));
+        String next = "the new master passphrase";
+        ScriptedTerminal declined = new ScriptedTerminal(MASTER, next, next, "n");
+        assertEquals(VaultCli.OK, run(file, true, declined, "master"));
+        assertTrue(declined.output.stream().anyMatch(line -> line.contains(backup.getFileName().toString())), declined.output.toString());
+        assertTrue(declined.output.contains("They stay where they are."));
+        assertTrue(Files.exists(backup));
+
+        ScriptedTerminal moved = new ScriptedTerminal(next, MASTER, MASTER);
+        assertEquals(VaultCli.OK, run(file, true, moved, "master", "--trash-backups"));
+        assertFalse(Files.exists(backup));
+        try (var trash = Files.list(dir.resolve(".trash"))) {
+            assertEquals(2, trash.count(), "the backup and the copy saved before the update");
+        }
     }
 }

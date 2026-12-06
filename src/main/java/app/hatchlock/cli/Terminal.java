@@ -27,6 +27,14 @@ public interface Terminal {
     void error(String message);
 
     /**
+     * A hint beside the output, on standard error, so that a script that reads the output is not
+     * disturbed (e.g. that a vault is read-only).
+     */
+    default void note(String message) {
+        warning(message);
+    }
+
+    /**
      * Shows a password without converting it to a {@link String}. If {@code masked},
      * it is printed invisibly (same foreground and background colour) and can only
      * be revealed by selecting it. The array is not modified.

@@ -628,6 +628,9 @@ class SqliteVaultTest {
         assertEquals(0, count("secrets"));
         assertEquals(1, count("entries"));
         vault.lockVault();
+        try (Connection connection = database(file()); java.sql.Statement ddl = connection.createStatement()) {
+            ddl.execute("DROP TRIGGER refuse"); // a trigger in a vault is refused on unlock
+        }
         try (Secret master = master(MASTER)) {
             vault.unlockVault(master); // the manifest still matches
         }

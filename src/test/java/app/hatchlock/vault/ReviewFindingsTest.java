@@ -1,0 +1,219 @@
+package app.hatchlock.vault;
+
+import app.hatchlock.FastTestKdf;
+import app.hatchlock.crypto.KdfParameters;
+import app.hatchlock.crypto.Secret;
+import app.hatchlock.password.PasswordPolicy;
+import app.hatchlock.token.Token;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.SecureRandom;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.Statement;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
+/**
+ * Which files are copies, opening any vault file by path, the folder of the backup, planted
+ * schema objects, and tokens that would put a slot's key into the keyring.
+ */
+class ReviewFindingsTest {
+
+    private static final SecureRandom RANDOM = new SecureRandom();
+    private static final String MASTER = "a long master passphrase";
+
+    @TempDir
+    Path dir;
+
+    private final FastTestKdf kdf = new FastTestKdf();
+
+    private static Secret master() {
+        return Secret.fromPassphrase(MASTER.toCharArray());
+    }
+
+    @Test
+    void onlyFilesWithTheNamesOfCopiesInBackupsOrTrashAreCopies() {
+        assertTrue(VaultDirectory.isCopy(dir.resolve("backups").resolve("vault-20261206T101500Z.db")));
+        assertTrue(VaultDirectory.isCopy(dir.resolve("backups").resolve("vault-20261206T101500Z-2.db")));
+        assertTrue(VaultDirectory.isCopy(dir.resolve("Backups").resolve("work-before-format-6-g12-0a1b2c3d.db")));
+        assertTrue(VaultDirectory.isCopy(dir.resolve("backups").resolve("work-before-format-6-g12-0a1b2c3d-2.db")));
+        assertTrue(VaultDirectory.isCopy(dir.resolve(".trash").resolve("vault-20261206T101500Z.db")));
+        assertFalse(VaultDirectory.isCopy(dir.resolve("backups").resolve("work.db")), "a live vault in a folder named backups");
+        assertFalse(VaultDirectory.isCopy(dir.resolve("Backups").resolve("vault.db")));
+        assertFalse(VaultDirectory.isCopy(dir.resolve("other").resolve("vault-20261206T101500Z.db")));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"backups", "Backups", ".trash"})
+    void aLiveVaultInAFolderNamedLikeTheBackupFolderIsWritable(String folder) throws Exception {
+        Path file = dir.resolve(folder).resolve("work.db");
+        Files.createDirectories(file.getParent());
+        try (SqliteVault vault = SqliteVault.open(file, kdf, RANDOM, false); Secret master = master()) {
+            assertTrue(vault.readOnly().isEmpty());
+            vault.create(master);
+            vault.add(new EntryDraft("a.example", "", "", ""), PasswordPolicy.DEFAULT);
+        }
+        try (SqliteVault vault = SqliteVault.open(file, kdf, RANDOM, false); Secret master = master()) {
+            vault.unlockVault(master);
+            vault.add(new EntryDraft("b.example", "", "", ""), PasswordPolicy.DEFAULT);
+            assertEquals(2, vault.entries().size());
+        }
+    }
+
+    @Test
+    void aBackupOpensByItsPathReadOnlyWithoutALockFileBesideIt() throws Exception {
+        Path live = dir.resolve("vault.db");
+        try (SqliteVault vault = SqliteVault.open(live, kdf, RANDOM); Secret master = master()) {
+            vault.create(master);
+            vault.add(new EntryDraft("a.example", "", "", ""), PasswordPolicy.DEFAULT);
+        }
+        Path backup = new VaultDirectory(dir).backup("vault", dir.resolve("backups"));
+        Path longName = Files.copy(backup, dir.resolve("backups").resolve("averylongvaultname-before-format-6-g12-0a1b2c3d.db"));
+        for (Path copy : List.of(backup, longName)) {
+            VaultDirectory.Location location = VaultDirectory.locate(copy);
+            assertEquals(copy, location.explicitFile());
+            assertEquals(copy, location.file());
+            try (SqliteVault vault = SqliteVault.open(location.file(), kdf, RANDOM, true); Secret master = master()) {
+                assertEquals(ReadOnly.Reason.BACKUP_COPY, vault.readOnly().orElseThrow().reason());
+                vault.unlockVault(master);
+                assertEquals(1, vault.entries().size());
+            }
+            assertFalse(Files.exists(copy.resolveSibling(copy.getFileName() + ".lock")), "no lock file inside backups/");
+        }
+        assertThrows(IllegalArgumentException.class, () -> VaultDirectory.locate(dir.resolve("Missing Name.db")),
+                "a file that is no vault name must exist");
+        assertNull(VaultDirectory.locate(dir.resolve("new.db")).explicitFile(), "a vault name stays a vault of its folder");
+    }
+
+    @Test
+    void theBackupBeforeAnUpdateIsNeverWrittenIntoTheVaultFolder() throws Exception {
+        Path file = dir.resolve("vault.db");
+        NewerFormats.format5(file, kdf, MASTER);
+        Files.writeString(dir.resolve("backups"), "a file where the backup folder should be");
+        try (SqliteVault vault = SqliteVault.open(file, kdf, RANDOM, true); Secret master = master()) {
+            assertThrows(IllegalArgumentException.class, () -> vault.backupFolderForUpdate(dir));
+            vault.unlockVault(master);
+            assertEquals(ReadOnly.Reason.UPDATE_FAILED, vault.readOnly().orElseThrow().reason());
+            assertThrows(IllegalArgumentException.class, () -> vault.updateFormat(master, null, dir));
+            assertThrows(IllegalArgumentException.class, () -> vault.updateFormat(master, null, dir.resolve(".").resolve("x").resolve("..")));
+            assertEquals(5, vault.format());
+            vault.updateFormat(master, null, dir.resolve("elsewhere"));
+            assertEquals(6, vault.format());
+        }
+    }
+
+    @Test
+    void theCommandLineCanChooseTheBackupFolderBeforeTheUnlock() throws Exception {
+        Path file = dir.resolve("vault.db");
+        NewerFormats.format5(file, kdf, MASTER);
+        try (SqliteVault vault = SqliteVault.open(file, kdf, RANDOM, true); Secret master = master()) {
+            vault.backupFolderForUpdate(dir.resolve("chosen"));
+            vault.unlockVault(master);
+            assertEquals(dir.resolve("chosen"), vault.formatUpdate().orElseThrow().backup().getParent());
+            assertEquals(List.of(vault.formatUpdate().orElseThrow().backup()), vault.recordedBackups());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"entries", "secrets", "slots", "vault"})
+    void aPlantedTriggerOrIndexRefusesTheUnlock(String table) throws Exception {
+        Path file = dir.resolve("vault.db");
+        try (SqliteVault vault = SqliteVault.open(file, kdf, RANDOM); Secret master = master()) {
+            vault.create(master);
+        }
+        try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + file);
+             Statement ddl = connection.createStatement()) {
+            ddl.execute("CREATE TRIGGER planted AFTER UPDATE ON " + table + " BEGIN DELETE FROM entries; END");
+        }
+        try (SqliteVault vault = SqliteVault.open(file, kdf, RANDOM); Secret master = master()) {
+            assertThrows(VaultCorruptedException.class, () -> vault.unlockVault(master));
+            assertEquals(VaultService.State.LOCKED, vault.state());
+        }
+        try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + file);
+             Statement ddl = connection.createStatement()) {
+            ddl.execute("DROP TRIGGER planted");
+            ddl.execute("CREATE INDEX planted ON entries (record)");
+        }
+        try (SqliteVault vault = SqliteVault.open(file, kdf, RANDOM); Secret master = master()) {
+            assertThrows(VaultCorruptedException.class, () -> vault.unlockVault(master));
+        }
+    }
+
+    @Test
+    void aFormat5VaultWithAPlantedTriggerIsNeitherOpenedNorUpdated() throws Exception {
+        Path file = dir.resolve("vault.db");
+        NewerFormats.format5(file, kdf, MASTER);
+        try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + file);
+             Statement ddl = connection.createStatement()) {
+            ddl.execute("CREATE TRIGGER planted BEFORE DELETE ON vault BEGIN SELECT 1; END");
+        }
+        String before = NewerFormats.sha256(file);
+        try (SqliteVault vault = SqliteVault.open(file, kdf, RANDOM, true); Secret master = master()) {
+            assertThrows(VaultCorruptedException.class, () -> vault.unlockVault(master));
+        }
+        assertEquals(before, NewerFormats.sha256(file));
+        assertEquals(5, NewerFormats.format(file));
+    }
+
+    @Test
+    void aTokenWithTheSaltOfTheMasterSlotIsRefused() throws Exception {
+        Path file = dir.resolve("vault.db");
+        try (SqliteVault vault = SqliteVault.open(file, kdf, RANDOM); Secret master = master()) {
+            vault.create(master);
+            SlotParams.Master params = (SlotParams.Master) vault.slotsForTest().getFirst().decodedParams().orElseThrow();
+            byte[] seed = new byte[Token.SEED_LENGTH];
+            Token crafted = new Token(params.kdf(), params.kekSalt(), seed, PasswordPolicy.DEFAULT);
+            assertThrows(IllegalArgumentException.class,
+                    () -> vault.importToken(new EntryDraft("x", "", "", ""), crafted, new ReEntry.Master(master, null)));
+            Token otherParameters = new Token(KdfParameters.MINIMUM, params.kekSalt(), seed, PasswordPolicy.DEFAULT);
+            assertThrows(IllegalArgumentException.class,
+                    () -> vault.importToken(new EntryDraft("x", "", "", ""), otherParameters, new ReEntry.Master(master, null)));
+            assertTrue(vault.entries().isEmpty());
+        }
+    }
+
+    @Test
+    void aFormat3VaultOpenedReadOnlyCostsNoFurtherArgon2idRun() throws Exception {
+        Path file = dir.resolve("vault.db");
+        byte[] salt = new byte[32];
+        RANDOM.nextBytes(salt);
+        try (Secret master = master(); Secret vaultKey = LegacyVaults.write(file, 3, kdf, master, null, salt,
+                KdfParameters.DEFAULT, List.of(), RANDOM)) {
+            assertNotNull(vaultKey);
+        }
+        int before = kdf.calls();
+        try (SqliteVault vault = SqliteVault.open(file, kdf, RANDOM, false); Secret master = master()) {
+            vault.unlockVault(master);
+            assertEquals(ReadOnly.Reason.NOT_INTERACTIVE, vault.readOnly().orElseThrow().reason());
+            assertEquals(before + 1, kdf.calls(), "only the old vault key");
+            vault.verifyReEntry(new ReEntry.Master(master, null)); // the export's check works on the state in memory
+        }
+        assertEquals(3, NewerFormats.format(file));
+    }
+
+    @Test
+    void aReadOnlyFileAttributeOnWindowsOpensTheVaultReadOnly() throws Exception {
+        assumeTrue(dir.getFileSystem().supportedFileAttributeViews().contains("dos")
+                && System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).startsWith("windows"), "Windows");
+        Path file = dir.resolve("vault.db");
+        NewerFormats.format5(file, kdf, MASTER);
+        String before = NewerFormats.sha256(file);
+        Files.setAttribute(file, "dos:readonly", true);
+        try (SqliteVault vault = SqliteVault.open(file, kdf, RANDOM, true); Secret master = master()) {
+            assertEquals(ReadOnly.Reason.NOT_WRITABLE, vault.readOnly().orElseThrow().reason());
+            vault.unlockVault(master);
+            assertEquals(2, vault.entries().size());
+        } finally {
+            Files.setAttribute(file, "dos:readonly", false);
+        }
+        assertEquals(before, NewerFormats.sha256(file));
+    }
+}

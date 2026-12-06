@@ -126,8 +126,12 @@ class ReleasedFixturesTest {
                 byVault.computeIfAbsent(row.vault(), v -> new ArrayList<>()).add(row);
             }
             assertEquals(List.of("keyed", "vault"), List.copyOf(byVault.keySet()), release);
+            // the newest release's vaults are opened a second time from disk, after the update
+            int passes = release.equals(RELEASES.getLast()) ? 2 : 1;
+            for (int pass = 0; pass < passes; pass++)
             for (Map.Entry<String, List<Expected>> vault : byVault.entrySet()) {
                 boolean keyed = vault.getKey().equals("keyed");
+                boolean updated = pass == 1;
                 try (SqliteVault opened = SqliteVault.open(folder.resolve(vault.getKey() + ".db"), kdf, new SecureRandom());
                      Secret master = Secret.fromPassphrase(MASTER.toCharArray());
                      KeyFile keyFile = keyed ? KeyFile.read(folder.resolve("keyed.key")) : null) {
@@ -136,7 +140,7 @@ class ReleasedFixturesTest {
                     opened.unlockVault(master, keyFile);
                     assertEquals(VaultFormat.CURRENT, opened.format(), "updated to format 6 on the unlock: " + release);
                     assertTrue(opened.readOnly().isEmpty(), release);
-                    assertEquals(5, opened.formatUpdate().orElseThrow().fromFormat());
+                    assertEquals(updated, opened.formatUpdate().isEmpty(), "updated once, then format 6");
                     for (Expected row : vault.getValue()) {
                         Entry entry = opened.entries().stream().filter(e -> e.draft().site().equals(row.site()))
                                 .findFirst().orElseThrow(() -> new AssertionError(release + ": no entry " + row.site()));

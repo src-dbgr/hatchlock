@@ -435,6 +435,7 @@ final class VaultRepository {
             connection.setAutoCommit(false);
             try {
                 int version = schemaVersion(connection);
+                requireVaultSchema(connection, version);
                 boolean legacy = version < DATA_KEY_VERSION;
                 boolean slots = version == SCHEMA_VERSION;
                 byte[] manifest;
@@ -597,6 +598,7 @@ final class VaultRepository {
                 if (schemaVersion(connection) != fromVersion || fromVersion >= FORMAT_5) {
                     throw new VaultStorageException("The vault " + file + " changed during the migration");
                 }
+                requireVaultSchema(connection, fromVersion);
                 if (fromVersion < DATA_KEY_VERSION) {
                     try (Statement ddl = connection.createStatement()) {
                         if (fromVersion == 2) {
@@ -654,8 +656,9 @@ final class VaultRepository {
      *
      * @param expectedManifest the manifest record the caller verified; the update fails if the file changed since
      */
-    void migrateToSlots(byte[] expectedManifest, int entryCount, int secretCount, Slot master, byte[] state,
-                        byte[] manifest) {
+    void migrateToSlots(byte[] expectedManifest, int entryCount, int secretCount, Metadata verified, byte[] keyring,
+                        byte[] state, byte[] manifest) {
+        Slot master = verified.slots().getFirst();
         requireWritable();
         try (Connection connection = connect()) {
             connection.setAutoCommit(false);
@@ -663,6 +666,7 @@ final class VaultRepository {
                 if (schemaVersion(connection) != FORMAT_5) {
                     throw new VaultStorageException("The vault " + file + " changed during the update");
                 }
+                requireVaultSchema(connection, FORMAT_5);
                 try (PreparedStatement select = connection.prepareStatement("SELECT manifest_record FROM vault WHERE id = 1");
                      ResultSet row = select.executeQuery()) {
                     if (!row.next() || !MessageDigest.isEqual(row.getBytes(1), expectedManifest)) {
@@ -679,10 +683,16 @@ final class VaultRepository {
                 try (PreparedStatement copy = connection.prepareStatement("""
                         INSERT INTO vault_format_6 (id, token_salt, kdf_memory_kib, kdf_iterations, kdf_parallelism,
                                                     keyring_record, state_record, manifest_record, created)
-                        SELECT 1, token_salt, kdf_memory_kib, kdf_iterations, kdf_parallelism, keyring_record, ?, ?, created
-                        FROM vault WHERE id = 1""")) {
-                    copy.setBytes(1, state);
-                    copy.setBytes(2, manifest);
+                        VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)""")) {
+                    // the values the caller verified (and the new manifest covers), not what the old row holds now
+                    copy.setBytes(1, verified.tokenSalt());
+                    copy.setInt(2, verified.kdf().memoryKiB());
+                    copy.setInt(3, verified.kdf().iterations());
+                    copy.setInt(4, verified.kdf().parallelism());
+                    copy.setBytes(5, keyring);
+                    copy.setBytes(6, state);
+                    copy.setBytes(7, manifest);
+                    copy.setString(8, verified.created().toString());
                     expectOneRow(copy.executeUpdate());
                 }
                 try (Statement ddl = connection.createStatement()) {
@@ -907,28 +917,7 @@ final class VaultRepository {
         try (Connection connection = new JDBC().connect(url, config.toProperties());
              Statement statement = connection.createStatement()) {
             statement.execute("PRAGMA trusted_schema = OFF");
-            try (ResultSet rows = statement.executeQuery("SELECT type, name, tbl_name FROM sqlite_master")) {
-                Set<String> tables = new java.util.HashSet<>();
-                while (rows.next()) {
-                    String type = rows.getString(1);
-                    String name = rows.getString(2);
-                    String table = rows.getString(3);
-                    boolean vaultTable = "table".equals(type) && VAULT_TABLES.contains(name);
-                    boolean primaryKeyIndex = "index".equals(type) && name != null
-                            && name.startsWith("sqlite_autoindex_") && VAULT_TABLES.contains(table);
-                    if (!vaultTable && !primaryKeyIndex) {
-                        throw new VaultCorruptedException("The copy " + file + " has a " + type + " \"" + name
-                                + "\" that no vault has", null);
-                    }
-                    if (vaultTable) {
-                        tables.add(name);
-                    }
-                }
-                if (!tables.contains("vault") || !tables.contains("entries")
-                        || (expectedVersion == SCHEMA_VERSION) != tables.contains("slots")) {
-                    throw new VaultCorruptedException("The copy " + file + " has no vault tables", null);
-                }
-            }
+            requireVaultSchema(connection, expectedVersion);
             try (ResultSet row = statement.executeQuery("PRAGMA integrity_check")) {
                 if (!row.next() || !"ok".equals(row.getString(1)) || row.next()) {
                     throw new VaultCorruptedException("The integrity check of " + file + " failed", null);
@@ -941,6 +930,41 @@ final class VaultRepository {
             }
         } catch (SQLException e) {
             throw new VaultCorruptedException("Cannot check " + file, e);
+        }
+    }
+
+    /**
+     * The schema has nothing but the tables of a vault of {@code version} and their automatic
+     * primary-key indexes: no trigger, view or other table or index, which a crafted file could
+     * use to run SQL when the vault is written ({@code trusted_schema = OFF} keeps functions in the
+     * schema from running, not triggers). Checked on every copy, in every read of the records on
+     * unlock and inside the migration transactions.
+     *
+     * @throws VaultCorruptedException if not
+     */
+    private void requireVaultSchema(Connection connection, int version) throws SQLException {
+        Set<String> tables = new java.util.HashSet<>();
+        try (Statement statement = connection.createStatement();
+             ResultSet rows = statement.executeQuery("SELECT type, name, tbl_name FROM sqlite_master")) {
+            while (rows.next()) {
+                String type = rows.getString(1);
+                String name = rows.getString(2);
+                String table = rows.getString(3);
+                boolean vaultTable = "table".equals(type) && VAULT_TABLES.contains(name);
+                boolean primaryKeyIndex = "index".equals(type) && name != null
+                        && name.startsWith("sqlite_autoindex_") && VAULT_TABLES.contains(table);
+                if (!vaultTable && !primaryKeyIndex) {
+                    throw new VaultCorruptedException("The vault file " + file + " has a " + type + " \"" + name
+                            + "\" that no vault has", null);
+                }
+                if (vaultTable) {
+                    tables.add(name);
+                }
+            }
+        }
+        if (!tables.contains("vault") || !tables.contains("entries") || (version == SCHEMA_VERSION) != tables.contains("slots")
+                || (version >= DATA_KEY_VERSION) != tables.contains("secrets")) {
+            throw new VaultCorruptedException("The vault file " + file + " does not have the tables of format " + version, null);
         }
     }
 

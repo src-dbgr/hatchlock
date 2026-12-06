@@ -169,6 +169,11 @@ public final class ConsoleTerminal implements Terminal {
     }
 
     @Override
+    public void note(String message) {
+        System.err.println(Printable.keepingLineBreaks(message));
+    }
+
+    @Override
     public void error(String message) {
         out.println(colored(RED, message));
     }

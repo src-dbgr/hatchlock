@@ -69,6 +69,14 @@ public interface VaultService {
         return Optional.empty();
     }
 
+    /**
+     * The copies saved before an update of the format that the vault's state record lists (with
+     * their path, also in a folder the user chose); empty while locked or for older formats.
+     */
+    default List<Path> recordedBackups() {
+        return List.of();
+    }
+
     /** The update of the format that the last unlock did, until the vault is locked; empty if none. */
     default Optional<FormatUpdate> formatUpdate() {
         return Optional.empty();

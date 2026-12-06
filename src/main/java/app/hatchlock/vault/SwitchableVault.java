@@ -235,6 +235,11 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     }
 
     @Override
+    public synchronized List<Path> recordedBackups() {
+        return current.recordedBackups();
+    }
+
+    @Override
     public synchronized SlotSummary slots() {
         return current.slots();
     }
