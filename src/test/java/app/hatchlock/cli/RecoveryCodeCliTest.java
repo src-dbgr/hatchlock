@@ -73,7 +73,8 @@ class RecoveryCodeCliTest {
         assertTrue(code.matches("spmr1:([0-9A-HJKMNP-TV-Z]{5}-){10}[0-9A-HJKMNP-TV-Z]{5}"), code);
         String output = String.join("\n", terminal.output);
         assertTrue(output.contains("this code is the only way back into this vault"), output);
-        assertTrue(output.contains("not in a\nphoto, a note app, a cloud document or an e-mail"), output);
+        assertTrue(output.contains("Write it on paper by hand"), output);
+        assertTrue(output.contains("Not in a photo, a\nnote app, a cloud document or an e-mail"), output);
         assertTrue(output.contains("number 1"), output);
         assertEquals(2, terminal.prompts.stream().filter(p -> p.matches("Group \\d+:")).count(), terminal.prompts.toString());
         assertTrue(terminal.output.getLast().startsWith("Add an entry with:"));

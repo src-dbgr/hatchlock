@@ -121,9 +121,11 @@ public final class VaultCli {
     static final List<String> RECOVERY_CODE_EXPLANATION = List.of(
             "If you ever forget your master passphrase, this code is the only way back into this vault. There is no",
             "reset by e-mail: without the code, a forgotten master passphrase means every password in the vault is lost.",
-            "Print it, or write it on paper, and keep it somewhere safe and offline, like a spare house key: not in a",
-            "photo, a note app, a cloud document or an e-mail. Anyone with the code and a copy of your vault file can",
-            "open the vault.");
+            "Write it on paper by hand and keep it somewhere safe and offline, like a spare house key: with your",
+            "important documents, for example, but not next to your computer or in your laptop bag. Not in a photo, a",
+            "note app, a cloud document or an e-mail. Anyone with the code and a copy of your vault file can open the",
+            "vault. Printing leaves copies in the print queue and the printer; if you print it, use a printer connected",
+            "directly to this computer.");
 
     private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("yyyy-MM-dd").withZone(ZoneId.systemDefault());
 

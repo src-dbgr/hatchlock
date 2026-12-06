@@ -34,7 +34,7 @@ describe("recovery code: a new vault", () => {
 
     await screen.findByRole("heading", { name: "Your recovery code" });
     expect(document.body.textContent).toContain("this code is the only way back into this vault");
-    expect(document.body.textContent).toContain("not in a photo, a note app, a cloud document or an e-mail");
+    expect(document.body.textContent).toContain("Not in a photo, a note app, a cloud document or an e-mail");
     expect(shownRecoveryCode()).toHaveLength(11);
     expect(screen.getByRole("button", { name: "Print" })).toBeTruthy();
     expect(mock.callsTo("POST", "/api/vault")).toHaveLength(0);
@@ -76,7 +76,7 @@ describe("recovery code: the mandatory step", () => {
     renderApp();
     await screen.findByRole("heading", { name: "Create your recovery code" });
     expect(document.body.textContent).toContain("has no recovery code yet. It opens once you have created it.");
-    expect(document.body.textContent).toContain("Print it, or write it on paper");
+    expect(document.body.textContent).toContain("Write it on paper by hand");
     expect(screen.queryByRole("button", { name: /Not now/ })).toBeNull();
     expect(mock.callsTo("GET", "/api/entries")).toHaveLength(0);
 

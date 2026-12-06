@@ -331,10 +331,14 @@ code** brings you back in (step 2); there is no reset by e-mail.
 **2. Keep the recovery code safe.** Every vault has a recovery code: 55 characters in 11
 groups, such as `spmr1:B5KBH-M7QDP-G6JRH-…-S6QB1`, shown once when you create the vault. It is
 the only way back into the vault if you forget the master passphrase; without it, a forgotten
-master means every password in the vault is lost. **Print it or write it on paper** (with the
+master means every password in the vault is lost. **Write it on paper by hand** (with the
 vault name, the date and the code's number, which the sheet shows) and keep it somewhere safe
-and offline, like a spare house key: not in a photo, a note app, a cloud document or an e-mail.
-Anyone with the code and a copy of your vault file can open the vault. To be sure you have it,
+and offline, like a spare house key: with your important documents, for example, but not next
+to your computer or in your laptop bag; not in a photo, a note app, a cloud document or an
+e-mail. Anyone with the code and a copy of your vault file can open the vault. Printing is
+possible but leaves copies outside Hatchlock (the print queue, the printer's memory; a network or
+cloud printer passes it on): if you print it, use a printer connected directly to the computer,
+and never "Save as PDF". To be sure you have it,
 the app asks you to type two of its groups before it saves anything.
 
 - **Forgot the master passphrase?** On the unlock screen choose *Forgot your master
@@ -442,8 +446,8 @@ An option a command does not use is an error, not ignored.
   which ask for two of its groups (not echoed) before anything is saved, so they need a
   terminal. Without one, `hatch init` refuses (exit code 2), because the code would end up wherever
   the output goes (a log); `hatch init --print-recovery-code` prints it anyway: the code alone on
-  standard output, everything else on standard error. Print the sheet on paper; "Save as PDF" in
-  the browser's print dialog would put the code on the disk.
+  standard output, everything else on standard error. Write it down by hand; if you print the
+  sheet, use a printer connected directly to the computer ("Save as PDF" would put the code on the disk).
 - **`hatch keyfile new <file>`** needs no vault, so you can create the key file
   before `hatch init --keyfile <file>`.
 - **`hatch passphrase`** needs no vault either: it prints one suggested master

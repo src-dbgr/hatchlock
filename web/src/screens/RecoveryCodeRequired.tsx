@@ -132,7 +132,7 @@ export function RecoveryCodeRequired({ onDone, onCancelled }: { onDone: () => vo
         {offer === null ? (
           <form onSubmit={(e) => void start(e)} noValidate aria-busy={busy}>
             <p className="muted">
-              The vault <span className="vault-name">{info.vault.name}</span> has no recovery code yet. It opens once you have
+              The vault “<span className="vault-name">{info.vault.name}</span>” has no recovery code yet. It opens once you have
               created it. It takes about two minutes, and you need only paper and a pen.
             </p>
             <RecoveryCodeExplanation />
