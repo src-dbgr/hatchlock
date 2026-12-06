@@ -390,6 +390,37 @@ class RecoveryCodeVaultTest {
     }
 
     @Test
+    void theMandatoryCodeNeedsTheMasterAgainIfTheUnlockWasAWhileAgo() throws Exception {
+        updatedVault();
+        try (SqliteVault vault = open(); Secret master = secret(MASTER); Secret wrong = secret("not the master passphrase")) {
+            vault.unlockVault(master);
+            vault.offerRecoveryCode(null).close(); // right after the unlock: no re-entry
+            vault.unlockedAtForTest(Instant.now().minus(SqliteVault.MANDATORY_WITHOUT_REENTRY).minusSeconds(1));
+            assertThrows(ReEntryRequiredException.class, () -> vault.offerRecoveryCode(null),
+                    "someone at an unattended session must not create a code they keep");
+            assertThrows(WrongMasterException.class, () -> vault.offerRecoveryCode(new ReEntry.Master(wrong, null)));
+            try (RecoveryCodeOffer offer = vault.offerRecoveryCode(new ReEntry.Master(master, null))) {
+                vault.commitRecoveryCode(confirm(offer));
+            }
+            assertTrue(vault.recoveryCodeDue().isEmpty());
+        }
+    }
+
+    @Test
+    void aMismatchNamesTheGroupThatIsWrong() throws Exception {
+        try (SqliteVault vault = open(); Secret master = secret(MASTER); RecoveryCodeOffer offer = vault.offerRecoveryCode(null)) {
+            char[] wrong = "ZZZZZ".toCharArray();
+            RecoveryConfirmationException second = assertThrows(RecoveryConfirmationException.class, () -> vault.create(master, null,
+                    new RecoveryConfirmation.Groups(TestVaults.group(offer, offer.firstGroup()), wrong)));
+            assertEquals(List.of(offer.secondGroup()), second.wrongGroups());
+            assertTrue(second.getMessage().startsWith("Group " + offer.secondGroup() + " does not match"), second.getMessage());
+            RecoveryConfirmationException both = assertThrows(RecoveryConfirmationException.class,
+                    () -> vault.create(master, null, new RecoveryConfirmation.Groups(wrong, wrong)));
+            assertEquals(List.of(offer.firstGroup(), offer.secondGroup()), both.wrongGroups());
+        }
+    }
+
+    @Test
     void aReadOnlyVaultWithoutCodeIsNeverKeptLocked() throws Exception {
         updatedVault();
         // opened from backups/ (a copy) and on a read-only folder: read-only, so the code is not due

@@ -93,7 +93,7 @@ final class InMemoryVault implements VaultService {
         }
         if (confirmation instanceof app.hatchlock.vault.RecoveryConfirmation.Groups(char[] first, char[] second)
                 && !(new String(first).equals("0000B") && new String(second).equals("0000E"))) {
-            throw new app.hatchlock.vault.RecoveryConfirmationException(2, 5);
+            throw new app.hatchlock.vault.RecoveryConfirmationException(java.util.List.of(2, 5));
         }
         masterBytes = master.bytes().clone();
         keyFileId = keyFile == null ? null : keyFile.id();

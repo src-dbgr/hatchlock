@@ -8,7 +8,7 @@ package app.hatchlock.vault;
 public final class RecoveryCodeExpiredException extends IllegalStateException {
 
     public RecoveryCodeExpiredException() {
-        super("The recovery code shown is no longer valid (the vault was locked meanwhile). Nothing was saved;"
-                + " start again to get a new code.");
+        super("The recovery code shown is no longer valid (the vault was locked meanwhile). Nothing was saved."
+                + " Destroy the sheet you just wrote; it does not open the vault. Start again to get a new code.");
     }
 }

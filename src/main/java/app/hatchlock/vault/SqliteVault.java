@@ -160,6 +160,13 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     private Path backupFolderOverride;
     /** the recover flow: the data key was opened with the recovery code; only finishRecovery and lock are possible */
     private boolean recovering;
+    /** when the keys were installed by the last unlock (or creation); null while locked */
+    private Instant unlockedAt;
+    /**
+     * How long after the unlock the mandatory recovery code needs no re-entry: right after the unlock
+     * the master was just typed; later someone at an unattended session could create a code they keep.
+     */
+    static final java.time.Duration MANDATORY_WITHOUT_REENTRY = java.time.Duration.ofMinutes(5);
 
     /** What an offered recovery code is for. */
     private enum Purpose {
@@ -887,6 +894,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         unlockReadOnly = null;
         formatUpdate = null;
         recovering = false; // an unfinished recover flow is abandoned: nothing was written
+        unlockedAt = null;
         discardPendingCode();
     }
 
@@ -902,6 +910,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     }
 
     private void install(Secret dk, Secret rk, Loaded loaded) {
+        this.unlockedAt = Instant.now();
         this.dataKey = dk;
         this.recordKey = rk;
         this.manifest = loaded.manifest();
@@ -1491,7 +1500,14 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 boolean first = pendingCode.groupMatches(pendingFirstGroup, groups.first());
                 boolean second = pendingCode.groupMatches(pendingSecondGroup, groups.second());
                 if (!(first & second)) {
-                    throw new RecoveryConfirmationException(pendingFirstGroup, pendingSecondGroup);
+                    List<Integer> wrong = new ArrayList<>();
+                    if (!first) {
+                        wrong.add(pendingFirstGroup);
+                    }
+                    if (!second) {
+                        wrong.add(pendingSecondGroup);
+                    }
+                    throw new RecoveryConfirmationException(wrong);
                 }
             }
         }
@@ -1514,8 +1530,11 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 if (reEntry != null) {
                     verifyReEntry(reEntry);
                 } else if (!due) {
-                    throw new IllegalArgumentException("A new recovery code replaces the current one: confirm it with your"
+                    throw new ReEntryRequiredException("A new recovery code replaces the current one: confirm it with your"
                             + " master passphrase.");
+                } else if (unlockedAt == null || Instant.now().isAfter(unlockedAt.plus(MANDATORY_WITHOUT_REENTRY))) {
+                    throw new ReEntryRequiredException("The vault was unlocked a while ago: confirm with your master"
+                            + " passphrase to create its recovery code.");
                 }
                 return offer(due ? Purpose.MANDATORY : Purpose.REGENERATE, nextRecoverySequence(slots));
             }
@@ -1547,11 +1566,13 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             if (purpose == Purpose.MANDATORY) {
                 unlockReadOnly = recoveryCodeNotSaved(cause);
                 throw new RecoveryCodeNotSavedException("The recovery code could not be saved (" + cause + "). The code"
-                        + " shown was not stored and opens nothing: do not keep it. The vault is open read-only for now;"
+                        + " shown was not stored and opens nothing. Destroy the sheet you just wrote; it does not open the"
+                        + " vault. The vault is open read-only for now;"
                         + " unlock it again to create its recovery code.", e);
             }
             throw new RecoveryCodeNotSavedException("The new recovery code could not be saved (" + cause + "). The code"
-                    + " shown was not stored and opens nothing; your previous recovery code stays valid.", e);
+                    + " shown was not stored and opens nothing: destroy the sheet you just wrote. Your previous recovery"
+                    + " code stays valid.", e);
         }
         discardPendingCode();
     }
@@ -2317,6 +2338,12 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             change.addSlot(slot, SlotMeta.parse(openRecord(recordKey, slot.metaAad(), slot.meta(), "The slot meta")));
         }
         change.commit();
+    }
+
+    /** Test hook: pretends the last unlock happened at {@code when}. */
+    synchronized void unlockedAtForTest(Instant when) {
+        requireUnlocked();
+        unlockedAt = when;
     }
 
     /** Test hook: the verified slots while unlocked. */

@@ -274,6 +274,8 @@ final class ApiHandler implements HttpHandler {
             Http.sendError(exchange, 401, e.getMessage(), "WRONG_RECOVERY_CODE");
         } catch (NoRecoveryCodeException e) {
             Http.sendError(exchange, 409, e.getMessage(), "NO_RECOVERY_CODE");
+        } catch (app.hatchlock.vault.ReEntryRequiredException e) {
+            Http.sendError(exchange, 400, e.getMessage(), "RE_ENTRY_REQUIRED");
         } catch (RecoveryConfirmationException e) {
             Http.sendError(exchange, 400, e.getMessage(), "RECOVERY_CODE_CONFIRMATION");
         } catch (RecoveryCodeExpiredException e) {
