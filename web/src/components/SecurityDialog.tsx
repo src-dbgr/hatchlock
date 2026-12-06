@@ -1,7 +1,9 @@
 import { useRef, useState, type FormEvent } from "react";
 import { api, ApiError, hasReason, isReadOnlyRefusal, UNLOCK_FAILURE_MESSAGES, unlockFailure } from "../api/client";
-import type { KeyFileChoice } from "../api/types";
+import type { KeyFileChoice, RecoveryOffer } from "../api/types";
 import { useApp } from "../context";
+import { formatDate } from "../lib/format";
+import { RecoveryCodeSteps } from "./RecoveryCode";
 import { keyFileBytesFromText } from "../lib/unlockFrame";
 import { AppVersion } from "./AppVersion";
 import { ChangeMasterForm } from "./ChangeMasterForm";
@@ -13,7 +15,7 @@ import { OldCopies } from "./OldCopies";
 import { PassphraseInput } from "./PassphraseInput";
 import { useReadOnlyControl, writeTitle } from "./ReadOnly";
 
-type Mode = "status" | "add" | "remove" | "master" | "changed";
+type Mode = "status" | "add" | "remove" | "master" | "changed" | "recovery";
 
 /**
  * Shows whether the vault uses a key file; adds, replaces or removes it; changes the
@@ -32,10 +34,16 @@ export function SecurityDialog({ onClose }: { onClose: () => void }) {
   const [masterDirty, setMasterDirty] = useState(false);
   const masterRef = useRef<HTMLInputElement>(null);
 
+  // A new recovery code (mode "recovery"): the re-entry first, then the code to write down and confirm.
+  const [offer, setOffer] = useState<RecoveryOffer | null>(null);
+  const [changedNote, setChangedNote] = useState("The change is saved. Your passwords stay the same.");
+
   const go = (next: Mode) => {
     setMode(next);
     setError(null);
     setMasterFilled(false);
+    setOffer(null);
+    if (next !== "changed") setChangedNote("The change is saved. Your passwords stay the same.");
   };
 
   const keyFile = useReEntryKeyFile();
@@ -139,6 +147,72 @@ export function SecurityDialog({ onClose }: { onClose: () => void }) {
     }
   };
 
+  /** Mode "recovery": the re-entry (current master and key file) gets a new code to show. */
+  const newCode = async (e: FormEvent) => {
+    e.preventDefault();
+    if (busy) return;
+    if ((masterRef.current?.value ?? "") === "") {
+      fail("master", "Enter your current master passphrase.");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    let current: Uint8Array | null = null;
+    try {
+      const read = await keyFile.read();
+      if (!read.ok) {
+        setBusy(false);
+        fail("keyFile", read.message);
+        return;
+      }
+      current = read.bytes;
+      const master = takeMaster();
+      if (master === null) {
+        setBusy(false);
+        return;
+      }
+      setOffer(await api.newRecoveryCode({ master, keyFile: current }));
+      setBusy(false);
+    } catch (err) {
+      setBusy(false);
+      const failure = unlockFailure(err);
+      if (failure === "wrongMaster") fail("master", "The master passphrase is wrong.");
+      else if (failure !== null) {
+        keyFile.force();
+        fail("keyFile", UNLOCK_FAILURE_MESSAGES[failure]);
+      } else if (isReadOnlyRefusal(err)) {
+        fail(null, err.message);
+        await refreshInfo();
+      } else if (err instanceof ApiError && err.kind === "invalid") fail(null, err.message);
+      else handleError(err);
+    } finally {
+      current?.fill(0);
+    }
+  };
+
+  const commitCode = async (groups: [string, string]) => {
+    if (offer === null) return;
+    const sequence = offer.sequence;
+    await api.commitRecoveryCode(groups);
+    setOffer(null);
+    await refreshInfo();
+    notify(`Recovery code ${sequence} saved. Your previous recovery code no longer opens this vault.`, "success");
+    setChangedNote(
+      `Recovery code ${sequence} is saved. Copies of the vault made before still open with the previous recovery code, and with the master passphrase of their time.`,
+    );
+    await finish();
+  };
+
+  const codeFailed = (err: unknown) => {
+    setOffer(null);
+    if (hasReason(err, "RECOVERY_CODE_NOT_SAVED") || hasReason(err, "RECOVERY_CODE_EXPIRED")) {
+      fail(null, (err as ApiError).message);
+    } else if (isReadOnlyRefusal(err)) {
+      fail(null, err.message);
+      void refreshInfo();
+    } else handleError(err);
+  };
+
   const protect = (e: FormEvent) => {
     e.preventDefault();
     if (keyText === null) return;
@@ -167,10 +241,15 @@ export function SecurityDialog({ onClose }: { onClose: () => void }) {
           ? "Change master passphrase"
           : mode === "changed"
             ? "Copies of the vault"
-            : "Security";
+            : mode === "recovery"
+              ? "New recovery code"
+              : "Security";
 
   // In "add" a new key file was already generated and offered as a download: closing throws it away.
-  const dirty = mode === "add" || (mode === "remove" && masterFilled) || (mode === "master" && masterDirty);
+  // A new recovery code shown and not saved yet is thrown away too (the current one stays valid).
+  const dirty =
+    mode === "add" || ((mode === "remove" || mode === "recovery") && masterFilled) || (mode === "master" && masterDirty)
+    || (mode === "recovery" && offer !== null);
 
   const masterField = (
     <PassphraseInput
@@ -267,6 +346,27 @@ export function SecurityDialog({ onClose }: { onClose: () => void }) {
               </button>
             </div>
           </div>
+          <div className="security-section">
+            <h3>
+              <ShieldIcon className="icon-inline" /> Recovery code
+            </h3>
+            <p className="small muted">
+              {info.recoveryCode?.exists
+                ? `This vault has recovery code ${info.recoveryCode.sequence ?? ""}${
+                    info.recoveryCode.created ? `, created ${formatDate(info.recoveryCode.created)}` : ""
+                  }. It is the way back if you forget your master passphrase; it is never shown again.`
+                : "This vault has no recovery code yet."}
+            </p>
+            <p className="small muted">
+              Create a new one if the sheet is lost or someone may have seen it. The current code works until the new one is
+              saved.
+            </p>
+            <div className="dialog-actions">
+              <button type="button" className="button" onClick={() => go("recovery")} disabled={readOnly} {...ro.a11y} title={readOnlyTitle}>
+                Create a new recovery code
+              </button>
+            </div>
+          </div>
           <OldCopies />
           <div className="security-section security-about">
             <h3>About</h3>
@@ -280,7 +380,7 @@ export function SecurityDialog({ onClose }: { onClose: () => void }) {
 
       {mode === "changed" ? (
         <>
-          <p className="small dialog-lead">The change is saved. Your passwords stay the same.</p>
+          <p className="small dialog-lead">{changedNote}</p>
           <OldCopies initial={copiesAfterChange} afterChange />
           <div className="dialog-actions">
             <button type="button" className="button button-primary" onClick={onClose} data-autofocus>
@@ -324,6 +424,38 @@ export function SecurityDialog({ onClose }: { onClose: () => void }) {
             </button>
           </div>
         </form>
+      ) : null}
+
+      {mode === "recovery" && offer === null ? (
+        <form onSubmit={(e) => void newCode(e)} noValidate className="form" aria-busy={busy}>
+          <p className="small muted dialog-lead">
+            A new recovery code replaces the current one once you have written it down and confirmed it. Until then the
+            current code stays valid. Confirm with your master passphrase.
+          </p>
+          {masterField}
+          {currentKeyFileField}
+          {errorLine}
+          <div className="dialog-actions">
+            <button type="button" className="button" onClick={() => go("status")} disabled={busy}>
+              Back
+            </button>
+            <button type="submit" className="button button-primary" disabled={busy || readOnly} title={readOnlyTitle} {...ro.a11y}>
+              {busy ? <span className="spinner" aria-hidden="true" /> : null}
+              Show the new code
+            </button>
+          </div>
+        </form>
+      ) : null}
+
+      {mode === "recovery" && offer !== null ? (
+        <RecoveryCodeSteps
+          key={offer.code}
+          offer={offer}
+          vaultName={info.vault.name}
+          onCommit={commitCode}
+          onCancel={() => go("status")}
+          onError={codeFailed}
+        />
       ) : null}
 
       {mode === "remove" ? (

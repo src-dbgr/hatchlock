@@ -42,7 +42,16 @@ export const BACKUP_COPY_WARNING =
  * `onUpdate` (only while unlocked) offers to retry the failed format update with the backup in
  * another folder, if the server allows it (mayUpdate).
  */
-export function ReadOnlyBanner({ readOnly, onUpdate }: { readOnly: ReadOnlyInfo | null; onUpdate?: () => void }) {
+export function ReadOnlyBanner({
+  readOnly,
+  onUpdate,
+  noRecoveryCode = false,
+}: {
+  readOnly: ReadOnlyInfo | null;
+  onUpdate?: () => void;
+  /** The vault has no recovery code yet (format 6 without one): say why none can be created here. */
+  noRecoveryCode?: boolean;
+}) {
   if (readOnly === null) return null;
   return (
     <section className="warning read-only-banner" aria-label="Read-only vault">
@@ -52,6 +61,12 @@ export function ReadOnlyBanner({ readOnly, onUpdate }: { readOnly: ReadOnlyInfo 
           <strong>Read-only.</strong> {readOnly.message}
         </p>
         <p className="small">You can show, copy and export passwords, but not change anything.</p>
+        {noRecoveryCode ? (
+          <p className="small">
+            This vault has no recovery code yet, and none can be created while it is read-only. Hatchlock asks for it when
+            the vault can be written again.
+          </p>
+        ) : null}
         {readOnly.mayUpdate && onUpdate ? (
           <button type="button" className="button button-sm" onClick={onUpdate}>
             Save the backup to another folder

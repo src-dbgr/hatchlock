@@ -1,4 +1,10 @@
-export type VaultState = "UNINITIALIZED" | "LOCKED" | "UNLOCKED" | "TOO_NEW";
+/**
+ * RECOVERY_CODE_REQUIRED: unlocked, but the vault has no recovery code yet (updated from format 5):
+ * it opens once the code is created; every other endpoint answers 423 RECOVERY_CODE_REQUIRED.
+ * RECOVERING: the recovery code opened the restricted recover flow ("Forgot your master
+ * passphrase?"); every endpoint but POST /api/recover/finish answers 423 RECOVERING.
+ */
+export type VaultState = "UNINITIALIZED" | "LOCKED" | "UNLOCKED" | "TOO_NEW" | "RECOVERY_CODE_REQUIRED" | "RECOVERING";
 
 /** A vault written by a newer Hatchlock (state TOO_NEW): nothing in it can be read or changed here. */
 export interface TooNewInfo {
@@ -26,7 +32,13 @@ export interface KeyFileState {
 }
 
 /** Why a vault is open read-only (GET /api/state "readOnly"). */
-export type ReadOnlyReason = "NOT_INTERACTIVE" | "BACKUP_COPY" | "NOT_WRITABLE" | "UPDATE_FAILED" | "NEWER_SLOT";
+export type ReadOnlyReason =
+  | "NOT_INTERACTIVE"
+  | "BACKUP_COPY"
+  | "NOT_WRITABLE"
+  | "UPDATE_FAILED"
+  | "NEWER_SLOT"
+  | "RECOVERY_CODE_NOT_SAVED";
 
 /**
  * A read-only vault: it can be read, its passwords shown, copied and exported, but every writing
@@ -76,6 +88,30 @@ export interface StateInfo {
   slots: SlotSummary;
   /** Set after the unlock that updated the vault to format 6, until it is locked. */
   formatUpdate: FormatUpdate | null;
+  /** While unlocked (or RECOVERY_CODE_REQUIRED): the vault's recovery code, never the code itself; null otherwise. */
+  recoveryCode: RecoveryCodeInfo | null;
+}
+
+export interface RecoveryCodeInfo {
+  exists: boolean;
+  /** Its number (1 for the first code, one more for every new one); null if it has none. */
+  sequence: number | null;
+  /** When it was created (ISO-8601); null if unknown or none. */
+  created: string | null;
+  /** Since when the mandatory code is due (ISO-8601); null if the vault has one. */
+  requiredSince: string | null;
+}
+
+/**
+ * A new recovery code to show (POST /api/slots/recovery/new, POST /api/recover/start), not saved
+ * yet: the user writes it down and types the two groups to confirm. Drop every reference once done.
+ */
+export interface RecoveryOffer {
+  /** The canonical text, spmr1:XXXXX-…-XXXXX. */
+  code: string;
+  /** The two groups (1 to 11) to type back, ascending. */
+  groups: [number, number];
+  sequence: number;
 }
 
 /**

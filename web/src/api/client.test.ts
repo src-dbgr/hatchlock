@@ -63,17 +63,49 @@ describe("api client", () => {
     expect((init.body as Uint8Array).every((b) => b === 0)).toBe(true); // wiped after sending
   });
 
-  it("sends a zero-length key file prefix without a key file", async () => {
-    let sent: number[] = [];
+  it("creates a vault with a secret frame: key file (empty: none), master and the two groups of the recovery code", async () => {
+    let sent = new Uint8Array(0);
+    let body: Uint8Array | null = null;
     vi.stubGlobal(
       "fetch",
       vi.fn(async (_url: string, init: RequestInit) => {
-        sent = [...(init.body as Uint8Array)];
+        body = init.body as Uint8Array;
+        sent = body.slice();
         return new Response(null, { status: 204 });
       }),
     );
-    await api.createVault("abc");
-    expect(sent).toEqual([0, 0, 0x61, 0x62, 0x63]);
+    await api.createVault("abc", null, ["AB12C", "xyz9o"]);
+    const fields = parseSecretFrame(sent, 4).map((f) => new TextDecoder().decode(f));
+    expect(fields).toEqual(["", "abc", "AB12C", "xyz9o"]);
+    expect(body!.every((b) => b === 0)).toBe(true); // wiped after sending
+  });
+
+  it("reads an offered recovery code with its groups and number, and refuses anything else", async () => {
+    const code = "spmr1:B5KBH-M7QDP-G6JRH-9FCHG-1W9CW-9YAHQ-B0VJP-MKAF9-5ZGNB-4RNDK-S6QB1";
+    const offer = (headers: Record<string, string>, text = code) => () =>
+      new Response(text, { status: 200, headers: { "Content-Type": "text/plain; charset=utf-8", ...headers } });
+    vi.stubGlobal("fetch", vi.fn(async () => offer({ "X-Recovery-Groups": "3,9", "X-Recovery-Sequence": "2" })()));
+    expect(await api.newRecoveryCode(null)).toEqual({ code, groups: [3, 9], sequence: 2 });
+    for (const [groups, text] of [["9,3", code], ["0,3", code], ["3,12", code], ["3", code], ["3,9", "not a code"]] as const) {
+      vi.stubGlobal("fetch", vi.fn(async () => offer({ "X-Recovery-Groups": groups, "X-Recovery-Sequence": "2" }, text)()));
+      await expect(api.newRecoveryCode(null)).rejects.toBeInstanceOf(ApiError);
+    }
+  });
+
+  it("sends the recovery code, the new master slot spec and the groups as secret frames", async () => {
+    const bodies: Uint8Array[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init: RequestInit) => {
+        bodies.push((init.body as Uint8Array).slice());
+        return new Response(null, { status: 204 });
+      }),
+    );
+    await api.recoverFinish({ kind: "none" }, "new master!", ["AAAAA", "BBBBB"]);
+    await api.commitRecoveryCode(["CCCCC", "DDDDD"]);
+    const text = (f: Uint8Array) => new TextDecoder().decode(f);
+    expect(parseSecretFrame(bodies[0]!, 5).map(text)).toEqual(["\u0000", "", "new master!", "AAAAA", "BBBBB"]);
+    expect(parseSecretFrame(bodies[1]!, 2).map(text)).toEqual(["CCCCC", "DDDDD"]);
   });
 
   it("reads the error reason and maps unlock failures", async () => {

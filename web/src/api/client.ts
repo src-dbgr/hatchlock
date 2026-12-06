@@ -12,6 +12,7 @@ import type {
   Policy,
   PolicyStrength,
   ReEntry,
+  RecoveryOffer,
   StateInfo,
   VaultList,
 } from "./types";
@@ -245,6 +246,20 @@ function jsonBytes(value: unknown): Uint8Array {
   return new TextEncoder().encode(JSON.stringify(value));
 }
 
+/** Reads an offered recovery code: the code in the body, its groups and number in headers. */
+async function recoveryOffer(res: Response): Promise<RecoveryOffer> {
+  const groups = (res.headers.get("X-Recovery-Groups") ?? "").split(",").map(Number);
+  const sequence = Number(res.headers.get("X-Recovery-Sequence"));
+  const code = await res.text();
+  const [first, second] = groups;
+  const valid =
+    groups.length === 2 && first !== undefined && second !== undefined && Number.isInteger(first) && Number.isInteger(second)
+    && first >= 1 && second <= 11 && first < second && Number.isInteger(sequence) && sequence >= 1
+    && /^spmr1:([0-9A-Z]{5}-){10}[0-9A-Z]{5}$/.test(code);
+  if (!valid) throw new ApiError(500, "Unexpected answer from the app.");
+  return { code, groups: [first, second], sequence };
+}
+
 /** Kind byte of a master re-entry (docs/API.md "Re-entry"). */
 const RE_ENTRY_MASTER = 1;
 
@@ -268,9 +283,42 @@ function keyFileChoiceFields(choice: KeyFileChoice): FrameField[] {
 export const api = {
   state: async (): Promise<StateInfo> => json<StateInfo>(await request("GET", "/api/state")),
 
-  /** `keyFile`: trimmed key file text bytes, or null for none. */
-  createVault: (passphrase: string, keyFile: Uint8Array | null = null): Promise<void> =>
-    postUnlockFrame("/api/vault", passphrase, keyFile),
+  /**
+   * Creates the vault with the recovery code offered before (newRecoveryCode). Secret frame: key file
+   * text (empty: none), master passphrase, the two groups as typed. `keyFile`: trimmed key file text
+   * bytes, or null; the caller zeroes it.
+   */
+  createVault: async (passphrase: string, keyFile: Uint8Array | null, groups: [string, string]): Promise<void> => {
+    await sendSecret("POST", "/api/vault", buildSecretFrame([keyFile, passphrase, groups[0], groups[1]]));
+  },
+
+  /**
+   * A new recovery code to show: before the vault exists and for the mandatory step without a
+   * re-entry (`null`), else to replace the current code (re-entry). Not saved until committed.
+   */
+  newRecoveryCode: async (reEntry: ReEntry | null): Promise<RecoveryOffer> =>
+    recoveryOffer(
+      reEntry === null
+        ? await request("POST", "/api/slots/recovery/new")
+        : await sendSecret("POST", "/api/slots/recovery/new", buildSecretFrame(reEntryFields(reEntry))),
+    ),
+
+  /** Saves the code offered last, confirmed by its two groups as typed. */
+  commitRecoveryCode: async (groups: [string, string]): Promise<void> => {
+    await sendSecret("POST", "/api/slots/recovery", buildSecretFrame(groups));
+  },
+
+  /** "Forgot your master passphrase?": the recovery code opens the restricted state RECOVERING; answers the new code. */
+  recoverStart: async (code: string): Promise<RecoveryOffer> =>
+    recoveryOffer(await sendSecret("POST", "/api/recover/start", buildSecretFrame([code]))),
+
+  /**
+   * Ends the recover flow: the new master slot (key file choice, new master) and the two groups of
+   * the new recovery code, saved together; then the vault is unlocked.
+   */
+  recoverFinish: async (keyFile: KeyFileChoice, master: string, groups: [string, string]): Promise<void> => {
+    await sendSecret("POST", "/api/recover/finish", buildSecretFrame([...keyFileChoiceFields(keyFile), master, groups[0], groups[1]]));
+  },
 
   unlock: (passphrase: string, keyFile: Uint8Array | null = null): Promise<void> =>
     postUnlockFrame("/api/unlock", passphrase, keyFile),

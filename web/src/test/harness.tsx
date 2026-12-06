@@ -1,5 +1,7 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import type { UserEvent } from "@testing-library/user-event";
 import { vi } from "vitest";
+import { parseSecretFrame } from "../lib/secretFrame";
 import { MockServer, type MockOptions } from "../../mock/server.ts";
 import { App } from "../App";
 
@@ -64,6 +66,34 @@ export async function waitForVault() {
 }
 
 export const text = (b: Uint8Array): string => new TextDecoder().decode(b);
+
+/** The 11 groups of the recovery code shown on the sheet. */
+export function shownRecoveryCode(): string[] {
+  return [...document.querySelectorAll(".recovery-sheet .recovery-group")].map((g) => g.textContent ?? "");
+}
+
+/**
+ * Goes through a recovery code as a user does: reads the sheet, "I have written it down", types the
+ * two groups asked for (or `wrong` ones) and submits. Returns the code (spmr1:…).
+ */
+export async function confirmRecoveryCode(user: UserEvent, { wrong = false }: { wrong?: boolean } = {}): Promise<string> {
+  await screen.findByRole("button", { name: "I have written it down" });
+  const groups = shownRecoveryCode();
+  await user.click(screen.getByRole("button", { name: "I have written it down" }));
+  const inputs = await screen.findAllByLabelText(/^Group \d+$/);
+  for (const input of inputs) {
+    const number = Number(/\d+/.exec(document.querySelector(`label[for="${input.id}"]`)?.textContent ?? "")![0]);
+    await user.type(input, wrong ? "ZZZZZ" : groups[number - 1]!);
+  }
+  const form = inputs[0]!.closest("form")!;
+  await user.click(within(form).getAllByRole("button").at(-1)!);
+  return `spmr1:${groups.join("-")}`;
+}
+
+/** The master passphrase of a POST /api/vault (secret frame: key file, master, two groups). */
+export function createdMaster(body: Uint8Array): string {
+  return text(parseSecretFrame(body, 4)[1]!);
+}
 
 /** Text of the inline form error (the toast region is an alert region too). */
 export function formError(): string | null {

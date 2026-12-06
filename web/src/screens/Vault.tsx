@@ -151,7 +151,11 @@ export function Vault({ notice = null }: { notice?: ReactNode }) {
 
       <main className="vault" aria-busy={entries === null}>
         {notice}
-        <ReadOnlyBanner readOnly={info.readOnly} onUpdate={() => setDialog({ kind: "updateFormat" })} />
+        <ReadOnlyBanner
+          readOnly={info.readOnly}
+          onUpdate={() => setDialog({ kind: "updateFormat" })}
+          noRecoveryCode={info.format === 6 && !info.slots.recovery}
+        />
         <div className="vault-head">
           <h1>
             Passwords {entries !== null ? <span className="count">{total}</span> : null}

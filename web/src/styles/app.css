@@ -1831,3 +1831,92 @@
 .old-copies-list .mono {
   overflow-wrap: anywhere;
 }
+
+/* The recovery code (create, mandatory step, recover, Security dialog) */
+.auth-card.recovery-card {
+  max-width: 560px;
+}
+
+.recovery-explanation p {
+  margin: 0 0 10px;
+}
+
+.recovery-sheet {
+  margin: 16px 0;
+  padding: 16px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--bg-sunken);
+}
+
+.recovery-sheet-head {
+  margin: 0 0 10px;
+}
+
+.recovery-sheet-foot {
+  margin: 10px 0 0;
+}
+
+.recovery-groups {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(7.5em, 1fr));
+  gap: 8px 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 18px;
+  letter-spacing: 0.08em;
+}
+
+.recovery-groups li {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.recovery-group-number {
+  min-width: 1.6em;
+  color: var(--text-faint);
+  font-size: 12px;
+  letter-spacing: 0;
+  text-align: right;
+}
+
+.recovery-confirm {
+  display: flex;
+  gap: 12px;
+}
+
+.recovery-confirm .field {
+  flex: 1;
+}
+
+.recovery-actions {
+  flex-wrap: wrap;
+}
+
+.forgot {
+  margin: 12px 0 0;
+}
+
+/* The print view of a recovery code: the sheet alone, nothing else of the page */
+@media print {
+  body * {
+    visibility: hidden;
+  }
+
+  .recovery-sheet,
+  .recovery-sheet * {
+    visibility: visible;
+  }
+
+  .recovery-sheet {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    border: 1px solid #000;
+    background: #fff;
+    color: #000;
+  }
+}

@@ -4,8 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { api } from "../api/client";
 import { parseSecretFrame } from "../lib/secretFrame";
-import { parseUnlockFrame } from "../lib/unlockFrame";
-import { formError, installMock, renderApp, SAMPLE_MASTER, text, waitForVault } from "./harness";
+import { confirmRecoveryCode, createdMaster, formError, installMock, renderApp, SAMPLE_MASTER, text, waitForVault } from "./harness";
 
 const SUGGESTION = /^[a-z]+(-[a-z]+){5,11}$/;
 
@@ -16,7 +15,7 @@ async function openCreate() {
   await screen.findByRole("heading", { name: /Create vault/ });
   const first = screen.getByLabelText("Master passphrase") as HTMLInputElement;
   const second = screen.getByLabelText("Repeat master passphrase") as HTMLInputElement;
-  const create = () => user.click(screen.getByRole("button", { name: "Create vault" }));
+  const create = () => user.click(screen.getByRole("button", { name: "Next: your recovery code" }));
   return { mock, user, first, second, create };
 }
 
@@ -71,9 +70,10 @@ describe("new master passphrase: strength meter", () => {
     ).toBeTruthy();
     expect(document.querySelector(".passphrase-strength")!.textContent).not.toMatch(/stole your|computers?\b|years|per guess|seconds?\b/); // verdict only
     await create();
+    await confirmRecoveryCode(user);
     await waitForVault();
     expect(mock.callsTo("POST", "/api/vault")).toHaveLength(1);
-    expect(text(parseUnlockFrame(mock.callsTo("POST", "/api/vault")[0]!.body).passphrase)).toBe("summer2024!!");
+    expect(createdMaster(mock.callsTo("POST", "/api/vault")[0]!.body)).toBe("summer2024!!");
   });
 
   it("rates a random 14-character password strong, not very strong, without a contradiction", async () => {
@@ -148,8 +148,9 @@ describe("new master passphrase: suggestion", () => {
     expect(document.querySelector(".suggestion-text")?.textContent).toBe(suggestion);
 
     await create();
+    await confirmRecoveryCode(user);
     await waitForVault();
-    expect(text(parseUnlockFrame(mock.callsTo("POST", "/api/vault")[0]!.body).passphrase)).toBe(suggestion);
+    expect(createdMaster(mock.callsTo("POST", "/api/vault")[0]!.body)).toBe(suggestion);
   });
 
   it("can be edited or replaced; an edited suggestion is estimated like any passphrase", async () => {
