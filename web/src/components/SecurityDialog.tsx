@@ -198,7 +198,7 @@ export function SecurityDialog({ onClose }: { onClose: () => void }) {
     await refreshInfo();
     notify(`Recovery code ${sequence} saved. Your previous recovery code no longer opens this vault.`, "success");
     setChangedNote(
-      `Recovery code ${sequence} is saved. Copies of the vault made before still open with the previous recovery code, and with the master passphrase of their time.`,
+      `Recovery code ${sequence} is saved. Copies of the vault made before still open with the master passphrase of their time (and, if they were made after the vault had a recovery code, with the previous recovery code).`,
     );
     await finish();
   };

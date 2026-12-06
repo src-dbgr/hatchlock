@@ -51,7 +51,7 @@ export function RecoveryCodeSheet({ offer, vaultName }: { offer: RecoveryOffer; 
       </ol>
       <p className="recovery-sheet-foot small muted">
         Type it in any case; O counts as 0, I and L as 1. Keep this sheet offline. A sheet with a lower number no longer
-        opens the vault.
+        opens the vault. Print it on paper: “Save as PDF” in the print dialog would put the code on the disk.
       </p>
     </section>
   );
@@ -109,7 +109,8 @@ export function RecoveryCodeSteps({
     } catch (err) {
       setBusy(false);
       if (hasReason(err, "RECOVERY_CODE_CONFIRMATION")) {
-        setError(`These do not match groups ${offer.groups[0]} and ${offer.groups[1]} of the code. Check what you wrote down, or look at the code again.`);
+        // the server names the group (or both) that differ, by number only
+        setError(`${(err as ApiError).message} Look at the code again if you need to.`);
         window.setTimeout(() => first.current?.focus(), 0);
       } else if (err instanceof ApiError && err.kind === "invalid" && err.reason === null) {
         setError(err.message);
@@ -153,7 +154,8 @@ export function RecoveryCodeSteps({
             id={firstId}
             className="input mono"
             autoComplete="off"
-            autoCapitalize="characters"
+            autoCapitalize="off"
+            autoCorrect="off"
             spellCheck={false}
             maxLength={12}
             disabled={busy}
@@ -170,7 +172,8 @@ export function RecoveryCodeSteps({
             id={secondId}
             className="input mono"
             autoComplete="off"
-            autoCapitalize="characters"
+            autoCapitalize="off"
+            autoCorrect="off"
             spellCheck={false}
             maxLength={12}
             disabled={busy}
@@ -196,7 +199,7 @@ export function RecoveryCodeSteps({
       </div>
       {busy ? (
         <p className="muted small" role="status">
-          Protecting the code with Argon2id – this takes a moment.
+          Saving – this takes a moment.
         </p>
       ) : null}
     </form>

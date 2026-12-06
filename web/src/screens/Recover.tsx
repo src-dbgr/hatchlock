@@ -10,6 +10,7 @@ import { NewPassphraseFields, useNewPassphrase } from "../components/NewPassphra
 import { OldCopies } from "../components/OldCopies";
 import { RecoveryCodeSteps } from "../components/RecoveryCode";
 import { useApp } from "../context";
+import { useApiKeepAlive } from "../lib/useKeepAlive";
 
 type Step = "code" | "master" | "newCode" | "done";
 
@@ -23,6 +24,8 @@ type Step = "code" | "master" | "newCode" | "done";
  */
 export function Recover({ interrupted, onCancel, onDone }: { interrupted: boolean; onCancel: (notice: string | null) => void; onDone: () => void }) {
   const { info, notify, handleError } = useApp();
+  // the user writes the new code down here: their activity keeps the server's idle lock away
+  useApiKeepAlive(api.ping, handleError);
   const [step, setStep] = useState<Step>("code");
   const [offer, setOffer] = useState<RecoveryOffer | null>(null);
   const [busy, setBusy] = useState(false);
@@ -308,7 +311,8 @@ export function Recover({ interrupted, onCancel, onDone }: { interrupted: boolea
           <>
             <p>
               The new master passphrase and recovery code are saved. Your old master passphrase and your old recovery code no
-              longer open this vault file.
+              longer open this vault file. Copies of the file made before still open with the old master passphrase (and, if
+              they were made after the vault had a recovery code, with the old recovery code).
             </p>
             {copies.length > 0 ? <OldCopies initial={copies} afterChange /> : null}
             <div className="dialog-actions">

@@ -160,7 +160,7 @@ function recoveryDigits(typed: string): string {
   if (text.toLowerCase().startsWith("spmr1:")) text = text.slice(6);
   let digits = "";
   for (const c of text) {
-    if (/\s|-/.test(c)) continue;
+    if (/[ \t\n\r-]/.test(c)) continue; // the white space of the spec only
     const upper = c.toUpperCase();
     const value = upper === "O" ? "0" : upper === "I" || upper === "L" ? "1" : upper;
     if (!CROCKFORD.includes(value)) {
@@ -287,12 +287,14 @@ export class MockVault {
   private confirmed(first: string, second: string, ...purposes: RecoveryOfferState["purpose"][]): RecoveryOfferState {
     const pending = this.pending;
     if (pending === null || !purposes.includes(pending.purpose)) {
-      throw new HttpError(409, "The recovery code shown is no longer valid (the vault was locked meanwhile). Nothing was saved; start again to get a new code.", "RECOVERY_CODE_EXPIRED");
+      throw new HttpError(409, "The recovery code shown is no longer valid (the vault was locked meanwhile). Nothing was saved. Destroy the sheet you just wrote; it does not open the vault. Start again to get a new code.", "RECOVERY_CODE_EXPIRED");
     }
     const groups = pending.code.slice(6).split("-");
-    const typed = (text: string) => text.replace(/[\s-]/g, "").toUpperCase().replaceAll("O", "0").replace(/[IL]/g, "1");
-    if (typed(first) !== groups[pending.groups[0] - 1] || typed(second) !== groups[pending.groups[1] - 1]) {
-      throw new HttpError(400, `The groups you typed do not match groups ${pending.groups[0]} and ${pending.groups[1]} of the recovery code. Check what you wrote down.`, "RECOVERY_CODE_CONFIRMATION");
+    const typed = (text: string) => text.replace(/[ \t\n\r-]/g, "").toUpperCase().replaceAll("O", "0").replace(/[IL]/g, "1");
+    const wrong = [first, second].flatMap((text, i) => (typed(text) === groups[pending.groups[i]! - 1] ? [] : [pending.groups[i]!]));
+    if (wrong.length > 0) {
+      const which = wrong.length === 1 ? `Group ${wrong[0]} does not match` : `Groups ${wrong[0]} and ${wrong[1]} do not match`;
+      throw new HttpError(400, `${which} the recovery code. Check what you wrote down.`, "RECOVERY_CODE_CONFIRMATION");
     }
     return pending;
   }
@@ -305,7 +307,10 @@ export class MockVault {
     this.requireWritable();
     const due = this.recoveryCodeDue();
     if (reEntry !== null) this.checkCredentials(reEntry.master, reEntry.keyFile);
-    else if (!due) throw new HttpError(400, "A new recovery code replaces the current one: confirm it with your master passphrase.");
+    else if (!due) throw new HttpError(400, "A new recovery code replaces the current one: confirm it with your master passphrase.", "RE_ENTRY_REQUIRED");
+    else if (Date.now() - this.unlockedAt > 5 * 60_000) {
+      throw new HttpError(400, "The vault was unlocked a while ago: confirm with your master passphrase to create its recovery code.", "RE_ENTRY_REQUIRED");
+    }
     return this.offer(due ? "MANDATORY" : "REGENERATE", (this.recovery?.sequence ?? 0) + 1);
   }
 
@@ -327,6 +332,9 @@ export class MockVault {
     this.recoveryRequiredSince = null;
     this.pending = null;
   }
+
+  /** When the vault was last unlocked (the mandatory code needs a re-entry 5 minutes later); tests set it. */
+  unlockedAt = Date.now();
 
   /** Tests: the next commit of a recovery code fails like a full disk. */
   failNextRecoveryCommit = false;
@@ -481,6 +489,7 @@ export class MockVault {
     if (this.state === "UNINITIALIZED") throw new HttpError(409, "vault does not exist yet");
     this.checkCredentials(master, keyFileFromRequest);
     this.state = "UNLOCKED";
+    this.unlockedAt = Date.now();
   }
 
   /**

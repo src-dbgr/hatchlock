@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { parseSecretFrame } from "../lib/secretFrame";
 import {
   confirmRecoveryCode,
@@ -41,7 +41,7 @@ describe("recovery code: a new vault", () => {
 
     // wrong groups: nothing is created, the user may look again
     await confirmRecoveryCode(user, { wrong: true });
-    await waitFor(() => expect(formError()).toMatch(/^.*These do not match groups \d+ and \d+ of the code/));
+    await waitFor(() => expect(formError()).toMatch(/Groups \d+ and \d+ do not match the recovery code\. /));
     expect(mock.server.dir.current.state).toBe("UNINITIALIZED");
     await user.click(screen.getByRole("button", { name: "Show the code again" }));
     const code = await confirmRecoveryCode(user);
@@ -116,6 +116,83 @@ describe("recovery code: the mandatory step", () => {
     await waitForVault();
     const banner = screen.getByRole("region", { name: "Read-only vault" });
     expect(banner.textContent).toContain("This vault has no recovery code yet, and none can be created while it is read-only.");
+  });
+});
+
+describe("recovery code: the idle lock while the code is written down", () => {
+  /** Activity after more than a minute: the screen sends a keep-alive ping (and only then). */
+  async function expectKeepAlive(mock: ReturnType<typeof installMock>, clock: { now: number }) {
+    const before = mock.server.pings;
+    fireEvent.mouseMove(window);
+    expect(mock.server.pings).toBe(before); // not more than once a minute
+    clock.now += 61_000;
+    fireEvent.keyDown(window, { key: "a" });
+    await waitFor(() => expect(mock.server.pings).toBe(before + 1));
+  }
+
+  it("the mandatory step, the recover flow and a new vault's code keep the session alive while the user is there", async () => {
+    const clock = { now: 1_000_000 };
+    vi.spyOn(Date, "now").mockImplementation(() => clock.now);
+    const gate = installMock({ recoveryCode: "missing" });
+    gate.server.dir.current.unlockedAt = clock.now;
+    const user = userEvent.setup();
+    const first = renderApp();
+    await user.click(await screen.findByRole("button", { name: "Create my recovery code" }));
+    await screen.findByRole("button", { name: "I have written it down" });
+    await expectKeepAlive(gate, clock);
+    first.unmount();
+
+    const recover = installMock({ initial: "locked" });
+    const second = renderApp();
+    await user.click(await screen.findByRole("button", { name: "Forgot your master passphrase?" }));
+    await user.type(screen.getByLabelText("Recovery code"), recover.server.dir.current.currentRecoveryCode()!);
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+    await screen.findByRole("heading", { name: "Choose a new master passphrase" });
+    await expectKeepAlive(recover, clock);
+    second.unmount();
+
+    const created = installMock({ initial: "uninitialized" });
+    renderApp();
+    await screen.findByRole("heading", { name: /Create vault/ });
+    await typeMasterTwice(user, "Master passphrase", "Repeat master passphrase", NEW_MASTER);
+    await user.click(screen.getByRole("button", { name: "Next: your recovery code" }));
+    await screen.findByRole("button", { name: "I have written it down" });
+    await expectKeepAlive(created, clock);
+  });
+
+  it("asks for the master again when the vault was unlocked a while ago", async () => {
+    const mock = installMock({ recoveryCode: "missing" });
+    mock.server.dir.current.unlockedAt = Date.now() - 6 * 60_000;
+    const user = userEvent.setup();
+    renderApp();
+    await user.click(await screen.findByRole("button", { name: "Create my recovery code" }));
+    await waitFor(() => expect(formError()).toMatch(/confirm with your master passphrase/));
+    await user.type(screen.getByLabelText("Master passphrase"), "not the master passphrase");
+    await user.click(screen.getByRole("button", { name: "Create my recovery code" }));
+    await waitFor(() => expect(formError()).toBe("The master passphrase is wrong."));
+    await user.type(screen.getByLabelText("Master passphrase"), SAMPLE_MASTER);
+    await user.click(screen.getByRole("button", { name: "Create my recovery code" }));
+    const reEntry = parseSecretFrame(mock.callsTo("POST", "/api/slots/recovery/new").at(-1)!.body, 3).map(text);
+    expect(reEntry).toEqual(["\u0001", "", SAMPLE_MASTER]);
+    const code = await confirmRecoveryCode(user);
+    await waitForVault();
+    expect(mock.server.dir.current.currentRecoveryCode()).toBe(code);
+  });
+
+  it("tells the user to destroy the sheet when the code was discarded before it was saved", async () => {
+    const mock = installMock({ initial: "uninitialized" });
+    const user = userEvent.setup();
+    renderApp();
+    await screen.findByRole("heading", { name: /Create vault/ });
+    await typeMasterTwice(user, "Master passphrase", "Repeat master passphrase", NEW_MASTER);
+    await user.click(screen.getByRole("button", { name: "Next: your recovery code" }));
+    await screen.findByRole("button", { name: "I have written it down" });
+    mock.server.dir.current.lock(); // the idle lock: the offered code is discarded
+    await confirmRecoveryCode(user);
+    expect(await screen.findByText(/Destroy the sheet you just wrote; it does not open the vault\./)).toBeTruthy();
+    expect(mock.server.dir.current.state).toBe("UNINITIALIZED");
+    await confirmRecoveryCode(user);
+    await waitForVault();
   });
 });
 

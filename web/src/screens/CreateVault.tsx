@@ -9,10 +9,14 @@ import { NewPassphraseFields, useNewPassphrase } from "../components/NewPassphra
 import { RecoveryCodeSteps } from "../components/RecoveryCode";
 import { VaultSwitcher, type SwitcherHandle } from "../components/VaultSwitcher";
 import { useApp } from "../context";
+import { useApiKeepAlive } from "../lib/useKeepAlive";
+import { DESTROY_THE_SHEET } from "./RecoveryCodeRequired";
 import { keyFileBytesFromText } from "../lib/unlockFrame";
 
 export function CreateVault({ onCreated }: { onCreated: () => void }) {
   const { info, handleError } = useApp();
+  // while the code is written down, the user's activity keeps the server's idle lock from discarding it
+  useApiKeepAlive(api.ping, handleError);
   // Only derived numbers live in state, never the passphrase itself.
   const passphrase = useNewPassphrase();
   const { first, second } = passphrase;
@@ -89,7 +93,7 @@ export function CreateVault({ onCreated }: { onCreated: () => void }) {
       // the app locked meanwhile (idle): the code shown was discarded and opens nothing
       try {
         setOffer(await api.newRecoveryCode(null));
-        setOfferNotice("The app was locked meanwhile, so the code shown before was discarded. This is a new one: write down this one.");
+        setOfferNotice(`The app was locked meanwhile, so the code shown before was discarded. ${DESTROY_THE_SHEET} This is a new one: write down this one.`);
       } catch (next) {
         handleError(next);
       }

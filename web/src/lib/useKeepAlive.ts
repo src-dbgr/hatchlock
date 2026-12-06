@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 
 export const PING_INTERVAL_MS = 60_000;
 
@@ -28,6 +28,20 @@ export function createKeepAlive(env: KeepAliveEnv, intervalMs = PING_INTERVAL_MS
       return true;
     },
   };
+}
+
+/**
+ * The keep-alive of a screen that holds the vault open or a recovery code offered (the vault list,
+ * the mandatory recovery code, the recover flow, a new vault's code): `ping` (POST /api/ping) on
+ * real user activity, at most once a minute, so the server's idle lock fires only when the user is
+ * really away, not while they write a code down. A failed ping goes to `onError`.
+ */
+export function useApiKeepAlive(ping: () => Promise<void>, onError: (err: unknown) => void): void {
+  useKeepAlive(
+    useCallback(() => {
+      ping().catch((err: unknown) => onError(err));
+    }, [ping, onError]),
+  );
 }
 
 /** Sends `ping` on user activity in this tab, at most once a minute. */
