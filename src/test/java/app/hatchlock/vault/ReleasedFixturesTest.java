@@ -37,9 +37,9 @@ class ReleasedFixturesTest {
     private static final String MASTER = "fixture master passphrase";
     /** Every release up to this one has fixtures; a new release adds its folder with the script. */
     private static final List<String> RELEASES = List.of("1.0.0", "1.0.1", "1.0.2", "1.0.3", "1.1.0", "1.2.0", "1.2.1",
-            "1.3.0", "1.3.1", "1.3.2", "1.4.0");
+            "1.3.0", "1.3.1", "1.3.2", "1.4.0", "1.5.0");
     /** Opened in every build: the first release, the last of each minor version, the newest. */
-    private static final List<String> TESTED = List.of("1.0.0", "1.0.3", "1.1.0", "1.2.1", "1.3.2", "1.4.0");
+    private static final List<String> TESTED = List.of("1.0.0", "1.0.3", "1.1.0", "1.2.1", "1.3.2", "1.4.0", "1.5.0");
 
     private static List<String> opened() {
         return Boolean.getBoolean("hatchlock.allFixtures") ? RELEASES : TESTED;
@@ -108,7 +108,7 @@ class ReleasedFixturesTest {
                 assertTrue(Files.isRegularFile(fixtures().resolve(release).resolve(file)), release + "/" + file);
             }
             assertEquals(java.util.OptionalInt.of(5), VaultRepository.headerVersion(fixtures().resolve(release).resolve("vault.db")),
-                    "every release up to 1.4 writes format 5: " + release);
+                    "every release up to 1.5 writes format 5: " + release);
         }
     }
 
