@@ -27,7 +27,9 @@ import static org.junit.jupiter.api.Assertions.*;
  * Vaults made by every released version (src/test/resources/fixtures/released, see the README
  * there) open with this version, and every current and previous password and every token is
  * exactly what that version showed. All of them are format 5; they unlock with the real
- * Argon2id parameters they were made with (1 GiB), one run per vault.
+ * Argon2id parameters they were made with (1 GiB), one run per vault. To keep the build fast,
+ * a build opens the vaults of {@link #TESTED} (the first release, the last release of each minor
+ * version and the newest one); {@code -Dhatchlock.allFixtures=true} opens those of every release.
  */
 class ReleasedFixturesTest {
 
@@ -35,6 +37,43 @@ class ReleasedFixturesTest {
     /** Every release up to this one has fixtures; a new release adds its folder with the script. */
     private static final List<String> RELEASES = List.of("1.0.0", "1.0.1", "1.0.2", "1.0.3", "1.1.0", "1.2.0", "1.2.1",
             "1.3.0", "1.3.1", "1.3.2", "1.4.0");
+    /** Opened in every build: the first release, the last of each minor version, the newest. */
+    private static final List<String> TESTED = List.of("1.0.0", "1.0.3", "1.1.0", "1.2.1", "1.3.2", "1.4.0");
+
+    private static List<String> opened() {
+        return Boolean.getBoolean("hatchlock.allFixtures") ? RELEASES : TESTED;
+    }
+
+    /** x.y.z as a comparable number. */
+    private static long order(String version) {
+        String[] parts = version.split("\\.");
+        return Long.parseLong(parts[0]) * 1_000_000 + Long.parseLong(parts[1]) * 1_000 + Long.parseLong(parts[2]);
+    }
+
+    /**
+     * Nobody forgets the fixtures of a release: the newest release in CHANGELOG.md before the
+     * version of this checkout (.release-please-manifest.json; between releases it is the last
+     * release, which may not have its fixtures yet) must have them, and so must the newest
+     * release of every minor version before it.
+     */
+    @Test
+    void theNewestReleaseBeforeThisOneHasFixtures() throws Exception {
+        String manifest = Files.readString(Path.of(".release-please-manifest.json"), UTF_8);
+        java.util.regex.Matcher current = java.util.regex.Pattern.compile("\"\\.\"\\s*:\\s*\"(\\d+\\.\\d+\\.\\d+)").matcher(manifest);
+        assertTrue(current.find(), manifest);
+        List<String> released = new ArrayList<>();
+        java.util.regex.Matcher heading = java.util.regex.Pattern.compile("(?m)^## \\[(\\d+\\.\\d+\\.\\d+)\\]")
+                .matcher(Files.readString(Path.of("CHANGELOG.md"), UTF_8));
+        while (heading.find()) {
+            released.add(heading.group(1));
+        }
+        String newestBefore = released.stream().filter(v -> order(v) < order(current.group(1)))
+                .max(java.util.Comparator.comparingLong(ReleasedFixturesTest::order)).orElseThrow();
+        assertTrue(RELEASES.contains(newestBefore) && Files.isDirectory(fixtures().resolve(newestBefore)),
+                "Add the fixtures of " + newestBefore + ": src/test/resources/fixtures/released/make-released-fixtures.sh"
+                        + " (README there), and add it to RELEASES");
+        assertTrue(RELEASES.containsAll(TESTED));
+    }
 
     @TempDir
     Path temp;
@@ -67,7 +106,7 @@ class ReleasedFixturesTest {
             for (String file : List.of("vault.db", "keyed.db", "keyed.key", "expected.tsv")) {
                 assertTrue(Files.isRegularFile(fixtures().resolve(release).resolve(file)), release + "/" + file);
             }
-            assertEquals(java.util.OptionalInt.of(5), VaultRepository.readOnlyVersion(fixtures().resolve(release).resolve("vault.db")),
+            assertEquals(java.util.OptionalInt.of(5), VaultRepository.headerVersion(fixtures().resolve(release).resolve("vault.db")),
                     "every release up to 1.4 writes format 5: " + release);
         }
     }
@@ -75,7 +114,7 @@ class ReleasedFixturesTest {
     @Test
     void everyPasswordOfEveryReleaseIsUnchanged() throws Exception {
         Argon2idKdf kdf = new Argon2idKdf(); // shared: its memory is reused across the runs
-        for (String release : RELEASES) {
+        for (String release : opened()) {
             Path source = fixtures().resolve(release);
             Path folder = Files.createDirectories(temp.resolve(release));
             for (String file : List.of("vault.db", "keyed.db", "keyed.key")) {
@@ -107,7 +146,7 @@ class ReleasedFixturesTest {
                     }
                 }
             }
-            assertEquals(java.util.OptionalInt.of(5), VaultRepository.readOnlyVersion(folder.resolve("vault.db")),
+            assertEquals(java.util.OptionalInt.of(5), VaultRepository.headerVersion(folder.resolve("vault.db")),
                     "opening a format 5 vault does not change its format");
         }
     }

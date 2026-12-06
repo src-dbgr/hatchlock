@@ -247,6 +247,26 @@ class LocalhostHandOffTest {
         }
     }
 
+    /** A proto=2 file that others could have written is never used: no challenge, nothing opened. */
+    @Test
+    void anUntrustedProto2FileIsNeverUsed() throws Exception {
+        assumeTrue(FileSystems.getDefault().supportedFileAttributeViews().contains("posix"),
+                "Windows: the owner and ACL checks are covered by WindowsSecurityTest");
+        int port = dual();
+        Path folder = Files.createDirectories(temp.resolve("vaults"));
+        InstanceDirectory local = local();
+        Path file = local.create().resolve(InstanceFile.id(folder) + ".instance");
+        try (VaultLock folderLock = VaultLock.acquire(folder.resolve(InstanceFile.NAME));
+             VaultLock localLock = VaultLock.acquire(local.create().resolve(InstanceFile.id(folder)))) {
+            assertNotNull(folderLock);
+            assertNotNull(localLock);
+            write(file, "proto=2\nport=" + port + "\ntoken=" + TOKEN + "\nhosts=127.0.0.1,::1\n");
+            Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-rw-rw-"));
+            assertEquals(Lookup.of(Status.UNTRUSTED), InstanceFile.find(local, folder, LOOPBACK));
+            assertEquals(List.of(), requests, "never challenged");
+        }
+    }
+
     private static void write(Path file, String content) throws IOException {
         Files.writeString(file, content, US_ASCII);
         if (FileSystems.getDefault().supportedFileAttributeViews().contains("posix")) {

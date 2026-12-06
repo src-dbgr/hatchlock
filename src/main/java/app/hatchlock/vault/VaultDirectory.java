@@ -15,7 +15,6 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.OptionalInt;
 import java.util.regex.Pattern;
 
 /**
@@ -268,7 +267,8 @@ public final class VaultDirectory {
 
     /**
      * The other {@code .db} files of the folder (not in subfolders, not hidden), sorted by name,
-     * as possible sync conflict copies. Only names are read: nothing is opened (a cloud
+     * as possible sync conflict copies. A copy whose name is a valid vault name (OneDrive's
+     * {@code vault-laptop.db} from a computer named in lower case) is a vault of its own here. Only names are read: nothing is opened (a cloud
      * placeholder is not downloaded) and nothing is changed; the user decides, and takes one in
      * with {@link #restore}.
      */
@@ -338,8 +338,12 @@ public final class VaultDirectory {
     /**
      * Takes a vault file in as the vault {@code name} of this folder: a consistent copy
      * ({@code VACUUM INTO} through a read-only connection, so the source is never changed, also
-     * while another program has it open), verified ({@code integrity_check}, the same format, the
-     * vault metadata readable), then moved into place under the new name's lock. The source
+     * while another program has it open), verified ({@code integrity_check}, the same format, a
+     * schema with only the vault's tables, the vault metadata readable), then put in place under
+     * the new name's lock with an operation that fails if the name exists. The source's format is
+     * read from its header first, before SQLite opens it; a source with an unfinished
+     * transaction or in write-ahead-logging mode is refused, as SQLite would have to change
+     * it to read it. The source
      * stays where it is. A backup restored this way opens with the master passphrase (and key
      * file) the vault had when the backup was made.
      *
@@ -351,21 +355,33 @@ public final class VaultDirectory {
      *                                  this version can read
      */
     public Path restore(Path source, String name) {
+        return restore(source, name, () -> {
+        });
+    }
+
+    /** {@link #restore}, running {@code beforeCommit} right before the copy is put in place (tests). */
+    Path restore(Path source, String name, Runnable beforeCommit) {
         requireValidName(name);
         Path from = source.toAbsolutePath().normalize();
         if (!Files.isRegularFile(from)) {
             throw new IllegalArgumentException("There is no file " + from);
         }
-        OptionalInt version = VaultRepository.readOnlyVersion(from);
-        if (version.isEmpty()) {
-            throw new IllegalArgumentException(from + " is not a vault file that can be read (or it has an unfinished"
-                    + " transaction: open it once with --vault <file> first)");
+        java.util.Optional<VaultRepository.Header> header = VaultRepository.header(from);
+        if (header.isEmpty()) {
+            throw new IllegalArgumentException(from + " is not a vault file");
         }
-        if (version.getAsInt() > VaultRepository.SCHEMA_VERSION) {
-            throw new VaultTooNewException(version.getAsInt());
+        int version = header.get().version();
+        if (version > VaultRepository.SCHEMA_VERSION) {
+            throw new VaultTooNewException(version);
         }
-        if (!VaultRepository.isVaultVersion(version.getAsInt())) {
+        if (!VaultRepository.isVaultVersion(version) || header.get().wal()) {
             throw new IllegalArgumentException(from + " is not a Hatchlock vault");
+        }
+        if (isHotJournal(from.resolveSibling(from.getFileName() + "-journal"))) {
+            throw new IllegalArgumentException(from + " has an unfinished transaction (a -journal file next to it), so it"
+                    + " cannot be read without changing it. Copy it together with its -journal file to another folder,"
+                    + " under a vault name (e.g. copy.db and copy.db-journal), open that copy once with --vault, then"
+                    + " restore the copy.");
         }
         try {
             createPrivateDirectory(directory);
@@ -377,15 +393,13 @@ public final class VaultDirectory {
             try {
                 new VaultRepository(from).backupTo(temporary);
                 VaultRepository copy = new VaultRepository(temporary);
-                copy.requireIntact(version.getAsInt());
+                copy.requireIntact(version);
                 if (copy.loadMetadata().isEmpty()) {
                     throw new IllegalArgumentException(from + " is not a Hatchlock vault (it has no vault data)");
                 }
                 Path target = fileOf(name);
-                if (Files.exists(target)) {
-                    throw new VaultExistsException(name);
-                }
-                Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE);
+                beforeCommit.run();
+                commitWithoutReplacing(temporary, target, name);
                 return target;
             } catch (VaultCorruptedException e) {
                 throw new IllegalArgumentException(from + " is not a valid vault: " + e.getMessage(), e);
@@ -395,6 +409,29 @@ public final class VaultDirectory {
                 deleteQuietly(temporary);
                 deleteQuietly(temporary.resolveSibling(temporary.getFileName() + "-journal"));
             }
+        }
+    }
+
+    /**
+     * Puts {@code temporary} in place as {@code target} only if {@code target} does not exist,
+     * in one step: a hard link fails if the name exists (a rename would replace it on Linux and
+     * macOS). Where hard links are not supported (FAT, some network shares), a move without
+     * {@code REPLACE_EXISTING}, which also refuses an existing target, under the name's lock.
+     */
+    private static void commitWithoutReplacing(Path temporary, Path target, String name) throws IOException {
+        try {
+            Files.createLink(target, temporary);
+            Files.delete(temporary);
+            return;
+        } catch (FileAlreadyExistsException e) {
+            throw new VaultExistsException(name);
+        } catch (UnsupportedOperationException | java.nio.file.FileSystemException e) {
+            // no hard links here: fall through
+        }
+        try {
+            Files.move(temporary, target);
+        } catch (FileAlreadyExistsException e) {
+            throw new VaultExistsException(name);
         }
     }
 

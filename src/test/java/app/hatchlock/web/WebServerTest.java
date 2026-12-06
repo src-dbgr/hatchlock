@@ -425,9 +425,24 @@ class WebServerTest {
         assertTrue(json(get("/api/state", true)).get("tooNew").isNull());
         postJson("/api/vaults/open", "{\"name\":\"vault\"}");
         assertEquals("TOO_NEW", json(get("/api/state", true)).get("state").asText());
+
+        // the file operations of the vault menu move or copy it; its bytes stay the same
+        Path other = app.hatchlock.vault.NewerFormats.copy(7, dir.resolve("other.db"));
+        String otherBefore = app.hatchlock.vault.NewerFormats.sha256(other);
+        assertEquals(200, postJson("/api/vaults/delete", "{\"name\":\"other\"}").statusCode());
+        try (var trash = Files.list(dir.resolve(".trash"))) {
+            Path trashed = trash.filter(f -> f.getFileName().toString().startsWith("other-")).findFirst().orElseThrow();
+            assertEquals(otherBefore, app.hatchlock.vault.NewerFormats.sha256(trashed));
+        }
+        HttpResponse<String> backup = postJson("/api/vaults/backup", "{\"name\":\"vault\"}");
+        assertEquals(200, backup.statusCode(), backup.body());
+        assertEquals(6, app.hatchlock.vault.NewerFormats.format(Path.of(json(backup).get("file").asText())));
+        assertEquals(204, postJson("/api/vaults/rename", "{\"from\":\"vault\",\"to\":\"newer\"}").statusCode());
+        assertEquals("TOO_NEW", json(get("/api/state", true)).get("state").asText());
+        assertEquals("newer", json(get("/api/state", true)).get("vault").get("name").asText());
         server.close();
         realVaults.close();
-        assertEquals(before, app.hatchlock.vault.NewerFormats.sha256(file));
+        assertEquals(before, app.hatchlock.vault.NewerFormats.sha256(dir.resolve("newer.db")), "renamed, unchanged");
     }
 
     @Test

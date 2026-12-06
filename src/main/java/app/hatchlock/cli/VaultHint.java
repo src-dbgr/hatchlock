@@ -51,7 +51,7 @@ public record VaultHint(VaultDirectory directory, String name, boolean defaultFo
             return message;
         }
         return message + "\nCopies from before the update, which this version opens (with the master passphrase of that"
-                + " time): " + String.join(", ", backups.stream().map(Path::toString).toList())
+                + " time): " + String.join(", ", backups.stream().map(file -> Printable.of(file.toString())).toList())
                 + ". To use one, take it in under a new name: hatch vaults restore <file> <name>";
     }
 

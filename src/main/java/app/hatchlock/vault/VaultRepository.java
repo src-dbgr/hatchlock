@@ -580,43 +580,74 @@ final class VaultRepository {
     }
 
     /**
-     * Reads the format of the file through a read-only connection that sets no pragma, before
-     * any connection that could write: {@link #connect} sets {@code journal_mode} and would
-     * settle a hot journal, which must never happen to a file of a newer version (whose rules
-     * this build does not know).
+     * Checks the format of the file from its header bytes, before SQLite opens it at all: any
+     * connection, even a read-only one, may create side files, and {@link #connect} sets
+     * {@code journal_mode} and rolls a hot journal back. Neither may happen to a file of a newer
+     * version, whose rules this build does not know (DESIGN.md 9.11).
      *
-     * @throws VaultTooNewException if the format is newer than {@link #SCHEMA_VERSION}
+     * @throws VaultTooNewException  if the format is newer than {@link #SCHEMA_VERSION}
+     * @throws VaultStorageException if the file uses write-ahead logging, which no vault of this
+     *                               version does: its newest state may be in the {@code -wal}
+     *                               file, which this check cannot see, and opening it would
+     *                               create side files
      */
     void requireKnownFormat() {
-        OptionalInt version = readOnlyVersion(file);
-        if (version.isPresent() && version.getAsInt() > SCHEMA_VERSION) {
-            throw new VaultTooNewException(version.getAsInt());
+        Optional<Header> header = header(file);
+        if (header.isEmpty()) {
+            return; // empty, missing or not a database: SQLite reports it as before
+        }
+        if (header.get().version() > SCHEMA_VERSION) {
+            throw new VaultTooNewException(header.get().version());
+        }
+        if (header.get().wal()) {
+            throw new VaultStorageException("The vault " + file + " uses write-ahead logging, which no vault of this"
+                    + " version uses; it was not opened");
         }
     }
 
     /**
-     * {@code PRAGMA user_version} of a file, read through a read-only connection without
-     * pragmas; empty if SQLite cannot read it that way (not a database, or a hot journal that a
-     * read-only connection cannot roll back: the caller then goes on as before, and
-     * {@link #schemaVersion} still refuses a newer format). Never creates or changes the file.
+     * The start of a SQLite database file: its {@code user_version} (the vault format) and
+     * whether it is in write-ahead-logging mode.
      */
-    static OptionalInt readOnlyVersion(Path file) {
+    record Header(int version, boolean wal) {
+    }
+
+    private static final byte[] MAGIC = "SQLite format 3\0".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+    private static final int HEADER_LENGTH = 100;
+
+    /**
+     * Reads the database header (https://sqlite.org/fileformat.html, section 1.3) directly from
+     * the file, without SQLite: bytes 0-15 the magic {@code "SQLite format 3\0"}, bytes 18 and
+     * 19 the write and read versions (2 = write-ahead logging), bytes 60-63 {@code user_version},
+     * big-endian. Empty if the file is missing, shorter than the header, or not a SQLite file.
+     * Opens the file for reading only and creates nothing.
+     */
+    static Optional<Header> header(Path file) {
         if (!Files.isRegularFile(file)) {
-            return OptionalInt.empty();
+            return Optional.empty();
         }
-        String name = file.toAbsolutePath().normalize().toString();
-        if (name.indexOf('?') >= 0) {
-            return OptionalInt.empty();
+        byte[] header = new byte[HEADER_LENGTH];
+        try (java.nio.channels.FileChannel channel = java.nio.channels.FileChannel.open(file,
+                java.nio.file.StandardOpenOption.READ)) {
+            ByteBuffer buffer = ByteBuffer.wrap(header);
+            while (buffer.hasRemaining()) {
+                if (channel.read(buffer) < 0) {
+                    return Optional.empty();
+                }
+            }
+        } catch (IOException e) {
+            return Optional.empty();
         }
-        SQLiteConfig config = new SQLiteConfig();
-        config.setReadOnly(true);
-        try (Connection connection = new JDBC().connect(JDBC.PREFIX + name, config.toProperties());
-             Statement statement = connection.createStatement();
-             ResultSet row = statement.executeQuery("PRAGMA user_version")) {
-            return row.next() ? OptionalInt.of(row.getInt(1)) : OptionalInt.empty();
-        } catch (SQLException e) {
-            return OptionalInt.empty();
+        if (!java.util.Arrays.equals(header, 0, MAGIC.length, MAGIC, 0, MAGIC.length)) {
+            return Optional.empty();
         }
+        int version = ByteBuffer.wrap(header, 60, 4).getInt();
+        return Optional.of(new Header(version, header[18] == 2 || header[19] == 2));
+    }
+
+    /** The format of a SQLite file from its header ({@link #header}); empty if it is none. */
+    static OptionalInt headerVersion(Path file) {
+        return header(file).map(header -> OptionalInt.of(header.version())).orElse(OptionalInt.empty());
     }
 
     /** A format of a vault file this version reads: 2, 3, 4 or 5 (0 is an empty database). */
@@ -624,9 +655,14 @@ final class VaultRepository {
         return version == 2 || version == 3 || version == DATA_KEY_VERSION || version == SCHEMA_VERSION;
     }
 
+    /** Tables a vault file may have (formats 2 to 5); {@code secrets} from format 4 on. */
+    private static final Set<String> VAULT_TABLES = Set.of("vault", "entries", "secrets");
+
     /**
-     * Checks a copy before it is used: {@code PRAGMA integrity_check} is {@code ok} and its
-     * format is {@code expectedVersion}. Read-only connection.
+     * Checks a copy before it is used: {@code PRAGMA integrity_check} is {@code ok}, its format
+     * is {@code expectedVersion}, and its schema has nothing but the tables of a vault and their
+     * automatic primary-key indexes: no trigger, view or other table, which a crafted file could
+     * use to run SQL when the vault is written. Read-only connection, schema not trusted.
      *
      * @throws VaultCorruptedException if not
      */
@@ -635,6 +671,28 @@ final class VaultRepository {
         config.setReadOnly(true);
         try (Connection connection = new JDBC().connect(url, config.toProperties());
              Statement statement = connection.createStatement()) {
+            statement.execute("PRAGMA trusted_schema = OFF");
+            try (ResultSet rows = statement.executeQuery("SELECT type, name, tbl_name FROM sqlite_master")) {
+                Set<String> tables = new java.util.HashSet<>();
+                while (rows.next()) {
+                    String type = rows.getString(1);
+                    String name = rows.getString(2);
+                    String table = rows.getString(3);
+                    boolean vaultTable = "table".equals(type) && VAULT_TABLES.contains(name);
+                    boolean primaryKeyIndex = "index".equals(type) && name != null
+                            && name.startsWith("sqlite_autoindex_") && VAULT_TABLES.contains(table);
+                    if (!vaultTable && !primaryKeyIndex) {
+                        throw new VaultCorruptedException("The copy " + file + " has a " + type + " \"" + name
+                                + "\" that no vault has", null);
+                    }
+                    if (vaultTable) {
+                        tables.add(name);
+                    }
+                }
+                if (!tables.contains("vault") || !tables.contains("entries")) {
+                    throw new VaultCorruptedException("The copy " + file + " has no vault tables", null);
+                }
+            }
             try (ResultSet row = statement.executeQuery("PRAGMA integrity_check")) {
                 if (!row.next() || !"ok".equals(row.getString(1)) || row.next()) {
                     throw new VaultCorruptedException("The integrity check of " + file + " failed", null);
@@ -653,6 +711,7 @@ final class VaultRepository {
     private Connection connect() throws SQLException {
         Connection connection = new JDBC().connect(url, new Properties());
         try (Statement pragmas = connection.createStatement()) {
+            pragmas.execute("PRAGMA trusted_schema = OFF"); // functions in the schema never run
             pragmas.execute("PRAGMA journal_mode = DELETE");
             pragmas.execute("PRAGMA secure_delete = ON");
             pragmas.execute("PRAGMA foreign_keys = ON");

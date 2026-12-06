@@ -38,8 +38,9 @@ of this build:
 ## `released/<version>/`: vaults made by each released version
 
 One folder per release from 1.0.0 to 1.4.0, made by that release's own jar
-(`hatchlock-<version>.jar` from the GitHub release, checked against the release's
-`SHA256SUMS.txt`) through `hatch` with the input piped in (the path without a console), by
+(`hatchlock-<version>.jar` from the GitHub release; it must be listed in the release's
+`SHA256SUMS.txt` with the right checksum and carry the release workflow's build
+provenance attestation, `gh attestation verify --signer-workflow …/release.yml`) through `hatch` with the input piped in (the path without a console), by
 `released/make-released-fixtures.sh`:
 
 ```sh
@@ -56,7 +57,9 @@ passphrase of every vault: `fixture master passphrase`.
 | `keyed.db` | with the key file `keyed.key`: `mail.example` (generated) |
 | `expected.tsv` | what the jar itself showed afterwards (`hatch get --show`, `--previous 1`, the tokens printed by `hatch add`): vault, site, `password` / `previous1` / `token`, base64 of the UTF-8 value |
 
-All of these releases write vault format 5. `ReleasedFixturesTest` opens every vault with
+All of these releases write vault format 5. `ReleasedFixturesTest` opens the vaults with
 the current code (real Argon2id, the 1 GiB the vaults were made with) and compares every
-value. A new release gets its folder by running the script for its version and adding the
+value: in every build those of 1.0.0, the last release of each minor version and the
+newest one; with `-Dhatchlock.allFixtures=true` those of every release. It also fails if
+the newest release in `CHANGELOG.md` before the current version has no folder here. A new release gets its folder by running the script for its version and adding the
 version to `ReleasedFixturesTest.RELEASES`.

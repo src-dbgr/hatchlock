@@ -33,6 +33,11 @@ public final class NewerFormats {
         }
     }
 
+    /** The format in a file's header, -1 if it is no SQLite file. */
+    public static int format(Path file) {
+        return VaultRepository.headerVersion(file).orElse(-1);
+    }
+
     /** Hex SHA-256 of a file's bytes, to show that it stayed byte-identical. */
     public static String sha256(Path file) {
         try {

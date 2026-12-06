@@ -802,9 +802,16 @@ the Epsilon GC.
   the `TOO_NEW` message of 9.11, an unknown one as "not a vault"); under the new
   name's lock, `VACUUM INTO` on a read-only connection writes an owner-only
   temporary file in the folder, which must pass `PRAGMA integrity_check`, have
-  the same format and readable vault metadata before it is moved to
-  `<name>.db`. An existing vault is never overwritten, and the source is never
-  changed. Without a name, the file name is turned into one
+  the same format, a schema with nothing but the vault tables and their
+  primary-key indexes (no trigger, view or other table: a crafted file could
+  otherwise run SQL when the vault is written) and readable vault metadata. It
+  is then put in place as `<name>.db` with a hard link, which fails if the name
+  exists (a rename would replace it on Linux and macOS); without hard links, a
+  move that also refuses an existing name. An existing vault is never
+  overwritten, and the source is never changed: its format is read from the
+  header, and a source with a hot journal or in write-ahead-logging mode is
+  refused, since SQLite would have to change it to read it. Every connection
+  sets `trusted_schema = OFF`. Without a name, the file name is turned into one
   (`vault (conflicted copy 2026-12-24).db` → `vault-conflicted-copy-2026-12-24`).
 * *Possible sync conflict copies.* Sync services write copies such as
   `vault (conflicted copy 2026-12-24).db` (Dropbox), `vault 2.db` (iCloud
@@ -816,7 +823,12 @@ the Epsilon GC.
   (not hidden ones, not in subfolders) under "Possible sync conflict copies",
   with the vault whose name it starts with, and point to `hatch vaults
   restore`. Only names are read: nothing is opened (a cloud placeholder is not
-  downloaded), changed or deleted.
+  downloaded), changed or deleted. Limits: a copy whose name happens to be a
+  valid vault name (OneDrive's `vault-laptop.db` from a computer named in lower
+  case) is listed as a vault of its own, not as a copy; on a case-insensitive
+  file system a file renamed by hand to `Vault.db` is listed as a copy, and
+  `hatch vaults restore` without a name refuses it because its name turns into
+  that of the existing vault (`vault`).
 * A file with an unfinished transaction (a hot `-journal` next to it: one
   whose first byte is not zero) is not moved, because SQLite needs the
   journal to roll the transaction back. SQLite ignores an empty or zeroed
@@ -1161,12 +1173,17 @@ when it was the default vault, and `hatch` ended with an uncaught error. From
 version 1.5 on it is a **vault state**, `TOO_NEW`
 (`VaultService.State`, `VaultFormat`), not an error while opening it:
 
-* **Read only the version, before anything else.** `VaultRepository` reads
-  `user_version` through a read-only SQLite connection that sets no pragma, so
-  neither `journal_mode` nor a journal settlement can touch the file. Only if
-  that connection cannot read the file (not a database, or a hot journal that a
-  read-only connection cannot roll back) does the ordinary connection follow,
-  and its version check refuses a newer format as well.
+* **Read only the version, before SQLite.** `VaultRepository` reads the
+  database header directly from the file, opened for reading: the 16-byte
+  magic `SQLite format 3\0`, `user_version` in bytes 60–63 (big-endian) and
+  the write-ahead-logging flags in bytes 18 and 19. A newer format is
+  `TOO_NEW` before any SQLite connection exists, so no connection can set
+  `journal_mode`, roll a hot journal back or create `-wal` and `-shm` files
+  (a hot journal and its database stay byte-identical; tests for both). A file
+  in write-ahead-logging mode with a format this version reads is refused the
+  same way, since no vault of this version uses it and its latest state could
+  be in a `-wal` file the header does not show. The ordinary connection's
+  version check still refuses a newer format as a second line.
 * **Nothing is written.** In this state the vault can be neither created,
   unlocked nor changed (`VaultTooNewException`). The lock file next to it
   (`<name>.db.lock`) is the only file that opening it creates. A test asserts

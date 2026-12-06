@@ -106,6 +106,62 @@ class RestoreAndConflictCopiesTest {
         assertFalse(directory.exists("x"));
     }
 
+    /** A crafted file with a trigger or a view (SQL that would run on a later write) is refused. */
+    @Test
+    void aVaultWithATriggerOrViewIsNotRestored() throws Exception {
+        VaultDirectory directory = new VaultDirectory(dir.resolve("vaults"));
+        for (String extra : List.of(
+                "CREATE TRIGGER t AFTER UPDATE ON vault BEGIN DELETE FROM entries; END",
+                "CREATE VIEW v AS SELECT * FROM entries",
+                "CREATE TABLE extra (x TEXT)",
+                "CREATE INDEX i ON entries (record)")) {
+            Path crafted = dir.resolve("crafted-" + Math.abs(extra.hashCode()) + ".db");
+            createVault(crafted);
+            try (var connection = java.sql.DriverManager.getConnection("jdbc:sqlite:" + crafted);
+                 var statement = connection.createStatement()) {
+                statement.execute(extra);
+            }
+            IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                    () -> directory.restore(crafted, "crafted"), extra);
+            assertTrue(refused.getMessage().contains("that no vault has"), refused.getMessage());
+            assertFalse(directory.exists("crafted"), extra);
+        }
+    }
+
+    /** A vault created under the name while the copy was checked is never replaced. */
+    @Test
+    void aNameTakenAtTheLastMomentIsNotOverwritten() throws Exception {
+        VaultDirectory directory = new VaultDirectory(dir.resolve("vaults"));
+        Path backup = dir.resolve("backup.db");
+        createVault(backup);
+        Path target = directory.fileOf("late");
+        assertThrows(VaultExistsException.class, () -> directory.restore(backup, "late",
+                () -> {
+                    try {
+                        Files.writeString(target, "created by someone else meanwhile");
+                    } catch (java.io.IOException e) {
+                        throw new java.io.UncheckedIOException(e);
+                    }
+                }));
+        assertEquals("created by someone else meanwhile", Files.readString(target));
+        try (var files = Files.list(directory.path())) {
+            assertTrue(files.noneMatch(f -> f.getFileName().toString().endsWith(".tmp")), "the copy is removed");
+        }
+    }
+
+    @Test
+    void aSourceWithAnUnfinishedTransactionIsNotTouched() throws Exception {
+        VaultDirectory directory = new VaultDirectory(dir.resolve("vaults"));
+        Path backup = dir.resolve("copy (1).db");
+        createVault(backup);
+        Path journal = Files.write(dir.resolve("copy (1).db-journal"), new byte[] {1, 2, 3, 4});
+        String before = NewerFormats.sha256(backup);
+        IllegalArgumentException refused = assertThrows(IllegalArgumentException.class, () -> directory.restore(backup, "x"));
+        assertTrue(refused.getMessage().contains("Copy it together with its -journal file"), refused.getMessage());
+        assertEquals(before, NewerFormats.sha256(backup));
+        assertTrue(Files.exists(journal));
+    }
+
     @Test
     void otherDbFilesAreListedAsPossibleConflictCopiesAndNeverTouched() throws Exception {
         VaultDirectory directory = new VaultDirectory(dir);
