@@ -175,9 +175,12 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
         ) : (
           <>
             <p className="warning">
-              <AlertIcon /> The file contains <strong>all passwords in plain text</strong>. Anyone who gets it – a sync
-              folder, a backup, another user of this computer – can read them. Import it where you need it, then delete it
-              and empty the trash.
+              <AlertIcon />
+              <span>
+                The file contains <strong>all passwords in plain text</strong>. Anyone who gets it – a sync folder, a
+                backup, another user of this computer – can read them. Import it where you need it, then delete it and
+                empty the trash.
+              </span>
             </p>
             <div className="field">
               <label htmlFor={nameId}>Type the vault name ({vault}) to confirm</label>
