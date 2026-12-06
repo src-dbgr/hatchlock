@@ -5,8 +5,9 @@
 #   e.g. make-released-fixtures.sh /tmp/hatchlock-fixtures 1.0.0 1.4.0
 #
 # For each version: downloads hatchlock-<version>.jar and SHA256SUMS.txt from the GitHub
-# release (GitHub CLI) into <work folder>/jars/<version>, unless they are there already, and
-# checks the checksum; then runs that jar, with the Java on the PATH (25), to create the
+# release (GitHub CLI) into <work folder>/jars/<version>, unless they are there already, checks
+# that the jar is listed in SHA256SUMS.txt with the right checksum and that it has the
+# release workflow's build provenance attestation (gh attestation verify); then runs that jar, with the Java on the PATH (25), to create the
 # vaults in <version>/ next to this script, through the input path without a console (stdin),
 # and writes <version>/expected.tsv with every password the jar shows afterwards.
 # The jar runs with user.home set to a fresh folder below <work folder>, so it never sees
@@ -33,7 +34,13 @@ for version in "$@"; do
     mkdir -p "$jars"
     gh release download "v$version" --repo src-dbgr/hatchlock -p "hatchlock-$version.jar" -p SHA256SUMS.txt -D "$jars"
   fi
-  (cd "$jars" && shasum -a 256 -c SHA256SUMS.txt --ignore-missing)
+  # the jar must be listed in the release's checksums (shasum --ignore-missing alone passes
+  # if it is not) and carry the release workflow's build provenance attestation
+  grep -Eq "^[0-9a-f]{64}  hatchlock-$version\\.jar\$" "$jars/SHA256SUMS.txt" \
+    || { echo "hatchlock-$version.jar is not in the release's SHA256SUMS.txt" >&2; exit 1; }
+  (cd "$jars" && shasum -a 256 -c SHA256SUMS.txt --ignore-missing > /dev/null)
+  gh attestation verify "$jar" --repo src-dbgr/hatchlock \
+    --signer-workflow src-dbgr/hatchlock/.github/workflows/release.yml > /dev/null
 
   home="$work/home-$version"
   rm -rf "$home"

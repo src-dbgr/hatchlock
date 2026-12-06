@@ -20,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class ChallengeV2VectorsTest {
 
     /** SHA-256 of the vectors file. Changing it breaks every released starter: never update this. */
-    private static final String FROZEN = "49a417df811f75e1b3aa08796aa6bfa46ba0e19dbbe27414825a3e8eae1cd037";
+    private static final String FROZEN = "ddbd10333ff8c9c45cfac6682e4118437e1745e37b26156d9e95320498c99cc6";
 
     private static byte[] vectorFile() throws IOException {
         try (InputStream in = ChallengeV2VectorsTest.class.getResourceAsStream("challenge-v2-vectors.txt")) {

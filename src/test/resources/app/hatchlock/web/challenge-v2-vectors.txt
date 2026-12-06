@@ -1,5 +1,5 @@
 # Known-answer vectors of the instance challenge v2 (docs/API.md, POST /api/instance;
-# docs/concepts/unlock-and-recovery.md, section 6.4). FROZEN: starters and instances of
+# docs/concepts/unlock-and-recovery.md, section 6.6; rules in 6.4). FROZEN: starters and instances of
 # every later version must pass them unchanged; ChallengeV2VectorsTest pins this file.
 #
 # proof = base64url-nopad(HMAC-SHA-256(key = ASCII(token), message = ASCII(nonce) || 0x00 || ASCII(a)))

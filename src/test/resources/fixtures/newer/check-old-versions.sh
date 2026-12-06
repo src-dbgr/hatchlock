@@ -9,8 +9,8 @@
 # A <version> that is the path of a jar runs that jar instead (the build of this checkout:
 # target/hatchlock.jar after mvn package). Jars are taken from
 # <work folder>/jars/<version>/hatchlock-<version>.jar (as downloaded by
-# ../released/make-released-fixtures.sh), or downloaded there with the GitHub CLI and
-# checked against SHA256SUMS.txt. Each run uses a fresh home folder below <work folder> and a copy of
+# ../released/make-released-fixtures.sh), or downloaded there with the GitHub CLI; either way
+# checked against SHA256SUMS.txt and the release's build provenance attestation. Each run uses a fresh home folder below <work folder> and a copy of
 # the fixture; the master passphrase is piped in on stdin (the input path without a console).
 # The web start (hatch --no-browser) is stopped after 10 seconds if it is still running.
 set -euo pipefail
@@ -34,7 +34,15 @@ for version in "$@"; do
   elif [ ! -f "$jar" ]; then
     mkdir -p "$jars"
     gh release download "v$version" --repo src-dbgr/hatchlock -p "hatchlock-$version.jar" -p SHA256SUMS.txt -D "$jars"
+  fi
+  if [ "$version" != "build" ]; then
+    # the jar must be listed in the release's checksums (shasum --ignore-missing alone passes
+    # if it is not) and carry the release workflow's build provenance attestation
+    grep -Eq "^[0-9a-f]{64}  hatchlock-$version\\.jar\$" "$jars/SHA256SUMS.txt" \
+      || { echo "hatchlock-$version.jar is not in the release's SHA256SUMS.txt" >&2; exit 1; }
     (cd "$jars" && shasum -a 256 -c SHA256SUMS.txt --ignore-missing > /dev/null)
+    gh attestation verify "$jar" --repo src-dbgr/hatchlock \
+      --signer-workflow src-dbgr/hatchlock/.github/workflows/release.yml > /dev/null
   fi
   for format in 6 7; do
     for command in "${commands[@]}"; do
