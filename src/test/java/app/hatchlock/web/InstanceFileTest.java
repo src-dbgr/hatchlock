@@ -60,8 +60,9 @@ class InstanceFileTest {
             try (InstanceFile instance = InstanceFile.publish(local, folder, server.port(), server.sessionToken())) {
                 assertNotNull(instance);
                 Path file = localFile(folder);
-                assertEquals("proto=1\nport=" + server.port() + "\ntoken=" + server.sessionToken() + "\n",
-                        Files.readString(file, US_ASCII));
+                assertEquals("proto=1\nport=" + server.port() + "\ntoken=" + server.sessionToken() + "\nfolder="
+                        + java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(
+                                folder.toRealPath().toString().getBytes(UTF_8)) + "\n", Files.readString(file, US_ASCII));
                 if (POSIX) {
                     assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(file)));
                     for (Path dir = local.path(); !dir.equals(temp.resolve("home")); dir = dir.getParent()) {
@@ -431,7 +432,7 @@ class InstanceFileTest {
         HttpServer planted = answering(PLANTED_TOKEN, "\"vault\"", requests);
         String plantedFile = "port=" + planted.getAddress().getPort() + "\ntoken=" + PLANTED_TOKEN + "\n";
         try {
-            // the publish window: both folder locks held, the local lock not yet
+            // the publish window: .instance-p1.lock held, the local and the folder's lock not yet
             Lookup[] duringPublish = new Lookup[1];
             try (InstanceFile instance = InstanceFile.publish(() -> {
                 writePrivate(folder.resolve(InstanceFile.NAME), plantedFile);
@@ -440,7 +441,7 @@ class InstanceFileTest {
             }, folder, 1234, "A".repeat(43))) {
                 assertNotNull(instance);
             }
-            assertEquals(Lookup.of(Status.NO_ANSWER), duringPublish[0], "while it starts");
+            assertEquals(Lookup.of(Status.NONE), duringPublish[0], "while it starts: the folder is free, nothing is read");
 
             // the close window: the local lock is released first, the folder's locks last; a
             // crashed instance's local file is still there
@@ -467,6 +468,83 @@ class InstanceFileTest {
             }
         } finally {
             planted.stop(0);
+        }
+    }
+
+    /**
+     * A sync peer deletes {@code .instance-p1.lock} in the vault folder (deleting an open, locked
+     * file works on POSIX, and on Windows the JDK opens it with FILE_SHARE_DELETE) and plants a
+     * two-line file: the starter still never reads it, because a live instance of this version
+     * for the folder is found in the user's own local folder, under its name or under another
+     * one (a spelling of the folder that toRealPath does not unify).
+     */
+    @Test
+    void deletingTheNewInstanceLockInTheVaultFolderChangesNothing() throws Exception {
+        Path folder = folder();
+        InstanceDirectory local = local();
+        List<String> requests = new CopyOnWriteArrayList<>();
+        HttpServer planted = answering(PLANTED_TOKEN, "\"vault\"", requests);
+        String plantedFile = "port=" + planted.getAddress().getPort() + "\ntoken=" + PLANTED_TOKEN + "\n";
+        try (WebServer server = WebServer.start(new InMemoryVault(), new SecureRandom(), 600, "/web-test")) {
+            try (InstanceFile instance = InstanceFile.publish(local, folder, server.port(), server.sessionToken())) {
+                assertNotNull(instance);
+                Files.delete(folder.resolve(".instance-p1.lock"));
+                writePrivate(folder.resolve(InstanceFile.NAME), plantedFile);
+                assertEquals(server.launchUrl(), InstanceFile.find(local, folder).running().url(), "found under its name");
+                Files.createFile(folder.resolve(".instance-p1.lock")); // replaced by a fresh, unlocked file
+                assertEquals(server.launchUrl(), InstanceFile.find(local, folder).running().url(), "still");
+            }
+
+            // the same instance under another name: what a spelling the real path does not unify computes
+            String otherId = "f".repeat(64);
+            Path directory = local.create();
+            try (VaultLock folderLock = VaultLock.acquire(folder.resolve(InstanceFile.NAME));
+                 VaultLock otherLock = VaultLock.acquire(directory.resolve(otherId))) {
+                assertNotNull(folderLock);
+                assertNotNull(otherLock);
+                writePrivate(folder.resolve(InstanceFile.NAME), plantedFile);
+                assertEquals(Lookup.of(Status.NO_ANSWER), InstanceFile.find(local, folder),
+                        "a live instance without its file yet: it may be this folder's");
+
+                writePrivate(directory.resolve(otherId + ".instance"), "proto=1\nport=" + server.port() + "\ntoken="
+                        + server.sessionToken() + "\nfolder=" + InstanceFile.encodeFolder(folder) + "\n");
+                assertEquals(new Lookup(Status.RUNNING, new Running(server.launchUrl(), "vault", false)),
+                        InstanceFile.find(local, folder), "found through its folder= line");
+
+                Path elsewhere = Files.createDirectory(temp.resolve("elsewhere-vaults"));
+                writePrivate(directory.resolve(otherId + ".instance"), "proto=1\nport=" + server.port() + "\ntoken="
+                        + server.sessionToken() + "\nfolder=" + InstanceFile.encodeFolder(elsewhere) + "\n");
+                assertTrue(InstanceFile.find(local, folder).running().older(),
+                        "an instance for another folder does not hold back a version up to 1.3 of this one");
+                requests.clear();
+
+                writePrivate(directory.resolve(otherId + ".instance"), "proto=1\nport=" + server.port() + "\ntoken="
+                        + server.sessionToken() + "\n");
+                assertEquals(Lookup.of(Status.NO_ANSWER), InstanceFile.find(local, folder), "no folder= line: may be this one");
+            }
+            assertEquals(List.of(), requests, "the planted file was never used while an instance of this version ran");
+        } finally {
+            planted.stop(0);
+        }
+    }
+
+    /** The file of versions up to 1.3 is not used from a vault folder that others may write (it could be swapped while read). */
+    @Test
+    void theFileOfOldVersionsNeedsAVaultFolderOthersCannotWrite() throws Exception {
+        assumeTrue(POSIX);
+        Path folder = folder();
+        InstanceDirectory local = local();
+        String token = "O".repeat(43);
+        HttpServer old = answering(token, "\"vault\"", new CopyOnWriteArrayList<>());
+        try (VaultLock oldInstance = VaultLock.acquire(folder.resolve(InstanceFile.NAME))) {
+            assertNotNull(oldInstance);
+            writePrivate(folder.resolve(InstanceFile.NAME), "port=" + old.getAddress().getPort() + "\ntoken=" + token + "\n");
+            Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString("rwxrwxrwx"));
+            assertEquals(Lookup.of(Status.UNTRUSTED), InstanceFile.find(local, folder));
+            Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString("rwxr-xr-x"));
+            assertTrue(InstanceFile.find(local, folder).running().older());
+        } finally {
+            old.stop(0);
         }
     }
 

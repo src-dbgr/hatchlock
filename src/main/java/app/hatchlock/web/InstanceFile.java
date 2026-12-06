@@ -23,6 +23,7 @@ import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
@@ -47,6 +48,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
  *   &lt;instance folder&gt;/&lt;id&gt;.instance    proto=1
  *                                     port=53124
  *                                     token=&lt;43 base64url characters&gt;
+ *                                     folder=&lt;base64url of the vault folder's real path&gt;
  *   &lt;instance folder&gt;/&lt;id&gt;.lock        held by the running server
  *   &lt;vault folder&gt;/.instance-p1.lock    held by the running server (empty)
  *   &lt;vault folder&gt;/.instance.lock       held by the running server as well (empty)
@@ -69,9 +71,12 @@ import static java.nio.charset.StandardCharsets.UTF_8;
  * old two-line form; it never writes that file. It never reads that file while
  * {@code .instance-p1.lock} is held: then an instance of this version holds the folder, even if
  * its local file is not live (yet, or any more) or has another name (a spelling of the folder
- * that {@code toRealPath} does not unify). The vault folder may be synced, so a file there may
- * have been planted; it is used only for versions up to 1.3, which never take that lock. An
- * instance takes {@code .instance-p1.lock} first and releases it last. Either file is trusted
+ * that {@code toRealPath} does not unify). Since a sync peer can delete that lock file, the
+ * starter also scans the local folder for live instances and compares their {@code folder=}
+ * line with this folder ({@link #scan}); the local folder is the user's own. The vault folder
+ * may be synced, so a file there may have been planted; it is used only for versions up to 1.3.
+ * An instance takes {@code .instance-p1.lock} first and releases it last, and holds its local
+ * lock whenever it holds the folder's lock. Either file is trusted
  * only if it is a regular file owned by the user that nobody else can write
  * ({@link PrivateFiles#read}).
  * <p>
@@ -175,51 +180,70 @@ public final class InstanceFile implements AutoCloseable {
     }
 
     static InstanceFile publish(LocalFolder localFolder, Path folder, int port, String token) throws IOException {
-        // order: .instance-p1.lock, .instance.lock, <id>.lock; close() releases in reverse
+        // Order: .instance-p1.lock, <id>.lock, .instance.lock, then the file. close() deletes the
+        // file and releases .instance.lock, <id>.lock, .instance-p1.lock. So whenever this
+        // instance holds the folder's lock, it holds its local lock as well, and a starter that
+        // scans the local folder sees it (see find).
         VaultLock newInstanceLock = acquire(folder.resolve(NEW_INSTANCE));
-        VaultLock folderLock;
+        VaultLock localLock = null;
+        VaultLock folderLock = null;
+        IOException localFailure = null;
         try {
-            folderLock = acquire(folder.resolve(NAME));
-        } catch (IOException | RuntimeException e) {
-            newInstanceLock.close();
-            throw e;
-        }
-        try {
-            deleteStaleFileOfOldVersions(folder.resolve(NAME));
-            InstanceDirectory local = localFolder.get();
-            Path directory;
-            try {
-                directory = local.create();
-            } catch (InstanceDirectory.NotPrivateException e) {
-                throw new NotPrivateException(e.getMessage(), e);
-            }
+            InstanceDirectory local = null;
+            Path directory = null;
             String id = id(folder);
-            VaultLock localLock = acquire(directory.resolve(id));
             try {
-                deleteLeftoverTemporaryFiles(directory, id);
-                byte[] content = ("proto=" + PROTO + "\nport=" + port + "\ntoken=" + token + "\n").getBytes(US_ASCII);
-                Path file = directory.resolve(id + SUFFIX);
-                Path temporary = directory.resolve(id + "-" + UUID.randomUUID() + ".tmp");
+                local = localFolder.get();
                 try {
-                    local.files().createPrivateFile(temporary);
-                    Files.write(temporary, content, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING);
-                    Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-                } finally {
-                    Files.deleteIfExists(temporary);
+                    directory = local.create();
+                } catch (InstanceDirectory.NotPrivateException e) {
+                    throw new NotPrivateException(e.getMessage(), e);
                 }
-                return new InstanceFile(file, content, localLock, folderLock, newInstanceLock, null);
-            } catch (IOException | RuntimeException e) {
-                localLock.close();
+                localLock = acquire(directory.resolve(id));
+            } catch (NotPrivateException e) {
                 throw e;
+            } catch (AlreadyRunningException e) {
+                throw e; // another instance for this folder (under another spelling of its path)
+            } catch (IOException e) {
+                localFailure = e; // runs without the local file, but holds the folder
             }
-        } catch (NotPrivateException | RuntimeException e) {
-            folderLock.close();
+            folderLock = acquire(folder.resolve(NAME));
+            deleteStaleFileOfOldVersions(folder.resolve(NAME));
+            if (localLock == null) {
+                return new InstanceFile(null, null, null, folderLock, newInstanceLock, localFailure);
+            }
+            deleteLeftoverTemporaryFiles(directory, id);
+            byte[] content = ("proto=" + PROTO + "\nport=" + port + "\ntoken=" + token + "\nfolder="
+                    + encodeFolder(folder) + "\n").getBytes(US_ASCII);
+            Path file = directory.resolve(id + SUFFIX);
+            Path temporary = directory.resolve(id + "-" + UUID.randomUUID() + ".tmp");
+            try {
+                local.files().createPrivateFile(temporary);
+                Files.write(temporary, content, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING);
+                Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (IOException e) {
+                // a live local lock without a file would hold back the fallback of every starter
+                localLock.close();
+                return new InstanceFile(null, null, null, folderLock, newInstanceLock, e);
+            } finally {
+                Files.deleteIfExists(temporary);
+            }
+            return new InstanceFile(file, content, localLock, folderLock, newInstanceLock, null);
+        } catch (IOException | RuntimeException e) {
+            if (folderLock != null) {
+                folderLock.close();
+            }
+            if (localLock != null) {
+                localLock.close();
+            }
             newInstanceLock.close();
             throw e;
-        } catch (IOException e) {
-            // only the local file is missing: keep the folder, so that no second instance starts for it
-            return new InstanceFile(null, null, null, folderLock, newInstanceLock, e);
         }
+    }
+
+    /** The vault folder's real path in the {@code folder=} line: base64url of its UTF-8 bytes. */
+    static String encodeFolder(Path folder) throws IOException {
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(folder.toRealPath().toString().getBytes(UTF_8));
     }
 
     /**
@@ -331,26 +355,112 @@ public final class InstanceFile implements AutoCloseable {
     }
 
     static Lookup find(InstanceDirectory local, Path folder) {
-        if (!VaultLock.isHeld(folder.resolve(NAME))) {
-            return Lookup.of(Status.NONE); // no instance (or it crashed): whatever is on its port is not ours
-        }
+        // Signs of an instance of this version first, then the folder's lock: an instance holds
+        // its local lock whenever it holds the folder's lock, and takes .instance-p1.lock before
+        // both and releases it after both. Neither sign depends on the vault folder alone (a
+        // sync peer can delete a lock file there): the local folder is the user's own.
+        boolean newInstanceLockHeld = VaultLock.isHeld(folder.resolve(NEW_INSTANCE));
+        Optional<Path> directory;
+        String id;
+        Scan scan;
         try {
-            Optional<Path> directory = local.existing();
-            if (directory.isPresent()) {
-                String id = id(folder);
-                if (VaultLock.isHeld(directory.get().resolve(id))) {
-                    return fromLocalFile(local.files(), directory.get().resolve(id + SUFFIX));
-                }
-            }
+            directory = local.existing();
+            id = id(folder);
+            scan = directory.isPresent() ? scan(local.files(), directory.get(), id, folder) : Scan.NOTHING;
         } catch (IOException e) {
             return Lookup.of(Status.UNTRUSTED); // not private, or unreadable: never fall back to the folder's file
         }
-        if (VaultLock.isHeld(folder.resolve(NEW_INSTANCE))) {
-            // an instance of this version is starting, stopping, or uses another spelling of the
-            // folder: the vault folder's file is not its, whatever it says
+        if (!VaultLock.isHeld(folder.resolve(NAME))) {
+            return Lookup.of(Status.NONE); // no instance (or it crashed): whatever is on its port is not ours
+        }
+        if (directory.isPresent() && VaultLock.isHeld(directory.get().resolve(id))) {
+            return fromLocalFile(local.files(), directory.get().resolve(id + SUFFIX));
+        }
+        if (scan.match().isPresent()) {
+            return fromLocalFile(local.files(), scan.match().get()); // another spelling of this folder
+        }
+        if (newInstanceLockHeld || scan.unknown()) {
+            // an instance of this version is starting, stopping, or cannot be told apart: the
+            // vault folder's file is not its, whatever it says
             return Lookup.of(Status.NO_ANSWER);
         }
-        return fromFileOfOldVersions(local.files(), folder.resolve(NAME));
+        if (!local.files().isSafeVaultFolder(folder)) {
+            return Lookup.of(Status.UNTRUSTED); // others may replace the file there at any moment
+        }
+        PrivateFiles.Contents contents = local.files().read(folder.resolve(NAME));
+        // Still a version up to 1.3? An instance of this version may have started, or the old
+        // one stopped, while the file was read.
+        try {
+            if (!VaultLock.isHeld(folder.resolve(NAME)) || VaultLock.isHeld(folder.resolve(NEW_INSTANCE))
+                    || directory.isPresent() && (VaultLock.isHeld(directory.get().resolve(id))
+                    || !scan(local.files(), directory.get(), id, folder).isEmpty())) {
+                return Lookup.of(Status.NO_ANSWER);
+            }
+        } catch (IOException e) {
+            return Lookup.of(Status.UNTRUSTED);
+        }
+        if (contents.untrusted()) {
+            return Lookup.of(Status.UNTRUSTED);
+        }
+        return contents.text().flatMap(InstanceFile::readOldFormat)
+                .map(address -> challenged(address, true))
+                .orElse(Lookup.of(Status.NO_ANSWER));
+    }
+
+    /**
+     * Live instances of this version in the local folder (their {@code <id>.lock} is held) that
+     * serve this vault folder under another name: {@code match} is the file of one whose
+     * {@code folder=} line names this folder ({@link Files#isSameFile}); {@code unknown} is set
+     * if a live instance cannot be told apart (no file yet or any more, a file without a readable
+     * {@code folder=} line, a folder that cannot be compared): it may be this folder's.
+     */
+    record Scan(Optional<Path> match, boolean unknown) {
+        static final Scan NOTHING = new Scan(Optional.empty(), false);
+
+        boolean isEmpty() {
+            return match.isEmpty() && !unknown;
+        }
+    }
+
+    private static final Pattern ID = Pattern.compile("[0-9a-f]{64}");
+
+    static Scan scan(PrivateFiles files, Path directory, String ownId, Path folder) throws IOException {
+        Optional<Path> match = Optional.empty();
+        boolean unknown = false;
+        try (DirectoryStream<Path> locks = Files.newDirectoryStream(directory, "*.lock")) {
+            for (Path lock : locks) {
+                String name = lock.getFileName().toString();
+                String id = name.substring(0, name.length() - ".lock".length());
+                if (!ID.matcher(id).matches() || id.equals(ownId) || !VaultLock.isHeld(directory.resolve(id))) {
+                    continue; // not an instance lock, this folder's own (checked by the caller), or stale
+                }
+                Path file = directory.resolve(id + SUFFIX);
+                Optional<Path> served = files.read(file).text().flatMap(InstanceFile::fields)
+                        .map(fields -> fields.get("folder")).flatMap(InstanceFile::decodeFolder);
+                if (served.isEmpty()) {
+                    unknown = true;
+                    continue;
+                }
+                try {
+                    if (Files.isSameFile(served.get(), folder)) {
+                        match = Optional.of(file);
+                    }
+                } catch (IOException | SecurityException e) {
+                    if (Files.exists(served.get())) {
+                        unknown = true; // cannot compare: it may be this folder
+                    }
+                }
+            }
+        }
+        return new Scan(match, unknown);
+    }
+
+    private static Optional<Path> decodeFolder(String value) {
+        try {
+            return Optional.of(Path.of(new String(Base64.getUrlDecoder().decode(value), UTF_8)));
+        } catch (IllegalArgumentException e) {
+            return Optional.empty(); // also an invalid path
+        }
     }
 
     private static Lookup fromLocalFile(PrivateFiles files, Path file) {
@@ -367,16 +477,6 @@ public final class InstanceFile implements AutoCloseable {
         }
         return address(fields.get().get("port"), fields.get().get("token"))
                 .map(address -> challenged(address, false))
-                .orElse(Lookup.of(Status.NO_ANSWER));
-    }
-
-    private static Lookup fromFileOfOldVersions(PrivateFiles files, Path file) {
-        PrivateFiles.Contents contents = files.read(file);
-        if (contents.untrusted()) {
-            return Lookup.of(Status.UNTRUSTED);
-        }
-        return contents.text().flatMap(InstanceFile::readOldFormat)
-                .map(address -> challenged(address, true))
                 .orElse(Lookup.of(Status.NO_ANSWER));
     }
 
@@ -407,12 +507,12 @@ public final class InstanceFile implements AutoCloseable {
             // a leftover file is stale (its lock is free) and gets replaced by the next start
         } finally {
             try {
-                if (localLock != null) {
-                    localLock.close();
-                }
+                folderLock.close();
             } finally {
                 try {
-                    folderLock.close();
+                    if (localLock != null) {
+                        localLock.close();
+                    }
                 } finally {
                     newInstanceLock.close();
                 }

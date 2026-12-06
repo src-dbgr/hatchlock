@@ -153,6 +153,97 @@ class InstanceDirectoryTest {
         assertEquals(local.path(), local.create());
     }
 
+    /**
+     * Debian, Ubuntu and Fedora give each user a private group of the same name and the umask 002,
+     * so {@code ~/.local} is often 775: group write is accepted for such a group only; write by
+     * others never.
+     */
+    @Test
+    void groupWriteIsAcceptedForTheUsersPrivateGroupOnly() {
+        assertTrue(PrivateFiles.Posix.nobodyElseMayWrite(attributes("alice", "alice", "rwxrwxr-x")), "umask 002");
+        assertFalse(PrivateFiles.Posix.nobodyElseMayWrite(attributes("alice", "staff", "rwxrwxr-x")), "a shared group");
+        assertTrue(PrivateFiles.Posix.nobodyElseMayWrite(attributes("alice", "staff", "rwxr-xr-x")), "umask 022");
+        assertFalse(PrivateFiles.Posix.nobodyElseMayWrite(attributes("alice", "alice", "rwxrwxrwx")), "others may write");
+        assertFalse(PrivateFiles.Posix.nobodyElseMayWrite(attributes("alice", "alice", "rwxr-x-w-")), "others may write");
+    }
+
+    /** The same on disk: a 775 folder on the way, as umask 002 creates it. */
+    @Test
+    void aUmask002FolderOnTheWay() throws Exception {
+        assumeTrue(POSIX);
+        Path home = Files.createDirectory(temp.resolve("home"));
+        Files.createDirectories(home.resolve(".local/state"));
+        Files.setPosixFilePermissions(home.resolve(".local"), PosixFilePermissions.fromString("rwxrwxr-x"));
+        Files.setPosixFilePermissions(home.resolve(".local/state"), PosixFilePermissions.fromString("rwxrwxr-x"));
+        var attributes = Files.readAttributes(home.resolve(".local"), java.nio.file.attribute.PosixFileAttributes.class);
+        boolean privateGroup = attributes.group().getName().equals(attributes.owner().getName());
+        InstanceDirectory local = new InstanceDirectory(home, List.of(".local", "state", "hatchlock", "instances"),
+                PrivateFiles.forCurrentUser());
+        if (privateGroup) {
+            assertEquals(local.path(), local.create(), "the user's private group may write");
+            assertEquals("rwx------", PosixFilePermissions.toString(Files.getPosixFilePermissions(local.path())),
+                    "instances itself stays owner-only");
+        } else {
+            assertThrows(InstanceDirectory.NotPrivateException.class, local::create,
+                    "group " + attributes.group().getName() + " is shared: refused");
+        }
+    }
+
+    private static java.nio.file.attribute.PosixFileAttributes attributes(String owner, String group, String mode) {
+        java.nio.file.attribute.UserPrincipal ownerPrincipal = () -> owner;
+        java.nio.file.attribute.GroupPrincipal groupPrincipal = () -> group;
+        return new java.nio.file.attribute.PosixFileAttributes() {
+            public java.nio.file.attribute.UserPrincipal owner() { return ownerPrincipal; }
+            public java.nio.file.attribute.GroupPrincipal group() { return groupPrincipal; }
+            public java.util.Set<java.nio.file.attribute.PosixFilePermission> permissions() {
+                return PosixFilePermissions.fromString(mode);
+            }
+            public java.nio.file.attribute.FileTime lastModifiedTime() { return null; }
+            public java.nio.file.attribute.FileTime lastAccessTime() { return null; }
+            public java.nio.file.attribute.FileTime creationTime() { return null; }
+            public boolean isRegularFile() { return false; }
+            public boolean isDirectory() { return true; }
+            public boolean isSymbolicLink() { return false; }
+            public boolean isOther() { return false; }
+            public long size() { return 0; }
+            public Object fileKey() { return null; }
+        };
+    }
+
+    /**
+     * An elevated run of the same user creates instances owned by Administrators; a later normal
+     * run accepts it and applies its protected DACL again (instead of refusing it for good).
+     */
+    @Test
+    @EnabledOnOs(OS.WINDOWS)
+    void onWindowsAFolderAnElevatedRunCreatedIsAccepted() throws Exception {
+        Path base = Files.createDirectory(temp.resolve("Local"));
+        PrivateFiles files = PrivateFiles.forCurrentUser();
+        InstanceDirectory local = new InstanceDirectory(base, List.of("Hatchlock", "instances"), files);
+        Path folder = local.create();
+        Path file = folder.resolve("x.instance");
+        files.createPrivateFile(file);
+        Files.writeString(file, "proto=1\n");
+        UserPrincipal administrators = folder.getFileSystem().getUserPrincipalLookupService().lookupPrincipalByName("Administrators");
+        try {
+            Files.setOwner(folder, administrators);
+            Files.setOwner(file, administrators);
+        } catch (java.io.IOException e) {
+            org.junit.jupiter.api.Assumptions.abort("cannot assign Administrators as owner here: " + e.getMessage());
+        }
+        var view = Files.getFileAttributeView(folder, java.nio.file.attribute.AclFileAttributeView.class);
+        var acl = new java.util.ArrayList<>(view.getAcl());
+        acl.add(java.nio.file.attribute.AclEntry.newBuilder().setType(java.nio.file.attribute.AclEntryType.ALLOW)
+                .setPrincipal(administrators)
+                .setPermissions(java.util.EnumSet.allOf(java.nio.file.attribute.AclEntryPermission.class)).build());
+        view.setAcl(acl);
+        assertTrue(files.isPrivateFolder(folder, true), "owned by Administrators");
+        assertTrue(files.isRestricted(folder), "an entry for Administrators");
+        assertEquals(Optional.of(folder), local.existing());
+        assertTrue(files.isTrustworthyFile(file), "a file owned by Administrators");
+        assertEquals(folder, local.create(), "a normal run applies its DACL again");
+    }
+
     /** Folders above "instances" may belong to root (here played by the user): root is no attacker. */
     @Test
     void rootMayOwnTheFoldersAboveButNotInstances() throws Exception {

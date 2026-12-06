@@ -30,7 +30,8 @@ import static java.nio.charset.StandardCharsets.US_ASCII;
  */
 abstract class PrivateFiles {
 
-    static final int MAX_SIZE = 1024;
+    /** Room for the {@code folder=} line of a long path. */
+    static final int MAX_SIZE = 4096;
 
     /** For the current user on this system. */
     static PrivateFiles forCurrentUser() throws IOException {
@@ -61,6 +62,13 @@ abstract class PrivateFiles {
      * and macOS must not be writable by group or others.
      */
     abstract boolean isPrivateFolder(Path folder, boolean own) throws IOException;
+
+    /**
+     * Whether a vault folder may hold the file of versions up to 1.3 that a starter reads: on
+     * Linux and macOS nobody but the user (and a private group, as above) may write it, so the
+     * file cannot be swapped while it is read. Windows: the file's own owner and ACL decide.
+     */
+    abstract boolean isSafeVaultFolder(Path folder);
 
     /** Whether the app's own folder is owner-only: mode 700, or (Windows) a DACL for nobody else. */
     abstract boolean isRestricted(Path folder) throws IOException;
@@ -100,13 +108,16 @@ abstract class PrivateFiles {
             }
             ByteBuffer buffer = ByteBuffer.allocate(MAX_SIZE + 1);
             Set<OpenOption> options = Set.of(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS);
+            long openSize;
             try (SeekableByteChannel channel = Files.newByteChannel(file, options)) {
                 while (buffer.hasRemaining() && channel.read(buffer) >= 0) {
                     // until the end or one byte beyond the limit
                 }
+                openSize = channel.size(); // the file that was read, not whatever the path names now
             }
             BasicFileAttributes after = Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-            if (buffer.position() > MAX_SIZE || !sameFile(before, after)) {
+            if (buffer.position() > MAX_SIZE || openSize != buffer.position() || openSize != before.size()
+                    || !sameFile(before, after)) {
                 return Contents.UNTRUSTED;
             }
             // The token is kept as a String (it is one in the server as well); the bytes need no wiping.
@@ -131,9 +142,6 @@ abstract class PrivateFiles {
     static final class Posix extends PrivateFiles {
         private static final Set<PosixFilePermission> OWNER_ONLY_FOLDER = PosixFilePermissions.fromString("rwx------");
         private static final Set<PosixFilePermission> OWNER_ONLY_FILE = PosixFilePermissions.fromString("rw-------");
-        private static final Set<PosixFilePermission> WRITE_BY_OTHERS =
-                Set.of(PosixFilePermission.GROUP_WRITE, PosixFilePermission.OTHERS_WRITE);
-
         private final UserPrincipal user;
         private final UserPrincipal root;
 
@@ -145,7 +153,16 @@ abstract class PrivateFiles {
 
         @Override
         boolean isSafeBase(Path base) throws IOException {
-            return Files.getPosixFilePermissions(base).stream().noneMatch(WRITE_BY_OTHERS::contains);
+            return nobodyElseMayWrite(Files.readAttributes(base, PosixFileAttributes.class));
+        }
+
+        @Override
+        boolean isSafeVaultFolder(Path folder) {
+            try {
+                return nobodyElseMayWrite(Files.readAttributes(folder, PosixFileAttributes.class));
+            } catch (IOException | RuntimeException e) {
+                return false;
+            }
         }
 
         @Override
@@ -157,8 +174,24 @@ abstract class PrivateFiles {
             if (own) {
                 return attributes.owner().equals(user); // its mode is restricted by the caller
             }
-            return (attributes.owner().equals(user) || attributes.owner().equals(root))
-                    && attributes.permissions().stream().noneMatch(WRITE_BY_OTHERS::contains);
+            return (attributes.owner().equals(user) || attributes.owner().equals(root)) && nobodyElseMayWrite(attributes);
+        }
+
+        /**
+         * Others may never write. The group may only if it is the owner's private group: many
+         * Linux systems (Debian, Ubuntu, Fedora) give each user a group of the same name and the
+         * umask 002, so {@code ~/.local} is often {@code 775}. "Private" is decided as the JDK
+         * can see it: the group has the owner's name (the user-private-group convention; such a
+         * group has no other members unless an administrator added them, and administrators are
+         * out of scope).
+         */
+        static boolean nobodyElseMayWrite(PosixFileAttributes attributes) {
+            Set<PosixFilePermission> permissions = attributes.permissions();
+            if (permissions.contains(PosixFilePermission.OTHERS_WRITE)) {
+                return false;
+            }
+            return !permissions.contains(PosixFilePermission.GROUP_WRITE)
+                    || attributes.group().getName().equals(attributes.owner().getName());
         }
 
         @Override
@@ -204,8 +237,20 @@ abstract class PrivateFiles {
             this.defaultOwner = defaultOwner.clone();
         }
 
-        private boolean isUserOrDefaultOwner(byte[] sid) {
-            return Arrays.equals(sid, user) || Arrays.equals(sid, defaultOwner);
+        /**
+         * The owners accepted for the app's own folder and files: the user, the owner this
+         * process gives its files, and Administrators, which an elevated run of the same user
+         * gives them (a later normal run must not refuse them for good; other administrators are
+         * out of scope). A user who is not an administrator cannot assign Administrators.
+         */
+        private boolean isOwnOwner(byte[] sid) {
+            return Arrays.equals(sid, user) || Arrays.equals(sid, defaultOwner)
+                    || Arrays.equals(sid, WindowsSecurity.ADMINISTRATORS);
+        }
+
+        /** Who may have access to the app's own folder (strict check). */
+        private List<byte[]> trustedForOwnFolder() {
+            return List.of(user, defaultOwner, WindowsSecurity.ADMINISTRATORS);
         }
 
         /** Who gets access to the app's own folder and files: the user and the default owner. */
@@ -219,6 +264,11 @@ abstract class PrivateFiles {
         }
 
         @Override
+        boolean isSafeVaultFolder(Path folder) {
+            return true; // the file's owner and ACL are checked, and Windows locks it while it is open
+        }
+
+        @Override
         boolean isPrivateFolder(Path folder, boolean own) throws IOException {
             // a junction is neither a link nor a folder for the JDK ("other"): refused as well
             BasicFileAttributes basic = Files.readAttributes(folder, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
@@ -226,13 +276,12 @@ abstract class PrivateFiles {
                 return false;
             }
             byte[] owner = WindowsSecurity.read(folder).owner();
-            return own ? isUserOrDefaultOwner(owner) : WindowsSecurity.isUserSystemOrAdministrators(owner, user)
-                    || isUserOrDefaultOwner(owner);
+            return own ? isOwnOwner(owner) : WindowsSecurity.isUserSystemOrAdministrators(owner, user) || isOwnOwner(owner);
         }
 
         @Override
         boolean isRestricted(Path folder) throws IOException {
-            return WindowsSecurity.onlyTrustedHaveAccess(WindowsSecurity.read(folder), owners());
+            return WindowsSecurity.onlyTrustedHaveAccess(WindowsSecurity.read(folder), trustedForOwnFolder());
         }
 
         @Override
@@ -247,9 +296,22 @@ abstract class PrivateFiles {
          */
         @Override
         void restrict(Path folder) throws IOException {
+            // SetNamedSecurityInfoW follows reparse points: make sure it is still a real folder
+            // right before and after (a swap in between is the user's own folder at work; an
+            // error while pushing the inherited entries to the files in it ends the start like
+            // any other failure to write the instance file)
+            requireRealFolder(folder);
             WindowsSecurity.setPrivate(folder, true, owners());
+            requireRealFolder(folder);
             if (!isRestricted(folder)) {
                 throw new IOException("could not make " + folder + " private");
+            }
+        }
+
+        private static void requireRealFolder(Path folder) throws IOException {
+            BasicFileAttributes basic = Files.readAttributes(folder, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            if (!basic.isDirectory() || basic.isOther() || basic.isSymbolicLink()) {
+                throw new IOException(folder + " is not a real folder");
             }
         }
 
@@ -264,15 +326,14 @@ abstract class PrivateFiles {
         }
 
         /**
-         * The owner must be the user, or the owner this process gives its own files (Administrators
-         * for an elevated administrator). A user who is not an administrator cannot assign
-         * Administrators, nor anybody else, without {@code SeRestorePrivilege}, so planting stays
-         * impossible.
+         * The owner must be the user, the owner this process gives its own files, or
+         * Administrators ({@link #isOwnOwner}). A user who is not an administrator cannot assign
+         * any other owner without {@code SeRestorePrivilege}, so planting stays impossible.
          */
         @Override
         boolean isPrivateRegularFile(Path file) throws IOException {
             WindowsSecurity.Descriptor descriptor = WindowsSecurity.read(file);
-            return isUserOrDefaultOwner(descriptor.owner()) && WindowsSecurity.onlyTrustedMayWrite(descriptor, user);
+            return isOwnOwner(descriptor.owner()) && WindowsSecurity.onlyTrustedMayWrite(descriptor, user);
         }
     }
 }

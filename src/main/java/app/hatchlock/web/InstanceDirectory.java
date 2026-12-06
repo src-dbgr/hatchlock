@@ -30,7 +30,8 @@ import java.util.Optional;
  * not start. This also refuses a dotfiles setup that links {@code ~/.local/state} into a synced
  * folder. On Linux and macOS every folder below the home folder is checked, on Windows the
  * folders below {@code %LOCALAPPDATA%}. On Linux and macOS the home folder and every folder
- * above {@code instances} must not be writable by group or others, and may belong to root as
+ * above {@code instances} must not be writable by others, nor by a group other than the user's
+ * private group ({@link PrivateFiles.Posix#nobodyElseMayWrite}), and may belong to root as
  * well as to the user; on Windows those above it may belong to SYSTEM or Administrators (the
  * installer creates {@code Hatchlock}). The last folder, {@code instances}, must belong to the
  * user and is made owner-only again at every start of the web app (Windows: a protected DACL
