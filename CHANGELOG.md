@@ -1,5 +1,16 @@
 # Changelog
 
+## [2.0.0](https://github.com/src-dbgr/hatchlock/compare/v1.5.0...v2.0.0) (2026-12-06)
+
+
+### ⚠ BREAKING CHANGES
+
+* The first unlock with 2.0 (in the app, or `hatch` in a terminal) updates a vault to format 6, after saving and checking a copy in `backups/`; no password changes. Versions 1.x cannot open an updated vault, so update Hatchlock on every computer that uses it (1.5 shows that a newer version is needed; 1.0 to 1.4 do not start on it). Every vault now has a recovery code: write it down in the one-time step after the update; *Forgot your master passphrase?* and `hatch recover` use it. Scripts without a terminal can read but not write a vault until it was opened once in the app or in a terminal, and stop with exit code 5 if the vault has no recovery code 14 days after the update. The key-file endpoints are replaced by `PUT /api/vault/master`.
+
+### Features
+
+* store vaults in format 6 with key slots and a mandatory recovery code ([e892e0c](https://github.com/src-dbgr/hatchlock/commit/e892e0c3ac1f45c993847008ee94a756f9b8dcf8))
+
 ## [1.5.0](https://github.com/src-dbgr/hatchlock/compare/v1.4.0...v1.5.0) (2026-12-06)
 
 
