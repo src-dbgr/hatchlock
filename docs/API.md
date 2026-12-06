@@ -59,20 +59,22 @@ frontend (static files) and this JSON API under `/api`.
   HTML, `eval` or external resources (no CDN, no web fonts from elsewhere).
 - **Auto-lock.** After `idleLockSeconds` (default 300) without API requests the
   vault locks itself. Entry endpoints then answer `423`. Every authenticated
-  request counts as activity, including `POST /api/ping`, which the frontend
-  sends (at most once a minute) while the user scrolls, types or moves the
-  mouse in the tab. Idle time counts on the wall clock as well, so time asleep
-  counts.
+  request except `GET /api/state` counts as activity, including
+  `POST /api/ping`, which the frontend sends (at most once a minute) while the
+  user scrolls, types or moves the mouse in the tab. (The frontend asks for the
+  state when the tab comes back; that must not restart the idle time.) Idle
+  time counts on the wall clock as well, so time asleep counts.
 - **Lock on wake.** The server observes the wall clock once a second and at the
   start of every authenticated request; if it moved by more than 30 s (either
   way) since the last observation, the computer slept or the clock was set,
   and the vault locks before the request is handled. The frontend asks for
-  `GET /api/state` when its tab becomes visible again (`visibilitychange`) or
-  is restored from the back/forward cache (`pageshow`), and shows the lock
-  screen if the vault is locked.
-- **One instance per vault directory.** The running server holds an
-  operating-system lock on `<vault directory>/.instance.lock` for its whole
-  life (the file stays empty). Its port and session token go into the
+  `GET /api/state` when its tab becomes visible again (`visibilitychange`), is
+  restored from the back/forward cache (`pageshow`) or its window gets the
+  focus (`focus`), and shows the lock screen if the vault is locked.
+- **One instance per vault directory.** The running server holds
+  operating-system locks on `<vault directory>/.instance-p1.lock` and
+  `<vault directory>/.instance.lock` for its whole life (the files stay
+  empty). Its port and session token go into the
   per-user, local instance folder, never into the vault directory (which may
   be synced): `~/.local/state/hatchlock/instances/` on Linux,
   `~/Library/Application Support/Hatchlock/instances/` on macOS,
@@ -95,8 +97,9 @@ frontend (static files) and this JSON API under `/api`.
   1. the lock of `.instance.lock` is held (after a crash the OS has released
      it: whatever listens on the old port now gets nothing),
   2. it finds a file: the local file if its `<id>.lock` is held; only if there
-     is no such live file, `<vault directory>/.instance` of versions up to 1.3,
-     in its old two-line form `port=<port>` / `token=<token>`,
+     is no such live file and `.instance-p1.lock` is free (no instance of this
+     version holds the folder), `<vault directory>/.instance` of versions up to
+     1.3, in its old two-line form `port=<port>` / `token=<token>`,
   3. that file is a regular file (not a symbolic link) owned by the current
      user that nobody else can write: on Linux and macOS mode `600`; on Windows
      owner and ACL as in DESIGN.md 9.4 (fails closed). Otherwise the start ends
@@ -212,6 +215,7 @@ activity for the auto-lock.
   "vault": { "name": "vault" },
   "version": "1.1.0" }
 ```
+- Does not count as activity for the auto-lock (see "Auto-lock").
 - `version`: the version of the running app (`hatch --version`), or `null` for
   a build without one (e.g. compiled by an IDE without Maven resource
   filtering); the frontend then shows "development build". Only sent with the

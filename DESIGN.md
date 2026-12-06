@@ -583,17 +583,25 @@ device and every person sharing the folder.
 The files are named `<id>.instance` and `<id>.lock`, where `<id>` is the hex
 SHA-256 of the UTF-8 bytes of the vault folder's real path
 (`Path.toRealPath()`, links resolved). A folder that has several spellings
-that the real path does not unify (hard links, bind mounts, `subst` drives)
-gets several names; two starts then do not find each other's file, meet at the
-folder's `.instance.lock`, and the second reports the folder in use. That
-fails safe. Each missing folder below the home folder (Windows: below
-`%LOCALAPPDATA%`) is created owner-only, with mode `700` given at creation
-rather than left to the umask (Windows: an owner-only ACL); `instances` is made
-owner-only again if it is not. An existing folder on the way that is a symbolic
-link or a junction, or that belongs to another user (on Windows: anyone but the
-user, SYSTEM and Administrators), is refused, and web mode does not start
-("The folder … is not private"). This also refuses a dotfiles setup that links
-`~/.local/state` into a synced folder.
+that the real path does not unify (hard links, bind mounts, `subst` drives,
+a mapped drive and its UNC path) gets several names; two starts then do not
+find each other's file, meet at the folder's locks, and the second reports the
+folder in use. That fails safe. Each missing folder below the home folder
+(Windows: below `%LOCALAPPDATA%`) is created owner-only, with mode `700` given
+at creation rather than left to the umask (Windows: an owner-only ACL). An
+existing folder on the way that is a symbolic link or a junction is refused,
+and so is one that belongs to anybody but the user, root or (Windows) SYSTEM
+and Administrators, or that (Linux, macOS) group or others may write, the home
+folder included; web mode then does not start ("The folder … is not
+private"). This also refuses a dotfiles setup that links `~/.local/state` into
+a synced folder. The last folder, `instances`, must belong to the user and is
+made owner-only again at every start: mode `700`, or on Windows a protected
+DACL (nothing inherited from above, now or later) with full access for the
+user (and the owner the process gives its files, Administrators for an
+elevated administrator) that every new file in it inherits, so a token file is
+private from its first moment. A starter changes nothing and refuses an
+`instances` folder that is not owner-only; on Windows every entry counts there,
+also those that only apply to new files, and reading counts too.
 
 The file holds `key=value` lines:
 
@@ -604,30 +612,48 @@ token=<43 base64url characters>
 ```
 
 `proto` names the hand-off protocol (`1`: the app listens on `127.0.0.1` only,
-the challenge below). It is written owner-only (`600`; on Windows an
-owner-only ACL), atomically, and deleted when the app stops (compared and
+the challenge below). It is written owner-only (`600`; on Windows a protected
+owner-only DACL), atomically, and deleted when the app stops (compared and
 deleted while the locks are still held, so it never deletes a newer instance's
-file). The instance also holds the lock of `<id>.lock` for its whole life. A
-local file whose lock is free is stale (a crash) and ignored, even if the
-folder's lock is held, for example by a version up to 1.3 started afterwards.
+file). Temporary files a crash left while writing it are deleted at the next
+start. The instance holds three locks for its whole life, taken in this order
+and released in the reverse one: `<vault folder>/.instance-p1.lock`,
+`<vault folder>/.instance.lock` and `<id>.lock`. Each is taken with a few short
+retries, because a starter that looks at a lock takes a free one for a moment.
+Lock files are empty and never deleted (section 9.4 above). A local file whose
+lock is free is stale (a crash) and ignored, even if the folder's lock is held,
+for example by a version up to 1.3 started afterwards. If only the local file
+cannot be written, the instance keeps the folder's locks (no second instance
+starts for the folder) and says that a second start will not find it.
 
 A second start in web mode does nothing unless the folder's lock is held. It
 then reads the local file if its lock is held. Only if there is no live local
-file does it read `<vault folder>/.instance`, the file of versions up to 1.3,
-and only in its old two-line form (`port=…`, `token=…`); it never writes that
-file, and a new instance deletes a stale one when it takes the folder. It
-trusts either file only if it is a regular file, not a symbolic link, at most
-1 KiB, owned by the user, and writable by nobody else: on Linux and macOS mode
-`600`; on Windows the owner is the user (or SYSTEM or Administrators, which a
-user who is not an administrator cannot assign) and no entry of its ACL grants
-any right beyond reading to anyone but the user, SYSTEM and Administrators.
+file, and `.instance-p1.lock` is free, does it read `<vault folder>/.instance`,
+the file of versions up to 1.3, and only in its old two-line form (`port=…`,
+`token=…`); it never writes that file. While `.instance-p1.lock` is held, an
+instance of this version holds the folder, even when its local file is not
+live (it is starting or stopping) or has another name (another spelling of the
+folder), and the folder's file is never read: in a synced folder it may have
+been planted, and on Windows the user's own sync client writes it with the
+user as owner. A new instance deletes a stale `.instance` when it takes the
+folder; if the folder is synced, the sync client deletes it on the other
+devices too, where it is just as dead (its token belongs to a process of this
+device). A starter trusts either file only if it is a regular file, opened
+without following links, at most 1 KiB, owned by the user, and writable by
+nobody else, and if it is still the same file (file key, times, size) after
+reading: on Linux and macOS mode `600`; on Windows the owner is the user or
+the owner this process gives its own files (Administrators for an elevated
+administrator; a user who is not an administrator cannot assign it, nor
+anybody else) and no entry of its ACL grants any right beyond reading to anyone
+but the user, SYSTEM and Administrators.
 The ACL is read with the Windows API (`GetNamedSecurityInfoW`), not through the
 JDK's ACL view, which drops generic rights and entry types it does not know;
 entries that only apply to children (`INHERIT_ONLY`) and deny entries are
 skipped, any other entry type than a plain allow entry is a refusal, and every
 right except reading counts as write, generic and unknown bits included. The
-check fails closed. An untrustworthy file ends the start with "Hatchlock is
-running but cannot be reached safely". Without these checks, someone who can
+check fails closed; any failure of the native call counts as untrustworthy. An
+untrustworthy file ends the start with "Hatchlock is running but cannot be
+reached safely". Without these checks, someone who can
 write the vault folder could plant a file with their own port and token and
 have a lookalike page opened.
 
@@ -1071,22 +1097,29 @@ the Java backend on `127.0.0.1`. docs/API.md specifies the API.
 while the computer sleeps on macOS and Linux, so an idle lock measured on it
 alone would not count time asleep. The server therefore measures idle time as
 the larger of the monotonic and the wall-clock time since the last request,
-and it observes the wall clock (`System.currentTimeMillis()`) once a second and
-at the start of every authenticated request. If two observations are more than
-30 s apart, or the clock went back by more than that, the process was not
-running in between (the computer slept, the process was stopped) or the clock
-was set: the vault locks. The first request after waking therefore finds it
-locked; it cannot overtake the next tick. The threshold is far above one
-second because the maintenance thread may be delayed without any sleep (memory
-pressure, a busy machine); a test runs Argon2id with the work of a default
-unlock while observing the gaps (the maintenance thread never waits for the
-vault unless it locks it). A false alarm costs one unlock.
-The frontend asks for `GET /api/state` when its tab becomes visible again or is
-restored from the back/forward cache, so it shows the lock screen at once.
-Limits: the vault locks on wake, not before sleep, so its keys stay in memory
-while the computer sleeps (on disk during hibernation, protected only by
-full-disk encryption). A locked screen without sleep is not noticed; the idle
-lock covers it.
+and it observes the wall clock (`System.currentTimeMillis()`) once a second, on
+a thread of its own that never waits for the vault, and at the start of every
+authenticated request. If two observations are more than 30 s apart, or the
+clock went back by more than that, the process was not running in between
+(the computer slept, the process was stopped) or the clock was set: the vault
+locks. The lock itself is left to a request or the maintenance thread; a
+request that comes while a jump's lock is pending waits until the vault is
+locked, so the first request after waking finds it locked and cannot overtake
+the next tick. The idle check, which may wait for the vault while a long unlock
+runs, looks at the idle time again afterwards, so it never locks a vault that
+was just unlocked. The threshold is far above one second because the observer
+may be delayed without any sleep (memory pressure, a busy machine); a test runs
+Argon2id with the work of a default unlock while observing the gaps. A false
+alarm costs one unlock. The frontend asks for `GET /api/state` when its tab
+becomes visible again, is restored from the back/forward cache, or its window
+gets the focus again, so it shows the lock screen at once; that request does
+not count as activity. Limits: the vault locks on wake, not before sleep, so
+its keys stay in memory while the computer sleeps (on disk during hibernation,
+protected only by full-disk encryption). A tab that stays visible and focused
+through the sleep learns of the lock with its next request. A locked screen
+without sleep is not noticed, and neither is Windows Modern Standby, during
+which the process keeps running in short bursts without a gap of 30 s; the
+idle lock covers both.
 
 On the Java side the master passphrase arrives as raw bytes (not JSON) and
 passwords leave as raw bytes, so neither becomes a `String` (section 7). A

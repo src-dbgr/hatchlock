@@ -231,9 +231,9 @@ folder of your user account that is never synced
 `%LOCALAPPDATA%\Hatchlock\instances` on Windows,
 `~/.local/state/hatchlock/instances` on Linux), not in the vault folder. If
 Hatchlock reports that this folder "is not private", one of its folders is a
-symbolic link (for example into a synced dotfiles folder) or belongs to another
-user; the browser app does not start until that is fixed, the `hatch` commands
-work. "A newer Hatchlock is running" means that a newer version has the vault
+symbolic link (for example into a synced dotfiles folder), belongs to another
+user, or others may write to it; the browser app does not start until that is
+fixed, the `hatch` commands work. "A newer Hatchlock is running" means that a newer version has the vault
 folder open: update this one, or quit the running one.
 
 ## Optional: key file (second factor)
