@@ -540,25 +540,27 @@ public final class VaultDirectory {
     private static final Pattern TIMESTAMPED_COPY = Pattern.compile("(.+)-\\d{8}T\\d{6}Z(-\\d+)?\\.db");
 
     /**
-     * Whether a file is a copy that Hatchlock made: it lies in a folder named {@code backups} or
-     * {@code .trash} (in any case, as on case-insensitive systems) and its name is that of a
-     * backup ({@code <name>-<UTC time>.db}), a vault in the trash (the same) or a copy saved
-     * before an update of the format ({@code <name>-before-format-6-g…-….db}). Such a file is
-     * opened read-only and never updated (concept 15.4). A vault that merely lies in a folder
-     * called {@code backups} (a live vault under another name) is not a copy.
+     * Whether a file is a copy that Hatchlock made, wherever it lies: its name is that of a backup
+     * or a vault in the trash ({@code <name>-<UTC time>[-<k>].db}, which is never a vault name: it
+     * has upper-case letters) or of a copy saved before an update of the format
+     * ({@code <name>-before-format-6-g…-…[-<k>].db}), also in a folder the user chose for it
+     * ({@code hatch vaults backup <name> <folder>}, {@code --backup-to}); or it lies in a folder
+     * named {@code .trash} (in any case). Such a file is opened read-only, without a lock file, and
+     * never updated (concept 15.4). A vault that merely lies in a folder called {@code backups}
+     * (a live vault under a vault name) is not a copy.
      */
     public static boolean isCopy(Path file) {
         Path absolute = file.toAbsolutePath().normalize();
         Path folder = absolute.getParent();
-        if (folder == null || folder.getFileName() == null || absolute.getFileName() == null) {
-            return false;
-        }
-        String folderName = folder.getFileName().toString();
-        if (!folderName.equalsIgnoreCase(BACKUP_FOLDER) && !folderName.equalsIgnoreCase(TRASH)) {
+        if (absolute.getFileName() == null) {
             return false;
         }
         String name = absolute.getFileName().toString();
-        return PRE_UPDATE_COPY.matcher(name).matches() || TIMESTAMPED_COPY.matcher(name).matches();
+        if (PRE_UPDATE_COPY.matcher(name).matches() || TIMESTAMPED_COPY.matcher(name).matches()) {
+            return true;
+        }
+        return folder != null && folder.getFileName() != null && folder.getFileName().toString().equalsIgnoreCase(TRASH)
+                && name.endsWith(SUFFIX);
     }
 
     /**
@@ -610,7 +612,8 @@ public final class VaultDirectory {
             String fileName = source.getFileName().toString();
             String stem = fileName.endsWith(SUFFIX) ? fileName.substring(0, fileName.length() - SUFFIX.length()) : fileName;
             for (int attempt = 1; ; attempt++) {
-                Path target = trash.resolve(stem + (attempt == 1 ? "" : "-trashed-" + attempt) + SUFFIX);
+                // a counter the copy patterns allow (<stem>-<k>.db): the moved file stays a copy by its name too
+                Path target = trash.resolve(stem + (attempt == 1 ? "" : "-" + attempt) + SUFFIX);
                 if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
                     continue;
                 }

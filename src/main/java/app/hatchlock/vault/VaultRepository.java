@@ -511,6 +511,7 @@ final class VaultRepository {
                 if (schemaVersion(connection) != SCHEMA_VERSION) {
                     throw new VaultStorageException("The vault " + file + " has not been updated to format " + SCHEMA_VERSION);
                 }
+                requireVaultSchema(connection, SCHEMA_VERSION); // also a trigger planted while the vault was open
                 if (!write.deletedSlots.isEmpty()) {
                     try (PreparedStatement delete = connection.prepareStatement("DELETE FROM slots WHERE id = ?")) {
                         for (byte[] id : write.deletedSlots) {
@@ -951,6 +952,11 @@ final class VaultRepository {
                 String name = rows.getString(2);
                 String table = rows.getString(3);
                 boolean vaultTable = "table".equals(type) && VAULT_TABLES.contains(name);
+                // statistics tables of ANALYZE or PRAGMA optimize (outside tools): data only, no code
+                boolean statistics = "table".equals(type) && ("sqlite_stat1".equals(name) || "sqlite_stat4".equals(name));
+                if (statistics) {
+                    continue;
+                }
                 boolean primaryKeyIndex = "index".equals(type) && name != null
                         && name.startsWith("sqlite_autoindex_") && VAULT_TABLES.contains(table);
                 if (!vaultTable && !primaryKeyIndex) {

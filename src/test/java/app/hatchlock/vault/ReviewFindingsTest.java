@@ -40,7 +40,7 @@ class ReviewFindingsTest {
     }
 
     @Test
-    void onlyFilesWithTheNamesOfCopiesInBackupsOrTrashAreCopies() {
+    void filesWithTheNamesOfCopiesAndFilesInTheTrashAreCopies() {
         assertTrue(VaultDirectory.isCopy(dir.resolve("backups").resolve("vault-20261206T101500Z.db")));
         assertTrue(VaultDirectory.isCopy(dir.resolve("backups").resolve("vault-20261206T101500Z-2.db")));
         assertTrue(VaultDirectory.isCopy(dir.resolve("Backups").resolve("work-before-format-6-g12-0a1b2c3d.db")));
@@ -48,11 +48,81 @@ class ReviewFindingsTest {
         assertTrue(VaultDirectory.isCopy(dir.resolve(".trash").resolve("vault-20261206T101500Z.db")));
         assertFalse(VaultDirectory.isCopy(dir.resolve("backups").resolve("work.db")), "a live vault in a folder named backups");
         assertFalse(VaultDirectory.isCopy(dir.resolve("Backups").resolve("vault.db")));
-        assertFalse(VaultDirectory.isCopy(dir.resolve("other").resolve("vault-20261206T101500Z.db")));
+        assertTrue(VaultDirectory.isCopy(dir.resolve("other").resolve("vault-20261206T101500Z.db")), "a backup in a chosen folder");
+        assertTrue(VaultDirectory.isCopy(dir.resolve("chosen").resolve("vault-before-format-6-g6-0a1b2c3d.db")));
+        assertTrue(VaultDirectory.isCopy(dir.resolve(".trash").resolve("anything.db")), "everything in the trash");
+        assertTrue(VaultDirectory.isCopy(dir.resolve(".Trash").resolve("work.db")));
+        assertFalse(VaultDirectory.isCopy(dir.resolve("other").resolve("vault.db")));
+        assertFalse(VaultDirectory.isCopy(dir.resolve("other").resolve("vault-before-format-6.db")));
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"backups", "Backups", ".trash"})
+    @ValueSource(strings = {"vault-20261206T101500Z.db", "vault-before-format-6-g7-0a1b2c3d.db"})
+    void aCopyInAFolderOfItsOwnIsNeverUpdatedOrLocked(String name) throws Exception {
+        Path copy = dir.resolve("my backups").resolve(name);
+        NewerFormats.format5(copy, kdf, MASTER);
+        String before = NewerFormats.sha256(copy);
+        try (SqliteVault vault = SqliteVault.open(copy, kdf, RANDOM, true); Secret master = master()) {
+            assertEquals(ReadOnly.Reason.BACKUP_COPY, vault.readOnly().orElseThrow().reason());
+            vault.unlockVault(master);
+            assertEquals(5, vault.format());
+            assertThrows(VaultReadOnlyException.class, () -> vault.add(new EntryDraft("x", "", "", ""), PasswordPolicy.DEFAULT));
+        }
+        assertEquals(before, NewerFormats.sha256(copy));
+        try (var files = Files.list(copy.getParent())) {
+            assertEquals(List.of(copy.getFileName().toString()), files.map(f -> f.getFileName().toString()).toList(),
+                    "no lock file, no backups/ folder");
+        }
+    }
+
+    @Test
+    void aCopyMovedToTheTrashUnderACounterStaysACopy() throws Exception {
+        VaultDirectory directory = new VaultDirectory(dir);
+        Path first = Files.createDirectories(dir.resolve("backups")).resolve("vault-20261206T101500Z.db");
+        Files.writeString(first, "one");
+        Path inTrash = directory.moveToTrash(first);
+        Path second = Files.writeString(dir.resolve("backups").resolve("vault-20261206T101500Z.db"), "two");
+        Path collision = directory.moveToTrash(second);
+        assertEquals("vault-20261206T101500Z-2.db", collision.getFileName().toString());
+        assertTrue(VaultDirectory.isCopy(inTrash));
+        assertTrue(VaultDirectory.isCopy(collision));
+        assertTrue(VaultDirectory.isCopy(collision.resolveSibling("renamed.db")), "the trash folder alone makes it a copy");
+    }
+
+    @Test
+    void statisticsTablesOfOutsideToolsAreAllowed() throws Exception {
+        Path file = dir.resolve("vault.db");
+        try (SqliteVault vault = SqliteVault.open(file, kdf, RANDOM); Secret master = master()) {
+            vault.create(master);
+            vault.add(new EntryDraft("a.example", "", "", ""), PasswordPolicy.DEFAULT);
+        }
+        try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + file);
+             Statement statement = connection.createStatement()) {
+            statement.execute("ANALYZE"); // creates sqlite_stat1
+        }
+        try (SqliteVault vault = SqliteVault.open(file, kdf, RANDOM); Secret master = master()) {
+            vault.unlockVault(master);
+            vault.add(new EntryDraft("b.example", "", "", ""), PasswordPolicy.DEFAULT);
+            assertEquals(2, vault.entries().size());
+        }
+    }
+
+    @Test
+    void aTriggerPlantedWhileTheVaultIsOpenRefusesTheNextWrite() throws Exception {
+        Path file = dir.resolve("vault.db");
+        try (SqliteVault vault = SqliteVault.open(file, kdf, RANDOM); Secret master = master()) {
+            vault.create(master);
+            try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + file);
+                 Statement ddl = connection.createStatement()) {
+                ddl.execute("CREATE TRIGGER planted AFTER INSERT ON entries BEGIN DELETE FROM secrets; END");
+            }
+            assertThrows(VaultCorruptedException.class, () -> vault.add(new EntryDraft("x", "", "", ""), PasswordPolicy.DEFAULT));
+            assertTrue(vault.entries().isEmpty(), "nothing written, memory unchanged");
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"backups", "Backups"})
     void aLiveVaultInAFolderNamedLikeTheBackupFolderIsWritable(String folder) throws Exception {
         Path file = dir.resolve(folder).resolve("work.db");
         Files.createDirectories(file.getParent());

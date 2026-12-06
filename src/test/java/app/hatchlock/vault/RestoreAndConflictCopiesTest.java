@@ -55,7 +55,10 @@ class RestoreAndConflictCopiesTest {
     void aBackupIsTakenInAsACopyUnderANewName() throws Exception {
         VaultDirectory directory = new VaultDirectory(dir.resolve("vaults"));
         Path backup = dir.resolve("elsewhere").resolve("vault-20261201T101500Z.db");
-        String password = createVault(backup);
+        // a file under a backup's name is a copy (read-only): the vault is made under a vault name first
+        String password = createVault(dir.resolve("made").resolve("vault.db"));
+        java.nio.file.Files.createDirectories(backup.getParent());
+        java.nio.file.Files.copy(dir.resolve("made").resolve("vault.db"), backup);
         String before = NewerFormats.sha256(backup);
 
         Path restored = directory.restore(backup, "restored");

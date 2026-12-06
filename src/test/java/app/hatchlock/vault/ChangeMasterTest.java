@@ -171,12 +171,12 @@ class ChangeMasterTest {
             assertThrows(VaultStorageException.class, () -> vault.changeMaster(master(OLD), newMaster, null));
         }
         assertEquals(2, vault.secretsForTest().size(), "data key and record key, still held");
-        vault.add(new EntryDraft("still.works", "", "", ""), PasswordPolicy.DEFAULT);
-        vault.lockVault();
         try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + file());
              Statement ddl = connection.createStatement()) {
-            ddl.execute("DROP TRIGGER refuse"); // a trigger in a vault is refused on unlock
+            ddl.execute("DROP TRIGGER refuse"); // a trigger in a vault is refused by every write and unlock
         }
+        vault.add(new EntryDraft("still.works", "", "", ""), PasswordPolicy.DEFAULT);
+        vault.lockVault();
         SqliteVault reopened = vault();
         try (Secret old = master(OLD)) {
             reopened.unlockVault(old);
