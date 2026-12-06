@@ -134,7 +134,7 @@ class RekeyTest {
             try (Secret master = master(current)) {
                 vault.unlockVault(master, keyFile);
             }
-            assertEquals(5, userVersion(), "re-keyed");
+            assertEquals(6, userVersion(), "re-keyed to 5, then updated to 6");
             assertEquals(fixture.expected(), passwords(vault), "same session");
             Entry added = vault.add(new EntryDraft("new.example", "", "", ""), PasswordPolicy.DEFAULT);
             assertFalse(java.util.Arrays.equals(fixture.salt(), added.token().salt()), "new tokens get the new salt");
@@ -209,45 +209,52 @@ class RekeyTest {
     @Test
     void theReKeyingIsOneTransaction() throws Exception {
         Fixture fixture = oldMigratedVault(OLD, null);
-        sql("CREATE TRIGGER refuse BEFORE UPDATE ON secrets BEGIN SELECT RAISE(ABORT, 'refused'); END");
         byte[] manifest = manifestRecord();
         SqliteVault vault = new SqliteVault(file(), kdf, RANDOM);
+        vault.beforeMigrationCommitForTest(format -> {
+            throw new VaultStorageException("simulated crash before the commit of format " + format);
+        });
         try (Secret master = master(OLD)) {
-            assertThrows(VaultStorageException.class, () -> vault.unlockVault(master));
+            vault.unlockVault(master); // the update fails: the vault opens read-only with the re-keyed state in memory
         }
-        assertEquals(VaultService.State.LOCKED, vault.state());
-        assertTrue(vault.secretsForTest().isEmpty(), "every key wiped");
+        assertEquals(VaultService.State.UNLOCKED, vault.state());
+        assertEquals(ReadOnly.Reason.UPDATE_FAILED, vault.readOnly().orElseThrow().reason());
+        assertEquals(fixture.expected(), passwords(vault), "readable");
+        assertThrows(VaultReadOnlyException.class, () -> vault.add(new EntryDraft("x", "", "", ""), PasswordPolicy.DEFAULT));
         assertEquals(4, userVersion());
         assertArrayEquals(manifest, manifestRecord(), "nothing written");
+        vault.lockVault();
 
-        sql("DROP TRIGGER refuse");
         SqliteVault retried = new SqliteVault(file(), kdf, RANDOM);
         try (Secret master = master(OLD)) {
             retried.unlockVault(master);
         }
-        assertEquals(5, userVersion());
+        assertEquals(6, userVersion());
+        assertTrue(retried.readOnly().isEmpty());
         assertEquals(fixture.expected(), passwords(retried));
     }
 
     @Test
     void aVersion4VaultWithARandomDataKeyIsReKeyedAsWell() throws Exception {
         // a vault created by the version that introduced format 4 (random DK): re-keying is harmless
-        SqliteVault created = new SqliteVault(file(), kdf, RANDOM);
-        try (Secret master = master(OLD)) {
-            created.create(master);
+        byte[] salt = new byte[Token.SALT_LENGTH];
+        RANDOM.nextBytes(salt);
+        Token own = token(salt, KdfParameters.DEFAULT);
+        V4Entry entry = V4Entry.generated(new EntryDraft("a.example", "", "", ""), own, List.of());
+        String password;
+        try (Secret master = master(OLD); Secret dataKey = Version4Vaults.writeFormat5(file(), kdf, master, null, salt,
+                KdfParameters.DEFAULT, List.of(entry), RANDOM)) {
+            password = text(PasswordManager.passwordFromKey(dataKey, own));
         }
-        Entry entry = created.add(new EntryDraft("a.example", "", "", ""), PasswordPolicy.DEFAULT);
-        String password = text(created.password(entry.id()));
-        created.lockVault();
         sql("PRAGMA user_version = 4");
 
         SqliteVault vault = new SqliteVault(file(), kdf, RANDOM);
         try (Secret master = master(OLD)) {
             vault.unlockVault(master);
         }
-        assertEquals(5, userVersion());
+        assertEquals(6, userVersion());
         assertEquals(password, text(vault.password(entry.id())));
-        assertFalse(java.util.Arrays.equals(entry.token().salt(), new VaultRepository(file()).loadMetadata()
+        assertFalse(java.util.Arrays.equals(own.salt(), new VaultRepository(file()).loadMetadata()
                 .orElseThrow().tokenSalt()));
     }
 

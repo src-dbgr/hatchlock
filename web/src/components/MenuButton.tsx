@@ -5,6 +5,11 @@ export interface MenuAction {
   label: string;
   icon?: ReactNode;
   onSelect: () => void;
+  /** Shown but not selectable; `title` says why. */
+  disabled?: boolean;
+  title?: string;
+  /** Id of the element that says why the item is disabled (aria-describedby). */
+  describedBy?: string;
 }
 
 interface MenuButtonProps {
@@ -29,7 +34,7 @@ export function MenuButton({ label, name, items, className = "button" }: MenuBut
       if (!rootRef.current?.contains(e.target as Node)) setOpen(false);
     };
     document.addEventListener("pointerdown", onDown);
-    menuRef.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
+    menuRef.current?.querySelector<HTMLElement>('[role="menuitem"]:not([disabled])')?.focus();
     return () => document.removeEventListener("pointerdown", onDown);
   }, [open]);
 
@@ -40,7 +45,7 @@ export function MenuButton({ label, name, items, className = "button" }: MenuBut
 
   const onMenuKeyDown = (e: KeyboardEvent<HTMLUListElement>) => {
     if (!menuRef.current) return;
-    const nodes = [...menuRef.current.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+    const nodes = [...menuRef.current.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled])')];
     const index = nodes.indexOf(document.activeElement as HTMLElement);
     const focusAt = (i: number) => nodes[(i + nodes.length) % nodes.length]?.focus();
     switch (e.key) {
@@ -101,6 +106,10 @@ export function MenuButton({ label, name, items, className = "button" }: MenuBut
                   role="menuitem"
                   tabIndex={-1}
                   className="menu-item"
+                  disabled={item.disabled}
+                  aria-disabled={item.disabled || undefined}
+                  title={item.title}
+                  aria-describedby={item.describedBy}
                   onClick={() => {
                     close(true); // a dialog opened by the action returns focus to the button
                     item.onSelect();

@@ -9,9 +9,6 @@ import app.hatchlock.vault.Keyring.KeyId;
 
 import java.nio.file.Path;
 import java.security.SecureRandom;
-import java.sql.Connection;
-import java.sql.DriverManager;
-import java.sql.Statement;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -59,14 +56,34 @@ final class Version4Vaults {
     static Secret write(Path file, KeyDerivationFunction kdf, Secret dataKeyMaster, Secret kekMaster, KeyFile keyFile,
                         byte[] salt, KdfParameters parameters, List<V4Entry> entries, int staleKeys, SecureRandom random)
             throws Exception {
-        Secret dataKey = kdf.deriveKey(dataKeyMaster, salt, parameters);
+        return write(file, 4, kdf, kdf.deriveKey(dataKeyMaster, salt, parameters), dataKeyMaster, kekMaster, keyFile, salt,
+                parameters, entries, staleKeys, random);
+    }
+
+    /**
+     * A format 5 vault as versions 1.0 to 1.5 wrote it: a random data key, the master's key
+     * encryption key wrapping it, imported tokens' keys in the keyring.
+     *
+     * @param salt the token salt (tokens of the vault's own carry it)
+     * @return DK (the caller closes it)
+     */
+    static Secret writeFormat5(Path file, KeyDerivationFunction kdf, Secret master, KeyFile keyFile, byte[] salt,
+                               KdfParameters parameters, List<V4Entry> entries, SecureRandom random) throws Exception {
+        byte[] dataKey = new byte[SqliteVault.DATA_KEY_LENGTH];
+        random.nextBytes(dataKey);
+        return write(file, 5, kdf, Secret.wrap(dataKey), master, master, keyFile, salt, parameters, entries, 0, random);
+    }
+
+    private static Secret write(Path file, int version, KeyDerivationFunction kdf, Secret dataKey, Secret dataKeyMaster,
+                                Secret kekMaster, KeyFile keyFile, byte[] salt, KdfParameters parameters,
+                                List<V4Entry> entries, int staleKeys, SecureRandom random) throws Exception {
         byte[] kekSalt = new byte[Token.SALT_LENGTH];
         random.nextBytes(kekSalt);
         try (Secret kek = kdf.deriveKey(kekMaster, kekSalt, parameters);
              Secret uk = keyFile == null ? Secret.wrap(kek.bytes().clone()) : keyFile.unlockKey(kek);
              Secret rk = SqliteVault.recordKeyOf(dataKey)) {
             byte[] wrapped = RecordCipher.seal(uk, SqliteVault.DATA_KEY_AAD, dataKey.bytes(), random);
-            VaultRepository.Metadata metadata = VaultRepository.Metadata.current(kekSalt, parameters, wrapped, salt,
+            VaultRepository.Metadata metadata = VaultRepository.Metadata.format5(kekSalt, parameters, wrapped, salt,
                     keyFile == null ? null : keyFile.id(), Instant.now());
 
             byte[] keys = new byte[0];
@@ -101,13 +118,8 @@ final class Version4Vaults {
                     write.insertedSecrets);
             write.manifest = RecordCipher.seal(rk, Manifest.AAD, manifest.encode(), random);
 
-            VaultRepository repository = new VaultRepository(file);
-            repository.create(metadata, write.keyring, write.manifest);
-            repository.apply(write);
-            try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + file);
-                 Statement pragma = connection.createStatement()) {
-                pragma.executeUpdate("PRAGMA user_version = 4");
-            }
+            Format5Files.write(file, version, metadata, write.keyring, write.insertedEntries, write.insertedSecrets,
+                    write.manifest);
         }
         return dataKey;
     }

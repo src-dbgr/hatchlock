@@ -1,5 +1,5 @@
 import { useId, useRef, useState, type FormEvent } from "react";
-import { api, ApiError, unlockFailure } from "../api/client";
+import { api, ApiError, UNLOCK_FAILURE_MESSAGES, unlockFailure } from "../api/client";
 import { useApp } from "../context";
 import { downloadBytes } from "../lib/download";
 import {
@@ -13,10 +13,11 @@ import {
 } from "../lib/export";
 import { Dialog } from "./Dialog";
 import { AlertIcon } from "./Icons";
+import { KeyFilePicker, useReEntryKeyFile } from "./KeyFilePicker";
 import { NewPassphraseFields, useNewPassphrase } from "./NewPassphraseFields";
 import { PassphraseInput } from "./PassphraseInput";
 
-type ErrorField = "master" | "passphrase" | "name" | null;
+type ErrorField = "master" | "keyFile" | "passphrase" | "name" | null;
 
 /**
  * Export of every entry with its current password (POST /api/export/age or /api/export/csv).
@@ -31,6 +32,7 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
   const [format, setFormat] = useState<ExportFormat>("encrypted");
   const passphrase = useNewPassphrase();
   const master = useRef<HTMLInputElement>(null);
+  const keyFile = useReEntryKeyFile();
   const [typedName, setTypedName] = useState("");
   const [error, setError] = useState<{ field: ErrorField; message: string } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -43,7 +45,7 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
 
   const fail = (field: ErrorField, message: string) => {
     setError({ field, message });
-    const target = field === "master" ? master : field === "passphrase" ? passphrase.first : null;
+    const target = field === "master" ? master : field === "passphrase" ? passphrase.first : field === "keyFile" ? keyFile.inputRef : null;
     window.setTimeout(() => target?.current?.focus(), 0);
   };
 
@@ -87,8 +89,13 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
     if (typedMaster === "") return stop("master", "Enter your master passphrase.");
     setError(null);
     let bytes: Uint8Array<ArrayBuffer> | null = null;
+    let keyBytes: Uint8Array | null = null;
     try {
-      const file = format === "encrypted" ? await api.exportEncrypted(typedMaster, exportPassphrase) : await api.exportPlain(typedMaster);
+      const read = await keyFile.read();
+      if (!read.ok) return stop("keyFile", read.message);
+      keyBytes = read.bytes;
+      const reEntry = { master: typedMaster, keyFile: keyBytes };
+      const file = format === "encrypted" ? await api.exportEncrypted(reEntry, exportPassphrase) : await api.exportPlain(reEntry);
       bytes = file.bytes;
       const name = exportFileName(vault, new Date(), format);
       downloadBytes(name, bytes, exportMediaType(format));
@@ -101,9 +108,13 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
     } catch (err) {
       submitting.current = false;
       setBusy(false);
-      if (unlockFailure(err) === "wrongMaster") {
+      const failure = unlockFailure(err);
+      if (failure === "wrongMaster") {
         if (master.current) master.current.value = "";
         fail("master", "The master passphrase is wrong.");
+      } else if (failure !== null) {
+        keyFile.force();
+        fail("keyFile", UNLOCK_FAILURE_MESSAGES[failure]);
       } else if (err instanceof ApiError && err.kind === "invalid") {
         fail(format === "encrypted" && isExportPassphraseError(err.message) ? "passphrase" : null, err.message);
       } else {
@@ -112,6 +123,7 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
       }
     } finally {
       bytes?.fill(0);
+      keyBytes?.fill(0);
     }
   };
 
@@ -205,6 +217,16 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
 
         <PassphraseInput label="Master passphrase" inputRef={master} disabled={busy} invalid={error?.field === "master"} onInput={update} />
         <p className="field-hint">Confirms that it is you: an unlocked vault alone is not enough to export all passwords.</p>
+        {keyFile.needed ? (
+          <KeyFilePicker
+            inputRef={keyFile.inputRef}
+            disabled={busy}
+            invalid={error?.field === "keyFile"}
+            onChange={() => {
+              if (error?.field === "keyFile") setError(null);
+            }}
+          />
+        ) : null}
 
         {error ? (
           <p id={errorId} className="form-error" role="alert">

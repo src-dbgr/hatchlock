@@ -146,7 +146,7 @@ class SqliteVaultTest {
         assertThrows(IllegalStateException.class, () -> vault.importAll(List.of()));
         try (Secret master = master(MASTER)) {
             assertThrows(IllegalStateException.class, () -> vault.changeMaster(master, master, null));
-            assertThrows(IllegalStateException.class, () -> vault.importToken(draft("a.org", ""), entry.token(), master));
+            assertThrows(IllegalStateException.class, () -> vault.importToken(draft("a.org", ""), entry.token(), new ReEntry.Master(master, null)));
         }
     }
 
@@ -262,14 +262,16 @@ class SqliteVaultTest {
         int callsAfterCreate = kdf.calls();
         Entry entry = vault.add(draft("example.org", "alice"), POLICY);
         VaultRepository.Metadata metadata = new VaultRepository(file()).loadMetadata().orElseThrow();
+        Slot slot = metadata.slots().getFirst();
+        SlotParams.Master params = (SlotParams.Master) slot.decodedParams().orElseThrow();
         assertArrayEquals(metadata.tokenSalt(), entry.token().salt());
-        assertFalse(java.util.Arrays.equals(metadata.tokenSalt(), metadata.kekSalt()), "token salt and KEK salt are independent");
+        assertFalse(java.util.Arrays.equals(metadata.tokenSalt(), params.kekSalt()), "token salt and KEK salt are independent");
         assertEquals(KdfParameters.DEFAULT, entry.token().kdf());
 
-        // independent recomputation: KEK -> unwrap DK -> password
+        // independent recomputation: KEK -> open the master slot -> DK -> password
         try (Secret master = master(MASTER);
-             Secret kek = kdf.deriveKey(master, metadata.kekSalt(), metadata.kdf());
-             Secret dataKey = Secret.wrap(RecordCipher.open(kek, SqliteVault.DATA_KEY_AAD, metadata.wrappedDataKey()));
+             Secret kek = kdf.deriveKey(master, params.kekSalt(), params.kdf());
+             Secret dataKey = Secret.wrap(RecordCipher.open(kek, slot.aad(), slot.wrapped()));
              Password expected = PasswordManager.passwordFromKey(dataKey, entry.token());
              Password actual = vault.password(entry.id())) {
             assertTrue(actual.matches(expected.characters()));
@@ -291,15 +293,15 @@ class SqliteVaultTest {
         List<Entry> imported = new ArrayList<>();
         try (Secret master = master(MASTER)) {
             for (int i = 0; i < Keyring.MAX_IMPORTED_KEYS; i++) {
-                imported.add(vault.importToken(draft("site" + i, ""), foreignToken(), master));
+                imported.add(vault.importToken(draft("site" + i, ""), foreignToken(), new ReEntry.Master(master, null)));
             }
             IllegalStateException full = assertThrows(IllegalStateException.class,
-                    () -> vault.importToken(draft("one.too.many", ""), foreignToken(), master));
+                    () -> vault.importToken(draft("one.too.many", ""), foreignToken(), new ReEntry.Master(master, null)));
             assertTrue(full.getMessage().contains(Keyring.MAX_IMPORTED_KEYS + " different tokens made outside"),
                     full.getMessage());
 
             vault.delete(imported.getFirst().id()); // its key is no longer needed
-            assertNotNull(vault.importToken(draft("fits.again", ""), foreignToken(), master));
+            assertNotNull(vault.importToken(draft("fits.again", ""), foreignToken(), new ReEntry.Master(master, null)));
         }
         assertEquals(Keyring.MAX_IMPORTED_KEYS, vault.entries().size());
         vault.close();
@@ -326,12 +328,12 @@ class SqliteVaultTest {
         SqliteVault vault = createdVault();
         assertThrows(MasterRequiredException.class, () -> vault.importToken(draft("legacy.org", "alice"), token));
         try (Secret wrong = master("not the master at all")) {
-            assertThrows(WrongMasterException.class, () -> vault.importToken(draft("legacy.org", "alice"), token, wrong));
+            assertThrows(WrongMasterException.class, () -> vault.importToken(draft("legacy.org", "alice"), token, new ReEntry.Master(wrong, null)));
         }
         assertTrue(vault.entries().isEmpty());
         Entry entry;
         try (Secret master = master(MASTER)) {
-            entry = vault.importToken(draft("legacy.org", "alice"), token, master);
+            entry = vault.importToken(draft("legacy.org", "alice"), token, new ReEntry.Master(master, null));
         }
         assertEquals(token, entry.token());
         int calls = kdf.calls();
@@ -370,7 +372,7 @@ class SqliteVaultTest {
         Entry imported;
         try (Secret master = master(MASTER)) {
             Token token = manager.generate(master, POLICY, KdfParameters.MINIMUM, 1).getFirst().token();
-            imported = vault.importToken(draft("legacy.org", ""), token, master);
+            imported = vault.importToken(draft("legacy.org", ""), token, new ReEntry.Master(master, null));
         }
         int withKey = keyring().length;
         vault.rotate(imported.id(), POLICY);
@@ -536,10 +538,10 @@ class SqliteVaultTest {
     void verifyMasterChecksThePassphraseOfTheUnlockedVault() throws Exception {
         SqliteVault vault = createdVault();
         try (Secret right = master(MASTER); Secret wrong = master("not the master at all")) {
-            vault.verifyMaster(right);
-            assertThrows(WrongMasterException.class, () -> vault.verifyMaster(wrong));
+            vault.verifyReEntry(new ReEntry.Master(right, null));
+            assertThrows(WrongMasterException.class, () -> vault.verifyReEntry(new ReEntry.Master(wrong, null)));
             vault.lockVault();
-            assertThrows(IllegalStateException.class, () -> vault.verifyMaster(right));
+            assertThrows(IllegalStateException.class, () -> vault.verifyReEntry(new ReEntry.Master(right, null)));
         }
     }
 
@@ -626,6 +628,9 @@ class SqliteVaultTest {
         assertEquals(0, count("secrets"));
         assertEquals(1, count("entries"));
         vault.lockVault();
+        try (Connection connection = database(file()); java.sql.Statement ddl = connection.createStatement()) {
+            ddl.execute("DROP TRIGGER refuse"); // a trigger in a vault is refused on unlock
+        }
         try (Secret master = master(MASTER)) {
             vault.unlockVault(master); // the manifest still matches
         }
@@ -721,13 +726,13 @@ class SqliteVaultTest {
         Entry imported;
         try (Secret master = master(MASTER)) {
             Token foreign = manager.generate(master, POLICY, KdfParameters.MINIMUM, 1).getFirst().token();
-            imported = vault.importToken(draft("legacy.org", ""), foreign, master);
+            imported = vault.importToken(draft("legacy.org", ""), foreign, new ReEntry.Master(master, null));
         }
         vault.password(imported.id()).close();
         vault.password(entry.id()).close();
 
         List<Secret> secrets = vault.secretsForTest();
-        assertEquals(3, secrets.size(), "KEK, data key, record key - no master, no cached foreign key");
+        assertEquals(2, secrets.size(), "data key and record key - no master, no KEK, no cached foreign key");
         List<byte[]> raw = secrets.stream().map(Secret::bytes).toList();
         for (byte[] bytes : raw) {
             assertFalse(allZero(bytes));

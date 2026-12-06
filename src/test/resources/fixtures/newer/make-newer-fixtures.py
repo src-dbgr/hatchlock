@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Writes the stand-ins for vaults of a newer format: format6.db and format7.db.
+"""Writes the stand-ins for vaults of a format newer than this version: format7.db and format8.db.
 
-Format 6 does not exist yet (docs/concepts/unlock-and-recovery.md, section 4). These files
-have its planned table layout (section 4.1) and `PRAGMA user_version` 6 or 7, filled with
-fixed pseudo-random bytes: they are not real vaults and open with no passphrase. They are
-what a newer Hatchlock leaves behind as far as this version can tell, which is all the
-TOO_NEW tests need: the version is read, nothing else.
+Formats 7 and 8 do not exist. These files have the table layout of format 6
+(docs/vault-format-6.md) and `PRAGMA user_version` 7 or 8, filled with fixed pseudo-random
+bytes: they are not real vaults and open with no passphrase. They are what a newer Hatchlock
+leaves behind as far as this version can tell, which is all the TOO_NEW tests need: the
+version is read, nothing else. (Before format 6 existed, this script wrote stand-ins for 6
+and 7; the real format 6 fixture is ../format6/.)
 
 Run from anywhere: python3 make-newer-fixtures.py   (writes next to this script, replacing
 the files). The output is deterministic apart from SQLite's own header fields.
@@ -62,5 +63,5 @@ def make(path, version):
 
 
 here = os.path.dirname(os.path.abspath(__file__))
-make(os.path.join(here, "format6.db"), 6)
 make(os.path.join(here, "format7.db"), 7)
+make(os.path.join(here, "format8.db"), 8)

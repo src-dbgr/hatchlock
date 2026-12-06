@@ -131,7 +131,7 @@ of the message.
 | 403 | missing/invalid token, Host or Origin |
 | 404 | entry or previous password not found, unknown path |
 | 405 | method not allowed for this path |
-| 409 | vault already exists / does not exist yet (also for entry endpoints before the vault is created) / has a newer format (`VAULT_TOO_NEW`); see the reasons below |
+| 409 | vault already exists / does not exist yet (also for entry endpoints before the vault is created) / has a newer format (`VAULT_TOO_NEW`) / is read-only (`VAULT_READ_ONLY`); see the reasons below |
 | 413 | body too large |
 | 415 | wrong `Content-Type` |
 | 423 | vault is locked |
@@ -141,7 +141,13 @@ of the message.
 
 Reasons: `KEY_FILE_REQUIRED` (400), `MASTER_REQUIRED` (400), `SAME_MASTER`
 (400, see `POST /api/vault/master`), `WRONG_MASTER` (401), `WRONG_KEY_FILE` (401), `NO_SUCH_VAULT` (404), `VAULT_EXISTS`,
-`VAULT_IN_USE`, `CURRENT_VAULT`, `NO_KEY_FILE`, `UNFINISHED_TRANSACTION`, `VAULT_TOO_NEW` (409).
+`VAULT_IN_USE`, `CURRENT_VAULT`, `NO_KEY_FILE`, `UNFINISHED_TRANSACTION`, `VAULT_TOO_NEW`, `VAULT_READ_ONLY`,
+`SLOT_POLICY`, `NO_MASTER` (409).
+
+`VAULT_READ_ONLY`: the vault is open read-only (see `readOnly` in `GET /api/state`); every
+operation that writes it answers this, with the reason in `error`. Nothing was written.
+`SLOT_POLICY`: a change would leave a set of key slots the design does not allow.
+`NO_MASTER`: the vault has no master slot (it is opened with a passkey, from a later version on).
 Import of an encrypted export (`POST /api/import/age`): `WRONG_EXPORT_PASSPHRASE`
 (401), `NOT_AN_AGE_FILE`, `AGE_UNSUPPORTED`, `AGE_WORK_FACTOR_TOO_HIGH`,
 `AGE_DAMAGED`, `AGE_TOO_LARGE` (400); see there.
@@ -194,6 +200,23 @@ nothing after the last one; otherwise the answer is `400 {"error": "Malformed re
 Invalid UTF-8 in a text field is a `400` as well. The unlock body (below) keeps
 its older 2-byte prefix for the key file.
 
+### Re-entry
+
+Sensitive operations (exports, a change of the master or of the key file, the import of a
+token that needs the master) carry a **re-entry**: proof, in the request itself, that whoever
+asks holds a slot secret of the vault. There is no "re-authenticated for a while" state. A
+re-entry is a group of frame fields: first its kind, exactly one byte, then the kind's fields.
+
+| Kind | Fields after the kind byte |
+|---|---|
+| `0x01` master | (2) key file text, empty if the vault has none or the app was started with `--keyfile` (then that one is used); (3) the master passphrase |
+
+The server derives the master slot's key (one Argon2id run, about 1.5 s), opens the slot and
+compares its data key with the one it holds, in constant time: `401 WRONG_MASTER`,
+`401 WRONG_KEY_FILE`, `400 KEY_FILE_REQUIRED`. Another kind byte is a `400` (passkeys, kind
+`0x02`, follow in a later version with their own fields, so the number of fields of a frame
+depends on the kind). The recovery code is never a re-entry.
+
 ## Endpoints
 
 ### `POST /api/instance` – instance challenge (no session token)
@@ -228,8 +251,12 @@ vectors: `src/test/resources/app/hatchlock/web/challenge-v2-vectors.txt`.
   "minMasterLength": 12,
   "keyFile": { "required": false, "preloaded": false },
   "vault": { "name": "vault" },
-  "version": "1.1.0",
-  "tooNew": null }
+  "version": "2.0.0",
+  "tooNew": null,
+  "format": 6,
+  "readOnly": null,
+  "slots": { "master": true, "keyFile": false, "passkeys": 0, "recovery": false, "devices": 0, "unknown": 0 },
+  "formatUpdate": null }
 ```
 - Does not count as activity for the auto-lock (see "Auto-lock").
 - `version`: the version of the running app (`hatch --version`), or `null` for
@@ -248,6 +275,30 @@ vectors: `src/test/resources/app/hatchlock/web/challenge-v2-vectors.txt`.
 - `keyFile.preloaded`: the app was started with `--keyfile <file>`. The server
   then uses that file whenever a request does not bring its own, so the
   frontend does not need to ask for it.
+- `kdf`: the Argon2id parameters an unlock with the master costs (those of the master slot).
+- `format`: the vault's format (`PRAGMA user_version`: 2 to 6), `0` before the vault exists
+  and in the state `TOO_NEW`.
+- `readOnly`: `null`, or why the vault is open read-only:
+  `{ "reason": "NOT_INTERACTIVE" | "BACKUP_COPY" | "NOT_WRITABLE" | "UPDATE_FAILED" | "NEWER_SLOT",
+  "message": "…", "mayUpdate": false }`. Set in `LOCKED` already where the reason depends only
+  on the file: a copy under `backups/` or `.trash/` (`BACKUP_COPY`), a file or folder that cannot
+  be written (`NOT_WRITABLE`), a slot that only a newer version understands (`NEWER_SLOT`).
+  `UPDATE_FAILED`: the unlock could not update the older format (DESIGN.md 9.9); `mayUpdate` is
+  then `true`, and `POST /api/vault/update` retries with the backup in another folder.
+  (`NOT_INTERACTIVE` does not occur in the web app, whose unlocks are interactive.) The
+  frontend shows `message` and disables every action that writes the vault from the start: new
+  entry, edit, new password, set or replace a stored password, import, delete entry, master and
+  key file changes, rename of the open vault. Reading, showing, copying and the export work.
+  If a save is refused anyway (`409 VAULT_READ_ONLY`), the form keeps its content and offers
+  Copy for every field.
+- `slots`: which ways in the vault has (before the unlock as read from the file, not yet
+  verified): a master slot, whether it needs a key file, the numbers of passkey and device
+  slots, a recovery slot, and slots of a kind only a newer version knows. This version
+  unlocks with the master only.
+- `formatUpdate`: `null`, or `{ "fromFormat": 5, "backup": "/…/backups/vault-before-format-6-g12-0a1b2c3d.db" }`
+  after the unlock that updated the vault to format 6, until it is locked: the frontend tells
+  the user once where the copy of the previous version is, and that other computers that use
+  the vault need the new version too.
 - `TOO_NEW`: the open vault was created or updated by a newer Hatchlock (its
   format is higher than this version reads; DESIGN.md 9.11). Nothing was
   written to it, and nothing can be: creating, unlocking and every entry or key
@@ -255,9 +306,9 @@ vectors: `src/test/resources/app/hatchlock/web/challenge-v2-vectors.txt`.
   endpoints (switch, new, rename, delete, backup) work as usual, so the user can
   switch to another vault. `tooNew` is set only in this state, otherwise `null`:
   ```json
-  { "format": 6, "requiredVersion": "2.0",
-    "message": "This vault was created or updated by a newer Hatchlock (vault format 6); …",
-    "backups": ["/home/me/.hatchlock/backups/vault-before-format-6-g12-0a1b2c3d.db"] }
+  { "format": 7, "requiredVersion": null,
+    "message": "This vault was created or updated by a newer Hatchlock (vault format 7); …",
+    "backups": ["/home/me/.hatchlock/backups/vault-before-format-7-g12-0a1b2c3d.db"] }
   ```
   `requiredVersion` is the first version that reads the format, `null` if
   this version does not know it; `backups` are the copies a newer version saved
@@ -289,7 +340,10 @@ frontend gets it from `POST /api/keyfile/new` first and lets the user save it.
 `409` exists. Argon2id takes about 1.5 s.
 
 ### `POST /api/unlock`
-Body: unlock body.
+Body: unlock body. A vault of an older format (2 to 5) is updated to format 6 by this
+unlock, after a verified backup next to it (DESIGN.md 9.9); if that cannot be done, the vault
+is unlocked read-only in its old format (`readOnly.reason` `UPDATE_FAILED`, or `BACKUP_COPY`,
+`NOT_WRITABLE`), which costs nothing extra and changes nothing.
 → `204`
 · `400 {"error": "This vault needs its key file", "reason": "KEY_FILE_REQUIRED"}`
 · `401 {"error": "Wrong key file", "reason": "WRONG_KEY_FILE"}`
@@ -328,21 +382,70 @@ endpoint that rates a passphrase: the strength estimate of a typed passphrase
 runs in the browser (DESIGN.md §6.2); the server only enforces
 `minMasterLength`.
 
-### `PUT /api/vault/keyfile` – protect the vault with a key file
-Vault must be unlocked. Body: secret frame with two fields:
-1. the new key file text,
-2. the current master passphrase.
+### `PUT /api/vault/master` – a new master slot: master passphrase and key file
+Vault must be unlocked and writable. Replaces `POST /api/vault/master`, `PUT /api/vault/keyfile`
+and `DELETE /api/vault/keyfile` of version 1.x (they answer `404`): every change of the master
+passphrase or of the key file writes a new master slot, and the vault keeps nothing derived
+from the master, so the master is always typed. Body: secret frame with six fields:
 
-Someone at an unlocked, unattended screen must not be able to change how the
-vault is opened, so the server checks the master first (`401 WRONG_MASTER`).
-Re-encrypts the vault for this key file, which replaces an existing one.
-**No password changes.** → `204` · `400` invalid key file · `401` · `423` locked.
+1. – 3. a re-entry (see "Re-entry"): `0x01`, the current key file text (or empty), the current
+   master passphrase;
+4. key file choice of the new slot, exactly one byte: `0x00` no key file, `0x01` the key file of
+   field 5, `0x02` the key file given at start with `--keyfile`;
+5. the key file text, only with choice `0x01` (otherwise empty);
+6. the new master passphrase (the same one to change only the key file).
 
-### `DELETE /api/vault/keyfile` – remove key file protection
-Vault must be unlocked. Body: secret frame with one field, the current master
-passphrase (`401 WRONG_MASTER`). Re-encrypts the vault without a key file. No
-password changes. → `204` · `401` · `409 NO_KEY_FILE` the vault has no key file
+The choice is explicit, so that a vault's key file is never dropped because a field was left
+empty: on a key-file vault the frontend sends the key file (choice 1 or 2), or choice 0 only
+when the user ticked "Remove the key file from this vault".
+
+| What | Re-entry | Choice | New master |
+|---|---|---|---|
+| change the master, keep the key file | current master (+ key file) | 1 with the same key file, or 2 | new |
+| turn the key file on, or replace it | current master (+ current key file) | 1 with the new key file | the same |
+| turn the key file off | current master + key file | 0 | the same |
+
+The new passphrase must be at least `minMasterLength` characters (`400`). If it is the same
+passphrase as the re-entry's after Unicode NFC normalisation (the encoding the key derivation
+uses) and the key file stays the same, nothing would change: `400 SAME_MASTER` ("The new master
+passphrase is the same as the current one."), before any Argon2id run, whether or not the
+re-entry is right. Then the re-entry is checked (`401 WRONG_MASTER`, `401 WRONG_KEY_FILE`,
+`400 KEY_FILE_REQUIRED`). Choice 1 without a key file, a key file with choice 0 or 2, choice 2
+without `--keyfile`, or another choice byte: `400`. **No password changes**: the data key stays
+the same, only the master slot is new (one transaction). → `204` · `409 VAULT_READ_ONLY` ·
+`423` locked. Takes about 3 s (two Argon2id runs; one when only the key file changes). The
+command line (`hatch master`, `hatch keyfile on|off`) does the same.
+
+### `GET /api/vault/backups` – copies that open with an earlier master passphrase
+Vault must be unlocked. → `200 {"files": ["/…/backups/vault-20261201T101500Z.db",
+"/…/backups/vault-before-format-6-g12-0a1b2c3d.db"]}`: the backups of the open vault in
+`backups/` and the copies saved before an update of the format, also those in a folder the user
+chose (listed in the vault's state record), that exist. Each opens with the master passphrase
+(and key file) the vault had when it was made, and gives everything in it. The frontend lists
+them in *Security* and right after a change of the master or the key file, and says that
+moving them away does not close a leak (other copies may exist; only a new data key does).
 · `423` locked.
+
+### `POST /api/vault/backups/trash` – move such copies to the trash folder
+Vault must be unlocked. JSON `{"files": ["…", …]}`, each one a path from
+`GET /api/vault/backups` (anything else, or an empty list, is a `400` and nothing is moved).
+Each file is moved into `<vault folder>/.trash/` (a counter if the name exists there); nothing
+is deleted. Also on a read-only vault: it does not write the vault. → `200 {"trashed": ["…"]}`
+· `400` · `423`.
+
+### `POST /api/vault/update` – update with the backup in another folder
+After an unlock could not update an older vault format (`readOnly.reason` `UPDATE_FAILED`, for
+example because `backups/` cannot be written): writes the verified backup into a folder the
+user chose and updates the vault, exactly as the unlock does (DESIGN.md 9.9). Body: secret
+frame with four fields: a re-entry (three fields; the vault keeps nothing derived from the
+master, which the update needs) and (4) the absolute path of the folder, UTF-8. The frontend
+warns: "This copy opens with your current master passphrase for as long as it exists, also
+after you change the master." The folder is recorded in the vault's state record.
+→ `200` with the state (as `GET /api/state`; `readOnly` is `null` again on success, still
+`UPDATE_FAILED` with the new reason if it failed once more) · `400` empty or relative folder,
+or the vault's own folder (a copy there would be taken for a vault) ·
+`401` · `409 VAULT_READ_ONLY` for a vault that cannot be updated here (a copy, a read-only
+medium) · `409` if the vault has the current format already · `423` locked.
 
 ### Vaults
 
@@ -411,25 +514,6 @@ nothing is overwritten.
 `404 NO_SUCH_VAULT`. A backup is written with SQLite's `VACUUM INTO` (a
 consistent snapshot in one read transaction) and works while another
 instance has the vault open, so there is no `409`.
-
-### `POST /api/vault/master` – change the master passphrase
-Vault must be unlocked. Body: secret frame with three fields:
-1. key file text (empty if the vault has none, or if it was preloaded with `--keyfile`),
-2. current master passphrase,
-3. new master passphrase.
-
-The new passphrase must be at least `minMasterLength` characters (`400`) and
-must differ from the current one: if both are the same passphrase after
-Unicode NFC normalisation (the encoding the key derivation uses), the answer
-is `400 SAME_MASTER` ("The new master passphrase is the same as the current
-one."), before any Argon2id run, whether or not the current one is right;
-nothing changes. Then the server checks the current master
-(`401 WRONG_MASTER`) and the key file (`401 WRONG_KEY_FILE`,
-`400 KEY_FILE_REQUIRED`). The command line (`hatch master`) refuses the same
-passphrase with the same message. The frontend asks for the new
-passphrase twice and applies the same strength rule as when creating the
-vault. **No password changes.** → `204`. Takes about 3 s (two
-Argon2id runs).
 
 ### `POST /api/lock` → `204`
 ### `POST /api/ping` → `204` (keep-alive; counts as activity, no body)
@@ -527,8 +611,9 @@ derived) as a CSV file in Bitwarden's format (`folder,favorite,type,name,notes,
 fields,reprompt,login_uri,login_username,login_password,login_totp`; every
 field quoted, CRLF, UTF-8 without BOM). For a `GENERATED` entry `fields` holds
 `hatchlock-token: <token>`. Previous passwords are not exported. The vault
-must be unlocked, and the master passphrase is checked first (one Argon2id
-run): someone at an unlocked, unattended vault must not get every password.
+must be unlocked (also a read-only one), and the request carries a re-entry with the master
+passphrase, checked first (one Argon2id run): someone at an unlocked, unattended vault must
+not get every password.
 
 Response: `200` with the file as the body and the headers
 - `Content-Disposition: attachment; filename="hatchlock-<vault>-<YYYY-MM-DD>.csv.age"`
@@ -540,7 +625,7 @@ The frontend makes the download itself (`Blob` + `<a download>`) and zeroes
 the response bytes afterwards.
 
 #### `POST /api/export/age` – encrypted (recommended)
-Body: secret frame with two fields: (1) the master passphrase, (2) the export
+Body: secret frame with four fields: (1)–(3) a re-entry, (4) the export
 passphrase (UTF-8, at least 12 characters, not normalised). → `200`,
 `application/octet-stream`: an age v1 file (https://age-encryption.org/v1)
 with one scrypt stanza, work factor 2^20 (`age -d` opens it).
@@ -551,7 +636,7 @@ strength rule of a new master passphrase (DESIGN.md §6.2), and recommends a
 passphrase other than the master; the server enforces only the length.
 
 #### `POST /api/export/csv` – plain text
-Body: secret frame with one field, the master passphrase. → `200`,
+Body: secret frame with three fields, a re-entry. → `200`,
 `text/csv; charset=utf-8`. · `401 WRONG_MASTER` · `423` locked. The frontend
 warns that anyone with the file sees every password and asks the user to type
 the vault name before it sends the request.
@@ -563,8 +648,9 @@ If the token was made outside this vault (other salt), the server needs the
 master passphrase once to derive and store its key. It then answers
 `400 {"reason": "MASTER_REQUIRED"}`, and the frontend repeats the request
 with the master. The repeat goes as a secret frame to
-`POST /api/entries/import-with-master` with two fields: (1) the JSON body as
-above, (2) the master passphrase. `401 WRONG_MASTER` if it is wrong.
+`POST /api/entries/import-with-master` with four fields: (1) the JSON body as
+above, (2)–(4) a re-entry with the master (and the key file, if the vault has one).
+`401 WRONG_MASTER` if it is wrong.
 
 ### `PUT /api/entries/{id}` – edit fields
 Body: `{ "site", "url", "username", "notes" }` → `200 Entry`

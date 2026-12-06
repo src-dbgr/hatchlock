@@ -199,8 +199,8 @@ describe("new master passphrase: suggestion", () => {
     expect(suggestion).toMatch(SUGGESTION);
     await user.click(within(dialog).getByRole("button", { name: "Change master passphrase" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    const [call] = mock.callsTo("POST", "/api/vault/master");
-    expect(parseSecretFrame(call!.body, 3).map(text)).toEqual(["", SAMPLE_MASTER, suggestion]);
+    const [call] = mock.callsTo("PUT", "/api/vault/master");
+    expect(parseSecretFrame(call!.body, 6).map(text)).toEqual(["\u0001", "", SAMPLE_MASTER, "\u0000", "", suggestion]);
   });
 
   it("refuses a weak new master passphrase in the dialog", async () => {
@@ -216,6 +216,6 @@ describe("new master passphrase: suggestion", () => {
     await user.type(within(dialog).getByLabelText("Repeat new master passphrase"), "qwertyuiop12");
     await user.click(within(dialog).getByRole("button", { name: "Change master passphrase" }));
     await waitFor(() => expect(formError()).toMatch(/^This passphrase is too weak: /));
-    expect(mock.callsTo("POST", "/api/vault/master")).toHaveLength(0);
+    expect(mock.callsTo("PUT", "/api/vault/master")).toHaveLength(0);
   });
 });

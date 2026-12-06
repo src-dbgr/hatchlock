@@ -173,13 +173,14 @@ class MigrationTest {
             try (Secret master = master(MASTER)) {
                 vault.unlockVault(master, keyFile);
             }
-            assertEquals(5, userVersion());
+            assertEquals(6, userVersion(), "migrated to 5, then updated to 6");
             assertEquals(fixture.expected(), passwords(vault), "every password, current and previous, is unchanged");
-            assertEquals(3, vault.secretsForTest().size(), "no master copy");
+            assertEquals(2, vault.secretsForTest().size(), "no master copy, no KEK");
             assertFalse(columns().contains("check_record"), "the old check record is gone");
             VaultRepository.Metadata metadata = new VaultRepository(file()).loadMetadata().orElseThrow();
             assertFalse(Arrays.equals(oldSalt, metadata.tokenSalt()), "a new token salt: the old one is not stored in plain text");
-            assertFalse(Arrays.equals(oldSalt, metadata.kekSalt()), "a fresh KEK salt");
+            SlotParams.Master params = (SlotParams.Master) metadata.slots().getFirst().decodedParams().orElseThrow();
+            assertFalse(Arrays.equals(oldSalt, params.kekSalt()), "a fresh KEK salt");
             assertEquals(withKeyFile, vault.requiresKeyFile());
 
             // new tokens use the new token salt and the new, random data key
@@ -252,17 +253,19 @@ class MigrationTest {
 
     @Test
     void theMigrationIsOneTransaction() throws Exception {
-        legacyVault(3, null);
-        try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + file());
-             Statement ddl = connection.createStatement()) {
-            ddl.execute("CREATE TRIGGER refuse BEFORE UPDATE ON entries BEGIN SELECT RAISE(ABORT, 'refused'); END");
-        }
+        Fixture fixture = legacyVault(3, null);
         byte[] before = Files.readAllBytes(file());
         SqliteVault vault = new SqliteVault(file(), kdf, RANDOM);
+        vault.beforeMigrationCommitForTest(format -> {
+            throw new VaultStorageException("simulated crash before the commit of format " + format);
+        });
         try (Secret master = master(MASTER)) {
-            assertThrows(VaultStorageException.class, () -> vault.unlockVault(master));
+            vault.unlockVault(master); // the migration fails: read-only, with the migrated state in memory only
         }
-        assertEquals(VaultService.State.LOCKED, vault.state());
+        assertEquals(VaultService.State.UNLOCKED, vault.state());
+        assertEquals(ReadOnly.Reason.UPDATE_FAILED, vault.readOnly().orElseThrow().reason());
+        assertEquals(fixture.expected(), passwords(vault), "every password readable");
+        assertEquals(3, vault.format());
         assertEquals(3, userVersion());
         assertTrue(columns().contains("check_record"));
         assertFalse(new String(Files.readAllBytes(file()), UTF_8).contains("CREATE TABLE secrets"));

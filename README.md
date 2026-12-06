@@ -256,6 +256,39 @@ release notes, then:
    is in the same place as before.
 4. Start Hatchlock. The footer shows the new version.
 
+**The vault format of version 2.0.** Version 2.0 stores vaults in a new format (format 6, with
+"key slots" for the ways to open a vault). The first time you unlock a vault with 2.0 in the
+browser app, or with `hatch` in a terminal, it is updated, after a copy of the old file has been
+saved and checked next to it, in `backups/<vault>-before-format-6-….db`; the app tells you
+where. No password changes. Versions 1.x cannot open an updated vault (1.5 says that a newer
+version is needed, older ones do not start on it), so **update Hatchlock on every computer that
+uses the vault**. The saved copy opens with the master passphrase of its time: with 2.0 by
+`--vault <file>` (read-only); with 1.x only under a vault name, so take it in with
+`hatch vaults restore <file> <name>` (1.5) or copy it to a short name such as `old.db` (1.0 to
+1.4 accept names of up to 40 characters, a-z, 0-9, - and _). A vault is not updated, and stays **read-only** in its old format (reading,
+copying and exporting work, changes are refused) when:
+
+- `hatch` runs without a terminal (a script or a scheduled job): writing commands stop with
+  "This vault must be updated first" and exit code 4 before they ask for anything; open the
+  vault once in the app or run any `hatch` command in a terminal;
+- the file is a copy in `backups/` or `.trash/`, or lies on a read-only medium or folder;
+- the copy cannot be saved (for example the disk is full): the app says why and tries again at
+  the next unlock, and offers to save the copy to another folder (`hatch … --backup-to
+  <folder>` on the command line).
+
+A saved copy, like every backup, opens with the master passphrase (and key file) of its time.
+After you change the master or the key file, the app (*Security*) and `hatch master` /
+`hatch keyfile on|off` list such copies and offer to move them to the trash folder
+(`--trash-backups`: without asking). If you changed the master because it may have leaked,
+that is not enough: other copies (sync history, other backups) may exist.
+
+Any backup opens with `--vault <file>` on the command line, also when its name is no vault name
+(`hatch list --vault ~/.hatchlock/backups/vault-20261206T101500Z.db`). A file with the name of a
+backup or of a copy saved before an update, wherever it lies, and every file in `.trash/`, opens
+read-only and is never updated. To use one in the browser app, take it in under a name with
+`hatch vaults restore <file> <name>`. On Windows, `hatch` in Git Bash or another mintty terminal
+has no console and counts as a script: use Windows Terminal, PowerShell or cmd, or `winpty`.
+
 **Your vaults are not part of the app.** They are in your home folder, in
 `~/.hatchlock/` (macOS and Linux) or `%USERPROFILE%\.hatchlock\` (Windows), so
 updating, replacing or uninstalling the app never touches them. Vaults from
@@ -389,7 +422,9 @@ update (`hatch vaults restore`, see *Backup, new computer, export*).
 **Exit codes** of `hatch`: `0` done, `1` failed (the message says why), `2`
 wrong usage (an unknown command or option, or the wrong number of arguments
 for `hatch vaults`), `3` the vault has a newer format than this version reads
-(nothing was changed).
+(nothing was changed), `4` a writing command on a vault that is open read-only: an older
+format that only an interactive run updates ("must be updated first"), a copy in `backups/`
+or `.trash/`, a read-only medium, or a failed update (nothing was changed).
 
 **One instance per vault:** while the browser app has a vault open, the `hatch`
 commands cannot use *that* vault (other vaults work). A second instance
@@ -426,8 +461,11 @@ move your entries there.
 
 Turn it on when you create the vault, or later under **Security** in the
 browser app (`hatch keyfile on <file>` on the command line). Adding, replacing or
-removing the key file asks for the master passphrase, so nobody at an unlocked,
-unattended screen can change how the vault is opened. Keep a backup: a
+removing the key file asks for the master passphrase (and the current key file), so nobody at
+an unlocked, unattended screen can change how the vault is opened. When you change the master
+passphrase of a vault with a key file, the key file stays unless you tick *Remove the key file
+from this vault*. On a vault with a key file, an export asks for the key file too, unless the
+app was started with `--keyfile`. Keep a backup: a
 second USB stick, or print the key text (`spmk1:` and 48 characters). If the
 app should find the key file by itself, start it with `--keyfile <file>`.
 
@@ -451,7 +489,9 @@ file `<name>.db` in `~/.hatchlock/`; the first one is called `vault`.
   (a backup, a file from `.trash`, a sync conflict copy) in as a new vault of
   the folder. It copies the file, checks the copy and never overwrites a vault;
   the file itself stays as it is. The copy opens with the master passphrase
-  (and key file) the vault had when the file was made.
+  (and key file) the vault had when the file was made. Without a name, a backup
+  (`vault-20261206T101500Z.db`) or a copy saved before an update is restored as
+  `vault`, or you are asked for a name if that exists.
 - **Sync conflict copies:** if the vault folder is synced (Dropbox, iCloud
   Drive, OneDrive, Syncthing) and the vault changed on two computers at the
   same time, the sync service may leave a copy such as
@@ -534,8 +574,10 @@ project (password + PIN) for migration.
 - **Argon2id** (RFC 9106) turns the passphrase into a key. It is
   memory-hard: every guess costs 1 GiB of RAM, which makes attacks with GPUs
   and specialised hardware expensive.
-- That key only **unwraps** a random 512-bit data key. Changing the master
-  passphrase or the key file re-wraps the data key, so no password changes.
+- That key only **unwraps** a random 512-bit data key (from a "key slot"; the vault keeps
+  nothing derived from the passphrase once it is open). Changing the master passphrase or the
+  key file writes a new slot for the same data key, so no password changes. The file format is
+  specified in [docs/vault-format-6.md](docs/vault-format-6.md).
 - **HKDF-SHA-512** derives an independent password per token. Knowing one
   password reveals nothing about the others. **Rejection sampling** makes
   every generated password exactly uniformly random.

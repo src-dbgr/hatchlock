@@ -5,6 +5,7 @@ import { useApp } from "../context";
 import { VAULT_NAME_RULE, vaultNameProblem } from "../lib/vaultName";
 import { Dialog } from "./Dialog";
 import { AlertIcon, CopyIcon, EditIcon, ImportIcon, TrashIcon, VaultIcon } from "./Icons";
+import { useReadOnlyControl, writeTitle } from "./ReadOnly";
 
 type View =
   | { kind: "list" }
@@ -17,6 +18,7 @@ type View =
 export function ManageVaultsDialog({ unlocked, onClose }: { unlocked: boolean; onClose: () => void }) {
   const { info, clipboard, notify, handleError, reload } = useApp();
   const current = info.vault.name;
+  const ro = useReadOnlyControl();
   const [list, setList] = useState<VaultList | null>(null);
   const [view, setView] = useState<View>({ kind: "list" });
   const [busy, setBusy] = useState<string | null>(null);
@@ -122,7 +124,10 @@ export function ManageVaultsDialog({ unlocked, onClose }: { unlocked: boolean; o
                           setFormDirty(false);
                           setView({ kind: "rename", name });
                         }}
-                        disabled={anyBusy}
+                        // a read-only vault cannot be renamed while it is open
+                        disabled={anyBusy || (isCurrent && info.readOnly !== null)}
+                        title={isCurrent ? writeTitle(info) : undefined}
+                        {...(isCurrent ? ro.a11y : {})}
                         aria-label={`Rename ${name}`}
                       >
                         <EditIcon /> Rename
@@ -156,6 +161,7 @@ export function ManageVaultsDialog({ unlocked, onClose }: { unlocked: boolean; o
               })}
             </ul>
           )}
+          {ro.reason}
           {list ? (
             <p className="small muted vault-dir">
               Folder: <span className="mono">{list.directory}</span>

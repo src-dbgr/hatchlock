@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api } from "../api/client";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { api, isReadOnlyRefusal } from "../api/client";
 import type { Entry } from "../api/types";
 import { AppVersion } from "../components/AppVersion";
 import { Brand, useOpenFavicon } from "../components/Brand";
@@ -10,6 +10,7 @@ import { EntryCard, type EntryAction } from "../components/EntryCard";
 import { ExportDialog } from "../components/ExportDialog";
 import { ImportIcon, KeyIcon, LockIcon, PlusIcon, PowerIcon, SearchIcon, ShieldIcon } from "../components/Icons";
 import { MenuButton } from "../components/MenuButton";
+import { READ_ONLY_HINT, ReadOnlyBanner, UpdateFormatDialog, useReadOnlyControl, writeTitle } from "../components/ReadOnly";
 import { SecurityDialog } from "../components/SecurityDialog";
 import { VaultSwitcher } from "../components/VaultSwitcher";
 import { useApp } from "../context";
@@ -25,11 +26,18 @@ type DialogState =
   | { kind: "export" }
   | { kind: "quit" }
   | { kind: "security" }
+  | { kind: "updateFormat" }
   | { kind: EntryAction; entry: Entry }
   | null;
 
-export function Vault() {
-  const { info, notify, handleError, lock, quit } = useApp();
+/** `notice`: shown above the entries (the format update notice, see App). */
+export function Vault({ notice = null }: { notice?: ReactNode }) {
+  const { info, notify, handleError, lock, quit, refreshInfo } = useApp();
+  // A read-only vault: reading, copying and export stay; every writing action is disabled up front.
+  const readOnly = info.readOnly !== null;
+  const readOnlyTitle = writeTitle(info);
+  const ro = useReadOnlyControl();
+  const menuReason = ro.id !== undefined ? { describedBy: ro.id } : {};
   useOpenFavicon();
   const [entries, setEntries] = useState<Entry[] | null>(null);
   const [query, setQuery] = useState("");
@@ -115,6 +123,7 @@ export function Vault() {
     } catch (err) {
       setDialog(null);
       handleError(err);
+      if (isReadOnlyRefusal(err)) void refreshInfo();
     }
   };
 
@@ -141,11 +150,14 @@ export function Vault() {
       </header>
 
       <main className="vault" aria-busy={entries === null}>
+        {notice}
+        <ReadOnlyBanner readOnly={info.readOnly} onUpdate={() => setDialog({ kind: "updateFormat" })} />
         <div className="vault-head">
           <h1>
             Passwords {entries !== null ? <span className="count">{total}</span> : null}
           </h1>
           <div className="vault-head-actions">
+            {ro.reason}
             <MenuButton
               name="Import and export"
               label={
@@ -154,12 +166,12 @@ export function Vault() {
                 </>
               }
               items={[
-                { label: "Import from CSV…", onSelect: () => setDialog({ kind: "csv" }) },
-                { label: "Import token…", onSelect: () => setDialog({ kind: "import" }) },
+                { label: "Import from CSV…", onSelect: () => setDialog({ kind: "csv" }), disabled: readOnly, ...(readOnlyTitle ? { title: readOnlyTitle } : {}), ...menuReason },
+                { label: "Import token…", onSelect: () => setDialog({ kind: "import" }), disabled: readOnly, ...(readOnlyTitle ? { title: readOnlyTitle } : {}), ...menuReason },
                 { label: "Export…", onSelect: () => setDialog({ kind: "export" }) },
               ]}
             />
-            <button type="button" className="button button-primary" onClick={() => setDialog({ kind: "add" })}>
+            <button type="button" className="button button-primary" onClick={() => setDialog({ kind: "add" })} disabled={readOnly} title={readOnlyTitle} {...ro.a11y}>
               <PlusIcon /> New entry
             </button>
           </div>
@@ -199,6 +211,8 @@ export function Vault() {
           </ul>
         ) : total === 0 ? (
           <EmptyState
+            readOnly={readOnly}
+            a11y={ro.a11y}
             onAdd={() => setDialog({ kind: "add" })}
             onImportCsv={() => setDialog({ kind: "csv" })}
             onImport={() => setDialog({ kind: "import" })}
@@ -288,6 +302,7 @@ export function Vault() {
         </ConfirmDialog>
       ) : null}
       {dialog?.kind === "security" ? <SecurityDialog onClose={closeDialog} /> : null}
+      {dialog?.kind === "updateFormat" ? <UpdateFormatDialog onClose={closeDialog} /> : null}
       {dialog?.kind === "quit" ? (
         <ConfirmDialog title="Quit the app?" confirmLabel="Quit" onClose={closeDialog} onConfirm={quit}>
           <p>The app stops and locks the vault. To use it again, start the app again.</p>
@@ -297,7 +312,8 @@ export function Vault() {
   );
 }
 
-function EmptyState({ onAdd, onImportCsv, onImport }: { onAdd: () => void; onImportCsv: () => void; onImport: () => void }) {
+function EmptyState({ readOnly, a11y, onAdd, onImportCsv, onImport }: { readOnly: boolean; a11y: ReturnType<typeof useReadOnlyControl>["a11y"]; onAdd: () => void; onImportCsv: () => void; onImport: () => void }) {
+  const title = readOnly ? READ_ONLY_HINT : undefined;
   return (
     <section className="empty card" aria-labelledby="empty-title">
       <div className="empty-icon">
@@ -309,13 +325,13 @@ function EmptyState({ onAdd, onImportCsv, onImport }: { onAdd: () => void; onImp
         whenever you need them – the vault stores only the token. Passwords you already use can be saved or imported from a CSV export.
       </p>
       <div className="empty-actions">
-        <button type="button" className="button button-primary" onClick={onAdd}>
+        <button type="button" className="button button-primary" onClick={onAdd} disabled={readOnly} title={title} {...a11y}>
           <PlusIcon /> New entry
         </button>
-        <button type="button" className="button" onClick={onImportCsv}>
+        <button type="button" className="button" onClick={onImportCsv} disabled={readOnly} title={title} {...a11y}>
           <ImportIcon /> Import from CSV
         </button>
-        <button type="button" className="button" onClick={onImport}>
+        <button type="button" className="button" onClick={onImport} disabled={readOnly} title={title} {...a11y}>
           <ImportIcon /> Import token
         </button>
       </div>

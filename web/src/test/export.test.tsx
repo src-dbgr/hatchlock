@@ -3,10 +3,14 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { parseSecretFrame } from "../lib/secretFrame";
-import { formError, installMock, renderApp, SAMPLE_MASTER, text, toasts, waitForVault } from "./harness";
+import type { MockOptions } from "../../mock/server.ts";
+import { DEV_KEY_FILE, formError, installMock, renderApp, SAMPLE_MASTER, text, toasts, waitForVault } from "./harness";
 
-async function openExport() {
-  const mock = installMock();
+/** The kind byte of a master re-entry (0x01) as text. */
+const KIND_MASTER = "\u0001";
+
+async function openExport(options: MockOptions = {}) {
+  const mock = installMock(options);
   const user = userEvent.setup();
   renderApp();
   await waitForVault();
@@ -54,7 +58,7 @@ describe("export", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
     const call = mock.callsTo("POST", "/api/export/age")[0]!;
-    expect(parseSecretFrame(call.body, 2).map(text)).toEqual([SAMPLE_MASTER, suggested]);
+    expect(parseSecretFrame(call.body, 4).map(text)).toEqual([KIND_MASTER, "", SAMPLE_MASTER, suggested]);
     expect(downloads.names).toHaveLength(1);
     expect(downloads.names[0]).toMatch(/^hatchlock-vault-\d{4}-\d{2}-\d{2}\.csv\.age$/);
     const file = await downloads.blobs[0]!.text();
@@ -79,7 +83,7 @@ describe("export", () => {
     await user.type(within(dialog).getByLabelText("Master passphrase"), SAMPLE_MASTER);
     await user.click(within(dialog).getByRole("button", { name: "Export encrypted file" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(parseSecretFrame(mock.callsTo("POST", "/api/export/age")[0]!.body, 2).map(text)).toEqual([SAMPLE_MASTER, "summer2024!!"]);
+    expect(parseSecretFrame(mock.callsTo("POST", "/api/export/age")[0]!.body, 4).map(text)).toEqual([KIND_MASTER, "", SAMPLE_MASTER, "summer2024!!"]);
   });
 
   it("points out an export passphrase that equals the master, without refusing it", async () => {
@@ -118,10 +122,52 @@ describe("export", () => {
     await user.type(within(dialog).getByLabelText(/Type the vault name/), "vault");
     await user.click(within(dialog).getByRole("button", { name: "Export CSV in plain text" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(parseSecretFrame(mock.callsTo("POST", "/api/export/csv")[0]!.body, 1).map(text)).toEqual([SAMPLE_MASTER]);
+    expect(parseSecretFrame(mock.callsTo("POST", "/api/export/csv")[0]!.body, 3).map(text)).toEqual([KIND_MASTER, "", SAMPLE_MASTER]);
     expect(downloads.names[0]).toMatch(/^hatchlock-vault-\d{4}-\d{2}-\d{2}\.csv$/);
     expect((await downloads.blobs[0]!.text()).startsWith("folder,favorite,type,name,notes,fields,")).toBe(true);
     expect(toasts().some((t) => t.includes("delete it"))).toBe(true);
+  });
+
+  it("asks for the key file of a key file vault and sends it in the re-entry", async () => {
+    const { mock, user, dialog } = await openExport({ keyFile: "required", initial: "unlocked" });
+    captureDownloads();
+    await user.click(within(dialog).getByLabelText(/Unencrypted CSV/));
+    await user.type(within(dialog).getByLabelText(/Type the vault name/), "vault");
+    await user.type(within(dialog).getByLabelText("Master passphrase"), SAMPLE_MASTER);
+    await user.click(within(dialog).getByRole("button", { name: "Export CSV in plain text" }));
+    await waitFor(() => expect(formError()).toBe("Choose your key file."));
+    expect(mock.callsTo("POST", "/api/export/csv")).toHaveLength(0);
+
+    await user.upload(within(dialog).getByLabelText("Key file"), new File([`${DEV_KEY_FILE}\n`], "vault.key"));
+    await user.click(within(dialog).getByRole("button", { name: "Export CSV in plain text" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const fields = parseSecretFrame(mock.callsTo("POST", "/api/export/csv")[0]!.body, 3).map(text);
+    expect(fields).toEqual([KIND_MASTER, DEV_KEY_FILE, SAMPLE_MASTER]); // trimmed
+  });
+
+  it("shows the key file picker after the server asks for the key file (a preloaded one is wrong or gone)", async () => {
+    const { mock, user, dialog } = await openExport({ keyFile: "preloaded", initial: "unlocked" });
+    captureDownloads();
+    expect(within(dialog).queryByLabelText("Key file")).toBeNull();
+    mock.server.dir.current.preloadedKeyFile = null; // the server no longer has it
+    await user.click(within(dialog).getByLabelText(/Unencrypted CSV/));
+    await user.type(within(dialog).getByLabelText(/Type the vault name/), "vault");
+    await user.type(within(dialog).getByLabelText("Master passphrase"), SAMPLE_MASTER);
+    await user.click(within(dialog).getByRole("button", { name: "Export CSV in plain text" }));
+    await waitFor(() => expect(formError()).toBe("This vault needs its key file"));
+    expect(within(dialog).getByLabelText("Key file")).toBeTruthy();
+  });
+
+  it("stays available on a read-only vault", async () => {
+    const { mock, user, dialog } = await openExport({ readOnly: "NOT_WRITABLE" });
+    captureDownloads();
+    await user.click(within(dialog).getByLabelText(/Unencrypted CSV/));
+    await user.type(within(dialog).getByLabelText(/Type the vault name/), "vault");
+    await user.type(within(dialog).getByLabelText("Master passphrase"), SAMPLE_MASTER);
+    await user.click(within(dialog).getByRole("button", { name: "Export CSV in plain text" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(mock.callsTo("POST", "/api/export/csv")).toHaveLength(1);
+    expect(toasts().some((t) => /^Exported \d+ entries/.test(t))).toBe(true);
   });
 });
 

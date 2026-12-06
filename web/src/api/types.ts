@@ -25,6 +25,38 @@ export interface KeyFileState {
   preloaded: boolean;
 }
 
+/** Why a vault is open read-only (GET /api/state "readOnly"). */
+export type ReadOnlyReason = "NOT_INTERACTIVE" | "BACKUP_COPY" | "NOT_WRITABLE" | "UPDATE_FAILED" | "NEWER_SLOT";
+
+/**
+ * A read-only vault: it can be read, its passwords shown, copied and exported, but every writing
+ * request answers 409 VAULT_READ_ONLY. Can be set in LOCKED and UNLOCKED.
+ */
+export interface ReadOnlyInfo {
+  reason: ReadOnlyReason;
+  /** What to tell the user, with the exact cause. */
+  message: string;
+  /** Only for UPDATE_FAILED: the update can be retried with the backup in another folder (POST /api/vault/update). */
+  mayUpdate: boolean;
+}
+
+/** Which ways in the vault has (before the unlock as read from the file). */
+export interface SlotSummary {
+  master: boolean;
+  keyFile: boolean;
+  passkeys: number;
+  recovery: boolean;
+  devices: number;
+  unknown: number;
+}
+
+/** The unlock that updated the vault to format 6, told until the vault is locked. */
+export interface FormatUpdate {
+  fromFormat: number;
+  /** Path of the copy of the previous version. */
+  backup: string;
+}
+
 export interface StateInfo {
   state: VaultState;
   kdf: KdfParams;
@@ -37,7 +69,29 @@ export interface StateInfo {
   version: string | null;
   /** Set only in the state TOO_NEW. */
   tooNew: TooNewInfo | null;
+  /** The vault's format (2..6); 0 before it exists or when TOO_NEW. */
+  format: number;
+  /** Null, or why nothing can be written to the vault. */
+  readOnly: ReadOnlyInfo | null;
+  slots: SlotSummary;
+  /** Set after the unlock that updated the vault to format 6, until it is locked. */
+  formatUpdate: FormatUpdate | null;
 }
+
+/**
+ * A re-entry (docs/API.md "Re-entry"): the master passphrase, and the key file text for a vault
+ * with a key file that was not given at start (null otherwise). The caller zeroes `keyFile`.
+ */
+export interface ReEntry {
+  master: string;
+  keyFile: Uint8Array | null;
+}
+
+/**
+ * The key file of a new master slot (PUT /api/vault/master): none, this key file (trimmed text
+ * bytes, zeroed by the caller), or the one the app was started with (--keyfile).
+ */
+export type KeyFileChoice = { kind: "none" } | { kind: "file"; bytes: Uint8Array } | { kind: "preloaded" };
 
 export interface VaultList {
   current: string;

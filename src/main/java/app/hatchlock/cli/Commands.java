@@ -23,7 +23,7 @@ public final class Commands {
     private static final Needs SEARCH = new Needs("a search term, e.g. github", 1);
 
     /** Selects and opens the vault; every command that works on a vault takes them. */
-    private static final Set<String> VAULT = Set.of("--vault", "--keyfile");
+    private static final Set<String> VAULT = Set.of("--vault", "--keyfile", "--backup-to");
 
     /**
      * One command.
@@ -108,14 +108,17 @@ public final class Commands {
                       The same as hatch export <file> --plain: ALL entries with their passwords
                       in plain text (Bitwarden CSV, readable only by you, never overwrites a file).
                       --yes   do not ask you to type the vault name"""),
-            vaultCommand("master", Set.of(), """
-                    hatch master
-                      Changes the master passphrase. No password changes."""),
-            vaultCommand("keyfile", Set.of(), """
+            vaultCommand("master", Set.of("--trash-backups"), """
+                    hatch master [--trash-backups]
+                      Changes the master passphrase. No password changes. Copies of the vault made
+                      before still open with the old one: it lists them and offers to move them to
+                      the trash folder (--trash-backups: without asking)."""),
+            vaultCommand("keyfile", Set.of("--trash-backups"), """
                     hatch keyfile               show whether the vault uses a key file
                     hatch keyfile new <file>    write a new key file (works without a vault)
                     hatch keyfile on <file>     protect the vault with it - no password changes
                     hatch keyfile off           remove the protection - no password changes
+                      --trash-backups   on and off: move the copies made before to the trash folder without asking
                       A key file is a second secret in a file, e.g. on a USB stick. Keep a backup."""),
             command("vaults", Set.of("--vault", "--yes"), """
                     hatch vaults                        list the vaults
@@ -158,7 +161,9 @@ public final class Commands {
 
     private static Command vaultCommand(String name, Needs needs, Set<String> options, String usage) {
         return new Command(name, Stream.concat(options.stream(), VAULT.stream()).collect(Collectors.toUnmodifiableSet()),
-                usage + "\n  --vault <name>   another vault (default: vault); --keyfile <file>  its key file",
+                usage + "\n  --vault <name>   another vault (default: vault); --keyfile <file>  its key file"
+                        + "\n  --backup-to <folder>   where to save the copy if this run updates an older vault format"
+                        + " (default: backups/ next to the vault)",
                 needs.what(), needs.minimum());
     }
 

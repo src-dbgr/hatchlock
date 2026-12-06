@@ -22,8 +22,14 @@ import app.hatchlock.vault.EntryDraft;
 import app.hatchlock.vault.DuplicateMode;
 import app.hatchlock.vault.KeyFileRequiredException;
 import app.hatchlock.vault.MasterRequiredException;
+import app.hatchlock.vault.NoKeyFileException;
+import app.hatchlock.vault.NoMasterException;
+import app.hatchlock.vault.ReEntry;
+import app.hatchlock.vault.ReadOnly;
+import app.hatchlock.vault.SlotPolicyException;
 import app.hatchlock.vault.SameMasterException;
 import app.hatchlock.vault.VaultCorruptedException;
+import app.hatchlock.vault.VaultReadOnlyException;
 import app.hatchlock.vault.VaultDirectory;
 import app.hatchlock.vault.VaultService;
 import app.hatchlock.vault.VaultStorageException;
@@ -43,6 +49,8 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.NoSuchElementException;
+import java.util.Optional;
+import java.util.Set;
 import java.util.function.Supplier;
 
 /**
@@ -78,6 +86,16 @@ public final class VaultCli {
     public static final int USAGE = 2;
     /** The vault has a newer format than this version reads; nothing was changed (README, "Exit codes"). */
     public static final int TOO_NEW = 3;
+    /**
+     * A writing command on a vault that is open read-only: an older format that only an interactive
+     * unlock updates ("must be updated first"), a copy under backups/ or .trash/, a read-only medium,
+     * a failed update; nothing was changed (README, "Exit codes").
+     */
+    public static final int READ_ONLY = 4;
+
+    /** Commands that write the vault; on a read-only vault they are refused before anything is asked. */
+    private static final Set<String> WRITING = Set.of("init", "add", "rotate", "rm", "import", "set-password", "import-csv",
+            "master", "keyfile");
 
     private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("yyyy-MM-dd").withZone(ZoneId.systemDefault());
 
@@ -91,6 +109,10 @@ public final class VaultCli {
     private final Duration clipboardClearAfter;
     /** --keyfile of the current command, null if not given */
     private Path keyFilePath;
+    /** whether the current command writes the vault */
+    private boolean writing;
+    /** --trash-backups of the current command */
+    private boolean trashBackups;
     /** scrypt work factor of encrypted exports; lower only in tests */
     private int exportLogN = AgeFile.DEFAULT_LOG_N;
 
@@ -119,9 +141,20 @@ public final class VaultCli {
     /** Runs one command and returns the exit code. */
     public int run(Arguments args) {
         keyFilePath = args.value("--keyfile").map(Path::of).orElse(null);
+        writing = writes(args);
+        trashBackups = args.flag("--trash-backups");
         try {
             if (vault.state() == VaultService.State.TOO_NEW) {
                 throw new VaultTooNewException(vault.tooNewFormat()); // before any prompt
+            }
+            if (args.command().equals("init") && !hint.byPath()) {
+                VaultDirectory.requireNewName(hint.name()); // not a name that would open as a copy
+            }
+            if (writes(args)) {
+                Optional<ReadOnly> readOnly = vault.readOnly(); // before any prompt (concept 15.3)
+                if (readOnly.isPresent()) {
+                    throw new VaultReadOnlyException(readOnly.get());
+                }
             }
             switch (args.command()) {
                 case "init" -> init();
@@ -151,6 +184,11 @@ public final class VaultCli {
         } catch (VaultTooNewException e) {
             terminal.error(hint.tooNewMessage(e.format()));
             return TOO_NEW;
+        } catch (VaultReadOnlyException e) {
+            terminal.error(readOnlyMessage(e.readOnly()));
+            return READ_ONLY;
+        } catch (NoMasterException | SlotPolicyException e) {
+            terminal.error(e.getMessage());
         } catch (VaultStorageException e) {
             terminal.error("The vault could not be read or written: " + e.getMessage());
         } catch (InvalidTokenException | IllegalArgumentException | IllegalStateException | NoSuchElementException e) {
@@ -163,6 +201,43 @@ public final class VaultCli {
             vault.lockVault();
         }
         return FAILED;
+    }
+
+    /** Whether the command writes the vault ({@code keyfile} without on/off and {@code import-csv --dry-run} do not). */
+    private static boolean writes(Arguments args) {
+        String command = args.command();
+        if (!WRITING.contains(command)) {
+            return false;
+        }
+        if (command.equals("keyfile")) {
+            return !args.positional().isEmpty() && Set.of("on", "off").contains(args.positional().getFirst());
+        }
+        return !(command.equals("import-csv") && args.flag("--dry-run"));
+    }
+
+    /** What a refused writing command prints: why, and how to lift it. */
+    private String readOnlyMessage(ReadOnly readOnly) {
+        return switch (readOnly.reason()) {
+            case NOT_INTERACTIVE -> "This vault must be updated first; run any hatch command in a terminal, or open it in"
+                    + " the app. It has an older format, which only an interactive run updates (to format "
+                    + app.hatchlock.vault.VaultFormat.CURRENT + "); until then it is read-only and nothing was changed."
+                    + noConsoleHint();
+            case UPDATE_FAILED -> "The vault is read-only, nothing was changed. " + readOnly.message()
+                    + " To save the copy elsewhere: add --backup-to <folder>, or open the vault in the app.";
+            default -> "The vault is read-only, nothing was changed. " + readOnly.message();
+        };
+    }
+
+    /**
+     * Why a run in what looks like a terminal is not interactive: on Windows, Git Bash and other
+     * mintty terminals give Java no console.
+     */
+    static String noConsoleHint() {
+        if (System.console() != null || !System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("windows")) {
+            return "";
+        }
+        return " No console was detected: in Git Bash or another mintty terminal, run hatch in Windows Terminal,"
+                + " PowerShell or cmd, or through winpty (winpty hatch ...).";
     }
 
     // ---- commands ----
@@ -373,7 +448,9 @@ public final class VaultCli {
             } catch (MasterRequiredException e) {
                 // a token created outside the vault: its key is derived once and kept in the vault's keyring
                 Prompts.requireHeapFor(token.kdf());
-                entry = vault.importToken(draft, token, master);
+                try (KeyFile keyFile = vault.requiresKeyFile() ? KeyFile.read(keyFilePath) : null) {
+                    entry = vault.importToken(draft, token, new ReEntry.Master(master, keyFile));
+                }
             }
         }
         terminal.info("Imported " + entry.draft().site() + ".");
@@ -568,6 +645,7 @@ public final class VaultCli {
         }
         terminal.info("Master passphrase changed. No password changed" + (vault.requiresKeyFile() ? "; the key file stays the same." : "."));
         terminal.warning("Backups and copies of the vault file made before still open with the old master passphrase.");
+        offerToTrashOldCopies();
     }
 
     /**
@@ -595,18 +673,26 @@ public final class VaultCli {
             case "on" -> {
                 Path file = Path.of(requireFileArgument(args, "hatch keyfile on <file>"));
                 try (KeyFile keyFile = KeyFile.read(file)) {
-                    try (Secret master = unlockWithMaster("Master passphrase:")) {
-                        vault.enableKeyFile(keyFile, master);
+                    // a new master slot with the same master and the new key file (concept 3.1)
+                    try (Secret master = unlockWithMaster("Master passphrase:");
+                         KeyFile current = vault.requiresKeyFile() ? KeyFile.read(keyFilePath) : null) {
+                        vault.setMaster(new ReEntry.Master(master, current), master, keyFile);
                     }
                 }
                 terminal.info("The vault is now protected with " + file + ". No password changed.");
                 terminal.info("From now on open it with --keyfile " + file);
+                offerToTrashOldCopies();
             }
             case "off" -> {
-                try (Secret master = unlockWithMaster("Master passphrase:")) {
-                    vault.disableKeyFile(master);
+                if (vault.state() != VaultService.State.UNINITIALIZED && !vault.requiresKeyFile()) {
+                    throw new NoKeyFileException();
+                }
+                try (Secret master = unlockWithMaster("Master passphrase:");
+                     KeyFile current = vault.requiresKeyFile() ? KeyFile.read(keyFilePath) : null) {
+                    vault.setMaster(new ReEntry.Master(master, current), master, null);
                 }
                 terminal.info("Key file protection removed. No password changed; the master passphrase alone opens the vault.");
+                offerToTrashOldCopies();
             }
             default -> throw new IllegalArgumentException("Usage: hatch keyfile [new <file> | on <file> | off]");
         }
@@ -640,7 +726,72 @@ public final class VaultCli {
                      Secret master = Prompts.master(terminal, prompt)) {
                     vault.unlockVault(master, keyFile);
                 }
+                afterUnlock();
             }
+        }
+    }
+
+    /**
+     * Tells what the unlock did to the format: the update and where its backup is, or why it could
+     * not be done; a writing command stops here if the vault stayed read-only.
+     */
+    private void afterUnlock() {
+        vault.formatUpdate().ifPresent(update -> {
+            terminal.warning("Vault updated to format " + app.hatchlock.vault.VaultFormat.CURRENT + "; backup: "
+                    + Printable.of(update.backup().toString()));
+            terminal.warning("If you use this vault on another computer, update Hatchlock there too: older versions"
+                    + " cannot open the updated vault.");
+        });
+        Optional<ReadOnly> readOnly = vault.readOnly();
+        if (readOnly.isPresent() && writing) {
+            throw new VaultReadOnlyException(readOnly.get()); // before anything else is asked (a new master, a password)
+        }
+        readOnly.ifPresent(reason -> terminal.note(reason.reason() == ReadOnly.Reason.NOT_INTERACTIVE
+                ? "Note: this vault is read-only until it is updated (run hatch in a terminal, or open it in the app)."
+                + noConsoleHint()
+                : "Note: " + reason.message()));
+    }
+
+    /**
+     * After a change of the master or the key file: the copies of the vault made before (backups,
+     * copies saved before an update of the format) still open with the old master and key file,
+     * and give the same data key. Lists them and moves them to the trash folder if the user wants
+     * ({@code --trash-backups}, or a yes). A leak is only closed by a re-key, which a copy of the
+     * old data key survives.
+     */
+    private void offerToTrashOldCopies() {
+        if (hint.directory() == null || hint.byPath()) {
+            return;
+        }
+        java.util.Set<Path> copies = new java.util.TreeSet<>(hint.directory().backupsOf(hint.name()));
+        for (Path recorded : vault.recordedBackups()) {
+            if (Files.isRegularFile(recorded, LinkOption.NOFOLLOW_LINKS)) {
+                copies.add(recorded.toAbsolutePath().normalize());
+            }
+        }
+        if (copies.isEmpty()) {
+            return;
+        }
+        terminal.warning("These copies of the vault still open with the old master passphrase (and key file), and give"
+                + " everything in the vault:");
+        copies.forEach(copy -> terminal.warning("  " + Printable.of(copy.toString())));
+        terminal.info("If you changed it because it may have leaked, moving them away is not enough: other copies"
+                + " (sync history, other backups) may exist; only a new vault (a re-key) with new passwords closes that.");
+        boolean move = trashBackups;
+        if (!move) {
+            try {
+                move = terminal.readLine("Move them to the trash folder (" + hint.directory().trashFolder() + ")? [y/N]:")
+                        .equalsIgnoreCase("y");
+            } catch (Terminal.EndOfInputException e) {
+                move = false;
+            }
+        }
+        if (!move) {
+            terminal.info("They stay where they are.");
+            return;
+        }
+        for (Path copy : copies) {
+            terminal.info("Moved to " + Printable.of(hint.directory().moveToTrash(copy).toString()));
         }
     }
 
@@ -660,6 +811,7 @@ public final class VaultCli {
         try (KeyFile keyFile = vault.requiresKeyFile() ? KeyFile.read(keyFilePath) : null) {
             if (vault.state() == VaultService.State.LOCKED) {
                 vault.unlockVault(master, keyFile);
+                afterUnlock();
             }
             return master;
         } catch (WrongMasterException | WrongKeyFileException | RuntimeException e) {

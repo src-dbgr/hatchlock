@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError, setSessionToken } from "./api/client";
 import type { StateInfo } from "./api/types";
 import { AlertIcon, PowerIcon } from "./components/Icons";
+import { FormatUpdateNotice } from "./components/ReadOnly";
 import { ToastRegion, useToasts } from "./components/Toasts";
 import { AppContext, type AppServices } from "./context";
 import { browserClipboardEnv, createSecretClipboard } from "./lib/clipboard";
@@ -208,6 +209,16 @@ export function App() {
     [info, clipboard, notify, handleError, lock, quit, refreshInfo, refresh],
   );
 
+  // The notice of a format update (state.formatUpdate) is told once: after "Dismiss" it stays
+  // hidden for this update, also when the vault screen is shown again.
+  const [dismissedUpdate, setDismissedUpdate] = useState<string | null>(null);
+  const formatUpdate = info?.formatUpdate ?? null;
+  const updateKey = formatUpdate === null ? null : `${info?.vault.name ?? ""}\n${formatUpdate.backup}`;
+  const updateNotice =
+    formatUpdate !== null && updateKey !== dismissedUpdate ? (
+      <FormatUpdateNotice update={formatUpdate} onDismiss={() => setDismissedUpdate(updateKey)} />
+    ) : null;
+
   const vaultName = info?.vault.name;
   useEffect(() => {
     document.title = vaultName ? `${vaultName} · Hatchlock` : "Hatchlock";
@@ -256,7 +267,7 @@ export function App() {
           <Unlock notice={screen.notice} onUnlocked={() => void refresh()} onNoVault={() => void refresh()} />
         ) : null}
         {screen.kind === "tooNew" ? <TooNew /> : null}
-        {screen.kind === "vault" ? <Vault /> : null}
+        {screen.kind === "vault" ? <Vault notice={updateNotice} /> : null}
       </AppContext.Provider>
     );
   }

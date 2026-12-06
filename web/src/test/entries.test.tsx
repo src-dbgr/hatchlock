@@ -3,7 +3,7 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { parseSecretFrame } from "../lib/secretFrame";
-import { escape, formError, installMock, renderApp, text, toasts, waitForVault } from "./harness";
+import { DEV_KEY_FILE, escape, formError, installMock, renderApp, SAMPLE_MASTER, text, toasts, waitForVault } from "./harness";
 
 async function openNewEntry() {
   const user = userEvent.setup();
@@ -172,5 +172,33 @@ describe("duplicate warning", () => {
     await user.click(within(dialog).getByRole("button", { name: "Create entry anyway" }));
     await waitFor(() => expect(mock.callsTo("POST", "/api/entries")).toHaveLength(1));
     expect(JSON.parse(text(mock.callsTo("POST", "/api/entries")[0]!.body))).toMatchObject({ username: "octocat" });
+  });
+});
+
+describe("token import with the master passphrase", () => {
+  it("repeats the import with a re-entry (master and the key file of a key file vault)", async () => {
+    const mock = installMock({ keyFile: "required", initial: "unlocked" });
+    const user = userEvent.setup();
+    renderApp();
+    await waitForVault();
+    await user.click(screen.getByRole("button", { name: "Import / Export" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Import token…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Import token" });
+    const token = `spm1:${"A".repeat(60)}`;
+    await user.type(within(dialog).getByLabelText(/^Site/), "forum.example");
+    await user.type(within(dialog).getByLabelText(/^Token/), token);
+    await user.click(within(dialog).getByRole("button", { name: "Import" }));
+
+    const master = await screen.findByRole("dialog", { name: "Master passphrase needed" });
+    await user.type(within(master).getByLabelText("Master passphrase"), SAMPLE_MASTER);
+    await user.upload(within(master).getByLabelText("Key file"), new File([`${DEV_KEY_FILE}\n`], "vault.key"));
+    await user.click(within(master).getByRole("button", { name: "Add entry" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    const [call] = mock.callsTo("POST", "/api/entries/import-with-master");
+    const [json, ...reEntry] = parseSecretFrame(call!.body, 4).map(text);
+    expect(JSON.parse(json!)).toMatchObject({ site: "forum.example", token });
+    expect(reEntry).toEqual(["\u0001", DEV_KEY_FILE, SAMPLE_MASTER]);
+    expect(toasts()).toContain("Token imported.");
   });
 });
