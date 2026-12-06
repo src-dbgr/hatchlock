@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.3.1](https://github.com/src-dbgr/hatchlock/compare/v1.3.0...v1.3.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* wrap the plain-text export warning as one paragraph ([#32](https://github.com/src-dbgr/hatchlock/issues/32)) ([80398e0](https://github.com/src-dbgr/hatchlock/commit/80398e047d032dc7b34f58266ba7589f9db23f44))
+
 ## [1.3.0](https://github.com/src-dbgr/hatchlock/compare/v1.2.1...v1.3.0) (2026-12-05)
 
 
