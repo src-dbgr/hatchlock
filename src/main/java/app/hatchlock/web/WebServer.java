@@ -313,9 +313,19 @@ public final class WebServer implements AutoCloseable {
     void lockIfIdle() {
         // state() waits while another thread uses the vault (a long unlock): the idle time is
         // checked again afterwards, since that unlock was a request, i.e. activity
-        if (isIdle() && vault.state() == VaultService.State.UNLOCKED && isIdle()) {
+        if (isIdle() && holdsSomething(vault.state()) && isIdle()) {
             vault.lockVault();
         }
+    }
+
+    /**
+     * Whether the vault holds keys or a recovery code that a lock must wipe: unlocked (also while
+     * the mandatory recovery code is due), in the recover flow ({@code RECOVERING}), or before it
+     * exists with a recovery code offered for its creation. Only {@code LOCKED} and {@code TOO_NEW}
+     * hold nothing.
+     */
+    static boolean holdsSomething(VaultService.State state) {
+        return state != VaultService.State.LOCKED && state != VaultService.State.TOO_NEW;
     }
 
     /** An authenticated request: the idle time starts again. */
@@ -370,7 +380,7 @@ public final class WebServer implements AutoCloseable {
         synchronized (jumpLock) {
             long seen = jumpsSeen.get();
             if (jumpsHandled < seen) {
-                if (vault.state() == VaultService.State.UNLOCKED) {
+                if (holdsSomething(vault.state())) {
                     vault.lockVault();
                 }
                 jumpsHandled = seen;

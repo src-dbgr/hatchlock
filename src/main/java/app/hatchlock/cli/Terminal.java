@@ -27,11 +27,35 @@ public interface Terminal {
     void error(String message);
 
     /**
+     * A hint beside the output, on standard error, so that a script that reads the output is not
+     * disturbed (e.g. that a vault is read-only).
+     */
+    default void note(String message) {
+        warning(message);
+    }
+
+    /**
      * Shows a password without converting it to a {@link String}. If {@code masked},
      * it is printed invisibly (same foreground and background colour) and can only
      * be revealed by selecting it. The array is not modified.
      */
     void secret(String label, char[] value, boolean masked);
+
+    /**
+     * Writes a value alone on its line to standard output, without label or colour, and without
+     * turning it into a {@link String} (e.g. a recovery code for a script). The array is not modified.
+     */
+    default void output(char[] value) {
+        secret("", value, false);
+    }
+
+    /**
+     * This terminal with prompts, messages, warnings and errors on standard error, so that standard
+     * output carries nothing but {@link #output}.
+     */
+    default Terminal withMessagesOnStandardError() {
+        return this;
+    }
 
     final class EndOfInputException extends RuntimeException {
         public EndOfInputException() {

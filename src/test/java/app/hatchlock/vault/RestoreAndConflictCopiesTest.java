@@ -32,7 +32,7 @@ class RestoreAndConflictCopiesTest {
     /** A vault with one entry; returns its password. */
     private String createVault(Path file) {
         try (SqliteVault vault = SqliteVault.open(file, new FastTestKdf(), RANDOM)) {
-            vault.create(master());
+            TestVaults.create(vault, master());
             UUID id = vault.add(new EntryDraft("github.com", "", "octo", ""), PasswordPolicy.DEFAULT).id();
             try (Password password = vault.password(id)) {
                 return new String(password.characters());
@@ -55,7 +55,10 @@ class RestoreAndConflictCopiesTest {
     void aBackupIsTakenInAsACopyUnderANewName() throws Exception {
         VaultDirectory directory = new VaultDirectory(dir.resolve("vaults"));
         Path backup = dir.resolve("elsewhere").resolve("vault-20261201T101500Z.db");
-        String password = createVault(backup);
+        // a file under a backup's name is a copy (read-only): the vault is made under a vault name first
+        String password = createVault(dir.resolve("made").resolve("vault.db"));
+        java.nio.file.Files.createDirectories(backup.getParent());
+        java.nio.file.Files.copy(dir.resolve("made").resolve("vault.db"), backup);
         String before = NewerFormats.sha256(backup);
 
         Path restored = directory.restore(backup, "restored");
@@ -75,7 +78,9 @@ class RestoreAndConflictCopiesTest {
     void anExistingOrBusyNameIsNeverOverwritten() throws Exception {
         VaultDirectory directory = new VaultDirectory(dir);
         Path backup = dir.resolve("backups").resolve("copy.db");
-        createVault(backup);
+        createVault(dir.resolve("elsewhere").resolve("copy.db")); // a vault in backups/ opens read-only: made elsewhere
+        java.nio.file.Files.createDirectories(backup.getParent());
+        java.nio.file.Files.copy(dir.resolve("elsewhere").resolve("copy.db"), backup);
         String existing = createVault(directory.fileOf("vault"));
         assertThrows(VaultExistsException.class, () -> directory.restore(backup, "vault"));
         assertEquals(existing, onlyPassword(directory.fileOf("vault")));
@@ -93,9 +98,9 @@ class RestoreAndConflictCopiesTest {
         Path text = Files.writeString(dir.resolve("text.db"), "this is not a database at all, just some text in a file");
         assertThrows(IllegalArgumentException.class, () -> directory.restore(text, "x"));
         assertThrows(IllegalArgumentException.class, () -> directory.restore(dir.resolve("missing.db"), "x"));
-        Path newer = NewerFormats.copy(6, dir.resolve("newer.db"));
+        Path newer = NewerFormats.copy(7, dir.resolve("newer.db"));
         String before = NewerFormats.sha256(newer);
-        assertEquals(6, assertThrows(VaultTooNewException.class, () -> directory.restore(newer, "x")).format());
+        assertEquals(7, assertThrows(VaultTooNewException.class, () -> directory.restore(newer, "x")).format());
         assertEquals(before, NewerFormats.sha256(newer));
         Path otherDatabase = dir.resolve("other.db");
         try (var connection = java.sql.DriverManager.getConnection("jdbc:sqlite:" + otherDatabase);
@@ -197,7 +202,7 @@ class RestoreAndConflictCopiesTest {
         assertEquals(Optional.of("vault-conflicted-copy-2026-12-24"),
                 VaultDirectory.suggestedName(Path.of("vault (conflicted copy 2026-12-24).db")));
         assertEquals(Optional.of("vault-2"), VaultDirectory.suggestedName(Path.of("vault 2.db")));
-        assertEquals(Optional.of("vault-20261201t101500z"), VaultDirectory.suggestedName(Path.of("vault-20261201T101500Z.db")));
+        assertEquals(Optional.of("vault"), VaultDirectory.suggestedName(Path.of("vault-20261201T101500Z.db")), "a backup's time is dropped");
         assertEquals(Optional.of("work"), VaultDirectory.suggestedName(Path.of("(work).db")));
         assertEquals(40, VaultDirectory.suggestedName(Path.of("a".repeat(60) + ".db")).orElseThrow().length());
         assertEquals(Optional.empty(), VaultDirectory.suggestedName(Path.of("äöü.db")));

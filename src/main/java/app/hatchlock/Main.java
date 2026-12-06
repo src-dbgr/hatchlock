@@ -82,7 +82,11 @@ public final class Main {
               hatch export-csv <file>     the same as hatch export <file> --plain
 
             The vault
-              hatch init                  create the vault
+              hatch init                  create the vault and its recovery code
+                --print-recovery-code     without a terminal: print the code to standard output
+              hatch recover               forgot the master passphrase: set a new one with the
+                                          recovery code (you get a new recovery code)
+              hatch recovery-code [new]   show whether the vault has a recovery code; replace it
               hatch master                change the master passphrase - no password changes
               hatch keyfile               show whether the vault uses a key file (a second factor)
               hatch keyfile new <file>    write a new key file (keep a backup of it!)
@@ -197,12 +201,30 @@ public final class Main {
         boolean openBrowser = !arguments.flag("--no-browser");
         try {
             if (command.isEmpty()) {
+                if (location.explicitFile() != null) {
+                    System.err.println("The browser app opens vaults by their name. " + location.explicitFile()
+                            + " has no vault name (a backup?): use it with hatch commands (--vault <file>), or take it in"
+                            + " as a vault: hatch vaults restore " + location.explicitFile() + " <name>");
+                    return VaultCli.USAGE;
+                }
                 Path keyFile = arguments.value("--keyfile").map(file -> Path.of(file).toAbsolutePath()).orElse(null);
                 return startWebApp(location, arguments.value("--vault").isPresent(), keyFile, openBrowser);
             }
-            try (SqliteVault vault = SqliteVault.open(location.directory().fileOf(location.name()))) {
+            // only an interactive unlock updates an older vault format (a terminal on standard input and output)
+            boolean interactive = ConsoleTerminal.isInteractive();
+            try (SqliteVault vault = SqliteVault.open(location.file(), new Argon2idKdf(),
+                    Randomness.drbg(), interactive)) {
+                Optional<String> backupTo = arguments.value("--backup-to");
+                if (backupTo.isPresent()) {
+                    try {
+                        vault.backupFolderForUpdate(Path.of(backupTo.get()));
+                    } catch (IllegalArgumentException e) {
+                        System.err.println(e.getMessage());
+                        return VaultCli.USAGE;
+                    }
+                }
                 return new VaultCli(ConsoleTerminal.create(), vault, Randomness.drbg(),
-                        VaultHint.of(location, DEFAULT_DIRECTORY)).run(arguments);
+                        VaultHint.of(location, DEFAULT_DIRECTORY)).interactive(interactive).run(arguments);
             }
         } catch (VaultInUseException e) {
             System.err.println(vaultInUseMessage(location, command.isEmpty()));

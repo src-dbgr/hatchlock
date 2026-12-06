@@ -1,4 +1,10 @@
-export type VaultState = "UNINITIALIZED" | "LOCKED" | "UNLOCKED" | "TOO_NEW";
+/**
+ * RECOVERY_CODE_REQUIRED: unlocked, but the vault has no recovery code yet (updated from format 5):
+ * it opens once the code is created; every other endpoint answers 423 RECOVERY_CODE_REQUIRED.
+ * RECOVERING: the recovery code opened the restricted recover flow ("Forgot your master
+ * passphrase?"); every endpoint but POST /api/recover/finish answers 423 RECOVERING.
+ */
+export type VaultState = "UNINITIALIZED" | "LOCKED" | "UNLOCKED" | "TOO_NEW" | "RECOVERY_CODE_REQUIRED" | "RECOVERING";
 
 /** A vault written by a newer Hatchlock (state TOO_NEW): nothing in it can be read or changed here. */
 export interface TooNewInfo {
@@ -25,6 +31,44 @@ export interface KeyFileState {
   preloaded: boolean;
 }
 
+/** Why a vault is open read-only (GET /api/state "readOnly"). */
+export type ReadOnlyReason =
+  | "NOT_INTERACTIVE"
+  | "BACKUP_COPY"
+  | "NOT_WRITABLE"
+  | "UPDATE_FAILED"
+  | "NEWER_SLOT"
+  | "RECOVERY_CODE_NOT_SAVED";
+
+/**
+ * A read-only vault: it can be read, its passwords shown, copied and exported, but every writing
+ * request answers 409 VAULT_READ_ONLY. Can be set in LOCKED and UNLOCKED.
+ */
+export interface ReadOnlyInfo {
+  reason: ReadOnlyReason;
+  /** What to tell the user, with the exact cause. */
+  message: string;
+  /** Only for UPDATE_FAILED: the update can be retried with the backup in another folder (POST /api/vault/update). */
+  mayUpdate: boolean;
+}
+
+/** Which ways in the vault has (before the unlock as read from the file). */
+export interface SlotSummary {
+  master: boolean;
+  keyFile: boolean;
+  passkeys: number;
+  recovery: boolean;
+  devices: number;
+  unknown: number;
+}
+
+/** The unlock that updated the vault to format 6, told until the vault is locked. */
+export interface FormatUpdate {
+  fromFormat: number;
+  /** Path of the copy of the previous version. */
+  backup: string;
+}
+
 export interface StateInfo {
   state: VaultState;
   kdf: KdfParams;
@@ -37,7 +81,53 @@ export interface StateInfo {
   version: string | null;
   /** Set only in the state TOO_NEW. */
   tooNew: TooNewInfo | null;
+  /** The vault's format (2..6); 0 before it exists or when TOO_NEW. */
+  format: number;
+  /** Null, or why nothing can be written to the vault. */
+  readOnly: ReadOnlyInfo | null;
+  slots: SlotSummary;
+  /** Set after the unlock that updated the vault to format 6, until it is locked. */
+  formatUpdate: FormatUpdate | null;
+  /** While unlocked (or RECOVERY_CODE_REQUIRED): the vault's recovery code, never the code itself; null otherwise. */
+  recoveryCode: RecoveryCodeInfo | null;
 }
+
+export interface RecoveryCodeInfo {
+  exists: boolean;
+  /** Its number (1 for the first code, one more for every new one); null if it has none. */
+  sequence: number | null;
+  /** When it was created (ISO-8601); null if unknown or none. */
+  created: string | null;
+  /** Since when the mandatory code is due (ISO-8601); null if the vault has one. */
+  requiredSince: string | null;
+}
+
+/**
+ * A new recovery code to show (POST /api/slots/recovery/new, POST /api/recover/start), not saved
+ * yet: the user writes it down and types the two groups to confirm. Drop every reference once done.
+ */
+export interface RecoveryOffer {
+  /** The canonical text, spmr1:XXXXX-…-XXXXX. */
+  code: string;
+  /** The two groups (1 to 11) to type back, ascending. */
+  groups: [number, number];
+  sequence: number;
+}
+
+/**
+ * A re-entry (docs/API.md "Re-entry"): the master passphrase, and the key file text for a vault
+ * with a key file that was not given at start (null otherwise). The caller zeroes `keyFile`.
+ */
+export interface ReEntry {
+  master: string;
+  keyFile: Uint8Array | null;
+}
+
+/**
+ * The key file of a new master slot (PUT /api/vault/master): none, this key file (trimmed text
+ * bytes, zeroed by the caller), or the one the app was started with (--keyfile).
+ */
+export type KeyFileChoice = { kind: "none" } | { kind: "file"; bytes: Uint8Array } | { kind: "preloaded" };
 
 export interface VaultList {
   current: string;

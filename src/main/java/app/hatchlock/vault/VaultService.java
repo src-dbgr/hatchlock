@@ -7,14 +7,23 @@ import app.hatchlock.password.Password;
 import app.hatchlock.password.PasswordPolicy;
 import app.hatchlock.token.Token;
 
+import java.nio.file.Path;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 /**
  * The password vault: encrypted entries (site, username, notes, password) in a local
- * database, unlocked with the master passphrase.
+ * database, unlocked with the master passphrase (the master slot of vault format 6).
  * <p>
- * Life cycle: {@code UNINITIALIZED --create--> UNLOCKED <--unlock/lock--> LOCKED}. A file written by
+ * A vault can be open <b>read-only</b> ({@link #readOnly()}): an older format that this unlock
+ * may not or could not update, a copy under {@code backups/} or {@code .trash/}, a read-only
+ * medium, or a slot only a newer version understands. Then every writing operation throws
+ * {@link VaultReadOnlyException}, and nothing is written to the file.
+ * <p>
+ * Life cycle: {@code UNINITIALIZED --create--> UNLOCKED <--unlock/lock--> LOCKED}, and
+ * {@code LOCKED --startRecovery--> RECOVERING --finishRecovery--> UNLOCKED} (or {@code --lock--> LOCKED}:
+ * abandoned, nothing changed). A file written by
  * a newer Hatchlock is {@code TOO_NEW} and stays so: it can neither be created, unlocked nor
  * changed ({@link VaultTooNewException}), and nothing is written to it.
  * All entry and key operations require {@code UNLOCKED} and throw {@link IllegalStateException}
@@ -38,7 +47,12 @@ public interface VaultService {
     enum State {
         UNINITIALIZED, LOCKED, UNLOCKED,
         /** The file has a newer format than this build reads ({@link #tooNewFormat()}). */
-        TOO_NEW
+        TOO_NEW,
+        /**
+         * The recovery code opened the vault into the restricted recover flow (concept 5.2): every
+         * operation is refused except {@link #finishRecovery} and {@link #lockVault} (which abandons it).
+         */
+        RECOVERING
     }
 
     State state();
@@ -48,30 +62,151 @@ public interface VaultService {
         return 0;
     }
 
-    /** Argon2id parameters of the vault ({@link KdfParameters#DEFAULT} before it is created). */
-    KdfParameters kdfParameters();
-
-    /** True if the vault records are protected with a key file (see {@link KeyFile}). */
-    boolean requiresKeyFile();
-
-    /**
-     * Creates the vault and leaves it unlocked. The caller keeps ownership of {@code master}
-     * and {@code keyFile} and closes them; the implementation copies what it needs.
-     *
-     * @param keyFile optional second factor, null for none
-     * @throws IllegalStateException if the vault already exists
-     */
-    void create(Secret master, KeyFile keyFile);
-
-    default void create(Secret master) {
-        create(master, null);
+    /** The format of the file ({@code PRAGMA user_version}, 2 to 6), 0 before it is created or if it is too new. */
+    default int format() {
+        return VaultFormat.CURRENT;
     }
 
     /**
-     * Unlocks the vault. The master passphrase is not kept. A vault of an older format is
-     * migrated in the same call (one transaction; every password stays the same), which costs
-     * additional Argon2id runs once. A vault of format 4 is re-keyed in the same way, without
-     * additional Argon2id runs (a new random data key; see DESIGN.md, section 9.9).
+     * Why the vault is read-only, or empty if it can be written. Reasons that depend only on the
+     * file (where it lies, its format, its slots) are known before the unlock, so that a client
+     * can refuse a writing action before it asks for anything; a failed update is known after it.
+     */
+    default Optional<ReadOnly> readOnly() {
+        return Optional.empty();
+    }
+
+    /**
+     * The copies saved before an update of the format that the vault's state record lists (with
+     * their path, also in a folder the user chose); empty while locked or for older formats.
+     */
+    default List<Path> recordedBackups() {
+        return List.of();
+    }
+
+    /** The update of the format that the last unlock did, until the vault is locked; empty if none. */
+    default Optional<FormatUpdate> formatUpdate() {
+        return Optional.empty();
+    }
+
+    /** Which slots the vault has (before the unlock as read from the file, not yet verified). */
+    default SlotSummary slots() {
+        return state() == State.UNINITIALIZED || state() == State.TOO_NEW ? SlotSummary.NONE
+                : SlotSummary.masterOnly(requiresKeyFile());
+    }
+
+    /**
+     * Argon2id parameters an unlock with the master passphrase costs (those of the master slot;
+     * {@link KdfParameters#DEFAULT} before the vault is created).
+     */
+    KdfParameters kdfParameters();
+
+    /** True if the master slot needs a key file (see {@link KeyFile}). */
+    boolean requiresKeyFile();
+
+    /**
+     * Creates the vault with a master slot and a recovery slot (concept 5.1: there is no vault
+     * without a recovery code) in one transaction, and leaves it unlocked. The recovery code is the
+     * one {@link #offerRecoveryCode} offered before, confirmed by the user. The caller keeps ownership
+     * of {@code master} and {@code keyFile} and closes them; the implementation copies what it needs.
+     *
+     * @param keyFile      optional second factor, null for none
+     * @param confirmation the two groups the user typed, or {@link RecoveryConfirmation.Printed} for
+     *                     {@code hatch init --print-recovery-code} without a terminal
+     * @throws IllegalStateException          if the vault already exists
+     * @throws RecoveryCodeExpiredException   if no recovery code was offered (or the vault was locked since)
+     * @throws RecoveryConfirmationException  if the groups do not match; the code stays offered
+     */
+    void create(Secret master, KeyFile keyFile, RecoveryConfirmation confirmation);
+
+    /**
+     * A new recovery code to show (concept 3.3), kept by the vault until it is committed, replaced
+     * by the next offer, or discarded on {@link #lockVault}; the previous code stays valid until
+     * the commit:
+     * <ul>
+     *   <li>before the vault exists, for {@link #create} (no re-entry);</li>
+     *   <li>unlocked, for {@link #commitRecoveryCode}: the mandatory recovery code of a vault that
+     *       has none ({@link #recoveryCodeDue()}; no re-entry, it follows the unlock), or a new code
+     *       that replaces the current one (needs a re-entry: someone at an unattended session must not
+     *       replace it).</li>
+     * </ul>
+     * The recovery code is never a re-entry itself.
+     *
+     * @param reEntry null for a new vault and for the mandatory recovery code
+     * @throws IllegalArgumentException if a re-entry is needed and missing
+     * @throws VaultReadOnlyException   if the vault is read-only
+     */
+    default RecoveryCodeOffer offerRecoveryCode(ReEntry reEntry) throws WrongMasterException, WrongKeyFileException {
+        throw new UnsupportedOperationException("This vault has no recovery codes");
+    }
+
+    /**
+     * Writes the recovery code offered last ({@link #offerRecoveryCode}) as the vault's recovery
+     * slot, in one transaction that also removes the previous one: from then on only the new code
+     * opens this file (copies made before still open with the old one, concept 3.3).
+     *
+     * @throws RecoveryCodeExpiredException  if no code is offered (or the vault was locked since)
+     * @throws RecoveryConfirmationException if the groups do not match; the code stays offered
+     * @throws RecoveryCodeNotSavedException if the write failed: the code is discarded; after the
+     *                                       mandatory step the vault is read-only from then on
+     */
+    default void commitRecoveryCode(RecoveryConfirmation confirmation) {
+        throw new UnsupportedOperationException("This vault has no recovery codes");
+    }
+
+    /**
+     * Starts the recover flow (concept 13.5, "forgot the master passphrase"): the recovery code
+     * opens the recovery slot, the vault is verified as on an unlock and enters {@link State#RECOVERING},
+     * in which nothing but {@link #finishRecovery} and {@link #lockVault} is possible. Answers the new
+     * recovery code that will replace this one. Nothing is written: abandoning the flow leaves the vault
+     * and its recovery code as they were.
+     *
+     * @param code the code as typed; not modified (the caller wipes it)
+     * @throws InvalidRecoveryCodeException if it is not a well-formed code (checked before any key derivation)
+     * @throws WrongRecoveryCodeException   if it does not open this vault
+     * @throws NoRecoveryCodeException      if the vault has no recovery code
+     * @throws VaultReadOnlyException       if the vault is read-only (the flow would have to write it)
+     */
+    default RecoveryCodeOffer startRecovery(char[] code) throws WrongRecoveryCodeException {
+        throw new NoRecoveryCodeException();
+    }
+
+    /**
+     * Ends the recover flow: one transaction writes a new master slot ({@code newMaster}, with
+     * {@code newKeyFile} if not null) and the recovery code offered by {@link #startRecovery}, and
+     * removes the old master and recovery slots; then the vault is unlocked. The data key stays the
+     * same: no password changes. The caller confirms the new master (entered twice, minimum length).
+     *
+     * @throws RecoveryConfirmationException if the groups do not match the new code; nothing was written
+     */
+    default void finishRecovery(Secret newMaster, KeyFile newKeyFile, RecoveryConfirmation confirmation) {
+        throw new IllegalStateException("The vault is not being recovered");
+    }
+
+    /**
+     * Since when the mandatory recovery code is due (concept 5.4), while it applies: the vault is
+     * unlocked, writable and has no recovery slot (a vault updated from format 5, or created before
+     * recovery codes existed). Empty otherwise, in particular on a read-only vault: the gate never
+     * keeps a vault locked that cannot take the slot.
+     */
+    default Optional<java.time.Instant> recoveryCodeDue() {
+        return Optional.empty();
+    }
+
+    /** The vault's recovery code (number and date, never the code) while unlocked; empty if it has none. */
+    default Optional<RecoveryCodeInfo> recoveryCode() {
+        return Optional.empty();
+    }
+
+    /**
+     * Unlocks the vault. The master passphrase is not kept, nor is any key derived from it: while
+     * unlocked the vault holds its data key and record key only. A vault of an older format is
+     * updated to the current one in the same call, if this unlock may (interactive, not a copy,
+     * not on a read-only medium): after a verified backup, formats 2 to 4 first become format 5
+     * (one transaction; every password stays the same; formats 2 and 3 cost additional Argon2id
+     * runs once, format 4 gets a new random data key, DESIGN.md 9.9), then format 6 (a second
+     * transaction). Otherwise, or if any step fails, the vault is unlocked read-only in its old
+     * format ({@link #readOnly()}) and the next unlock tries again.
      *
      * @param keyFile the vault's key file; ignored if the vault has none, null if not available
      * @throws KeyFileRequiredException if the vault needs a key file and none is given
@@ -89,42 +224,68 @@ public interface VaultService {
     }
 
     /**
-     * Protects the vault with {@code keyFile}, replacing a previous key file. Only the data key
-     * is wrapped anew, in one transaction; no record is re-encrypted and no password changes.
-     * Someone at an unlocked, unattended vault must not change how it is opened, so the
-     * current master passphrase is checked first.
+     * Writes a new master slot (concept 3.1): a new master passphrase, or the same one, with or
+     * without a key file. Every change of the master or of the key file goes through here: turning
+     * the key file on, replacing it or removing it needs the master typed, as the vault keeps
+     * nothing derived from it. On a vault with a key file, the slot is never written without one
+     * unless the caller asks for it ({@code newKeyFile} null): the caller makes the user choose.
+     * One transaction replaces the old master slot; the data key stays the same, so no record is
+     * re-encrypted and no password changes. The caller confirms the new master (entered twice,
+     * minimum length).
      *
-     * @throws WrongMasterException if {@code currentMaster} is not the vault's master passphrase
+     * @param reEntry    proof for this sensitive operation (the current master and, if the vault has
+     *                   one, its key file)
+     * @param newMaster  the master passphrase of the new slot
+     * @param newKeyFile the key file of the new slot; null for none (removes it from a vault that has one)
+     * @throws SameMasterException      if nothing would change: the new master is the re-entry's (NFC, UTF-8)
+     *                                  and the key file stays the same; checked before any Argon2id run
+     * @throws WrongMasterException     if the re-entry does not open the master slot
+     * @throws KeyFileRequiredException if the vault needs a key file and the re-entry has none
+     * @throws WrongKeyFileException    if the re-entry's key file does not belong to this vault
+     * @throws NoMasterException        if the vault has no master slot (a passkey re-entry sets one; later)
+     * @throws VaultReadOnlyException   if the vault is read-only
      */
-    void enableKeyFile(KeyFile keyFile, Secret currentMaster) throws WrongMasterException;
+    void setMaster(ReEntry reEntry, Secret newMaster, KeyFile newKeyFile)
+            throws WrongMasterException, WrongKeyFileException;
 
     /**
-     * Removes the key file protection: the data key is wrapped with the master passphrase
-     * alone, in one transaction. No record is re-encrypted and no password changes.
-     *
-     * @throws WrongMasterException if {@code currentMaster} is not the vault's master passphrase
-     * @throws NoKeyFileException   if the vault has no key file
-     */
-    void disableKeyFile(Secret currentMaster) throws WrongMasterException;
-
-    /**
-     * Replaces the master passphrase in one call and one transaction: the current master is
-     * checked, then a new Argon2id salt, a new key encryption key from {@code newMaster} and the
-     * data key wrapped anew. On any error nothing has changed. No record is re-encrypted and no
-     * password changes. The key file setting stays as it is; because the key file is part of
-     * the new unlock key, a vault with a key file needs it here (the vault does not keep a copy
-     * of it). The caller is responsible for confirming the new master (entered twice, minimum
-     * length).
+     * Replaces the master passphrase and keeps the key file setting: {@link #setMaster} with the
+     * current master (and key file) as re-entry and the same key file.
      *
      * @param keyFile the key file the vault currently uses; ignored if it has none
-     * @throws SameMasterException      if {@code newMaster} is the same passphrase as {@code currentMaster}
-     *                                  (NFC, UTF-8); checked before anything else, before any Argon2id run
-     * @throws WrongMasterException     if {@code currentMaster} is not the vault's master passphrase
-     * @throws KeyFileRequiredException if the vault needs a key file and none is given
+     */
+    default void changeMaster(Secret currentMaster, Secret newMaster, KeyFile keyFile)
+            throws WrongMasterException, WrongKeyFileException {
+        if (state() != State.UNLOCKED) {
+            throw new IllegalStateException("The vault is " + state().name().toLowerCase(java.util.Locale.ROOT));
+        }
+        // the key file stays: the same passphrase would change nothing, refused before any Argon2id run
+        if (app.hatchlock.crypto.MasterPassphrase.same(currentMaster, newMaster)) {
+            throw new SameMasterException();
+        }
+        setMaster(new ReEntry.Master(currentMaster, keyFile), newMaster, requiresKeyFile() ? keyFile : null);
+    }
+
+    /**
+     * Checks a re-entry for a sensitive operation (an export): the vault re-derives the slot key,
+     * opens the slot and compares its data key with the one held, in constant time. Changes
+     * nothing; nothing is kept.
+     *
+     * @throws WrongMasterException     if it does not open the master slot to this vault's data key
+     * @throws KeyFileRequiredException if the vault needs a key file and the re-entry has none
      * @throws WrongKeyFileException    if the key file does not belong to this vault
      */
-    void changeMaster(Secret currentMaster, Secret newMaster, KeyFile keyFile)
-            throws WrongMasterException, WrongKeyFileException;
+    void verifyReEntry(ReEntry reEntry) throws WrongMasterException, WrongKeyFileException;
+
+    /**
+     * Updates a vault that is open read-only because its update failed, with the backup in a
+     * folder the user chose instead of {@code backups/} next to the vault (concept 15.3, "save the
+     * backup to another folder"). The master and key file are given again, since the vault keeps
+     * nothing derived from them. If it fails again, the vault stays open read-only.
+     *
+     * @throws VaultReadOnlyException if this vault cannot be updated here at all
+     */
+    void updateFormat(Secret master, KeyFile keyFile, Path backupFolder) throws WrongMasterException, WrongKeyFileException;
 
     /** Wipes all keys and decrypted data from memory. Idempotent. */
     void lockVault();
@@ -172,33 +333,28 @@ public interface VaultService {
     }
 
     /**
-     * Checks the master passphrase of the unlocked vault (one Argon2id run, compared in
-     * constant time), e.g. before an export. Changes nothing; the master is not kept.
-     *
-     * @throws WrongMasterException if it is not the vault's master passphrase
-     */
-    void verifyMaster(Secret master) throws WrongMasterException;
-
-    /**
      * Creates an entry for an existing token whose key the vault already has: a token of this
      * vault, or one with the salt and parameters of an earlier import.
      *
      * @throws MasterRequiredException if the token needs a key that has to be derived from the
-     *                                 master: use {@link #importToken(EntryDraft, Token, Secret)}
+     *                                 master: use {@link #importToken(EntryDraft, Token, ReEntry.Master)}
      */
     Entry importToken(EntryDraft draft, Token token);
 
     /**
      * Creates an entry for an existing token, e.g. one generated with the command line tool.
      * If the token has another salt or other Argon2id parameters than the vault's tokens, its
-     * key K = Argon2id(master, salt, parameters) is derived now, after {@code master} has been
-     * verified, and stored in the vault's encrypted keyring; the master is not kept. If the
-     * vault already has the key, {@code master} is not used and may be null.
+     * key K = Argon2id(master, salt, parameters) is derived now, after the master has opened the
+     * vault's master slot (so a mistyped master cannot put a wrong key into the vault; with a key
+     * file the re-entry needs it as well), and stored in the vault's encrypted keyring; the
+     * master is not kept. If the vault already has the key, {@code master} is not used and may
+     * be null.
      *
-     * @throws WrongMasterException    if {@code master} is not the vault's master passphrase
+     * @throws WrongMasterException    if the master does not open the vault's master slot
      * @throws MasterRequiredException if the key is needed and {@code master} is null
      */
-    Entry importToken(EntryDraft draft, Token token, Secret master) throws WrongMasterException;
+    Entry importToken(EntryDraft draft, Token token, ReEntry.Master master) throws WrongMasterException,
+            WrongKeyFileException;
 
     /** Changes the descriptive fields; the token stays the same. */
     Entry update(UUID id, EntryDraft draft);

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError, setSessionToken } from "./api/client";
 import type { StateInfo } from "./api/types";
 import { AlertIcon, PowerIcon } from "./components/Icons";
+import { FormatUpdateNotice } from "./components/ReadOnly";
 import { ToastRegion, useToasts } from "./components/Toasts";
 import { AppContext, type AppServices } from "./context";
 import { browserClipboardEnv, createSecretClipboard } from "./lib/clipboard";
@@ -9,6 +10,8 @@ import { AWAY_NOTICE, lockedMessage } from "./lib/format";
 import { TOKEN_KEY, bootstrapToken, browserTokenEnv, tokenFromHash } from "./lib/token";
 import { CreateVault } from "./screens/CreateVault";
 import { LoadingScreen, MessageScreen } from "./screens/MessageScreen";
+import { Recover } from "./screens/Recover";
+import { RECOVERY_CODE_CANCELLED, RecoveryCodeRequired } from "./screens/RecoveryCodeRequired";
 import { TooNew } from "./screens/TooNew";
 import { Unlock } from "./screens/Unlock";
 import { Vault } from "./screens/Vault";
@@ -21,7 +24,9 @@ type Screen =
   | { kind: "create" }
   | { kind: "locked"; notice: string | null }
   | { kind: "tooNew" }
-  | { kind: "vault" };
+  | { kind: "vault" }
+  | { kind: "recoveryRequired" }
+  | { kind: "recover"; interrupted: boolean };
 
 /** Reads the token (hash → sessionStorage, hash stripped) and hands it to the API client. */
 function adoptToken(): string | null {
@@ -40,6 +45,11 @@ function screenFor(info: StateInfo, notice: string | null = null): Screen {
       return { kind: "vault" };
     case "TOO_NEW":
       return { kind: "tooNew" };
+    case "RECOVERY_CODE_REQUIRED":
+      return { kind: "recoveryRequired" };
+    case "RECOVERING":
+      // only this tab's recover flow knows the new code; after a reload the flow starts again
+      return { kind: "recover", interrupted: true };
   }
 }
 
@@ -51,6 +61,8 @@ export function App() {
   const clipboard = useMemo(() => createSecretClipboard(browserClipboardEnv()), []);
   const infoRef = useRef<StateInfo | null>(null);
   infoRef.current = info;
+  // handleError re-reads the state for the restricted states; refresh itself is defined below
+  const refreshRef = useRef<(notice?: string | null) => Promise<void>>(async () => undefined);
 
   const handleError = useCallback(
     (err: unknown) => {
@@ -60,6 +72,10 @@ export function App() {
       }
       switch (err.kind) {
         case "locked":
+          if (err.reason === "RECOVERY_CODE_REQUIRED" || err.reason === "RECOVERING") {
+            void refreshRef.current(); // a restricted state: its own screen
+            return;
+          }
           void clipboard.flush();
           setScreen({ kind: "locked", notice: lockedMessage(infoRef.current?.idleLockSeconds ?? 0) });
           return;
@@ -103,6 +119,8 @@ export function App() {
     },
     [handleError],
   );
+
+  refreshRef.current = refresh;
 
   useEffect(() => {
     if (token !== null) void refresh();
@@ -208,6 +226,16 @@ export function App() {
     [info, clipboard, notify, handleError, lock, quit, refreshInfo, refresh],
   );
 
+  // The notice of a format update (state.formatUpdate) is told once: after "Dismiss" it stays
+  // hidden for this update, also when the vault screen is shown again.
+  const [dismissedUpdate, setDismissedUpdate] = useState<string | null>(null);
+  const formatUpdate = info?.formatUpdate ?? null;
+  const updateKey = formatUpdate === null ? null : `${info?.vault.name ?? ""}\n${formatUpdate.backup}`;
+  const updateNotice =
+    formatUpdate !== null && updateKey !== dismissedUpdate ? (
+      <FormatUpdateNotice update={formatUpdate} onDismiss={() => setDismissedUpdate(updateKey)} />
+    ) : null;
+
   const vaultName = info?.vault.name;
   useEffect(() => {
     document.title = vaultName ? `${vaultName} · Hatchlock` : "Hatchlock";
@@ -253,10 +281,25 @@ export function App() {
       <AppContext.Provider value={services}>
         {screen.kind === "create" ? <CreateVault onCreated={() => void refresh()} /> : null}
         {screen.kind === "locked" ? (
-          <Unlock notice={screen.notice} onUnlocked={() => void refresh()} onNoVault={() => void refresh()} />
+          <Unlock
+            notice={screen.notice}
+            onUnlocked={() => void refresh()}
+            onNoVault={() => void refresh()}
+            onForgot={() => setScreen({ kind: "recover", interrupted: false })}
+          />
+        ) : null}
+        {screen.kind === "recoveryRequired" ? (
+          <RecoveryCodeRequired onDone={() => void refresh()} onCancelled={() => setScreen({ kind: "locked", notice: RECOVERY_CODE_CANCELLED })} />
+        ) : null}
+        {screen.kind === "recover" ? (
+          <Recover
+            interrupted={screen.interrupted}
+            onCancel={(notice) => setScreen({ kind: "locked", notice })}
+            onDone={() => void refresh()}
+          />
         ) : null}
         {screen.kind === "tooNew" ? <TooNew /> : null}
-        {screen.kind === "vault" ? <Vault /> : null}
+        {screen.kind === "vault" ? <Vault notice={updateNotice} /> : null}
       </AppContext.Provider>
     );
   }

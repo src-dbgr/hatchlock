@@ -155,6 +155,7 @@ public final class VaultDirectory {
      * @throws VaultExistsException if a vault with this name exists
      */
     VaultLock lockNewName(String name) {
+        requireNewName(name);
         VaultLock lock = VaultLock.acquire(fileOf(name));
         if (exists(name)) {
             lock.close();
@@ -326,6 +327,9 @@ public final class VaultDirectory {
     public static java.util.Optional<String> suggestedName(Path file) {
         String fileName = file.getFileName() == null ? "" : file.getFileName().toString();
         String stem = fileName.endsWith(SUFFIX) ? fileName.substring(0, fileName.length() - SUFFIX.length()) : fileName;
+        // a copy's suffix (a backup's time, "-before-format-6-g…-…") is dropped: vault-20261206T101500Z.db
+        // and vault-before-format-6-g12-0a1b2c3d.db become "vault", not a name that looks like a copy
+        stem = COPY_SUFFIX.matcher(stem).replaceFirst("");
         String name = stem.toLowerCase(java.util.Locale.ROOT).replaceAll("[^a-z0-9_-]+", "-");
         name = name.replaceAll("^[-_]+", "");
         if (name.length() > 40) {
@@ -361,7 +365,7 @@ public final class VaultDirectory {
 
     /** {@link #restore}, running {@code beforeCommit} right before the copy is put in place (tests). */
     Path restore(Path source, String name, Runnable beforeCommit) {
-        requireValidName(name);
+        requireNewName(name);
         Path from = source.toAbsolutePath().normalize();
         if (!Files.isRegularFile(from)) {
             throw new IllegalArgumentException("There is no file " + from);
@@ -487,9 +491,16 @@ public final class VaultDirectory {
     }
 
     /**
-     * Splits a vault file given on the command line into directory and name.
+     * Splits a vault file given on the command line into directory and name. A file whose name
+     * is a vault name ({@code <name>.db}) is that vault of its folder (it may not exist yet:
+     * {@code hatch init} creates it). Any other existing {@code .db} file, for example a backup
+     * ({@code vault-20261206T101500Z.db}) or a copy saved before an update of the format
+     * ({@code vault-before-format-6-g12-0a1b2c3d.db}), is opened as it is, by its path: the
+     * location then carries the file ({@link Location#explicitFile()}), and operations that need a
+     * vault name (create, rename, the vault menu of the browser app) are not available for it.
      *
-     * @throws IllegalArgumentException if the file name is not {@code <valid name>.db}
+     * @throws IllegalArgumentException if the file name does not end with {@code .db}, or it is no vault
+     *                                  name and the file does not exist
      */
     public static VaultDirectory.Location locate(Path file) {
         Path absolute = file.toAbsolutePath().normalize();
@@ -498,10 +509,143 @@ public final class VaultDirectory {
             throw new IllegalArgumentException("A vault file must end with " + SUFFIX + ": " + file);
         }
         String name = fileName.substring(0, fileName.length() - SUFFIX.length());
-        requireValidName(name);
-        return new Location(new VaultDirectory(absolute.getParent()), name);
+        if (NAME.matcher(name).matches()) {
+            return new Location(new VaultDirectory(absolute.getParent()), name);
+        }
+        if (!Files.isRegularFile(absolute)) {
+            throw new IllegalArgumentException("There is no vault file " + absolute + ". A new vault needs a name of 1-40"
+                    + " characters: a-z, 0-9, - and _, starting with a letter or digit.");
+        }
+        return new Location(new VaultDirectory(absolute.getParent()), name, absolute);
     }
 
-    public record Location(VaultDirectory directory, String name) {
+    /**
+     * Where a command works: a vault of a folder, by name, or (with {@code explicitFile}) an
+     * existing vault file whose name is no vault name, by its path.
+     *
+     * @param name         the vault name; for an explicit file the file name without {@code .db}
+     * @param explicitFile the file given by path whose name is no vault name, else null
+     */
+    public record Location(VaultDirectory directory, String name, Path explicitFile) {
+
+        public Location(VaultDirectory directory, String name) {
+            this(directory, name, null);
+        }
+
+        /** The vault file. */
+        public Path file() {
+            return explicitFile != null ? explicitFile : directory.fileOf(name);
+        }
+    }
+
+    /** A copy saved before an update of the format: {@code <name>-before-format-<n>-g<generation>-<8 hex>[-<k>].db}. */
+    private static final Pattern PRE_UPDATE_COPY = Pattern.compile("(.+)-before-format-\\d+-g\\d+-[0-9a-f]{8}(-\\d+)?\\.db");
+    /** A backup or a vault in the trash: {@code <name>-<UTC time>[-<k>].db}. */
+    private static final Pattern TIMESTAMPED_COPY = Pattern.compile("(.+)-\\d{8}T\\d{6}Z(-\\d+)?\\.db");
+
+    /**
+     * Whether a file is a copy that Hatchlock made, wherever it lies: its name is that of a backup
+     * or a vault in the trash ({@code <name>-<UTC time>[-<k>].db}, which is never a vault name: it
+     * has upper-case letters) or of a copy saved before an update of the format
+     * ({@code <name>-before-format-6-g…-…[-<k>].db}), also in a folder the user chose for it
+     * ({@code hatch vaults backup <name> <folder>}, {@code --backup-to}); or it lies in a folder
+     * named {@code .trash} (in any case). Such a file is opened read-only, without a lock file, and
+     * never updated (concept 15.4). A vault that merely lies in a folder called {@code backups}
+     * (a live vault under a vault name) is not a copy.
+     */
+    /** The suffix of a copy's stem: a backup's UTC time or the pre-update part, with an optional counter. */
+    private static final Pattern COPY_SUFFIX = Pattern.compile(
+            "(-\\d{8}T\\d{6}Z|-before-format-\\d+-g\\d+-[0-9a-f]{8})(-\\d+)?$");
+
+    /**
+     * A name for a new vault (create, rename, restore): a valid vault name that does not look like
+     * the name of a copy ({@code <name>-before-format-6-g…-…}), since such a file would be opened
+     * as a copy, read-only. A vault that already has such a name keeps opening, read-only.
+     *
+     * @throws IllegalArgumentException if not
+     */
+    public static String requireNewName(String name) {
+        requireValidName(name);
+        if (PRE_UPDATE_COPY.matcher(name + SUFFIX).matches() || TIMESTAMPED_COPY.matcher(name + SUFFIX).matches()) {
+            throw new IllegalArgumentException("\"" + name + "\" looks like the name of a copy that Hatchlock saves before"
+                    + " an update (…-before-format-…), which opens read-only. Choose another name.");
+        }
+        return name;
+    }
+
+    public static boolean isCopy(Path file) {
+        Path absolute = file.toAbsolutePath().normalize();
+        Path folder = absolute.getParent();
+        if (absolute.getFileName() == null) {
+            return false;
+        }
+        String name = absolute.getFileName().toString();
+        if (PRE_UPDATE_COPY.matcher(name).matches() || TIMESTAMPED_COPY.matcher(name).matches()) {
+            return true;
+        }
+        return folder != null && folder.getFileName() != null && folder.getFileName().toString().equalsIgnoreCase(TRASH)
+                && name.endsWith(SUFFIX);
+    }
+
+    /**
+     * The copies of the vault {@code name} in {@code backups/} of this folder: backups
+     * ({@code <name>-<UTC time>.db}) and copies saved before an update of the format, sorted by
+     * name. They open with the master passphrase (and key file) the vault had when they were
+     * made. Only names are read.
+     */
+    public List<Path> backupsOf(String name) {
+        requireValidName(name);
+        Path folder = backupFolder();
+        List<Path> copies = new ArrayList<>();
+        if (!Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) {
+            return copies;
+        }
+        try (DirectoryStream<Path> files = Files.newDirectoryStream(folder, name + "-*" + SUFFIX)) {
+            for (Path file : files) {
+                java.util.regex.Matcher preUpdate = PRE_UPDATE_COPY.matcher(file.getFileName().toString());
+                java.util.regex.Matcher timestamped = TIMESTAMPED_COPY.matcher(file.getFileName().toString());
+                boolean ofThisVault = (preUpdate.matches() && preUpdate.group(1).equals(name))
+                        || (timestamped.matches() && timestamped.group(1).equals(name));
+                if (ofThisVault && Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
+                    copies.add(file);
+                }
+            }
+        } catch (IOException e) {
+            return List.of();
+        }
+        copies.sort(null);
+        return copies;
+    }
+
+    /**
+     * Moves a copy of a vault (a backup, or a copy saved before an update) into {@code .trash/}
+     * of this folder, e.g. after the master passphrase was changed: a copy opens with the master
+     * of its time. Nothing is deleted; a name that exists in the trash gets a counter.
+     *
+     * @return the file in the trash
+     * @throws IllegalArgumentException if the file does not exist
+     */
+    public Path moveToTrash(Path copy) {
+        Path source = copy.toAbsolutePath().normalize();
+        if (!Files.isRegularFile(source, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IllegalArgumentException("There is no file " + source);
+        }
+        try {
+            Path trash = trashFolder();
+            createPrivateDirectory(trash);
+            String fileName = source.getFileName().toString();
+            String stem = fileName.endsWith(SUFFIX) ? fileName.substring(0, fileName.length() - SUFFIX.length()) : fileName;
+            for (int attempt = 1; ; attempt++) {
+                // a counter the copy patterns allow (<stem>-<k>.db): the moved file stays a copy by its name too
+                Path target = trash.resolve(stem + (attempt == 1 ? "" : "-" + attempt) + SUFFIX);
+                if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
+                    continue;
+                }
+                Files.move(source, target); // across file systems (a folder the user chose): copied, then deleted
+                return target;
+            }
+        } catch (IOException e) {
+            throw new VaultStorageException("Cannot move " + source + " to the trash: " + e.getMessage(), e);
+        }
     }
 }

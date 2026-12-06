@@ -256,6 +256,39 @@ release notes, then:
    is in the same place as before.
 4. Start Hatchlock. The footer shows the new version.
 
+**The vault format of version 2.0.** Version 2.0 stores vaults in a new format (format 6, with
+"key slots" for the ways to open a vault). The first time you unlock a vault with 2.0 in the
+browser app, or with `hatch` in a terminal, it is updated, after a copy of the old file has been
+saved and checked next to it, in `backups/<vault>-before-format-6-….db`; the app tells you
+where. No password changes. Versions 1.x cannot open an updated vault (1.5 says that a newer
+version is needed, older ones do not start on it), so **update Hatchlock on every computer that
+uses the vault**. The saved copy opens with the master passphrase of its time: with 2.0 by
+`--vault <file>` (read-only); with 1.x only under a vault name, so take it in with
+`hatch vaults restore <file> <name>` (1.5) or copy it to a short name such as `old.db` (1.0 to
+1.4 accept names of up to 40 characters, a-z, 0-9, - and _). A vault is not updated, and stays **read-only** in its old format (reading,
+copying and exporting work, changes are refused) when:
+
+- `hatch` runs without a terminal (a script or a scheduled job): writing commands stop with
+  "This vault must be updated first" and exit code 4 before they ask for anything; open the
+  vault once in the app or run any `hatch` command in a terminal;
+- the file is a copy in `backups/` or `.trash/`, or lies on a read-only medium or folder;
+- the copy cannot be saved (for example the disk is full): the app says why and tries again at
+  the next unlock, and offers to save the copy to another folder (`hatch … --backup-to
+  <folder>` on the command line).
+
+A saved copy, like every backup, opens with the master passphrase (and key file) of its time.
+After you change the master or the key file, the app (*Security*) and `hatch master` /
+`hatch keyfile on|off` list such copies and offer to move them to the trash folder
+(`--trash-backups`: without asking). If you changed the master because it may have leaked,
+that is not enough: other copies (sync history, other backups) may exist.
+
+Any backup opens with `--vault <file>` on the command line, also when its name is no vault name
+(`hatch list --vault ~/.hatchlock/backups/vault-20261206T101500Z.db`). A file with the name of a
+backup or of a copy saved before an update, wherever it lies, and every file in `.trash/`, opens
+read-only and is never updated. To use one in the browser app, take it in under a name with
+`hatch vaults restore <file> <name>`. On Windows, `hatch` in Git Bash or another mintty terminal
+has no console and counts as a script: use Windows Terminal, PowerShell or cmd, or `winpty`.
+
 **Your vaults are not part of the app.** They are in your home folder, in
 `~/.hatchlock/` (macOS and Linux) or `%USERPROFILE%\.hatchlock\` (Windows), so
 updating, replacing or uninstalling the app never touches them. Vaults from
@@ -269,8 +302,8 @@ tells you where the old one is.
 **1. Choose a strong master passphrase.** Everything depends on it. Take six
 or more **randomly chosen** words, for example with dice and the
 [EFF word list](https://www.eff.org/dice). Self-made sentences are much weaker
-than they look. You can change it later, but **there is no recovery:** if you
-forget it, the vault cannot be opened.
+than they look. You can change it later. If you forget it, only the **recovery
+code** brings you back in (step 2); there is no reset by e-mail.
 
 - **Let the app suggest one:** *Suggest a passphrase* on the create screen
   (and in *Security → Change master passphrase*), or `hatch passphrase` in the
@@ -295,7 +328,36 @@ forget it, the vault cannot be opened.
   the passphrase matters less; it still protects the vault if someone gets
   both.
 
-**2. Move your accounts in.**
+**2. Keep the recovery code safe.** Every vault has a recovery code: 55 characters in 11
+groups, such as `spmr1:B5KBH-M7QDP-G6JRH-…-S6QB1`, shown once when you create the vault. It is
+the only way back into the vault if you forget the master passphrase; without it, a forgotten
+master means every password in the vault is lost. **Print it or write it on paper** (with the
+vault name, the date and the code's number, which the sheet shows) and keep it somewhere safe
+and offline, like a spare house key: not in a photo, a note app, a cloud document or an e-mail.
+Anyone with the code and a copy of your vault file can open the vault. To be sure you have it,
+the app asks you to type two of its groups before it saves anything.
+
+- **Forgot the master passphrase?** On the unlock screen choose *Forgot your master
+  passphrase?* (or run `hatch recover`), type the recovery code (case, spaces and hyphens do
+  not matter; `O` counts as `0`, `I` and `L` as `1`; a typo is pointed out by its group), choose
+  a new master passphrase and write down the **new** recovery code you get. Both are saved
+  together at the end; until then nothing changes and the old code keeps working. No password
+  changes. Afterwards the old master and the old code no longer open the vault; copies of the
+  file made before still do, and the app offers to move the ones it knows to the trash.
+- **A new code** (the sheet is lost, or someone may have seen it): *Security → Create a new
+  recovery code*, or `hatch recovery-code new`; it asks for the master passphrase. The old code
+  works until the new one is confirmed. `hatch recovery-code` shows the number and date of the
+  current code (never the code).
+- **Vaults from before version 2.0** have no recovery code yet. The first unlock in the app asks
+  you to create it before the vault opens (*Cancel* locks it again; it takes about two minutes,
+  and you need only paper and a pen; if the vault was unlocked more than 5 minutes ago, it asks for
+  the master passphrase first).
+  `hatch` in a terminal asks right after the unlock and stops if you decline. Scripts (no
+  terminal) keep working for 14 days after the update, with a note on standard error, then stop
+  with exit code 5 until you run `hatch recovery-code new` in a terminal or open the vault in the
+  app. A vault that is open read-only (a copy, a read-only medium) is never held up by this.
+
+**3. Move your accounts in.**
 - **From another password manager:** export a CSV there and choose
   *Import / Export → Import from CSV…*. Bitwarden, 1Password, Chrome/Edge/Brave and
   Firefox exports are recognised; you see a preview before anything is saved.
@@ -303,18 +365,18 @@ forget it, the vault cannot be opened.
 - **By hand:** *New entry*, either with a new generated password (then change
   it on the website) or with *Save an existing password*.
 
-**3. Daily use.** Open the vault, search, click *Copy*, paste. While you use
+**4. Daily use.** Open the vault, search, click *Copy*, paste. While you use
 the tab (scrolling, typing, moving the mouse) the vault stays unlocked; after
 5 minutes without activity it locks itself, and it is locked when the computer
 wakes from sleep. Closing the tab is safe: starting Hatchlock again while it
 runs just opens the browser at the running app.
 
-**4. Upgrade weak or old passwords** with *New password*. The entry then has a
+**5. Upgrade weak or old passwords** with *New password*. The entry then has a
 generated password, also if it had a saved one before. The previous password
 stays under *Previous passwords*, so you can still log in while you change it
 on the website.
 
-**5. Version and updates.** The footer of every screen (and *Security → About*)
+**6. Version and updates.** The footer of every screen (and *Security → About*)
 shows the version, e.g. *Hatchlock 1.1.0* (`hatch --version` in the terminal),
 with links to its *Release notes* and to *Check for updates* (the latest
 release on GitHub). By design the app never checks for updates on its own;
@@ -334,7 +396,7 @@ symbols). The app shows the resulting strength and warns below 128 bits.
 | **Change password** | For saved entries: type in a new existing password. |
 | **Edit / Delete** | Changes site, username, URL and notes, or removes the entry. |
 | **Import / Export** | Import a CSV export of another password manager, an encrypted Hatchlock export (`.age`) or an `spm1:` token. *Export…* downloads all entries with their passwords, encrypted with a passphrase (recommended) or as plain CSV; it asks for the master passphrase again. |
-| **Security** | Change the master passphrase; add, replace or remove the key file (each asks for the master passphrase). No password changes. |
+| **Security** | Change the master passphrase; add, replace or remove the key file; create a new recovery code (each asks for the master passphrase). Shows whether the vault has a recovery code and when it was created. No password changes. |
 | **Vault ▾** | Switch vaults or create a new one. *Manage vaults…* renames, backs up or deletes (moves to the trash) a vault. |
 | **Lock / Quit** | Lock wipes all keys from memory. Quit also stops the app. |
 
@@ -344,7 +406,7 @@ The same vaults in the terminal. The command line never touches the browser,
 so the master passphrase and passwords stay inside the hardened JVM:
 
 ```sh
-hatch init                                  # create the vault (alternative to the browser)
+hatch init                                  # create the vault and its recovery code (alternative to the browser)
 hatch add github.com --user octo-dev        # new entry with a generated password
 hatch add bank.example --user jane --stored # new entry with a saved password (one you type in)
 hatch list git jane                         # list entries matching "git" and "jane"
@@ -354,6 +416,8 @@ hatch rotate github                         # new password; the old one: hatch g
 hatch import-csv export.csv --dry-run       # preview an import from another manager
 hatch export backup.csv.age                 # all entries, encrypted with a passphrase you choose
 hatch master                                # change the master passphrase
+hatch recover                               # forgot the master: new master and new code with the recovery code
+hatch recovery-code new                     # a new recovery code (the old one works until you confirm it)
 hatch passphrase                            # suggest a master passphrase (6 random words; --words 5 to 10)
 ```
 
@@ -374,6 +438,12 @@ An option a command does not use is an error, not ignored.
   (Ctrl+C clears it right away). Clipboard managers and the clipboard history
   of your desktop (Windows: Win+V) may keep their own copy, which `hatch` cannot
   clear.
+- **The recovery code** is shown by `hatch init`, `hatch recover` and `hatch recovery-code new`,
+  which ask for two of its groups (not echoed) before anything is saved, so they need a
+  terminal. Without one, `hatch init` refuses (exit code 2), because the code would end up wherever
+  the output goes (a log); `hatch init --print-recovery-code` prints it anyway: the code alone on
+  standard output, everything else on standard error. Print the sheet on paper; "Save as PDF" in
+  the browser's print dialog would put the code on the disk.
 - **`hatch keyfile new <file>`** needs no vault, so you can create the key file
   before `hatch init --keyfile <file>`.
 - **`hatch passphrase`** needs no vault either: it prints one suggested master
@@ -389,7 +459,12 @@ update (`hatch vaults restore`, see *Backup, new computer, export*).
 **Exit codes** of `hatch`: `0` done, `1` failed (the message says why), `2`
 wrong usage (an unknown command or option, or the wrong number of arguments
 for `hatch vaults`), `3` the vault has a newer format than this version reads
-(nothing was changed).
+(nothing was changed), `4` a writing command on a vault that is open read-only: an older
+format that only an interactive run updates ("must be updated first"), a copy in `backups/`
+or `.trash/`, a read-only medium, or a failed update (nothing was changed), `5` the vault has no
+recovery code yet: a run without a terminal more than 14 days after the vault was updated, or
+you declined to create the code in a terminal (nothing was changed; run
+`hatch recovery-code new` in a terminal).
 
 **One instance per vault:** while the browser app has a vault open, the `hatch`
 commands cannot use *that* vault (other vaults work). A second instance
@@ -426,8 +501,11 @@ move your entries there.
 
 Turn it on when you create the vault, or later under **Security** in the
 browser app (`hatch keyfile on <file>` on the command line). Adding, replacing or
-removing the key file asks for the master passphrase, so nobody at an unlocked,
-unattended screen can change how the vault is opened. Keep a backup: a
+removing the key file asks for the master passphrase (and the current key file), so nobody at
+an unlocked, unattended screen can change how the vault is opened. When you change the master
+passphrase of a vault with a key file, the key file stays unless you tick *Remove the key file
+from this vault*. On a vault with a key file, an export asks for the key file too, unless the
+app was started with `--keyfile`. Keep a backup: a
 second USB stick, or print the key text (`spmk1:` and 48 characters). If the
 app should find the key file by itself, start it with `--keyfile <file>`.
 
@@ -451,7 +529,9 @@ file `<name>.db` in `~/.hatchlock/`; the first one is called `vault`.
   (a backup, a file from `.trash`, a sync conflict copy) in as a new vault of
   the folder. It copies the file, checks the copy and never overwrites a vault;
   the file itself stays as it is. The copy opens with the master passphrase
-  (and key file) the vault had when the file was made.
+  (and key file) the vault had when the file was made. Without a name, a backup
+  (`vault-20261206T101500Z.db`) or a copy saved before an update is restored as
+  `vault`, or you are asked for a name if that exists.
 - **Sync conflict copies:** if the vault folder is synced (Dropbox, iCloud
   Drive, OneDrive, Syncthing) and the vault changed on two computers at the
   same time, the sync service may leave a copy such as
@@ -534,8 +614,10 @@ project (password + PIN) for migration.
 - **Argon2id** (RFC 9106) turns the passphrase into a key. It is
   memory-hard: every guess costs 1 GiB of RAM, which makes attacks with GPUs
   and specialised hardware expensive.
-- That key only **unwraps** a random 512-bit data key. Changing the master
-  passphrase or the key file re-wraps the data key, so no password changes.
+- That key only **unwraps** a random 512-bit data key (from a "key slot"; the vault keeps
+  nothing derived from the passphrase once it is open). Changing the master passphrase or the
+  key file writes a new slot for the same data key, so no password changes. The file format is
+  specified in [docs/vault-format-6.md](docs/vault-format-6.md).
 - **HKDF-SHA-512** derives an independent password per token. Knowing one
   password reveals nothing about the others. **Rejection sampling** makes
   every generated password exactly uniformly random.
@@ -556,6 +638,7 @@ The reasoning behind every choice is in **[DESIGN.md](DESIGN.md)**.
 |---|---|
 | Someone steals the vault file | Everything is encrypted, saved passwords included. Each guess of the master passphrase costs one Argon2id run with 1 GiB of memory. With a key file, guessing is impossible without it. |
 | Someone tampers with the vault file | Each record is authenticated, and a manifest detects modified, rolled-back or deleted records. |
+| You forget the master passphrase | The recovery code (256 random bits, kept on paper offline) sets a new master. It opens nothing else, and the file holds only its salt; guessing it is out of reach. Whoever has the code and a copy of the file has the vault: keep the sheet like a house key. |
 | A malicious website while the app runs | The app listens only on `127.0.0.1`, needs a secret session token, checks `Host` and `Origin`, and uses a strict CSP. |
 | An unattended computer | The vault locks after 5 minutes without activity, and on wake from sleep. The session token is kept in a private local folder, never in the (possibly synced) vault folder. |
 | Secrets lingering in memory | Secrets are never Java `String`s and are wiped after use. A non-moving garbage collector never copies them, and heap and core dumps are blocked. |

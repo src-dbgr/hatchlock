@@ -45,6 +45,8 @@ public final class ConsoleTerminal implements Terminal {
     private final PrintStream out;
     private final OutputStream rawOut;
     private final boolean colors;
+    /** standard error: hints beside the output ({@link #note}) */
+    private final PrintStream err;
     private boolean echoWarningShown = false;
 
     /**
@@ -53,11 +55,54 @@ public final class ConsoleTerminal implements Terminal {
      * @param rawOut unbuffered output for passwords; must end up in the same place as {@code out}
      */
     ConsoleTerminal(Console console, InputStream in, PrintStream out, OutputStream rawOut, boolean colors) {
+        this(console, in, out, rawOut, colors, System.err);
+    }
+
+    /** @param err standard error, for {@link #note} */
+    ConsoleTerminal(Console console, InputStream in, PrintStream out, OutputStream rawOut, boolean colors, PrintStream err) {
         this.console = console;
         this.in = in;
         this.out = out;
         this.rawOut = rawOut;
         this.colors = colors;
+        this.err = err;
+    }
+
+    /**
+     * Prompts, messages, warnings and errors on standard error; only {@link #output} (and a secret's
+     * value) on standard output, e.g. for {@code hatch init --print-recovery-code}.
+     */
+    @Override
+    public Terminal withMessagesOnStandardError() {
+        return new ConsoleTerminal(console, in, err, rawOut, colors, err);
+    }
+
+    @Override
+    public void output(char[] value) {
+        char[] printable = value.clone();
+        Printable.replaceInPlace(printable);
+        byte[] bytes = Secret.encodeUtf8(printable);
+        try {
+            rawOut.write(bytes);
+            rawOut.write('\n');
+            rawOut.flush();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        } finally {
+            Arrays.fill(bytes, (byte) 0);
+            Arrays.fill(printable, '\0');
+        }
+    }
+
+    /**
+     * Whether {@code hatch} runs interactively: standard input and output are a terminal (a script
+     * started from a terminal inherits it and counts as interactive). Only an interactive unlock
+     * updates an older vault format (concept 15.3); with output piped ({@code hatch list | less})
+     * this is false as well, which leaves the format alone, the safe side.
+     */
+    public static boolean isInteractive() {
+        Console console = System.console();
+        return console != null && console.isTerminal();
     }
 
     /** Colours are disabled without a console or if NO_COLOR is set (https://no-color.org). */
@@ -158,6 +203,11 @@ public final class ConsoleTerminal implements Terminal {
     }
 
     @Override
+    public void note(String message) {
+        err.println(Printable.keepingLineBreaks(message));
+    }
+
+    @Override
     public void error(String message) {
         out.println(colored(RED, message));
     }
@@ -168,7 +218,7 @@ public final class ConsoleTerminal implements Terminal {
             warning("This terminal cannot mask output - the password is shown in plain text.");
         }
         String style = !colors ? "" : masked ? HIDDEN : MAGENTA;
-        out.print(Printable.of(label) + " " + style);
+        out.print((label.isEmpty() ? "" : Printable.of(label) + " ") + style); // no label: the value alone on its line
         out.flush();
         char[] printable = value.clone(); // a saved password may contain anything
         int replaced = Printable.replaceInPlace(printable);

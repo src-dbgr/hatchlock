@@ -26,8 +26,9 @@ import static org.junit.jupiter.api.Assertions.*;
 /**
  * Vaults made by every released version (src/test/resources/fixtures/released, see the README
  * there) open with this version, and every current and previous password and every token is
- * exactly what that version showed. All of them are format 5; they unlock with the real
- * Argon2id parameters they were made with (1 GiB), one run per vault. To keep the build fast,
+ * exactly what that version showed, also after the unlock updated them to format 6 (with a verified
+ * backup first). All of them are format 5; they unlock with the real Argon2id parameters they were
+ * made with (1 GiB), one run per vault. To keep the build fast,
  * a build opens the vaults of {@link #TESTED} (the first release, the last release of each minor
  * version and the newest one); {@code -Dhatchlock.allFixtures=true} opens those of every release.
  */
@@ -36,9 +37,9 @@ class ReleasedFixturesTest {
     private static final String MASTER = "fixture master passphrase";
     /** Every release up to this one has fixtures; a new release adds its folder with the script. */
     private static final List<String> RELEASES = List.of("1.0.0", "1.0.1", "1.0.2", "1.0.3", "1.1.0", "1.2.0", "1.2.1",
-            "1.3.0", "1.3.1", "1.3.2", "1.4.0");
+            "1.3.0", "1.3.1", "1.3.2", "1.4.0", "1.5.0");
     /** Opened in every build: the first release, the last of each minor version, the newest. */
-    private static final List<String> TESTED = List.of("1.0.0", "1.0.3", "1.1.0", "1.2.1", "1.3.2", "1.4.0");
+    private static final List<String> TESTED = List.of("1.0.0", "1.0.3", "1.1.0", "1.2.1", "1.3.2", "1.4.0", "1.5.0");
 
     private static List<String> opened() {
         return Boolean.getBoolean("hatchlock.allFixtures") ? RELEASES : TESTED;
@@ -107,7 +108,7 @@ class ReleasedFixturesTest {
                 assertTrue(Files.isRegularFile(fixtures().resolve(release).resolve(file)), release + "/" + file);
             }
             assertEquals(java.util.OptionalInt.of(5), VaultRepository.headerVersion(fixtures().resolve(release).resolve("vault.db")),
-                    "every release up to 1.4 writes format 5: " + release);
+                    "every release up to 1.5 writes format 5: " + release);
         }
     }
 
@@ -125,14 +126,32 @@ class ReleasedFixturesTest {
                 byVault.computeIfAbsent(row.vault(), v -> new ArrayList<>()).add(row);
             }
             assertEquals(List.of("keyed", "vault"), List.copyOf(byVault.keySet()), release);
+            // the newest release's vaults are opened a second time from disk, after the update
+            int passes = release.equals(RELEASES.getLast()) ? 2 : 1;
+            for (int pass = 0; pass < passes; pass++)
             for (Map.Entry<String, List<Expected>> vault : byVault.entrySet()) {
                 boolean keyed = vault.getKey().equals("keyed");
+                boolean updated = pass == 1;
                 try (SqliteVault opened = SqliteVault.open(folder.resolve(vault.getKey() + ".db"), kdf, new SecureRandom());
                      Secret master = Secret.fromPassphrase(MASTER.toCharArray());
                      KeyFile keyFile = keyed ? KeyFile.read(folder.resolve("keyed.key")) : null) {
                     assertEquals(VaultService.State.LOCKED, opened.state(), release);
                     assertEquals(keyed, opened.requiresKeyFile(), release);
                     opened.unlockVault(master, keyFile);
+                    assertEquals(VaultFormat.CURRENT, opened.format(), "updated to format 6 on the unlock: " + release);
+                    assertTrue(opened.readOnly().isEmpty(), release);
+                    assertEquals(updated, opened.formatUpdate().isEmpty(), "updated once, then format 6");
+                    // updated vaults have no recovery code yet: the mandatory step (concept 5.4) is due, from the update on
+                    boolean committed = updated && !keyed; // the newest release's vault got its code on the first pass
+                    assertEquals(!committed, opened.recoveryCodeDue().isPresent(), "the recovery code is required: " + release);
+                    assertEquals(committed, opened.slots().recovery(), release);
+                    if (!updated && !keyed && release.equals(RELEASES.getLast())) {
+                        try (RecoveryCodeOffer offer = opened.offerRecoveryCode(null)) {
+                            opened.commitRecoveryCode(TestVaults.confirm(offer));
+                        }
+                        assertTrue(opened.recoveryCodeDue().isEmpty());
+                        assertEquals(new SlotSummary(true, false, 0, true, 0, 0), opened.slots());
+                    }
                     for (Expected row : vault.getValue()) {
                         Entry entry = opened.entries().stream().filter(e -> e.draft().site().equals(row.site()))
                                 .findFirst().orElseThrow(() -> new AssertionError(release + ": no entry " + row.site()));
@@ -146,8 +165,15 @@ class ReleasedFixturesTest {
                     }
                 }
             }
-            assertEquals(java.util.OptionalInt.of(5), VaultRepository.headerVersion(folder.resolve("vault.db")),
-                    "opening a format 5 vault does not change its format");
+            for (String vault : List.of("vault", "keyed")) {
+                assertEquals(java.util.OptionalInt.of(VaultFormat.CURRENT), VaultRepository.headerVersion(folder.resolve(vault + ".db")),
+                        "the unlock updated the format: " + release);
+                try (Stream<Path> backups = Files.list(folder.resolve(VaultDirectory.BACKUP_FOLDER))) {
+                    List<Path> copies = backups.filter(f -> f.getFileName().toString().startsWith(vault + "-before-format-6-g")).toList();
+                    assertEquals(1, copies.size(), release + " " + vault);
+                    assertEquals(java.util.OptionalInt.of(5), VaultRepository.headerVersion(copies.getFirst()), "the copy is format 5");
+                }
+            }
         }
     }
 

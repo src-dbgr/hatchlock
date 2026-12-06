@@ -26,6 +26,19 @@ import app.hatchlock.vault.Entry;
 import app.hatchlock.vault.EntryDraft;
 import app.hatchlock.vault.KeyFileRequiredException;
 import app.hatchlock.vault.MasterRequiredException;
+import app.hatchlock.vault.NoMasterException;
+import app.hatchlock.vault.InvalidRecoveryCodeException;
+import app.hatchlock.vault.NoRecoveryCodeException;
+import app.hatchlock.vault.ReEntry;
+import app.hatchlock.vault.ReadOnly;
+import app.hatchlock.vault.RecoveryCodeExpiredException;
+import app.hatchlock.vault.RecoveryCodeNotSavedException;
+import app.hatchlock.vault.RecoveryCodeOffer;
+import app.hatchlock.vault.RecoveryConfirmation;
+import app.hatchlock.vault.RecoveryConfirmationException;
+import app.hatchlock.vault.WrongRecoveryCodeException;
+import app.hatchlock.vault.SlotPolicyException;
+import app.hatchlock.vault.SlotSummary;
 import app.hatchlock.vault.NoKeyFileException;
 import app.hatchlock.vault.SameMasterException;
 import app.hatchlock.vault.SwitchableVault;
@@ -36,6 +49,7 @@ import app.hatchlock.vault.VaultExistsException;
 import app.hatchlock.vault.VaultFormat;
 import app.hatchlock.vault.VaultInUseException;
 import app.hatchlock.vault.VaultNotFoundException;
+import app.hatchlock.vault.VaultReadOnlyException;
 import app.hatchlock.vault.VaultService;
 import app.hatchlock.vault.VaultStorageException;
 import app.hatchlock.vault.VaultTooNewException;
@@ -139,7 +153,48 @@ final class ApiHandler implements HttpHandler {
      * is set only in the state {@code TOO_NEW}.
      */
     record StateDto(String state, KdfDto kdf, int idleLockSeconds, int minMasterLength, KeyFileDto keyFile,
-                    VaultNameDto vault, String version, TooNewDto tooNew) {
+                    VaultNameDto vault, String version, TooNewDto tooNew, int format, ReadOnlyDto readOnly,
+                    SlotsDto slots, FormatUpdateDto formatUpdate, RecoveryCodeDto recoveryCode) {
+    }
+
+    /**
+     * The vault's recovery code while unlocked (never the code): its number, when it was created
+     * (ISO-8601, null if unknown), and since when the mandatory code is due (null if it has one).
+     */
+    record RecoveryCodeDto(boolean exists, Long sequence, String created, String requiredSince) {
+    }
+
+    /**
+     * Why the vault is read-only (docs/API.md): the reason, the message to show, and whether the
+     * update of its older format can be retried with the backup in another folder.
+     */
+    record ReadOnlyDto(String reason, String message, boolean mayUpdate) {
+        static ReadOnlyDto of(ReadOnly readOnly) {
+            return new ReadOnlyDto(readOnly.reason().name(), readOnly.message(),
+                    readOnly.reason() == ReadOnly.Reason.UPDATE_FAILED);
+        }
+    }
+
+    /** Which ways in the vault has; before the unlock as read from the file. */
+    record SlotsDto(boolean master, boolean keyFile, int passkeys, boolean recovery, int devices, int unknown) {
+        static SlotsDto of(SlotSummary slots) {
+            return new SlotsDto(slots.master(), slots.keyFile(), slots.passkeys(), slots.recovery(), slots.devices(),
+                    slots.unknown());
+        }
+    }
+
+    /** Copies of the open vault that open with the master (and key file) of their time. */
+    record BackupsDto(List<String> files) {
+    }
+
+    record TrashRequest(List<String> files) {
+    }
+
+    record TrashedFilesDto(List<String> trashed) {
+    }
+
+    /** The update of the format by the last unlock, told once: the old format and where its copy is. */
+    record FormatUpdateDto(int fromFormat, String backup) {
     }
 
     /** A possible sync conflict copy: its file name in the vault folder, and the vault it may be a copy of (or null). */
@@ -203,11 +258,30 @@ final class ApiHandler implements HttpHandler {
                 sendTooNew(exchange, vault.tooNewFormat());
             } else if (e.state == VaultService.State.UNINITIALIZED) {
                 Http.sendError(exchange, 409, "The vault does not exist yet");
+            } else if (e.state == VaultService.State.RECOVERING) {
+                sendRecovering(exchange);
             } else {
                 Http.sendError(exchange, 423, "Vault is locked");
             }
+        } catch (RecoveryCodeRequiredException e) {
+            sendRecoveryCodeRequired(exchange);
         } catch (NotFoundException e) {
             Http.sendError(exchange, 404, "Not found");
+        } catch (InvalidRecoveryCodeException e) {
+            Http.sendError(exchange, 400, e.getMessage(), "RECOVERY_CODE_TYPO", e.group().isPresent()
+                    ? java.util.Map.of("group", e.group().getAsInt()) : java.util.Map.of());
+        } catch (WrongRecoveryCodeException e) {
+            Http.sendError(exchange, 401, e.getMessage(), "WRONG_RECOVERY_CODE");
+        } catch (NoRecoveryCodeException e) {
+            Http.sendError(exchange, 409, e.getMessage(), "NO_RECOVERY_CODE");
+        } catch (app.hatchlock.vault.ReEntryRequiredException e) {
+            Http.sendError(exchange, 400, e.getMessage(), "RE_ENTRY_REQUIRED");
+        } catch (RecoveryConfirmationException e) {
+            Http.sendError(exchange, 400, e.getMessage(), "RECOVERY_CODE_CONFIRMATION");
+        } catch (RecoveryCodeExpiredException e) {
+            Http.sendError(exchange, 409, e.getMessage(), "RECOVERY_CODE_EXPIRED");
+        } catch (RecoveryCodeNotSavedException e) {
+            Http.sendError(exchange, 500, e.getMessage(), "RECOVERY_CODE_NOT_SAVED");
         } catch (WrongMasterException e) {
             Http.sendError(exchange, 401, "Wrong master passphrase", "WRONG_MASTER");
         } catch (WrongKeyFileException e) {
@@ -223,6 +297,12 @@ final class ApiHandler implements HttpHandler {
         } catch (VaultInUseException e) {
             Http.sendError(exchange, 409, "The vault is open in another instance (browser app or command line)",
                     "VAULT_IN_USE");
+        } catch (VaultReadOnlyException e) {
+            Http.sendError(exchange, 409, e.getMessage(), "VAULT_READ_ONLY");
+        } catch (SlotPolicyException e) {
+            Http.sendError(exchange, 409, e.getMessage(), "SLOT_POLICY");
+        } catch (NoMasterException e) {
+            Http.sendError(exchange, 409, e.getMessage(), "NO_MASTER");
         } catch (CurrentVaultException e) {
             Http.sendError(exchange, 409, e.getMessage(), "CURRENT_VAULT");
         } catch (SameMasterException e) {
@@ -256,10 +336,41 @@ final class ApiHandler implements HttpHandler {
                 case LOCKED -> Http.sendError(exchange, 423, "Vault is locked");
                 case UNLOCKED -> Http.sendError(exchange, 409, e.getMessage());
                 case TOO_NEW -> sendTooNew(exchange, vault.tooNewFormat());
+                case RECOVERING -> sendRecovering(exchange);
             }
         } catch (RuntimeException e) {
             // Never leak internals (stack traces, paths) to the client
             Http.sendError(exchange, 500, "Internal error");
+        }
+    }
+
+    /** {@code 423 RECOVERING}: the restricted recover flow refuses everything but its own end and the lock. */
+    private static void sendRecovering(HttpExchange exchange) throws IOException {
+        Http.sendError(exchange, 423, "The vault is being recovered: set a new master passphrase and confirm the new"
+                + " recovery code, or cancel.", "RECOVERING");
+    }
+
+    /** {@code 423 RECOVERY_CODE_REQUIRED}: the mandatory recovery code (concept 5.4) comes first. */
+    private static void sendRecoveryCodeRequired(HttpExchange exchange) throws IOException {
+        Http.sendError(exchange, 423, "Create the recovery code of this vault first; it opens once you have.",
+                "RECOVERY_CODE_REQUIRED");
+    }
+
+    /**
+     * What the restricted states allow (docs/API.md): in {@code RECOVERING} only the end of the recover
+     * flow; while the mandatory recovery code is due only the steps that create it. Both allow reading
+     * the state, a passphrase suggestion, the keep-alive, lock (which cancels) and quit.
+     */
+    private static final java.util.Set<String> ALWAYS = java.util.Set.of("GET /api/state", "POST /api/lock", "POST /api/quit",
+            "POST /api/ping", "POST /api/passphrase");
+    private static final java.util.Set<String> RECOVERING_ROUTES = java.util.Set.of("POST /api/recover/finish");
+    private static final java.util.Set<String> RECOVERY_CODE_ROUTES = java.util.Set.of("POST /api/slots/recovery/new",
+            "POST /api/slots/recovery");
+
+    /** The mandatory recovery code is due: only the steps that create it are allowed. */
+    private static final class RecoveryCodeRequiredException extends RuntimeException {
+        RecoveryCodeRequiredException() {
+            super("The recovery code is required", null, false, false);
         }
     }
 
@@ -289,10 +400,28 @@ final class ApiHandler implements HttpHandler {
     }
 
     private void route(HttpExchange exchange, String method, String path)
-            throws IOException, WrongMasterException, WrongKeyFileException, InvalidTokenException, AgeException {
-        switch (method + " " + path) {
+            throws IOException, WrongMasterException, WrongKeyFileException, InvalidTokenException, AgeException,
+            WrongRecoveryCodeException {
+        String route = method + " " + path;
+        if (!ALWAYS.contains(route)) {
+            VaultService.State current = vault.state();
+            if (current == VaultService.State.RECOVERING && !RECOVERING_ROUTES.contains(route)) {
+                sendRecovering(exchange);
+                return;
+            }
+            if (current == VaultService.State.UNLOCKED && !RECOVERY_CODE_ROUTES.contains(route)
+                    && vault.recoveryCodeDue().isPresent()) {
+                sendRecoveryCodeRequired(exchange);
+                return;
+            }
+        }
+        switch (route) {
             case "GET /api/state" -> Http.sendJson(exchange, 200, state());
             case "POST /api/vault" -> createVault(exchange);
+            case "POST /api/slots/recovery/new" -> offerRecoveryCode(exchange);
+            case "POST /api/slots/recovery" -> commitRecoveryCode(exchange);
+            case "POST /api/recover/start" -> startRecovery(exchange);
+            case "POST /api/recover/finish" -> finishRecovery(exchange);
             case "POST /api/unlock" -> unlock(exchange);
             case "POST /api/ping" -> Http.sendNoContent(exchange); // activity, see WebServer
             case "POST /api/lock" -> {
@@ -313,18 +442,19 @@ final class ApiHandler implements HttpHandler {
             case "POST /api/import/age" -> importAge(exchange);
             case "POST /api/export/age" -> exportAge(exchange);
             case "POST /api/export/csv" -> exportCsv(exchange);
-            case "POST /api/vault/master" -> changeMaster(exchange);
+            case "PUT /api/vault/master" -> setMaster(exchange);
+            case "POST /api/vault/update" -> updateFormat(exchange);
+            case "GET /api/vault/backups" -> Http.sendJson(exchange, 200, new BackupsDto(oldCopies().stream().map(Path::toString).toList()));
+            case "POST /api/vault/backups/trash" -> trashOldCopies(exchange);
             case "POST /api/policy" -> strength(exchange);
             case "POST /api/keyfile/new" -> newKeyFile(exchange);
             case "POST /api/passphrase" -> suggestPassphrase(exchange);
-            case "PUT /api/vault/keyfile" -> enableKeyFile(exchange);
             case "GET /api/vaults" -> Http.sendJson(exchange, 200, vaultList());
             case "POST /api/vaults/open" -> switchVault(exchange, false);
             case "POST /api/vaults" -> switchVault(exchange, true);
             case "POST /api/vaults/rename" -> renameVault(exchange);
             case "POST /api/vaults/delete" -> deleteVault(exchange);
             case "POST /api/vaults/backup" -> backupVault(exchange);
-            case "DELETE /api/vault/keyfile" -> disableKeyFile(exchange);
             default -> routeEntry(exchange, method, path);
         }
     }
@@ -352,13 +482,34 @@ final class ApiHandler implements HttpHandler {
 
     // ---- handlers ----
 
+    /**
+     * The state as the API names it: the vault's, except {@code RECOVERY_CODE_REQUIRED} for an unlocked
+     * vault whose mandatory recovery code is due (concept 5.4): it does not open until it has one.
+     */
+    private String stateName(java.util.Optional<java.time.Instant> due) {
+        VaultService.State current = vault.state();
+        return current == VaultService.State.UNLOCKED && due.isPresent() ? "RECOVERY_CODE_REQUIRED" : current.name();
+    }
+
+    private RecoveryCodeDto recoveryCodeDto(java.util.Optional<java.time.Instant> due) {
+        if (due.isPresent()) {
+            return new RecoveryCodeDto(false, null, null, due.get().toString());
+        }
+        return vault.recoveryCode().map(code -> new RecoveryCodeDto(true, code.sequence(),
+                code.created() == null ? null : code.created().toString(), null)).orElse(null);
+    }
+
     private StateDto state() {
         KdfParameters kdf = vault.kdfParameters();
-        return new StateDto(vault.state().name(),
+        java.util.Optional<java.time.Instant> due = vault.recoveryCodeDue();
+        return new StateDto(stateName(due),
                 new KdfDto(kdf.memoryKiB() / 1024, kdf.iterations(), kdf.parallelism()),
                 idleLockSeconds, MasterPassphrase.MIN_CHARACTERS,
                 new KeyFileDto(vault.requiresKeyFile(), preloadedKeyFile != null),
-                new VaultNameDto(currentVaultName()), Version.current().orElse(null), tooNew());
+                new VaultNameDto(currentVaultName()), Version.current().orElse(null), tooNew(), vault.format(),
+                vault.readOnly().map(ReadOnlyDto::of).orElse(null), SlotsDto.of(vault.slots()),
+                vault.formatUpdate().map(update -> new FormatUpdateDto(update.fromFormat(), update.backup().toString()))
+                        .orElse(null), recoveryCodeDto(due));
     }
 
     private TooNewDto tooNew() {
@@ -385,11 +536,143 @@ final class ApiHandler implements HttpHandler {
             Http.sendError(exchange, 409, "The vault already exists");
             return;
         }
-        try (UnlockRequest request = readUnlockRequest(exchange)) {
-            MasterPassphrase.requireStrongEnough(request.master());
-            vault.create(request.master(), request.keyFile());
+        // Frame: (1) key file text (empty: none, or the one given at start), (2) master passphrase, (3) and
+        // (4) the two groups of the recovery code offered by POST /api/slots/recovery/new
+        try (SecretFrame frame = readFrame(exchange, 4);
+             KeyFile keyFile = !frame.isEmpty(0) ? KeyFile.parse(frame.field(0))
+                     : preloadedKeyFile != null ? KeyFile.read(preloadedKeyFile) : null;
+             Secret master = frame.passphrase(1, "master passphrase");
+             Groups groups = Groups.read(frame, 2)) {
+            MasterPassphrase.requireStrongEnough(master);
+            vault.create(master, keyFile, groups.confirmation());
         }
         Http.sendNoContent(exchange);
+    }
+
+    /** The two groups that confirm a recovery code, from two fields of a secret frame; wiped on close. */
+    private record Groups(char[] first, char[] second) implements AutoCloseable {
+        static Groups read(SecretFrame frame, int index) {
+            char[] first = frame.chars(index);
+            try {
+                return new Groups(first, frame.chars(index + 1));
+            } catch (RuntimeException e) {
+                Arrays.fill(first, '\0');
+                throw e;
+            }
+        }
+
+        RecoveryConfirmation confirmation() {
+            return new RecoveryConfirmation.Groups(first, second);
+        }
+
+        @Override
+        public void close() {
+            Arrays.fill(first, '\0');
+            Arrays.fill(second, '\0');
+        }
+    }
+
+    /**
+     * A new recovery code to show (docs/API.md, POST /api/slots/recovery/new): before the vault exists
+     * (for POST /api/vault) and for the mandatory step without a body; to replace the current code with
+     * a re-entry (a secret frame of three fields). Answers the code as raw UTF-8, like a revealed
+     * password, with the groups to confirm and its number in headers.
+     */
+    private void offerRecoveryCode(HttpExchange exchange) throws IOException, WrongMasterException, WrongKeyFileException {
+        VaultService.State current = vault.state();
+        if (current == VaultService.State.TOO_NEW) {
+            throw new VaultTooNewException(vault.tooNewFormat());
+        }
+        if (current != VaultService.State.UNINITIALIZED) {
+            requireUnlockedOrDue();
+        }
+        byte[] body = Http.readBody(exchange);
+        try {
+            if (body.length == 0) {
+                sendOffer(exchange, vault.offerRecoveryCode(null));
+                return;
+            }
+            Http.requireContentType(exchange, "application/octet-stream");
+            try (SecretFrame frame = SecretFrame.parse(body, ReEntryFields.MASTER_FIELDS);
+                 ReEntryFields reEntry = ReEntryFields.read(frame, 0, preloadedKeyFile)) {
+                sendOffer(exchange, vault.offerRecoveryCode(reEntry.reEntry()));
+            }
+        } finally {
+            Arrays.fill(body, (byte) 0);
+        }
+    }
+
+    private static void sendOffer(HttpExchange exchange, RecoveryCodeOffer offer) throws IOException {
+        try (offer) {
+            exchange.getResponseHeaders().set("X-Recovery-Groups", offer.firstGroup() + "," + offer.secondGroup());
+            exchange.getResponseHeaders().set("X-Recovery-Sequence", Long.toString(offer.sequence()));
+            Http.send(exchange, 200, "text/plain; charset=utf-8", Secret.encodeUtf8(offer.text())); // wiped after sending
+        }
+    }
+
+    /** Commits the offered recovery code. Frame: (1) and (2) the two groups as typed. */
+    private void commitRecoveryCode(HttpExchange exchange) throws IOException {
+        requireUnlockedOrDue();
+        try (SecretFrame frame = readFrame(exchange, 2); Groups groups = Groups.read(frame, 0)) {
+            vault.commitRecoveryCode(groups.confirmation());
+        }
+        Http.sendNoContent(exchange);
+    }
+
+    /**
+     * "Forgot your master passphrase?" (docs/API.md, POST /api/recover/start). Frame: (1) the recovery
+     * code as typed. The vault enters the state RECOVERING; answers the new recovery code like
+     * POST /api/slots/recovery/new.
+     */
+    private void startRecovery(HttpExchange exchange) throws IOException, WrongRecoveryCodeException {
+        VaultService.State current = vault.state();
+        if (current == VaultService.State.TOO_NEW) {
+            throw new VaultTooNewException(vault.tooNewFormat());
+        }
+        if (current != VaultService.State.LOCKED) {
+            Http.sendError(exchange, 409, current == VaultService.State.UNINITIALIZED ? "The vault does not exist yet"
+                    : "Lock the vault before you recover it");
+            return;
+        }
+        RecoveryCodeOffer offer;
+        try (SecretFrame frame = readFrame(exchange, 1)) {
+            char[] code = frame.chars(0);
+            try {
+                offer = vault.startRecovery(code);
+            } finally {
+                Arrays.fill(code, '\0');
+            }
+        }
+        sendOffer(exchange, offer);
+    }
+
+    /**
+     * Ends the recover flow (POST /api/recover/finish). Frame: the master slot spec of
+     * PUT /api/vault/master, i.e. (1) key file choice, (2) key file text, (3) new master passphrase,
+     * then (4) and (5) the two groups of the new recovery code. One transaction; then the vault is unlocked.
+     */
+    private void finishRecovery(HttpExchange exchange) throws IOException {
+        VaultService.State current = vault.state();
+        if (current != VaultService.State.RECOVERING) {
+            throw current == VaultService.State.UNLOCKED ? new IllegalStateException("The vault is not being recovered")
+                    : new NotUnlockedException(current);
+        }
+        try (SecretFrame frame = readFrame(exchange, 5);
+             KeyFile newKeyFile = newKeyFileOf(frame, 0);
+             Secret next = frame.passphrase(2, "new master passphrase");
+             Groups groups = Groups.read(frame, 3)) {
+            MasterPassphrase.requireStrongEnough(next);
+            vault.finishRecovery(next, newKeyFile, groups.confirmation());
+        }
+        Http.sendNoContent(exchange);
+    }
+
+    /** Unlocked, also while the mandatory recovery code is due (the steps that create it). */
+    private void requireUnlockedOrDue() {
+        VaultService.State state = vault.state();
+        if (state != VaultService.State.UNLOCKED) {
+            throw new NotUnlockedException(state);
+        }
     }
 
     private void unlock(HttpExchange exchange) throws IOException, WrongMasterException, WrongKeyFileException {
@@ -483,38 +766,147 @@ final class ApiHandler implements HttpHandler {
         }
     }
 
-    /** Frame: (1) the new key file text, (2) the current master passphrase. */
-    private void enableKeyFile(HttpExchange exchange) throws IOException, WrongMasterException {
+    /**
+     * Writes a new master slot: a new (or the same) master passphrase, with or without a key file
+     * (docs/API.md, PUT /api/vault/master). Frame: a re-entry (three fields), then the master slot
+     * spec: (4) key file choice, one byte: 0 none, 1 the key file of field 5, 2 the key file given at
+     * start (--keyfile); (5) the key file text (only with choice 1); (6) the new master passphrase.
+     * The choice is explicit, so a vault's key file is never dropped because a field was left empty.
+     */
+    private void setMaster(HttpExchange exchange) throws IOException, WrongMasterException, WrongKeyFileException {
         requireUnlocked();
-        try (SecretFrame frame = readFrame(exchange, 2);
-             KeyFile keyFile = KeyFile.parse(frame.field(0));
-             Secret master = frame.passphrase(1, "master passphrase")) {
-            vault.enableKeyFile(keyFile, master);
-        }
-        Http.sendNoContent(exchange);
-    }
-
-    /** Frame: (1) the current master passphrase. */
-    private void disableKeyFile(HttpExchange exchange) throws IOException, WrongMasterException {
-        requireUnlocked();
-        try (SecretFrame frame = readFrame(exchange, 1);
-             Secret master = frame.passphrase(0, "master passphrase")) {
-            vault.disableKeyFile(master);
-        }
-        Http.sendNoContent(exchange);
-    }
-
-    /** Changes the master passphrase: one vault call that checks the current one first (atomic). */
-    private void changeMaster(HttpExchange exchange) throws IOException, WrongMasterException, WrongKeyFileException {
-        requireUnlocked();
-        try (SecretFrame frame = readFrame(exchange, 3);
-             KeyFile keyFile = keyFileOf(frame, 0);
-             Secret current = frame.passphrase(1, "current master passphrase");
-             Secret next = frame.passphrase(2, "new master passphrase")) {
+        try (SecretFrame frame = readFrame(exchange, ReEntryFields.MASTER_FIELDS + 3);
+             ReEntryFields reEntry = ReEntryFields.read(frame, 0, preloadedKeyFile);
+             KeyFile newKeyFile = newKeyFileOf(frame, ReEntryFields.MASTER_FIELDS);
+             Secret next = frame.passphrase(ReEntryFields.MASTER_FIELDS + 2, "new master passphrase")) {
             MasterPassphrase.requireStrongEnough(next);
-            vault.changeMaster(current, next, keyFile);
+            vault.setMaster(reEntry.reEntry(), next, newKeyFile);
         }
         Http.sendNoContent(exchange);
+    }
+
+    /** The key file of a master slot spec: choice byte at {@code index}, text at {@code index + 1}. */
+    private KeyFile newKeyFileOf(SecretFrame frame, int index) {
+        byte[] choice = frame.field(index);
+        if (choice.length != 1) {
+            throw new IllegalArgumentException("Malformed request");
+        }
+        return switch (choice[0]) {
+            case 0 -> {
+                requireEmpty(frame, index + 1);
+                yield null;
+            }
+            case 1 -> {
+                if (frame.isEmpty(index + 1)) {
+                    throw new IllegalArgumentException("The key file is missing");
+                }
+                yield KeyFile.parse(frame.field(index + 1));
+            }
+            case 2 -> {
+                requireEmpty(frame, index + 1);
+                if (preloadedKeyFile == null) {
+                    throw new IllegalArgumentException("The app was not started with --keyfile");
+                }
+                yield KeyFile.read(preloadedKeyFile);
+            }
+            default -> throw new IllegalArgumentException("Malformed request");
+        };
+    }
+
+    private static void requireEmpty(SecretFrame frame, int index) {
+        if (!frame.isEmpty(index)) {
+            throw new IllegalArgumentException("Malformed request");
+        }
+    }
+
+    /**
+     * Updates the vault's older format with the backup in a folder the user chose, after an
+     * update failed (docs/API.md, POST /api/vault/update). Frame: a re-entry with the master
+     * (three fields), then (4) the folder, UTF-8.
+     */
+    private void updateFormat(HttpExchange exchange) throws IOException, WrongMasterException, WrongKeyFileException {
+        requireUnlocked();
+        try (SecretFrame frame = readFrame(exchange, ReEntryFields.MASTER_FIELDS + 1);
+             ReEntryFields reEntry = ReEntryFields.read(frame, 0, preloadedKeyFile)) {
+            Path folder = folderOf(frame.field(ReEntryFields.MASTER_FIELDS));
+            ReEntry.Master master = reEntry.master();
+            vault.updateFormat(master.passphrase(), master.keyFile(), folder);
+        }
+        Http.sendJson(exchange, 200, state());
+    }
+
+    /**
+     * The copies of the open vault that still open with an earlier master passphrase or key file
+     * (concept 15.4): its backups in {@code backups/} and the copies saved before an update of the
+     * format, also in a folder the user chose (listed in the vault's state). Unlocked vault only.
+     */
+    private List<Path> oldCopies() {
+        requireUnlocked();
+        java.util.Set<Path> copies = new java.util.TreeSet<>();
+        if (vaults != null) {
+            copies.addAll(vaults.directory().backupsOf(vaults.currentName()));
+        }
+        for (Path recorded : vault.recordedBackups()) {
+            if (java.nio.file.Files.isRegularFile(recorded, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                copies.add(recorded.toAbsolutePath().normalize());
+            }
+        }
+        return List.copyOf(copies);
+    }
+
+    /**
+     * Moves copies of the open vault into the trash folder of the vault folder, e.g. after a change
+     * of the master passphrase. Only files that {@link #oldCopies} lists are accepted, so the request
+     * cannot move anything else.
+     */
+    private void trashOldCopies(HttpExchange exchange) throws IOException {
+        requireVaults();
+        TrashRequest request = Http.readJson(exchange, TrashRequest.class);
+        if (request.files() == null || request.files().isEmpty()) {
+            throw new IllegalArgumentException("No files given");
+        }
+        List<Path> known = oldCopies();
+        List<Path> chosen = new ArrayList<>();
+        for (String file : request.files()) {
+            Path path;
+            try {
+                path = Path.of(file).toAbsolutePath().normalize();
+            } catch (java.nio.file.InvalidPathException e) {
+                throw new IllegalArgumentException("Not a copy of this vault: " + file, e);
+            }
+            if (!known.contains(path)) {
+                throw new IllegalArgumentException("Not a copy of this vault: " + file);
+            }
+            chosen.add(path);
+        }
+        List<String> trashed = new ArrayList<>();
+        for (Path copy : chosen) {
+            trashed.add(vaults.directory().moveToTrash(copy).toString());
+        }
+        Http.sendJson(exchange, 200, new TrashedFilesDto(trashed));
+    }
+
+    /** An absolute folder path from UTF-8 bytes. */
+    private static Path folderOf(byte[] utf8) {
+        String text;
+        try {
+            text = new String(SecretFrame.decodeUtf8(utf8)).strip();
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("The folder is not valid text", e);
+        }
+        if (text.isEmpty()) {
+            throw new IllegalArgumentException("Choose a folder for the backup");
+        }
+        Path folder;
+        try {
+            folder = Path.of(text);
+        } catch (java.nio.file.InvalidPathException e) {
+            throw new IllegalArgumentException("This is not a folder path: " + e.getMessage(), e);
+        }
+        if (!folder.isAbsolute()) {
+            throw new IllegalArgumentException("Give the full path of the folder");
+        }
+        return folder.normalize();
     }
 
     private List<EntryDto> entries() {
@@ -538,15 +930,16 @@ final class ApiHandler implements HttpHandler {
         Http.sendJson(exchange, 201, EntryDto.of(entry));
     }
 
-    /** Frame: (1) JSON as for POST /api/entries/import, (2) the master passphrase. */
-    private void importEntryWithMaster(HttpExchange exchange) throws IOException, InvalidTokenException, WrongMasterException {
+    /** Frame: (1) JSON as for POST /api/entries/import, then a re-entry with the master (three fields). */
+    private void importEntryWithMaster(HttpExchange exchange)
+            throws IOException, InvalidTokenException, WrongMasterException, WrongKeyFileException {
         requireUnlocked();
-        try (SecretFrame frame = readFrame(exchange, 2)) {
+        try (SecretFrame frame = readFrame(exchange, 1 + ReEntryFields.MASTER_FIELDS)) {
             ImportEntryRequest request = Http.parseJson(frame.field(0), ImportEntryRequest.class);
             Token token = TokenCodec.decode(request.token());
             EntryDraft draft = new EntryDraft(request.site(), request.url(), request.username(), request.notes());
-            try (Secret master = frame.passphrase(1, "master passphrase")) {
-                Http.sendJson(exchange, 201, EntryDto.of(vault.importToken(draft, token, master)));
+            try (ReEntryFields reEntry = ReEntryFields.read(frame, 1, preloadedKeyFile)) {
+                Http.sendJson(exchange, 201, EntryDto.of(vault.importToken(draft, token, reEntry.master())));
             }
         }
     }
@@ -652,23 +1045,24 @@ final class ApiHandler implements HttpHandler {
 
     /**
      * Encrypted export: every entry with its current password as Bitwarden CSV, encrypted to an
-     * age file with the export passphrase. Frame: (1) the master passphrase, checked first (an
-     * unattended unlocked vault must not hand out its passwords), (2) the export passphrase, at
+     * age file with the export passphrase. Frame: a re-entry (three fields), checked first (an
+     * unattended unlocked vault must not hand out its passwords), then (4) the export passphrase, at
      * least {@link AgeFile#MIN_PASSPHRASE_CHARACTERS} characters. The CSV is wiped; the file is
      * not secret without the passphrase.
      */
-    private void exportAge(HttpExchange exchange) throws IOException, WrongMasterException {
+    private void exportAge(HttpExchange exchange) throws IOException, WrongMasterException, WrongKeyFileException {
         requireUnlocked();
         byte[] file;
         int count;
-        try (SecretFrame frame = readFrame(exchange, 2);
-             Secret master = frame.passphrase(0, "master passphrase")) {
-            if (frame.isEmpty(1)) {
+        int last = ReEntryFields.MASTER_FIELDS;
+        try (SecretFrame frame = readFrame(exchange, last + 1);
+             ReEntryFields reEntry = ReEntryFields.read(frame, 0, preloadedKeyFile)) {
+            if (frame.isEmpty(last)) {
                 throw new IllegalArgumentException("The export passphrase is required");
             }
-            try (Secret passphrase = AgeFile.passphraseFromUtf8(frame.field(1).clone())) {
+            try (Secret passphrase = AgeFile.passphraseFromUtf8(frame.field(last).clone())) {
                 AgeFile.requireStrongEnough(passphrase);
-                vault.verifyMaster(master);
+                vault.verifyReEntry(reEntry.reEntry());
                 List<Entry> entries = vault.entries();
                 count = entries.size();
                 byte[] csv = CsvExport.build(vault, entries);
@@ -683,16 +1077,16 @@ final class ApiHandler implements HttpHandler {
     }
 
     /**
-     * Unencrypted export: the Bitwarden CSV in plain text. Frame: (1) the master passphrase,
+     * Unencrypted export: the Bitwarden CSV in plain text. Frame: a re-entry (three fields),
      * checked first. The frontend makes the user type the vault name before it asks.
      */
-    private void exportCsv(HttpExchange exchange) throws IOException, WrongMasterException {
+    private void exportCsv(HttpExchange exchange) throws IOException, WrongMasterException, WrongKeyFileException {
         requireUnlocked();
         byte[] csv;
         int count;
-        try (SecretFrame frame = readFrame(exchange, 1);
-             Secret master = frame.passphrase(0, "master passphrase")) {
-            vault.verifyMaster(master);
+        try (SecretFrame frame = readFrame(exchange, ReEntryFields.MASTER_FIELDS);
+             ReEntryFields reEntry = ReEntryFields.read(frame, 0, preloadedKeyFile)) {
+            vault.verifyReEntry(reEntry.reEntry());
             List<Entry> entries = vault.entries();
             count = entries.size();
             csv = CsvExport.build(vault, entries);
@@ -836,18 +1230,69 @@ final class ApiHandler implements HttpHandler {
         }
     }
 
-    /** The key file of a frame field, else the one given at start (--keyfile), else null. */
-    private KeyFile keyFileOf(SecretFrame frame, int index) {
-        if (!frame.isEmpty(index)) {
-            return KeyFile.parse(frame.field(index));
+    /**
+     * A re-entry in a secret frame (docs/API.md, "Re-entry"): (1) its kind, one byte (1: master),
+     * then the kind's fields; for the master (2) the key file text (empty: the one given at start
+     * with --keyfile, if any) and (3) the master passphrase. Passkeys (kind 2) come later.
+     */
+    static final class ReEntryFields implements AutoCloseable {
+        /** Fields of a master re-entry: kind, key file text, passphrase. */
+        static final int MASTER_FIELDS = 3;
+        static final byte MASTER = 1;
+
+        private final Secret passphrase;
+        private final KeyFile keyFile;
+
+        private ReEntryFields(Secret passphrase, KeyFile keyFile) {
+            this.passphrase = passphrase;
+            this.keyFile = keyFile;
         }
-        return preloadedKeyFile != null ? KeyFile.read(preloadedKeyFile) : null;
+
+        static ReEntryFields read(SecretFrame frame, int index, Path preloadedKeyFile) {
+            byte[] kind = frame.field(index);
+            if (kind.length != 1) {
+                throw new IllegalArgumentException("Malformed request");
+            }
+            if (kind[0] != MASTER) {
+                throw new IllegalArgumentException("This version confirms sensitive operations with the master passphrase only");
+            }
+            KeyFile keyFile = !frame.isEmpty(index + 1) ? KeyFile.parse(frame.field(index + 1))
+                    : preloadedKeyFile != null ? KeyFile.read(preloadedKeyFile) : null;
+            try {
+                return new ReEntryFields(frame.passphrase(index + 2, "master passphrase"), keyFile);
+            } catch (RuntimeException e) {
+                if (keyFile != null) {
+                    keyFile.close();
+                }
+                throw e;
+            }
+        }
+
+        ReEntry reEntry() {
+            return master();
+        }
+
+        ReEntry.Master master() {
+            return new ReEntry.Master(passphrase, keyFile);
+        }
+
+        @Override
+        public void close() {
+            passphrase.close();
+            if (keyFile != null) {
+                keyFile.close();
+            }
+        }
     }
 
+    /** Unlocked and open: not while the mandatory recovery code is due (concept 5.4). */
     private void requireUnlocked() {
         VaultService.State state = vault.state();
         if (state != VaultService.State.UNLOCKED) {
             throw new NotUnlockedException(state);
+        }
+        if (vault.recoveryCodeDue().isPresent()) {
+            throw new RecoveryCodeRequiredException();
         }
     }
 

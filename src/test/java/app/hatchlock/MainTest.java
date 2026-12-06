@@ -32,6 +32,19 @@ class MainTest {
     }
 
     @Test
+    void vaultOptionOpensAnyExistingVaultFileByItsPath(@TempDir Path dir) throws Exception {
+        Path timestamped = Files.createDirectories(dir.resolve("backups")).resolve("vault-20261206T101500Z.db");
+        Files.writeString(timestamped, "");
+        Path preUpdate = Files.writeString(dir.resolve("backups").resolve("averylongvaultname-before-format-6-g12-0a1b2c3d-2.db"), "");
+        for (Path file : java.util.List.of(timestamped, preUpdate)) {
+            VaultDirectory.Location location = Main.vaultLocation(file.toString());
+            assertEquals(file.toAbsolutePath().normalize(), location.file());
+            assertEquals(file.toAbsolutePath().normalize(), location.explicitFile());
+        }
+        assertThrows(IllegalArgumentException.class, () -> Main.vaultLocation(dir.resolve("Missing Copy.db").toString()));
+    }
+
+    @Test
     void defaultDirectoryFallsBackToTheFolderOfTheOriginalName(@TempDir Path home) throws Exception {
         Path current = home.resolve(".hatchlock");
         Path old = home.resolve(".seed-perm-pw-mgr");

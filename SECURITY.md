@@ -56,11 +56,13 @@ Details are in [DESIGN.md](DESIGN.md), sections 2, 4, 6, 8, 9 (9.10 for the expo
 |---|---|---|
 | Master passphrase to key | Argon2id, by default 1 GiB memory and 2 passes | About half the passphrase's bits in the worst case; each guess is still a full Argon2id run |
 | Data key of a vault | 512 random bits | 256 bits |
+| Key slots: wrapping the data key (vault format 6) | The record encryption below, under a slot key: the master slot's key from Argon2id (with the key file mixed in by HKDF-SHA-512); the recovery slot's key from Argon2id over the recovery code's 256 random bits, then HKDF-SHA-512; the slot keys of passkeys and device keys, defined in the format for later versions, from HKDF-SHA-512 over 256-bit secrets. The associated data binds each wrap to its slot's kind, id and parameters | Master slot: limited by the master passphrase; the others: 128 bits |
+| Recovery code | 256 random bits from the generator below, written as 55 characters of Crockford base32 with a 19-bit checksum (the first bits of SHA-256, a typing aid, no security role); it opens only the recover flow, which sets a new master and a new code. Like any checksum, the 19 bits let someone who already knows most of a code discard wrong guesses for the rest without an Argon2id run (a factor of 2^19); that matters only if fewer than about 60 of the 256 bits are unknown, and never for a code that is not exposed | 128 bits, without counting Argon2id; Argon2id (1 GiB) still guards a code that is partly exposed |
 | Passwords of vault entries, record keys | HKDF and HMAC with SHA-512, keyed with the data key | 256 bits |
 | Passwords of `hatch token` and imported tokens | HKDF and HMAC with SHA-512, keyed with an Argon2id result | Limited by the master passphrase |
 | Encryption of vault records | A construction of Hatchlock's own from HKDF-SHA-512 and HMAC-SHA-512 (see below) | 256 bits |
-| Detecting tampering and rollback | SHA-512 digests in an authenticated manifest | At least 128 bits |
-| Optional key file | 256 random bits; the vault stores a 64-bit SHA-512 identifier of it | 128 bits |
+| Detecting tampering and rollback | SHA-512 digests in an authenticated manifest over every record of the vault (slots, state, keyring, entries, stored passwords) | At least 128 bits |
+| Optional key file | 256 random bits; the master slot stores a 64-bit SHA-512 identifier of it | 128 bits |
 | Access from the browser tab | 256-bit session token, compared in constant time | 128 bits |
 | Handing over to a running app | HMAC-SHA-256 with the session token | 128 bits |
 | Encrypted export: passphrase to key | age v1 scrypt recipient: scrypt with N = 2^20, r = 8, p = 1 (1 GiB memory, about 1.4 s); decryption accepts 2^10 to 2^20 | About half the export passphrase's bits in the worst case; each guess is still a full scrypt run on 1 GiB |
@@ -105,7 +107,9 @@ app*):
 - **No public-key cryptography.** The vault, the passwords and the key file rely only on
   symmetric primitives and hash functions. The best known quantum attack on them is
   Grover's search, which at most halves their strength in bits. Every random key of the
-  vault keeps at least 128 bits against it. Keys derived from the master passphrase keep
+  vault keeps at least 128 bits against it, literally: the data key (512 bits), the key file
+  and the recovery code (256 bits each; the recovery code without counting the Argon2id run
+  in front of it). Keys derived from the master passphrase keep
   about half of the passphrase's bits. The one exception is the encrypted export: the age
   format uses a 128-bit file key, about 64 bits against an idealised Grover search (the
   margin of AES-128), and its export passphrase is the weaker link anyway. The export uses
@@ -155,7 +159,9 @@ untouched.
 - If details of these findings are published, this section will be updated. If they, or
   any other research, affect an algorithm used here, we will publish an advisory and a fix.
 - Every vault and every token carries a format version, so algorithms can be replaced:
-  vaults with a one-time migration on unlock, as the move to vault format 5 did; tokens
+  vaults with a one-time migration on unlock, as the moves to vault formats 5 and 6 did (from
+  version 2.0, an update of the format happens only on an interactive unlock and only after a
+  verified backup; otherwise the vault opens read-only, DESIGN.md 9.9); tokens
   with a new token version next to the old one. From version 1.5 on, a version that meets
   a vault of a newer format opens it in the state `TOO_NEW` and leaves the file
   byte-identical (DESIGN.md, section 9.11).

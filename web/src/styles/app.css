@@ -1781,3 +1781,142 @@
 .app-version .link {
   text-decoration: underline;
 }
+
+/* Read-only vault (state.readOnly) and the notice of a format update */
+.read-only-banner {
+  margin-bottom: 16px;
+  font-size: 14px;
+}
+
+.read-only-banner p {
+  margin: 0 0 6px;
+}
+
+.auth-card .read-only-banner {
+  margin: 12px 0;
+  text-align: left;
+}
+
+.read-only-refusal .form-error {
+  margin-bottom: 4px;
+}
+
+.read-only-copy {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 6px 0 12px;
+}
+
+.format-update-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 16px;
+  font-weight: 450;
+}
+
+.format-update-notice p {
+  flex: 1;
+  margin: 0;
+}
+
+/* Copies that open with an earlier master passphrase (Security dialog) */
+.old-copies-list {
+  margin: 8px 0;
+  padding: 0;
+  list-style: none;
+}
+
+.old-copies-list .mono {
+  overflow-wrap: anywhere;
+}
+
+/* The recovery code (create, mandatory step, recover, Security dialog) */
+.auth-card.recovery-card {
+  max-width: 560px;
+}
+
+.recovery-explanation p {
+  margin: 0 0 10px;
+}
+
+.recovery-sheet {
+  margin: 16px 0;
+  padding: 16px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--bg-sunken);
+}
+
+.recovery-sheet-head {
+  margin: 0 0 10px;
+}
+
+.recovery-sheet-foot {
+  margin: 10px 0 0;
+}
+
+.recovery-groups {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(7.5em, 1fr));
+  gap: 8px 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 18px;
+  letter-spacing: 0.08em;
+}
+
+.recovery-groups li {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.recovery-group-number {
+  min-width: 1.6em;
+  color: var(--text-faint);
+  font-size: 12px;
+  letter-spacing: 0;
+  text-align: right;
+}
+
+.recovery-confirm {
+  display: flex;
+  gap: 12px;
+}
+
+.recovery-confirm .field {
+  flex: 1;
+}
+
+.recovery-actions {
+  flex-wrap: wrap;
+}
+
+.forgot {
+  margin: 12px 0 0;
+}
+
+/* The print view of a recovery code: the sheet alone, nothing else of the page */
+@media print {
+  body * {
+    visibility: hidden;
+  }
+
+  .recovery-sheet,
+  .recovery-sheet * {
+    visibility: visible;
+  }
+
+  .recovery-sheet {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    border: 1px solid #000;
+    background: #fff;
+    color: #000;
+  }
+}

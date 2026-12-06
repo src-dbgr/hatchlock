@@ -23,7 +23,7 @@ public final class Commands {
     private static final Needs SEARCH = new Needs("a search term, e.g. github", 1);
 
     /** Selects and opens the vault; every command that works on a vault takes them. */
-    private static final Set<String> VAULT = Set.of("--vault", "--keyfile");
+    private static final Set<String> VAULT = Set.of("--vault", "--keyfile", "--backup-to");
 
     /**
      * One command.
@@ -43,9 +43,24 @@ public final class Commands {
                       Starts the vault in your browser. If it already runs for this vault folder,
                       the browser is opened at the running app instead.
                       --no-browser   only print the address, do not open the browser"""),
-            vaultCommand("init", Set.of(), """
-                    hatch init [--keyfile <file>]
-                      Creates the vault, optionally protected with a key file (hatch keyfile new <file>)."""),
+            vaultCommand("init", Set.of("--print-recovery-code"), """
+                    hatch init [--keyfile <file>] [--print-recovery-code]
+                      Creates the vault, optionally protected with a key file (hatch keyfile new <file>),
+                      and its recovery code: the only way back if you forget the master passphrase.
+                      The code is shown once; you type two of its groups to confirm you have it.
+                      --print-recovery-code   without a terminal: print the code to standard output
+                                              (else hatch init refuses there, as it could end up in a log)"""),
+            vaultCommand("recover", Set.of(), """
+                    hatch recover [--keyfile <file>]
+                      Forgot the master passphrase: type the recovery code, choose a new master
+                      passphrase, and confirm the new recovery code you get. Both are saved together
+                      at the end; until then nothing changes and the old code stays valid. No password
+                      changes. With a key file vault, give the key file to keep it."""),
+            vaultCommand("recovery-code", Set.of("--trash-backups"), """
+                    hatch recovery-code          show whether the vault has a recovery code (number, date)
+                    hatch recovery-code new      a new code that replaces it (asks for the master passphrase;
+                                                 the old one stays valid until you confirm the new one)
+                      --trash-backups   new: move the copies made before to the trash folder without asking"""),
             vaultCommand("list", Set.of(), """
                     hatch list [<word> ...]
                       Lists the entries, or those that contain all the words (site, username, URL
@@ -108,14 +123,17 @@ public final class Commands {
                       The same as hatch export <file> --plain: ALL entries with their passwords
                       in plain text (Bitwarden CSV, readable only by you, never overwrites a file).
                       --yes   do not ask you to type the vault name"""),
-            vaultCommand("master", Set.of(), """
-                    hatch master
-                      Changes the master passphrase. No password changes."""),
-            vaultCommand("keyfile", Set.of(), """
+            vaultCommand("master", Set.of("--trash-backups"), """
+                    hatch master [--trash-backups]
+                      Changes the master passphrase. No password changes. Copies of the vault made
+                      before still open with the old one: it lists them and offers to move them to
+                      the trash folder (--trash-backups: without asking)."""),
+            vaultCommand("keyfile", Set.of("--trash-backups"), """
                     hatch keyfile               show whether the vault uses a key file
                     hatch keyfile new <file>    write a new key file (works without a vault)
                     hatch keyfile on <file>     protect the vault with it - no password changes
                     hatch keyfile off           remove the protection - no password changes
+                      --trash-backups   on and off: move the copies made before to the trash folder without asking
                       A key file is a second secret in a file, e.g. on a USB stick. Keep a backup."""),
             command("vaults", Set.of("--vault", "--yes"), """
                     hatch vaults                        list the vaults
@@ -158,7 +176,9 @@ public final class Commands {
 
     private static Command vaultCommand(String name, Needs needs, Set<String> options, String usage) {
         return new Command(name, Stream.concat(options.stream(), VAULT.stream()).collect(Collectors.toUnmodifiableSet()),
-                usage + "\n  --vault <name>   another vault (default: vault); --keyfile <file>  its key file",
+                usage + "\n  --vault <name>   another vault (default: vault); --keyfile <file>  its key file"
+                        + "\n  --backup-to <folder>   where to save the copy if this run updates an older vault format"
+                        + " (default: backups/ next to the vault)",
                 needs.what(), needs.minimum());
     }
 

@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
-import { api, ApiError, needsMasterForImport, UNLOCK_FAILURE_MESSAGES, unlockFailure } from "../api/client";
+import { api, ApiError, isReadOnlyRefusal, needsMasterForImport, UNLOCK_FAILURE_MESSAGES, unlockFailure } from "../api/client";
 import type { Entry, EntryFields, ImportEntry, Policy } from "../api/types";
 import { useApp } from "../context";
 import { duplicateKey, entryFieldsProblem, FIELD_LIMITS, findDuplicate, MAX_STORED_PASSWORD, storedPasswordProblem, trimmedFields } from "../lib/entryFields";
@@ -7,7 +7,9 @@ import { safeHttpUrl } from "../lib/format";
 import { Dialog } from "./Dialog";
 import { TextField } from "./Field";
 import { AlertIcon } from "./Icons";
+import { KeyFilePicker, useReEntryKeyFile } from "./KeyFilePicker";
 import { PassphraseInput } from "./PassphraseInput";
+import { ReadOnlyRefusal, useReadOnlyControl, writeTitle, type CopyField } from "./ReadOnly";
 import { DEFAULT_POLICY, PolicyFields, policyError } from "./PolicyFields";
 
 const EMPTY_FIELDS: EntryFields = { site: "", url: "", username: "", notes: "" };
@@ -17,11 +19,20 @@ const sameFields = (a: EntryFields, b: EntryFields): boolean =>
 
 const samePolicy = (a: Policy, b: Policy): boolean => a.length === b.length && a.classes === b.classes;
 
-/** Shared submit logic: busy flag, inline errors for 400/404/409, everything else global. */
+/**
+ * Shared submit logic: busy flag, inline errors for 400/404/409, everything else global. A save
+ * refused with 409 VAULT_READ_ONLY sets `refused` (the form keeps its content and offers Copy
+ * buttons) and re-reads the state, so that the app shows the vault as read-only.
+ */
 function useSubmit<T>(run: () => Promise<T>, onDone: (value: T) => void) {
-  const { handleError } = useApp();
+  const { handleError, refreshInfo } = useApp();
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setErrorState] = useState<string | null>(null);
+  const [refused, setRefused] = useState<string | null>(null);
+  const setError = (message: string | null) => {
+    setErrorState(message);
+    if (message !== null) setRefused(null);
+  };
   const submit = async (e?: FormEvent) => {
     e?.preventDefault();
     setBusy(true);
@@ -32,11 +43,31 @@ function useSubmit<T>(run: () => Promise<T>, onDone: (value: T) => void) {
       onDone(value);
     } catch (err) {
       setBusy(false);
-      if (err instanceof ApiError && err.kind === "invalid") setError(err.message);
+      if (isReadOnlyRefusal(err)) {
+        setRefused(err.message);
+        void refreshInfo();
+      } else if (err instanceof ApiError && err.kind === "invalid") setError(err.message);
       else handleError(err);
     }
   };
-  return { busy, error, setError, submit };
+  return { busy, error, setError, refused, submit };
+}
+
+/** Copy buttons for the descriptive fields of a refused save (see ReadOnlyRefusal); empty ones are left out. */
+function fieldCopies(fields: EntryFields): CopyField[] {
+  const all: CopyField[] = [
+    { label: "Site", value: () => fields.site },
+    { label: "URL", value: () => fields.url },
+    { label: "Username", value: () => fields.username },
+    { label: "Notes", value: () => fields.notes },
+  ];
+  return all.filter((f) => f.value() !== "");
+}
+
+/** The inline error, or the read-only refusal with Copy buttons for what the form holds. */
+function SubmitProblem({ error, refused, copies }: { error: string | null; refused: string | null; copies: () => CopyField[] }) {
+  if (refused !== null) return <ReadOnlyRefusal message={refused} fields={copies()} />;
+  return <FormError message={error} />;
 }
 
 function EntryFieldInputs({ value, onChange, siteInvalid }: { value: EntryFields; onChange: (f: EntryFields) => void; siteInvalid: boolean }) {
@@ -55,13 +86,18 @@ function EntryFieldInputs({ value, onChange, siteInvalid }: { value: EntryFields
   );
 }
 
+/** Cancel and save; saving is disabled while the vault is read-only (the form stays open with its content). */
 function FormActions({ busy, label, busyLabel, onCancel, disabled = false }: { busy: boolean; label: string; busyLabel: string; onCancel: () => void; disabled?: boolean }) {
+  const { info } = useApp();
+  const readOnly = info.readOnly !== null;
+  const ro = useReadOnlyControl();
   return (
     <div className="dialog-actions">
+      {ro.reason}
       <button type="button" className="button" onClick={onCancel} disabled={busy}>
         Cancel
       </button>
-      <button type="submit" className="button button-primary" disabled={busy || disabled}>
+      <button type="submit" className="button button-primary" disabled={busy || disabled || readOnly} title={writeTitle(info)} {...ro.a11y}>
         {busy ? <span className="spinner" aria-hidden="true" /> : null}
         {busy ? busyLabel : label}
       </button>
@@ -99,8 +135,24 @@ function useSecretInput() {
     setFilled(false);
     return value;
   };
+  /** Puts a taken value back (a save refused because the vault is read-only: nothing typed is lost). */
+  const restore = (value: string) => {
+    if (ref.current) ref.current.value = value;
+    setFilled(value !== "");
+  };
+  /** Sends the taken value; puts it back if the vault refused the save as read-only. */
+  const send = async <T,>(save: (value: string) => Promise<T>): Promise<T> => {
+    const value = take();
+    try {
+      return await save(value);
+    } catch (err) {
+      if (isReadOnlyRefusal(err)) restore(value);
+      throw err;
+    }
+  };
   const onInput = () => setFilled((ref.current?.value ?? "") !== "");
-  return { ref, invalid, setInvalid, validate, take, filled, onInput };
+  const copy = (label: string): CopyField => ({ label, value: () => ref.current?.value ?? "", secret: true });
+  return { ref, invalid, setInvalid, validate, take, send, copy, filled, onInput };
 }
 
 type PasswordSource = "generate" | "existing";
@@ -118,9 +170,11 @@ export function AddEntryDialog({ entries, onClose, onSaved }: { entries: readonl
   const [warnedKey, setWarnedKey] = useState<string | null>(null);
   const secret = useSecretInput();
   const choiceName = useId();
-  const { busy, error, setError, submit } = useSubmit(
+  const { busy, error, setError, refused, submit } = useSubmit(
     (): Promise<Entry> =>
-      source === "generate" ? api.createEntry({ ...trimmedFields(fields), policy }) : api.createStoredEntry(trimmedFields(fields), secret.take()),
+      source === "generate"
+        ? api.createEntry({ ...trimmedFields(fields), policy })
+        : secret.send((password) => api.createStoredEntry(trimmedFields(fields), password)),
     onSaved,
   );
   const siteMissing = fields.site.trim() === "";
@@ -219,7 +273,11 @@ export function AddEntryDialog({ entries, onClose, onSaved }: { entries: readonl
             </span>
           </p>
         ) : null}
-        <FormError message={error} />
+        <SubmitProblem
+          error={error}
+          refused={refused}
+          copies={() => [...fieldCopies(fields), ...(source === "existing" ? [secret.copy("Password")] : [])]}
+        />
         <FormActions busy={busy} label={warned ? `${saveLabel} anyway` : saveLabel} busyLabel="Saving…" onCancel={onClose} />
       </form>
     </Dialog>
@@ -229,7 +287,7 @@ export function AddEntryDialog({ entries, onClose, onSaved }: { entries: readonl
 export function EditEntryDialog({ entry, onClose, onSaved }: { entry: Entry; onClose: () => void; onSaved: (e: Entry) => void }) {
   const initial: EntryFields = { site: entry.site, url: entry.url, username: entry.username, notes: entry.notes };
   const [fields, setFields] = useState<EntryFields>(initial);
-  const { busy, error, setError, submit } = useSubmit(() => api.updateEntry(entry.id, trimmedFields(fields)), onSaved);
+  const { busy, error, setError, refused, submit } = useSubmit(() => api.updateEntry(entry.id, trimmedFields(fields)), onSaved);
   const siteMissing = fields.site.trim() === "";
 
   const onSubmit = (e: FormEvent) => {
@@ -238,6 +296,7 @@ export function EditEntryDialog({ entry, onClose, onSaved }: { entry: Entry; onC
     if (problem) return setError(problem);
     void submit();
   };
+  const copies = () => fieldCopies(fields);
 
   return (
     <Dialog
@@ -249,7 +308,7 @@ export function EditEntryDialog({ entry, onClose, onSaved }: { entry: Entry; onC
     >
       <form onSubmit={onSubmit} noValidate className="form">
         <EntryFieldInputs value={fields} onChange={setFields} siteInvalid={siteMissing} />
-        <FormError message={error} />
+        <SubmitProblem error={error} refused={refused} copies={copies} />
         <FormActions busy={busy} label="Save" busyLabel="Saving…" onCancel={onClose} />
       </form>
     </Dialog>
@@ -263,7 +322,7 @@ export function ImportDialog({ onClose, onSaved }: { onClose: () => void; onSave
   // 400 MASTER_REQUIRED: the token was made outside this vault; ask for the master passphrase once.
   const [pending, setPending] = useState<ImportEntry | null>(null);
   const cleanToken = token.replace(/\s+/g, "");
-  const { busy, error, setError, submit } = useSubmit(
+  const { busy, error, setError, refused, submit } = useSubmit(
     async (): Promise<Entry | null> => {
       const body: ImportEntry = { ...trimmedFields(fields), token: cleanToken };
       try {
@@ -289,6 +348,8 @@ export function ImportDialog({ onClose, onSaved }: { onClose: () => void; onSave
     if (tokenInvalid) return setError("Paste a token that starts with spm1:");
     void submit();
   };
+
+  const copies = () => [...fieldCopies(fields), ...(token !== "" ? [{ label: "Token", value: () => token }] : [])];
 
   if (pending !== null) {
     return <ImportMasterDialog entry={pending} onBack={() => setPending(null)} onClose={onClose} onSaved={onSaved} />;
@@ -316,7 +377,7 @@ export function ImportDialog({ onClose, onSaved }: { onClose: () => void; onSave
           invalid={touched && tokenInvalid}
           hint="Line breaks and spaces inside the token are ignored."
         />
-        <FormError message={error} />
+        <SubmitProblem error={error} refused={refused} copies={copies} />
         <FormActions busy={busy} label="Import" busyLabel="Importing…" onCancel={onClose} />
       </form>
     </Dialog>
@@ -325,37 +386,62 @@ export function ImportDialog({ onClose, onSaved }: { onClose: () => void; onSave
 
 /** Second step of a token import that answered MASTER_REQUIRED. */
 function ImportMasterDialog({ entry, onBack, onClose, onSaved }: { entry: ImportEntry; onBack: () => void; onClose: () => void; onSaved: (e: Entry) => void }) {
-  const { handleError } = useApp();
+  const { info, handleError, refreshInfo } = useApp();
   const masterRef = useRef<HTMLInputElement>(null);
+  const ro = useReadOnlyControl();
+  const keyFile = useReEntryKeyFile();
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ field: "master" | "keyFile" | null; message: string } | null>(null);
+  const [refused, setRefused] = useState<string | null>(null);
+
+  const fail = (field: "master" | "keyFile" | null, message: string) => {
+    setError({ field, message });
+    const target = field === "keyFile" ? keyFile.inputRef : masterRef;
+    window.setTimeout(() => target.current?.focus(), 0);
+  };
 
   const onSubmit = async (e: FormEvent) => {
     e.preventDefault();
     const input = masterRef.current;
     if (!input) return;
-    if (input.value === "") {
-      setError("Enter your master passphrase.");
-      input.focus();
-      return;
-    }
+    if (input.value === "") return fail("master", "Enter your master passphrase.");
     setBusy(true);
     setError(null);
-    const sending = api.importEntryWithMaster(entry, input.value);
-    input.value = "";
+    setRefused(null);
+    let bytes: Uint8Array | null = null;
     try {
+      const read = await keyFile.read();
+      if (!read.ok) {
+        setBusy(false);
+        return fail("keyFile", read.message);
+      }
+      bytes = read.bytes;
+      const sending = api.importEntryWithMaster(entry, { master: input.value, keyFile: bytes });
+      input.value = "";
       const saved = await sending;
       setBusy(false);
       onSaved(saved);
     } catch (err) {
       setBusy(false);
       const failure = unlockFailure(err);
-      if (failure !== null) setError(UNLOCK_FAILURE_MESSAGES[failure]);
-      else if (err instanceof ApiError && err.kind === "invalid") setError(err.message);
-      else return handleError(err);
-      window.setTimeout(() => masterRef.current?.focus(), 0);
+      if (failure === "wrongMaster") fail("master", UNLOCK_FAILURE_MESSAGES[failure]);
+      else if (failure !== null) {
+        keyFile.force();
+        fail("keyFile", UNLOCK_FAILURE_MESSAGES[failure]);
+      } else if (isReadOnlyRefusal(err)) {
+        setRefused(err.message);
+        void refreshInfo();
+      } else if (err instanceof ApiError && err.kind === "invalid") fail("master", err.message);
+      else handleError(err);
+    } finally {
+      bytes?.fill(0);
     }
   };
+
+  const copies = (): CopyField[] => [
+    ...fieldCopies(entry),
+    { label: "Token", value: () => entry.token },
+  ];
 
   return (
     <Dialog
@@ -367,13 +453,15 @@ function ImportMasterDialog({ entry, onBack, onClose, onSaved }: { entry: Import
       description="This token was created outside this vault. Enter your master passphrase once to add it."
     >
       <form onSubmit={(e) => void onSubmit(e)} noValidate className="form" aria-busy={busy}>
-        <PassphraseInput label="Master passphrase" inputRef={masterRef} disabled={busy} autoFocus invalid={error !== null} />
-        <FormError message={error} />
+        <PassphraseInput label="Master passphrase" inputRef={masterRef} disabled={busy} autoFocus invalid={error?.field === "master"} />
+        {keyFile.needed ? <KeyFilePicker inputRef={keyFile.inputRef} disabled={busy} invalid={error?.field === "keyFile"} /> : null}
+        <SubmitProblem error={error?.message ?? null} refused={refused} copies={copies} />
         <div className="dialog-actions">
+          {ro.reason}
           <button type="button" className="button" onClick={onBack} disabled={busy}>
             Back
           </button>
-          <button type="submit" className="button button-primary" disabled={busy}>
+          <button type="submit" className="button button-primary" disabled={busy || info.readOnly !== null} title={writeTitle(info)} {...ro.a11y}>
             {busy ? <span className="spinner" aria-hidden="true" /> : null}
             {busy ? "Importing…" : "Add entry"}
           </button>
@@ -386,7 +474,10 @@ function ImportMasterDialog({ entry, onBack, onClose, onSaved }: { entry: Import
 /** Replaces the saved password of a STORED entry with another existing password. */
 export function ChangePasswordDialog({ entry, onClose, onSaved }: { entry: Entry; onClose: () => void; onSaved: (e: Entry) => void }) {
   const secret = useSecretInput();
-  const { busy, error, setError, submit } = useSubmit(() => api.changeStoredPassword(entry.id, secret.take()), onSaved);
+  const { busy, error, setError, refused, submit } = useSubmit(
+    () => secret.send((password) => api.changeStoredPassword(entry.id, password)),
+    onSaved,
+  );
 
   const onSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -423,7 +514,7 @@ export function ChangePasswordDialog({ entry, onClose, onSaved }: { entry: Entry
             }
           }}
         />
-        <FormError message={error} />
+        <SubmitProblem error={error} refused={refused} copies={() => [secret.copy("New password")]} />
         <FormActions busy={busy} label="Save password" busyLabel="Saving…" onCancel={onClose} />
       </form>
     </Dialog>
@@ -433,7 +524,7 @@ export function ChangePasswordDialog({ entry, onClose, onSaved }: { entry: Entry
 export function RotateDialog({ entry, onClose, onSaved }: { entry: Entry; onClose: () => void; onSaved: (e: Entry) => void }) {
   const initial = entry.policy ?? DEFAULT_POLICY;
   const [policy, setPolicy] = useState<Policy>({ ...initial });
-  const { busy, error, setError, submit } = useSubmit(() => api.rotateEntry(entry.id, policy), onSaved);
+  const { busy, error, setError, refused, submit } = useSubmit(() => api.rotateEntry(entry.id, policy), onSaved);
   const stored = entry.kind === "STORED";
 
   const onSubmit = (e: FormEvent) => {
@@ -466,7 +557,7 @@ export function RotateDialog({ entry, onClose, onSaved }: { entry: Entry; onClos
     >
       <form onSubmit={onSubmit} noValidate className="form">
         <PolicyFields policy={policy} onChange={setPolicy} disabled={busy} />
-        <FormError message={error} />
+        <SubmitProblem error={error} refused={refused} copies={() => []} />
         <FormActions busy={busy} label="Create new password" busyLabel="Creating…" onCancel={onClose} />
       </form>
     </Dialog>

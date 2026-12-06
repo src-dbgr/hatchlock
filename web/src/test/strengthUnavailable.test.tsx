@@ -2,8 +2,7 @@
 import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import { parseUnlockFrame } from "../lib/unlockFrame";
-import { installMock, renderApp, text, waitForVault } from "./harness";
+import { confirmRecoveryCode, createdMaster, installMock, renderApp, waitForVault } from "./harness";
 
 // The zxcvbn chunks cannot be loaded (e.g. a damaged installation): the dynamic import fails.
 vi.mock("@zxcvbn-ts/core", () => {
@@ -24,8 +23,9 @@ describe("strength estimate unavailable", () => {
     const live = () => document.querySelector(".passphrase-strength [aria-live]")?.textContent;
     await waitFor(() => expect(live()).toBe("Strength could not be estimated. Only the minimum length is checked."));
 
-    await user.click(screen.getByRole("button", { name: "Create vault" }));
+    await user.click(screen.getByRole("button", { name: "Next: your recovery code" }));
+    await confirmRecoveryCode(user);
     await waitForVault();
-    expect(text(parseUnlockFrame(mock.callsTo("POST", "/api/vault")[0]!.body).passphrase)).toBe("password1234");
+    expect(createdMaster(mock.callsTo("POST", "/api/vault")[0]!.body)).toBe("password1234");
   });
 });

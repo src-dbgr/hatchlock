@@ -22,8 +22,23 @@ import app.hatchlock.vault.EntryDraft;
 import app.hatchlock.vault.DuplicateMode;
 import app.hatchlock.vault.KeyFileRequiredException;
 import app.hatchlock.vault.MasterRequiredException;
+import app.hatchlock.vault.NoKeyFileException;
+import app.hatchlock.vault.NoMasterException;
+import app.hatchlock.vault.ReEntry;
+import app.hatchlock.vault.ReadOnly;
+import app.hatchlock.vault.SlotPolicyException;
 import app.hatchlock.vault.SameMasterException;
+import app.hatchlock.vault.InvalidRecoveryCodeException;
+import app.hatchlock.vault.NoRecoveryCodeException;
+import app.hatchlock.vault.RecoveryCodeNotSavedException;
+import app.hatchlock.vault.RecoveryCode;
+import app.hatchlock.vault.RecoveryCodeOffer;
+import app.hatchlock.vault.ReEntryRequiredException;
+import app.hatchlock.vault.RecoveryConfirmation;
+import app.hatchlock.vault.RecoveryConfirmationException;
+import app.hatchlock.vault.WrongRecoveryCodeException;
 import app.hatchlock.vault.VaultCorruptedException;
+import app.hatchlock.vault.VaultReadOnlyException;
 import app.hatchlock.vault.VaultDirectory;
 import app.hatchlock.vault.VaultService;
 import app.hatchlock.vault.VaultStorageException;
@@ -36,6 +51,7 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.security.SecureRandom;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
@@ -43,13 +59,17 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.NoSuchElementException;
+import java.util.Optional;
+import java.util.Set;
 import java.util.function.Supplier;
 
 /**
  * The vault from the command line: a second client of the same {@link VaultService} as
  * the web app, but entirely inside the hardened JVM (no browser, no JavaScript strings).
  * <pre>
- *   hatch init                       create the vault
+ *   hatch init                       create the vault, with its recovery code
+ *   hatch recover                    forgot the master: new master and new recovery code with the recovery code
+ *   hatch recovery-code [new]        whether the vault has a recovery code; a new one that replaces it
  *   hatch list [search]              list entries
  *   hatch get &lt;search&gt;               show a password (masked unless --show; --copy: clipboard)
  *   hatch add &lt;site&gt; [options]       new entry with a generated password (--stored: a saved one you type)
@@ -78,10 +98,37 @@ public final class VaultCli {
     public static final int USAGE = 2;
     /** The vault has a newer format than this version reads; nothing was changed (README, "Exit codes"). */
     public static final int TOO_NEW = 3;
+    /**
+     * A writing command on a vault that is open read-only: an older format that only an interactive
+     * unlock updates ("must be updated first"), a copy under backups/ or .trash/, a read-only medium,
+     * a failed update; nothing was changed (README, "Exit codes").
+     */
+    public static final int READ_ONLY = 4;
+    /**
+     * The vault has no recovery code yet (concept 5.4): a run without a terminal after the grace period
+     * of {@link #GRACE_PERIOD}, or the user declined to create it in a terminal; nothing was changed
+     * (README, "Exit codes").
+     */
+    public static final int RECOVERY_CODE_REQUIRED = 5;
+    /** How long runs without a terminal keep working on a vault without recovery code (owner decision 7). */
+    public static final Duration GRACE_PERIOD = Duration.ofDays(14);
+
+    /** Commands that write the vault; on a read-only vault they are refused before anything is asked. */
+    private static final Set<String> WRITING = Set.of("init", "add", "rotate", "rm", "import", "set-password", "import-csv",
+            "master", "keyfile", "recover", "recovery-code");
+
+    /** What the recovery code is for and how to keep it (concept 5.4); shown before every new code. */
+    static final List<String> RECOVERY_CODE_EXPLANATION = List.of(
+            "If you ever forget your master passphrase, this code is the only way back into this vault. There is no",
+            "reset by e-mail: without the code, a forgotten master passphrase means every password in the vault is lost.",
+            "Print it, or write it on paper, and keep it somewhere safe and offline, like a spare house key: not in a",
+            "photo, a note app, a cloud document or an e-mail. Anyone with the code and a copy of your vault file can",
+            "open the vault.");
 
     private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("yyyy-MM-dd").withZone(ZoneId.systemDefault());
 
-    private final Terminal terminal;
+    /** where prompts and messages go; for {@code hatch init --print-recovery-code} standard error (see {@link #run}) */
+    private Terminal terminal;
     private final VaultService vault;
     private final SecureRandom random;
     /** name of the vault (typed to confirm an export) and how to select it, for hints */
@@ -91,8 +138,42 @@ public final class VaultCli {
     private final Duration clipboardClearAfter;
     /** --keyfile of the current command, null if not given */
     private Path keyFilePath;
+    /** whether the current command writes the vault */
+    private boolean writing;
+    /** --trash-backups of the current command */
+    private boolean trashBackups;
     /** scrypt work factor of encrypted exports; lower only in tests */
     private int exportLogN = AgeFile.DEFAULT_LOG_N;
+    /** whether standard input and output are a terminal (concept 5.4, 15.3); see {@link #interactive(boolean)} */
+    private boolean interactive = true;
+    /** the wall clock of the grace period; injected in tests */
+    private Clock clock = Clock.systemUTC();
+    /** the command being run */
+    private String command = "";
+
+    /**
+     * Whether this run is interactive: standard input and output are a terminal
+     * ({@link ConsoleTerminal#isInteractive()}). Without one, {@code hatch init} needs
+     * {@code --print-recovery-code}, a vault without recovery code works for the grace period only,
+     * and the commands that show a new recovery code refuse.
+     */
+    public VaultCli interactive(boolean value) {
+        this.interactive = value;
+        return this;
+    }
+
+    /** For tests: the clock of the grace period. */
+    VaultCli clock(Clock value) {
+        this.clock = value;
+        return this;
+    }
+
+    /** The mandatory recovery code is missing and this run may not go on without it (exit code 5). */
+    private static final class RecoveryCodeRequiredException extends RuntimeException {
+        RecoveryCodeRequiredException(String message) {
+            super(message, null, false, false);
+        }
+    }
 
     public VaultCli(Terminal terminal, VaultService vault, SecureRandom random) {
         this(terminal, vault, random, VaultDirectory.DEFAULT_NAME);
@@ -118,13 +199,46 @@ public final class VaultCli {
 
     /** Runs one command and returns the exit code. */
     public int run(Arguments args) {
+        Terminal original = terminal;
+        if (args.command().equals("init") && args.flag("--print-recovery-code") && !interactive) {
+            terminal = terminal.withMessagesOnStandardError(); // standard output carries the recovery code alone
+        }
+        try {
+            return runCommand(args);
+        } finally {
+            terminal = original;
+        }
+    }
+
+    /** Wrong usage of a command, found before anything was done (exit code {@link #USAGE}). */
+    private static final class UsageException extends RuntimeException {
+        UsageException(String message) {
+            super(message, null, false, false);
+        }
+    }
+
+    private int runCommand(Arguments args) {
         keyFilePath = args.value("--keyfile").map(Path::of).orElse(null);
+        command = args.command();
+        writing = writes(args);
+        trashBackups = args.flag("--trash-backups");
         try {
             if (vault.state() == VaultService.State.TOO_NEW) {
                 throw new VaultTooNewException(vault.tooNewFormat()); // before any prompt
             }
+            if (args.command().equals("init") && !hint.byPath()) {
+                VaultDirectory.requireNewName(hint.name()); // not a name that would open as a copy
+            }
+            if (writes(args)) {
+                Optional<ReadOnly> readOnly = vault.readOnly(); // before any prompt (concept 15.3)
+                if (readOnly.isPresent()) {
+                    throw new VaultReadOnlyException(readOnly.get());
+                }
+            }
             switch (args.command()) {
-                case "init" -> init();
+                case "init" -> init(args);
+                case "recover" -> recover();
+                case "recovery-code" -> recoveryCode(args);
                 case "list" -> list(args.rest());
                 case "get" -> get(args);
                 case "add" -> add(args);
@@ -151,6 +265,21 @@ public final class VaultCli {
         } catch (VaultTooNewException e) {
             terminal.error(hint.tooNewMessage(e.format()));
             return TOO_NEW;
+        } catch (VaultReadOnlyException e) {
+            terminal.error(readOnlyMessage(e.readOnly()));
+            return READ_ONLY;
+        } catch (RecoveryCodeRequiredException e) {
+            terminal.error(e.getMessage());
+            return RECOVERY_CODE_REQUIRED;
+        } catch (UsageException e) {
+            terminal.error(e.getMessage());
+            return USAGE;
+        } catch (WrongRecoveryCodeException e) {
+            terminal.error(e.getMessage());
+        } catch (NoMasterException | SlotPolicyException e) {
+            terminal.error(e.getMessage());
+        } catch (RecoveryCodeNotSavedException e) {
+            terminal.error(e.getMessage());
         } catch (VaultStorageException e) {
             terminal.error("The vault could not be read or written: " + e.getMessage());
         } catch (InvalidTokenException | IllegalArgumentException | IllegalStateException | NoSuchElementException e) {
@@ -165,22 +294,357 @@ public final class VaultCli {
         return FAILED;
     }
 
+    /** Whether the command writes the vault ({@code keyfile} without on/off and {@code import-csv --dry-run} do not). */
+    private static boolean writes(Arguments args) {
+        String command = args.command();
+        if (!WRITING.contains(command)) {
+            return false;
+        }
+        if (command.equals("keyfile")) {
+            return !args.positional().isEmpty() && Set.of("on", "off").contains(args.positional().getFirst());
+        }
+        if (command.equals("recovery-code")) {
+            return !args.positional().isEmpty() && args.positional().getFirst().equals("new");
+        }
+        return !(command.equals("import-csv") && args.flag("--dry-run"));
+    }
+
+    /** What a refused writing command prints: why, and how to lift it. */
+    private String readOnlyMessage(ReadOnly readOnly) {
+        return switch (readOnly.reason()) {
+            case NOT_INTERACTIVE -> "This vault must be updated first; run any hatch command in a terminal, or open it in"
+                    + " the app. It has an older format, which only an interactive run updates (to format "
+                    + app.hatchlock.vault.VaultFormat.CURRENT + "); until then it is read-only and nothing was changed."
+                    + noConsoleHint();
+            case UPDATE_FAILED -> "The vault is read-only, nothing was changed. " + readOnly.message()
+                    + " To save the copy elsewhere: add --backup-to <folder>, or open the vault in the app.";
+            default -> "The vault is read-only, nothing was changed. " + readOnly.message();
+        };
+    }
+
+    /**
+     * Why a run in what looks like a terminal is not interactive: on Windows, Git Bash and other
+     * mintty terminals give Java no console.
+     */
+    static String noConsoleHint() {
+        if (System.console() != null || !System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("windows")) {
+            return "";
+        }
+        return " No console was detected: in Git Bash or another mintty terminal, run hatch in Windows Terminal,"
+                + " PowerShell or cmd, or through winpty (winpty hatch ...).";
+    }
+
     // ---- commands ----
 
-    private void init() {
+    /**
+     * Creates the vault with a master passphrase and a recovery code (concept 5.1, 13.1): with a terminal
+     * the code is shown and two of its groups are asked before anything is written; without one it is
+     * printed to standard output only with {@code --print-recovery-code}, else nothing is created.
+     */
+    private void init(Arguments args) throws WrongMasterException, WrongKeyFileException {
         if (vault.state() != VaultService.State.UNINITIALIZED) {
             throw new IllegalStateException("The vault already exists.");
         }
+        boolean print = args.flag("--print-recovery-code");
+        if (!interactive && !print) {
+            throw new UsageException("Without a terminal, hatch init would have to print the vault's recovery code"
+                    + " to standard output, where it may end up in a log. Run hatch init in a terminal, or add"
+                    + " --print-recovery-code to print it anyway. Nothing was created." + noConsoleHint());
+        }
         Prompts.requireHeapFor(vault.kdfParameters());
-        terminal.info("Choose your master passphrase. It cannot be recovered - several random words are best."
-                + " For a suggestion: hatch passphrase");
+        terminal.info("Choose your master passphrase - several random words are best. For a suggestion: hatch passphrase");
+        terminal.info("If you ever forget it, the recovery code you get next is the only way back.");
         try (KeyFile keyFile = keyFilePath == null ? null : KeyFile.read(keyFilePath);
-             Secret master = Prompts.newMaster(terminal)) {
-            terminal.info("Creating the vault (Argon2id, " + vault.kdfParameters().memoryKiB() / 1024 + " MiB) ...");
-            vault.create(master, keyFile);
+             Secret master = Prompts.newMaster(terminal);
+             RecoveryCodeOffer offer = vault.offerRecoveryCode(null)) {
+            if (!interactive) {
+                create(master, keyFile, new RecoveryConfirmation.Printed());
+                printRecoveryCode(offer);
+            } else {
+                showRecoveryCode(offer);
+                confirmRecoveryCode(offer, confirmation -> create(master, keyFile, confirmation));
+            }
         }
         terminal.info("Vault created" + (keyFilePath == null ? "." : ", protected with the key file " + keyFilePath + "."));
         terminal.info("Add an entry with: hatch add <site> --user <name>" + hint.option());
+    }
+
+    private void create(Secret master, KeyFile keyFile, RecoveryConfirmation confirmation) {
+        terminal.info("Creating the vault (Argon2id, " + vault.kdfParameters().memoryKiB() / 1024
+                + " MiB, for the master passphrase and the recovery code) ...");
+        vault.create(master, keyFile, confirmation);
+    }
+
+    /** Shows a new recovery code with the explanation of concept 5.4. */
+    private void showRecoveryCode(RecoveryCodeOffer offer) {
+        terminal.info("");
+        terminal.warning("Your recovery code");
+        RECOVERY_CODE_EXPLANATION.forEach(terminal::info);
+        terminal.info("");
+        terminal.secret("Recovery code " + offer.sequence() + " of " + vaultLabel() + ", " + DATE.format(clock.instant())
+                + ":", offer.text(), false);
+        terminal.info("");
+        terminal.info("Write down the whole code with the vault name, the date and the number " + offer.sequence()
+                + ", so that you can tell which sheet is current. Letters may be typed in lower case; O counts as 0, I and L as 1.");
+    }
+
+    /**
+     * {@code hatch init --print-recovery-code} without a terminal: the code alone on standard output, so
+     * that a script can take it; what it is for on standard error.
+     */
+    private void printRecoveryCode(RecoveryCodeOffer offer) {
+        terminal.info("The recovery code of " + vaultLabel() + " (number " + offer.sequence() + ") follows on standard output."
+                + " It is the only way back into the vault if the master passphrase is forgotten. Print it or write it on"
+                + " paper and keep it offline; delete it from wherever this output went. Anyone with the code and a copy"
+                + " of the vault file can open the vault.");
+        terminal.output(offer.text());
+    }
+
+    private String vaultLabel() {
+        return "vault \"" + Printable.of(hint.name()) + "\"";
+    }
+
+    /** What to do with the two confirmed groups of a recovery code. */
+    private interface Commit {
+        void with(RecoveryConfirmation confirmation) throws WrongMasterException, WrongKeyFileException;
+    }
+
+    /**
+     * Asks for the two groups the offer names (without echo; up to three attempts) and commits with
+     * them; a mismatch reported by the vault asks again, nothing is written before they match.
+     */
+    private void confirmRecoveryCode(RecoveryCodeOffer offer, Commit commit) throws WrongMasterException, WrongKeyFileException {
+        terminal.info("To confirm that you have it, type two groups of the code (not shown while you type).");
+        for (int attempt = 1; ; attempt++) {
+            char[] first = terminal.readSecret("Group " + offer.firstGroup() + ":");
+            char[] second = null;
+            try {
+                second = terminal.readSecret("Group " + offer.secondGroup() + ":");
+                requireMatchingGroups(offer, first, second); // before anything slow is announced or run
+                commit.with(new RecoveryConfirmation.Groups(first, second));
+                return;
+            } catch (RecoveryConfirmationException e) {
+                if (attempt == 3) {
+                    throw e;
+                }
+                terminal.error(e.getMessage());
+            } finally {
+                Arrays.fill(first, '\0');
+                if (second != null) {
+                    Arrays.fill(second, '\0');
+                }
+            }
+        }
+    }
+
+    /** The groups typed must be those of the offered code (checked again by the vault). */
+    private static void requireMatchingGroups(RecoveryCodeOffer offer, char[] first, char[] second) {
+        try (RecoveryCode code = RecoveryCode.parse(offer.text())) {
+            List<Integer> wrong = new java.util.ArrayList<>();
+            if (!code.groupMatches(offer.firstGroup(), first)) {
+                wrong.add(offer.firstGroup());
+            }
+            if (!code.groupMatches(offer.secondGroup(), second)) {
+                wrong.add(offer.secondGroup());
+            }
+            if (!wrong.isEmpty()) {
+                throw new RecoveryConfirmationException(wrong);
+            }
+        }
+    }
+
+    /** The recover flow of concept 13.5 ("forgot the master passphrase"): {@code hatch recover}. */
+    private void recover() throws WrongRecoveryCodeException, WrongMasterException, WrongKeyFileException {
+        if (vault.state() == VaultService.State.UNINITIALIZED) {
+            throw new IllegalStateException(hint.noVaultMessage());
+        }
+        requireInteractive("hatch recover");
+        if (!vault.slots().recovery()) {
+            throw new NoRecoveryCodeException();
+        }
+        Prompts.requireHeapFor(vault.kdfParameters());
+        terminal.info("Recover " + vaultLabel() + " with its recovery code: you choose a new master passphrase and get a new"
+                + " recovery code. Until both are saved at the end, nothing changes and the current recovery code stays valid.");
+        RecoveryCodeOffer offer = null;
+        for (int attempt = 1; offer == null; attempt++) {
+            char[] code = terminal.readSecret("Recovery code:");
+            try {
+                RecoveryCode.parse(code).close(); // a typo is reported at once, before anything slow is announced
+                terminal.info("Checking the recovery code ...");
+                offer = vault.startRecovery(code);
+            } catch (InvalidRecoveryCodeException e) {
+                if (attempt == 3) {
+                    throw e;
+                }
+                terminal.error(e.getMessage()); // a typo, found before any key derivation
+            } finally {
+                Arrays.fill(code, '\0');
+            }
+        }
+        try (RecoveryCodeOffer next = offer) {
+            terminal.info("The recovery code is right. Choose a new master passphrase - several random words are best."
+                    + " For a suggestion: hatch passphrase");
+            try (Secret master = Prompts.newMaster(terminal, "New master passphrase:", "Repeat new master passphrase:");
+                 KeyFile keyFile = recoveredKeyFile()) {
+                showRecoveryCode(next);
+                confirmRecoveryCode(next, confirmation -> {
+                    terminal.info("Saving the new master passphrase and recovery code ...");
+                    vault.finishRecovery(master, keyFile, confirmation);
+                });
+            }
+            terminal.info("Done: " + vaultLabel() + " has a new master passphrase and recovery code " + next.sequence()
+                    + ". No password changed. The old master passphrase and the old recovery code no longer open this file.");
+        }
+        terminal.warning("Backups and copies of the vault file made before still open with the old master passphrase"
+                + " (and, if they were made after the vault had a recovery code, with the old recovery code).");
+        offerToTrashOldCopies();
+    }
+
+    /**
+     * The key file of the master set by the recover flow: the vault's own (given with --keyfile) if it has
+     * one; without --keyfile the user decides explicitly to remove it. Never dropped silently.
+     */
+    private KeyFile recoveredKeyFile() {
+        if (!vault.requiresKeyFile()) {
+            return keyFilePath == null ? null : KeyFile.read(keyFilePath);
+        }
+        if (keyFilePath != null) {
+            terminal.info("The vault keeps its key file " + Printable.of(keyFilePath.toString()) + ".");
+            return KeyFile.read(keyFilePath);
+        }
+        terminal.warning("This vault is protected with a key file, and none was given (--keyfile <file>).");
+        String answer;
+        try {
+            answer = terminal.readLine("Remove the key file from this vault, so that the master passphrase alone opens it? [y/N]:");
+        } catch (Terminal.EndOfInputException e) {
+            answer = "";
+        }
+        if (!answer.equalsIgnoreCase("y")) {
+            throw new IllegalArgumentException("Nothing was changed. To keep the key file, start again with --keyfile <file>.");
+        }
+        terminal.warning("The key file is removed: a stolen vault file can then be attacked by guessing the master passphrase.");
+        return null;
+    }
+
+    /**
+     * {@code hatch recovery-code}: whether the vault has a recovery code (its number and date, never the
+     * code); {@code hatch recovery-code new}: a new code that replaces it, confirmed with the master.
+     */
+    private void recoveryCode(Arguments args) throws WrongMasterException, WrongKeyFileException {
+        String action = args.positional().isEmpty() ? "" : args.positional().getFirst();
+        switch (action) {
+            case "" -> {
+                unlock();
+                Optional<java.time.Instant> due = vault.recoveryCodeDue();
+                if (due.isPresent()) {
+                    terminal.info(vaultLabel() + " has no recovery code yet. Create it with: hatch recovery-code new" + hint.option());
+                    return;
+                }
+                vault.recoveryCode().ifPresentOrElse(code -> terminal.info(vaultLabel() + " has recovery code " + code.sequence()
+                        + (code.created() == null ? "" : ", created " + DATE.format(code.created())) + "."
+                        + " A new one replaces it: hatch recovery-code new" + hint.option()),
+                        () -> terminal.info(vaultLabel() + " has no recovery code."
+                                + vault.readOnly().map(r -> " It is open read-only: " + r.message()).orElse("")));
+            }
+            case "new" -> {
+                if (args.positional().size() != 1) {
+                    throw new IllegalArgumentException("Usage: hatch recovery-code [new]");
+                }
+                requireInteractive("hatch recovery-code new");
+                try (Secret master = unlockWithMaster("Master passphrase:");
+                     KeyFile keyFile = vault.requiresKeyFile() ? KeyFile.read(keyFilePath) : null) {
+                    boolean due = vault.recoveryCodeDue().isPresent();
+                    if (!due) {
+                        terminal.info("The new recovery code replaces the current one once you have confirmed it.");
+                    }
+                    try (RecoveryCodeOffer offer = due ? offerMandatory()
+                            : vault.offerRecoveryCode(new ReEntry.Master(master, keyFile))) {
+                        commitNewCode(offer);
+                    }
+                    if (!due) {
+                        terminal.warning("Backups and copies of the vault file made before still open with the old recovery code.");
+                        offerToTrashOldCopies();
+                    }
+                }
+            }
+            default -> throw new IllegalArgumentException("Usage: hatch recovery-code [new]");
+        }
+    }
+
+    /** Shows an offered code, asks for its groups and commits it. */
+    private void commitNewCode(RecoveryCodeOffer offer) throws WrongMasterException, WrongKeyFileException {
+        showRecoveryCode(offer);
+        confirmRecoveryCode(offer, confirmation -> {
+            terminal.info("Saving the recovery code ...");
+            vault.commitRecoveryCode(confirmation);
+        });
+        terminal.info("Recovery code " + offer.sequence() + " saved. Keep the sheet; a code of an earlier number no longer"
+                + " opens this vault file.");
+    }
+
+    /**
+     * The mandatory recovery code: without a re-entry right after the unlock; if the unlock was a
+     * while ago (the vault asks for it), with the master typed again.
+     */
+    private RecoveryCodeOffer offerMandatory() throws WrongMasterException, WrongKeyFileException {
+        try {
+            return vault.offerRecoveryCode(null);
+        } catch (ReEntryRequiredException e) {
+            terminal.info(e.getMessage());
+            try (Secret master = Prompts.master(terminal);
+                 KeyFile keyFile = vault.requiresKeyFile() ? KeyFile.read(keyFilePath) : null) {
+                return vault.offerRecoveryCode(new ReEntry.Master(master, keyFile));
+            }
+        }
+    }
+
+    private void requireInteractive(String what) {
+        if (!interactive) {
+            throw new IllegalArgumentException(what + " shows a new recovery code and asks you to confirm it, so it needs a"
+                    + " terminal. Nothing was changed." + noConsoleHint());
+        }
+    }
+
+    /**
+     * The mandatory recovery code (concept 5.4) after an unlock of a vault without one: in a terminal it
+     * is offered at once, and the command stops if the user declines; without a terminal the command
+     * goes on for {@link #GRACE_PERIOD} after the date the code became due, with a note, and fails with
+     * {@link #RECOVERY_CODE_REQUIRED} afterwards. A read-only vault is never stopped (it is not due).
+     */
+    private void requireRecoveryCode() throws WrongMasterException, WrongKeyFileException {
+        Optional<java.time.Instant> due = vault.recoveryCodeDue();
+        if (due.isEmpty() || command.equals("recovery-code")) {
+            return;
+        }
+        String create = "hatch recovery-code new" + hint.option();
+        if (!interactive) {
+            java.time.Instant end = due.get().plus(GRACE_PERIOD);
+            if (clock.instant().isBefore(end)) {
+                terminal.note("This vault has no recovery code yet; run " + create + " in a terminal. Scripted use stops on "
+                        + DATE.format(end) + ".");
+                return;
+            }
+            throw new RecoveryCodeRequiredException("This vault has no recovery code yet; run " + create + " in a terminal."
+                    + " Scripted use stopped on " + DATE.format(end) + ". Nothing was changed.");
+        }
+        terminal.warning("This vault has no recovery code yet. Every vault needs one; it takes about two minutes, and you"
+                + " need only paper and a pen.");
+        RECOVERY_CODE_EXPLANATION.forEach(terminal::info);
+        String answer;
+        try {
+            answer = terminal.readLine("Create it now? It takes about two minutes. [Y/n]:");
+        } catch (Terminal.EndOfInputException e) {
+            answer = "n";
+        }
+        if (answer.equalsIgnoreCase("n") || answer.equalsIgnoreCase("no")) {
+            throw new RecoveryCodeRequiredException("Nothing was done: this vault opens once it has a recovery code."
+                    + " Create it with: " + create);
+        }
+        try (RecoveryCodeOffer offer = offerMandatory()) {
+            commitNewCode(offer);
+        } catch (RecoveryCodeNotSavedException e) {
+            terminal.error(e.getMessage()); // the vault is read-only now; reading commands go on
+        }
     }
 
     private void list(String search) throws WrongMasterException, WrongKeyFileException {
@@ -373,7 +837,9 @@ public final class VaultCli {
             } catch (MasterRequiredException e) {
                 // a token created outside the vault: its key is derived once and kept in the vault's keyring
                 Prompts.requireHeapFor(token.kdf());
-                entry = vault.importToken(draft, token, master);
+                try (KeyFile keyFile = vault.requiresKeyFile() ? KeyFile.read(keyFilePath) : null) {
+                    entry = vault.importToken(draft, token, new ReEntry.Master(master, keyFile));
+                }
             }
         }
         terminal.info("Imported " + entry.draft().site() + ".");
@@ -556,8 +1022,8 @@ public final class VaultCli {
         }
         try (Secret current = unlockWithMaster("Current master passphrase:");
              KeyFile keyFile = vault.requiresKeyFile() ? KeyFile.read(keyFilePath) : null) {
-            terminal.info("Choose the new master passphrase. It cannot be recovered - several random words are best."
-                    + " For a suggestion: hatch passphrase");
+            terminal.info("Choose the new master passphrase - several random words are best; if you forget it, only the"
+                    + " recovery code brings you back in. For a suggestion: hatch passphrase");
             try (Secret next = Prompts.newMaster(terminal, "New master passphrase:", "Repeat new master passphrase:")) {
                 if (MasterPassphrase.same(current, next)) {
                     throw new SameMasterException(); // the vault refuses it too; here before the message below
@@ -568,6 +1034,7 @@ public final class VaultCli {
         }
         terminal.info("Master passphrase changed. No password changed" + (vault.requiresKeyFile() ? "; the key file stays the same." : "."));
         terminal.warning("Backups and copies of the vault file made before still open with the old master passphrase.");
+        offerToTrashOldCopies();
     }
 
     /**
@@ -595,18 +1062,26 @@ public final class VaultCli {
             case "on" -> {
                 Path file = Path.of(requireFileArgument(args, "hatch keyfile on <file>"));
                 try (KeyFile keyFile = KeyFile.read(file)) {
-                    try (Secret master = unlockWithMaster("Master passphrase:")) {
-                        vault.enableKeyFile(keyFile, master);
+                    // a new master slot with the same master and the new key file (concept 3.1)
+                    try (Secret master = unlockWithMaster("Master passphrase:");
+                         KeyFile current = vault.requiresKeyFile() ? KeyFile.read(keyFilePath) : null) {
+                        vault.setMaster(new ReEntry.Master(master, current), master, keyFile);
                     }
                 }
                 terminal.info("The vault is now protected with " + file + ". No password changed.");
                 terminal.info("From now on open it with --keyfile " + file);
+                offerToTrashOldCopies();
             }
             case "off" -> {
-                try (Secret master = unlockWithMaster("Master passphrase:")) {
-                    vault.disableKeyFile(master);
+                if (vault.state() != VaultService.State.UNINITIALIZED && !vault.requiresKeyFile()) {
+                    throw new NoKeyFileException();
+                }
+                try (Secret master = unlockWithMaster("Master passphrase:");
+                     KeyFile current = vault.requiresKeyFile() ? KeyFile.read(keyFilePath) : null) {
+                    vault.setMaster(new ReEntry.Master(master, current), master, null);
                 }
                 terminal.info("Key file protection removed. No password changed; the master passphrase alone opens the vault.");
+                offerToTrashOldCopies();
             }
             default -> throw new IllegalArgumentException("Usage: hatch keyfile [new <file> | on <file> | off]");
         }
@@ -640,7 +1115,74 @@ public final class VaultCli {
                      Secret master = Prompts.master(terminal, prompt)) {
                     vault.unlockVault(master, keyFile);
                 }
+                afterUnlock();
             }
+        }
+    }
+
+    /**
+     * Tells what the unlock did to the format: the update and where its backup is, or why it could
+     * not be done; asks for the mandatory recovery code ({@link #requireRecoveryCode}); a writing command
+     * stops here if the vault stayed read-only.
+     */
+    private void afterUnlock() throws WrongMasterException, WrongKeyFileException {
+        vault.formatUpdate().ifPresent(update -> {
+            terminal.warning("Vault updated to format " + app.hatchlock.vault.VaultFormat.CURRENT + "; backup: "
+                    + Printable.of(update.backup().toString()));
+            terminal.warning("If you use this vault on another computer, update Hatchlock there too: older versions"
+                    + " cannot open the updated vault.");
+        });
+        requireRecoveryCode();
+        Optional<ReadOnly> readOnly = vault.readOnly();
+        if (readOnly.isPresent() && writing) {
+            throw new VaultReadOnlyException(readOnly.get()); // before anything else is asked (a new master, a password)
+        }
+        readOnly.ifPresent(reason -> terminal.note(reason.reason() == ReadOnly.Reason.NOT_INTERACTIVE
+                ? "Note: this vault is read-only until it is updated (run hatch in a terminal, or open it in the app)."
+                + noConsoleHint()
+                : "Note: " + reason.message()));
+    }
+
+    /**
+     * After a change of the master or the key file: the copies of the vault made before (backups,
+     * copies saved before an update of the format) still open with the old master and key file,
+     * and give the same data key. Lists them and moves them to the trash folder if the user wants
+     * ({@code --trash-backups}, or a yes). A leak is only closed by a re-key, which a copy of the
+     * old data key survives.
+     */
+    private void offerToTrashOldCopies() {
+        if (hint.directory() == null || hint.byPath()) {
+            return;
+        }
+        java.util.Set<Path> copies = new java.util.TreeSet<>(hint.directory().backupsOf(hint.name()));
+        for (Path recorded : vault.recordedBackups()) {
+            if (Files.isRegularFile(recorded, LinkOption.NOFOLLOW_LINKS)) {
+                copies.add(recorded.toAbsolutePath().normalize());
+            }
+        }
+        if (copies.isEmpty()) {
+            return;
+        }
+        terminal.warning("These copies of the vault still open with the old master passphrase (and key file), and give"
+                + " everything in the vault:");
+        copies.forEach(copy -> terminal.warning("  " + Printable.of(copy.toString())));
+        terminal.info("If you changed it because it may have leaked, moving them away is not enough: other copies"
+                + " (sync history, other backups) may exist; only a new vault (a re-key) with new passwords closes that.");
+        boolean move = trashBackups;
+        if (!move) {
+            try {
+                move = terminal.readLine("Move them to the trash folder (" + hint.directory().trashFolder() + ")? [y/N]:")
+                        .equalsIgnoreCase("y");
+            } catch (Terminal.EndOfInputException e) {
+                move = false;
+            }
+        }
+        if (!move) {
+            terminal.info("They stay where they are.");
+            return;
+        }
+        for (Path copy : copies) {
+            terminal.info("Moved to " + Printable.of(hint.directory().moveToTrash(copy).toString()));
         }
     }
 
@@ -660,6 +1202,7 @@ public final class VaultCli {
         try (KeyFile keyFile = vault.requiresKeyFile() ? KeyFile.read(keyFilePath) : null) {
             if (vault.state() == VaultService.State.LOCKED) {
                 vault.unlockVault(master, keyFile);
+                afterUnlock();
             }
             return master;
         } catch (WrongMasterException | WrongKeyFileException | RuntimeException e) {

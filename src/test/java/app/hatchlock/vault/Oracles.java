@@ -20,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  * What an attacker with a copy of the vault file (and a correct guess of the master) can
  * check offline: no salt in the file, nor a salt known from old tokens, may lead to a key that
  * verifies a record. The one deliberate exception (DESIGN.md 9.8): without a key file, the
- * kek salt gives the KEK, which opens the wrapped data key.
+ * kek salt of the master slot gives the KEK, which opens that slot. Reads a format 6 file.
  */
 final class Oracles {
 
@@ -38,17 +38,23 @@ final class Oracles {
         byte[] kekSalt;
         byte[] tokenSalt;
         byte[] wrapped;
+        byte[] wrappedAad;
         byte[] manifest;
         KdfParameters parameters;
         try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + file);
-             Statement statement = connection.createStatement();
-             ResultSet row = statement.executeQuery("SELECT kek_salt, token_salt, wrapped_dk, manifest_record, "
-                     + "kdf_memory_kib, kdf_iterations, kdf_parallelism FROM vault")) {
-            kekSalt = row.getBytes(1);
-            tokenSalt = row.getBytes(2);
-            wrapped = row.getBytes(3);
-            manifest = row.getBytes(4);
-            parameters = new KdfParameters(row.getInt(5), row.getInt(6), row.getInt(7));
+             Statement statement = connection.createStatement()) {
+            try (ResultSet row = statement.executeQuery("SELECT token_salt, manifest_record, "
+                    + "kdf_memory_kib, kdf_iterations, kdf_parallelism FROM vault")) {
+                tokenSalt = row.getBytes(1);
+                manifest = row.getBytes(2);
+                parameters = new KdfParameters(row.getInt(3), row.getInt(4), row.getInt(5));
+            }
+            try (ResultSet row = statement.executeQuery("SELECT id, kind, params, wrapped, meta FROM slots WHERE kind = 1")) {
+                Slot slot = new Slot(row.getBytes(1), row.getInt(2), row.getBytes(3), row.getBytes(4), row.getBytes(5));
+                kekSalt = ((SlotParams.Master) slot.decodedParams().orElseThrow()).kekSalt();
+                wrapped = slot.wrapped();
+                wrappedAad = slot.aad();
+            }
         }
         List<byte[]> salts = new ArrayList<>(List.of(kekSalt, tokenSalt));
         salts.addAll(List.of(knownSalts));
@@ -61,7 +67,7 @@ final class Oracles {
                         () -> RecordCipher.open(recordKey, Manifest.AAD, manifest));
                 if (withKeyFile || salt != kekSalt) {
                     assertThrows(RecordCipher.InvalidRecordException.class,
-                            () -> RecordCipher.open(key, SqliteVault.DATA_KEY_AAD, wrapped));
+                            () -> RecordCipher.open(key, wrappedAad, wrapped));
                 }
             }
         }

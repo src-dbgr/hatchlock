@@ -1,5 +1,7 @@
 package app.hatchlock.cli;
 
+import app.hatchlock.vault.TestVaults;
+
 import app.hatchlock.FastTestKdf;
 import app.hatchlock.crypto.Secret;
 import app.hatchlock.vault.SqliteVault;
@@ -22,7 +24,7 @@ class VaultsCliTest {
     private void createVault(String name) {
         try (SqliteVault vault = SqliteVault.open(dir.resolve(name + ".db"), new FastTestKdf(), new SecureRandom());
              Secret master = Secret.fromPassphrase("a long master passphrase".toCharArray())) {
-            vault.create(master);
+            TestVaults.create(vault, master);
         }
     }
 
@@ -233,22 +235,25 @@ class VaultsCliTest {
                 .run(Arguments.parse(new String[]{"vaults", "restore", backup.toString(), "old"})));
         assertEquals("A vault named old exists already", again.errors.getFirst().replace("\"", ""));
 
-        ScriptedTerminal suggested = vaults("restore " + backup);
+        // without a name: the backup's name without its time, "vault", which exists here
         String name = VaultDirectory.suggestedName(backup).orElseThrow();
-        assertTrue(suggested.output.getFirst().contains("as the vault \"" + name + "\""), suggested.output.toString());
+        assertEquals("vault", name);
         ScriptedTerminal clash = new ScriptedTerminal();
         assertEquals(VaultCli.FAILED, new VaultsCli(clash, new VaultDirectory(dir), false)
                 .run(Arguments.parse(new String[]{"vaults", "restore", backup.toString()})));
         assertTrue(clash.errors.getFirst().startsWith("A vault \"" + name + "\" exists already. Choose another name"));
+        new VaultDirectory(dir).delete("vault");
+        ScriptedTerminal suggested = vaults("restore " + backup);
+        assertTrue(suggested.output.getFirst().contains("as the vault \"vault\""), suggested.output.toString());
     }
 
     @Test
     void restoreRefusesAVaultOfANewerFormatWithItsExitCode() throws Exception {
-        Path newer = app.hatchlock.vault.NewerFormats.copy(6, dir.resolve("elsewhere").resolve("new.db"));
+        Path newer = app.hatchlock.vault.NewerFormats.copy(7, dir.resolve("elsewhere").resolve("new.db"));
         ScriptedTerminal terminal = new ScriptedTerminal();
         assertEquals(VaultCli.TOO_NEW, new VaultsCli(terminal, new VaultDirectory(dir), false)
                 .run(Arguments.parse(new String[]{"vaults", "restore", newer.toString(), "new"})));
-        assertTrue(terminal.errors.getFirst().contains("Install Hatchlock 2.0 or newer"));
+        assertTrue(terminal.errors.getFirst().contains("Install the latest Hatchlock"));
         assertFalse(Files.exists(dir.resolve("new.db")));
     }
 

@@ -51,12 +51,12 @@ class VaultCliTest {
     }
 
     private void init() {
-        hatch("init", MASTER, MASTER);
+        hatch("init", MASTER, MASTER, ScriptedTerminal.GROUP, ScriptedTerminal.GROUP);
     }
 
     @Test
     void initCreatesTheVaultAndLocksAgain() {
-        ScriptedTerminal terminal = hatch("init", MASTER, MASTER);
+        ScriptedTerminal terminal = hatch("init", MASTER, MASTER, ScriptedTerminal.GROUP, ScriptedTerminal.GROUP);
         assertTrue(terminal.errors.isEmpty(), terminal.errors.toString());
         assertEquals(VaultService.State.LOCKED, vault.state(), "every command ends locked");
         assertEquals("The vault already exists.", hatch("init").errors.getFirst());
@@ -238,11 +238,11 @@ class VaultCliTest {
     void initWithKeyFile() {
         Path key = dir.resolve("vault.key");
         hatch("keyfile new " + key);
-        hatch("init --keyfile " + key, MASTER, MASTER);
+        hatch("init --keyfile " + key, MASTER, MASTER, ScriptedTerminal.GROUP, ScriptedTerminal.GROUP);
         assertTrue(vault.requiresKeyFile());
         hatch("add a.example --keyfile " + key, MASTER);
         assertEquals(2, hatch("list --keyfile " + key, MASTER).output.size());
-        assertFalse(hatch("init --keyfile " + dir.resolve("missing.key"), MASTER, MASTER).errors.isEmpty());
+        assertFalse(hatch("init --keyfile " + dir.resolve("missing.key"), MASTER, MASTER, ScriptedTerminal.GROUP, ScriptedTerminal.GROUP).errors.isEmpty());
     }
 
     // ---- stored passwords ----
@@ -382,7 +382,7 @@ class VaultCliTest {
 
         // round trip into another vault: same passwords
         try (SqliteVault other = SqliteVault.open(dir.resolve("other.db"), new FastTestKdf(), new SecureRandom())) {
-            ScriptedTerminal terminal = new ScriptedTerminal(MASTER, MASTER);
+            ScriptedTerminal terminal = new ScriptedTerminal(MASTER, MASTER, ScriptedTerminal.GROUP, ScriptedTerminal.GROUP);
             new VaultCli(terminal, other, new SecureRandom(), "other").run(Arguments.parse(new String[]{"init"}));
             terminal = new ScriptedTerminal(MASTER);
             assertEquals(VaultCli.OK, new VaultCli(terminal, other, new SecureRandom(), "other")
@@ -460,7 +460,7 @@ class VaultCliTest {
 
         // another vault: the same passwords, saved (its data key cannot derive the token)
         try (SqliteVault other = SqliteVault.open(dir.resolve("other.db"), new FastTestKdf(), new SecureRandom())) {
-            hatchFast(other, "init", MASTER, MASTER);
+            hatchFast(other, "init", MASTER, MASTER, ScriptedTerminal.GROUP, ScriptedTerminal.GROUP);
             ScriptedTerminal imported = hatchFast(other, "import-csv " + file + " --yes", EXPORT_PASSPHRASE, MASTER);
             assertTrue(imported.output.contains("Imported 2 entries."), imported.output.toString());
             assertEquals(generated, hatchFast(other, "get github.com --show", MASTER).secrets.getFirst());
@@ -503,8 +503,8 @@ class VaultCliTest {
 
         ScriptedTerminal changed = hatch("master", MASTER, NEW_MASTER, NEW_MASTER);
         assertTrue(changed.output.contains("Master passphrase changed. No password changed."), changed.output.toString());
-        assertTrue(changed.output.contains("Choose the new master passphrase. It cannot be recovered - several random words"
-                + " are best. For a suggestion: hatch passphrase"), changed.output.toString());
+        assertTrue(changed.output.contains("Choose the new master passphrase - several random words are best; if you forget"
+                + " it, only the recovery code brings you back in. For a suggestion: hatch passphrase"), changed.output.toString());
         assertEquals("Wrong master passphrase.", hatch("list", MASTER).errors.getFirst());
         assertEquals(password, hatch("get github --show", NEW_MASTER).secrets.getFirst());
     }
@@ -522,7 +522,7 @@ class VaultCliTest {
     void masterTreatsUnicodeNormalisationVariantsAsTheSamePassphrase() {
         String composed = "café au lait sous la pluie"; // é as one code point (NFC)
         String decomposed = "café au lait sous la pluie"; // e + combining acute (NFD)
-        hatch("init", composed, composed);
+        hatch("init", composed, composed, ScriptedTerminal.GROUP, ScriptedTerminal.GROUP);
         ScriptedTerminal same = hatch("master", composed, decomposed, decomposed);
         assertEquals(List.of("The new master passphrase is the same as the current one."), same.errors);
         assertEquals("The vault is empty.", hatch("list", decomposed).output.getFirst());
@@ -532,7 +532,7 @@ class VaultCliTest {
     void masterOfAKeyFileVaultNeedsTheKeyFile() {
         Path key = dir.resolve("vault.key");
         hatch("keyfile new " + key);
-        hatch("init --keyfile " + key, MASTER, MASTER);
+        hatch("init --keyfile " + key, MASTER, MASTER, ScriptedTerminal.GROUP, ScriptedTerminal.GROUP);
         assertEquals("This vault is protected with a key file. Add --keyfile <file>.", hatch("master", MASTER).errors.getFirst());
         hatch("master --keyfile " + key, MASTER, NEW_MASTER, NEW_MASTER);
         assertTrue(vault.requiresKeyFile());
@@ -755,7 +755,7 @@ class VaultCliTest {
         assertEquals(" --vault work", new VaultHint(folder, "work", true).option());
         assertEquals("", new VaultHint(folder, "vault", true).option());
 
-        ScriptedTerminal terminal = new ScriptedTerminal(MASTER, MASTER);
+        ScriptedTerminal terminal = new ScriptedTerminal(MASTER, MASTER, ScriptedTerminal.GROUP, ScriptedTerminal.GROUP);
         new VaultCli(terminal, vault, new SecureRandom(), new VaultHint(folder, "vault", false)).run(
                 Arguments.parse(new String[]{"init"}));
         assertEquals("Add an entry with: hatch add <site> --user <name> --vault " + folder.fileOf("vault"), terminal.output.getLast());

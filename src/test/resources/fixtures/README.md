@@ -4,47 +4,75 @@ Throwaway vaults for the update and downgrade tests (docs/concepts/unlock-and-re
 section 15.11). They hold no real data: every passphrase and key file here is published
 on purpose. Never put a real vault into this folder.
 
-## `newer/`: vaults of a newer format
+## `format6/`: vaults of format 6, made by this version
 
-`format6.db` and `format7.db` stand in for vaults written by a newer Hatchlock. Format 6
-does not exist yet, so these are not real vaults: they have the table layout planned for
-format 6 (concept, section 4.1), fixed pseudo-random bytes in every record, and
-`PRAGMA user_version` 6 and 7. That is all this version can see of a newer vault: it
-reads the version, shows the state `TOO_NEW` and writes nothing (DESIGN.md, section 9.11).
+`vault.db` and `keyed.db` (with `keyed.key`) hold the same entries as the released fixtures
+below, made by the jar of this checkout with `format6/make-format6-fixture.sh` (input piped in,
+`user.home` a fresh folder, every vault given with `--vault`), so they are written in vault
+format 6 (docs/vault-format-6.md): one master slot (with the key file in `keyed.db`) and the
+state record of a vault created as format 6. Master passphrase: `fixture master passphrase`.
+`expected.tsv` as below. `Format6FixtureTest` opens both with real Argon2id and compares every
+value; a second implementation of format 6 must do the same. Together with the known-answer
+vectors in `../vectors/` (`format6-vectors.json`) they pin the format.
+
+```sh
+mvn -DskipTests package
+src/test/resources/fixtures/format6/make-format6-fixture.sh /tmp/hatchlock-fixtures target/hatchlock.jar
+```
+
+## `newer/`: stand-ins for vaults of a newer format
+
+`format7.db` and `format8.db` stand in for vaults written by a newer Hatchlock. Formats 7 and 8
+do not exist: these are not real vaults, but the table layout of format 6 with fixed
+pseudo-random bytes in every record and `PRAGMA user_version` 7 and 8. That is all this version
+can see of a newer vault: it reads the version, shows the state `TOO_NEW` and writes nothing
+(DESIGN.md, section 9.11). (Before format 6 existed, they were `format6.db` and `format7.db`.)
 
 Made by `python3 newer/make-newer-fixtures.py` (Python's own `sqlite3` module, no other
 input). Tests: `TooNewVaultTest`, `TooNewCliTest`, `WebServerTest`, all of which assert
 that the file stays byte-identical.
 
 **Downgrade check with the released jars.** `newer/check-old-versions.sh` runs released
-jars (and, given its path, the jar of this checkout) against copies of `format6.db` and
-`format7.db`: `list`, `get`, `add`, `init`, `master`, `keyfile`, `export` with the master
-passphrase piped in, and the web start (`--no-browser`, stopped after 10 seconds), each in
-a fresh home folder, and compares the file before and after:
+jars (and, given its path, the jar of this checkout) against copies of the real format 6
+fixture (`format6/vault.db`) and of `format7.db` and `format8.db`: `list`, `get`, `add`,
+`init`, `master`, `keyfile`, `export` with the master passphrase piped in, and the web start
+(`--no-browser`, stopped after 10 seconds), each in a fresh home folder, and compares the file
+before and after:
 
 ```sh
-src/test/resources/fixtures/newer/check-old-versions.sh /tmp/hatchlock-fixtures 1.0.0 1.4.0 target/hatchlock.jar
+src/test/resources/fixtures/newer/check-old-versions.sh /tmp/hatchlock-fixtures 1.0.0 1.5.0 target/hatchlock.jar
 ```
 
-Result of the run for this change (macOS, Java 25), 176 runs of the eleven releases and 16
-of this build:
+Result of the last run (for the compatibility release 1.5, with the stand-ins of formats 6 and 7
+of that time; macOS, Java 25), 176 runs of the eleven releases 1.0.0 to 1.4.0 and 16 of the 1.5
+build:
 
 | Versions | What happens | File unchanged |
 |---|---|---|
 | 1.0.0 to 1.4.0, every command and the web start | exit code 1, `Exception in thread "main" app.hatchlock.vault.VaultStorageException: Unsupported vault schema version 6` (or 7); the web app does not start | yes, every run, no journal left |
 | 1.0.0 to 1.0.3, `export` | exit code 2, `Unknown command "export"` (added in 1.1.0) | yes |
-| this build (the compatibility release) | every command: exit code 3 and the `TOO_NEW` message; the web start runs and shows the `TOO_NEW` page | yes, every run |
+| 1.5 (the compatibility release) | every command: exit code 3 and the `TOO_NEW` message; the web start runs and shows the `TOO_NEW` page | yes, every run |
+
+Run against the real format 6 fixture and the stand-ins of 7 and 8 (format 6 work, macOS,
+Java 25; releases 1.0.0, 1.4.0, 1.5.0 and this build, 96 runs):
+
+| Versions | What happens | File unchanged |
+|---|---|---|
+| 1.0.0 and 1.4.0, formats 6, 7 and 8, every command and the web start | exit code 1, `Unsupported vault schema version 6` (7, 8); the web app does not start | yes, every run |
+| 1.5.0, formats 6, 7 and 8 | every command: exit code 3 and the `TOO_NEW` message (format 6: "Install Hatchlock 2.0 or newer"); the web start runs and shows the `TOO_NEW` page | yes, every run |
+| this build, format 6 | reads, exports, refuses `init` and a mistyped new master; `add` writes the vault (format 6 is its own format) | yes, except `add` |
+| this build, formats 7 and 8 | exit code 3 and the `TOO_NEW` message | yes, every run |
 
 ## `released/<version>/`: vaults made by each released version
 
-One folder per release from 1.0.0 to 1.4.0, made by that release's own jar
+One folder per release from 1.0.0 to 1.5.0, made by that release's own jar
 (`hatchlock-<version>.jar` from the GitHub release; it must be listed in the release's
 `SHA256SUMS.txt` with the right checksum and carry the release workflow's build
 provenance attestation, `gh attestation verify --signer-workflow …/release.yml`) through `hatch` with the input piped in (the path without a console), by
 `released/make-released-fixtures.sh`:
 
 ```sh
-src/test/resources/fixtures/released/make-released-fixtures.sh /tmp/hatchlock-fixtures 1.0.0 1.4.0
+src/test/resources/fixtures/released/make-released-fixtures.sh /tmp/hatchlock-fixtures 1.0.0 1.5.0
 ```
 
 The script runs each jar with `user.home` set to a fresh folder below the work folder and
@@ -58,8 +86,8 @@ passphrase of every vault: `fixture master passphrase`.
 | `expected.tsv` | what the jar itself showed afterwards (`hatch get --show`, `--previous 1`, the tokens printed by `hatch add`): vault, site, `password` / `previous1` / `token`, base64 of the UTF-8 value |
 
 All of these releases write vault format 5. `ReleasedFixturesTest` opens the vaults with
-the current code (real Argon2id, the 1 GiB the vaults were made with) and compares every
-value: in every build those of 1.0.0, the last release of each minor version and the
+the current code (real Argon2id, the 1 GiB the vaults were made with), which updates them to
+format 6 after a verified backup, and compares every value: in every build those of 1.0.0, the last release of each minor version and the
 newest one; with `-Dhatchlock.allFixtures=true` those of every release. It also fails if
 the newest release in `CHANGELOG.md` before the current version has no folder here. A new release gets its folder by running the script for its version and adding the
 version to `ReleasedFixturesTest.RELEASES`.

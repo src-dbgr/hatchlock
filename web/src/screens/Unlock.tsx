@@ -5,12 +5,24 @@ import { Brand } from "../components/Brand";
 import { ConfirmDialog } from "../components/Dialog";
 import { LockIcon, PowerIcon, ShieldIcon } from "../components/Icons";
 import { PassphraseInput } from "../components/PassphraseInput";
+import { ReadOnlyBanner } from "../components/ReadOnly";
 import { keyFileName } from "../components/KeyFile";
 import { VaultSwitcher } from "../components/VaultSwitcher";
 import { useApp } from "../context";
 import { readKeyFileInput } from "../lib/keyFileInput";
 
-export function Unlock({ notice, onUnlocked, onNoVault }: { notice: string | null; onUnlocked: () => void; onNoVault: () => void }) {
+export function Unlock({
+  notice,
+  onUnlocked,
+  onNoVault,
+  onForgot,
+}: {
+  notice: string | null;
+  onUnlocked: () => void;
+  onNoVault: () => void;
+  /** "Forgot your master passphrase?": the recover flow with the recovery code. */
+  onForgot: () => void;
+}) {
   const { info, handleError, quit } = useApp();
   const [quitting, setQuitting] = useState(false);
   const input = useRef<HTMLInputElement>(null);
@@ -104,6 +116,7 @@ export function Unlock({ notice, onUnlocked, onNoVault }: { notice: string | nul
         ) : (
           <p className="muted">Enter your master passphrase to continue.</p>
         )}
+        <ReadOnlyBanner readOnly={info.readOnly} noRecoveryCode={info.format === 6 && !info.slots.recovery} />
         <form onSubmit={submit} noValidate aria-busy={busy}>
           <PassphraseInput
             label="Master passphrase"
@@ -151,6 +164,13 @@ export function Unlock({ notice, onUnlocked, onNoVault }: { notice: string | nul
             {busy ? "Unlocking…" : "Unlock"}
           </button>
         </form>
+        {info.slots.recovery && info.readOnly === null ? (
+          <p className="center small forgot">
+            <button type="button" className="link-button" onClick={onForgot} disabled={busy}>
+              Forgot your master passphrase?
+            </button>
+          </p>
+        ) : null}
         <div className="auth-footer">
           <button type="button" className="button button-ghost button-sm" onClick={() => setQuitting(true)} disabled={busy}>
             <PowerIcon /> Quit the app

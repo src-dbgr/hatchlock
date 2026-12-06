@@ -18,6 +18,7 @@ import app.hatchlock.vault.RecordCipher.InvalidRecordException;
 import app.hatchlock.vault.VaultRepository.Metadata;
 import app.hatchlock.vault.VaultRepository.Snapshot;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
@@ -32,59 +33,61 @@ import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Consumer;
 
 import static java.nio.charset.StandardCharsets.US_ASCII;
 
 /**
- * {@link VaultService} backed by a SQLite file (schema version 4).
+ * {@link VaultService} backed by a SQLite file in vault format 6 (docs/vault-format-6.md).
  * <pre>
- *   KEK       = KDF(master, kek salt, vault KDF parameters)             one Argon2id run per unlock
- *   UK        = KEK, or KeyFile.unlockKey(KEK) with a key file           unlock key
  *   DK        = 64 random bytes, created once per vault                 data key
- *   wrapped   = RecordCipher.seal(UK, "vault-dk", DK)                    stored in the vault table
+ *   slot      = seal(SK, "vault-slot/…", DK), one per key slot           see {@link Slot}, {@link SlotKeys}
+ *   SK_M      = Argon2id(master, kek salt, parameters), with the key file mixed in if the slot has one
  *   RK        = HKDF-Expand(DK, "seed-perm-pw-mgr/v1/vault/record-key", 64)
  *   entry     = RecordCipher.seal(RK, entry id, JSON(site, url, username, notes, token or secret id, history, times))
  *   secret    = RecordCipher.seal(RK, entry id + "/secret/" + secret id, UTF-8(stored password))
  *   keyring   = RecordCipher.seal(RK, "vault-keyring", see {@link Keyring})
+ *   state     = RecordCipher.seal(RK, "vault-state", see {@link VaultState})
  *   manifest  = RecordCipher.seal(RK, "vault-manifest", see {@link Manifest})
  *   password  = PasswordManager.passwordFromKey(DK, token)              vault tokens (token salt, vault parameters)
  *             = PasswordManager.passwordFromKey(K, token)               other tokens, K from the keyring
  * </pre>
- * Opening {@code wrapped} is the check for the master passphrase and the key file. Changing
- * the master or turning the key file on, off or replacing it only re-wraps DK; no record is
- * re-encrypted and no password changes. The master passphrase is not kept after
- * {@link #unlockVault}: while unlocked the vault holds KEK (to re-wrap DK for a key file change and
- * to verify the master for {@link #importToken(EntryDraft, Token, Secret)}, a master change
- * and a key file change), DK and RK.
- * Imported tokens with another salt or other parameters need K = Argon2id(master, their
- * salt, their parameters); it is derived once at import time and kept in the encrypted
- * keyring, which is opened only for the moment a password is derived.
+ * Opening a slot is the check of its secret. This version unlocks with the master slot; the
+ * recovery slot opens only the restricted recover flow ({@link #startRecovery}, {@link State#RECOVERING}),
+ * which ends with a new master and a new recovery code in one transaction ({@link #finishRecovery}).
+ * Slots of the other kinds are read, kept and verified, never dropped or rewritten. A vault is
+ * created with a master and a recovery code ({@code {M, R}}, concept 5.1); a vault without recovery
+ * slot (updated from format 5) gets it in the mandatory step ({@link #recoveryCodeDue}). While
+ * unlocked the vault holds DK and RK only: the master passphrase and the key encryption key
+ * are not kept, so every operation that needs the master (a master or key file change, an
+ * export, the import of a foreign token) gets it again in its own request, a <i>re-entry</i>
+ * ({@link ReEntry}). A master or key file change writes a new master slot.
  * <p>
  * Stored passwords (entries of kind {@link Entry.Kind#STORED}, and previous stored
  * passwords in the history) each live in their own sealed secret record, which is opened
  * only inside {@link #password} and {@link #previousPassword}; they never become a String.
  * <p>
- * <b>Migration and re-keying.</b> Vaults of versions 2 and 3 are migrated on the first unlock,
- * in one transaction: the old vault key VK = KDF(master, salt, parameters) is verified with
- * the old check record. The vault gets a <em>new random</em> DK, a new token salt and a fresh
- * KEK salt (one extra Argon2id run); VK goes into the keyring under the old salt, so every
- * existing token keeps its password. Keys of imported tokens are derived into the keyring,
- * all records are re-sealed under the new RK, and the old check record is overwritten and
- * dropped. Version 4 vaults (whose DK may be VK of an earlier migration, with the old salt
- * stored in plain text as token salt) are re-keyed the same way on their next unlock, without
- * an Argon2id run: their DK moves into the keyring. Afterwards no plain-text salt leads to a
- * key that verifies a record, so with a key file there is no offline oracle (DESIGN.md 9.9).
+ * <b>Older formats.</b> Vaults of formats 2 to 5 are updated to 6 by an unlock that may do so
+ * (interactive, a file that is neither a copy under {@code backups/} or {@code .trash/} nor on a
+ * read-only medium): first a verified backup ({@link PreUpdateBackup}), then the existing
+ * migration of formats 2 and 3 (and the re-key of format 4) to format 5 in one transaction, then
+ * 5 to 6 in a second one. Otherwise, or if any step fails, the vault is opened read-only in its
+ * old format ({@link #readOnly()}); the next unlock tries again. Formats 2 to 4 are then read
+ * through the migrated state in memory, nothing of which is written. Vaults of versions 2 and 3
+ * get a <em>new random</em> DK on that migration, and version 4 is re-keyed once, so that no
+ * plain-text salt leads to a key that verifies a record (DESIGN.md 9.9).
  * <p>
  * <b>Rollback and deletion.</b> Every write replaces the changed records and the
  * {@link Manifest} in one SQLite transaction and increments the generation. The manifest
- * covers entries, secrets, the keyring and the public header (salts, parameters, wrapped
- * data key, key file id). On unlock it must verify and describe exactly the rows in the
- * database, so an attacker who edits the file cannot restore an old record, delete or insert
- * a row, or copy a row from another vault without {@link VaultCorruptedException}. Rolling
- * back the <em>whole</em> file to an earlier consistent state can only be detected with state
- * kept outside the file, which is out of scope.
+ * covers every record of the file: slots (id, kind, parameters, wrap, meta), state, keyring,
+ * entries, secrets and the plain token parameters. On unlock it must verify and describe
+ * exactly the rows in the database, so an attacker who edits the file cannot restore an old
+ * record, delete or insert a row, or copy a row from another vault without
+ * {@link VaultCorruptedException}. Rolling back the <em>whole</em> file to an earlier consistent
+ * state can only be detected with state kept outside the file, which is out of scope.
  * <p>
  * All public methods are {@code synchronized}. Note that an unlock, a migration and the
  * import of a foreign token run Argon2id while holding the lock.
@@ -92,10 +95,11 @@ import static java.nio.charset.StandardCharsets.US_ASCII;
  * Unknown entry ids throw {@link NoSuchElementException}; an invalid history index throws
  * {@link IndexOutOfBoundsException}; database failures throw {@link VaultStorageException},
  * records that fail authentication although the master is right throw
- * {@link VaultCorruptedException}.
+ * {@link VaultCorruptedException}; writes to a read-only vault throw {@link VaultReadOnlyException}.
  */
 public final class SqliteVault implements VaultService, AutoCloseable {
 
+    /** aad of the wrapped data key of formats 4 and 5, only read (and verified in a backup) before the update to 6 */
     static final byte[] DATA_KEY_AAD = "vault-dk".getBytes(US_ASCII);
     // format identifier from the original name; never change
     static final byte[] RECORD_KEY_LABEL = "seed-perm-pw-mgr/v1/vault/record-key".getBytes(US_ASCII);
@@ -114,18 +118,34 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             .thenComparing(Entry::id);
 
     private final VaultRepository repository;
-    private VaultLock fileLock; // null for instances created directly (tests)
+    private VaultLock fileLock; // null for instances created directly (tests), or without a lock on a read-only folder
     private final KeyDerivationFunction kdf;
     private final SecureRandom random;
+    /** whether an unlock may update an older format (web app; hatch with a terminal) */
+    private final boolean interactive;
+    /** read-only because of where the file is (a copy under backups/ or .trash/, a read-only medium); else null */
+    private final ReadOnly locationReadOnly;
 
-    /** null while UNINITIALIZED or TOO_NEW */
+    /** what the file holds; null while UNINITIALIZED or TOO_NEW */
+    private Metadata stored;
+    /**
+     * the metadata in effect: {@link #stored}, except while a vault of format 2 or 3 is open read-only,
+     * whose migrated (format 5) state exists in memory only
+     */
     private Metadata metadata;
     /** the format of a file that this build cannot read ({@link State#TOO_NEW}), else 0 */
     private final int tooNewFormat;
-    /** all three null while not UNLOCKED */
-    private Secret keyEncryptionKey;
+    /** why the last unlock left the vault read-only (update failed, not interactive, a newer slot); else null */
+    private ReadOnly unlockReadOnly;
+    /** both null while not UNLOCKED */
     private Secret dataKey;
     private Secret recordKey;
+    /** format 6, while unlocked: the verified slots and their meta records */
+    private final List<Slot> slots = new ArrayList<>();
+    private final Map<String, SlotMeta> slotMetas = new HashMap<>();
+    /** format 6, while unlocked: the sealed state record and its content */
+    private byte[] stateRecord;
+    private VaultState state;
     private final Map<UUID, StoredEntry> entries = new HashMap<>();
     /** sealed secret records by secret id (ciphertext only) */
     private final Map<UUID, byte[]> secretRecords = new HashMap<>();
@@ -134,21 +154,58 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     private final Set<KeyId> keyringIds = new HashSet<>();
     /** the manifest of the stored records; null while not UNLOCKED */
     private Manifest manifest;
+    /** the update of the format done by the last unlock; null if none */
+    private FormatUpdate formatUpdate;
+    /** a folder the user chose for the backup before the update ({@link #updateFormat}); null: next to the vault */
+    private Path backupFolderOverride;
+    /** the recover flow: the data key was opened with the recovery code; only finishRecovery and lock are possible */
+    private boolean recovering;
+    /** when the keys were installed by the last unlock (or creation); null while locked */
+    private Instant unlockedAt;
+    /**
+     * How long after the unlock the mandatory recovery code needs no re-entry: right after the unlock
+     * the master was just typed; later someone at an unattended session could create a code they keep.
+     */
+    static final java.time.Duration MANDATORY_WITHOUT_REENTRY = java.time.Duration.ofMinutes(5);
+
+    /** What an offered recovery code is for. */
+    private enum Purpose {
+        /** a new vault ({@link #create}) */
+        CREATE,
+        /** the mandatory recovery code of a vault without one (concept 5.4) */
+        MANDATORY,
+        /** a new code that replaces the current one */
+        REGENERATE,
+        /** the new code of the recover flow ({@link #finishRecovery}) */
+        RECOVER
+    }
+
+    /** the recovery code offered last and not committed yet (null if none), what it is for, its groups to confirm */
+    private RecoveryCode pendingCode;
+    private Purpose pendingPurpose;
+    private int pendingFirstGroup;
+    private int pendingSecondGroup;
+    private long pendingSequence;
 
     /**
+     * An interactive vault (an unlock may update an older format), as the web app opens it.
+     *
      * @param file   the database file; it and missing parent directories are created on {@link #create}
      * @param kdf    Argon2id in production
      * @param random source for salts, seeds, keys and nonces
      */
     public SqliteVault(Path file, KeyDerivationFunction kdf, SecureRandom random) {
-        this(file, kdf, random, null);
+        this(file, kdf, random, null, true);
     }
 
-    private SqliteVault(Path file, KeyDerivationFunction kdf, SecureRandom random, VaultLock fileLock) {
+    private SqliteVault(Path file, KeyDerivationFunction kdf, SecureRandom random, VaultLock fileLock, boolean interactive) {
         this.fileLock = fileLock;
-        this.repository = new VaultRepository(Objects.requireNonNull(file));
+        Path absolute = Objects.requireNonNull(file).toAbsolutePath().normalize();
+        this.locationReadOnly = locationReadOnly(absolute);
+        this.repository = new VaultRepository(absolute, locationReadOnly != null);
         this.kdf = Objects.requireNonNull(kdf);
         this.random = Objects.requireNonNull(random);
+        this.interactive = interactive;
         Metadata loaded = null;
         int tooNew = 0;
         try {
@@ -156,36 +213,80 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         } catch (VaultTooNewException e) {
             tooNew = e.format(); // a state, not a failure: nothing was written (DESIGN.md 9.11)
         }
+        this.stored = loaded;
         this.metadata = loaded;
         this.tooNewFormat = tooNew;
     }
 
     /**
      * Production vault: Argon2id and the same DRBG as {@link PasswordManager#createDefault()}
-     * (NIST SP 800-90A, 256-bit strength, prediction resistance).
+     * (NIST SP 800-90A, 256-bit strength, prediction resistance); interactive.
      */
     public static SqliteVault open(Path file) {
         return open(file, new Argon2idKdf(), Randomness.drbg());
     }
 
+    /** {@link #open(Path, KeyDerivationFunction, SecureRandom, boolean)}, interactive (the web app, tests). */
+    public static SqliteVault open(Path file, KeyDerivationFunction kdf, SecureRandom random) {
+        return open(file, kdf, random, true);
+    }
+
     /**
      * Opens the vault exclusively for this process (see {@link VaultLock}); close it to
-     * release the lock.
+     * release the lock. A vault in a folder that cannot be written, where no lock file can be
+     * created, is opened without a lock and read-only: nothing can write it there.
      *
+     * @param interactive whether an unlock may update an older format: true for the web app and for
+     *                    {@code hatch} with a terminal, false for scripts (concept 15.3)
      * @throws VaultLock.VaultInUseException if another instance has the vault open
      */
-    public static SqliteVault open(Path file, KeyDerivationFunction kdf, SecureRandom random) {
-        return adopt(file, kdf, random, VaultLock.acquire(file));
+    public static SqliteVault open(Path file, KeyDerivationFunction kdf, SecureRandom random, boolean interactive) {
+        if (VaultDirectory.isCopy(file) && Files.isRegularFile(file)) {
+            // a copy is opened read-only and never written: no lock file inside backups/ or .trash/
+            return new SqliteVault(file, kdf, random, null, interactive);
+        }
+        VaultLock lock;
+        try {
+            lock = VaultLock.acquire(file);
+        } catch (VaultStorageException e) {
+            Path folder = file.toAbsolutePath().normalize().getParent();
+            if (folder != null && Files.isDirectory(folder) && !Files.isWritable(folder) && Files.isRegularFile(file)) {
+                return new SqliteVault(file, kdf, random, null, interactive); // read-only: see locationReadOnly
+            }
+            throw e;
+        }
+        return adopt(file, kdf, random, lock, interactive);
     }
 
     /** Opens the vault with a lock the caller already holds; the vault owns it afterwards (also on failure). */
-    static SqliteVault adopt(Path file, KeyDerivationFunction kdf, SecureRandom random, VaultLock lock) {
+    static SqliteVault adopt(Path file, KeyDerivationFunction kdf, SecureRandom random, VaultLock lock, boolean interactive) {
         try {
-            return new SqliteVault(file, kdf, random, lock);
+            return new SqliteVault(file, kdf, random, lock, interactive);
         } catch (RuntimeException | Error e) {
             lock.close();
             throw e;
         }
+    }
+
+    /**
+     * Read-only because of where the file lies: a copy under {@code backups/} or {@code .trash/}
+     * is never updated or changed (concept 15.4), and a file or folder that cannot be written is
+     * never written (not even a journal).
+     */
+    private static ReadOnly locationReadOnly(Path file) {
+        Path folder = file.getParent();
+        if (VaultDirectory.isCopy(file)) {
+            return new ReadOnly(ReadOnly.Reason.BACKUP_COPY, "This file is a copy that Hatchlock saved (in "
+                    + folder.getFileName() + "/), which is opened read-only and never updated. To use it as a vault, take it"
+                    + " in under a new name: hatch vaults restore " + file + " <name>");
+        }
+        boolean fileReadOnly = Files.exists(file) && !Files.isWritable(file);
+        boolean folderReadOnly = folder != null && Files.isDirectory(folder) && !Files.isWritable(folder);
+        if (fileReadOnly || folderReadOnly) {
+            return new ReadOnly(ReadOnly.Reason.NOT_WRITABLE, "The vault " + (fileReadOnly ? "file" : "folder")
+                    + " cannot be written (a read-only medium or folder), so the vault is opened read-only.");
+        }
+        return null;
     }
 
     /** Locks the vault (wiping all keys) and releases the file lock. */
@@ -209,6 +310,10 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         return detached;
     }
 
+    boolean isInteractive() {
+        return interactive;
+    }
+
     Path file() {
         return repository.file();
     }
@@ -221,54 +326,204 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         if (metadata == null) {
             return State.UNINITIALIZED;
         }
-        return dataKey == null ? State.LOCKED : State.UNLOCKED;
+        if (dataKey == null) {
+            return State.LOCKED;
+        }
+        return recovering ? State.RECOVERING : State.UNLOCKED;
     }
 
     @Override
+    public synchronized int format() {
+        return stored == null ? 0 : stored.version();
+    }
+
+    /** The Argon2id parameters an unlock with the master costs: those of the master slot. */
+    @Override
     public synchronized KdfParameters kdfParameters() {
-        return metadata == null ? KdfParameters.DEFAULT : metadata.kdf();
+        if (metadata == null) {
+            return KdfParameters.DEFAULT;
+        }
+        if (metadata.hasSlots()) {
+            return masterParamsOf(metadata.slots()).map(SlotParams.Master::kdf).orElse(metadata.kdf());
+        }
+        return metadata.kdf();
     }
 
     @Override
     public synchronized boolean requiresKeyFile() {
-        return metadata != null && metadata.keyFileId() != null;
+        if (metadata == null) {
+            return false;
+        }
+        if (metadata.hasSlots()) {
+            return masterParamsOf(metadata.slots()).map(SlotParams.Master::hasKeyFile).orElse(false);
+        }
+        return metadata.keyFileId() != null;
+    }
+
+    @Override
+    public synchronized SlotSummary slots() {
+        if (metadata == null) {
+            return SlotSummary.NONE;
+        }
+        if (!metadata.hasSlots()) {
+            return SlotSummary.masterOnly(metadata.keyFileId() != null);
+        }
+        List<Slot> current = dataKey != null ? slots : metadata.slots();
+        int passkeys = 0;
+        int devices = 0;
+        int unknown = 0;
+        boolean master = false;
+        boolean recovery = false;
+        for (Slot slot : current) {
+            if (!understood(slot)) {
+                unknown++;
+                continue;
+            }
+            switch (slot.knownKind().orElseThrow()) {
+                case MASTER -> master = true;
+                case PASSKEY -> passkeys++;
+                case RECOVERY -> recovery = true;
+                case DEVICE -> devices++;
+            }
+        }
+        return new SlotSummary(master, requiresKeyFile(), passkeys, recovery, devices, unknown);
+    }
+
+    @Override
+    public synchronized Optional<ReadOnly> readOnly() {
+        if (tooNewFormat != 0) {
+            return Optional.empty(); // TOO_NEW is its own state
+        }
+        if (locationReadOnly != null) {
+            return Optional.of(locationReadOnly);
+        }
+        if (unlockReadOnly != null) {
+            return Optional.of(unlockReadOnly);
+        }
+        if (stored != null && !stored.hasSlots() && !interactive) {
+            return Optional.of(notInteractive(stored.version()));
+        }
+        if (metadata != null && metadata.hasSlots() && metadata.slots().stream().anyMatch(slot -> !understood(slot))) {
+            return Optional.of(newerSlot());
+        }
+        return Optional.empty();
+    }
+
+    /** The copies saved before an update of the format that the state record lists (unlocked format 6). */
+    @Override
+    public synchronized List<Path> recordedBackups() {
+        if (state == null) {
+            return List.of();
+        }
+        List<Path> files = new ArrayList<>();
+        for (VaultState.Backup backup : state.preUpdateBackups()) {
+            try {
+                files.add(Path.of(backup.file()));
+            } catch (java.nio.file.InvalidPathException e) {
+                // a path of another system (a synced vault): not listed here
+            }
+        }
+        return files;
+    }
+
+    @Override
+    public synchronized Optional<FormatUpdate> formatUpdate() {
+        return Optional.ofNullable(formatUpdate);
+    }
+
+    private static ReadOnly notInteractive(int format) {
+        return new ReadOnly(ReadOnly.Reason.NOT_INTERACTIVE, "This vault has the older format " + format + ", and only an"
+                + " interactive unlock updates it to format " + VaultRepository.SCHEMA_VERSION + ": open it once in the app,"
+                + " or run any hatch command in a terminal. Until then it opens read-only.");
+    }
+
+    private static ReadOnly newerSlot() {
+        return new ReadOnly(ReadOnly.Reason.NEWER_SLOT, "This vault has a way to unlock it that only a newer Hatchlock"
+                + " knows, so this version opens it read-only. Install the latest Hatchlock to change it.");
+    }
+
+    private static ReadOnly updateFailed(int format, RuntimeException cause) {
+        String reason = cause.getMessage() == null ? cause.getClass().getSimpleName() : cause.getMessage();
+        return new ReadOnly(ReadOnly.Reason.UPDATE_FAILED, "This vault could not be updated to format "
+                + VaultRepository.SCHEMA_VERSION + ", so it is open read-only in its format " + format + ": " + reason
+                + " Nothing was changed; the next unlock tries again.");
+    }
+
+    /** Whether this version understands a slot (its kind and parameters); a malformed known slot counts as understood. */
+    private static boolean understood(Slot slot) {
+        if (slot.knownKind().isEmpty()) {
+            return false;
+        }
+        try {
+            return slot.decodedParams().isPresent();
+        } catch (IllegalArgumentException e) {
+            return true; // damaged, not newer: the unlock reports it
+        }
     }
 
     // ------------------------------------------------------------------ create, unlock, lock
 
     @Override
-    public synchronized void create(Secret master, KeyFile keyFile) {
+    public synchronized void create(Secret master, KeyFile keyFile, RecoveryConfirmation confirmation) {
         requireKnownFormat();
         if (metadata != null) {
             throw new IllegalStateException("The vault already exists");
         }
+        if (locationReadOnly != null) {
+            throw new VaultReadOnlyException(locationReadOnly);
+        }
+        Objects.requireNonNull(master, "master");
+        RecoveryCode code = confirmedCode(confirmation, Purpose.CREATE); // before any Argon2id run
         byte[] kekSalt = randomBytes(Token.SALT_LENGTH);
         byte[] tokenSalt = randomBytes(Token.SALT_LENGTH);
         KdfParameters parameters = KdfParameters.DEFAULT;
-        Secret kek = kdf.deriveKey(master, kekSalt, parameters);
         Secret dk = null;
-        Secret uk = null;
         Secret rk = null;
         boolean done = false;
-        try {
+        try (Secret kek = kdf.deriveKey(master, kekSalt, parameters)) {
             dk = Secret.wrap(randomBytes(DATA_KEY_LENGTH));
-            uk = keyFile == null ? copyOf(kek) : keyFile.unlockKey(kek);
-            byte[] wrapped = RecordCipher.seal(uk, DATA_KEY_AAD, dk.bytes(), random);
             rk = recordKeyOf(dk);
-            Metadata created = Metadata.current(kekSalt, parameters, wrapped, tokenSalt,
-                    keyFile == null ? null : keyFile.id(), Instant.now());
+            Instant now = Instant.now();
+            Slot masterSlot = newMasterSlot(kek, kekSalt, parameters, keyFile, dk, rk);
+            Slot recoverySlot = newRecoverySlot(code, parameters, pendingSequence, dk, rk);
+            VaultState initial = VaultState.empty(); // {M, R}: no recovery code is due
+            byte[] sealedState = RecordCipher.seal(rk, VaultState.AAD, initial.encode(), random);
             byte[] keyring = Keyring.seal(rk, new byte[0], random);
-            Manifest initial = Manifest.of(0, created.headerDigest(), keyring, Map.of(), Map.of());
-            repository.create(created, keyring, sealManifest(rk, initial));
+            Metadata created = Metadata.format6(tokenSalt, parameters, now, List.of(masterSlot, recoverySlot));
+            SlotPolicy.check(created.slots(), false);
+            Manifest initialManifest = Manifest.ofSlots(0, created.tokenHeaderDigest(), keyring, sealedState,
+                    created.slots(), Map.of(), Map.of());
+            repository.create(created, keyring, sealedState, sealManifest(rk, initialManifest));
+            this.stored = created;
             this.metadata = created;
-            install(kek, dk, rk, new Loaded(initial, Map.of(), Map.of(), keyring, Set.of()));
+            Map<String, SlotMeta> metas = new HashMap<>();
+            for (Slot slot : created.slots()) {
+                metas.put(slot.idHex(), SlotMeta.parse(openRecord(rk, slot.metaAad(), slot.meta(), "The slot meta")));
+            }
+            install(dk, rk, new Loaded(initialManifest, Map.of(), Map.of(), keyring, Set.of(), created.slots(), metas,
+                    sealedState, initial));
             done = true;
+            discardPendingCode();
         } finally {
-            closeAll(uk);
             if (!done) { // also on Errors such as OutOfMemoryError
-                closeAll(kek, dk, rk);
+                closeAll(dk, rk);
             }
         }
+    }
+
+    /**
+     * A new master slot for {@code dk}: SK_M from {@code kek} (Argon2id of the master with
+     * {@code kekSalt} and {@code parameters}) and the key file, if any; meta sealed under {@code rk}.
+     */
+    private Slot newMasterSlot(Secret kek, byte[] kekSalt, KdfParameters parameters, KeyFile keyFile, Secret dk, Secret rk) {
+        byte[] id = randomBytes(Slot.ID_LENGTH);
+        byte[] params = new SlotParams.Master(kekSalt, parameters, keyFile == null ? null : keyFile.id()).encode();
+        byte[] wrapped;
+        try (Secret sk = SlotKeys.master(kek, keyFile)) {
+            wrapped = RecordCipher.seal(sk, Slot.aad(SlotKind.MASTER, id, params), dk.bytes(), random);
+        }
+        byte[] meta = RecordCipher.seal(rk, Slot.metaAad(id), new SlotMeta("", Instant.now(), null).encode(), random);
+        return new Slot(id, SlotKind.MASTER.code(), params, wrapped, meta);
     }
 
     @Override
@@ -277,36 +532,336 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         if (metadata == null) {
             throw new IllegalStateException("The vault has not been created yet");
         }
-        // checked before Argon2id: a missing or wrong key file is reported as such, quickly
-        requireMatchingKeyFile(keyFile);
-        if (metadata.isLegacy()) {
-            migrate(master, keyFile);
+        if (dataKey != null) { // already unlocked: only a check of the master
+            verifyReEntry(new ReEntry.Master(master, keyFile));
             return;
         }
-        Secret kek = kdf.deriveKey(master, metadata.kekSalt(), metadata.kdf());
+        // checked before Argon2id: a missing or wrong key file is reported as such, quickly
+        requireMatchingKeyFile(keyFile);
+        if (metadata.hasSlots()) {
+            unlockSlots(master, keyFile);
+        } else if (metadata.isLegacy()) {
+            unlockLegacy(master, keyFile);
+        } else {
+            unlockFormat5(master, keyFile);
+        }
+    }
+
+    /**
+     * Updates an older vault that could not be updated before (concept 15.3, "a failure that
+     * repeats"): the backup goes to {@code backupFolder}, which the user chose, instead of
+     * {@code backups/} next to the vault, then the update runs as on an unlock. The master (and
+     * key file) are given again: the vault does not keep what the update needs. On any failure
+     * the vault stays open read-only, as before.
+     *
+     * @throws IllegalStateException if the vault is not unlocked or has the current format already
+     * @throws VaultReadOnlyException if the vault cannot be updated here at all (a copy, a read-only medium,
+     *                                a non-interactive unlock)
+     */
+    @Override
+    public synchronized void updateFormat(Secret master, KeyFile keyFile, Path backupFolder)
+            throws WrongMasterException, WrongKeyFileException {
+        requireUnlocked();
+        if (metadata.hasSlots() && stored.hasSlots()) {
+            throw new IllegalStateException("The vault has the current format already");
+        }
+        ReadOnly blocked = updateBlocker();
+        if (blocked != null) {
+            throw new VaultReadOnlyException(blocked);
+        }
+        requireBackupFolder(backupFolder);
+        verifyReEntry(new ReEntry.Master(master, keyFile)); // before the keys are wiped: a typo changes nothing
+        lockVault();
+        backupFolderOverride = Objects.requireNonNull(backupFolder, "backupFolder");
+        try {
+            unlockVault(master, keyFile);
+        } finally {
+            backupFolderOverride = null;
+        }
+    }
+
+    /**
+     * Sets the folder for the backup before an update of the format by the next unlock, instead of
+     * {@code backups/} next to the vault ({@code hatch --backup-to <folder>}); null resets it.
+     *
+     * @throws IllegalArgumentException for the vault's own folder (a copy there would be listed and
+     *                                  opened as a vault of its own)
+     */
+    public synchronized void backupFolderForUpdate(Path folder) {
+        if (folder != null) {
+            requireBackupFolder(folder);
+        }
+        backupFolderOverride = folder;
+    }
+
+    private void requireBackupFolder(Path folder) {
+        Path chosen = Objects.requireNonNull(folder, "backupFolder").toAbsolutePath().normalize();
+        Path vaultFolder = repository.file().getParent();
+        boolean same = chosen.equals(vaultFolder);
+        if (!same && Files.isDirectory(chosen) && vaultFolder != null) {
+            try {
+                same = Files.isSameFile(chosen, vaultFolder);
+            } catch (java.io.IOException e) {
+                same = false;
+            }
+        }
+        if (same) {
+            throw new IllegalArgumentException("Choose another folder than the vault's own: a copy there would be taken"
+                    + " for a vault.");
+        }
+    }
+
+    /** Format 6: opens the master slot, then reads and verifies every record. */
+    private void unlockSlots(Secret master, KeyFile keyFile) throws WrongMasterException, WrongKeyFileException {
+        Snapshot snapshot = repository.loadSnapshot();
+        Slot masterSlot = masterSlotOf(snapshot.slots());
+        SlotParams.Master params = masterParams(masterSlot);
+        requireMatchingKeyFile(params, keyFile);
+        Secret dk = openMasterSlot(master, keyFile, masterSlot, params);
+        Secret rk = null;
+        boolean done = false;
+        try {
+            rk = recordKeyOf(dk);
+            Loaded loaded = loadSlots(rk, snapshot);
+            this.stored = snapshot.metadata();
+            this.metadata = snapshot.metadata();
+            install(dk, rk, loaded);
+            done = true;
+            unlockReadOnly = slots.stream().allMatch(SqliteVault::understood) ? null : newerSlot();
+            if (readOnly().isEmpty()) {
+                repository.settleJournal(); // no unfinished transaction is left behind (rename, delete)
+            }
+        } finally {
+            if (!done) {
+                closeAll(dk, rk);
+            }
+        }
+    }
+
+    /** Opens a master slot with the master and key file; the caller closes the data key. */
+    private Secret openMasterSlot(Secret master, KeyFile keyFile, Slot slot, SlotParams.Master params)
+            throws WrongMasterException {
+        Objects.requireNonNull(master, "master");
+        try (Secret kek = kdf.deriveKey(master, params.kekSalt(), params.kdf());
+             Secret sk = SlotKeys.master(kek, params.hasKeyFile() ? keyFile : null)) {
+            return openDataKey(sk, slot.aad(), slot.wrapped());
+        }
+    }
+
+    /** @throws WrongMasterException if the record does not open under {@code key} */
+    private static Secret openDataKey(Secret key, byte[] aad, byte[] wrapped) throws WrongMasterException {
+        byte[] plaintext;
+        try {
+            plaintext = RecordCipher.open(key, aad, wrapped);
+        } catch (InvalidRecordException e) {
+            throw new WrongMasterException();
+        }
+        if (plaintext.length != DATA_KEY_LENGTH) {
+            wipe(plaintext);
+            throw new VaultCorruptedException("The wrapped data key is malformed");
+        }
+        return Secret.wrap(plaintext);
+    }
+
+    /** Formats 4 and 5: opens the wrapped data key, verifies, then updates to 6 if it may. */
+    private void unlockFormat5(Secret master, KeyFile keyFile) throws WrongMasterException {
+        Secret uk = null;
         Secret dk = null;
         Secret rk = null;
         boolean done = false;
         try {
-            dk = unwrapDataKey(kek, keyFile);
-            if (dataKey != null) { // already unlocked with the same master
-                return;
+            try (Secret kek = kdf.deriveKey(master, metadata.kekSalt(), metadata.kdf())) {
+                uk = SlotKeys.master(kek, requiresKeyFile() ? keyFile : null);
             }
+            dk = openDataKey(uk, DATA_KEY_AAD, metadata.wrappedDataKey());
             rk = recordKeyOf(dk);
-            Loaded loaded = load(rk, repository.loadSnapshot());
-            if (metadata.needsRekey()) {
-                done = true; // rekeyVersion4 owns the keys from here on
-                rekeyVersion4(kek, keyFile, dk, rk, loaded);
+            Snapshot snapshot = repository.loadSnapshot();
+            Loaded loaded = load5(rk, snapshot, metadata);
+            ReadOnly blocked = updateBlocker();
+            Path backup;
+            if (blocked == null) {
+                try {
+                    Secret checkUk = uk;
+                    Secret checkDk = dk;
+                    Secret checkRk = rk;
+                    int format = metadata.version();
+                    backup = backupBeforeUpdate(format, loaded.manifest().generation(), snapshot.manifest(),
+                            copy -> verifyFormat5Copy(copy, format, checkUk, checkDk, checkRk));
+                } catch (VaultStorageException e) {
+                    blocked = updateFailed(metadata.version(), e);
+                    backup = null;
+                }
+            } else {
+                backup = null;
+            }
+            if (blocked != null) {
+                install(dk, rk, loaded);
+                done = true;
+                unlockReadOnly = locationReadOnly == null ? blocked : null;
                 return;
             }
-            install(kek, dk, rk, loaded);
-            done = true;
-            repository.settleJournal(); // no unfinished transaction is left behind (rename, delete)
+            int fromFormat = metadata.version();
+            Map<String, byte[]> entryRows = snapshot.entries();
+            Map<String, byte[]> secretRows = snapshot.secrets();
+            byte[] manifestRecord = snapshot.manifest();
+            if (metadata.needsRekey()) {
+                Secret oldDk = dk;
+                Secret oldRk = rk;
+                dk = null; // rekeyVersion4 owns and closes the old keys
+                rk = null;
+                Rekeyed rekeyed = rekeyVersion4(uk, oldDk, oldRk, loaded);
+                byte[] sealedManifest = sealManifest(rekeyed.recordKey(), rekeyed.manifest());
+                if (!commitMigration(VaultRepository.DATA_KEY_VERSION, rekeyed, sealedManifest)) {
+                    done = true; // installed read-only
+                    return;
+                }
+                dk = rekeyed.dataKey();
+                rk = rekeyed.recordKey();
+                loaded = rekeyed.loaded();
+                entryRows = rekeyed.entryRecords();
+                secretRows = rekeyed.secretRows();
+                manifestRecord = sealedManifest;
+            }
+            done = true; // updateToSlots owns the keys from here on
+            updateToSlots(uk, dk, rk, loaded, entryRows, secretRows, manifestRecord, fromFormat, backup);
         } finally {
-            if (!done) { // wrong master, corrupted data, already unlocked, or an Error
-                closeAll(kek, dk, rk);
+            closeAll(uk);
+            if (!done) { // wrong master, corrupted data, or an Error
+                closeAll(dk, rk);
             }
         }
+    }
+
+    /**
+     * Writes the migration of format 2, 3 or 4 to 5 (one transaction). If it fails, the migrated
+     * state is installed read-only in memory (the file keeps its format) and false is returned.
+     * Takes ownership of the re-keyed keys either way.
+     */
+    private boolean commitMigration(int fromFormat, Rekeyed rekeyed, byte[] sealedManifest) {
+        try {
+            repository.migrate(fromFormat, rekeyed.metadata(), rekeyed.keyring(), rekeyed.entryRecords(),
+                    rekeyed.secretRows(), sealedManifest);
+        } catch (VaultStorageException e) {
+            this.metadata = rekeyed.metadata();
+            install(rekeyed.dataKey(), rekeyed.recordKey(), rekeyed.loaded());
+            unlockReadOnly = updateFailed(fromFormat, e);
+            return false;
+        } catch (RuntimeException | Error e) {
+            closeAll(rekeyed.dataKey(), rekeyed.recordKey());
+            throw e;
+        }
+        this.stored = rekeyed.metadata();
+        this.metadata = rekeyed.metadata();
+        return true;
+    }
+
+    /**
+     * Why an unlock may not update an older format: a copy, a read-only medium, or not
+     * interactive. Null if it may try.
+     */
+    private ReadOnly updateBlocker() {
+        if (locationReadOnly != null) {
+            return locationReadOnly;
+        }
+        if (!interactive) {
+            return notInteractive(stored.version());
+        }
+        return null;
+    }
+
+    /**
+     * The 5 → 6 transaction (docs/vault-format-6.md, section 15), then the new state is installed. Takes
+     * ownership of {@code dk} and {@code rk}; if the transaction fails, the vault is installed
+     * read-only in format 5 with them.
+     */
+    private void updateToSlots(Secret uk, Secret dk, Secret rk, Loaded loaded, Map<String, byte[]> entryRows,
+                               Map<String, byte[]> secretRows, byte[] manifestRecord, int fromFormat, Path backup) {
+        boolean done = false;
+        try {
+            Instant now = Instant.now();
+            byte[] id = randomBytes(Slot.ID_LENGTH);
+            byte[] params = new SlotParams.Master(metadata.kekSalt(), metadata.kdf(), metadata.keyFileId()).encode();
+            byte[] wrapped = RecordCipher.seal(uk, Slot.aad(SlotKind.MASTER, id, params), dk.bytes(), random);
+            SlotMeta meta = new SlotMeta("", now, null);
+            Slot master = new Slot(id, SlotKind.MASTER.code(), params, wrapped,
+                    RecordCipher.seal(rk, Slot.metaAad(id), meta.encode(), random));
+            VaultState migrated = VaultState.empty().migrated(fromFormat, now,
+                    new VaultState.Backup(backup.toString(), fromFormat, now));
+            byte[] sealedState = RecordCipher.seal(rk, VaultState.AAD, migrated.encode(), random);
+            Metadata updated = Metadata.format6(metadata.tokenSalt(), metadata.kdf(), metadata.created(), List.of(master));
+            SlotPolicy.check(updated.slots(), true);
+            Manifest next = Manifest.ofSlots(Math.addExact(loaded.manifest().generation(), 1), updated.tokenHeaderDigest(),
+                    loaded.keyring(), sealedState, updated.slots(), entryRows, secretRows);
+            try {
+                repository.migrateToSlots(manifestRecord, entryRows.size(), secretRows.size(), updated, loaded.keyring(), sealedState,
+                        sealManifest(rk, next));
+            } catch (VaultStorageException e) {
+                install(dk, rk, loaded); // format 5 as it is on disk, read-only
+                done = true;
+                unlockReadOnly = updateFailed(VaultRepository.FORMAT_5, e);
+                return;
+            }
+            this.stored = updated;
+            this.metadata = updated;
+            install(dk, rk, new Loaded(next, loaded.entries(), loaded.secrets(), loaded.keyring(), loaded.keyringIds(),
+                    updated.slots(), Map.of(master.idHex(), meta), sealedState, migrated));
+            done = true;
+            unlockReadOnly = null;
+            formatUpdate = new FormatUpdate(fromFormat, backup);
+            repository.settleJournal();
+        } finally {
+            if (!done) {
+                closeAll(dk, rk);
+            }
+        }
+    }
+
+    /** The backup before an update: verified, next to the vault (or where the user chose). */
+    private Path backupBeforeUpdate(int format, long generation, byte[] manifestRecord, Consumer<VaultRepository> verifier) {
+        repository.settleJournalOrFail(); // no hot journal: the copy is read through a read-only connection
+        Path folder = backupFolderOverride != null ? backupFolderOverride
+                : repository.file().resolveSibling(VaultDirectory.BACKUP_FOLDER);
+        String fileName = repository.file().getFileName().toString();
+        String name = fileName.endsWith(VaultDirectory.SUFFIX)
+                ? fileName.substring(0, fileName.length() - VaultDirectory.SUFFIX.length()) : fileName;
+        return PreUpdateBackup.ensure(repository, folder, name, format, generation, manifestRecord, verifier);
+    }
+
+    /** A copy of a format 4 or 5 vault opens with the keys in hand and its manifest verifies. */
+    private static void verifyFormat5Copy(VaultRepository copy, int format, Secret uk, Secret dk, Secret rk) {
+        Metadata copied = copy.loadMetadata().orElseThrow(() -> new VaultCorruptedException("The backup has no vault data"));
+        if (copied.version() != format) {
+            throw new VaultCorruptedException("The backup has another format");
+        }
+        try (Secret opened = openDataKey(uk, DATA_KEY_AAD, copied.wrappedDataKey())) {
+            if (!MessageDigest.isEqual(opened.bytes(), dk.bytes())) {
+                throw new VaultCorruptedException("The data key of the backup differs");
+            }
+        } catch (WrongMasterException e) {
+            throw new VaultCorruptedException("The data key of the backup does not open", e);
+        }
+        Snapshot snapshot = copy.loadSnapshot();
+        byte[] plaintext = openRecord(rk, Manifest.AAD, snapshot.manifest(), "The manifest of the backup");
+        Manifest.of(0, copied.headerDigest(), snapshot.keyring(), snapshot.entries(), snapshot.secrets()).verify(plaintext);
+    }
+
+    /** A copy of a format 2 or 3 vault: its check record opens with the old record key and its manifest verifies. */
+    private static void verifyLegacyCopy(VaultRepository copy, int format, Secret oldRecordKey) {
+        Metadata copied = copy.loadMetadata().orElseThrow(() -> new VaultCorruptedException("The backup has no vault data"));
+        if (copied.version() != format) {
+            throw new VaultCorruptedException("The backup has another format");
+        }
+        byte[] check = openRecord(oldRecordKey, LEGACY_CHECK_AAD, copied.legacyCheckRecord(), "The check record of the backup");
+        try {
+            if (!MessageDigest.isEqual(check, LEGACY_CHECK_PLAINTEXT)) {
+                throw new VaultCorruptedException("The check record of the backup differs");
+            }
+        } finally {
+            wipe(check);
+        }
+        Snapshot snapshot = copy.loadSnapshot();
+        Manifest.verifyLegacy(openRecord(oldRecordKey, Manifest.AAD, snapshot.manifest(), "The manifest of the backup"),
+                snapshot.entries());
     }
 
     @Override
@@ -323,24 +878,39 @@ public final class SqliteVault implements VaultService, AutoCloseable {
 
     @Override
     public synchronized void lockVault() {
-        closeAll(keyEncryptionKey, dataKey, recordKey);
-        keyEncryptionKey = null;
+        closeAll(dataKey, recordKey);
         dataKey = null;
         recordKey = null;
+        slots.clear();
+        slotMetas.clear();
+        stateRecord = null;
+        state = null;
         entries.clear();
         secretRecords.clear();
         keyringRecord = null;
         keyringIds.clear();
         manifest = null;
+        metadata = stored;
+        unlockReadOnly = null;
+        formatUpdate = null;
+        recovering = false; // an unfinished recover flow is abandoned: nothing was written
+        unlockedAt = null;
+        discardPendingCode();
     }
 
-    /** Everything read and verified on unlock. */
+    /** Everything read and verified on unlock; slots, metas and state only for format 6 (else empty and null). */
     private record Loaded(Manifest manifest, Map<UUID, StoredEntry> entries, Map<UUID, byte[]> secrets,
-                          byte[] keyring, Set<KeyId> keyringIds) {
+                          byte[] keyring, Set<KeyId> keyringIds, List<Slot> slots, Map<String, SlotMeta> metas,
+                          byte[] stateRecord, VaultState state) {
+
+        static Loaded format5(Manifest manifest, Map<UUID, StoredEntry> entries, Map<UUID, byte[]> secrets,
+                              byte[] keyring, Set<KeyId> keyringIds) {
+            return new Loaded(manifest, entries, secrets, keyring, keyringIds, List.of(), Map.of(), null, null);
+        }
     }
 
-    private void install(Secret kek, Secret dk, Secret rk, Loaded loaded) {
-        this.keyEncryptionKey = kek;
+    private void install(Secret dk, Secret rk, Loaded loaded) {
+        this.unlockedAt = Instant.now();
         this.dataKey = dk;
         this.recordKey = rk;
         this.manifest = loaded.manifest();
@@ -348,24 +918,74 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         this.secretRecords.putAll(loaded.secrets());
         this.keyringRecord = loaded.keyring();
         this.keyringIds.addAll(loaded.keyringIds());
+        this.slots.addAll(loaded.slots());
+        this.slotMetas.putAll(loaded.metas());
+        this.stateRecord = loaded.stateRecord();
+        this.state = loaded.state();
     }
 
-    /** Verifies the manifest against the snapshot, decodes the entries and checks every reference. */
-    private Loaded load(Secret rk, Snapshot snapshot) {
+    /** Format 6: verifies the manifest over every record, then the slots, metas, state and entries. */
+    private Loaded loadSlots(Secret rk, Snapshot snapshot) {
         requireCanonicalIds(snapshot.entries().keySet(), "Entry");
         requireCanonicalIds(snapshot.secrets().keySet(), "Secret");
-        byte[] plaintext;
-        try {
-            plaintext = RecordCipher.open(rk, Manifest.AAD, snapshot.manifest());
-        } catch (InvalidRecordException e) {
-            throw new VaultCorruptedException("The vault manifest was modified or is damaged", e);
-        }
-        Manifest actual = Manifest.of(0, metadata.headerDigest(), snapshot.keyring(), snapshot.entries(), snapshot.secrets());
+        byte[] plaintext = openRecord(rk, Manifest.AAD, snapshot.manifest(), "The vault manifest");
+        Manifest actual = Manifest.ofSlots(0, snapshot.metadata().tokenHeaderDigest(), snapshot.keyring(), snapshot.state(),
+                snapshot.slots(), snapshot.entries(), snapshot.secrets());
         Manifest verified = actual.withGeneration(actual.verify(plaintext));
+        int masters = 0;
+        int recoveries = 0;
+        Map<String, SlotMeta> metas = new HashMap<>();
+        for (Slot slot : snapshot.slots()) {
+            if (slot.knownKind().isPresent()) {
+                try {
+                    slot.decodedParams();
+                } catch (IllegalArgumentException e) {
+                    throw new VaultCorruptedException("A slot of the vault is malformed", e);
+                }
+                masters += slot.knownKind().get() == SlotKind.MASTER ? 1 : 0;
+                recoveries += slot.knownKind().get() == SlotKind.RECOVERY ? 1 : 0;
+            }
+            byte[] meta = openRecord(rk, slot.metaAad(), slot.meta(), "The meta record of a slot");
+            try {
+                metas.put(slot.idHex(), SlotMeta.parse(meta));
+            } catch (IllegalArgumentException e) {
+                throw new VaultCorruptedException("The meta record of a slot cannot be read", e);
+            } finally {
+                wipe(meta);
+            }
+        }
+        if (masters > 1 || recoveries > 1) {
+            throw new VaultCorruptedException("The vault has more than one master or recovery slot");
+        }
+        byte[] stateJson = openRecord(rk, VaultState.AAD, snapshot.state(), "The vault state");
+        VaultState vaultState;
+        try {
+            vaultState = VaultState.parse(stateJson);
+        } catch (IllegalArgumentException e) {
+            throw new VaultCorruptedException("The vault state cannot be read", e);
+        } finally {
+            wipe(stateJson);
+        }
+        Loaded records = loadEntries(rk, snapshot, snapshot.metadata(), verified);
+        return new Loaded(verified, records.entries(), records.secrets(), records.keyring(), records.keyringIds(),
+                snapshot.slots(), metas, snapshot.state(), vaultState);
+    }
 
+    /** Formats 4 and 5: verifies the manifest against the snapshot, then the entries. */
+    private Loaded load5(Secret rk, Snapshot snapshot, Metadata header) {
+        requireCanonicalIds(snapshot.entries().keySet(), "Entry");
+        requireCanonicalIds(snapshot.secrets().keySet(), "Secret");
+        byte[] plaintext = openRecord(rk, Manifest.AAD, snapshot.manifest(), "The vault manifest");
+        Manifest actual = Manifest.of(0, header.headerDigest(), snapshot.keyring(), snapshot.entries(), snapshot.secrets());
+        Manifest verified = actual.withGeneration(actual.verify(plaintext));
+        return loadEntries(rk, snapshot, header, verified);
+    }
+
+    /** Decodes the entries (the manifest is verified already) and checks every reference. */
+    private Loaded loadEntries(Secret rk, Snapshot snapshot, Metadata header, Manifest verified) {
         Map<UUID, StoredEntry> loaded = new HashMap<>();
         for (Map.Entry<String, byte[]> row : snapshot.entries().entrySet()) {
-            UUID id = UUID.fromString(row.getKey()); // checked above
+            UUID id = UUID.fromString(row.getKey()); // checked by the caller
             byte[] json = openRecord(rk, aad(id), row.getValue(), "Entry " + id);
             try {
                 loaded.put(id, EntryCodec.decode(id, json));
@@ -388,27 +1008,28 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         }
         Set<KeyId> ids = Keyring.ids(rk, snapshot.keyring());
         for (StoredEntry entry : loaded.values()) {
-            if (!ids.containsAll(foreignKeys(entry))) {
+            if (!ids.containsAll(foreignKeys(entry, header))) {
                 throw new VaultCorruptedException("The keyring lacks the key of an imported token of entry " + entry.id());
             }
         }
-        return new Loaded(verified, loaded, secrets, snapshot.keyring(), ids);
+        return Loaded.format5(verified, loaded, secrets, snapshot.keyring(), ids);
     }
 
-    // ------------------------------------------------------------------ migration and re-keying
+    // ------------------------------------------------------------------ migration of formats 2 to 4
 
     /**
-     * Migrates a version 2 or 3 vault on its first unlock (see the class comment). Nothing is
-     * written unless the master (and key file) open the old check record, the old manifest
-     * verifies and every entry decrypts.
+     * Migrates a version 2 or 3 vault on its first unlock. Nothing is written unless the master
+     * (and key file) open the old check record, the old manifest verifies, every entry decrypts
+     * and the backup verified; without an update (read-only) the migrated state is used in memory.
      */
-    private void migrate(Secret master, KeyFile keyFile) throws WrongMasterException {
+    private void unlockLegacy(Secret master, KeyFile keyFile) throws WrongMasterException {
         boolean withKeyFile = requiresKeyFile();
+        int fromFormat = metadata.version();
         Secret vaultKey = kdf.deriveKey(master, metadata.kekSalt(), metadata.kdf());
         Secret oldRecordKey = null;
-        Secret kek = null;
         Secret uk = null;
         byte[] keys = new byte[0];
+        Rekeyed rekeyed = null;
         boolean done = false;
         try {
             oldRecordKey = withKeyFile ? keyFile.recordKey(vaultKey) : copyOf(vaultKey);
@@ -454,17 +1075,50 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                     keys = replace(keys, Keyring.append(keys, imported.getKey(), key));
                 }
             }
-            byte[] kekSalt = randomBytes(Token.SALT_LENGTH); // fresh: KEK != VK
-            kek = kdf.deriveKey(master, kekSalt, metadata.kdf());
-            uk = withKeyFile ? keyFile.unlockKey(kek) : copyOf(kek);
-            Rekeyed rekeyed = rekey(kekSalt, uk, migrated, null, Map.of(), keys, vaultKey, oldSalt, generation);
-            done = true; // commitRekey owns the keys from here on
-            commitRekey(kek, rekeyed);
+            ReadOnly blocked = updateBlocker();
+            byte[] kekSalt;
+            if (blocked == null) {
+                kekSalt = randomBytes(Token.SALT_LENGTH); // fresh: KEK != VK in the file
+                try (Secret kek = kdf.deriveKey(master, kekSalt, metadata.kdf())) {
+                    uk = withKeyFile ? keyFile.unlockKey(kek) : copyOf(kek);
+                }
+            } else {
+                // read-only: the migrated state exists in memory only and is never written, so the old
+                // salt may stay the kek salt (KEK = VK): no further Argon2id run on every read-only unlock
+                kekSalt = oldSalt;
+                uk = withKeyFile ? keyFile.unlockKey(vaultKey) : copyOf(vaultKey);
+            }
+            rekeyed = rekey(kekSalt, uk, migrated, null, Map.of(), keys, vaultKey, oldSalt, generation);
+
+            Path backup = null;
+            if (blocked == null) {
+                try {
+                    Secret checkKey = oldRecordKey;
+                    backup = backupBeforeUpdate(fromFormat, generation, snapshot.manifest(),
+                            copy -> verifyLegacyCopy(copy, fromFormat, checkKey));
+                } catch (VaultStorageException e) {
+                    blocked = updateFailed(fromFormat, e);
+                }
+            }
+            if (blocked != null) { // read-only: the migrated state in memory, nothing written
+                this.metadata = rekeyed.metadata();
+                install(rekeyed.dataKey(), rekeyed.recordKey(), rekeyed.loaded());
+                done = true;
+                unlockReadOnly = locationReadOnly == null ? blocked : null;
+                return;
+            }
+            byte[] sealedManifest = sealManifest(rekeyed.recordKey(), rekeyed.manifest());
+            done = true; // commitMigration and updateToSlots own the keys from here on
+            if (!commitMigration(fromFormat, rekeyed, sealedManifest)) {
+                return; // installed read-only
+            }
+            updateToSlots(uk, rekeyed.dataKey(), rekeyed.recordKey(), rekeyed.loaded(), rekeyed.entryRecords(),
+                    rekeyed.secretRows(), sealedManifest, fromFormat, backup);
         } finally {
             closeAll(vaultKey, oldRecordKey, uk);
             wipe(keys);
-            if (!done) {
-                closeAll(kek);
+            if (!done && rekeyed != null) {
+                closeAll(rekeyed.dataKey(), rekeyed.recordKey());
             }
         }
     }
@@ -472,36 +1126,32 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     /**
      * Re-keys a version 4 vault after it was unlocked and verified: its data key may be VK of
      * an earlier migration, i.e. derivable from the old master and the token salt that was
-     * stored in plain text. Takes ownership of {@code kek}, {@code oldDataKey} and
-     * {@code oldRecordKey}. No Argon2id run.
+     * stored in plain text. Takes ownership of {@code oldDataKey} and {@code oldRecordKey}.
+     * No Argon2id run; nothing is written.
      */
-    private void rekeyVersion4(Secret kek, KeyFile keyFile, Secret oldDataKey, Secret oldRecordKey, Loaded loaded) {
+    private Rekeyed rekeyVersion4(Secret uk, Secret oldDataKey, Secret oldRecordKey, Loaded loaded) {
         byte[] keys = null;
-        Secret uk = null;
-        boolean done = false;
         try {
             keys = Keyring.open(oldRecordKey, loaded.keyring());
-            uk = requiresKeyFile() ? keyFile.unlockKey(kek) : copyOf(kek);
-            Rekeyed rekeyed = rekey(metadata.kekSalt(), uk, loaded.entries(), oldRecordKey, loaded.secrets(), keys,
+            return rekey(metadata.kekSalt(), uk, loaded.entries(), oldRecordKey, loaded.secrets(), keys,
                     oldDataKey, metadata.tokenSalt(), loaded.manifest().generation());
-            done = true; // commitRekey owns the keys from here on
-            commitRekey(kek, rekeyed);
         } finally {
             wipe(keys);
-            closeAll(uk, oldDataKey, oldRecordKey);
-            if (!done) {
-                closeAll(kek);
-            }
+            closeAll(oldDataKey, oldRecordKey);
         }
     }
 
-    /** A vault sealed under new keys, ready to be written; nothing is written yet. */
+    /** A vault sealed under new keys (format 5), ready to be written; nothing is written yet. */
     private record Rekeyed(Metadata metadata, Secret dataKey, Secret recordKey, Map<UUID, StoredEntry> entries,
                            Map<String, byte[]> entryRecords, Map<UUID, byte[]> secretRecords, byte[] keyring,
                            Set<KeyId> keyringIds, Manifest manifest) {
 
         Map<String, byte[]> secretRows() {
             return rowsOf(secretRecords);
+        }
+
+        Loaded loaded() {
+            return Loaded.format5(manifest, entries, secretRecords, keyring, keyringIds);
         }
     }
 
@@ -530,7 +1180,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             rk = recordKeyOf(dk);
             byte[] wrapped = RecordCipher.seal(uk, DATA_KEY_AAD, dk.bytes(), random);
             // a new token salt: the former one is only in the encrypted tokens and keyring now
-            Metadata next = Metadata.current(kekSalt, metadata.kdf(), wrapped, randomBytes(Token.SALT_LENGTH),
+            Metadata next = Metadata.format5(kekSalt, metadata.kdf(), wrapped, randomBytes(Token.SALT_LENGTH),
                     metadata.keyFileId(), metadata.created());
 
             Set<KeyId> needed = new HashSet<>();
@@ -576,26 +1226,6 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         }
     }
 
-    /**
-     * Writes a re-keyed vault in one transaction (a crash leaves the old or the new vault,
-     * never a mix), then installs its keys. Takes ownership of {@code kek} and the new keys.
-     */
-    private void commitRekey(Secret kek, Rekeyed rekeyed) {
-        boolean done = false;
-        try {
-            repository.migrate(metadata.version(), rekeyed.metadata(), rekeyed.keyring(), rekeyed.entryRecords(),
-                    rekeyed.secretRows(), sealManifest(rekeyed.recordKey(), rekeyed.manifest()));
-            this.metadata = rekeyed.metadata();
-            install(kek, rekeyed.dataKey(), rekeyed.recordKey(), new Loaded(rekeyed.manifest(), rekeyed.entries(),
-                    rekeyed.secretRecords(), rekeyed.keyring(), rekeyed.keyringIds()));
-            done = true;
-        } finally {
-            if (!done) {
-                closeAll(kek, rekeyed.dataKey(), rekeyed.recordKey());
-            }
-        }
-    }
-
     /** Returns {@code next} and wipes {@code previous}. */
     private static byte[] replace(byte[] previous, byte[] next) {
         wipe(previous);
@@ -613,108 +1243,147 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         }
     }
 
-    // ------------------------------------------------------------------ master and key file
+    // ------------------------------------------------------------------ slots, re-entry, master and key file
+
+    /** The master slot of a slot list; empty if there is none or its parameters are not understood. */
+    private static Optional<SlotParams.Master> masterParamsOf(List<Slot> list) {
+        for (Slot slot : list) {
+            if (slot.kind() == SlotKind.MASTER.code()) {
+                try {
+                    return slot.decodedParams().map(SlotParams.Master.class::cast);
+                } catch (IllegalArgumentException e) {
+                    return Optional.empty();
+                }
+            }
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * @throws NoMasterException       if the vault has no master slot
+     * @throws VaultCorruptedException if it has more than one
+     */
+    private static Slot masterSlotOf(List<Slot> list) {
+        Slot found = null;
+        for (Slot slot : list) {
+            if (slot.kind() == SlotKind.MASTER.code()) {
+                if (found != null) {
+                    throw new VaultCorruptedException("The vault has more than one master slot");
+                }
+                found = slot;
+            }
+        }
+        if (found == null) {
+            throw new NoMasterException();
+        }
+        return found;
+    }
+
+    private static SlotParams.Master masterParams(Slot slot) {
+        try {
+            return slot.decodedParams().map(SlotParams.Master.class::cast).orElseThrow(() -> new IllegalStateException(
+                    "The master passphrase of this vault was set by a newer Hatchlock; install the latest version."));
+        } catch (IllegalArgumentException e) {
+            throw new VaultCorruptedException("The master slot of the vault is malformed", e);
+        }
+    }
 
     @Override
-    public synchronized void changeMaster(Secret currentMaster, Secret newMaster, KeyFile keyFile)
+    public synchronized void verifyReEntry(ReEntry reEntry) throws WrongMasterException, WrongKeyFileException {
+        requireUnlocked();
+        switch (Objects.requireNonNull(reEntry, "reEntry")) {
+            case ReEntry.Master master -> verifyMaster(master.passphrase(), master.keyFile());
+        }
+    }
+
+    /**
+     * The master (and key file) must open the vault's master slot, or in an older format its
+     * wrapped data key, to the data key held: one Argon2id run, compared in constant time.
+     */
+    private void verifyMaster(Secret master, KeyFile keyFile) throws WrongMasterException, WrongKeyFileException {
+        Objects.requireNonNull(master, "master");
+        Secret opened;
+        if (metadata.hasSlots()) {
+            Slot slot = masterSlotOf(slots);
+            SlotParams.Master params = masterParams(slot);
+            requireMatchingKeyFile(params, keyFile);
+            opened = openMasterSlot(master, keyFile, slot, params);
+        } else {
+            requireMatchingKeyFile(keyFile);
+            try (Secret kek = kdf.deriveKey(master, metadata.kekSalt(), metadata.kdf());
+                 Secret uk = SlotKeys.master(kek, requiresKeyFile() ? keyFile : null)) {
+                opened = openDataKey(uk, DATA_KEY_AAD, metadata.wrappedDataKey());
+            }
+        }
+        try (opened) {
+            if (!MessageDigest.isEqual(opened.bytes(), dataKey.bytes())) {
+                throw new WrongMasterException(); // another vault's slot, or tampering
+            }
+        }
+    }
+
+    @Override
+    public synchronized void setMaster(ReEntry reEntry, Secret newMaster, KeyFile newKeyFile)
             throws WrongMasterException, WrongKeyFileException {
         requireUnlocked();
-        Objects.requireNonNull(currentMaster, "currentMaster");
+        requireWritable();
         Objects.requireNonNull(newMaster, "newMaster");
+        ReEntry.Master entry = switch (Objects.requireNonNull(reEntry, "reEntry")) {
+            case ReEntry.Master master -> master;
+        };
+        Slot old = masterSlotOf(slots);
+        SlotParams.Master oldParams = masterParams(old);
+        boolean sameMaster = MasterPassphrase.same(entry.passphrase(), newMaster);
+        boolean sameKeyFile = oldParams.hasKeyFile()
+                ? newKeyFile != null && MessageDigest.isEqual(newKeyFile.id(), oldParams.keyFileId())
+                : newKeyFile == null;
         // Before any Argon2id run, on the canonical (NFC, UTF-8) encoding the KDF receives. Says
-        // nothing about the stored master: refused whether or not currentMaster is the right one.
-        if (MasterPassphrase.same(currentMaster, newMaster)) {
+        // nothing about the stored master: refused whether or not the re-entry is the right one.
+        if (sameMaster && sameKeyFile) {
             throw new SameMasterException();
         }
-        requireMaster(currentMaster);
-        if (requiresKeyFile()) {
-            requireMatchingKeyFile(keyFile);
-            requireKeyFileOpensDataKey(keyFile);
-        }
-        byte[] kekSalt = randomBytes(Token.SALT_LENGTH);
-        Secret newKek = kdf.deriveKey(newMaster, kekSalt, metadata.kdf());
-        boolean done = false;
+        requireMatchingKeyFile(oldParams, entry.keyFile());
+        Secret kek = kdf.deriveKey(entry.passphrase(), oldParams.kekSalt(), oldParams.kdf());
+        Secret newKek = null;
         try {
-            byte[] wrapped = wrap(newKek, requiresKeyFile() ? keyFile : null);
+            try (Secret sk = SlotKeys.master(kek, oldParams.hasKeyFile() ? entry.keyFile() : null);
+                 Secret opened = openDataKey(sk, old.aad(), old.wrapped())) {
+                if (!MessageDigest.isEqual(opened.bytes(), dataKey.bytes())) {
+                    throw new WrongMasterException();
+                }
+            }
+            byte[] salt;
+            KdfParameters parameters;
+            if (sameMaster && oldParams.kdf().equals(metadata.kdf())) {
+                // only the key file changes: KEK of this master and salt is the one just derived
+                salt = oldParams.kekSalt();
+                parameters = oldParams.kdf();
+                newKek = Secret.wrap(kek.bytes().clone());
+            } else {
+                salt = randomBytes(Token.SALT_LENGTH);
+                parameters = metadata.kdf();
+                newKek = kdf.deriveKey(newMaster, salt, parameters);
+            }
+            Slot replacement = newMasterSlot(newKek, salt, parameters, newKeyFile, dataKey, recordKey);
             Change change = new Change();
-            change.setHeader(metadata.withHeader(kekSalt, wrapped, metadata.keyFileId()));
+            change.removeSlot(old);
+            change.addSlot(replacement, new SlotMeta("", Instant.now(), null));
             change.commit();
-            Secret previous = keyEncryptionKey;
-            keyEncryptionKey = newKek;
-            previous.close();
-            done = true;
         } finally {
-            if (!done) {
-                newKek.close();
-            }
+            closeAll(kek, newKek);
         }
     }
 
-    @Override
-    public synchronized void enableKeyFile(KeyFile keyFile, Secret currentMaster) throws WrongMasterException {
-        requireUnlocked();
-        Objects.requireNonNull(keyFile, "keyFile");
-        requireMaster(currentMaster);
-        Change change = new Change();
-        change.setHeader(metadata.withHeader(metadata.kekSalt(), wrap(keyEncryptionKey, keyFile), keyFile.id()));
-        change.commit();
-    }
-
-    @Override
-    public synchronized void disableKeyFile(Secret currentMaster) throws WrongMasterException {
-        requireUnlocked();
-        if (!requiresKeyFile()) {
-            throw new NoKeyFileException();
-        }
-        requireMaster(currentMaster);
-        Change change = new Change();
-        change.setHeader(metadata.withHeader(metadata.kekSalt(), wrap(keyEncryptionKey, null), null));
-        change.commit();
-    }
-
-    /**
-     * The master must be the vault's: its KEK (one Argon2id run) is compared with ours in
-     * constant time. The master is not kept.
-     *
-     * @throws WrongMasterException if it is not
-     */
-    private void requireMaster(Secret master) throws WrongMasterException {
-        Objects.requireNonNull(master, "master");
-        try (Secret candidate = kdf.deriveKey(master, metadata.kekSalt(), metadata.kdf())) {
-            if (!MessageDigest.isEqual(candidate.bytes(), keyEncryptionKey.bytes())) {
-                throw new WrongMasterException();
-            }
-        }
-    }
-
-    /** DK sealed under the unlock key of {@code kek} and the optional key file. */
-    private byte[] wrap(Secret kek, KeyFile keyFile) {
-        try (Secret uk = keyFile == null ? copyOf(kek) : keyFile.unlockKey(kek)) {
-            return RecordCipher.seal(uk, DATA_KEY_AAD, dataKey.bytes(), random);
-        }
-    }
-
-    /**
-     * Opens the wrapped data key; the key file is used only if the vault has one.
-     *
-     * @throws WrongMasterException if it does not open (wrong master, or a key file that has the right id
-     *                              but does not open it, which only happens after tampering)
-     */
-    private Secret unwrapDataKey(Secret kek, KeyFile keyFile) throws WrongMasterException {
-        try (Secret uk = requiresKeyFile() ? keyFile.unlockKey(kek) : copyOf(kek)) {
-            byte[] plaintext = RecordCipher.open(uk, DATA_KEY_AAD, metadata.wrappedDataKey());
-            if (plaintext.length != DATA_KEY_LENGTH) {
-                wipe(plaintext);
-                throw new VaultCorruptedException("The wrapped data key is malformed");
-            }
-            return Secret.wrap(plaintext);
-        } catch (InvalidRecordException e) {
-            throw new WrongMasterException();
-        }
-    }
-
+    /** Before Argon2id: the key file given must be the vault's (its id), if the vault has one. */
     private void requireMatchingKeyFile(KeyFile keyFile) throws WrongKeyFileException {
-        if (!requiresKeyFile()) {
+        if (metadata.hasSlots()) {
+            Optional<SlotParams.Master> params = masterParamsOf(metadata.slots());
+            if (params.isPresent()) {
+                requireMatchingKeyFile(params.get(), keyFile);
+            }
+            return;
+        }
+        if (metadata.keyFileId() == null) {
             return; // ignored, as documented
         }
         if (keyFile == null) {
@@ -725,15 +1394,296 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         }
     }
 
-    /** The key file in use must really open the stored data key with the current KEK. */
-    private void requireKeyFileOpensDataKey(KeyFile keyFile) throws WrongKeyFileException {
-        try (Secret dk = unwrapDataKey(keyEncryptionKey, keyFile)) {
-            if (!MessageDigest.isEqual(dk.bytes(), dataKey.bytes())) {
-                throw new WrongKeyFileException();
-            }
-        } catch (WrongMasterException e) {
+    private static void requireMatchingKeyFile(SlotParams.Master params, KeyFile keyFile) throws WrongKeyFileException {
+        if (!params.hasKeyFile()) {
+            return; // ignored, as documented
+        }
+        if (keyFile == null) {
+            throw new KeyFileRequiredException();
+        }
+        if (!MessageDigest.isEqual(keyFile.id(), params.keyFileId())) {
             throw new WrongKeyFileException();
         }
+    }
+
+    // ------------------------------------------------------------------ recovery code
+
+    /** The recovery slot of a slot list; empty if there is none. */
+    private static Optional<Slot> recoverySlotOf(List<Slot> list) {
+        Slot found = null;
+        for (Slot slot : list) {
+            if (slot.kind() == SlotKind.RECOVERY.code()) {
+                if (found != null) {
+                    throw new VaultCorruptedException("The vault has more than one recovery slot");
+                }
+                found = slot;
+            }
+        }
+        return Optional.ofNullable(found);
+    }
+
+    private static SlotParams.Recovery recoveryParams(Slot slot) {
+        try {
+            return slot.decodedParams().map(SlotParams.Recovery.class::cast).orElseThrow(() -> new IllegalStateException(
+                    "The recovery code of this vault was set by a newer Hatchlock; install the latest version."));
+        } catch (IllegalArgumentException e) {
+            throw new VaultCorruptedException("The recovery slot of the vault is malformed", e);
+        }
+    }
+
+    /** The sequence number of the next recovery code: one more than the current one, 1 for the first. */
+    private long nextRecoverySequence(List<Slot> list) {
+        long current = recoverySlotOf(list).map(slot -> recoveryParams(slot).sequence()).orElse(0L);
+        if (current >= 0xFFFF_FFFFL) {
+            throw new IllegalStateException("The recovery code cannot be replaced any more (sequence number exhausted)");
+        }
+        return current + 1;
+    }
+
+    /**
+     * A new recovery slot for {@code dk}: SK_R = HKDF-Expand(Argon2id(the code's 32 raw bytes, a new
+     * salt, {@code parameters}), "…/vault/slot/recovery", 64); meta sealed under {@code rk}.
+     */
+    private Slot newRecoverySlot(RecoveryCode code, KdfParameters parameters, long sequence, Secret dk, Secret rk) {
+        byte[] id = randomBytes(Slot.ID_LENGTH);
+        SlotParams.Recovery params = new SlotParams.Recovery(randomBytes(Token.SALT_LENGTH), parameters, sequence);
+        byte[] encoded = params.encode();
+        byte[] wrapped;
+        try (Secret sk = SlotKeys.recovery(kdf, code.secret(), params)) {
+            wrapped = RecordCipher.seal(sk, Slot.aad(SlotKind.RECOVERY, id, encoded), dk.bytes(), random);
+        }
+        byte[] meta = RecordCipher.seal(rk, Slot.metaAad(id), new SlotMeta("", Instant.now(), null).encode(), random);
+        return new Slot(id, SlotKind.RECOVERY.code(), encoded, wrapped, meta);
+    }
+
+    /** Offers a new code for {@code purpose}, replacing any offered before; the caller gets its text. */
+    private RecoveryCodeOffer offer(Purpose purpose, long sequence) {
+        discardPendingCode();
+        RecoveryCode code = RecoveryCode.generate(random);
+        int first = 1 + random.nextInt(RecoveryCode.GROUPS);
+        int second;
+        do {
+            second = 1 + random.nextInt(RecoveryCode.GROUPS);
+        } while (second == first);
+        pendingCode = code;
+        pendingPurpose = purpose;
+        pendingFirstGroup = Math.min(first, second);
+        pendingSecondGroup = Math.max(first, second);
+        pendingSequence = sequence;
+        return new RecoveryCodeOffer(code.text(), pendingFirstGroup, pendingSecondGroup, sequence);
+    }
+
+    private void discardPendingCode() {
+        if (pendingCode != null) {
+            pendingCode.close();
+        }
+        pendingCode = null;
+        pendingPurpose = null;
+    }
+
+    /**
+     * The code offered for {@code purpose}, confirmed by {@code confirmation} (the two groups, compared
+     * as typed with the aliases); it stays offered until the caller commits or discards it.
+     */
+    private RecoveryCode confirmedCode(RecoveryConfirmation confirmation, Purpose... purposes) {
+        Objects.requireNonNull(confirmation, "confirmation");
+        if (pendingCode == null || !List.of(purposes).contains(pendingPurpose)) {
+            throw new RecoveryCodeExpiredException();
+        }
+        switch (confirmation) {
+            case RecoveryConfirmation.Printed printed -> {
+                if (pendingPurpose != Purpose.CREATE) {
+                    throw new IllegalArgumentException("Confirm the recovery code by typing two of its groups");
+                }
+            }
+            case RecoveryConfirmation.Groups groups -> {
+                boolean first = pendingCode.groupMatches(pendingFirstGroup, groups.first());
+                boolean second = pendingCode.groupMatches(pendingSecondGroup, groups.second());
+                if (!(first & second)) {
+                    List<Integer> wrong = new ArrayList<>();
+                    if (!first) {
+                        wrong.add(pendingFirstGroup);
+                    }
+                    if (!second) {
+                        wrong.add(pendingSecondGroup);
+                    }
+                    throw new RecoveryConfirmationException(wrong);
+                }
+            }
+        }
+        return pendingCode;
+    }
+
+    @Override
+    public synchronized RecoveryCodeOffer offerRecoveryCode(ReEntry reEntry) throws WrongMasterException, WrongKeyFileException {
+        requireKnownFormat();
+        switch (state()) {
+            case UNINITIALIZED -> {
+                if (locationReadOnly != null) {
+                    throw new VaultReadOnlyException(locationReadOnly);
+                }
+                return offer(Purpose.CREATE, 1);
+            }
+            case UNLOCKED -> {
+                requireWritable();
+                boolean due = recoveryCodeDue().isPresent();
+                if (reEntry != null) {
+                    verifyReEntry(reEntry);
+                } else if (!due) {
+                    throw new ReEntryRequiredException("A new recovery code replaces the current one: confirm it with your"
+                            + " master passphrase.");
+                } else if (unlockedAt == null || Instant.now().isAfter(unlockedAt.plus(MANDATORY_WITHOUT_REENTRY))) {
+                    throw new ReEntryRequiredException("The vault was unlocked a while ago: confirm with your master"
+                            + " passphrase to create its recovery code.");
+                }
+                return offer(due ? Purpose.MANDATORY : Purpose.REGENERATE, nextRecoverySequence(slots));
+            }
+            default -> throw new IllegalStateException("The vault is " + state().name().toLowerCase(java.util.Locale.ROOT));
+        }
+    }
+
+    @Override
+    public synchronized void commitRecoveryCode(RecoveryConfirmation confirmation) {
+        requireUnlocked();
+        requireWritable();
+        RecoveryCode code = confirmedCode(confirmation, Purpose.MANDATORY, Purpose.REGENERATE);
+        Purpose purpose = pendingPurpose;
+        Slot old = recoverySlotOf(slots).orElse(null);
+        Slot slot = newRecoverySlot(code, metadata.kdf(), pendingSequence, dataKey, recordKey);
+        Change change = new Change();
+        if (old != null) {
+            change.removeSlot(old);
+        }
+        change.addSlot(slot, new SlotMeta("", Instant.now(), null));
+        if (state.recoveryCodeRequiredSince().isPresent()) {
+            change.setState(state.recoveryCodeCommitted());
+        }
+        try {
+            change.commit();
+        } catch (VaultStorageException e) {
+            discardPendingCode(); // never stored: it opens nothing
+            String cause = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+            if (purpose == Purpose.MANDATORY) {
+                unlockReadOnly = recoveryCodeNotSaved(cause);
+                throw new RecoveryCodeNotSavedException("The recovery code could not be saved (" + cause + "). The code"
+                        + " shown was not stored and opens nothing. Destroy the sheet you just wrote; it does not open the"
+                        + " vault. The vault is open read-only for now;"
+                        + " unlock it again to create its recovery code.", e);
+            }
+            throw new RecoveryCodeNotSavedException("The new recovery code could not be saved (" + cause + "). The code"
+                    + " shown was not stored and opens nothing: destroy the sheet you just wrote. Your previous recovery"
+                    + " code stays valid.", e);
+        }
+        discardPendingCode();
+    }
+
+    private static ReadOnly recoveryCodeNotSaved(String cause) {
+        return new ReadOnly(ReadOnly.Reason.RECOVERY_CODE_NOT_SAVED, "The recovery code of this vault could not be saved ("
+                + cause + "), so it is open read-only for now. Lock it and unlock it again to create its recovery code.");
+    }
+
+    @Override
+    public synchronized RecoveryCodeOffer startRecovery(char[] code) throws WrongRecoveryCodeException {
+        requireKnownFormat();
+        Objects.requireNonNull(code, "code");
+        if (metadata == null) {
+            throw new IllegalStateException("The vault has not been created yet");
+        }
+        if (dataKey != null) {
+            throw new IllegalStateException("Lock the vault before you recover it");
+        }
+        Optional<ReadOnly> readOnly = readOnly();
+        if (readOnly.isPresent()) {
+            throw new VaultReadOnlyException(readOnly.get()); // the flow ends with a write
+        }
+        if (!metadata.hasSlots() || recoverySlotOf(metadata.slots()).isEmpty()) {
+            throw new NoRecoveryCodeException();
+        }
+        Secret dk = null;
+        Secret rk = null;
+        boolean done = false;
+        try (RecoveryCode typed = RecoveryCode.parse(code)) { // the checksum before any Argon2id run
+            Snapshot snapshot = repository.loadSnapshot();
+            Slot slot = recoverySlotOf(snapshot.slots()).orElseThrow(NoRecoveryCodeException::new);
+            SlotParams.Recovery params = recoveryParams(slot); // Argon2id parameters within bounds
+            try (Secret sk = SlotKeys.recovery(kdf, typed.secret(), params)) {
+                dk = openDataKey(sk, slot.aad(), slot.wrapped());
+            } catch (WrongMasterException e) {
+                throw new WrongRecoveryCodeException();
+            }
+            rk = recordKeyOf(dk);
+            Loaded loaded = loadSlots(rk, snapshot);
+            this.stored = snapshot.metadata();
+            this.metadata = snapshot.metadata();
+            install(dk, rk, loaded);
+            done = true;
+            recovering = true;
+            unlockReadOnly = slots.stream().allMatch(SqliteVault::understood) ? null : newerSlot();
+            if (unlockReadOnly != null) {
+                ReadOnly refused = unlockReadOnly;
+                lockVault();
+                throw new VaultReadOnlyException(refused);
+            }
+            return offer(Purpose.RECOVER, nextRecoverySequence(slots));
+        } finally {
+            if (!done) {
+                closeAll(dk, rk);
+            }
+        }
+    }
+
+    @Override
+    public synchronized void finishRecovery(Secret newMaster, KeyFile newKeyFile, RecoveryConfirmation confirmation) {
+        if (state() != State.RECOVERING) {
+            throw new IllegalStateException("The vault is not being recovered");
+        }
+        Objects.requireNonNull(newMaster, "newMaster");
+        RecoveryCode code = confirmedCode(confirmation, Purpose.RECOVER); // typed groups only; before any Argon2id run
+        byte[] salt = randomBytes(Token.SALT_LENGTH);
+        KdfParameters parameters = metadata.kdf();
+        try (Secret kek = kdf.deriveKey(newMaster, salt, parameters)) {
+            Slot master = newMasterSlot(kek, salt, parameters, newKeyFile, dataKey, recordKey);
+            Slot recovery = newRecoverySlot(code, parameters, pendingSequence, dataKey, recordKey);
+            Change change = new Change();
+            for (Slot slot : slots) {
+                if (slot.kind() == SlotKind.MASTER.code() || slot.kind() == SlotKind.RECOVERY.code()) {
+                    change.removeSlot(slot);
+                }
+            }
+            change.addSlot(master, new SlotMeta("", Instant.now(), null));
+            change.addSlot(recovery, new SlotMeta("", Instant.now(), null));
+            if (state.recoveryCodeRequiredSince().isPresent()) {
+                change.setState(state.recoveryCodeCommitted());
+            }
+            change.commit(); // one transaction; on failure nothing changed and the flow can be retried or abandoned
+        }
+        recovering = false;
+        discardPendingCode();
+    }
+
+    @Override
+    public synchronized Optional<Instant> recoveryCodeDue() {
+        if (state() != State.UNLOCKED || !metadata.hasSlots() || readOnly().isPresent()
+                || recoverySlotOf(slots).isPresent()) {
+            return Optional.empty();
+        }
+        // a vault without recovery slot always has the date (the slot policy); without it, the grace period is over
+        return Optional.of(state == null ? Instant.EPOCH : state.recoveryCodeRequiredSince().orElse(Instant.EPOCH));
+    }
+
+    @Override
+    public synchronized Optional<RecoveryCodeInfo> recoveryCode() {
+        if (state() != State.UNLOCKED || !metadata.hasSlots()) {
+            return Optional.empty();
+        }
+        return recoverySlotOf(slots).flatMap(slot -> {
+            try {
+                return slot.decodedParams().map(params -> new RecoveryCodeInfo(((SlotParams.Recovery) params).sequence(),
+                        slotMetas.get(slot.idHex()) == null ? null : slotMetas.get(slot.idHex()).created()));
+            } catch (IllegalArgumentException e) {
+                return Optional.empty();
+            }
+        });
     }
 
     // ------------------------------------------------------------------ entries
@@ -750,6 +1700,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     @Override
     public synchronized Entry add(EntryDraft draft, PasswordPolicy policy) {
         requireUnlocked();
+        requireWritable();
         Objects.requireNonNull(draft, "draft");
         Token token = newToken(Objects.requireNonNull(policy, "policy"));
         Change change = new Change();
@@ -761,6 +1712,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     @Override
     public synchronized Entry addStored(EntryDraft draft, char[] password) {
         requireUnlocked();
+        requireWritable();
         Objects.requireNonNull(draft, "draft");
         requireValidStoredPassword(password);
         Change change = new Change();
@@ -786,6 +1738,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     @Override
     public synchronized ImportOutcome importAll(List<ImportItem> items, DuplicateMode mode) {
         requireUnlocked();
+        requireWritable();
         Objects.requireNonNull(items, "items");
         Objects.requireNonNull(mode, "mode");
         for (int i = 0; i < items.size(); i++) { // everything is checked before anything is sealed or written
@@ -833,12 +1786,6 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         }
     }
 
-    @Override
-    public synchronized void verifyMaster(Secret master) throws WrongMasterException {
-        requireUnlocked();
-        requireMaster(master);
-    }
-
     /** Names the item by its 1-based position and source line; the message never contains a password. */
     private static IllegalArgumentException itemFailed(int index, ImportItem item, IllegalArgumentException cause) {
         String where = "Item " + (index + 1) + (item.line() > 0 ? " (line " + item.line() + ")" : "");
@@ -849,14 +1796,16 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     public synchronized Entry importToken(EntryDraft draft, Token token) {
         try {
             return importToken(draft, token, null);
-        } catch (WrongMasterException e) {
+        } catch (WrongMasterException | WrongKeyFileException e) {
             throw new IllegalStateException("unreachable without a master", e);
         }
     }
 
     @Override
-    public synchronized Entry importToken(EntryDraft draft, Token token, Secret master) throws WrongMasterException {
+    public synchronized Entry importToken(EntryDraft draft, Token token, ReEntry.Master reEntry)
+            throws WrongMasterException, WrongKeyFileException {
         requireUnlocked();
+        requireWritable();
         Objects.requireNonNull(draft, "draft");
         Objects.requireNonNull(token, "token");
         KeyId keyId = KeyId.of(token);
@@ -866,20 +1815,22 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             change.commit();
             return entry;
         }
-        if (master == null) {
+        requireNoSlotSalt(token);
+        if (reEntry == null) {
             throw new MasterRequiredException();
         }
         Set<KeyId> needed = new HashSet<>();
-        entries.values().forEach(entry -> needed.addAll(foreignKeys(entry)));
+        entries.values().forEach(entry -> needed.addAll(foreignKeys(entry, metadata)));
         needed.retainAll(keyringIds);
         if (needed.size() >= Keyring.MAX_IMPORTED_KEYS) {
             throw new IllegalStateException(Keyring.fullMessage());
         }
-        requireMaster(master);
+        // a mistyped master must not put a wrong key into the vault: the master slot confirms it first
+        verifyMaster(reEntry.passphrase(), reEntry.keyFile());
         byte[] opened = Keyring.open(recordKey, keyringRecord);
         byte[] keys = null;
         byte[] extended = null;
-        try (Secret key = kdf.deriveKey(master, token.salt(), token.kdf())) {
+        try (Secret key = kdf.deriveKey(reEntry.passphrase(), token.salt(), token.kdf())) {
             keys = Keyring.retain(opened, needed); // keys nobody needs any more make room
             extended = Keyring.append(keys, keyId, key);
             Set<KeyId> ids = new HashSet<>(needed);
@@ -896,6 +1847,34 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         }
     }
 
+    /**
+     * A token whose salt and parameters are those of a slot's Argon2id (the master slot's kek salt,
+     * a recovery slot's salt) would make the import derive that slot's key from the master and store
+     * it in the keyring, where it no longer depends on the master: refused (a crafted token; real
+     * tokens have random salts of their own).
+     */
+    private void requireNoSlotSalt(Token token) {
+        for (Slot slot : slots) {
+            Optional<SlotParams> params;
+            try {
+                params = slot.decodedParams();
+            } catch (IllegalArgumentException e) {
+                continue;
+            }
+            boolean clash = switch (params.orElse(null)) {
+                case SlotParams.Master master -> Arrays.equals(master.kekSalt(), token.salt());
+                case SlotParams.Recovery recovery -> Arrays.equals(recovery.salt(), token.salt());
+                case null, default -> false;
+            };
+            if (clash) {
+                throw new IllegalArgumentException("This token cannot be imported: its salt is one of the vault's own keys.");
+            }
+        }
+        if (!metadata.hasSlots() && metadata.kekSalt() != null && Arrays.equals(metadata.kekSalt(), token.salt())) {
+            throw new IllegalArgumentException("This token cannot be imported: its salt is one of the vault's own keys.");
+        }
+    }
+
     /** Fails early with a clear message instead of an OutOfMemoryError in the middle of Argon2id. */
     private static void requireHeapFor(KdfParameters parameters) {
         long required = parameters.requiredHeapBytes();
@@ -908,6 +1887,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     @Override
     public synchronized Entry update(UUID id, EntryDraft draft) {
         requireUnlocked();
+        requireWritable();
         Objects.requireNonNull(draft, "draft");
         StoredEntry old = existing(id);
         Entry entry = old.entry();
@@ -921,6 +1901,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     @Override
     public synchronized Entry rotate(UUID id, PasswordPolicy policy) {
         requireUnlocked();
+        requireWritable();
         Objects.requireNonNull(policy, "policy");
         StoredEntry old = existing(id);
         Change change = new Change();
@@ -932,6 +1913,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     @Override
     public synchronized Entry setStoredPassword(UUID id, char[] password) {
         requireUnlocked();
+        requireWritable();
         StoredEntry old = existing(id);
         if (old.entry().kind() != Entry.Kind.STORED) {
             throw new IllegalStateException("Only a stored password can be replaced; use rotate for a generated one");
@@ -947,6 +1929,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     @Override
     public synchronized void delete(UUID id) {
         requireUnlocked();
+        requireWritable();
         StoredEntry old = existing(id);
         Change change = new Change();
         change.deleteEntry(old);
@@ -1030,10 +2013,10 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     // ------------------------------------------------------------------ keyring
 
     /** Keys of imported tokens the entry needs: its current and previous tokens that are not the vault's own. */
-    private Set<KeyId> foreignKeys(StoredEntry entry) {
+    private static Set<KeyId> foreignKeys(StoredEntry entry, Metadata vault) {
         Set<KeyId> ids = new HashSet<>();
         for (Token token : tokensOf(entry.entry())) {
-            if (!isOwn(token, metadata)) {
+            if (!isOwn(token, vault)) {
                 ids.add(KeyId.of(token));
             }
         }
@@ -1073,7 +2056,13 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         private final Set<UUID> removedSecrets = new HashSet<>();
         private byte[] newKeyring;
         private Set<KeyId> newKeyringIds;
-        private Metadata newMetadata;
+        private final List<Slot> addedSlots = new ArrayList<>();
+        private final Map<String, SlotMeta> addedMetas = new HashMap<>();
+        private final Set<String> removedSlots = new HashSet<>();
+        private VaultState newState;
+        private byte[] newStateRecord;
+        /** tests only ({@link #addRawSlotForTest}) */
+        private boolean skipPolicy;
 
         Entry insertGenerated(EntryDraft draft, Token token) {
             Instant now = Instant.now();
@@ -1164,14 +2153,44 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             newKeyringIds = ids;
         }
 
-        void setHeader(Metadata header) {
-            write.header = header;
-            next = next.withHeader(header.headerDigest());
-            newMetadata = header;
+        void addSlot(Slot slot, SlotMeta meta) {
+            write.insertedSlots.add(slot);
+            next = next.withSlot(slot);
+            addedSlots.add(slot);
+            addedMetas.put(slot.idHex(), meta);
+        }
+
+        void removeSlot(Slot slot) {
+            write.deletedSlots.add(slot.id());
+            next = next.withoutSlot(slot.idHex());
+            removedSlots.add(slot.idHex());
+        }
+
+        /** Rewrites the state record; keys this version does not know stay as they are ({@link VaultState}). */
+        void setState(VaultState value) {
+            newState = value;
+            newStateRecord = RecordCipher.seal(recordKey, VaultState.AAD, value.encode(), random);
+            write.state = newStateRecord;
+            next = next.withState(newStateRecord);
         }
 
         void commit() {
+            requireWritable();
             pruneKeyring();
+            List<Slot> nextSlots = slots;
+            if (!addedSlots.isEmpty() || !removedSlots.isEmpty()) {
+                nextSlots = new ArrayList<>();
+                for (Slot slot : slots) {
+                    if (!removedSlots.contains(slot.idHex())) {
+                        nextSlots.add(slot);
+                    }
+                }
+                nextSlots.addAll(addedSlots);
+                VaultState effective = newState != null ? newState : state;
+                if (!skipPolicy) {
+                    SlotPolicy.check(nextSlots, effective.recoveryCodeRequiredSince().isPresent());
+                }
+            }
             Manifest committed = next.next();
             write.manifest = sealManifest(recordKey, committed);
             repository.apply(write);
@@ -1185,8 +2204,18 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 keyringIds.clear();
                 keyringIds.addAll(newKeyringIds);
             }
-            if (newMetadata != null) {
-                metadata = newMetadata;
+            if (nextSlots != slots) {
+                List<Slot> copy = List.copyOf(nextSlots);
+                slots.clear();
+                slots.addAll(copy);
+                removedSlots.forEach(slotMetas::remove);
+                slotMetas.putAll(addedMetas);
+                stored = stored.withSlots(copy);
+                metadata = stored;
+            }
+            if (newState != null) {
+                state = newState;
+                stateRecord = newStateRecord;
             }
             manifest = committed;
         }
@@ -1197,10 +2226,10 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             Set<KeyId> needed = new HashSet<>();
             for (Map.Entry<UUID, StoredEntry> entry : entries.entrySet()) {
                 if (!removedEntries.contains(entry.getKey()) && !putEntries.containsKey(entry.getKey())) {
-                    needed.addAll(foreignKeys(entry.getValue()));
+                    needed.addAll(foreignKeys(entry.getValue(), metadata));
                 }
             }
-            putEntries.values().forEach(entry -> needed.addAll(foreignKeys(entry)));
+            putEntries.values().forEach(entry -> needed.addAll(foreignKeys(entry, metadata)));
             if (needed.containsAll(current)) {
                 return;
             }
@@ -1218,6 +2247,19 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         }
     }
 
+    /**
+     * @throws VaultReadOnlyException if the vault is read-only
+     */
+    private void requireWritable() {
+        Optional<ReadOnly> readOnly = readOnly();
+        if (readOnly.isPresent()) {
+            throw new VaultReadOnlyException(readOnly.get());
+        }
+        if (stored == null || !stored.hasSlots() || !metadata.hasSlots()) {
+            throw new VaultReadOnlyException(notInteractive(stored == null ? 0 : stored.version()));
+        }
+    }
+
     // ------------------------------------------------------------------ test hooks
 
     /** Test hook: the write generation of the manifest, -1 while not unlocked. */
@@ -1225,15 +2267,88 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         return manifest == null ? -1 : manifest.generation();
     }
 
-    /** Test hook: all keys currently held (KEK, DK, RK); the master is never kept. */
+    /** Test hook: all keys currently held (DK, RK); the master and the key encryption key are never kept. */
     synchronized List<Secret> secretsForTest() {
         List<Secret> secrets = new ArrayList<>();
-        for (Secret secret : new Secret[] {keyEncryptionKey, dataKey, recordKey}) {
+        for (Secret secret : new Secret[] {dataKey, recordKey}) {
             if (secret != null) {
                 secrets.add(secret);
             }
         }
         return secrets;
+    }
+
+    /**
+     * Test hook: runs inside the migration transactions right before their commit (fault
+     * injection), with the format they write: 5 (from 2 to 4) or 6.
+     */
+    synchronized void beforeMigrationCommitForTest(java.util.function.IntConsumer hook) {
+        repository.beforeMigrationCommitForTest(hook);
+    }
+
+    /** Test hook: the verified state record's content while unlocked (format 6). */
+    synchronized VaultState stateForTest() {
+        return state;
+    }
+
+    /** Test hook: rewrites the state record through the ordinary write path (concept 15.7, rule 3). */
+    synchronized void rewriteStateForTest(VaultState next) {
+        requireUnlocked();
+        Change change = new Change();
+        change.setState(next);
+        change.commit();
+    }
+
+    /**
+     * Test hook: adds a slot as a later version could write it, through the ordinary write path
+     * (manifest included) but without the slot policy, which refuses kinds this version does not know.
+     */
+    synchronized Slot addRawSlotForTest(byte[] id, int kind, byte[] params, byte[] wrapped) {
+        requireUnlocked();
+        SlotMeta meta = new SlotMeta("from a later version", null, null);
+        Slot slot = new Slot(id, kind, params, wrapped, RecordCipher.seal(recordKey, Slot.metaAad(id), meta.encode(), random));
+        Change change = new Change();
+        change.addSlot(slot, new SlotMeta("", null, null));
+        change.skipPolicy = true;
+        change.commit();
+        return slot;
+    }
+
+    /**
+     * Test hook: a slot of {@code kind} with these parameters that wraps nothing usable (its wrap is
+     * sealed under a random key) and a meta record under this vault's record key.
+     */
+    synchronized Slot slotForTest(SlotKind kind, byte[] params) {
+        requireUnlocked();
+        byte[] id = randomBytes(Slot.ID_LENGTH);
+        byte[] wrapped;
+        try (Secret key = Secret.wrap(randomBytes(DATA_KEY_LENGTH))) {
+            wrapped = RecordCipher.seal(key, Slot.aad(kind, id, params), randomBytes(DATA_KEY_LENGTH), random);
+        }
+        byte[] meta = RecordCipher.seal(recordKey, Slot.metaAad(id), new SlotMeta("test", Instant.now(), null).encode(), random);
+        return new Slot(id, kind.code(), params, wrapped, meta);
+    }
+
+    /** Test hook: removes and adds slots in one transaction through the ordinary write path, with the slot policy. */
+    synchronized void changeSlotsForTest(List<Slot> removed, List<Slot> added) {
+        requireUnlocked();
+        Change change = new Change();
+        removed.forEach(change::removeSlot);
+        for (Slot slot : added) {
+            change.addSlot(slot, SlotMeta.parse(openRecord(recordKey, slot.metaAad(), slot.meta(), "The slot meta")));
+        }
+        change.commit();
+    }
+
+    /** Test hook: pretends the last unlock happened at {@code when}. */
+    synchronized void unlockedAtForTest(Instant when) {
+        requireUnlocked();
+        unlockedAt = when;
+    }
+
+    /** Test hook: the verified slots while unlocked. */
+    synchronized List<Slot> slotsForTest() {
+        return List.copyOf(slots);
     }
 
     // ------------------------------------------------------------------ helpers
@@ -1296,9 +2411,9 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     }
 
     private void requireUnlocked() {
-        State state = state();
-        if (state != State.UNLOCKED) {
-            throw new IllegalStateException("The vault is " + state.name().toLowerCase());
+        State current = state();
+        if (current != State.UNLOCKED) {
+            throw new IllegalStateException("The vault is " + current.name().toLowerCase());
         }
     }
 

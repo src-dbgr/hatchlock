@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   api,
   ApiError,
-  hasReason,
   isFatal,
+  isReadOnlyRefusal,
   kindForStatus,
   needsMasterForImport,
   setSessionToken,
@@ -63,17 +63,49 @@ describe("api client", () => {
     expect((init.body as Uint8Array).every((b) => b === 0)).toBe(true); // wiped after sending
   });
 
-  it("sends a zero-length key file prefix without a key file", async () => {
-    let sent: number[] = [];
+  it("creates a vault with a secret frame: key file (empty: none), master and the two groups of the recovery code", async () => {
+    let sent = new Uint8Array(0);
+    let body: Uint8Array | null = null;
     vi.stubGlobal(
       "fetch",
       vi.fn(async (_url: string, init: RequestInit) => {
-        sent = [...(init.body as Uint8Array)];
+        body = init.body as Uint8Array;
+        sent = body.slice();
         return new Response(null, { status: 204 });
       }),
     );
-    await api.createVault("abc");
-    expect(sent).toEqual([0, 0, 0x61, 0x62, 0x63]);
+    await api.createVault("abc", null, ["AB12C", "xyz9o"]);
+    const fields = parseSecretFrame(sent, 4).map((f) => new TextDecoder().decode(f));
+    expect(fields).toEqual(["", "abc", "AB12C", "xyz9o"]);
+    expect(body!.every((b) => b === 0)).toBe(true); // wiped after sending
+  });
+
+  it("reads an offered recovery code with its groups and number, and refuses anything else", async () => {
+    const code = "spmr1:B5KBH-M7QDP-G6JRH-9FCHG-1W9CW-9YAHQ-B0VJP-MKAF9-5ZGNB-4RNDK-S6QB1";
+    const offer = (headers: Record<string, string>, text = code) => () =>
+      new Response(text, { status: 200, headers: { "Content-Type": "text/plain; charset=utf-8", ...headers } });
+    vi.stubGlobal("fetch", vi.fn(async () => offer({ "X-Recovery-Groups": "3,9", "X-Recovery-Sequence": "2" })()));
+    expect(await api.newRecoveryCode(null)).toEqual({ code, groups: [3, 9], sequence: 2 });
+    for (const [groups, text] of [["9,3", code], ["0,3", code], ["3,12", code], ["3", code], ["3,9", "not a code"]] as const) {
+      vi.stubGlobal("fetch", vi.fn(async () => offer({ "X-Recovery-Groups": groups, "X-Recovery-Sequence": "2" }, text)()));
+      await expect(api.newRecoveryCode(null)).rejects.toBeInstanceOf(ApiError);
+    }
+  });
+
+  it("sends the recovery code, the new master slot spec and the groups as secret frames", async () => {
+    const bodies: Uint8Array[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init: RequestInit) => {
+        bodies.push((init.body as Uint8Array).slice());
+        return new Response(null, { status: 204 });
+      }),
+    );
+    await api.recoverFinish({ kind: "none" }, "new master!", ["AAAAA", "BBBBB"]);
+    await api.commitRecoveryCode(["CCCCC", "DDDDD"]);
+    const text = (f: Uint8Array) => new TextDecoder().decode(f);
+    expect(parseSecretFrame(bodies[0]!, 5).map(text)).toEqual(["\u0000", "", "new master!", "AAAAA", "BBBBB"]);
+    expect(parseSecretFrame(bodies[1]!, 2).map(text)).toEqual(["CCCCC", "DDDDD"]);
   });
 
   it("reads the error reason and maps unlock failures", async () => {
@@ -90,7 +122,7 @@ describe("api client", () => {
     expect(UNLOCK_FAILURE_MESSAGES.wrongMaster).toBe("Wrong master passphrase");
   });
 
-  it("puts key file and master as a secret frame and wipes the frame", async () => {
+  it("puts a new master slot with PUT /api/vault/master (re-entry, key file choice, key text, new master) and wipes the frame", async () => {
     let sent: Uint8Array | null = null;
     let frame: Uint8Array | null = null;
     const fetch = vi.fn(async (_url: string, init: RequestInit) => {
@@ -99,30 +131,65 @@ describe("api client", () => {
       return new Response(null, { status: 204 });
     });
     vi.stubGlobal("fetch", fetch);
-    await api.setKeyFile(new TextEncoder().encode("spmk1:abc"), "master pass");
+    const current = new TextEncoder().encode("spmk1:old");
+    const next = new TextEncoder().encode("spmk1:new");
+    await api.setMaster({ master: "master pass", keyFile: current }, { kind: "file", bytes: next }, "master pass");
     const [url, init] = fetch.mock.calls[0]!;
-    expect(url).toBe("/api/vault/keyfile");
+    expect(url).toBe("/api/vault/master");
     expect(init.method).toBe("PUT");
     expect(new Headers(init.headers).get("Content-Type")).toBe("application/octet-stream");
-    const [key, master] = parseSecretFrame(sent!, 2).map((f) => new TextDecoder().decode(f));
-    expect(key).toBe("spmk1:abc");
-    expect(master).toBe("master pass");
+    const fields = parseSecretFrame(sent!, 6);
+    expect([...fields[0]!]).toEqual([1]);
+    expect(new TextDecoder().decode(fields[1])).toBe("spmk1:old");
+    expect(new TextDecoder().decode(fields[2])).toBe("master pass");
+    expect([...fields[3]!]).toEqual([1]);
+    expect(new TextDecoder().decode(fields[4])).toBe("spmk1:new");
+    expect(new TextDecoder().decode(fields[5])).toBe("master pass");
     expect(frame!.every((b) => b === 0)).toBe(true);
+    // the caller owns (and zeroes) the key file bytes
+    expect(new TextDecoder().decode(current)).toBe("spmk1:old");
   });
 
-  it("removes the key file with the master as a one-field frame", async () => {
-    let sent: Uint8Array | null = null;
+  it("names the key file choice explicitly: 0 none, 2 the preloaded one, with an empty key text", async () => {
+    const frames: Uint8Array[] = [];
     vi.stubGlobal(
       "fetch",
       vi.fn(async (_url: string, init: RequestInit) => {
-        expect(init.method).toBe("DELETE");
-        sent = (init.body as Uint8Array).slice();
-        return jsonResponse(409, { error: "no key file", reason: "NO_KEY_FILE" });
+        frames.push((init.body as Uint8Array).slice());
+        return new Response(null, { status: 204 });
       }),
     );
-    const err = await api.removeKeyFile("pw").catch((e: unknown) => e);
-    expect(hasReason(err, "NO_KEY_FILE")).toBe(true);
-    expect(new TextDecoder().decode(parseSecretFrame(sent!, 1)[0])).toBe("pw");
+    await api.setMaster({ master: "old", keyFile: null }, { kind: "none" }, "new one");
+    await api.setMaster({ master: "old", keyFile: null }, { kind: "preloaded" }, "new one");
+    const [none, preloaded] = frames.map((f) => parseSecretFrame(f, 6));
+    expect(none!.map((f) => f.length).slice(0, 5)).toEqual([1, 0, 3, 1, 0]);
+    expect([...none![3]!]).toEqual([0]);
+    expect([...preloaded![3]!]).toEqual([2]);
+    expect(preloaded![4]!.length).toBe(0);
+  });
+
+  it("maps 409 VAULT_READ_ONLY to a read-only refusal with the server's message", async () => {
+    mockFetch(jsonResponse(409, { error: "The vault folder cannot be written.", reason: "VAULT_READ_ONLY" }));
+    const err = await api.updateEntry("1", { site: "s", url: "", username: "", notes: "" }).catch((e: unknown) => e);
+    expect(isReadOnlyRefusal(err)).toBe(true);
+    expect((err as ApiError).message).toBe("The vault folder cannot be written.");
+    expect(isReadOnlyRefusal(new ApiError(409, "x", "VAULT_EXISTS"))).toBe(false);
+  });
+
+  it("retries the format update with POST /api/vault/update (re-entry, folder) and returns the state", async () => {
+    let sent = new Uint8Array(0);
+    const fetch = vi.fn(async (_url: string, init: RequestInit) => {
+      sent = new Uint8Array(init.body as Uint8Array);
+      return jsonResponse(200, { state: "UNLOCKED", format: 6, readOnly: null });
+    });
+    vi.stubGlobal("fetch", fetch);
+    const state = await api.updateFormat({ master: "pw", keyFile: null }, "/media/usb");
+    expect(fetch.mock.calls[0]![0]).toBe("/api/vault/update");
+    expect(fetch.mock.calls[0]![1].method).toBe("POST");
+    const fields = parseSecretFrame(sent, 4);
+    expect([...fields[0]!]).toEqual([1]);
+    expect(fields.slice(1).map((f) => new TextDecoder().decode(f))).toEqual(["", "pw", "/media/usb"]);
+    expect(state.format).toBe(6);
   });
 
   it("pings with POST /api/ping", async () => {
@@ -240,7 +307,7 @@ describe("api client", () => {
     expect(sent).toEqual([0xc3, 0xbc, 0x31]);
   });
 
-  it("repeats a token import with the master as a secret frame", async () => {
+  it("repeats a token import with a re-entry as a secret frame (JSON, kind, key file, master)", async () => {
     let sent = new Uint8Array(0);
     const fetch = vi.fn(async (_url: string, init: RequestInit) => {
       sent = new Uint8Array(init.body as Uint8Array);
@@ -248,28 +315,31 @@ describe("api client", () => {
     });
     vi.stubGlobal("fetch", fetch);
     const entry = { site: "s", url: "", username: "", notes: "", token: "spm1:abc" };
-    await api.importEntryWithMaster(entry, "master pass");
+    await api.importEntryWithMaster(entry, { master: "master pass", keyFile: new TextEncoder().encode("spmk1:k") });
     expect(fetch.mock.calls[0]![0]).toBe("/api/entries/import-with-master");
-    const [json, master] = parseSecretFrame(sent, 2);
+    const [json, kind, key, master] = parseSecretFrame(sent, 4);
     expect(JSON.parse(new TextDecoder().decode(json))).toEqual(entry);
+    expect([...kind!]).toEqual([1]);
+    expect(new TextDecoder().decode(key)).toBe("spmk1:k");
     expect(new TextDecoder().decode(master)).toBe("master pass");
   });
 
-  it("sends the master change frame: key file, current, new", async () => {
-    let sent = new Uint8Array(0);
+  it("sends the export frames with a re-entry: age = re-entry + export passphrase, csv = re-entry", async () => {
+    const frames: { url: string; body: Uint8Array }[] = [];
     vi.stubGlobal(
       "fetch",
-      vi.fn(async (_url: string, init: RequestInit) => {
-        sent = new Uint8Array(init.body as Uint8Array);
-        return new Response(null, { status: 204 });
+      vi.fn(async (url: string, init: RequestInit) => {
+        frames.push({ url, body: new Uint8Array(init.body as Uint8Array) });
+        return new Response("x", { status: 200, headers: { "X-Export-Entries": "1" } });
       }),
     );
-    const key = new TextEncoder().encode("spmk1:k");
-    await api.changeMaster(key, "old", "new one");
-    const [k, cur, next] = parseSecretFrame(sent, 3).map((b) => new TextDecoder().decode(b));
-    expect([k, cur, next]).toEqual(["spmk1:k", "old", "new one"]);
-    await api.changeMaster(null, "old", "new one");
-    expect([...sent.subarray(0, 4)]).toEqual([0, 0, 0, 0]);
+    await api.exportEncrypted({ master: "pw", keyFile: null }, "export pass");
+    await api.exportPlain({ master: "pw", keyFile: null });
+    expect(frames.map((f) => f.url)).toEqual(["/api/export/age", "/api/export/csv"]);
+    const age = parseSecretFrame(frames[0]!.body, 4);
+    expect([...age[0]!]).toEqual([1]);
+    expect(age.slice(1).map((f) => new TextDecoder().decode(f))).toEqual(["", "pw", "export pass"]);
+    expect(parseSecretFrame(frames[1]!.body, 3).slice(1).map((f) => new TextDecoder().decode(f))).toEqual(["", "pw"]);
   });
 
   it("posts the CSV for preview and import without zeroing it in between", async () => {

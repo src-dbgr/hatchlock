@@ -144,6 +144,15 @@ final class Http {
         sendJson(exchange, status, Map.of("error", message, "reason", reason));
     }
 
+    /** Error with a reason and further fields, e.g. the group of a typo in a recovery code. */
+    static void sendError(HttpExchange exchange, int status, String message, String reason, Map<String, Object> fields)
+            throws IOException {
+        Map<String, Object> body = new java.util.LinkedHashMap<>(fields);
+        body.put("error", message);
+        body.put("reason", reason);
+        sendJson(exchange, status, body);
+    }
+
     static void sendNoContent(HttpExchange exchange) throws IOException {
         endRequestBody(exchange);
         securityHeaders(exchange.getResponseHeaders());
