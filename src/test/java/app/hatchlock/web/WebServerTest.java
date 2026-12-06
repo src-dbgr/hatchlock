@@ -29,6 +29,13 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
 
 class WebServerTest {
+    /**
+     * The real memory budget probe reads the heap of the test JVM, which other suites (1 GiB
+     * Argon2id runs) leave full until the next collection; a server stopped by it would answer
+     * 503. Only the budget test itself uses a probe, its own.
+     */
+    private static final java.util.function.BooleanSupplier NO_BUDGET = () -> false;
+
 
     private static final String MASTER = "a long master passphrase";
 
@@ -41,7 +48,7 @@ class WebServerTest {
     @BeforeEach
     void start() throws IOException {
         vault = new InMemoryVault();
-        server = WebServer.start(vault, new SecureRandom(), 600, "/web-test");
+        server = WebServer.start(vault, new SecureRandom(), 600, "/web-test", null, NO_BUDGET);
         base = "http://127.0.0.1:" + server.port();
         token = server.launchUrl().substring(server.launchUrl().indexOf("#token=") + "#token=".length());
     }
@@ -320,7 +327,7 @@ class WebServerTest {
             keyFile.write(keyPath);
         }
         server.close();
-        server = WebServer.start(vault, new SecureRandom(), 600, "/web-test", keyPath);
+        server = WebServer.start(vault, new SecureRandom(), 600, "/web-test", keyPath, NO_BUDGET);
         base = "http://127.0.0.1:" + server.port();
         token = server.launchUrl().substring(server.launchUrl().indexOf("#token=") + 7);
 
@@ -340,7 +347,7 @@ class WebServerTest {
         server.close();
         try (app.hatchlock.vault.SwitchableVault vaults = new app.hatchlock.vault.SwitchableVault(
                 new app.hatchlock.vault.VaultDirectory(dir), "vault", new app.hatchlock.FastTestKdf(), new SecureRandom())) {
-            server = WebServer.start(vaults, new SecureRandom(), 600, "/web-test");
+            server = WebServer.start(vaults, new SecureRandom(), 600, "/web-test", null, NO_BUDGET);
             base = "http://127.0.0.1:" + server.port();
             token = server.launchUrl().substring(server.launchUrl().indexOf("#token=") + 7);
 
@@ -389,7 +396,7 @@ class WebServerTest {
         server.close();
         realVaults = new app.hatchlock.vault.SwitchableVault(new app.hatchlock.vault.VaultDirectory(dir), "vault",
                 new app.hatchlock.FastTestKdf(), new SecureRandom());
-        server = WebServer.start(realVaults, new SecureRandom(), 600, "/web-test", preloadedKeyFile);
+        server = WebServer.start(realVaults, new SecureRandom(), 600, "/web-test", preloadedKeyFile, NO_BUDGET);
         base = "http://127.0.0.1:" + server.port();
         token = server.launchUrl().substring(server.launchUrl().indexOf("#token=") + 7);
         return realVaults;
