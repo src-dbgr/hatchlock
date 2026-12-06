@@ -247,8 +247,10 @@ with a key that never leaves the device:
 ```
 device key = 32 random bytes (Randomness.drbg()), created by the native app at
              enrollment and kept only in the platform keychain of that device
-             (not synchronised; protected by the device's passcode or biometry,
-             with the Secure Enclave where the platform offers it)
+             (device-only: never synchronised and never in a device backup, the
+             "this device only" keychain classes; protected by the device's
+             passcode or biometry, with the Secure Enclave where the platform
+             offers it)
 SK_D       = HKDF-Expand(HKDF-Extract(salt = slot id, IKM = device key),
                          "…/v1/vault/slot/device", 64)
 ```
@@ -265,10 +267,14 @@ SK_D       = HKDF-Expand(HKDF-Extract(salt = slot id, IKM = device key),
   with the new `DK`, as passkeys are touched again.
 * **Not a replacement for the recovery code** (5.1): it lives on one device and
   is lost with it.
+* **Never a re-entry** (5.3): a device slot unlocks for daily use only. Adding
+  or removing a device slot, every other change of the slot set, export and
+  re-key need a re-entry with the master or a passkey. Otherwise "the device +
+  its passcode" would be enough to add a passkey of one's own or to change the
+  master, the takeover 5.3 warns about.
 * *To be refined by the native-app work:* how the keychain item is protected
   (Secure Enclave key wrapping the device key versus a keychain item with an
-  access-control flag), what the app shows as the label, whether a device slot
-  may serve as re-entry inside its own app, and how the app proves to the
+  access-control flag), what the app shows as the label, and how the app proves to the
   desktop which slot is its own. The construction of `SK_D` and the parameter
   encoding of 4.2 are fixed with format 6 (15.7, rule 1), with known-answer
   vectors like the other slots.
@@ -477,7 +483,8 @@ session**, as the master re-entry for export and key file changes does today
   keeps it only for the one request and overwrites the `ArrayBuffer`.
 * **Sensitive:** export (both kinds), every change of the slot set (set, change,
   remove master; key file on, off, replace; add or remove a passkey; regenerate
-  the recovery code), re-key. Operations that write a master slot need the new
+  the recovery code; add or remove a device slot), re-key. A device slot is
+  never a re-entry (3.5). Operations that write a master slot need the new
   master typed anyway (3.1); the re-entry can be a passkey (for a forgotten
   master) or the current master.
   **Not sensitive** (as today): showing or copying a single password, editing,

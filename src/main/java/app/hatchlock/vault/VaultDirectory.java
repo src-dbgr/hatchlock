@@ -421,7 +421,7 @@ public final class VaultDirectory {
     private static void commitWithoutReplacing(Path temporary, Path target, String name) throws IOException {
         try {
             Files.createLink(target, temporary);
-            Files.delete(temporary);
+            deleteQuietly(temporary); // the vault is in place; a left-over temporary name is removed in finally
             return;
         } catch (FileAlreadyExistsException e) {
             throw new VaultExistsException(name);
