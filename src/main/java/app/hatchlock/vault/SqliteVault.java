@@ -1647,6 +1647,8 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         private final Set<String> removedSlots = new HashSet<>();
         private VaultState newState;
         private byte[] newStateRecord;
+        /** tests only ({@link #addRawSlotForTest}) */
+        private boolean skipPolicy;
 
         Entry insertGenerated(EntryDraft draft, Token token) {
             Instant now = Instant.now();
@@ -1771,7 +1773,9 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 }
                 nextSlots.addAll(addedSlots);
                 VaultState effective = newState != null ? newState : state;
-                SlotPolicy.check(nextSlots, effective.recoveryCodeRequiredSince().isPresent());
+                if (!skipPolicy) {
+                    SlotPolicy.check(nextSlots, effective.recoveryCodeRequiredSince().isPresent());
+                }
             }
             Manifest committed = next.next();
             write.manifest = sealManifest(recordKey, committed);
@@ -1879,6 +1883,21 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         Change change = new Change();
         change.setState(next);
         change.commit();
+    }
+
+    /**
+     * Test hook: adds a slot as a later version could write it, through the ordinary write path
+     * (manifest included) but without the slot policy, which refuses kinds this version does not know.
+     */
+    synchronized Slot addRawSlotForTest(byte[] id, int kind, byte[] params, byte[] wrapped) {
+        requireUnlocked();
+        SlotMeta meta = new SlotMeta("from a later version", null, null);
+        Slot slot = new Slot(id, kind, params, wrapped, RecordCipher.seal(recordKey, Slot.metaAad(id), meta.encode(), random));
+        Change change = new Change();
+        change.addSlot(slot, new SlotMeta("", null, null));
+        change.skipPolicy = true;
+        change.commit();
+        return slot;
     }
 
     /** Test hook: the verified slots while unlocked. */

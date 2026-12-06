@@ -414,6 +414,85 @@ class WebServerTest {
     private static final String FIELDS = "{\"site\":\"shop.example\",\"url\":\"https://shop.example\",\"username\":\"alice\",\"notes\":\"\"}";
 
     @Test
+    void aFormat5VaultIsUpdatedOnTheUnlockAndTheAppIsToldOnce(@org.junit.jupiter.api.io.TempDir Path dir) throws Exception {
+        app.hatchlock.vault.NewerFormats.format5(dir.resolve("vault.db"), new app.hatchlock.FastTestKdf(), MASTER);
+        startRealVault(dir, null);
+        JsonNode locked = json(get("/api/state", true));
+        assertEquals("LOCKED", locked.get("state").asText());
+        assertEquals(5, locked.get("format").asInt());
+        assertTrue(locked.get("readOnly").isNull(), "the app may update it");
+        assertTrue(locked.get("slots").get("master").asBoolean());
+        assertEquals(204, unlock("/api/unlock", null, MASTER).statusCode());
+        JsonNode state = json(get("/api/state", true));
+        assertEquals(6, state.get("format").asInt());
+        assertEquals(5, state.get("formatUpdate").get("fromFormat").asInt());
+        assertTrue(state.get("formatUpdate").get("backup").asText().contains("vault-before-format-6-g7-"));
+        assertEquals(0, state.get("slots").get("passkeys").asInt());
+        assertFalse(state.get("slots").get("recovery").asBoolean());
+        assertEquals(2, json(get("/api/entries", true)).size());
+        postRaw("/api/lock", "");
+        assertTrue(json(get("/api/state", true)).get("formatUpdate").isNull(), "told once");
+    }
+
+    @Test
+    void aReadOnlyVaultCanBeReadAndExportedButNotChanged(@org.junit.jupiter.api.io.TempDir Path dir) throws Exception {
+        Path folder = dir.resolve("backups"); // a copy in backups/ is opened read-only
+        Path file = folder.resolve("vault.db");
+        app.hatchlock.vault.NewerFormats.format5(file, new app.hatchlock.FastTestKdf(), MASTER);
+        String before = app.hatchlock.vault.NewerFormats.sha256(file);
+        startRealVault(folder, null);
+        server.exportWorkFactor(10);
+        JsonNode readOnly = json(get("/api/state", true)).get("readOnly");
+        assertEquals("BACKUP_COPY", readOnly.get("reason").asText(), "known before the unlock");
+        assertFalse(readOnly.get("mayUpdate").asBoolean());
+        assertEquals(204, unlock("/api/unlock", null, MASTER).statusCode());
+        JsonNode entries = json(get("/api/entries", true));
+        assertEquals(2, entries.size());
+        String id = entries.get(1).get("id").asText();
+        assertEquals("stored password", postRaw("/api/entries/" + id + "/password", "").body());
+        assertEquals(200, postForBytes("/api/export/age", frame(M, "", MASTER, EXPORT_PASSPHRASE)).statusCode());
+        for (HttpResponse<String> refused : List.of(
+                postJson("/api/entries", "{\"site\":\"x\",\"policy\":{\"length\":20,\"classes\":\"l\"}}"),
+                postRaw("/api/entries/stored", frame(FIELDS, "pw")),
+                send("DELETE", "/api/entries/" + id, ""),
+                postJson("/api/entries/" + id + "/rotate", "{\"policy\":{\"length\":20,\"classes\":\"l\"}}"),
+                putMaster("", MASTER, NONE, "", "a brand new master passphrase"))) {
+            assertEquals(409, refused.statusCode(), refused.body());
+            assertEquals("VAULT_READ_ONLY", json(refused).get("reason").asText());
+            assertTrue(json(refused).get("error").asText().contains("hatch vaults restore"));
+        }
+        HttpResponse<String> update = postRaw("/api/vault/update", frame(M, "", MASTER, dir.resolve("elsewhere").toString()));
+        assertReason(update, 409, "VAULT_READ_ONLY");
+        server.close();
+        realVaults.close();
+        assertEquals(before, app.hatchlock.vault.NewerFormats.sha256(file), "byte-identical");
+    }
+
+    @Test
+    void aFailedUpdateCanBeRetriedWithTheBackupInAnotherFolder(@org.junit.jupiter.api.io.TempDir Path dir) throws Exception {
+        app.hatchlock.vault.NewerFormats.format5(dir.resolve("vault.db"), new app.hatchlock.FastTestKdf(), MASTER);
+        Files.writeString(dir.resolve("backups"), "a file where the backup folder should be");
+        startRealVault(dir, null);
+        assertEquals(204, unlock("/api/unlock", null, MASTER).statusCode());
+        JsonNode readOnly = json(get("/api/state", true)).get("readOnly");
+        assertEquals("UPDATE_FAILED", readOnly.get("reason").asText());
+        assertTrue(readOnly.get("mayUpdate").asBoolean());
+        assertEquals(5, json(get("/api/state", true)).get("format").asInt());
+
+        assertEquals(400, postRaw("/api/vault/update", frame(M, "", MASTER, "relative/folder")).statusCode());
+        assertEquals(400, postRaw("/api/vault/update", frame(M, "", MASTER, " ")).statusCode());
+        assertReason(postRaw("/api/vault/update", frame(M, "", MASTER + "x", dir.resolve("elsewhere").toString())), 401,
+                "WRONG_MASTER");
+        HttpResponse<String> updated = postRaw("/api/vault/update", frame(M, "", MASTER, dir.resolve("elsewhere").toString()));
+        assertEquals(200, updated.statusCode(), updated.body());
+        JsonNode state = json(updated);
+        assertTrue(state.get("readOnly").isNull());
+        assertEquals(6, state.get("format").asInt());
+        assertTrue(state.get("formatUpdate").get("backup").asText().startsWith(dir.resolve("elsewhere").toString()));
+        assertEquals(201, postJson("/api/entries", "{\"site\":\"x\",\"policy\":{\"length\":20,\"classes\":\"l\"}}").statusCode());
+    }
+
+    @Test
     void aVaultOfANewerFormatIsAStateAndStaysByteIdentical(@org.junit.jupiter.api.io.TempDir Path dir) throws Exception {
         Path file = app.hatchlock.vault.NewerFormats.copy(7, dir.resolve("vault.db"));
         String before = app.hatchlock.vault.NewerFormats.sha256(file);

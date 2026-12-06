@@ -35,6 +35,8 @@ import java.util.function.Consumer;
 final class PreUpdateBackup {
 
     private static final int MAX_ATTEMPTS = 100;
+    /** tests: runs on every new copy before it is verified (to damage it) */
+    static volatile Consumer<Path> afterCopyForTest;
 
     private PreUpdateBackup() {
     }
@@ -83,6 +85,10 @@ final class PreUpdateBackup {
                 continue;
             }
             try {
+                Consumer<Path> hook = afterCopyForTest;
+                if (hook != null) {
+                    hook.accept(target);
+                }
                 sync(target);
                 sync(directory);
                 verify(target, format, manifestRecord, verifier);
