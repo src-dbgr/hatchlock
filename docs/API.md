@@ -61,7 +61,7 @@ frontend (static files) and this JSON API under `/api`.
   vault locks itself. Entry endpoints then answer `423`. Every authenticated
   request except `GET /api/state` counts as activity, including
   `POST /api/ping`, which the frontend sends (at most once a minute) while the
-  user scrolls, types or moves the mouse in the tab. (The frontend asks for the
+  user turns the wheel, types, touches or moves the mouse in the tab. (The frontend asks for the
   state when the tab comes back; that must not restart the idle time.) Idle
   time counts on the wall clock as well, so time asleep counts.
 - **Lock on wake.** The server observes the wall clock once a second and at the
