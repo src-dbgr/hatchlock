@@ -76,7 +76,8 @@ your download; if you want to be sure, check the download first
    blocked. Click **Open Anyway** next to it. The button is shown only for
    about an hour after step 3; if it is missing, repeat step 3.
 6. macOS asks you to confirm: click **Open Anyway** and enter your login
-   password (or use Touch ID). Hatchlock starts and opens your vault in the
+   password (or use Touch ID; on a standard account, an administrator's name
+   and password). Hatchlock starts and opens your vault in the
    browser.
 
 From then on this version starts normally. On current macOS (15 and later)
@@ -98,15 +99,19 @@ quarantined.
 
 **Command line** (optional): the `hatch` command is inside the app. To call it
 as `hatch`:
-`sudo ln -s "/Applications/Hatchlock.app/Contents/MacOS/hatch" /usr/local/bin/hatch`
+
+```sh
+sudo mkdir -p /usr/local/bin
+sudo ln -s "/Applications/Hatchlock.app/Contents/MacOS/hatch" /usr/local/bin/hatch
+```
 
 ### Windows
 
 1. Your browser may warn that the file "isn't commonly downloaded". In Edge,
-   click **…** next to the download, choose **Keep**, then **Show more** →
-   **Keep anyway**.
+   click **…** next to the download (Ctrl+J opens the downloads list),
+   choose **Keep**, then **Show more** → **Keep anyway**.
 2. Run the downloaded `hatchlock-<version>-windows-x64.msi` (double-click).
-3. Windows shows "Windows protected your PC". Click **More info**, check that
+3. Windows may show "Windows protected your PC". Click **More info**, check that
    the app is `hatchlock-<version>-windows-x64.msi`, then click
    **Run anyway**. The publisher shows as "Unknown publisher" because the
    installer is not signed.
@@ -134,7 +139,9 @@ the download (usually `cd ~/Downloads`):
 sudo apt install ./hatchlock-<version>-linux-x64.deb
 ```
 
-The `./` matters: it tells apt to install this file. Hatchlock is installed to
+The `./` matters: it tells apt to install this file. A note that the
+"Download is performed unsandboxed as root" is harmless for a local file.
+Hatchlock is installed to
 `/opt/hatchlock` and appears in the application menu. For the command line:
 `sudo ln -s /opt/hatchlock/bin/hatch /usr/local/bin/hatch`, then
 `hatch --help`.
@@ -152,18 +159,23 @@ This creates the folder `~/Apps/Hatchlock`. Start the app with
 
 ### Verify the download (optional)
 
-Since the files are not signed, this check is how you make sure that a
-download is complete and was built by this repository's release workflow.
+Since the files are not signed, there are two checks instead. The checksum
+shows that a download is complete and intact; the attestation shows that it
+was built by this repository's release workflow.
+
 Each release has a file `SHA256SUMS.txt` with the SHA-256 checksum of every
-file. Download it into the same folder as your file and run, in that folder:
+file. It comes from the same release page as the files, so it does not prove
+their origin on its own. Download it into the same folder as your file and
+run, in that folder:
 
 ```sh
 shasum -a 256 -c SHA256SUMS.txt --ignore-missing   # macOS
 sha256sum -c SHA256SUMS.txt --ignore-missing       # Linux
 ```
 
-Your file must be reported as `OK`. On Windows, run
-`Get-FileHash .\hatchlock-<version>-windows-x64.msi` in PowerShell and compare
+Your file must be reported as `OK`. On Windows, open PowerShell, go to the
+folder with the download (usually `cd $HOME\Downloads`), run
+`Get-FileHash .\hatchlock-<version>-windows-x64.msi` and compare
 the hash with the line for that file in `SHA256SUMS.txt` (upper or lower case
 does not matter).
 
@@ -172,18 +184,21 @@ repository, the release workflow and the commit it was built from. With the
 [GitHub CLI](https://cli.github.com):
 
 ```sh
-gh attestation verify hatchlock-<version>-macos-arm64.dmg -R src-dbgr/hatchlock
+gh attestation verify hatchlock-<version>-macos-arm64.dmg -R src-dbgr/hatchlock \
+  --signer-workflow src-dbgr/hatchlock/.github/workflows/release.yml
 ```
 
-It must report that the verification succeeded. Details are in
+It must report that the verification succeeded. `--signer-workflow` makes
+sure the file was built by the release workflow, not by any other workflow of
+the repository. Details are in
 [docs/RELEASING.md](docs/RELEASING.md#what-the-workflow-produces).
 
 ### Why is Hatchlock not signed?
 
 Code signing costs a yearly fee (the Apple Developer Program for macOS, a
 code-signing certificate for Windows), and Hatchlock does not pay for it for
-now. The checksums and attestations above show where a file comes from, which
-is what a signature would show.
+now. Instead, the attestations above show where a file comes from, and the
+checksums show that it arrived intact.
 
 <details>
 <summary><b>Build from source</b> (Java 25, Maven, Node via <a href="https://mise.jdx.dev">mise</a>)</summary>
@@ -205,14 +220,16 @@ To look for a new version, click *Check for updates* in the footer of the
 vault (or *Security → About*). It opens the latest release on GitHub; read its
 release notes, then:
 
-1. **Quit Hatchlock:** *Quit* at the top of the vault, or *Quit the app* on
+1. **Back up your vaults before a major update** (the first number of the
+   version changes, e.g. from 1.x to 2.0); it does no harm before any other
+   update either. While the app runs: *Vault ▾ → Manage vaults… → Back up*.
+   After quitting it: `hatch vaults backup <name>` (it refuses while the app
+   has that vault open). Either way the copy goes to
+   `~/.hatchlock/backups/` (see
+   [Backup, new computer, export](#backup-new-computer-export)).
+2. **Quit Hatchlock:** *Quit* at the top of the vault, or *Quit the app* on
    the unlock screen. Closing the browser tab is not enough, the app keeps
    running.
-2. **Back up your vaults before a major update** (the first number of the
-   version changes, e.g. from 1.x to 2.0): *Vault ▾ → Manage vaults… → Back up*
-   or `hatch vaults backup <name>` (see
-   [Backup, new computer, export](#backup-new-computer-export)). It does no harm
-   before any other update either.
 3. **Install the new version** the same way as the first time:
    - **macOS:** open the new `.dmg` and drag **Hatchlock** onto *Applications*
      again; choose **Replace** when asked. The new version is unsigned too, so
@@ -220,14 +237,16 @@ release notes, then:
      it.
    - **Windows:** run the new `.msi`, with the same SmartScreen steps as
      above. It replaces the installed version; you do not need to uninstall
-     the old one first. With the zip: delete the old `Hatchlock` folder and
-     extract the new zip in its place.
+     the old one first. If you chose another folder than the suggested one at
+     the first installation, choose the same folder again. With the zip:
+     delete the old `Hatchlock` folder and extract the new zip in its place.
    - **Linux (.deb):** `sudo apt install ./hatchlock-<version>-linux-x64.deb`
      with the new file; apt replaces the old version.
-   - **Linux (.tar.gz):** delete the old `Hatchlock` folder, then unpack the
-     new archive in its place (`rm -rf ~/Apps/Hatchlock`, then the `tar`
-     command above). Do not unpack over the old folder: files that the new
-     version no longer has would stay behind and mix with it.
+   - **Linux (.tar.gz):** delete the `Hatchlock` folder where you unpacked
+     the old version (e.g. `~/Apps/Hatchlock`; your vaults are not in it),
+     then unpack the new archive in the same place with the `tar` command
+     above. Do not unpack over the old folder: files that the new version no
+     longer has would stay behind and mix with it.
 
    A `hatch` link or `PATH` entry you set up keeps working, because the app
    is in the same place as before.
