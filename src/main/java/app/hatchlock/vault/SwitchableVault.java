@@ -12,6 +12,7 @@ import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 /**
@@ -122,10 +123,10 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
             directory.renameLocked(from, to, fromLock, toLock);
         } catch (RuntimeException | Error e) {
             toLock.close();
-            current = SqliteVault.adopt(directory.fileOf(from), kdf, random, fromLock);
+            current = SqliteVault.adopt(directory.fileOf(from), kdf, random, fromLock, true);
             throw e;
         }
-        current = SqliteVault.adopt(directory.fileOf(to), kdf, random, toLock); // the vault owns the new lock
+        current = SqliteVault.adopt(directory.fileOf(to), kdf, random, toLock, true); // the vault owns the new lock
         currentName = to;
         fromLock.close();
     }
@@ -202,19 +203,40 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     }
 
     @Override
-    public synchronized void enableKeyFile(KeyFile keyFile, Secret currentMaster) throws WrongMasterException {
-        current.enableKeyFile(keyFile, currentMaster);
-    }
-
-    @Override
-    public synchronized void disableKeyFile(Secret currentMaster) throws WrongMasterException {
-        current.disableKeyFile(currentMaster);
-    }
-
-    @Override
-    public synchronized void changeMaster(Secret currentMaster, Secret newMaster, KeyFile keyFile)
+    public synchronized void setMaster(ReEntry reEntry, Secret newMaster, KeyFile newKeyFile)
             throws WrongMasterException, WrongKeyFileException {
-        current.changeMaster(currentMaster, newMaster, keyFile);
+        current.setMaster(reEntry, newMaster, newKeyFile);
+    }
+
+    @Override
+    public synchronized void verifyReEntry(ReEntry reEntry) throws WrongMasterException, WrongKeyFileException {
+        current.verifyReEntry(reEntry);
+    }
+
+    @Override
+    public synchronized void updateFormat(Secret master, KeyFile keyFile, Path backupFolder)
+            throws WrongMasterException, WrongKeyFileException {
+        current.updateFormat(master, keyFile, backupFolder);
+    }
+
+    @Override
+    public synchronized int format() {
+        return current.format();
+    }
+
+    @Override
+    public synchronized Optional<ReadOnly> readOnly() {
+        return current.readOnly();
+    }
+
+    @Override
+    public synchronized Optional<FormatUpdate> formatUpdate() {
+        return current.formatUpdate();
+    }
+
+    @Override
+    public synchronized SlotSummary slots() {
+        return current.slots();
     }
 
     @Override
@@ -248,17 +270,13 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     }
 
     @Override
-    public synchronized void verifyMaster(Secret master) throws WrongMasterException {
-        current.verifyMaster(master);
-    }
-
-    @Override
     public synchronized Entry importToken(EntryDraft draft, Token token) {
         return current.importToken(draft, token);
     }
 
     @Override
-    public synchronized Entry importToken(EntryDraft draft, Token token, Secret master) throws WrongMasterException {
+    public synchronized Entry importToken(EntryDraft draft, Token token, ReEntry.Master master)
+            throws WrongMasterException, WrongKeyFileException {
         return current.importToken(draft, token, master);
     }
 

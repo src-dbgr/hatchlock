@@ -294,30 +294,43 @@ class WebServerTest {
         assertEquals(400, unlock("/api/unlock", "spmk1:broken", MASTER).statusCode());
         assertEquals(204, unlock("/api/unlock", keyText, MASTER).statusCode());
 
-        assertReason(deleteKeyFile(MASTER + "x"), 401, "WRONG_MASTER");
+        // removing the key file: a new master slot without it; the re-entry brings the current key file
+        assertReason(putMaster(keyText, MASTER + "x", NONE, "", MASTER), 401, "WRONG_MASTER");
         assertTrue(json(get("/api/state", true)).get("keyFile").get("required").asBoolean(), "unchanged");
-        assertEquals(204, deleteKeyFile(MASTER).statusCode());
+        assertReason(putMaster("", MASTER, NONE, "", MASTER), 400, "KEY_FILE_REQUIRED");
+        assertEquals(204, putMaster(keyText, MASTER, NONE, "", MASTER).statusCode());
         assertFalse(json(get("/api/state", true)).get("keyFile").get("required").asBoolean());
-        assertReason(deleteKeyFile(MASTER), 409, "NO_KEY_FILE");
-        assertEquals(415, send("DELETE", "/api/vault/keyfile", "{}").statusCode());
-        assertEquals(415, send("PUT", "/api/vault/keyfile", "{}").statusCode());
-        assertEquals(400, putRaw("/api/vault/keyfile", frame(keyText)).statusCode(), "the master is required");
-        assertReason(putKeyFile(keyText, MASTER + "x"), 401, "WRONG_MASTER");
+        assertReason(putMaster("", MASTER, NONE, "", MASTER), 400, "SAME_MASTER");
+        assertEquals(415, send("PUT", "/api/vault/master", "{}").statusCode());
+        assertEquals(404, send("PUT", "/api/vault/keyfile", "{}").statusCode(), "replaced by PUT /api/vault/master");
+        assertEquals(404, send("DELETE", "/api/vault/keyfile", "{}").statusCode());
+        assertEquals(400, putRaw("/api/vault/master", frame(keyText)).statusCode(), "malformed");
+        // turning it on: same master, the new key file
+        assertReason(putMaster("", MASTER + "x", FILE, keyText, MASTER), 401, "WRONG_MASTER");
         assertFalse(json(get("/api/state", true)).get("keyFile").get("required").asBoolean(), "unchanged");
-        assertEquals(204, putKeyFile(keyText, MASTER).statusCode());
+        assertEquals(204, putMaster("", MASTER, FILE, keyText, MASTER).statusCode());
         assertTrue(json(get("/api/state", true)).get("keyFile").get("required").asBoolean());
-        assertEquals(400, putKeyFile("not a key file", MASTER).statusCode());
+        assertEquals(400, putMaster(keyText, MASTER, FILE, "not a key file", MASTER).statusCode());
+        assertEquals(400, putMaster(keyText, MASTER, FILE, "", MASTER).statusCode(), "choice 1 without a key file");
+        assertEquals(400, putMaster(keyText, MASTER, NONE, keyText, MASTER).statusCode(), "choice 0 with a key file");
+        assertEquals(400, putMaster(keyText, MASTER, PRELOADED, "", MASTER).statusCode(), "not started with --keyfile");
+        assertEquals(400, putMaster(keyText, MASTER, "\u0003", "", MASTER).statusCode(), "unknown choice");
 
         postRaw("/api/lock", "");
-        assertEquals(423, putKeyFile(keyText, MASTER).statusCode());
-        assertEquals(423, deleteKeyFile(MASTER).statusCode());
+        assertEquals(423, putMaster(keyText, MASTER, NONE, "", MASTER).statusCode());
     }
 
-    private HttpResponse<String> deleteKeyFile(String master) throws Exception {
-        return client.send(HttpRequest.newBuilder(URI.create(base + "/api/vault/keyfile"))
-                .header("Authorization", "Bearer " + token).header("Content-Type", "application/octet-stream")
-                .method("DELETE", HttpRequest.BodyPublishers.ofByteArray(frame(master))).build(),
-                HttpResponse.BodyHandlers.ofString());
+    /** Kind 1 of a re-entry: the master passphrase (with the key file text before it). */
+    private static final String M = "\u0001";
+    /** Key file choices of a master slot spec: none, the one in the frame, the one given at start. */
+    private static final String NONE = "\u0000";
+    private static final String FILE = "\u0001";
+    private static final String PRELOADED = "\u0002";
+
+    /** PUT /api/vault/master: re-entry (master, its key file text) and the master slot spec (choice, key file text, new master). */
+    private HttpResponse<String> putMaster(String keyText, String master, String choice, String newKeyText, String newMaster)
+            throws Exception {
+        return putRaw("/api/vault/master", frame(M, keyText, master, choice, newKeyText, newMaster));
     }
 
     @Test
@@ -336,10 +349,6 @@ class WebServerTest {
         assertTrue(vault.requiresKeyFile());
         postRaw("/api/lock", "");
         assertEquals(204, unlock("/api/unlock", null, MASTER).statusCode());
-    }
-
-    private HttpResponse<String> putKeyFile(String text, String master) throws Exception {
-        return putRaw("/api/vault/keyfile", frame(text, master));
     }
 
     @Test
@@ -406,14 +415,14 @@ class WebServerTest {
 
     @Test
     void aVaultOfANewerFormatIsAStateAndStaysByteIdentical(@org.junit.jupiter.api.io.TempDir Path dir) throws Exception {
-        Path file = app.hatchlock.vault.NewerFormats.copy(6, dir.resolve("vault.db"));
+        Path file = app.hatchlock.vault.NewerFormats.copy(7, dir.resolve("vault.db"));
         String before = app.hatchlock.vault.NewerFormats.sha256(file);
         startRealVault(dir, null); // the server starts: no exception from the vault
 
         JsonNode state = json(get("/api/state", true));
         assertEquals("TOO_NEW", state.get("state").asText());
-        assertEquals(6, state.get("tooNew").get("format").asInt());
-        assertEquals("2.0", state.get("tooNew").get("requiredVersion").asText());
+        assertEquals(7, state.get("tooNew").get("format").asInt());
+        assertTrue(state.get("tooNew").get("requiredVersion").isNull(), "a format this build does not know");
         assertTrue(state.get("tooNew").get("message").asText().contains("Nothing was changed."));
         assertEquals(0, state.get("tooNew").get("backups").size());
 
@@ -434,7 +443,7 @@ class WebServerTest {
         assertEquals("TOO_NEW", json(get("/api/state", true)).get("state").asText());
 
         // the file operations of the vault menu move or copy it; its bytes stay the same
-        Path other = app.hatchlock.vault.NewerFormats.copy(7, dir.resolve("other.db"));
+        Path other = app.hatchlock.vault.NewerFormats.copy(8, dir.resolve("other.db"));
         String otherBefore = app.hatchlock.vault.NewerFormats.sha256(other);
         assertEquals(200, postJson("/api/vaults/delete", "{\"name\":\"other\"}").statusCode());
         try (var trash = Files.list(dir.resolve(".trash"))) {
@@ -443,7 +452,7 @@ class WebServerTest {
         }
         HttpResponse<String> backup = postJson("/api/vaults/backup", "{\"name\":\"vault\"}");
         assertEquals(200, backup.statusCode(), backup.body());
-        assertEquals(6, app.hatchlock.vault.NewerFormats.format(Path.of(json(backup).get("file").asText())));
+        assertEquals(7, app.hatchlock.vault.NewerFormats.format(Path.of(json(backup).get("file").asText())));
         assertEquals(204, postJson("/api/vaults/rename", "{\"from\":\"vault\",\"to\":\"newer\"}").statusCode());
         assertEquals("TOO_NEW", json(get("/api/state", true)).get("state").asText());
         assertEquals("newer", json(get("/api/state", true)).get("vault").get("name").asText());
@@ -623,14 +632,14 @@ class WebServerTest {
         postRaw("/api/entries/stored", frame(FIELDS, "stored-secret"));
 
         // the master is checked first, and the export passphrase needs 12 characters
-        HttpResponse<String> wrongMaster = postRaw("/api/export/age", frame(MASTER + "x", EXPORT_PASSPHRASE));
+        HttpResponse<String> wrongMaster = postRaw("/api/export/age", frame(M, "", MASTER + "x", EXPORT_PASSPHRASE));
         assertEquals(401, wrongMaster.statusCode());
         assertEquals("WRONG_MASTER", json(wrongMaster).get("reason").asText());
-        assertEquals(400, postRaw("/api/export/age", frame(MASTER, "short")).statusCode());
-        assertEquals(400, postRaw("/api/export/age", frame(MASTER, "")).statusCode());
-        assertEquals(400, postRaw("/api/export/age", frame(MASTER)).statusCode(), "malformed frame");
+        assertEquals(400, postRaw("/api/export/age", frame(M, "", MASTER, "short")).statusCode());
+        assertEquals(400, postRaw("/api/export/age", frame(M, "", MASTER, "")).statusCode());
+        assertEquals(400, postRaw("/api/export/age", frame(M, "", MASTER)).statusCode(), "malformed frame");
 
-        HttpResponse<byte[]> export = postForBytes("/api/export/age", frame(MASTER, EXPORT_PASSPHRASE));
+        HttpResponse<byte[]> export = postForBytes("/api/export/age", frame(M, "", MASTER, EXPORT_PASSPHRASE));
         assertEquals(200, export.statusCode());
         assertEquals("application/octet-stream", export.headers().firstValue("Content-Type").orElseThrow());
         assertEquals("no-store", export.headers().firstValue("Cache-Control").orElseThrow());
@@ -675,8 +684,10 @@ class WebServerTest {
         assertEquals(generatedPassword, postRaw("/api/entries/" + restored.get("id").asText() + "/password", "").body());
 
         // unencrypted export: the master is required as well
-        assertEquals(401, postRaw("/api/export/csv", frame(MASTER + "x")).statusCode());
-        HttpResponse<String> csv = postRaw("/api/export/csv", frame(MASTER));
+        assertEquals(401, postRaw("/api/export/csv", frame(M, "", MASTER + "x")).statusCode());
+        assertEquals(400, postRaw("/api/export/csv", frame(MASTER)).statusCode(), "the master alone is no re-entry");
+        assertEquals(400, postRaw("/api/export/csv", frame("\u0002", "", MASTER)).statusCode(), "only kind 1 (master) here");
+        HttpResponse<String> csv = postRaw("/api/export/csv", frame(M, "", MASTER));
         assertEquals(200, csv.statusCode());
         assertEquals("text/csv; charset=utf-8", csv.headers().firstValue("Content-Type").orElseThrow());
         assertTrue(csv.headers().firstValue("Content-Disposition").orElseThrow().endsWith(".csv\""));
@@ -710,17 +721,17 @@ class WebServerTest {
         assertEquals(400, required.statusCode());
         assertEquals("MASTER_REQUIRED", json(required).get("reason").asText());
 
-        HttpResponse<String> wrong = postRaw("/api/entries/import-with-master", frame(body, MASTER + "x"));
+        HttpResponse<String> wrong = postRaw("/api/entries/import-with-master", frame(body, M, "", MASTER + "x"));
         assertEquals(401, wrong.statusCode());
         assertEquals("WRONG_MASTER", json(wrong).get("reason").asText());
-        assertEquals(400, postRaw("/api/entries/import-with-master", frame(body, "")).statusCode(), "master required");
+        assertEquals(400, postRaw("/api/entries/import-with-master", frame(body, M, "", "")).statusCode(), "master required");
         assertEquals(400, postRaw("/api/entries/import-with-master", frame(body)).statusCode(), "malformed");
         assertEquals(400, postRaw("/api/entries/import-with-master",
-                frame(body.replace(foreignToken, "spm1:broken"), MASTER)).statusCode(), "invalid token");
+                frame(body.replace(foreignToken, "spm1:broken"), M, "", MASTER)).statusCode(), "invalid token");
         assertEquals(415, postJson("/api/entries/import-with-master", body).statusCode());
         assertEquals(0, json(get("/api/entries", true)).size());
 
-        HttpResponse<String> imported = postRaw("/api/entries/import-with-master", frame(body, MASTER));
+        HttpResponse<String> imported = postRaw("/api/entries/import-with-master", frame(body, M, "", MASTER));
         assertEquals(201, imported.statusCode(), imported.body());
         assertEquals("GENERATED", json(imported).get("kind").asText());
         assertNoSecret(imported, MASTER);
@@ -729,7 +740,7 @@ class WebServerTest {
                 "the key is in the keyring now");
 
         postRaw("/api/lock", "");
-        assertEquals(423, postRaw("/api/entries/import-with-master", frame(body, MASTER)).statusCode());
+        assertEquals(423, postRaw("/api/entries/import-with-master", frame(body, M, "", MASTER)).statusCode());
     }
 
     @Test
@@ -739,24 +750,25 @@ class WebServerTest {
         String id = json(postRaw("/api/entries/stored", frame(FIELDS, "kept password"))).get("id").asText();
         String newMaster = "a brand new master passphrase";
 
-        HttpResponse<String> wrong = postRaw("/api/vault/master", frame("", MASTER + "x", newMaster));
+        HttpResponse<String> wrong = putMaster("", MASTER + "x", NONE, "", newMaster);
         assertEquals(401, wrong.statusCode());
         assertEquals("WRONG_MASTER", json(wrong).get("reason").asText());
         assertEquals("UNLOCKED", json(get("/api/state", true)).get("state").asText(), "a wrong master does not lock");
-        assertEquals(400, postRaw("/api/vault/master", frame("", MASTER, "too short")).statusCode());
-        assertEquals(400, postRaw("/api/vault/master", frame("", MASTER, "")).statusCode());
-        assertEquals(400, postRaw("/api/vault/master", frame("", MASTER)).statusCode(), "malformed");
-        assertEquals(400, postRaw("/api/vault/master", frame("spmk1:broken", MASTER, newMaster)).statusCode());
-        assertEquals(415, postJson("/api/vault/master", "{}").statusCode());
-        HttpResponse<String> same = postRaw("/api/vault/master", frame("", MASTER, MASTER));
+        assertEquals(400, putMaster("", MASTER, NONE, "", "too short").statusCode());
+        assertEquals(400, putMaster("", MASTER, NONE, "", "").statusCode());
+        assertEquals(400, putRaw("/api/vault/master", frame(M, "", MASTER, NONE, "")).statusCode(), "malformed");
+        assertEquals(400, putMaster("spmk1:broken", MASTER, NONE, "", newMaster).statusCode());
+        assertEquals(415, send("PUT", "/api/vault/master", "{}").statusCode());
+        assertEquals(404, postRaw("/api/vault/master", frame("", MASTER, newMaster)).statusCode(), "POST was replaced by PUT");
+        HttpResponse<String> same = putMaster("", MASTER, NONE, "", MASTER);
         assertReason(same, 400, "SAME_MASTER");
         assertEquals("The new master passphrase is the same as the current one.", json(same).get("error").asText());
         assertNoSecret(same, MASTER);
 
-        assertEquals(204, postRaw("/api/vault/master", frame("", MASTER, newMaster)).statusCode());
+        assertEquals(204, putMaster("", MASTER, NONE, "", newMaster).statusCode());
         assertEquals("UNLOCKED", json(get("/api/state", true)).get("state").asText());
         postRaw("/api/lock", "");
-        assertEquals(423, postRaw("/api/vault/master", frame("", newMaster, MASTER)).statusCode());
+        assertEquals(423, putMaster("", newMaster, NONE, "", MASTER).statusCode());
         assertEquals(401, unlock("/api/unlock", null, MASTER).statusCode(), "the old master no longer opens it");
         assertEquals(204, unlock("/api/unlock", null, newMaster).statusCode());
         assertEquals("kept password", postRaw("/api/entries/" + id + "/password", "").body(), "no password changes");
@@ -769,17 +781,23 @@ class WebServerTest {
         unlock("/api/vault", keyText, MASTER);
         String newMaster = "a brand new master passphrase";
 
-        HttpResponse<String> missing = postRaw("/api/vault/master", frame("", MASTER, newMaster));
+        HttpResponse<String> missing = putMaster("", MASTER, FILE, keyText, newMaster);
         assertEquals(400, missing.statusCode());
         assertEquals("KEY_FILE_REQUIRED", json(missing).get("reason").asText());
-        HttpResponse<String> otherKey = postRaw("/api/vault/master", frame(postRaw("/api/keyfile/new", "").body(), MASTER, newMaster));
+        HttpResponse<String> otherKey = putMaster(postRaw("/api/keyfile/new", "").body(), MASTER, FILE, keyText, newMaster);
         assertEquals(401, otherKey.statusCode());
         assertEquals("WRONG_KEY_FILE", json(otherKey).get("reason").asText());
 
-        assertEquals(204, postRaw("/api/vault/master", frame(keyText, MASTER, newMaster)).statusCode());
+        // the key file is kept only because the spec names it: an empty field never drops it silently
+        assertEquals(204, putMaster(keyText, MASTER, FILE, keyText, newMaster).statusCode());
         postRaw("/api/lock", "");
         assertEquals(204, unlock("/api/unlock", keyText, newMaster).statusCode());
         assertTrue(json(get("/api/state", true)).get("keyFile").get("required").asBoolean(), "the key file stays");
+        // a new master and, explicitly, no key file any more
+        assertEquals(204, putMaster(keyText, newMaster, NONE, "", MASTER).statusCode());
+        assertFalse(json(get("/api/state", true)).get("keyFile").get("required").asBoolean());
+        postRaw("/api/lock", "");
+        assertEquals(204, unlock("/api/unlock", null, MASTER).statusCode());
     }
 
     @Test
@@ -790,9 +808,11 @@ class WebServerTest {
         }
         startRealVault(dir.resolve("vaults"), keyPath);
         unlock("/api/vault", null, MASTER);
-        assertEquals(204, postRaw("/api/vault/master", frame("", MASTER, "a brand new master passphrase")).statusCode());
+        assertTrue(json(get("/api/state", true)).get("keyFile").get("required").asBoolean());
+        assertEquals(204, putMaster("", MASTER, PRELOADED, "", "a brand new master passphrase").statusCode());
         postRaw("/api/lock", "");
         assertEquals(204, unlock("/api/unlock", null, "a brand new master passphrase").statusCode());
+        assertTrue(json(get("/api/state", true)).get("keyFile").get("required").asBoolean(), "still the key file of the start");
     }
 
     @Test

@@ -112,7 +112,7 @@ class ManifestCoverageTest {
         try (Secret master = master()) {
             Token token = new PasswordManager(kdf, RANDOM).generate(master, PasswordPolicy.DEFAULT, KdfParameters.MINIMUM, 1)
                     .getFirst().token();
-            vault.importToken(draft("cli.example"), token, master);
+            vault.importToken(draft("cli.example"), token, new ReEntry.Master(master, null));
         }
         vault.lockVault();
         setKeyring(emptyKeyring);

@@ -12,6 +12,8 @@ import app.hatchlock.vault.AccountKey;
 import app.hatchlock.vault.DuplicateMode;
 import app.hatchlock.vault.Entry;
 import app.hatchlock.vault.ImportOutcome;
+import app.hatchlock.vault.ReEntry;
+import app.hatchlock.vault.SameMasterException;
 import app.hatchlock.vault.NoKeyFileException;
 import app.hatchlock.vault.EntryDraft;
 import app.hatchlock.vault.ImportItem;
@@ -94,26 +96,38 @@ final class InMemoryVault implements VaultService {
     }
 
     @Override
-    public synchronized void enableKeyFile(KeyFile keyFile, Secret currentMaster) throws WrongMasterException {
+    public synchronized void setMaster(ReEntry reEntry, Secret newMaster, KeyFile newKeyFile)
+            throws WrongMasterException, WrongKeyFileException {
         requireUnlocked();
-        requireMaster(currentMaster);
-        keyFileId = keyFile.id();
-    }
-
-    @Override
-    public synchronized void disableKeyFile(Secret currentMaster) throws WrongMasterException {
-        requireUnlocked();
-        if (keyFileId == null) {
-            throw new NoKeyFileException();
+        ReEntry.Master entry = (ReEntry.Master) reEntry;
+        boolean sameKeyFile = keyFileId == null ? newKeyFile == null
+                : newKeyFile != null && Arrays.equals(keyFileId, newKeyFile.id());
+        if (Arrays.equals(entry.passphrase().bytes(), newMaster.bytes()) && sameKeyFile) {
+            throw new SameMasterException();
         }
-        requireMaster(currentMaster);
-        keyFileId = null;
+        verifyReEntry(reEntry);
+        masterBytes = newMaster.bytes().clone();
+        keyFileId = newKeyFile == null ? null : newKeyFile.id();
     }
 
     @Override
-    public synchronized void verifyMaster(Secret master) throws WrongMasterException {
+    public synchronized void verifyReEntry(ReEntry reEntry) throws WrongMasterException, WrongKeyFileException {
         requireUnlocked();
-        requireMaster(master);
+        ReEntry.Master entry = (ReEntry.Master) reEntry;
+        if (keyFileId != null) {
+            if (entry.keyFile() == null) {
+                throw new KeyFileRequiredException();
+            }
+            if (!Arrays.equals(keyFileId, entry.keyFile().id())) {
+                throw new WrongKeyFileException();
+            }
+        }
+        requireMaster(entry.passphrase());
+    }
+
+    @Override
+    public void updateFormat(Secret master, KeyFile keyFile, java.nio.file.Path backupFolder) {
+        throw new IllegalStateException("The vault has the current format already");
     }
 
     private void requireMaster(Secret master) throws WrongMasterException {
@@ -195,11 +209,6 @@ final class InMemoryVault implements VaultService {
     // not used by the web layer yet
 
     @Override
-    public void changeMaster(Secret currentMaster, Secret newMaster, KeyFile keyFile) {
-        throw new UnsupportedOperationException();
-    }
-
-    @Override
     public synchronized List<Entry> duplicatesOf(String site, String username) {
         requireUnlocked();
         AccountKey account = AccountKey.of(site, username);
@@ -217,7 +226,7 @@ final class InMemoryVault implements VaultService {
     }
 
     @Override
-    public Entry importToken(EntryDraft draft, Token token, Secret master) {
+    public Entry importToken(EntryDraft draft, Token token, ReEntry.Master master) {
         return importToken(draft, token);
     }
 

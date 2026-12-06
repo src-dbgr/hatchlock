@@ -26,8 +26,9 @@ import static org.junit.jupiter.api.Assertions.*;
 /**
  * Vaults made by every released version (src/test/resources/fixtures/released, see the README
  * there) open with this version, and every current and previous password and every token is
- * exactly what that version showed. All of them are format 5; they unlock with the real
- * Argon2id parameters they were made with (1 GiB), one run per vault. To keep the build fast,
+ * exactly what that version showed, also after the unlock updated them to format 6 (with a verified
+ * backup first). All of them are format 5; they unlock with the real Argon2id parameters they were
+ * made with (1 GiB), one run per vault. To keep the build fast,
  * a build opens the vaults of {@link #TESTED} (the first release, the last release of each minor
  * version and the newest one); {@code -Dhatchlock.allFixtures=true} opens those of every release.
  */
@@ -133,6 +134,9 @@ class ReleasedFixturesTest {
                     assertEquals(VaultService.State.LOCKED, opened.state(), release);
                     assertEquals(keyed, opened.requiresKeyFile(), release);
                     opened.unlockVault(master, keyFile);
+                    assertEquals(VaultFormat.CURRENT, opened.format(), "updated to format 6 on the unlock: " + release);
+                    assertTrue(opened.readOnly().isEmpty(), release);
+                    assertEquals(5, opened.formatUpdate().orElseThrow().fromFormat());
                     for (Expected row : vault.getValue()) {
                         Entry entry = opened.entries().stream().filter(e -> e.draft().site().equals(row.site()))
                                 .findFirst().orElseThrow(() -> new AssertionError(release + ": no entry " + row.site()));
@@ -146,8 +150,15 @@ class ReleasedFixturesTest {
                     }
                 }
             }
-            assertEquals(java.util.OptionalInt.of(5), VaultRepository.headerVersion(folder.resolve("vault.db")),
-                    "opening a format 5 vault does not change its format");
+            for (String vault : List.of("vault", "keyed")) {
+                assertEquals(java.util.OptionalInt.of(VaultFormat.CURRENT), VaultRepository.headerVersion(folder.resolve(vault + ".db")),
+                        "the unlock updated the format: " + release);
+                try (Stream<Path> backups = Files.list(folder.resolve(VaultDirectory.BACKUP_FOLDER))) {
+                    List<Path> copies = backups.filter(f -> f.getFileName().toString().startsWith(vault + "-before-format-6-g")).toList();
+                    assertEquals(1, copies.size(), release + " " + vault);
+                    assertEquals(java.util.OptionalInt.of(5), VaultRepository.headerVersion(copies.getFirst()), "the copy is format 5");
+                }
+            }
         }
     }
 

@@ -205,6 +205,17 @@ final class VaultState {
         return new VaultState(next);
     }
 
+    /**
+     * The state of a new vault that has no recovery slot yet: the recovery code is due from
+     * {@code since} on. (Until recovery codes exist every vault is in this state; the version that
+     * adds them creates vaults with a recovery slot instead and removes the key when it commits one.)
+     */
+    VaultState recoveryCodeDue(Instant since) {
+        ObjectNode next = json.deepCopy();
+        next.putObject(RECOVERY_CODE).put("requiredSince", since.toString());
+        return new VaultState(next);
+    }
+
     /** The keys this version does not know, in their order; they are kept on every rewrite. */
     Set<String> unknownKeys() {
         Set<String> unknown = new LinkedHashSet<>();

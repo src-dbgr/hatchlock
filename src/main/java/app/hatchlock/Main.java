@@ -200,7 +200,9 @@ public final class Main {
                 Path keyFile = arguments.value("--keyfile").map(file -> Path.of(file).toAbsolutePath()).orElse(null);
                 return startWebApp(location, arguments.value("--vault").isPresent(), keyFile, openBrowser);
             }
-            try (SqliteVault vault = SqliteVault.open(location.directory().fileOf(location.name()))) {
+            // only an interactive unlock updates an older vault format (a terminal on standard input and output)
+            try (SqliteVault vault = SqliteVault.open(location.directory().fileOf(location.name()), new Argon2idKdf(),
+                    Randomness.drbg(), ConsoleTerminal.isInteractive())) {
                 return new VaultCli(ConsoleTerminal.create(), vault, Randomness.drbg(),
                         VaultHint.of(location, DEFAULT_DIRECTORY)).run(arguments);
             }

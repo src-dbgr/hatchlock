@@ -75,7 +75,9 @@ class RestoreAndConflictCopiesTest {
     void anExistingOrBusyNameIsNeverOverwritten() throws Exception {
         VaultDirectory directory = new VaultDirectory(dir);
         Path backup = dir.resolve("backups").resolve("copy.db");
-        createVault(backup);
+        createVault(dir.resolve("elsewhere").resolve("copy.db")); // a vault in backups/ opens read-only: made elsewhere
+        java.nio.file.Files.createDirectories(backup.getParent());
+        java.nio.file.Files.copy(dir.resolve("elsewhere").resolve("copy.db"), backup);
         String existing = createVault(directory.fileOf("vault"));
         assertThrows(VaultExistsException.class, () -> directory.restore(backup, "vault"));
         assertEquals(existing, onlyPassword(directory.fileOf("vault")));
@@ -93,9 +95,9 @@ class RestoreAndConflictCopiesTest {
         Path text = Files.writeString(dir.resolve("text.db"), "this is not a database at all, just some text in a file");
         assertThrows(IllegalArgumentException.class, () -> directory.restore(text, "x"));
         assertThrows(IllegalArgumentException.class, () -> directory.restore(dir.resolve("missing.db"), "x"));
-        Path newer = NewerFormats.copy(6, dir.resolve("newer.db"));
+        Path newer = NewerFormats.copy(7, dir.resolve("newer.db"));
         String before = NewerFormats.sha256(newer);
-        assertEquals(6, assertThrows(VaultTooNewException.class, () -> directory.restore(newer, "x")).format());
+        assertEquals(7, assertThrows(VaultTooNewException.class, () -> directory.restore(newer, "x")).format());
         assertEquals(before, NewerFormats.sha256(newer));
         Path otherDatabase = dir.resolve("other.db");
         try (var connection = java.sql.DriverManager.getConnection("jdbc:sqlite:" + otherDatabase);

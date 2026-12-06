@@ -22,8 +22,14 @@ import app.hatchlock.vault.EntryDraft;
 import app.hatchlock.vault.DuplicateMode;
 import app.hatchlock.vault.KeyFileRequiredException;
 import app.hatchlock.vault.MasterRequiredException;
+import app.hatchlock.vault.NoKeyFileException;
+import app.hatchlock.vault.NoMasterException;
+import app.hatchlock.vault.ReEntry;
+import app.hatchlock.vault.ReadOnly;
+import app.hatchlock.vault.SlotPolicyException;
 import app.hatchlock.vault.SameMasterException;
 import app.hatchlock.vault.VaultCorruptedException;
+import app.hatchlock.vault.VaultReadOnlyException;
 import app.hatchlock.vault.VaultDirectory;
 import app.hatchlock.vault.VaultService;
 import app.hatchlock.vault.VaultStorageException;
@@ -43,6 +49,8 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.NoSuchElementException;
+import java.util.Optional;
+import java.util.Set;
 import java.util.function.Supplier;
 
 /**
@@ -78,6 +86,16 @@ public final class VaultCli {
     public static final int USAGE = 2;
     /** The vault has a newer format than this version reads; nothing was changed (README, "Exit codes"). */
     public static final int TOO_NEW = 3;
+    /**
+     * A writing command on a vault that is open read-only: an older format that only an interactive
+     * unlock updates ("must be updated first"), a copy under backups/ or .trash/, a read-only medium,
+     * a failed update; nothing was changed (README, "Exit codes").
+     */
+    public static final int READ_ONLY = 4;
+
+    /** Commands that write the vault; on a read-only vault they are refused before anything is asked. */
+    private static final Set<String> WRITING = Set.of("init", "add", "rotate", "rm", "import", "set-password", "import-csv",
+            "master", "keyfile");
 
     private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("yyyy-MM-dd").withZone(ZoneId.systemDefault());
 
@@ -123,6 +141,12 @@ public final class VaultCli {
             if (vault.state() == VaultService.State.TOO_NEW) {
                 throw new VaultTooNewException(vault.tooNewFormat()); // before any prompt
             }
+            if (writes(args)) {
+                Optional<ReadOnly> readOnly = vault.readOnly(); // before any prompt (concept 15.3)
+                if (readOnly.isPresent()) {
+                    throw new VaultReadOnlyException(readOnly.get());
+                }
+            }
             switch (args.command()) {
                 case "init" -> init();
                 case "list" -> list(args.rest());
@@ -151,6 +175,11 @@ public final class VaultCli {
         } catch (VaultTooNewException e) {
             terminal.error(hint.tooNewMessage(e.format()));
             return TOO_NEW;
+        } catch (VaultReadOnlyException e) {
+            terminal.error(readOnlyMessage(e.readOnly()));
+            return READ_ONLY;
+        } catch (NoMasterException | SlotPolicyException e) {
+            terminal.error(e.getMessage());
         } catch (VaultStorageException e) {
             terminal.error("The vault could not be read or written: " + e.getMessage());
         } catch (InvalidTokenException | IllegalArgumentException | IllegalStateException | NoSuchElementException e) {
@@ -163,6 +192,28 @@ public final class VaultCli {
             vault.lockVault();
         }
         return FAILED;
+    }
+
+    /** Whether the command writes the vault ({@code keyfile} without on/off and {@code import-csv --dry-run} do not). */
+    private static boolean writes(Arguments args) {
+        String command = args.command();
+        if (!WRITING.contains(command)) {
+            return false;
+        }
+        if (command.equals("keyfile")) {
+            return !args.positional().isEmpty() && Set.of("on", "off").contains(args.positional().getFirst());
+        }
+        return !(command.equals("import-csv") && args.flag("--dry-run"));
+    }
+
+    /** What a refused writing command prints: why, and how to lift it. */
+    private String readOnlyMessage(ReadOnly readOnly) {
+        String message = "The vault is read-only, nothing was changed. " + readOnly.message();
+        if (readOnly.reason() == ReadOnly.Reason.NOT_INTERACTIVE) {
+            message = "This vault must be updated first; run any hatch command in a terminal, or open it in the app. "
+                    + readOnly.message();
+        }
+        return message;
     }
 
     // ---- commands ----
@@ -373,7 +424,9 @@ public final class VaultCli {
             } catch (MasterRequiredException e) {
                 // a token created outside the vault: its key is derived once and kept in the vault's keyring
                 Prompts.requireHeapFor(token.kdf());
-                entry = vault.importToken(draft, token, master);
+                try (KeyFile keyFile = vault.requiresKeyFile() ? KeyFile.read(keyFilePath) : null) {
+                    entry = vault.importToken(draft, token, new ReEntry.Master(master, keyFile));
+                }
             }
         }
         terminal.info("Imported " + entry.draft().site() + ".");
@@ -595,16 +648,22 @@ public final class VaultCli {
             case "on" -> {
                 Path file = Path.of(requireFileArgument(args, "hatch keyfile on <file>"));
                 try (KeyFile keyFile = KeyFile.read(file)) {
-                    try (Secret master = unlockWithMaster("Master passphrase:")) {
-                        vault.enableKeyFile(keyFile, master);
+                    // a new master slot with the same master and the new key file (concept 3.1)
+                    try (Secret master = unlockWithMaster("Master passphrase:");
+                         KeyFile current = vault.requiresKeyFile() ? KeyFile.read(keyFilePath) : null) {
+                        vault.setMaster(new ReEntry.Master(master, current), master, keyFile);
                     }
                 }
                 terminal.info("The vault is now protected with " + file + ". No password changed.");
                 terminal.info("From now on open it with --keyfile " + file);
             }
             case "off" -> {
-                try (Secret master = unlockWithMaster("Master passphrase:")) {
-                    vault.disableKeyFile(master);
+                if (vault.state() != VaultService.State.UNINITIALIZED && !vault.requiresKeyFile()) {
+                    throw new NoKeyFileException();
+                }
+                try (Secret master = unlockWithMaster("Master passphrase:");
+                     KeyFile current = vault.requiresKeyFile() ? KeyFile.read(keyFilePath) : null) {
+                    vault.setMaster(new ReEntry.Master(master, current), master, null);
                 }
                 terminal.info("Key file protection removed. No password changed; the master passphrase alone opens the vault.");
             }
@@ -640,8 +699,24 @@ public final class VaultCli {
                      Secret master = Prompts.master(terminal, prompt)) {
                     vault.unlockVault(master, keyFile);
                 }
+                afterUnlock();
             }
         }
+    }
+
+    /**
+     * Tells what the unlock did to the format: the update and where its backup is, or why it could
+     * not be done; a writing command stops here if the vault stayed read-only.
+     */
+    private void afterUnlock() {
+        vault.formatUpdate().ifPresent(update -> {
+            terminal.warning("Vault updated to format " + app.hatchlock.vault.VaultFormat.CURRENT + "; backup: "
+                    + Printable.of(update.backup().toString()));
+            terminal.warning("If you use this vault on another computer, update Hatchlock there too: older versions"
+                    + " cannot open the updated vault.");
+        });
+        vault.readOnly().filter(readOnly -> readOnly.reason() == ReadOnly.Reason.UPDATE_FAILED)
+                .ifPresent(readOnly -> terminal.warning(readOnly.message()));
     }
 
     /**
@@ -660,6 +735,7 @@ public final class VaultCli {
         try (KeyFile keyFile = vault.requiresKeyFile() ? KeyFile.read(keyFilePath) : null) {
             if (vault.state() == VaultService.State.LOCKED) {
                 vault.unlockVault(master, keyFile);
+                afterUnlock();
             }
             return master;
         } catch (WrongMasterException | WrongKeyFileException | RuntimeException e) {

@@ -60,6 +60,17 @@ public final class ConsoleTerminal implements Terminal {
         this.colors = colors;
     }
 
+    /**
+     * Whether {@code hatch} runs interactively: standard input and output are a terminal (a script
+     * started from a terminal inherits it and counts as interactive). Only an interactive unlock
+     * updates an older vault format (concept 15.3); with output piped ({@code hatch list | less})
+     * this is false as well, which leaves the format alone, the safe side.
+     */
+    public static boolean isInteractive() {
+        Console console = System.console();
+        return console != null && console.isTerminal();
+    }
+
     /** Colours are disabled without a console or if NO_COLOR is set (https://no-color.org). */
     public static ConsoleTerminal create() {
         Console console = System.console();
