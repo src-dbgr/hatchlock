@@ -1,8 +1,11 @@
 package app.hatchlock.vault;
 
+import app.hatchlock.crypto.KdfParameters;
+
 import java.nio.ByteBuffer;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.Collection;
 import java.util.Map;
 import java.util.SortedMap;
 import java.util.TreeMap;
@@ -10,8 +13,10 @@ import java.util.TreeMap;
 import static java.nio.charset.StandardCharsets.US_ASCII;
 
 /**
- * Plaintext of the authenticated vault manifest (format 4), which binds the exact set of
- * records and the public vault header to a write generation:
+ * Plaintext of the authenticated vault manifest, which binds the exact set of records and the
+ * public vault header to a write generation.
+ * <p>
+ * <b>Format 5</b> (also read for format 4):
  * <pre>
  *   manifest = generation (uint64) || entry count (uint32) || secret count (uint32) || digest (64 bytes)
  *   digest   = SHA-512( "seed-perm-pw-mgr/v1/vault/manifest"
@@ -21,7 +26,19 @@ import static java.nio.charset.StandardCharsets.US_ASCII;
  *                       || for each entry, sorted by id:  id (36 ASCII bytes) || SHA-512(entry record)
  *                       || for each secret, sorted by id: id (36 ASCII bytes) || SHA-512(secret record) )
  * </pre>
- * It is sealed with {@link RecordCipher} under the record key with aad {@code "vault-manifest"}.
+ * <b>Format 6</b> (docs/vault-format-6.md, section 8), over every record of the file:
+ * <pre>
+ *   manifest = generation (uint64) || entry count (uint32) || secret count (uint32) || slot count (uint32) || digest (64)
+ *   digest   = SHA-512( "seed-perm-pw-mgr/v1/vault/manifest-slots"
+ *                       || SHA-512(token salt (32) || m (4) || t (1) || p (1))
+ *                       || SHA-512(keyring record)
+ *                       || SHA-512(state record)
+ *                       || for each slot, sorted by id (bytes):  id (16) || kind (1) || SHA-512(params)
+ *                                                                || SHA-512(wrapped) || SHA-512(meta)
+ *                       || for each entry, sorted by id:  id (36 ASCII bytes) || SHA-512(entry record)
+ *                       || for each secret, sorted by id: id (36 ASCII bytes) || SHA-512(secret record) )
+ * </pre>
+ * Both are sealed with {@link RecordCipher} under the record key with aad {@code "vault-manifest"}.
  * The per-record lists are hashed instead of stored so that the manifest has a fixed size and
  * does not limit the number of entries (RecordCipher accepts at most 16 320 bytes); since
  * the verifier recomputes the lists from the database rows, comparing the digests is as strong
@@ -38,84 +55,172 @@ final class Manifest {
 
     static final byte[] AAD = "vault-manifest".getBytes(US_ASCII);
     static final int LENGTH = 8 + 4 + 4 + 64;
+    /** Length of a format 6 manifest: with the slot count. */
+    static final int SLOTS_LENGTH = 8 + 4 + 4 + 4 + 64;
     static final int LEGACY_LENGTH = 8 + 4 + 64;
     // format identifier from the original name; never change
     private static final byte[] LABEL = "seed-perm-pw-mgr/v1/vault/manifest".getBytes(US_ASCII);
+    /** Label of the format 6 digest, whose input differs from format 5; never change. */
+    static final byte[] SLOTS_LABEL = "seed-perm-pw-mgr/v1/vault/manifest-slots".getBytes(US_ASCII);
 
+    /** 5 (also for format 4) or 6 */
+    private final int format;
     private final long generation;
+    /** format 5: the header digest; format 6: SHA-512 of token salt and token parameters */
     private final byte[] headerDigest;
     private final byte[] keyringHash;
+    /** format 6 only, else null */
+    private final byte[] stateHash;
+    /** format 6 only: id || kind || hashes of each slot, by hex id (hex sorts like the bytes); else null */
+    private final SortedMap<String, byte[]> slotDigests;
     /** SHA-512 of each record, by id; sorted by id */
     private final SortedMap<String, byte[]> entryHashes;
     private final SortedMap<String, byte[]> secretHashes;
 
-    private Manifest(long generation, byte[] headerDigest, byte[] keyringHash,
-                     SortedMap<String, byte[]> entryHashes, SortedMap<String, byte[]> secretHashes) {
+    private Manifest(int format, long generation, byte[] headerDigest, byte[] keyringHash, byte[] stateHash,
+                     SortedMap<String, byte[]> slotDigests, SortedMap<String, byte[]> entryHashes,
+                     SortedMap<String, byte[]> secretHashes) {
+        this.format = format;
         this.generation = generation;
         this.headerDigest = headerDigest;
         this.keyringHash = keyringHash;
+        this.stateHash = stateHash;
+        this.slotDigests = slotDigests;
         this.entryHashes = entryHashes;
         this.secretHashes = secretHashes;
     }
 
-    /** The manifest describing the given rows, with the given generation. */
+    /** The format 5 manifest describing the given rows, with the given generation. */
     static Manifest of(long generation, byte[] headerDigest, byte[] keyringRecord,
                        Map<String, byte[]> entryRecords, Map<String, byte[]> secretRecords) {
-        return new Manifest(generation, headerDigest.clone(), sha512(keyringRecord), hashes(entryRecords), hashes(secretRecords));
+        return new Manifest(5, generation, headerDigest.clone(), sha512(keyringRecord), null, null,
+                hashes(entryRecords), hashes(secretRecords));
+    }
+
+    /**
+     * The format 6 manifest describing the given rows, with the given generation.
+     *
+     * @throws VaultCorruptedException if two slots have the same id
+     */
+    static Manifest ofSlots(long generation, byte[] tokenHeaderDigest, byte[] keyringRecord, byte[] stateRecord,
+                            Collection<Slot> slots, Map<String, byte[]> entryRecords, Map<String, byte[]> secretRecords) {
+        SortedMap<String, byte[]> digests = new TreeMap<>();
+        for (Slot slot : slots) {
+            if (digests.put(slot.idHex(), slotDigest(slot)) != null) {
+                throw new VaultCorruptedException("The vault has two slots with the same id");
+            }
+        }
+        return new Manifest(6, generation, tokenHeaderDigest.clone(), sha512(keyringRecord), sha512(stateRecord), digests,
+                hashes(entryRecords), hashes(secretRecords));
+    }
+
+    /** SHA-512(token salt (32) || m (4) || t (1) || p (1)): the plain columns of format 6 that the manifest covers. */
+    static byte[] tokenHeaderDigest(byte[] tokenSalt, KdfParameters kdf) {
+        return sha512(ByteBuffer.allocate(tokenSalt.length + 6).put(tokenSalt).putInt(kdf.memoryKiB())
+                .put((byte) kdf.iterations()).put((byte) kdf.parallelism()).array());
+    }
+
+    /** id (16) || kind (1) || SHA-512(params) || SHA-512(wrapped) || SHA-512(meta) */
+    static byte[] slotDigest(Slot slot) {
+        return ByteBuffer.allocate(Slot.ID_LENGTH + 1 + 3 * 64).put(slot.id()).put((byte) slot.kind())
+                .put(sha512(slot.params())).put(sha512(slot.wrapped())).put(sha512(slot.meta())).array();
+    }
+
+    int format() {
+        return format;
     }
 
     long generation() {
         return generation;
     }
 
+    private Manifest copy(long newGeneration, byte[] newHeader, byte[] newKeyring, byte[] newState,
+                          SortedMap<String, byte[]> slots, SortedMap<String, byte[]> entries,
+                          SortedMap<String, byte[]> secrets) {
+        return new Manifest(format, newGeneration, newHeader, newKeyring, newState, slots, entries, secrets);
+    }
+
     /** The same content with the next generation: once per write. */
     Manifest next() {
-        return new Manifest(Math.addExact(generation, 1), headerDigest, keyringHash, entryHashes, secretHashes);
+        return copy(Math.addExact(generation, 1), headerDigest, keyringHash, stateHash, slotDigests, entryHashes,
+                secretHashes);
     }
 
     Manifest withGeneration(long newGeneration) {
-        return new Manifest(newGeneration, headerDigest, keyringHash, entryHashes, secretHashes);
+        return copy(newGeneration, headerDigest, keyringHash, stateHash, slotDigests, entryHashes, secretHashes);
     }
 
     Manifest withEntry(String id, byte[] record) {
         SortedMap<String, byte[]> hashes = new TreeMap<>(entryHashes);
         hashes.put(id, sha512(record));
-        return new Manifest(generation, headerDigest, keyringHash, hashes, secretHashes);
+        return copy(generation, headerDigest, keyringHash, stateHash, slotDigests, hashes, secretHashes);
     }
 
     Manifest withoutEntry(String id) {
         SortedMap<String, byte[]> hashes = new TreeMap<>(entryHashes);
         hashes.remove(id);
-        return new Manifest(generation, headerDigest, keyringHash, hashes, secretHashes);
+        return copy(generation, headerDigest, keyringHash, stateHash, slotDigests, hashes, secretHashes);
     }
 
     Manifest withSecret(String id, byte[] record) {
         SortedMap<String, byte[]> hashes = new TreeMap<>(secretHashes);
         hashes.put(id, sha512(record));
-        return new Manifest(generation, headerDigest, keyringHash, entryHashes, hashes);
+        return copy(generation, headerDigest, keyringHash, stateHash, slotDigests, entryHashes, hashes);
     }
 
     Manifest withoutSecret(String id) {
         SortedMap<String, byte[]> hashes = new TreeMap<>(secretHashes);
         hashes.remove(id);
-        return new Manifest(generation, headerDigest, keyringHash, entryHashes, hashes);
+        return copy(generation, headerDigest, keyringHash, stateHash, slotDigests, entryHashes, hashes);
     }
 
     Manifest withKeyring(byte[] keyringRecord) {
-        return new Manifest(generation, headerDigest, sha512(keyringRecord), entryHashes, secretHashes);
+        return copy(generation, headerDigest, sha512(keyringRecord), stateHash, slotDigests, entryHashes, secretHashes);
     }
 
+    /** Format 5 only: a new header (kek salt, wrapped data key, key file id). */
     Manifest withHeader(byte[] newHeaderDigest) {
-        return new Manifest(generation, newHeaderDigest.clone(), keyringHash, entryHashes, secretHashes);
+        requireFormat(5);
+        return copy(generation, newHeaderDigest.clone(), keyringHash, stateHash, slotDigests, entryHashes, secretHashes);
+    }
+
+    /** Format 6 only: a new state record. */
+    Manifest withState(byte[] stateRecord) {
+        requireFormat(6);
+        return copy(generation, headerDigest, keyringHash, sha512(stateRecord), slotDigests, entryHashes, secretHashes);
+    }
+
+    /** Format 6 only: a slot added (or replaced, same id). */
+    Manifest withSlot(Slot slot) {
+        requireFormat(6);
+        SortedMap<String, byte[]> digests = new TreeMap<>(slotDigests);
+        digests.put(slot.idHex(), slotDigest(slot));
+        return copy(generation, headerDigest, keyringHash, stateHash, digests, entryHashes, secretHashes);
+    }
+
+    /** Format 6 only: a slot removed. */
+    Manifest withoutSlot(String idHex) {
+        requireFormat(6);
+        SortedMap<String, byte[]> digests = new TreeMap<>(slotDigests);
+        digests.remove(idHex);
+        return copy(generation, headerDigest, keyringHash, stateHash, digests, entryHashes, secretHashes);
+    }
+
+    private void requireFormat(int expected) {
+        if (format != expected) {
+            throw new IllegalStateException("Not a format " + expected + " manifest");
+        }
     }
 
     byte[] encode() {
-        return ByteBuffer.allocate(LENGTH)
+        ByteBuffer out = ByteBuffer.allocate(format == 6 ? SLOTS_LENGTH : LENGTH)
                 .putLong(generation)
                 .putInt(entryHashes.size())
-                .putInt(secretHashes.size())
-                .put(digest())
-                .array();
+                .putInt(secretHashes.size());
+        if (format == 6) {
+            out.putInt(slotDigests.size());
+        }
+        return out.put(digest()).array();
     }
 
     /**
@@ -126,16 +231,18 @@ final class Manifest {
      *                                 or the header was changed
      */
     long verify(byte[] storedPlaintext) {
-        if (storedPlaintext.length != LENGTH) {
+        if (storedPlaintext.length != (format == 6 ? SLOTS_LENGTH : LENGTH)) {
             throw new VaultCorruptedException("The vault manifest is malformed");
         }
         ByteBuffer stored = ByteBuffer.wrap(storedPlaintext);
         long storedGeneration = stored.getLong();
         int storedEntries = stored.getInt();
         int storedSecrets = stored.getInt();
+        int storedSlots = format == 6 ? stored.getInt() : 0;
         byte[] storedDigest = new byte[64];
         stored.get(storedDigest);
         if (storedGeneration < 0 || storedEntries != entryHashes.size() || storedSecrets != secretHashes.size()
+                || (format == 6 && storedSlots != slotDigests.size())
                 || !MessageDigest.isEqual(storedDigest, digest())) {
             throw new VaultCorruptedException(
                     "The vault does not match its manifest: records were added, removed or rolled back");
@@ -173,9 +280,13 @@ final class Manifest {
 
     private byte[] digest() {
         MessageDigest digest = newSha512();
-        digest.update(LABEL);
+        digest.update(format == 6 ? SLOTS_LABEL : LABEL);
         digest.update(headerDigest);
         digest.update(keyringHash);
+        if (format == 6) {
+            digest.update(stateHash);
+            slotDigests.values().forEach(digest::update);
+        }
         entryHashes.forEach((id, hash) -> {
             digest.update(id.getBytes(US_ASCII));
             digest.update(hash);
