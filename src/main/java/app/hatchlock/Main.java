@@ -16,7 +16,9 @@ import app.hatchlock.crypto.Argon2idKdf;
 import app.hatchlock.vault.SqliteVault;
 import app.hatchlock.vault.SwitchableVault;
 import app.hatchlock.vault.VaultDirectory;
+import app.hatchlock.vault.VaultFormat;
 import app.hatchlock.vault.VaultInUseException;
+import app.hatchlock.vault.VaultService;
 import app.hatchlock.web.BrowserLauncher;
 import app.hatchlock.web.InstanceFile;
 import app.hatchlock.web.WebServer;
@@ -404,6 +406,10 @@ public final class Main {
                 }, "shutdown"));
                 System.out.println("Hatchlock - vault \"" + vault.currentName() + "\" in " + vault.directory().path()
                         + (keyFile == null ? "" : ", key file " + keyFile));
+                if (vault.state() == VaultService.State.TOO_NEW) {
+                    System.err.println(VaultFormat.tooNewMessage(vault.tooNewFormat()) // the page says the same
+                            + " Your other vaults can be opened in the app.");
+                }
                 System.out.println("Running on http://127.0.0.1:" + server.port() + " (only reachable from this computer).");
                 if (!openBrowser || !BrowserLauncher.open(server.launchUrl())) {
                     printAddress(server.launchUrl());

@@ -1106,6 +1106,47 @@ sends the passphrase and the file in one secret frame; preview and import
 decrypt again (no decrypted CSV is kept between the two requests). A file has
 at most 5 MiB of CSV, as for the CSV import, plus the age overhead.
 
+### 9.11 Vaults of a newer format
+
+A vault file whose format (`PRAGMA user_version`) is higher than this version
+reads (5) was created or updated by a newer Hatchlock. Versions up to 1.4
+threw an error while opening such a file: the web app did not start at all
+when it was the default vault, and `hatch` ended with an uncaught error. From
+version 1.5 on it is a **vault state**, `TOO_NEW`
+(`VaultService.State`, `VaultFormat`), not an error while opening it:
+
+* **Read only the version, before anything else.** `VaultRepository` reads
+  `user_version` through a read-only SQLite connection that sets no pragma, so
+  neither `journal_mode` nor a journal settlement can touch the file. Only if
+  that connection cannot read the file (not a database, or a hot journal that a
+  read-only connection cannot roll back) does the ordinary connection follow,
+  and its version check refuses a newer format as well.
+* **Nothing is written.** In this state the vault can be neither created,
+  unlocked nor changed (`VaultTooNewException`). The lock file next to it
+  (`<name>.db.lock`) is the only file that opening it creates. A test asserts
+  that the file stays byte-identical through every web app request and every
+  `hatch` command (`TooNewVaultTest`, `TooNewCliTest`, `WebServerTest`).
+* **The web app starts** and shows: the vault needs a newer Hatchlock (with the
+  version if this build knows the format), nothing was changed, a link to the
+  latest release, and the copies that the newer version saved before it
+  updated the vault (`backups/<name>-before-format-<n>-….db`), which this
+  version opens. The vault menu stays usable for the other vaults. `GET
+  /api/state` says `TOO_NEW`, every vault operation answers `409 VAULT_TOO_NEW`.
+* **`hatch`** prints the same message on standard error before it asks for
+  anything and exits with code 3 (README, *Exit codes*).
+* **Which version reads which format** is a table in the code
+  (`VaultFormat.FIRST_VERSION`): format 6 is read from version 2.0 on. A
+  released build keeps its table, so format 6 must never ship in a version
+  below 2.0; a format the table does not know gets "install the latest
+  Hatchlock".
+
+Constraint for every later format: it keeps `journal_mode = DELETE`. Versions
+up to 1.4 run `PRAGMA journal_mode = DELETE` before their version check, which
+would convert a WAL file. Format 6 and later do not use WAL, so these versions
+leave such a file byte-identical as well (they only fail to start); the
+fixture harness checks this with the released jars
+(`src/test/resources/fixtures/README.md`).
+
 ## 10. Local web app
 
 The frontend is a static React app inside the jar. The browser talks only to

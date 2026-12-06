@@ -177,6 +177,11 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     }
 
     @Override
+    public synchronized int tooNewFormat() {
+        return current.tooNewFormat();
+    }
+
+    @Override
     public synchronized KdfParameters kdfParameters() {
         return current.kdfParameters();
     }

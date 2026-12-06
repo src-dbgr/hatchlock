@@ -27,6 +27,7 @@ import app.hatchlock.vault.VaultCorruptedException;
 import app.hatchlock.vault.VaultDirectory;
 import app.hatchlock.vault.VaultService;
 import app.hatchlock.vault.VaultStorageException;
+import app.hatchlock.vault.VaultTooNewException;
 import app.hatchlock.vault.WrongKeyFileException;
 import app.hatchlock.vault.WrongMasterException;
 
@@ -73,6 +74,10 @@ public final class VaultCli {
 
     public static final int OK = 0;
     public static final int FAILED = 1;
+    /** Wrong usage (unknown command or option); set by Main. */
+    public static final int USAGE = 2;
+    /** The vault has a newer format than this version reads; nothing was changed (README, "Exit codes"). */
+    public static final int TOO_NEW = 3;
 
     private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("yyyy-MM-dd").withZone(ZoneId.systemDefault());
 
@@ -115,6 +120,9 @@ public final class VaultCli {
     public int run(Arguments args) {
         keyFilePath = args.value("--keyfile").map(Path::of).orElse(null);
         try {
+            if (vault.state() == VaultService.State.TOO_NEW) {
+                throw new VaultTooNewException(vault.tooNewFormat()); // before any prompt
+            }
             switch (args.command()) {
                 case "init" -> init();
                 case "list" -> list(args.rest());
@@ -140,6 +148,9 @@ public final class VaultCli {
             terminal.error("This vault is protected with a key file. Add --keyfile <file>.");
         } catch (VaultCorruptedException e) {
             terminal.error("The vault data failed its integrity check - it may have been tampered with.");
+        } catch (VaultTooNewException e) {
+            terminal.error(hint.tooNewMessage(e.format()));
+            return TOO_NEW;
         } catch (VaultStorageException e) {
             terminal.error("The vault could not be read or written: " + e.getMessage());
         } catch (InvalidTokenException | IllegalArgumentException | IllegalStateException | NoSuchElementException e) {

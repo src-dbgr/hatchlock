@@ -9,6 +9,7 @@ import { AWAY_NOTICE, lockedMessage } from "./lib/format";
 import { TOKEN_KEY, bootstrapToken, browserTokenEnv, tokenFromHash } from "./lib/token";
 import { CreateVault } from "./screens/CreateVault";
 import { LoadingScreen, MessageScreen } from "./screens/MessageScreen";
+import { TooNew } from "./screens/TooNew";
 import { Unlock } from "./screens/Unlock";
 import { Vault } from "./screens/Vault";
 
@@ -19,6 +20,7 @@ type Screen =
   | { kind: "closed" }
   | { kind: "create" }
   | { kind: "locked"; notice: string | null }
+  | { kind: "tooNew" }
   | { kind: "vault" };
 
 /** Reads the token (hash → sessionStorage, hash stripped) and hands it to the API client. */
@@ -36,6 +38,8 @@ function screenFor(info: StateInfo, notice: string | null = null): Screen {
       return { kind: "locked", notice };
     case "UNLOCKED":
       return { kind: "vault" };
+    case "TOO_NEW":
+      return { kind: "tooNew" };
   }
 }
 
@@ -251,6 +255,7 @@ export function App() {
         {screen.kind === "locked" ? (
           <Unlock notice={screen.notice} onUnlocked={() => void refresh()} onNoVault={() => void refresh()} />
         ) : null}
+        {screen.kind === "tooNew" ? <TooNew /> : null}
         {screen.kind === "vault" ? <Vault /> : null}
       </AppContext.Provider>
     );

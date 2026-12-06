@@ -57,8 +57,9 @@ and `ci(deps)` (workflow actions).
 ## Never commit secrets
 
 No vaults (`*.db`), key files, exported CSV files, passwords, tokens or `.env` files in the
-repository, not even for tests; tests create their own throwaway vaults with test
-passphrases. If something sensitive was pushed, tell the maintainer privately (see
+repository; tests create their own throwaway vaults with test passphrases. The one
+exception is `src/test/resources/fixtures/`: vaults and key files made for the update tests
+with published test passphrases (its README says how), which `.gitignore` lets through. If something sensitive was pushed, tell the maintainer privately (see
 SECURITY.md) instead of only deleting it in a new commit: it stays in the history.
 
 By taking part you agree to the [Code of Conduct](CODE_OF_CONDUCT.md).

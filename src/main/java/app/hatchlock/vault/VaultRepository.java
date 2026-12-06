@@ -25,6 +25,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.Properties;
 import java.util.Set;
 
@@ -186,11 +187,16 @@ final class VaultRepository {
         return file;
     }
 
-    /** @return the metadata, or empty if no vault has been created in the file yet. Writes nothing. */
+    /**
+     * @return the metadata, or empty if no vault has been created in the file yet. Writes nothing.
+     * @throws VaultTooNewException if the file has a newer format than this build reads; then
+     *         the file has only been read, through a read-only connection without any pragma
+     */
     Optional<Metadata> loadMetadata() {
         if (!Files.exists(file)) {
             return Optional.empty();
         }
+        requireKnownFormat();
         try (Connection connection = connect()) {
             int version = schemaVersion(connection);
             if (version == 0) {
@@ -573,6 +579,46 @@ final class VaultRepository {
         }
     }
 
+    /**
+     * Reads the format of the file through a read-only connection that sets no pragma, before
+     * any connection that could write: {@link #connect} sets {@code journal_mode} and would
+     * settle a hot journal, which must never happen to a file of a newer version (whose rules
+     * this build does not know).
+     *
+     * @throws VaultTooNewException if the format is newer than {@link #SCHEMA_VERSION}
+     */
+    void requireKnownFormat() {
+        OptionalInt version = readOnlyVersion(file);
+        if (version.isPresent() && version.getAsInt() > SCHEMA_VERSION) {
+            throw new VaultTooNewException(version.getAsInt());
+        }
+    }
+
+    /**
+     * {@code PRAGMA user_version} of a file, read through a read-only connection without
+     * pragmas; empty if SQLite cannot read it that way (not a database, or a hot journal that a
+     * read-only connection cannot roll back: the caller then goes on as before, and
+     * {@link #schemaVersion} still refuses a newer format). Never creates or changes the file.
+     */
+    static OptionalInt readOnlyVersion(Path file) {
+        if (!Files.isRegularFile(file)) {
+            return OptionalInt.empty();
+        }
+        String name = file.toAbsolutePath().normalize().toString();
+        if (name.indexOf('?') >= 0) {
+            return OptionalInt.empty();
+        }
+        SQLiteConfig config = new SQLiteConfig();
+        config.setReadOnly(true);
+        try (Connection connection = new JDBC().connect(JDBC.PREFIX + name, config.toProperties());
+             Statement statement = connection.createStatement();
+             ResultSet row = statement.executeQuery("PRAGMA user_version")) {
+            return row.next() ? OptionalInt.of(row.getInt(1)) : OptionalInt.empty();
+        } catch (SQLException e) {
+            return OptionalInt.empty();
+        }
+    }
+
     private Connection connect() throws SQLException {
         Connection connection = new JDBC().connect(url, new Properties());
         try (Statement pragmas = connection.createStatement()) {
@@ -590,6 +636,9 @@ final class VaultRepository {
         try (Statement statement = connection.createStatement();
              ResultSet row = statement.executeQuery("PRAGMA user_version")) {
             int version = row.next() ? row.getInt(1) : 0;
+            if (version > SCHEMA_VERSION) {
+                throw new VaultTooNewException(version);
+            }
             if (version != 0 && version != 2 && version != 3 && version != DATA_KEY_VERSION && version != SCHEMA_VERSION) {
                 throw new VaultStorageException("Unsupported vault schema version " + version);
             }

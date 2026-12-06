@@ -376,6 +376,16 @@ An option a command does not use is an error, not ignored.
   passphrase with its strength (classical and against a quantum computer) for
   `hatch init` or `hatch master`. Run it again for another one.
 
+**A vault of a newer version:** a vault that a newer Hatchlock created or
+updated (a newer vault format) is left exactly as it is. The browser app shows
+which version opens it, `hatch` prints the same and stops with exit code 3.
+Install that version, or open a copy that the newer version saved before the
+update (`hatch vaults restore`, see *Backup, new computer, export*).
+
+**Exit codes** of `hatch`: `0` done, `1` failed (the message says why), `2`
+wrong usage (unknown command or option), `3` the vault has a newer format than
+this version reads (nothing was changed).
+
 **One instance per vault:** while the browser app has a vault open, the `hatch`
 commands cannot use *that* vault (other vaults work). A second instance
 refuses to open the vault instead of risking damage.
