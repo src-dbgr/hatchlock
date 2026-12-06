@@ -26,7 +26,7 @@ import static java.nio.charset.StandardCharsets.US_ASCII;
  *                       || for each entry, sorted by id:  id (36 ASCII bytes) || SHA-512(entry record)
  *                       || for each secret, sorted by id: id (36 ASCII bytes) || SHA-512(secret record) )
  * </pre>
- * <b>Format 6</b> (docs/vault-format-6.md, section 8), over every record of the file:
+ * <b>Format 6</b> (docs/vault-format-6.md, section 13), over every record of the file:
  * <pre>
  *   manifest = generation (uint64) || entry count (uint32) || secret count (uint32) || slot count (uint32) || digest (64)
  *   digest   = SHA-512( "seed-perm-pw-mgr/v1/vault/manifest-slots"

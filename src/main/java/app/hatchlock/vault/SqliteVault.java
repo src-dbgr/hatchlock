@@ -677,7 +677,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     }
 
     /**
-     * The 5 → 6 transaction (docs/vault-format-6.md, 10), then the new state is installed. Takes
+     * The 5 → 6 transaction (docs/vault-format-6.md, section 15), then the new state is installed. Takes
      * ownership of {@code dk} and {@code rk}; if the transaction fails, the vault is installed
      * read-only in format 5 with them.
      */

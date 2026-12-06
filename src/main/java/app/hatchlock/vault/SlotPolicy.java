@@ -3,7 +3,7 @@ package app.hatchlock.vault;
 import java.util.Collection;
 
 /**
- * The invariant of the slot set (concept, section 5.1; docs/vault-format-6.md, 4.4), checked
+ * The invariant of the slot set (concept, section 5.1; docs/vault-format-6.md, 4.6), checked
  * on every change of the slot set in the same transaction:
  * <ul>
  *   <li>at most one master slot, at most one recovery slot, at most {@value #MAX_PASSKEYS}

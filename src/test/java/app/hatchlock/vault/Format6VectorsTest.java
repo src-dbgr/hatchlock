@@ -32,7 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Language-neutral known-answer vectors of everything vault format 6 adds
- * ({@code src/test/resources/vectors/format6-vectors.json}; docs/vault-format-6.md, section 13):
+ * ({@code src/test/resources/vectors/format6-vectors.json}; docs/vault-format-6.md, section 16):
  * Argon2id with the program's associated data and NFC, slot parameter encodings, associated
  * data, the slot keys of every kind, the record key, the record encryption, the state record and
  * the manifest. This test recomputes every output from the inputs in the file; the file was

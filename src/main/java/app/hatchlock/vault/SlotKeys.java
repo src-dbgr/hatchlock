@@ -10,7 +10,7 @@ import java.util.Arrays;
 import static java.nio.charset.StandardCharsets.US_ASCII;
 
 /**
- * The slot keys of format 6 (docs/vault-format-6.md, section 5). Each opens the wrapped data
+ * The slot keys of format 6 (docs/vault-format-6.md, 4.4). Each opens the wrapped data
  * key of one slot. Every construction is fixed with format 6 and pinned by known-answer vectors
  * ({@code src/test/resources/vectors/format6-vectors.json}), also those of the kinds this version
  * cannot use yet, so that a later version (or a second implementation) computes exactly these:

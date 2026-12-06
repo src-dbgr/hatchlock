@@ -27,7 +27,7 @@ import static java.nio.charset.StandardCharsets.US_ASCII;
 /**
  * The plaintext of the state record of format 6: everything the vault remembers besides its
  * entries and slots, as one JSON object, sealed under the record key with aad
- * {@code "vault-state"} and covered by the manifest (docs/vault-format-6.md, 7). Keys of
+ * {@code "vault-state"} and covered by the manifest (docs/vault-format-6.md, section 11). Keys of
  * format 6:
  * <pre>
  *   migratedFrom      integer   the format the vault had before it was updated to 6 (2..5); absent for a vault created as 6

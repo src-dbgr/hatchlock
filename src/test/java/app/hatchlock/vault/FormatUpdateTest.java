@@ -36,7 +36,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
- * The update of a format 5 vault to format 6 (concept 15.3, 15.4; docs/vault-format-6.md, 10):
+ * The update of a format 5 vault to format 6 (concept 15.3, 15.4; docs/vault-format-6.md, section 15):
  * only on an unlock that may (interactive, not a copy, writable), only after a verified backup,
  * two transactions at most, and on any failure the vault opens read-only in format 5 and nothing
  * is lost. The failure cases of the concept's test strategy (15.11) are covered here.

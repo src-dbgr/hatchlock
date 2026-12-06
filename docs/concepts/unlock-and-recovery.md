@@ -10,10 +10,12 @@ release after 1.4.0 (version 1.5; this document called it "1.4" before 1.4.0
 was taken by another release): `TOO_NEW` (DESIGN 9.11), the starter side of
 `proto=2` with challenge v2, `hatch vaults restore` and the conflict-copy list
 (DESIGN 9.4), draft releases (docs/RELEASING.md), the fixture harness
-(`src/test/resources/fixtures/`) and the MSI downgrade check (15.1). Everything
-else here is not implemented yet. Section numbers of the form "DESIGN 9.1" refer to
-[DESIGN.md](../../DESIGN.md), which remains the description of what the code
-does today (vault format 5).*
+(`src/test/resources/fixtures/`) and the MSI downgrade check (15.1). Phase 1
+(vault format 6, section 16) is implemented on the integration branch for 2.0;
+DESIGN.md section 9 and [docs/vault-format-6.md](../vault-format-6.md) describe it
+as built. Everything else here is not implemented yet. Section numbers of the form
+"DESIGN 9.1" refer to [DESIGN.md](../../DESIGN.md), which describes what the code
+does.*
 
 This concept replaces the single wrapped data key of format 5 by several **key
 slots**, each of which opens the same data key `DK`. It adds three kinds of slot

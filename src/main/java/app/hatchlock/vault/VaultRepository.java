@@ -645,7 +645,7 @@ final class VaultRepository {
     }
 
     /**
-     * Turns a format 5 vault into format 6 in one transaction (docs/vault-format-6.md, 10): the
+     * Turns a format 5 vault into format 6 in one transaction (docs/vault-format-6.md, section 15): the
      * {@code slots} table with the master slot, a new {@code vault} table with the state record
      * and without {@code kek_salt}, {@code wrapped_dk} and {@code key_file_id} (the old row is
      * overwritten, the old table dropped; {@code secure_delete} zeroes its pages), the format 6

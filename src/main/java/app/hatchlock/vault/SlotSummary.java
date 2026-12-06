@@ -2,7 +2,7 @@ package app.hatchlock.vault;
 
 /**
  * The slots of a vault as the user sees them, without secrets: which ways in exist. Before the
- * vault is unlocked this is read from the file and not yet verified (docs/vault-format-6.md, 4.5).
+ * vault is unlocked this is read from the file and not yet verified (docs/vault-format-6.md, section 5).
  *
  * @param master   the vault has a master slot (always true for formats 2 to 5)
  * @param keyFile  the master slot needs a key file
