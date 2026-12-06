@@ -16,8 +16,9 @@ else here is not implemented yet. Section numbers of the form "DESIGN 9.1" refer
 does today (vault format 5).*
 
 This concept replaces the single wrapped data key of format 5 by several **key
-slots**, each of which opens the same data key `DK`. It adds two kinds of slot
-(passkey via WebAuthn PRF, recovery code), makes the master passphrase
+slots**, each of which opens the same data key `DK`. It adds three kinds of slot
+(passkey via WebAuthn PRF, recovery code, and a device key for the native apps),
+makes the master passphrase
 optional, makes a recovery code mandatory, moves the web app from
 `http://127.0.0.1` to `http://localhost`, and adds re-keying with a guided
 rotation of passwords, locking on wake from sleep, further hardening of keys in
@@ -238,6 +239,40 @@ passkeys are all on security keys, or `{M + key file, R, …}`, needs a device
 for every daily unlock. The honest summary: *every daily slot needs a device;
 the recovery code alone opens the vault, so keep it like a key to a safe.*
 
+### 3.5 Device slot (0 to 16; for the native apps)
+
+Owner decision 11 (17). The native apps for macOS and iOS (decision 10) unlock
+with a key that never leaves the device:
+
+```
+device key = 32 random bytes (Randomness.drbg()), created by the native app at
+             enrollment and kept only in the platform keychain of that device
+             (not synchronised; protected by the device's passcode or biometry,
+             with the Secure Enclave where the platform offers it)
+SK_D       = HKDF-Expand(HKDF-Extract(salt = slot id, IKM = device key),
+                         "…/v1/vault/slot/device", 64)
+```
+
+* **What it does:** daily unlock **in the native app that holds the key**. The
+  web app and `hatch` cannot use it; they show the slot (label, date, from the
+  encrypted `meta` record) and can remove it, with a re-entry (5.3), for
+  example after a lost phone.
+* **Strength:** "the device + its passcode", like a passkey on a platform
+  authenticator (3.2): whoever has the unlocked device (or its passcode and the
+  device) and a copy of the file has `DK`. The key is not in the file, so the
+  file alone gives nothing.
+* **Re-key** (section 9) drops every device slot: the native apps enroll again
+  with the new `DK`, as passkeys are touched again.
+* **Not a replacement for the recovery code** (5.1): it lives on one device and
+  is lost with it.
+* *To be refined by the native-app work:* how the keychain item is protected
+  (Secure Enclave key wrapping the device key versus a keychain item with an
+  access-control flag), what the app shows as the label, whether a device slot
+  may serve as re-entry inside its own app, and how the app proves to the
+  desktop which slot is its own. The construction of `SK_D` and the parameter
+  encoding of 4.2 are fixed with format 6 (15.7, rule 1), with known-answer
+  vectors like the other slots.
+
 ## 4. Vault format 6
 
 ### 4.1 Tables
@@ -246,7 +281,7 @@ the recovery code alone opens the vault, so keep it like a key to a safe.*
 vault (id = 1, token_salt, kdf_memory_kib, kdf_iterations, kdf_parallelism,
        keyring_record, state_record, manifest_record, created)    kek_salt, wrapped_dk, key_file_id dropped
 slots (id BLOB PRIMARY KEY,      16 random bytes
-       kind INTEGER NOT NULL,    1 master, 2 passkey, 3 recovery
+       kind INTEGER NOT NULL,    1 master, 2 passkey, 3 recovery, 4 device
        params BLOB NOT NULL,     public parameters, canonical binary encoding (4.2)
        wrapped BLOB NOT NULL,    seal(SK, aad, DK)
        meta BLOB NOT NULL)       seal(RK, "vault-slot-meta/" || hex(id), JSON: label, created, transports)
@@ -279,6 +314,7 @@ Fixed-length fields, a version byte first, lengths as big-endian prefixes:
 | master | version 1 · kek salt (32) · m (4) · t (1) · p (1) · key file (1: 0 none, 1 yes) · key file id (8, if yes) |
 | passkey | version 1 · credential id (2 + n, n ≤ 1023) · prf salt (32) |
 | recovery | version 1 · recovery salt (32) · m (4) · t (1) · p (1) · sequence number (4) |
+| device | version 1 · platform (1: 1 macOS, 2 iOS, other values reserved) (the device key itself is never in the file; further public fields, if the native-app work needs any, are added before format 6 ships) |
 
 Argon2id parameters are checked against the floor and ceiling of DESIGN 2.1
 before any run, as for tokens, so a manipulated slot cannot make the program
@@ -289,6 +325,7 @@ cheap or slow.
 ```
 aad_i = "vault-slot/" || kind name || "/" || hex(slot id) || "/" || hex(SHA-512(params_i))
         e.g. "vault-slot/passkey/3f2a…/9b41…"
+        kind names: "master", "passkey", "recovery", "device"
 ```
 
 The aad binds the wrapped key to the slot's kind, id and **every public
@@ -380,10 +417,14 @@ The vault is then `{M}`, a transient set that the mandatory recovery-code step
 Checked on every change of the slot set, in the same transaction (a violation
 found on unlock means tampering and is caught by the manifest first):
 
-1. **Allowed slot sets: `{M, R}`, `{M, R, P…}`, `{R, P…}`.** In words: every
-   vault has exactly one recovery code, and a master or at least one passkey
-   besides it. `{M}` exists only transiently, for a vault migrated from
-   format 5, until the mandatory step of 5.4.
+1. **Allowed slot sets: `{M, R}`, `{M, R, P…}`, `{R, P…}`, each with any
+   number of device slots added (`{M, R, D…}`, `{M, R, P…, D…}`, `{R, P…,
+   D…}`).** In words: every vault has exactly one recovery code, and a master
+   or at least one passkey besides it; device slots (3.5) come on top and count
+   for neither. `{M}` exists only transiently, for a vault migrated from
+   format 5, until the mandatory step of 5.4. `{R, D…}` is not allowed: a
+   device slot opens the vault only in one native app on one device, so the
+   desktop would be left with the recovery code alone.
 2. **Consequences for changes.** The recovery code can be replaced
    (regenerated), never removed. Removing the master is allowed when at least
    one passkey remains. Removing the last passkey of `{R, P}` requires setting
@@ -401,6 +442,7 @@ found on unlock means tampering and is caught by the manifest first):
 | master | yes | yes |
 | passkey | yes (web app only) | yes |
 | recovery code | **no**: only the recover flow (13.5) | no |
+| device (3.5) | yes (in the native app that holds the key) | to be refined with the native apps (3.5) |
 
 **The recovery code opens only the recover flow.** Using it unlocks the vault
 into a restricted state in which the only possible actions are: set a new
@@ -506,7 +548,7 @@ working (above). Scripts rarely meet this state at all: only an interactive
 unlock migrates (15.3), and every interactive path asks for the code at once.
 Users who always pipe the master into `hatch` never trigger a migration
 (15.3), so their vault stays format 5 and read-only until they open it once
-interactively (open question 4 in 18).
+interactively (owner decision 8 in 17).
 
 The migration time is stored in UTC in the sealed state record (so editing the
 file cannot move it) and compared with the local wall clock. A clock set
@@ -1084,7 +1126,7 @@ WebAuthn is a browser API; `hatch` cannot use passkeys.
   opened read-only in format 5: reading commands (`list`, `get`, `export`)
   work, writing commands fail with "This vault must be updated first; run any
   hatch command in a terminal, or open it in the app" and a dedicated exit
-  code (owner question, 18).
+  code (owner decision 8, 17).
 * **`{M}` vaults** (migrated, recovery code not created yet): with a terminal,
   the command offers to create the code first and stops if the user declines;
   without a terminal, the 14-day grace period of 5.4.
@@ -1332,6 +1374,7 @@ generated password of that file, and every later copy until a re-key.
 | passkey on a platform authenticator (Touch ID, Windows Hello) | nothing | the device + its UV, **which usually accepts the device password**: everything | if synced: see next row |
 | passkey, synced | nothing | a device with the passkey + its UV: everything | account takeover with keychain recovery + the file: everything. **If the file is synced in the same account, the account alone suffices** |
 | recovery code | nothing (256 bits + Argon2id; its salt is plain text, as every salt) | everything, through the recover flow or the attacker's own software | – |
+| device (native app, 3.5) | nothing (the device key is not in the file) | the device + its passcode or biometry, with the app: everything; the key alone cannot be copied out where the Secure Enclave protects it (to be confirmed per platform) | – (the key is not synchronised) |
 
 Combinations: **the vault is as strong as its weakest slot.**
 
@@ -1514,6 +1557,9 @@ What signing involves, concretely:
   account in macOS dialogs.
 * **Shipped as its own release**, so that a signing problem is never mixed with
   a format change.
+* **Decision for now (17, decision 9): not done.** No Apple Developer Program
+  yet; the builds stay unsigned and the README explains how to open and update
+  them.
 
 Windows: an Authenticode certificate (or Microsoft's hosted signing service, a
 monthly fee) removes "unknown publisher"; SmartScreen reputation still builds
@@ -1686,7 +1732,7 @@ open a vault written by 2.2 and rewrite the manifest or the state record,
 dropping what it does not know. Rules:
 
 1. **Format 6 defines everything this concept needs from the start:** all
-   three slot kinds (with the passkey parameters of 4.2) and the state
+   four slot kinds (with the passkey and device parameters of 4.2) and the state
    record's keys (recovery-code state, rotation list), even though the UI for
    passkeys and re-keying comes later. 2.0 can therefore read, keep and
    rewrite every slot and every state key that later 2.x versions write. The
@@ -1762,7 +1808,7 @@ security releases.
   before installing.
 * **Version number:** the format change ships as **2.0.0** (a commit with `!`
   makes Release Please bump the major version), so the number itself says that
-  going back is not possible (owner decision, 18).
+  going back is not possible (owner decision 6, 17).
 
 ### 15.11 Test strategy for updates
 
@@ -1826,8 +1872,8 @@ a half state.
      file used); a local file wins over a two-line in-folder file; case
      variants of the folder path on macOS and Windows; an unknown `proto`;
      ≤ 1.3 starters against such an instance.
-S. **macOS signing and notarization** (15.2), its own release, if the owner
-   agrees to the cost.
+S. **macOS signing and notarization** (15.2), its own release; waits (owner
+   decision 9 in 17: no Apple Developer Program for now).
 U. **Compatibility release (1.5)** (before any format change): `TOO_NEW` as a
    vault state (15.6); the starter side of the handoff of 6.6 (`proto=1` and
    `proto=2` files, unknown lines ignored, unknown `proto` → "a newer Hatchlock is
@@ -1853,7 +1899,7 @@ L. **localhost** (section 6), its own release after U, **after a second
    instance file on Windows; resolution check with a fake resolver; a
    recording listener proves that no starter ever sends the token.
 1. **Format 6** (on the integration branch, 15.10): `slots` table with all
-   three kinds, state record with all keys, slot parameters and aad, manifest
+   four kinds, state record with all keys, slot parameters and aad, manifest
    over every record (4.4), migration 5 → 6 after the existing 2–4 → 5 path,
    the opportunistic migration of 15.3 with backup and verification, read-only
    format 5 access, the rules of 15.7, `KEK` no longer kept,
@@ -1910,55 +1956,68 @@ Recorded December 2026.
    before the vault opens; `hatch` in a terminal requires it; non-interactive
    runs get a grace period (5.4).
 5. **Default idle lock:** 5 minutes (10.2).
+6. **Version number of the format change: 2.0.0** (15.10), so that the number
+   says "no way back". The compatibility release 1.5 already says "Install
+   Hatchlock 2.0 or newer" for format 6 (`VaultFormat.FIRST_VERSION`), so
+   format 6 never ships in a version below 2.0.
+7. **Grace period for non-interactive runs on `{M}` vaults: 14 days** after
+   the migration, then the dedicated exit code (5.4).
+8. **Non-interactive writes on a vault not yet migrated are refused** until one
+   interactive unlock (15.3), as designed: this protects synced vaults, at the
+   price that a script that writes (`hatch add`, `rotate`) fails after the
+   update until the user opens the vault once, and that users who always pipe
+   the master into `hatch` stay read-only until then. The release notes say so.
+9. **macOS signing and notarization: not for now** (the Apple Developer
+   Program costs USD 99 per year). Phase S (15.2) waits; the builds stay
+   unsigned, and the README explains how to open and update them. Windows
+   signing: later.
+10. **Native apps on a shared Rust core.** Native apps for macOS and iOS will
+    be built on a core written in Rust, introduced in stages. The Java
+    implementation stays the reference (the "oracle"): before any second
+    implementation exists, language-neutral test vectors (plain files with
+    inputs and expected outputs, produced and checked by the Java code, such as
+    `challenge-v2-vectors.txt`) pin every construction, and the Rust core must
+    pass them unchanged.
+11. **Format 6 defines a fourth slot kind, "device"** (3.5): a random device
+    key kept in the platform keychain of a native app (with the Secure Enclave
+    where available) wraps `DK`. It is visible and removable from the desktop,
+    a re-key drops it (the app enrolls again), and it makes the vault as strong
+    as "device + its passcode", like a passkey. It does not replace the
+    recovery code (5.1). Details the native-app work will refine are marked so
+    in 3.5.
 
 ## 18. Open questions and risks
 
-Owner decisions still open are marked **[owner]**, with the recommendation.
+Owner decisions are recorded in section 17; what remains open is listed here.
 
-1. **[owner] Version number of the format change.** 2.0.0, so that the number
-   says "no way back" (recommended). 1.5 is the compatibility release, whose
-   `TOO_NEW` message says "Install Hatchlock 2.0 or newer" for format 6
-   (`VaultFormat.FIRST_VERSION`): format 6 must therefore not ship in any
-   version below 2.0.
-2. **[owner] macOS signing and notarization** (USD 99 per year, CI work, the
-   legal name shown in dialogs): recommended, as its own release before 2.0.
-   Windows signing: later.
-3. **[owner] Grace period for non-interactive runs on `{M}` vaults:** 14 days
-   after the migration, then a dedicated exit code (5.4). Confirm the length.
-4. **[owner] Non-interactive writes on a vault not yet migrated** are refused
-   until one interactive unlock (15.3): this protects synced vaults, but a
-   script that writes (`hatch add`, `rotate`) fails after the update until the
-   user opens the vault once, and users who always pipe the master into
-   `hatch` stay read-only until then. Recommended as designed; the release
-   notes say so.
-5. **Section 6** was judged safe to implement by the second adversarial
+1. **Section 6** was judged safe to implement by the second adversarial
    review, given the local instance directory and `proto=` (now in 6.6). The
    phase 0, U and L pull requests get the same adversarial review against
    the code.
-6. **RP ID `localhost` versus `hatchlock.localhost`** (7.1): run the test plan;
+2. **RP ID `localhost` versus `hatchlock.localhost`** (7.1): run the test plan;
    `hatchlock.localhost` only if every supported browser resolves it to
    loopback without DNS.
-7. **Per-OS confirmations** (6.2, 6.3, 15.1): browsers' resolution of
+3. **Per-OS confirmations** (6.2, 6.3, 15.1): browsers' resolution of
    `localhost`, precedence of specific over wildcard binds, exclusive binds on
    Windows, Safari with PAC files, MSI downgrade behaviour.
-8. **Platform support is uneven and partly unconfirmed** (7.3): Windows Hello
+4. **Platform support is uneven and partly unconfirmed** (7.3): Windows Hello
    PRF (low/medium confidence), Safari with security keys (buggy), Firefox
    versions, third-party providers. Which combinations does the README call
    supported?
-9. **PRF output of synced passkeys is not reliably identical across devices**
+5. **PRF output of synced passkeys is not reliably identical across devices**
    (Apple forum reports, 2026). Per-device enrollment is recommended; is that
    acceptable to users who expect sync to "just work"?
-10. **`residentKey: "discouraged"`**: confirm in the enrollment tests that every
-    platform authenticator still creates a passkey with PRF.
-11. **`System.nanoTime` during sleep on Windows** (10.1): verify; the phase 0
-    fix does not depend on it.
-12. **Recovery code in words instead of base32** if usability tests show that
-    55 characters are too error-prone (3.3).
-13. **Command line on vaults without a master:** refuse (recommended), or let
-    `hatch` route commands through a running web app instance.
-14. **Risk: more slots, more surface.** Every added slot is a new way in. The UI
+6. **`residentKey: "discouraged"`**: confirm in the enrollment tests that every
+   platform authenticator still creates a passkey with PRF.
+7. **`System.nanoTime` during sleep on Windows** (10.1): verify; the phase 0
+   fix does not depend on it.
+8. **Recovery code in words instead of base32** if usability tests show that
+   55 characters are too error-prone (3.3).
+9. **Command line on vaults without a master:** refuse (recommended), or let
+   `hatch` route commands through a running web app instance.
+10. **Risk: more slots, more surface.** Every added slot is a new way in. The UI
     should show the weakest slot plainly ("Anyone with your recovery sheet can
-    open this vault").
+    open this vault"); device slots (3.5) add one way in per enrolled device.
 
 ## 19. Later or rejected
 
