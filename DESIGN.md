@@ -568,20 +568,85 @@ after a crash, so the lock is the truth, not the file: a lock file left
 behind is simply locked again, and lock files are never listed as vaults.
 
 The web app runs once per vault folder. It holds the lock of
-`<vault folder>/.instance.lock` for its whole life, writes
-`<vault folder>/.instance` (`600`; on Windows an owner-only ACL) with its port
-and session token, and deletes it when it stops (compared and deleted while
-the lock is still held, so it never deletes a newer instance's file). A
-second start in web mode trusts the file only if it is a regular file, not a
-symbolic link, and (Linux, macOS) owned by the user with mode `600`; and only
-if the lock is held. After a crash the lock is free, so whatever another
-local user may have bound to the old port meanwhile gets nothing. Even then
+`<vault folder>/.instance.lock` for its whole life (the file stays empty), and
+writes its port and session token into a **per-user, local folder that is
+never synced**, not into the vault folder: a vault folder may lie in a cloud
+drive or another synced folder, and a token in it would be copied to every
+device and every person sharing the folder.
+
+| System | Instance folder |
+|---|---|
+| Linux | `~/.local/state/hatchlock/instances/` (always this one, not `$XDG_RUNTIME_DIR`, which is often unset under `ssh` or cron) |
+| macOS | `~/Library/Application Support/Hatchlock/instances/` |
+| Windows | `%LOCALAPPDATA%\Hatchlock\instances\` |
+
+The files are named `<id>.instance` and `<id>.lock`, where `<id>` is the hex
+SHA-256 of the UTF-8 bytes of the vault folder's real path
+(`Path.toRealPath()`, links resolved). A folder that has several spellings
+that the real path does not unify (hard links, bind mounts, `subst` drives)
+gets several names; two starts then do not find each other's file, meet at the
+folder's `.instance.lock`, and the second reports the folder in use. That
+fails safe. Each missing folder below the home folder (Windows: below
+`%LOCALAPPDATA%`) is created owner-only, with mode `700` given at creation
+rather than left to the umask (Windows: an owner-only ACL); `instances` is made
+owner-only again if it is not. An existing folder on the way that is a symbolic
+link or a junction, or that belongs to another user (on Windows: anyone but the
+user, SYSTEM and Administrators), is refused, and web mode does not start
+("The folder … is not private"). This also refuses a dotfiles setup that links
+`~/.local/state` into a synced folder.
+
+The file holds `key=value` lines:
+
+```
+proto=1
+port=53124
+token=<43 base64url characters>
+```
+
+`proto` names the hand-off protocol (`1`: the app listens on `127.0.0.1` only,
+the challenge below). It is written owner-only (`600`; on Windows an
+owner-only ACL), atomically, and deleted when the app stops (compared and
+deleted while the locks are still held, so it never deletes a newer instance's
+file). The instance also holds the lock of `<id>.lock` for its whole life. A
+local file whose lock is free is stale (a crash) and ignored, even if the
+folder's lock is held, for example by a version up to 1.3 started afterwards.
+
+A second start in web mode does nothing unless the folder's lock is held. It
+then reads the local file if its lock is held. Only if there is no live local
+file does it read `<vault folder>/.instance`, the file of versions up to 1.3,
+and only in its old two-line form (`port=…`, `token=…`); it never writes that
+file, and a new instance deletes a stale one when it takes the folder. It
+trusts either file only if it is a regular file, not a symbolic link, at most
+1 KiB, owned by the user, and writable by nobody else: on Linux and macOS mode
+`600`; on Windows the owner is the user (or SYSTEM or Administrators, which a
+user who is not an administrator cannot assign) and no entry of its ACL grants
+any right beyond reading to anyone but the user, SYSTEM and Administrators.
+The ACL is read with the Windows API (`GetNamedSecurityInfoW`), not through the
+JDK's ACL view, which drops generic rights and entry types it does not know;
+entries that only apply to children (`INHERIT_ONLY`) and deny entries are
+skipped, any other entry type than a plain allow entry is a refusal, and every
+right except reading counts as write, generic and unknown bits included. The
+check fails closed. An untrustworthy file ends the start with "Hatchlock is
+running but cannot be reached safely". Without these checks, someone who can
+write the vault folder could plant a file with their own port and token and
+have a lookalike page opened.
+
+Lines the starter does not know are ignored. A `proto` it does not know means
+that a newer version runs: the start ends with "A newer Hatchlock is running;
+update this one or quit the running one" and sends nothing to the port.
+Whether an instance is newer is decided only from `proto` in the user's own
+local file, never from what answers on the port. With a known protocol, after
+a crash the lock is free, so whatever another local user may have bound to the
+old port meanwhile gets nothing. Even then
 the second start never sends the token: it sends a random nonce
 (`POST /api/instance`) and expects `HMAC-SHA-256(token, nonce)` together with
 the name of the open vault. Only then does it open the browser at the running
-app and exit; closing the tab never locks the user out. The token in the file
-gives no more than the address the browser was opened with, and only the user
-can read it. If two starts race and the other one wins the instance lock, the
+app and exit; closing the tab never locks the user out. If the running app is
+a version up to 1.3 (found through the old file), the terminal says so.
+Starters up to 1.3 look only for the old file: they find the folder's lock held
+and no file, and report the folder in use without opening anything. The token
+in the file gives no more than the address the browser was opened with, and
+only the user can read it. If two starts race and the other one wins the instance lock, the
 loser stops its own server again and hands off to the winner. Two starts for
 the same vault meet even earlier, at the vault's own lock: the loser finds the
 vault in use and waits briefly for the winner's instance file to hand off to
@@ -996,11 +1061,32 @@ the Java backend on `127.0.0.1`. docs/API.md specifies the API.
 | Clickjacking | `frame-ancestors 'none'`, `X-Frame-Options: DENY` |
 | Other users on the machine | loopback only, random port; the token never appears in the process list (the browser opens a private `600` redirect file that is deleted again) |
 | Caching | `Cache-Control: no-store` everywhere; passwords only via `POST` |
-| Forgotten open session | auto-lock after 10 minutes without requests; Lock and Quit buttons |
+| Forgotten open session | auto-lock after 5 minutes without requests, measured on the wall clock as well, and lock on wake from sleep (below); the tab asks for the state when it becomes visible again; Lock and Quit buttons |
 | Memory | under Epsilon GC the heap only grows. Argon2id and scrypt share one block pool that is reused across runs (9.10), static files are cached, and before and after every request that reaches the app, after every rejected or rate-limited one, and once a second in any case, the server checks the heap: at 85 % the vault locks, a request gets `503` and the server stops, instead of failing in the middle of an operation. The periodic tasks (memory check, auto-lock) survive their own exceptions; an `Error` such as an `OutOfMemoryError` in one of them locks the vault and stops the server |
 | Slow or many connections (slowloris) | 4 worker threads; incomplete requests are dropped after 10 s, as are clients that do not read their response within 10 s; at most 32 connections; a rejected request's body is never read (the JDK server drains nothing). The JDK reads these limits once, with the first server of the JVM, so the app's JVM gets them on its command line |
 | A local process flooding the server | requests without the token pass a token bucket (64 at once, 16 per second), so they never block the user's own requests. It cannot protect the memory: every connection costs about 60 KiB that the Epsilon GC never frees, so a flood forces the clean stop of the memory budget within a minute: the vault locks, nothing leaks, the user restarts the app (availability only) |
 | Early answers (413, 415, 403, 423 …) | the unread rest of the body is discarded (up to 8 MiB) and the answer carries `Connection: close`, so a keep-alive client never sends its next request into the old body, and closing sends no TCP reset that could destroy the answer |
+
+**Lock on wake.** The monotonic clock (`System.nanoTime()`) does not advance
+while the computer sleeps on macOS and Linux, so an idle lock measured on it
+alone would not count time asleep. The server therefore measures idle time as
+the larger of the monotonic and the wall-clock time since the last request,
+and it observes the wall clock (`System.currentTimeMillis()`) once a second and
+at the start of every authenticated request. If two observations are more than
+30 s apart, or the clock went back by more than that, the process was not
+running in between (the computer slept, the process was stopped) or the clock
+was set: the vault locks. The first request after waking therefore finds it
+locked; it cannot overtake the next tick. The threshold is far above one
+second because the maintenance thread may be delayed without any sleep (memory
+pressure, a busy machine); a test runs Argon2id with the work of a default
+unlock while observing the gaps (the maintenance thread never waits for the
+vault unless it locks it). A false alarm costs one unlock.
+The frontend asks for `GET /api/state` when its tab becomes visible again or is
+restored from the back/forward cache, so it shows the lock screen at once.
+Limits: the vault locks on wake, not before sleep, so its keys stay in memory
+while the computer sleeps (on disk during hibernation, protected only by
+full-disk encryption). A locked screen without sleep is not noticed; the idle
+lock covers it.
 
 On the Java side the master passphrase arrives as raw bytes (not JSON) and
 passwords leave as raw bytes, so neither becomes a `String` (section 7). A
