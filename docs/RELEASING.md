@@ -154,8 +154,9 @@ The runtime contains only the modules the app needs (`java.base`, `java.manageme
 `jdeps` on every build.
 
 The packages are **not code-signed** (no Apple Developer ID, no Windows certificate), so
-macOS Gatekeeper and Windows SmartScreen warn on the first start. The install text below
-explains how to proceed.
+macOS Gatekeeper and Windows SmartScreen warn on the first start of every new version. The
+[Install](../README.md#install) and [Update](../README.md#update) sections of the README
+explain how to proceed and how to verify a download.
 
 ## Build a package locally
 
@@ -190,52 +191,3 @@ warning; `--require-msi`, which the release workflow uses, makes that an error).
 The app icons in `packaging/icons` (`icon.png`, `icon.icns`, `icon.ico`) are committed
 renders of `packaging/icons/icon.svg`; after changing the SVG, re-render them on a Mac with
 Google Chrome via `node packaging/icons/render-icons.mjs`.
-
-## Install (text for the README)
-
-> Download the file for your system from the
-> [latest release](https://github.com/src-dbgr/hatchlock/releases/latest). Java is
-> included; nothing else is needed. Unlocking a vault needs about 1.5 GB of free memory.
->
-> **macOS** (Apple Silicon)
-> 1. Open `hatchlock-…-macos-arm64.dmg` and drag **Hatchlock** into *Applications*.
-> 2. The app is not signed by Apple, so the first start is blocked ("Apple could not
->    verify …"). Click *Done*, open *System Settings → Privacy & Security*, scroll down
->    and click **Open Anyway** next to "Hatchlock", then confirm. This is needed once for each
->    new version. (Alternatively in the Terminal: `xattr -dr com.apple.quarantine
->    "/Applications/Hatchlock.app"`; if it says "Operation not permitted", give Terminal the
->    *App Management* permission (*System Settings → Privacy & Security → App Management*).
->    Up to version 1.2.0 it also prints "Permission denied" for the license files of the
->    bundled Java runtime, which is harmless.)
-> 3. Command line: the `hatch` command is
->    `/Applications/Hatchlock.app/Contents/MacOS/hatch`. To call it as `hatch`:
->    `sudo ln -s "/Applications/Hatchlock.app/Contents/MacOS/hatch" /usr/local/bin/hatch`
->
-> **Windows** (64-bit)
-> 1. Run `hatchlock-…-windows-x64.msi`. The installer is not signed, so SmartScreen may
->    show "Windows protected your PC": click **More info → Run anyway**.
-> 2. It installs for your user only (no administrator rights), by default to
->    `%LOCALAPPDATA%\Hatchlock`, and adds **Hatchlock** to the Start menu.
-> 3. Command line: use `hatch.exe` in that folder, e.g.
->    `"%LOCALAPPDATA%\Hatchlock\hatch.exe" list`, or add the folder to your `PATH`
->    (*Settings → System → About → Advanced system settings → Environment Variables*).
->    `Hatchlock.exe` itself prints nothing to a terminal.
-> 4. Without installing: unzip `hatchlock-…-windows-x64.zip` and start `Hatchlock.exe`
->    (or `hatch.exe`) in the extracted folder.
->
-> **Linux** (x64, Debian/Ubuntu)
-> 1. `sudo apt install ./hatchlock-…-linux-x64.deb` installs to `/opt/hatchlock` and adds
->    **Hatchlock** to the application menu.
-> 2. Command line: `sudo ln -s /opt/hatchlock/bin/hatch /usr/local/bin/hatch`, then `hatch --help`.
-> 3. Other distributions: unpack `hatchlock-…-linux-x64.tar.gz` and run
->    `"Hatchlock/bin/hatch"` (or `"Hatchlock/bin/Hatchlock"`).
->
-> **Check the download** (optional): compare with `SHA256SUMS.txt` from the release:
-> `shasum -a 256 -c SHA256SUMS.txt --ignore-missing` (macOS),
-> `sha256sum -c SHA256SUMS.txt --ignore-missing` (Linux),
-> `Get-FileHash .\hatchlock-…-windows-x64.msi` (Windows PowerShell).
->
-> Your vaults stay in `~/.hatchlock/` (Windows: `%USERPROFILE%\.hatchlock\`),
-> so updating or uninstalling the app never touches them. Vaults from before the
-> rename keep working from the old folder `~/.seed-perm-pw-mgr/` as long as there is
-> no folder `~/.hatchlock/`; to switch, quit the app and rename the folder.
