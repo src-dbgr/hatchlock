@@ -146,6 +146,12 @@ class MainTest {
                 Main.handOffRefusal(app.hatchlock.web.InstanceFile.Status.NEWER));
         assertTrue(Main.handOffRefusal(app.hatchlock.web.InstanceFile.Status.UNTRUSTED).orElseThrow()
                 .startsWith("Hatchlock is running but cannot be reached safely"));
+        assertTrue(Main.handOffRefusal(app.hatchlock.web.InstanceFile.Status.ALARM).orElseThrow()
+                .startsWith("Another program is listening on this app's address, or Hatchlock is overloaded."));
+        assertTrue(Main.handOffRefusal(app.hatchlock.web.InstanceFile.Status.LOCALHOST_UNEXPECTED).orElseThrow()
+                .contains("\"localhost\" is not set up as expected"));
+        assertTrue(Main.handOffRefusal(app.hatchlock.web.InstanceFile.Status.RESTART).orElseThrow()
+                .contains("quit Hatchlock and start it again"));
         for (var status : java.util.List.of(app.hatchlock.web.InstanceFile.Status.NONE, app.hatchlock.web.InstanceFile.Status.RUNNING,
                 app.hatchlock.web.InstanceFile.Status.NO_ANSWER)) {
             assertTrue(Main.handOffRefusal(status).isEmpty(), status.toString());

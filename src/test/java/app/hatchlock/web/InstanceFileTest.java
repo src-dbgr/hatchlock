@@ -71,7 +71,7 @@ class InstanceFileTest {
                 }
                 assertTrue(VaultLock.isHeld(local.path().resolve(InstanceFile.id(folder))), "the local lock is held");
                 assertTrue(VaultLock.isHeld(folder.resolve(InstanceFile.NAME)), "the folder's lock is held");
-                assertEquals(new Lookup(Status.RUNNING, new Running(server.launchUrl(), "vault", false)),
+                assertEquals(new Lookup(Status.RUNNING, new Running(server.launchUrl(), "vault", false, null)),
                         InstanceFile.find(local, folder));
                 try (Stream<Path> files = Files.list(local.path())) {
                     String id = InstanceFile.id(folder);
@@ -185,7 +185,7 @@ class InstanceFileTest {
 
             Lookup found = InstanceFile.find(local, folder);
             assertEquals(new Lookup(Status.RUNNING, new Running("http://127.0.0.1:" + old.getAddress().getPort()
-                    + "/#token=" + oldToken, "vault", true)), found);
+                    + "/#token=" + oldToken, "vault", true, null)), found);
         } finally {
             old.stop(0);
         }
@@ -203,7 +203,7 @@ class InstanceFileTest {
              InstanceFile instance = InstanceFile.publish(local, folder, server.port(), server.sessionToken())) {
             assertNotNull(instance);
             writePrivate(folder.resolve(InstanceFile.NAME), "port=" + other.getAddress().getPort() + "\ntoken=" + otherToken + "\n");
-            assertEquals(new Lookup(Status.RUNNING, new Running(server.launchUrl(), "vault", false)), InstanceFile.find(local, folder));
+            assertEquals(new Lookup(Status.RUNNING, new Running(server.launchUrl(), "vault", false, null)), InstanceFile.find(local, folder));
             assertEquals(List.of(), requests, "the folder's file was not even tried");
         } finally {
             other.stop(0);
@@ -226,14 +226,14 @@ class InstanceFileTest {
              VaultLock localLock = VaultLock.acquire(local.create().resolve(InstanceFile.id(folder)))) {
             assertNotNull(folderLock);
             assertNotNull(localLock);
-            writePrivate(localFile(folder), "proto=2\nport=" + port + "\ntoken=" + token + "\nhosts=127.0.0.1,::1\n");
-            assertEquals(Lookup.of(Status.NEWER), InstanceFile.find(local, folder));
+            writePrivate(localFile(folder), "proto=3\nport=" + port + "\ntoken=" + token + "\nhosts=127.0.0.1,::1\n");
+            assertEquals(Lookup.of(Status.NEWER), InstanceFile.find(local, folder), "2 is known (LocalhostHandOffTest), 3 is not");
             writePrivate(localFile(folder), "proto=7\nsomething=else\n");
             assertEquals(Lookup.of(Status.NEWER), InstanceFile.find(local, folder), "port and token do not matter then");
             assertEquals(List.of(), requests, "never challenged: newer is decided from the file alone");
 
             writePrivate(localFile(folder), "future=1\nproto=1\nport=" + port + "\ntoken=" + token + "\nhosts=127.0.0.1\n");
-            assertEquals(new Lookup(Status.RUNNING, new Running("http://127.0.0.1:" + port + "/#token=" + token, "vault", false)),
+            assertEquals(new Lookup(Status.RUNNING, new Running("http://127.0.0.1:" + port + "/#token=" + token, "vault", false, null)),
                     InstanceFile.find(local, folder));
             assertEquals(1, requests.size());
 
@@ -296,11 +296,11 @@ class InstanceFileTest {
         try (InstanceFile file = InstanceFile.publish(local, folder, instance.getAddress().getPort(), token)) {
             assertNotNull(file);
             String url = "http://127.0.0.1:" + instance.getAddress().getPort() + "/#token=" + token;
-            assertEquals(new Running(url, "work", false), InstanceFile.find(local, folder).running());
+            assertEquals(new Running(url, "work", false, null), InstanceFile.find(local, folder).running());
             assertEquals(List.of("POST /api/instance null"), requests);
 
             vaultName[0] = "\"../evil\"";
-            assertEquals(new Running(url, null, false), InstanceFile.find(local, folder).running(),
+            assertEquals(new Running(url, null, false, null), InstanceFile.find(local, folder).running(),
                     "an invalid vault name is never printed");
         } finally {
             instance.stop(0);
@@ -511,7 +511,7 @@ class InstanceFileTest {
 
                 writePrivate(directory.resolve(otherId + ".instance"), "proto=1\nport=" + server.port() + "\ntoken="
                         + server.sessionToken() + "\nfolder=" + InstanceFile.encodeFolder(folder) + "\n");
-                assertEquals(new Lookup(Status.RUNNING, new Running(server.launchUrl(), "vault", false)),
+                assertEquals(new Lookup(Status.RUNNING, new Running(server.launchUrl(), "vault", false, null)),
                         InstanceFile.find(local, folder), "found through its folder= line");
 
                 Path elsewhere = Files.createDirectory(temp.resolve("elsewhere-vaults"));

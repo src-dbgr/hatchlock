@@ -705,7 +705,31 @@ a version up to 1.3 (found through the old file), the terminal says so.
 Starters up to 1.3 look only for the old file: they find the folder's lock held
 and no file, and report the folder in use without opening anything. The token
 in the file gives no more than the address the browser was opened with, and
-only the user can read it. If two starts race and the other one wins the instance lock, the
+only the user can read it.
+
+**Starters for the next protocol.** From version 1.5 on a starter also knows
+`proto=2`, which instances write once the app moves to `http://localhost`
+(docs/concepts/unlock-and-recovery.md, section 6); instances of this version
+still write `proto=1`. A `proto=2` file adds `hosts=127.0.0.1,::1` (or
+`hosts=127.0.0.1`, only on Linux without an IPv6 loopback); any other `hosts`
+value, or none, makes the file invalid. The starter sends **challenge v2** to
+every address listed, `http://127.0.0.1:P` and `http://[::1]:P`: the answer
+must be `HMAC-SHA-256(key = token, message = nonce || 0x00 || A)`, where `A` is
+the fixed text of the address dialled, `127.0.0.1:P` or `[::1]:P` (`P` in
+decimal), so a program squatting one address cannot relay the nonce to the
+instance on the other and pass the answer off as its own. Both answers must
+name the same vault. Then `localhost` must resolve, through the system
+resolver, to `127.0.0.1` and `::1` only; only then is
+`http://localhost:P/#token=…` opened. A `hosts=127.0.0.1` file is accepted only
+if `[::1]:0` cannot be bound and `/proc/net/if_inet6` is absent (Linux);
+otherwise someone else could take `[::1]:P`, and the start says to restart
+Hatchlock. Any failed check opens nothing ("Another program is listening on
+this app's address, or Hatchlock is overloaded", or "localhost is not set up
+as expected"). The construction is frozen by known-answer vectors
+(`challenge-v2-vectors.txt`, pinned by its hash in `ChallengeV2VectorsTest`)
+that the instances of the localhost release must pass unchanged.
+
+If two starts race and the other one wins the instance lock, the
 loser stops its own server again and hands off to the winner. Two starts for
 the same vault meet even earlier, at the vault's own lock: the loser finds the
 vault in use and waits briefly for the winner's instance file to hand off to

@@ -325,6 +325,9 @@ public final class Main {
         if (running.older()) {
             System.out.println("It is an older version (1.3 or earlier); quit it and start again to use this one.");
         }
+        if (running.version() != null) { // named in its answer after the proof verified: information only
+            System.out.println("It is version " + running.version() + ".");
+        }
         handOffNote(running.vaultName(), location, vaultChosen).ifPresent(System.out::println);
         if (openBrowser && BrowserLauncher.openAndWait(running.url())) {
             System.out.println("Opened it in your browser.");
@@ -342,6 +345,13 @@ public final class Main {
                     + " or the folder that holds it, is not private to you. Quit it and start again.");
             case UNVERIFIABLE -> Optional.of("Hatchlock is running but cannot be reached safely: this start could not"
                     + " determine your user account to check its instance file. Use its window, or quit it and start again.");
+            case ALARM -> Optional.of("Another program is listening on this app's address, or Hatchlock is overloaded."
+                    + " Nothing was opened. Try again in a moment; if it persists, quit Hatchlock and start it again.");
+            case LOCALHOST_UNEXPECTED -> Optional.of("Hatchlock is running, but \"localhost\" is not set up as expected"
+                    + " on this computer: it must resolve to 127.0.0.1 and ::1 only, the computer's own addresses. Nothing"
+                    + " was opened.");
+            case RESTART -> Optional.of("Hatchlock is running on 127.0.0.1 only, but this computer has an IPv6 loopback"
+                    + " address (::1) that another program could take. Nothing was opened; quit Hatchlock and start it again.");
             default -> Optional.empty();
         };
     }

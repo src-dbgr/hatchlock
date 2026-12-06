@@ -208,6 +208,18 @@ currently open, as `vault.name` of `GET /api/state`.
 · `400` missing or malformed nonce · `405` other methods. Does not count as
 activity for the auto-lock.
 
+**Challenge v2** (frozen; answered by instances on `http://localhost`, which
+write `proto=2` into their instance file, from a later version on; starters
+from version 1.5 on check it): the same request, sent to each address the
+instance file lists, `http://127.0.0.1:<port>` and `http://[::1]:<port>`. The
+answer is `200 {"proof": "<proof>", "vault": "<name>", "version": "<version>"}`
+with `<proof>` = `base64url(HMAC-SHA-256(key = token, message = nonce || 0x00
+|| A))` without padding, token, nonce and `A` taken as ASCII, where `A` is the
+fixed text of the listener that answers: `127.0.0.1:<port>` or
+`[::1]:<port>`, the port in decimal without leading zeros. Known-answer
+vectors: `src/test/resources/app/hatchlock/web/challenge-v2-vectors.txt`.
+`version` is information only, shown after the proof verified.
+
 ### `GET /api/state`
 ```json
 { "state": "UNINITIALIZED" | "LOCKED" | "UNLOCKED" | "TOO_NEW",
