@@ -118,7 +118,7 @@ class InstanceFileTest {
                 }
             }
             try (Stream<Path> files = Files.list(folder)) {
-                assertEquals(List.of(".instance.lock", "vault.db"),
+                assertEquals(List.of(".instance-p1.lock", ".instance.lock", "vault.db"),
                         files.map(path -> path.getFileName().toString()).sorted().toList());
             }
             assertEquals(0, Files.size(folder.resolve(".instance.lock")), "the folder's lock file stays empty");
@@ -389,19 +389,146 @@ class InstanceFileTest {
     void caseVariantsOfTheFolderPathFailSafe() throws Exception {
         Path folder = Files.createDirectories(temp.resolve("Vaults"));
         Path variant = temp.resolve("VAULTS");
-        assumeTrue(Files.isDirectory(variant), "a case-sensitive file system");
+        assumeTrue(Files.isDirectory(variant), "skipped: this file system is case-sensitive");
         InstanceDirectory local = local();
         try (WebServer server = WebServer.start(new InMemoryVault(), new SecureRandom(), 600, "/web-test");
              InstanceFile instance = InstanceFile.publish(local, folder, server.port(), server.sessionToken())) {
             assertNotNull(instance);
-            Lookup found = InstanceFile.find(local, variant);
-            assertNotEquals(Status.NONE, found.status(), "the folder's lock is found under any spelling");
-            if (found.status() == Status.RUNNING) {
-                assertEquals(server.launchUrl(), found.running().url());
-            } else {
-                assertEquals(Status.NO_ANSWER, found.status());
+            // a lookalike behind a file planted in the (synced) vault folder
+            List<String> requests = new CopyOnWriteArrayList<>();
+            HttpServer planted = answering(PLANTED_TOKEN, "\"vault\"", requests);
+            try {
+                writePrivate(folder.resolve(InstanceFile.NAME), "port=" + planted.getAddress().getPort()
+                        + "\ntoken=" + PLANTED_TOKEN + "\n");
+                Lookup found = InstanceFile.find(local, variant);
+                assertNotEquals(Status.NONE, found.status(), "the folder's lock is found under any spelling");
+                if (found.status() == Status.RUNNING) {
+                    assertEquals(server.launchUrl(), found.running().url(), "the same name: the real instance");
+                } else {
+                    assertEquals(Status.NO_ANSWER, found.status());
+                }
+                assertEquals(List.of(), requests, "the planted file is never used");
+            } finally {
+                planted.stop(0);
             }
             assertThrows(InstanceFile.AlreadyRunningException.class, () -> InstanceFile.publish(local, variant, 1, "C".repeat(43)));
+        }
+    }
+
+    private static final String PLANTED_TOKEN = "Z".repeat(43);
+
+    /**
+     * Whenever an instance of this version holds the folder but its local file is not live (it is
+     * starting, it is stopping, or the starter computes another name for the folder), a two-line
+     * file in the vault folder is never read: in a synced folder it may have been planted, and on
+     * Windows the user's own sync client writes it with the user as owner.
+     */
+    @Test
+    void aPlantedFileOfOldVersionsIsNeverReadWhileANewInstanceHoldsTheFolder() throws Exception {
+        Path folder = folder();
+        InstanceDirectory local = local();
+        List<String> requests = new CopyOnWriteArrayList<>();
+        HttpServer planted = answering(PLANTED_TOKEN, "\"vault\"", requests);
+        String plantedFile = "port=" + planted.getAddress().getPort() + "\ntoken=" + PLANTED_TOKEN + "\n";
+        try {
+            // the publish window: both folder locks held, the local lock not yet
+            Lookup[] duringPublish = new Lookup[1];
+            try (InstanceFile instance = InstanceFile.publish(() -> {
+                writePrivate(folder.resolve(InstanceFile.NAME), plantedFile);
+                duringPublish[0] = InstanceFile.find(local, folder);
+                return local;
+            }, folder, 1234, "A".repeat(43))) {
+                assertNotNull(instance);
+            }
+            assertEquals(Lookup.of(Status.NO_ANSWER), duringPublish[0], "while it starts");
+
+            // the close window: the local lock is released first, the folder's locks last; a
+            // crashed instance's local file is still there
+            local.create();
+            writePrivate(localFile(folder), "proto=1\nport=1234\ntoken=" + "A".repeat(43) + "\n");
+            try (VaultLock newInstance = VaultLock.acquire(folder.resolve(InstanceFile.NEW_INSTANCE));
+                 VaultLock folderLock = VaultLock.acquire(folder.resolve(InstanceFile.NAME))) {
+                assertNotNull(newInstance);
+                assertNotNull(folderLock);
+                writePrivate(folder.resolve(InstanceFile.NAME), plantedFile);
+                assertEquals(Lookup.of(Status.NO_ANSWER), InstanceFile.find(local, folder), "while it stops");
+
+                // another spelling: the starter computes a name that has no local file at all
+                Files.delete(localFile(folder));
+                assertEquals(Lookup.of(Status.NO_ANSWER), InstanceFile.find(local, folder), "no local file under this name");
+            }
+            assertEquals(List.of(), requests, "the planted file was never used");
+
+            // only a version up to 1.3 (folder lock without the new instance's lock) is found through it
+            try (VaultLock oldInstance = VaultLock.acquire(folder.resolve(InstanceFile.NAME))) {
+                assertNotNull(oldInstance);
+                writePrivate(folder.resolve(InstanceFile.NAME), plantedFile);
+                assertTrue(InstanceFile.find(local, folder).running().older());
+            }
+        } finally {
+            planted.stop(0);
+        }
+    }
+
+    /**
+     * A starter's look at the locks takes a free lock for a moment; a starting instance must not
+     * take that for another instance (it retries briefly).
+     */
+    @Test
+    void aStarterLookingAtTheLocksDoesNotStopAStartingInstance() throws Exception {
+        Path folder = folder();
+        InstanceDirectory local = local();
+        Path localLock = local.create().resolve(InstanceFile.id(folder));
+        VaultLock probe = VaultLock.acquire(localLock); // a starter's isHeld() at the wrong moment
+        Thread release = Thread.ofVirtual().start(() -> {
+            try {
+                Thread.sleep(30);
+            } catch (InterruptedException ignored) {
+                // released at once
+            }
+            probe.close();
+        });
+        try (InstanceFile instance = InstanceFile.publish(local, folder, 1234, "A".repeat(43))) {
+            assertTrue(instance.failure().isEmpty());
+            assertTrue(Files.exists(localFile(folder)));
+        } finally {
+            release.join();
+        }
+    }
+
+    /**
+     * If only the local file cannot be written, the instance keeps the folder's locks: no second
+     * instance starts for the folder (a second start reports it in use instead).
+     */
+    @Test
+    void anInstanceWithoutItsLocalFileStillHoldsTheFolder() throws Exception {
+        Path folder = folder();
+        try (InstanceFile instance = InstanceFile.publish(() -> {
+            throw new IOException("disk full");
+        }, folder, 1234, "A".repeat(43))) {
+            assertEquals("disk full", instance.failure().orElseThrow().getMessage());
+            assertTrue(VaultLock.isHeld(folder.resolve(InstanceFile.NAME)));
+            assertTrue(VaultLock.isHeld(folder.resolve(InstanceFile.NEW_INSTANCE)));
+            assertThrows(InstanceFile.AlreadyRunningException.class, () -> InstanceFile.publish(local(), folder, 1, "B".repeat(43)));
+            assertEquals(Lookup.of(Status.NO_ANSWER), InstanceFile.find(local(), folder));
+        }
+        assertFalse(VaultLock.isHeld(folder.resolve(InstanceFile.NAME)), "released with the instance");
+        assertFalse(VaultLock.isHeld(folder.resolve(InstanceFile.NEW_INSTANCE)));
+    }
+
+    @Test
+    void leftoverTemporaryFilesOfACrashAreDeleted() throws Exception {
+        Path folder = folder();
+        InstanceDirectory local = local();
+        String id = InstanceFile.id(folder);
+        Path leftover = local.create().resolve(id + "-" + java.util.UUID.randomUUID() + ".tmp");
+        Path otherFolders = local.path().resolve("0".repeat(64) + "-" + java.util.UUID.randomUUID() + ".tmp");
+        writePrivate(leftover, "proto=1\nport=1\ntoken=" + "A".repeat(43) + "\n");
+        writePrivate(otherFolders, "x");
+        try (InstanceFile instance = InstanceFile.publish(local, folder, 1234, "A".repeat(43))) {
+            assertNotNull(instance);
+            assertFalse(Files.exists(leftover));
+            assertTrue(Files.exists(otherFolders), "another folder's instance may be writing it");
         }
     }
 

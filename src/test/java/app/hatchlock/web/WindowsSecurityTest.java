@@ -99,6 +99,24 @@ class WindowsSecurityTest {
         assertFalse(WindowsSecurity.onlyTrustedMayWrite(new Descriptor(USER, null), USER), "a NULL DACL: full access for everyone");
     }
 
+    /** The folder of token files: inherit-only entries count, and nobody else may even read. */
+    @Test
+    void theStrictCheckOfTheInstanceFolder() {
+        List<byte[]> owners = List.of(USER);
+        assertTrue(WindowsSecurity.onlyTrustedHaveAccess(new Descriptor(USER, List.of(
+                new Ace(WindowsSecurity.ACCESS_ALLOWED_ACE_TYPE, 0x03, FULL, USER),
+                new Ace(WindowsSecurity.ACCESS_DENIED_ACE_TYPE, 0, FULL, EVERYONE))), owners));
+        assertFalse(WindowsSecurity.onlyTrustedHaveAccess(new Descriptor(USER, List.of(allow(USER, FULL), allow(EVERYONE, READ))),
+                owners), "reading counts");
+        assertFalse(WindowsSecurity.onlyTrustedHaveAccess(new Descriptor(USER, List.of(allow(USER, FULL),
+                new Ace(WindowsSecurity.ACCESS_ALLOWED_ACE_TYPE, WindowsSecurity.INHERIT_ONLY_ACE | 0x01, FULL, EVERYONE))), owners),
+                "inherit-only counts: new files would get it");
+        assertFalse(WindowsSecurity.onlyTrustedHaveAccess(new Descriptor(USER, List.of(allow(WindowsSecurity.SYSTEM, FULL))), owners),
+                "only the given owners");
+        assertFalse(WindowsSecurity.onlyTrustedHaveAccess(new Descriptor(USER, List.of(new Ace(5, 0, READ, null))), owners));
+        assertFalse(WindowsSecurity.onlyTrustedHaveAccess(new Descriptor(USER, null), owners));
+    }
+
     @Test
     void ownersThatCanBeTrusted() {
         assertTrue(WindowsSecurity.isUserSystemOrAdministrators(USER, USER));

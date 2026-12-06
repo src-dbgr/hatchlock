@@ -128,10 +128,106 @@ class InstanceDirectoryTest {
         UserPrincipal root = FileSystems.getDefault().getUserPrincipalLookupService().lookupPrincipalByName("root");
         assumeTrue(!root.getName().equals(System.getProperty("user.name")), "running as root");
         InstanceDirectory local = new InstanceDirectory(home, List.of(".local", "state", "hatchlock", "instances"),
-                new PrivateFiles.Posix(root));
+                new PrivateFiles.Posix(root, null));
         InstanceDirectory.NotPrivateException refused = assertThrows(InstanceDirectory.NotPrivateException.class, local::create);
         assertTrue(refused.getMessage().contains(home.resolve(".local").toString()), refused.getMessage());
         assertFalse(Files.exists(home.resolve(".local/state/hatchlock")), "nothing created below it");
+    }
+
+    /** Group or others could replace a folder's contents: refused on the way, root as owner is fine. */
+    @Test
+    void foldersOthersMayWriteAreRefused() throws Exception {
+        assumeTrue(POSIX);
+        Path home = Files.createDirectory(temp.resolve("home"));
+        Files.createDirectories(home.resolve(".local/state"));
+        Files.setPosixFilePermissions(home.resolve(".local"), PosixFilePermissions.fromString("rwxrwxr-x"));
+        InstanceDirectory local = new InstanceDirectory(home, List.of(".local", "state", "hatchlock", "instances"),
+                PrivateFiles.forCurrentUser());
+        InstanceDirectory.NotPrivateException refused = assertThrows(InstanceDirectory.NotPrivateException.class, local::create);
+        assertTrue(refused.getMessage().contains(home.resolve(".local").toString()), refused.getMessage());
+
+        Files.setPosixFilePermissions(home.resolve(".local"), PosixFilePermissions.fromString("rwxr-xr-x"));
+        Files.setPosixFilePermissions(home, PosixFilePermissions.fromString("rwxrwxrwx"));
+        assertThrows(InstanceDirectory.NotPrivateException.class, local::create, "the home folder itself");
+        Files.setPosixFilePermissions(home, PosixFilePermissions.fromString("rwx------"));
+        assertEquals(local.path(), local.create());
+    }
+
+    /** Folders above "instances" may belong to root (here played by the user): root is no attacker. */
+    @Test
+    void rootMayOwnTheFoldersAboveButNotInstances() throws Exception {
+        assumeTrue(POSIX);
+        Path home = Files.createDirectory(temp.resolve("home"));
+        var lookup = FileSystems.getDefault().getUserPrincipalLookupService();
+        UserPrincipal me = lookup.lookupPrincipalByName(System.getProperty("user.name"));
+        UserPrincipal someoneElse = lookup.lookupPrincipalByName("root");
+        assumeTrue(!someoneElse.equals(me), "running as root");
+        InstanceDirectory local = new InstanceDirectory(home, List.of(".local", "state", "hatchlock", "instances"),
+                new PrivateFiles.Posix(someoneElse, me));
+        InstanceDirectory.NotPrivateException refused = assertThrows(InstanceDirectory.NotPrivateException.class, local::create);
+        assertTrue(refused.getMessage().contains("instances"), "accepted up to instances: " + refused.getMessage());
+    }
+
+    /** A starter changes nothing: it refuses an instances folder that is not owner-only. */
+    @Test
+    void aStarterRefusesAnInstanceFolderThatIsNotOwnerOnly() throws Exception {
+        assumeTrue(POSIX);
+        Path home = Files.createDirectory(temp.resolve("home"));
+        InstanceDirectory local = new InstanceDirectory(home, List.of("hatchlock", "instances"), PrivateFiles.forCurrentUser());
+        Path folder = local.create();
+        Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString("rwxr-xr-x"));
+        assertThrows(InstanceDirectory.NotPrivateException.class, local::existing);
+        assertEquals("rwxr-xr-x", PosixFilePermissions.toString(Files.getPosixFilePermissions(folder)), "unchanged by looking");
+        local.create();
+        assertEquals(Optional.of(folder), local.existing(), "a start makes it owner-only again");
+    }
+
+    @Test
+    @EnabledOnOs(OS.WINDOWS)
+    void onWindowsAJunctionOnTheWayIsRefused() throws Exception {
+        Path base = Files.createDirectory(temp.resolve("Local"));
+        Path elsewhere = Files.createDirectory(temp.resolve("Synced"));
+        Process mklink = new ProcessBuilder("cmd", "/c", "mklink", "/J", base.resolve("Hatchlock").toString(), elsewhere.toString())
+                .redirectErrorStream(true).start();
+        mklink.getInputStream().readAllBytes();
+        assumeTrue(mklink.waitFor() == 0, "mklink /J failed");
+        InstanceDirectory local = new InstanceDirectory(base, List.of("Hatchlock", "instances"), PrivateFiles.forCurrentUser());
+        assertThrows(InstanceDirectory.NotPrivateException.class, local::create);
+        try (var files = Files.list(elsewhere)) {
+            assertEquals(0, files.count(), "nothing written through the junction");
+        }
+    }
+
+    /**
+     * An instances folder with an inheritable entry for everybody: a starter refuses it, a start
+     * replaces its DACL by a protected owner-only one, so a new token file never inherits access.
+     */
+    @Test
+    @EnabledOnOs(OS.WINDOWS)
+    void onWindowsInheritableEntriesOnInstancesAreReplaced() throws Exception {
+        Path base = Files.createDirectory(temp.resolve("Local"));
+        PrivateFiles files = PrivateFiles.forCurrentUser();
+        InstanceDirectory local = new InstanceDirectory(base, List.of("Hatchlock", "instances"), files);
+        Path folder = local.create();
+        var view = Files.getFileAttributeView(folder, java.nio.file.attribute.AclFileAttributeView.class);
+        UserPrincipal everyone = folder.getFileSystem().getUserPrincipalLookupService().lookupPrincipalByName("Everyone");
+        var acl = new java.util.ArrayList<>(view.getAcl());
+        acl.add(java.nio.file.attribute.AclEntry.newBuilder().setType(java.nio.file.attribute.AclEntryType.ALLOW)
+                .setPrincipal(everyone)
+                .setFlags(java.nio.file.attribute.AclEntryFlag.FILE_INHERIT, java.nio.file.attribute.AclEntryFlag.INHERIT_ONLY)
+                .setPermissions(java.nio.file.attribute.AclEntryPermission.READ_DATA,
+                        java.nio.file.attribute.AclEntryPermission.WRITE_DATA).build());
+        view.setAcl(acl);
+        assertFalse(files.isRestricted(folder), "an inherit-only entry counts for the folder of token files");
+        assertThrows(InstanceDirectory.NotPrivateException.class, local::existing);
+
+        local.create();
+        assertTrue(files.isRestricted(folder));
+        Path file = folder.resolve("x.instance");
+        Files.createFile(file); // without the app's own DACL: what it inherits
+        byte[] user = WindowsSecurity.currentUser();
+        assertTrue(WindowsSecurity.onlyTrustedHaveAccess(WindowsSecurity.read(file), List.of(user, WindowsSecurity.defaultOwner())),
+                "a new file inherits access for the user only");
     }
 
     @Test
@@ -141,7 +237,8 @@ class InstanceDirectoryTest {
         PrivateFiles files = PrivateFiles.forCurrentUser();
         InstanceDirectory local = new InstanceDirectory(base, List.of("Hatchlock", "instances"), files);
         Path created = local.create();
-        assertTrue(files.isPrivateFolder(created));
+        assertTrue(files.isPrivateFolder(created, true));
+        assertTrue(files.isRestricted(created));
         byte[] user = WindowsSecurity.currentUser();
         assertTrue(WindowsSecurity.onlyTrustedMayWrite(WindowsSecurity.read(created), user));
         assertEquals(Optional.of(created), local.existing());

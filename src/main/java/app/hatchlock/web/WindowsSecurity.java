@@ -100,6 +100,35 @@ final class WindowsSecurity {
         return Arrays.equals(sid, user) || Arrays.equals(sid, SYSTEM) || Arrays.equals(sid, ADMINISTRATORS);
     }
 
+    /**
+     * The strict check for the folder that holds token files: every entry counts, also those
+     * that only apply to children (they decide what a new file in it gets), and an allow entry
+     * of any kind, reading included, for anybody but {@code trusted} is a refusal. Deny entries
+     * only take rights away.
+     */
+    static boolean onlyTrustedHaveAccess(Descriptor descriptor, List<byte[]> trusted) {
+        if (descriptor.aces() == null) {
+            return false;
+        }
+        for (Ace ace : descriptor.aces()) {
+            switch (ace.type()) {
+                case ACCESS_DENIED_ACE_TYPE, ACCESS_DENIED_OBJECT_ACE_TYPE, ACCESS_DENIED_CALLBACK_ACE_TYPE,
+                     ACCESS_DENIED_CALLBACK_OBJECT_ACE_TYPE -> {
+                    // takes rights away
+                }
+                case ACCESS_ALLOWED_ACE_TYPE -> {
+                    if (ace.mask() != 0 && (ace.sid() == null || trusted.stream().noneMatch(t -> Arrays.equals(t, ace.sid())))) {
+                        return false;
+                    }
+                }
+                default -> {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
     // ---- native part (Windows only) ----
 
     private static final int SE_FILE_OBJECT = 1;
@@ -107,6 +136,12 @@ final class WindowsSecurity {
     private static final int DACL_SECURITY_INFORMATION = 0x4;
     private static final int TOKEN_QUERY = 0x8;
     private static final int TOKEN_USER = 1;
+    private static final int TOKEN_OWNER = 4;
+    private static final int PROTECTED_DACL_SECURITY_INFORMATION = 0x8000_0000;
+    private static final int ACL_REVISION = 2;
+    private static final int OBJECT_INHERIT_ACE = 0x1;
+    private static final int CONTAINER_INHERIT_ACE = 0x2;
+    private static final int FILE_ALL_ACCESS = 0x001f_01ff;
     private static final int MAX_SID_BYTES = 8 + 4 * 15;
 
     /** Loaded on first use, so other systems never touch the Windows libraries. */
@@ -117,6 +152,9 @@ final class WindowsSecurity {
         static final MethodHandle OPEN_PROCESS_TOKEN;
         static final MethodHandle GET_TOKEN_INFORMATION;
         static final MethodHandle CLOSE_HANDLE;
+        static final MethodHandle SET_NAMED_SECURITY_INFO;
+        static final MethodHandle INITIALIZE_ACL;
+        static final MethodHandle ADD_ACCESS_ALLOWED_ACE_EX;
 
         static {
             Linker linker = Linker.nativeLinker();
@@ -131,11 +169,30 @@ final class WindowsSecurity {
             GET_TOKEN_INFORMATION = linker.downcallHandle(advapi.findOrThrow("GetTokenInformation"),
                     FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, ADDRESS, JAVA_INT, ADDRESS));
             CLOSE_HANDLE = linker.downcallHandle(kernel.findOrThrow("CloseHandle"), FunctionDescriptor.of(JAVA_INT, ADDRESS));
+            SET_NAMED_SECURITY_INFO = linker.downcallHandle(advapi.findOrThrow("SetNamedSecurityInfoW"),
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, JAVA_INT, ADDRESS, ADDRESS, ADDRESS, ADDRESS));
+            INITIALIZE_ACL = linker.downcallHandle(advapi.findOrThrow("InitializeAcl"),
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, JAVA_INT));
+            ADD_ACCESS_ALLOWED_ACE_EX = linker.downcallHandle(advapi.findOrThrow("AddAccessAllowedAceEx"),
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS));
         }
     }
 
     /** The SID of the user this process runs as (from its access token). */
     static byte[] currentUser() throws IOException {
+        return tokenSid(TOKEN_USER);
+    }
+
+    /**
+     * The SID that this process's new files and folders get as owner (the token's default
+     * owner): the user, or Administrators for an elevated administrator.
+     */
+    static byte[] defaultOwner() throws IOException {
+        return tokenSid(TOKEN_OWNER);
+    }
+
+    /** TOKEN_USER and TOKEN_OWNER both start with a pointer to the SID. */
+    private static byte[] tokenSid(int informationClass) throws IOException {
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment process = (MemorySegment) Native.GET_CURRENT_PROCESS.invokeExact();
             MemorySegment tokenOut = arena.allocate(ADDRESS);
@@ -147,18 +204,69 @@ final class WindowsSecurity {
                 int size = 1024;
                 MemorySegment buffer = arena.allocate(size, 8);
                 MemorySegment returned = arena.allocate(JAVA_INT);
-                if ((int) Native.GET_TOKEN_INFORMATION.invokeExact(token, TOKEN_USER, buffer, size, returned) == 0) {
+                if ((int) Native.GET_TOKEN_INFORMATION.invokeExact(token, informationClass, buffer, size, returned) == 0) {
                     throw new IOException("GetTokenInformation failed");
                 }
-                return sid(buffer.get(ADDRESS, 0)); // TOKEN_USER.User.Sid
+                return sid(buffer.get(ADDRESS, 0));
             } finally {
                 int ignored = (int) Native.CLOSE_HANDLE.invokeExact(token);
             }
-        } catch (IOException | RuntimeException | Error e) {
-            throw e;
         } catch (Throwable e) {
-            throw new IOException(e);
+            throw asIoException(e);
         }
+    }
+
+    /**
+     * Gives a file or folder a protected DACL (nothing inherited from above, now or when the
+     * parent changes later) with full access for {@code sids} only; for a folder the entries are
+     * inherited by every file and folder created in it, so a new file is private from its first
+     * moment.
+     */
+    static void setPrivate(Path path, boolean folder, List<byte[]> sids) throws IOException {
+        try (Arena arena = Arena.ofConfined()) {
+            long size = 8;
+            for (byte[] sid : sids) {
+                size += 8 + sid.length;
+            }
+            size = (size + 3) & ~3L;
+            MemorySegment acl = arena.allocate(size, 8);
+            if ((int) Native.INITIALIZE_ACL.invokeExact(acl, (int) size, ACL_REVISION) == 0) {
+                throw new IOException("InitializeAcl failed");
+            }
+            int inheritance = folder ? OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE : 0;
+            for (byte[] sid : sids) {
+                MemorySegment nativeSid = arena.allocate(sid.length, 4);
+                nativeSid.copyFrom(MemorySegment.ofArray(sid));
+                if ((int) Native.ADD_ACCESS_ALLOWED_ACE_EX.invokeExact(acl, ACL_REVISION, inheritance, FILE_ALL_ACCESS,
+                        nativeSid) == 0) {
+                    throw new IOException("AddAccessAllowedAceEx failed");
+                }
+            }
+            MemorySegment name = arena.allocateFrom(path.toAbsolutePath().toString(), UTF_16LE);
+            int status = (int) Native.SET_NAMED_SECURITY_INFO.invokeExact(name, SE_FILE_OBJECT,
+                    DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, MemorySegment.NULL,
+                    MemorySegment.NULL, acl, MemorySegment.NULL);
+            if (status != 0) {
+                throw new IOException("SetNamedSecurityInfo failed (" + status + ")");
+            }
+        } catch (Throwable e) {
+            throw asIoException(e);
+        }
+    }
+
+    /**
+     * Every failure of the native part (a missing library or function, native access refused,
+     * a malformed structure) becomes an IOException, so that callers treat it as "cannot be
+     * trusted" or "cannot be written": they never let an unexpected error escape.
+     */
+    private static IOException asIoException(Throwable e) {
+        if (e instanceof IOException io) {
+            return io;
+        }
+        if (e instanceof VirtualMachineError fatal && !(e instanceof StackOverflowError)) {
+            throw fatal; // out of memory: not a property of the file
+        }
+        return new IOException("Windows security check failed: " + e, e);
     }
 
     /** Owner and DACL of a file or folder (links are not followed by callers: they refuse links first). */
@@ -182,10 +290,8 @@ final class WindowsSecurity {
             } finally {
                 MemorySegment ignored = (MemorySegment) Native.LOCAL_FREE.invokeExact(descriptor);
             }
-        } catch (IOException | RuntimeException | Error e) {
-            throw e;
         } catch (Throwable e) {
-            throw new IOException(e);
+            throw asIoException(e);
         }
     }
 

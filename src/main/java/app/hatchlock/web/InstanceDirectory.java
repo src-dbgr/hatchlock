@@ -29,15 +29,19 @@ import java.util.Optional;
  * a real folder (not a symbolic link or a junction) owned by the user; otherwise web mode does
  * not start. This also refuses a dotfiles setup that links {@code ~/.local/state} into a synced
  * folder. On Linux and macOS every folder below the home folder is checked, on Windows the
- * folders below {@code %LOCALAPPDATA%}. The last folder, {@code instances}, is made owner-only
- * again if it is not.
+ * folders below {@code %LOCALAPPDATA%}. On Linux and macOS the home folder and every folder
+ * above {@code instances} must not be writable by group or others, and may belong to root as
+ * well as to the user; on Windows those above it may belong to SYSTEM or Administrators (the
+ * installer creates {@code Hatchlock}). The last folder, {@code instances}, must belong to the
+ * user and is made owner-only again at every start of the web app (Windows: a protected DACL
+ * that its files inherit); a starter refuses it if it is not owner-only.
  */
 final class InstanceDirectory {
 
     /** The instance folder (or one above it) is a link, or owned by someone else. */
     static final class NotPrivateException extends IOException {
         NotPrivateException(Path folder) {
-            super("The folder " + folder + " is not private (it is a link, or it belongs to another user)."
+            super("The folder " + folder + " is not private (it is a link, it belongs to another user, or others may change it)."
                     + " Hatchlock does not start the browser app; the hatch commands work.");
         }
     }
@@ -97,16 +101,20 @@ final class InstanceDirectory {
      * Creates what is missing and checks what exists.
      *
      * @return the folder
-     * @throws NotPrivateException if a folder on the way is a link or someone else's
+     * @throws NotPrivateException if a folder on the way is a link or someone else's, or
+     *                             (Linux, macOS) writable by group or others
      */
     Path create() throws IOException {
         if (!Files.isDirectory(base)) {
             Files.createDirectories(base); // the home folder or %LOCALAPPDATA%: exists but for unusual setups
         }
+        if (!files.isSafeBase(base)) {
+            throw new NotPrivateException(base);
+        }
         Path path = base;
-        // "instances" is this app's alone (on Windows "Hatchlock" is also the installation folder)
-        int ours = components.size() - 1;
         for (int i = 0; i < components.size(); i++) {
+            // "instances" is this app's alone (on Windows "Hatchlock" is also the installation folder)
+            boolean own = i == components.size() - 1;
             path = path.resolve(components.get(i));
             if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
                 try {
@@ -115,10 +123,10 @@ final class InstanceDirectory {
                     // created at the same moment by another start: checked below like any existing folder
                 }
             }
-            if (!files.isPrivateFolder(path)) {
+            if (!files.isPrivateFolder(path, own)) {
                 throw new NotPrivateException(path);
             }
-            if (i >= ours) {
+            if (own) {
                 files.restrict(path);
             }
         }
@@ -126,19 +134,27 @@ final class InstanceDirectory {
     }
 
     /**
-     * The folder if it exists and is private; never creates anything.
+     * The folder if it exists and is private; never creates or changes anything. Here the app's
+     * own folder must already be owner-only.
      *
      * @return empty if it does not exist (no instance of this version has run)
-     * @throws NotPrivateException if a folder on the way is a link or someone else's
+     * @throws NotPrivateException if a folder on the way is not private
      */
     Optional<Path> existing() throws IOException {
+        if (!Files.isDirectory(base)) {
+            return Optional.empty();
+        }
+        if (!files.isSafeBase(base)) {
+            throw new NotPrivateException(base);
+        }
         Path path = base;
-        for (String component : components) {
-            path = path.resolve(component);
+        for (int i = 0; i < components.size(); i++) {
+            boolean own = i == components.size() - 1;
+            path = path.resolve(components.get(i));
             if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
                 return Optional.empty();
             }
-            if (!files.isPrivateFolder(path)) {
+            if (!files.isPrivateFolder(path, own) || own && !files.isRestricted(path)) {
                 throw new NotPrivateException(path);
             }
         }

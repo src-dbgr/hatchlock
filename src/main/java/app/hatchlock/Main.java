@@ -338,6 +338,8 @@ public final class Main {
             case NEWER -> Optional.of("A newer Hatchlock is running; update this one or quit the running one.");
             case UNTRUSTED -> Optional.of("Hatchlock is running but cannot be reached safely: its instance file,"
                     + " or the folder that holds it, is not private to you. Quit it and start again.");
+            case UNVERIFIABLE -> Optional.of("Hatchlock is running but cannot be reached safely: this start could not"
+                    + " determine your user account to check its instance file. Use its window, or quit it and start again.");
             default -> Optional.empty();
         };
     }
@@ -414,7 +416,9 @@ public final class Main {
     }
 
     /**
-     * The instance file for a second start; null if it cannot be written (the app works without it).
+     * The instance file for a second start; null if the folder's locks cannot be taken (the app
+     * works without it). If only the local file cannot be written, the instance keeps the
+     * folder's locks, so that no second instance starts for the folder, and says so.
      *
      * @throws InstanceFile.AlreadyRunningException if another instance runs for the folder: this
      *         one must not run as well
@@ -424,14 +428,20 @@ public final class Main {
     static InstanceFile publish(Path directory, WebServer server)
             throws InstanceFile.AlreadyRunningException, InstanceFile.NotPrivateException {
         try {
-            return InstanceFile.publish(directory, server);
+            InstanceFile instance = InstanceFile.publish(directory, server);
+            instance.failure().ifPresent(e -> cannotWrite(directory, e));
+            return instance;
         } catch (InstanceFile.AlreadyRunningException | InstanceFile.NotPrivateException e) {
             throw e;
         } catch (IOException e) {
-            System.err.println("Note: cannot write the instance file for " + directory + " (" + e.getClass().getSimpleName()
-                    + "). Starting the app again will not find this one; use this window instead.");
+            cannotWrite(directory, e);
             return null;
         }
+    }
+
+    private static void cannotWrite(Path directory, IOException e) {
+        System.err.println("Note: cannot write the instance file for " + directory + " (" + e.getClass().getSimpleName()
+                + "). Starting the app again will not find this one; use this window instead.");
     }
 
     /** Prints the address with the session token, for the user to open by hand. */
