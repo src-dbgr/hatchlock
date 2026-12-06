@@ -10,12 +10,25 @@ On every push to `main` the *Release* workflow runs Release Please. It keeps one
 **release pull request** ("chore(main): release X.Y.Z") up to date: the next version in
 `pom.xml` (the line marked `x-release-please-version`), `web/package.json` and
 `.release-please-manifest.json`, and a new section at the top of `CHANGELOG.md`. Merging
-that pull request makes Release Please tag `vX.Y.Z` and publish the GitHub Release with
-the notes. The same workflow run then builds and tests on Linux, macOS and Windows
-(`mvn -B verify`, all tests), packages the tested jar with `jpackage`
+that pull request makes Release Please tag `vX.Y.Z` and create the GitHub Release with
+the notes **as a draft**. The same workflow run then builds and tests on Linux, macOS and
+Windows (`mvn -B verify`, all tests), packages the tested jar with `jpackage`
 (`Package.java --no-build`, with its own Java runtime, so users need neither Java nor
-Maven nor Node), attests the build provenance of every file and uploads the files and
-`SHA256SUMS.txt` to the release.
+Maven nor Node), attests the build provenance of every file, uploads the files and
+`SHA256SUMS.txt` to the draft, checks that every file is there and only then
+**publishes** the release. So a published release (and the *latest* release the README
+links to) always has its files; if anything fails, the release stays a draft that only
+maintainers see.
+
+Drafts are set in `release-please-config.json`: `"draft": true` and
+`"force-tag-creation": true`. GitHub creates the tag of a draft release only when it is
+published; without the tag, Release Please would not find the draft as the latest
+release (it reads releases through their tags) and would compute the next version and
+changelog from the release before it. With `force-tag-creation` Release Please creates
+the tag `vX.Y.Z` itself, at the release commit, together with the draft, so the version
+history, the packaging jobs (which check out `refs/tags/vX.Y.Z`) and the published release
+all use the same tag. Both options exist since release-please 17 (the pinned
+`release-please-action` v5.0.0 bundles 17.6.0).
 
 The packaging runs in the same workflow because a tag or release created with the
 workflow's `GITHUB_TOKEN` starts no other workflow. There is no tag-push trigger, so a
@@ -24,7 +37,7 @@ release is never built twice.
 The workflow uses no caches, does not keep Git credentials after checkout, pins every
 action to a commit SHA and grants write access only where needed: `contents`,
 `pull-requests` and `issues` (labels) to Release Please, `id-token` and `attestations` to
-the job that attests, `contents` to the job that uploads the files.
+the job that attests, `contents` to the job that uploads the files and publishes the release.
 
 ## Cut a release
 
@@ -46,10 +59,17 @@ the job that attests, `contents` to the job that uploads the files.
    `mvn clean verify`, then `java packaging/Package.java --no-build` (see below) and start
    the package once.
 4. **Merge the release pull request** (squash). Release Please creates the tag `vX.Y.Z`
-   and the GitHub Release with the notes; the packages follow in the same workflow run.
-5. **Watch** the *Release* workflow in the Actions tab. The release is visible right
-   away; installers, jar, `SHA256SUMS.txt` and attestations appear when the packaging,
-   attest and upload jobs are green (about 15 to 20 minutes).
+   and the GitHub Release with the notes as a draft; the packages follow in the same
+   workflow run.
+5. **Watch** the *Release* workflow in the Actions tab. The draft is visible to
+   maintainers right away; installers, jar, `SHA256SUMS.txt` and attestations appear on
+   it as the packaging, attest and upload jobs finish, and the last step publishes it
+   (about 15 to 20 minutes in all).
+6. **Add the release's fixtures** in a `test:` pull request:
+   `src/test/resources/fixtures/released/make-released-fixtures.sh <work folder> X.Y.Z`
+   (see the README there), and add the version to `ReleasedFixturesTest.RELEASES`.
+   The build fails at the next release otherwise (`ReleasedFixturesTest` checks that the
+   newest release before the current version has its fixtures).
 
 Between releases `pom.xml` keeps the version of the last release; there are no
 `-SNAPSHOT` versions any more. The workflow checks that the tag is exactly `v` + the pom
@@ -84,7 +104,9 @@ reason outside the code, repeat only packaging, attestation and upload: *Actions
 Release → Run workflow*, enter the tag (e.g. `v1.0.0`) and run it on `main`. The workflow
 accepts only a tag of the form `vX.Y.Z` or `vX.Y.Z-suffix` that has a GitHub Release,
 checks out that tag, rebuilds and tests everything, and replaces the release files
-(`gh release upload --clobber`) and checksums. A run started on another branch stops
+(`gh release upload --clobber`) and checksums; a release that is still a draft is
+published at the end, one that is published already stays as it is (so a repeated run for
+an older release never makes it the latest). A run started on another branch stops
 right away. Equivalent with the GitHub CLI:
 `gh workflow run release.yml -f tag=v1.0.0`.
 
@@ -92,12 +114,20 @@ If the code itself is broken, do not move the tag: fix it with a `fix:` pull req
 release the next patch version. Delete or edit the broken release on GitHub if it has no
 usable files.
 
-### When the files appear
+### When the release appears
 
-Release Please publishes the release as soon as the release pull request is merged; the
-installers, checksums and attestations follow when packaging is done (about 15–20
-minutes, longer if GitHub has no macOS runner free). Until then the release page has no
-files; if packaging fails, package it again as described above.
+Release Please creates the release as a draft as soon as the release pull request is
+merged; the workflow publishes it when the installers, checksums and attestations are
+uploaded (about 15–20 minutes, longer if GitHub has no macOS runner free). Until then
+users see the previous release as the latest one, with its files. If packaging fails, the
+draft stays a draft: package it again as described above, which publishes it at the end.
+Do not publish a draft by hand before its files are there.
+
+A pre-release (a version with a suffix) is published as a pre-release, as before, and is
+never marked *latest*. A normal release is marked *latest* only if its version is above
+every published release; a draft of an older version published later (for example
+`v1.5.0` packaged again after `v1.5.1` is out) is published without taking that mark, so
+the *latest release* link of the README and the app always points to the newest version.
 
 ### Repository settings this relies on
 

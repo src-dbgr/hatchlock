@@ -5,13 +5,20 @@ applied; findings of two rounds of adversarial review of the localhost move
 and of the review of updates and migration folded in).
 Phase 0 (lock on wake, the 5-minute idle lock and the instance file in a
 private local folder) shipped in Hatchlock 1.3.2; DESIGN.md describes it as
-built. Everything else here is not implemented yet. Section numbers of the form "DESIGN 9.1" refer to
+built. Phase U, the compatibility release, is implemented for the next minor
+release after 1.4.0 (version 1.5; this document called it "1.4" before 1.4.0
+was taken by another release): `TOO_NEW` (DESIGN 9.11), the starter side of
+`proto=2` with challenge v2, `hatch vaults restore` and the conflict-copy list
+(DESIGN 9.4), draft releases (docs/RELEASING.md), the fixture harness
+(`src/test/resources/fixtures/`) and the MSI downgrade check (15.1). Everything
+else here is not implemented yet. Section numbers of the form "DESIGN 9.1" refer to
 [DESIGN.md](../../DESIGN.md), which remains the description of what the code
 does today (vault format 5).*
 
 This concept replaces the single wrapped data key of format 5 by several **key
-slots**, each of which opens the same data key `DK`. It adds two kinds of slot
-(passkey via WebAuthn PRF, recovery code), makes the master passphrase
+slots**, each of which opens the same data key `DK`. It adds three kinds of slot
+(passkey via WebAuthn PRF, recovery code, and a device key for the native apps),
+makes the master passphrase
 optional, makes a recovery code mandatory, moves the web app from
 `http://127.0.0.1` to `http://localhost`, and adds re-keying with a guided
 rotation of passwords, locking on wake from sleep, further hardening of keys in
@@ -232,6 +239,46 @@ passkeys are all on security keys, or `{M + key file, R, …}`, needs a device
 for every daily unlock. The honest summary: *every daily slot needs a device;
 the recovery code alone opens the vault, so keep it like a key to a safe.*
 
+### 3.5 Device slot (0 to 16; for the native apps)
+
+Owner decision 11 (17). The native apps for macOS and iOS (decision 10) unlock
+with a key that never leaves the device:
+
+```
+device key = 32 random bytes (Randomness.drbg()), created by the native app at
+             enrollment and kept only in the platform keychain of that device
+             (device-only: never synchronised and never in a device backup, the
+             "this device only" keychain classes; protected by the device's
+             passcode or biometry, with the Secure Enclave where the platform
+             offers it)
+SK_D       = HKDF-Expand(HKDF-Extract(salt = slot id, IKM = device key),
+                         "…/v1/vault/slot/device", 64)
+```
+
+* **What it does:** daily unlock **in the native app that holds the key**. The
+  web app and `hatch` cannot use it; they show the slot (label, date, from the
+  encrypted `meta` record) and can remove it, with a re-entry (5.3), for
+  example after a lost phone.
+* **Strength:** "the device + its passcode", like a passkey on a platform
+  authenticator (3.2): whoever has the unlocked device (or its passcode and the
+  device) and a copy of the file has `DK`. The key is not in the file, so the
+  file alone gives nothing.
+* **Re-key** (section 9) drops every device slot: the native apps enroll again
+  with the new `DK`, as passkeys are touched again.
+* **Not a replacement for the recovery code** (5.1): it lives on one device and
+  is lost with it.
+* **Never a re-entry** (5.3): a device slot unlocks for daily use only. Adding
+  or removing a device slot, every other change of the slot set, export and
+  re-key need a re-entry with the master or a passkey. Otherwise "the device +
+  its passcode" would be enough to add a passkey of one's own or to change the
+  master, the takeover 5.3 warns about.
+* *To be refined by the native-app work:* how the keychain item is protected
+  (Secure Enclave key wrapping the device key versus a keychain item with an
+  access-control flag), what the app shows as the label, and how the app proves to the
+  desktop which slot is its own. The construction of `SK_D` and the parameter
+  encoding of 4.2 are fixed with format 6 (15.7, rule 1), with known-answer
+  vectors like the other slots.
+
 ## 4. Vault format 6
 
 ### 4.1 Tables
@@ -240,7 +287,7 @@ the recovery code alone opens the vault, so keep it like a key to a safe.*
 vault (id = 1, token_salt, kdf_memory_kib, kdf_iterations, kdf_parallelism,
        keyring_record, state_record, manifest_record, created)    kek_salt, wrapped_dk, key_file_id dropped
 slots (id BLOB PRIMARY KEY,      16 random bytes
-       kind INTEGER NOT NULL,    1 master, 2 passkey, 3 recovery
+       kind INTEGER NOT NULL,    1 master, 2 passkey, 3 recovery, 4 device
        params BLOB NOT NULL,     public parameters, canonical binary encoding (4.2)
        wrapped BLOB NOT NULL,    seal(SK, aad, DK)
        meta BLOB NOT NULL)       seal(RK, "vault-slot-meta/" || hex(id), JSON: label, created, transports)
@@ -273,6 +320,7 @@ Fixed-length fields, a version byte first, lengths as big-endian prefixes:
 | master | version 1 · kek salt (32) · m (4) · t (1) · p (1) · key file (1: 0 none, 1 yes) · key file id (8, if yes) |
 | passkey | version 1 · credential id (2 + n, n ≤ 1023) · prf salt (32) |
 | recovery | version 1 · recovery salt (32) · m (4) · t (1) · p (1) · sequence number (4) |
+| device | version 1 · platform (1: 1 macOS, 2 iOS, other values reserved) (the device key itself is never in the file; further public fields, if the native-app work needs any, are added before format 6 ships) |
 
 Argon2id parameters are checked against the floor and ceiling of DESIGN 2.1
 before any run, as for tokens, so a manipulated slot cannot make the program
@@ -283,6 +331,7 @@ cheap or slow.
 ```
 aad_i = "vault-slot/" || kind name || "/" || hex(slot id) || "/" || hex(SHA-512(params_i))
         e.g. "vault-slot/passkey/3f2a…/9b41…"
+        kind names: "master", "passkey", "recovery", "device"
 ```
 
 The aad binds the wrapped key to the slot's kind, id and **every public
@@ -374,10 +423,14 @@ The vault is then `{M}`, a transient set that the mandatory recovery-code step
 Checked on every change of the slot set, in the same transaction (a violation
 found on unlock means tampering and is caught by the manifest first):
 
-1. **Allowed slot sets: `{M, R}`, `{M, R, P…}`, `{R, P…}`.** In words: every
-   vault has exactly one recovery code, and a master or at least one passkey
-   besides it. `{M}` exists only transiently, for a vault migrated from
-   format 5, until the mandatory step of 5.4.
+1. **Allowed slot sets: `{M, R}`, `{M, R, P…}`, `{R, P…}`, each with any
+   number of device slots added (`{M, R, D…}`, `{M, R, P…, D…}`, `{R, P…,
+   D…}`).** In words: every vault has exactly one recovery code, and a master
+   or at least one passkey besides it; device slots (3.5) come on top and count
+   for neither. `{M}` exists only transiently, for a vault migrated from
+   format 5, until the mandatory step of 5.4. `{R, D…}` is not allowed: a
+   device slot opens the vault only in one native app on one device, so the
+   desktop would be left with the recovery code alone.
 2. **Consequences for changes.** The recovery code can be replaced
    (regenerated), never removed. Removing the master is allowed when at least
    one passkey remains. Removing the last passkey of `{R, P}` requires setting
@@ -395,6 +448,7 @@ found on unlock means tampering and is caught by the manifest first):
 | master | yes | yes |
 | passkey | yes (web app only) | yes |
 | recovery code | **no**: only the recover flow (13.5) | no |
+| device (3.5) | yes (in the native app that holds the key) | to be refined with the native apps (3.5) |
 
 **The recovery code opens only the recover flow.** Using it unlocks the vault
 into a restricted state in which the only possible actions are: set a new
@@ -429,7 +483,8 @@ session**, as the master re-entry for export and key file changes does today
   keeps it only for the one request and overwrites the `ArrayBuffer`.
 * **Sensitive:** export (both kinds), every change of the slot set (set, change,
   remove master; key file on, off, replace; add or remove a passkey; regenerate
-  the recovery code), re-key. Operations that write a master slot need the new
+  the recovery code; add or remove a device slot), re-key. A device slot is
+  never a re-entry (3.5). Operations that write a master slot need the new
   master typed anyway (3.1); the re-entry can be a passkey (for a forgotten
   master) or the current master.
   **Not sensitive** (as today): showing or copying a single password, editing,
@@ -500,7 +555,7 @@ working (above). Scripts rarely meet this state at all: only an interactive
 unlock migrates (15.3), and every interactive path asks for the code at once.
 Users who always pipe the master into `hatch` never trigger a migration
 (15.3), so their vault stays format 5 and read-only until they open it once
-interactively (open question 4 in 18).
+interactively (owner decision 8 in 17).
 
 The migration time is stored in UTC in the sealed state record (so editing the
 file cannot move it) and compared with the local wall clock. A clock set
@@ -662,7 +717,10 @@ normalisation. Browsers send the host in lower case.
   `"127.0.0.1:P"` for the IPv4 listener, `"[::1]:P"` for the IPv6 listener
   (ASCII, `P` in decimal without leading zeros). It is never produced by
   Java's address formatting, which would give `0:0:0:0:0:0:0:1` or a leading
-  `/`. The starter uses the same two strings for the address it dialled. A process squatting
+  `/`. **The server takes `A` from the listener that accepted the connection
+  (the socket's local address, fixed when the listener is created), never from
+  the `Host` header**, which the client chooses: a squatter could otherwise
+  send `Host: [::1]:P` to the IPv4 listener and relay the answer. The starter uses the same two strings for the address it dialled. A process squatting
   one address family therefore cannot relay the nonce to our listener on the
   other family and pass the proof off as its own. Two-line `.instance` files
   (old instances) keep today's proof `HMAC-SHA-256(token, nonce)`.
@@ -783,14 +841,15 @@ hosts=127.0.0.1,::1          or  hosts=127.0.0.1   (only as in 6.2, step 3)
 
 **Forward compatibility.** Starters ignore `key=value` lines they do not know.
 `proto` names the challenge and handoff protocol. Phase 0 starters know
-`proto=1`; starters from 1.4 on know 1 and 2. Whether an instance is newer is
+`proto=1`; starters from the compatibility release (1.5) on know 1 and 2. Whether an instance is newer is
 decided **only from `proto` in the user's own local file**, never from the
 `version` in a challenge response, which is unauthenticated text from whatever
 answered on the port. A starter that finds a `proto` it does not know says "A
 newer Hatchlock is running; update this one or quit the running one"; with a
 known `proto`, a failed proof is the alarm of step 6. The challenge v2 test
-vectors are frozen in phase U, so that 1.4 starters and later instances
-agree.
+vectors are frozen in phase U, so that 1.5 starters and later instances
+agree (`src/test/resources/app/hatchlock/web/challenge-v2-vectors.txt`, pinned
+by its hash in `ChallengeV2VectorsTest`).
 
 A second start (new version), step by step:
 
@@ -853,9 +912,9 @@ lock) hold across versions, so two versions never write the same vault.
 
 | Running | Starting | What happens |
 |---|---|---|
-| ≤ 1.3 (two-line file in the vault folder, `127.0.0.1` only) | 1.4 or newer | 6.6 step 3: opens the old instance's page at `127.0.0.1`; terminal note. No passkeys in that session. |
+| ≤ 1.3 (two-line file in the vault folder, `127.0.0.1` only) | 1.5 or newer | 6.6 step 3: opens the old instance's page at `127.0.0.1`; terminal note. No passkeys in that session. |
 | any instance from phase 0 on (file in the local instance directory) | ≤ 1.3 | old starters look for `.instance` in the vault folder and find none, but the folder's `.instance.lock` is held. Same vault: "The vault is open in another instance … Quit it first." Other vault of the folder: "Hatchlock has just been started a second time … does not answer." No token sent, no page opened. |
-| phase 0 instance (`proto=1`) or localhost instance (`proto=2`) | 1.4 (compatibility release, 16 phase U) | 1.4 contains the starter of 6.6 (both protocols, Windows owner and ACL check, challenge v2), so it hands off correctly. |
+| phase 0 instance (`proto=1`) or localhost instance (`proto=2`) | 1.5 or newer (compatibility release, 16 phase U) | 1.5 contains the starter of 6.6 (both protocols, Windows owner and ACL check, challenge v2), so it hands off correctly. |
 | localhost instance (`proto=2`) | phase 0 starter (knows only `proto=1`) | "A newer Hatchlock is running; update this one or quit the running one". Nothing opened. |
 | instance with an older `proto` than the starter | newer | handed off as in 6.6; the starter says that an older Hatchlock runs. |
 | any | `hatch` command | vault lock: "vault is open in another instance", as today. |
@@ -1074,7 +1133,7 @@ WebAuthn is a browser API; `hatch` cannot use passkeys.
   opened read-only in format 5: reading commands (`list`, `get`, `export`)
   work, writing commands fail with "This vault must be updated first; run any
   hatch command in a terminal, or open it in the app" and a dedicated exit
-  code (owner question, 18).
+  code (owner decision 8, 17).
 * **`{M}` vaults** (migrated, recovery code not created yet): with a terminal,
   the command offers to create the code first and stops if the user declines;
   without a terminal, the 14-day grace period of 5.4.
@@ -1322,6 +1381,7 @@ generated password of that file, and every later copy until a re-key.
 | passkey on a platform authenticator (Touch ID, Windows Hello) | nothing | the device + its UV, **which usually accepts the device password**: everything | if synced: see next row |
 | passkey, synced | nothing | a device with the passkey + its UV: everything | account takeover with keychain recovery + the file: everything. **If the file is synced in the same account, the account alone suffices** |
 | recovery code | nothing (256 bits + Argon2id; its salt is plain text, as every salt) | everything, through the recover flow or the attacker's own software | – |
+| device (native app, 3.5) | nothing (the device key is not in the file) | the device + its passcode or biometry, with the app: everything; the key alone cannot be copied out where the Secure Enclave protects it (to be confirmed per platform) | – (the key is not synchronised) |
 
 Combinations: **the vault is as strong as its weakest slot.**
 
@@ -1437,8 +1497,26 @@ provenance attestations):
 | System | Package | Update |
 |---|---|---|
 | macOS (Apple Silicon) | `hatchlock-X-macos-arm64.dmg` | drag the app into *Applications*, replacing the old one; then **Open Anyway** in *Privacy & Security* (or `xattr -dr com.apple.quarantine`) **for every new version**, because the app is not signed |
-| Windows (x64) | `hatchlock-X-windows-x64.msi` (per user, `%LOCALAPPDATA%\Hatchlock`) | run the new `.msi`; the fixed upgrade UUID (`Package.WINDOWS_UPGRADE_UUID`) replaces the old version in place; SmartScreen warns (unsigned). If Hatchlock runs and the user chooses "do not close" in the files-in-use dialog, the install stays mixed until a reboot: the README says to quit first. What the MSI does when an *older* version is installed over a newer one is to be checked (phase U) |
+| Windows (x64) | `hatchlock-X-windows-x64.msi` (per user, `%LOCALAPPDATA%\Hatchlock`) | run the new `.msi`; the fixed upgrade UUID (`Package.WINDOWS_UPGRADE_UUID`) replaces the old version in place; SmartScreen warns (unsigned). If Hatchlock runs and the user chooses "do not close" in the files-in-use dialog, the install stays mixed until a reboot: the README says to quit first. An *older* `.msi` installed over a newer one replaces it silently (downgrade allowed; see below) |
 | Linux | `.deb`, `.tar.gz` | `sudo apt install ./hatchlock-X-linux-x64.deb` upgrades in place. The tarball must **replace** the old folder, not be unpacked over it (left-over files of the old runtime) |
+
+**MSI downgrades (checked in phase U).** jpackage builds the `.msi` from its
+own WiX template. In the JDK the release uses (25), `WinMsiBundler` defines
+`JpAllowDowngrades` for every application installer (only runtime installers
+leave it out), and with it `main.wxs` makes the `UpgradeVersion` entry for
+newer installed versions a real upgrade entry (`OnlyDetect="no"`, `Minimum` =
+the version being installed) and leaves out the `JpDisallowDowngrade` error
+action. So installing an older `.msi` over a newer one removes the newer
+version and installs the older one, without a message. This was read from the
+JDK 25 sources (`WinMsiBundler.java`, `main.wxs`), not run on Windows; the
+install-over test of 15.11 is to confirm it in CI. **Decision: allowed, as
+it is.** Vaults are outside the installation and never touched by it; from
+1.5 on, an older version shows `TOO_NEW` for a vault of a newer format and
+changes nothing (15.6), and 1.0–1.4 do not start on such a default vault, also
+without changing it. Going back to an older version on purpose (a broken
+release) stays possible without uninstalling first. Blocking downgrades would
+need our own copy of jpackage's WiX template, which would then have to follow
+every JDK update.
 
 Vaults live in `~/.hatchlock/` (Windows `%USERPROFILE%\.hatchlock\`), outside
 the app, so installing or removing the app never touches them. The `hatch`
@@ -1486,6 +1564,9 @@ What signing involves, concretely:
   account in macOS dialogs.
 * **Shipped as its own release**, so that a signing problem is never mixed with
   a format change.
+* **Decision for now (17, decision 9): not done.** No Apple Developer Program
+  yet; the builds stay unsigned and the README explains how to open and update
+  them.
 
 Windows: an Authenticode certificate (or Microsoft's hosted signing service, a
 monthly fee) removes "unknown publisher"; SmartScreen reputation still builds
@@ -1501,7 +1582,7 @@ A format 5 vault (or 2–4) is migrated only when **all** of these hold:
 * the unlock is **interactive**: in the web app, or by `hatch` with a terminal
   on standard input. Never by a non-interactive `hatch` run (cron, scripts):
   on a vault synced between two computers, a scheduled command on one would
-  otherwise update a file that the other, still on 1.3, then cannot open
+  otherwise update a file that the other, still on 1.x, then cannot open
   (15.5);
 * the file is **not** under `backups/` or `.trash/` of a vault folder (those
   open read-only; 15.4);
@@ -1589,7 +1670,8 @@ because the migration needs it, so read-only access costs nothing extra.
   old master and offers to move them to the trash (`.trash/`).
 * **Files under `backups/` and `.trash/` are never migrated.** They open
   read-only (format 5 read path). To use one, the user restores it explicitly:
-  `hatch vaults restore <file> [<name>]` (new in 1.4) copies it into the vault
+  `hatch vaults restore <file> [<name>]` (new in the compatibility release,
+  1.5) copies it into the vault
   folder under a new name, where it is an ordinary vault.
 * **The user is told:** after the migration, the web app shows once "Vault
   updated. A copy of the previous version was saved in <path>"; `hatch`
@@ -1601,14 +1683,15 @@ A vault folder synced between computers (a cloud folder) meets two versions:
 
 * **Order of updates.** The release notes and the post-migration message say:
   "If you use this vault on another computer, update Hatchlock there too.
-  Hatchlock 1.3 and older cannot open the updated vault." Since only an
+  Hatchlock 1.x cannot open the updated vault." (1.5 and later 1.x versions
+  say that a newer version is needed; 1.4 and older do not start on it.) Since only an
   interactive unlock migrates (15.3), a scheduled `hatch` command never
   updates the file behind the user's back.
 * **Conflict copies.** Sync services write copies such as
   `vault (conflicted copy 2026-12-24).db` or `vault 2.db`, whose names do not
   match the vault-name pattern `[a-z0-9][a-z0-9_-]{0,39}`
   (`VaultDirectory.NAME`), so the vault list never shows them and edits in them
-  are stranded. New in 1.4: the vault list shows other `.db` files of the
+  are stranded. New in 1.5: the vault list shows other `.db` files of the
   folder under "Possible sync conflict copies", with `hatch vaults restore` to
   take one in under a valid name.
 * **A sync that brings back an older copy.** If the service replaces the
@@ -1620,17 +1703,17 @@ A vault folder synced between computers (a cloud folder) meets two versions:
 
 ### 15.6 Going back to an older version
 
-* **Format 6 and Hatchlock 1.0–1.3.** `SqliteVault.open` reads
+* **Format 6 and Hatchlock 1.0–1.4.** `SqliteVault.open` reads
   `user_version`; any value other than 0, 2, 3, 4, 5 throws
   `VaultStorageException("Unsupported vault schema version 6")` before
-  anything is written. In 1.0–1.3 that call happens in `Main`, outside every
+  anything is written. In 1.0–1.4 that call happens in `Main`, outside every
   handler for that exception: **the web app does not start at all** when its
   default vault is format 6 (when started from the Dock or Start menu, nothing
   visible happens), and `hatch` ends with an uncaught error. Released versions
   cannot be changed; the release notes and the README say what to do: install
   the new version again, or open the pre-update backup with the old version
   (`--vault <backup file>`).
-* **From the compatibility release 1.4 on (16, phase U):** an unknown higher
+* **From the compatibility release 1.5 on (16, phase U):** an unknown higher
   format is a **vault state**, `TOO_NEW`, not an exception from the
   constructor: the web app starts and shows "This vault was updated by a newer
   Hatchlock (vault format 6). Install Hatchlock 2.0 or newer to open it; a copy
@@ -1642,9 +1725,11 @@ A vault folder synced between computers (a cloud folder) meets two versions:
   (`VaultRepository.connect`). This is harmless only because format 6, and
   every later format, keeps `journal_mode = DELETE`: a WAL vault would be
   converted by an old version's first connection. **Constraint: no future
-  format may use WAL.** A test runs the released jars 1.0.0 to 1.3.x and 1.4
-  against format 6 fixtures (web app start, every command) and asserts that the
-  file is byte-identical afterwards.
+  format may use WAL.** A test runs the released jars 1.0.0 to 1.4.0 against
+  format 6 fixtures (web app start, every command) and asserts that the file is
+  byte-identical afterwards (`src/test/resources/fixtures/newer/check-old-versions.sh`,
+  results in the README there); the compatibility release itself is covered
+  by unit tests on the same fixtures.
 
 ### 15.7 Rules for later format changes
 
@@ -1654,7 +1739,7 @@ open a vault written by 2.2 and rewrite the manifest or the state record,
 dropping what it does not know. Rules:
 
 1. **Format 6 defines everything this concept needs from the start:** all
-   three slot kinds (with the passkey parameters of 4.2) and the state
+   four slot kinds (with the passkey and device parameters of 4.2) and the state
    record's keys (recovery-code state, rotation list), even though the UI for
    passkeys and re-keying comes later. 2.0 can therefore read, keep and
    rewrite every slot and every state key that later 2.x versions write. The
@@ -1710,7 +1795,7 @@ security releases.
   `main` stays releasable for 1.x fixes meanwhile. (Rejected: a feature flag, which would
   put a second, switched-off write path into security code; a 1.x maintenance
   branch, which Release Please would need extra configuration for.)
-* **Order and spacing:** 1.4 (compatibility) first, then several weeks before
+* **Order and spacing:** 1.5 (compatibility) first, then several weeks before
   2.0, since there is no updater and users update when they notice. Signing
   (15.2) as its own release, ideally before 2.0. Localhost (phase L) as its
   own release between them.
@@ -1718,27 +1803,29 @@ security releases.
   *Latest*) when the release PR is merged, and `release.yml` uploads the files
   afterwards, so for a while the latest release has no downloads. Recommended:
   Release Please creates drafts; the workflow publishes after upload and
-  attestation.
+  attestation. Implemented in phase U (`draft` and `force-tag-creation` in
+  `release-please-config.json`; docs/RELEASING.md).
 * **Release notes of 2.0** start with *Upgrade notes*, written for users coming
-  from any of 1.0–1.3 (added to the release PR, `BEGIN_COMMIT_OVERRIDE` or an
+  from any 1.x version (added to the release PR, `BEGIN_COMMIT_OVERRIDE` or an
   edit of the text; docs/RELEASING.md gets a checklist item): the vault format
-  changes on the first unlock in the app; versions up to 1.3 cannot open
-  updated vaults and do not even start on them; where the automatic backup is;
+  changes on the first unlock in the app; 1.x versions cannot open updated
+  vaults, and versions up to 1.4 do not even start on them; where the automatic backup is;
   update every computer that uses the vault; the mandatory recovery code and
   why; the address is now `http://localhost:<port>`; quit the running app
   before installing.
 * **Version number:** the format change ships as **2.0.0** (a commit with `!`
   makes Release Please bump the major version), so the number itself says that
-  going back is not possible (owner decision, 18).
+  going back is not possible (owner decision 6, 17).
 
 ### 15.11 Test strategy for updates
 
 * **Fixtures from every release.** A script builds the tagged jars 1.0.0 to
-  1.3.x, creates vaults with each (`hatch init`, entries of every kind:
+  1.4.0, creates vaults with each (`hatch init`, entries of every kind:
   generated, stored, imported tokens, history; with and without key file;
   several vaults in a folder) through the non-console input path, and commits
-  the files with the expected passwords. All of 1.0–1.3 write format 5; the
-  existing fixtures of formats 2–4 stay.
+  the files with the expected passwords. All of 1.0–1.4 write format 5; the
+  existing fixtures of formats 2–4 stay. Implemented in phase U with the
+  released jars (`src/test/resources/fixtures/released/`, `ReleasedFixturesTest`).
 * **Upgrade tests:** each fixture opened by the new version through the web
   app and through `hatch` with and without a terminal: every current and
   previous password unchanged; backup written and verified; the mandatory
@@ -1759,7 +1846,7 @@ security releases.
 * **Crash tests:** a fault injected at every step (after the backup, inside each
   transaction, before each commit): the file is a valid format 5 (or 2–4)
   file, and the next interactive unlock migrates.
-* **Downgrade tests:** 15.6, byte-identical file; web app start of 1.4 on a
+* **Downgrade tests:** 15.6, byte-identical file; web app start of 1.5 on a
   format 6 vault shows `TOO_NEW`.
 * **Format evolution tests:** a vault with an unknown slot kind and with
   unknown state keys (15.7).
@@ -1792,9 +1879,9 @@ a half state.
      file used); a local file wins over a two-line in-folder file; case
      variants of the folder path on macOS and Windows; an unknown `proto`;
      ≤ 1.3 starters against such an instance.
-S. **macOS signing and notarization** (15.2), its own release, if the owner
-   agrees to the cost.
-U. **Compatibility release 1.4** (before any format change): `TOO_NEW` as a
+S. **macOS signing and notarization** (15.2), its own release; waits (owner
+   decision 9 in 17: no Apple Developer Program for now).
+U. **Compatibility release (1.5)** (before any format change): `TOO_NEW` as a
    vault state (15.6); the starter side of the handoff of 6.6 (`proto=1` and
    `proto=2` files, unknown lines ignored, unknown `proto` → "a newer Hatchlock is
    running", challenge v2 with **frozen test vectors** that phase L must
@@ -1809,15 +1896,17 @@ L. **localhost** (section 6), its own release after U, **after a second
    bind cases of 6.2 (squat `[::1]:P` and assert that `hosts=127.0.0.1` is
    never written; no IPv6 stack; IPv6 stack without `::1`; `preferIPv4Stack`;
    exclusive binds on Windows); handoff rows of 6.7 with old jars; a relaying
-   squatter against challenge v2; the constant `A` strings, and that
+   squatter against challenge v2; that the server computes the v2 proof from
+   the accepting listener and never from `Host` (a request to the IPv4
+   listener with `Host: [::1]:P` gets the IPv4 proof); the constant `A` strings, and that
    `java.net.http` to `http://[::1]:P/` sends exactly `Host: [::1]:P` and the
    guard accepts it end to end; the probe on Windows and macOS (skipped) and
-   Linux; `proto=` forward compatibility against the 1.4 starter; the
+   Linux; `proto=` forward compatibility against the 1.5 starter; the
    non-synced instance directory; retry-before-wipe in the frontend; a forged
    instance file on Windows; resolution check with a fake resolver; a
    recording listener proves that no starter ever sends the token.
 1. **Format 6** (on the integration branch, 15.10): `slots` table with all
-   three kinds, state record with all keys, slot parameters and aad, manifest
+   four kinds, state record with all keys, slot parameters and aad, manifest
    over every record (4.4), migration 5 → 6 after the existing 2–4 → 5 path,
    the opportunistic migration of 15.3 with backup and verification, read-only
    format 5 access, the rules of 15.7, `KEK` no longer kept,
@@ -1874,52 +1963,68 @@ Recorded December 2026.
    before the vault opens; `hatch` in a terminal requires it; non-interactive
    runs get a grace period (5.4).
 5. **Default idle lock:** 5 minutes (10.2).
+6. **Version number of the format change: 2.0.0** (15.10), so that the number
+   says "no way back". The compatibility release 1.5 already says "Install
+   Hatchlock 2.0 or newer" for format 6 (`VaultFormat.FIRST_VERSION`), so
+   format 6 never ships in a version below 2.0.
+7. **Grace period for non-interactive runs on `{M}` vaults: 14 days** after
+   the migration, then the dedicated exit code (5.4).
+8. **Non-interactive writes on a vault not yet migrated are refused** until one
+   interactive unlock (15.3), as designed: this protects synced vaults, at the
+   price that a script that writes (`hatch add`, `rotate`) fails after the
+   update until the user opens the vault once, and that users who always pipe
+   the master into `hatch` stay read-only until then. The release notes say so.
+9. **macOS signing and notarization: not for now** (the Apple Developer
+   Program costs USD 99 per year). Phase S (15.2) waits; the builds stay
+   unsigned, and the README explains how to open and update them. Windows
+   signing: later.
+10. **Native apps on a shared Rust core.** Native apps for macOS and iOS will
+    be built on a core written in Rust, introduced in stages. The Java
+    implementation stays the reference (the "oracle"): before any second
+    implementation exists, language-neutral test vectors (plain files with
+    inputs and expected outputs, produced and checked by the Java code, such as
+    `challenge-v2-vectors.txt`) pin every construction, and the Rust core must
+    pass them unchanged.
+11. **Format 6 defines a fourth slot kind, "device"** (3.5): a random device
+    key kept in the platform keychain of a native app (with the Secure Enclave
+    where available) wraps `DK`. It is visible and removable from the desktop,
+    a re-key drops it (the app enrolls again), and it makes the vault as strong
+    as "device + its passcode", like a passkey. It does not replace the
+    recovery code (5.1). Details the native-app work will refine are marked so
+    in 3.5.
 
 ## 18. Open questions and risks
 
-Owner decisions still open are marked **[owner]**, with the recommendation.
+Owner decisions are recorded in section 17; what remains open is listed here.
 
-1. **[owner] Version number of the format change.** 2.0.0, so that the number
-   says "no way back" (recommended), or 1.5.
-2. **[owner] macOS signing and notarization** (USD 99 per year, CI work, the
-   legal name shown in dialogs): recommended, as its own release before 2.0.
-   Windows signing: later.
-3. **[owner] Grace period for non-interactive runs on `{M}` vaults:** 14 days
-   after the migration, then a dedicated exit code (5.4). Confirm the length.
-4. **[owner] Non-interactive writes on a vault not yet migrated** are refused
-   until one interactive unlock (15.3): this protects synced vaults, but a
-   script that writes (`hatch add`, `rotate`) fails after the update until the
-   user opens the vault once, and users who always pipe the master into
-   `hatch` stay read-only until then. Recommended as designed; the release
-   notes say so.
-5. **Section 6** was judged safe to implement by the second adversarial
+1. **Section 6** was judged safe to implement by the second adversarial
    review, given the local instance directory and `proto=` (now in 6.6). The
    phase 0, U and L pull requests get the same adversarial review against
    the code.
-6. **RP ID `localhost` versus `hatchlock.localhost`** (7.1): run the test plan;
+2. **RP ID `localhost` versus `hatchlock.localhost`** (7.1): run the test plan;
    `hatchlock.localhost` only if every supported browser resolves it to
    loopback without DNS.
-7. **Per-OS confirmations** (6.2, 6.3, 15.1): browsers' resolution of
+3. **Per-OS confirmations** (6.2, 6.3, 15.1): browsers' resolution of
    `localhost`, precedence of specific over wildcard binds, exclusive binds on
    Windows, Safari with PAC files, MSI downgrade behaviour.
-8. **Platform support is uneven and partly unconfirmed** (7.3): Windows Hello
+4. **Platform support is uneven and partly unconfirmed** (7.3): Windows Hello
    PRF (low/medium confidence), Safari with security keys (buggy), Firefox
    versions, third-party providers. Which combinations does the README call
    supported?
-9. **PRF output of synced passkeys is not reliably identical across devices**
+5. **PRF output of synced passkeys is not reliably identical across devices**
    (Apple forum reports, 2026). Per-device enrollment is recommended; is that
    acceptable to users who expect sync to "just work"?
-10. **`residentKey: "discouraged"`**: confirm in the enrollment tests that every
-    platform authenticator still creates a passkey with PRF.
-11. **`System.nanoTime` during sleep on Windows** (10.1): verify; the phase 0
-    fix does not depend on it.
-12. **Recovery code in words instead of base32** if usability tests show that
-    55 characters are too error-prone (3.3).
-13. **Command line on vaults without a master:** refuse (recommended), or let
-    `hatch` route commands through a running web app instance.
-14. **Risk: more slots, more surface.** Every added slot is a new way in. The UI
+6. **`residentKey: "discouraged"`**: confirm in the enrollment tests that every
+   platform authenticator still creates a passkey with PRF.
+7. **`System.nanoTime` during sleep on Windows** (10.1): verify; the phase 0
+   fix does not depend on it.
+8. **Recovery code in words instead of base32** if usability tests show that
+   55 characters are too error-prone (3.3).
+9. **Command line on vaults without a master:** refuse (recommended), or let
+   `hatch` route commands through a running web app instance.
+10. **Risk: more slots, more surface.** Every added slot is a new way in. The UI
     should show the weakest slot plainly ("Anyone with your recovery sheet can
-    open this vault").
+    open this vault"); device slots (3.5) add one way in per enrolled device.
 
 ## 19. Later or rejected
 

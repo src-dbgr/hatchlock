@@ -161,6 +161,28 @@ export function ManageVaultsDialog({ unlocked, onClose }: { unlocked: boolean; o
               Folder: <span className="mono">{list.directory}</span>
             </p>
           ) : null}
+          {list && list.conflictCopies.length > 0 ? (
+            <section className="conflict-copies" aria-labelledby="conflict-copies-title">
+              <h3 id="conflict-copies-title" className="small">
+                Possible sync conflict copies
+              </h3>
+              <ul className="small" aria-label="Possible sync conflict copies">
+                {list.conflictCopies.map((copy) => (
+                  <li key={copy.file}>
+                    <span className="mono">{copy.file}</span>
+                    {copy.vault ? <span className="muted"> – a copy of {copy.vault}?</span> : null}
+                  </li>
+                ))}
+              </ul>
+              <p className="small muted">
+                A sync service may have made these files when the vault changed on two computers at the same time. They
+                are not vaults, and Hatchlock does not change them: changes made in them are not in your vault. To look at
+                one, take it in as a new vault on the command line:{" "}
+                <span className="mono">hatch vaults restore &lt;file&gt; &lt;new name&gt;</span>. Delete it yourself
+                when you no longer need it.
+              </p>
+            </section>
+          ) : null}
           <p className="small muted">The open vault cannot be deleted – switch to another vault first.</p>
           <div className="dialog-actions">
             <button type="button" className="button" onClick={onClose} disabled={anyBusy} data-autofocus>
@@ -217,9 +239,10 @@ export function ManageVaultsDialog({ unlocked, onClose }: { unlocked: boolean; o
           </p>
           <PathBox path={view.file} onCopy={() => void copyPath(view.file)} />
           <p className="small muted">
-            Keep backups on another disk. To restore one, copy it back into the vault folder as{" "}
-            <span className="mono">{view.name}.db</span> while the app is closed. A key file stays necessary if the vault uses
-            one.
+            Keep backups on another disk. To restore one, take it in as a new vault with{" "}
+            <span className="mono">hatch vaults restore &lt;file&gt; &lt;new name&gt;</span>, or copy it back into the vault
+            folder as <span className="mono">{view.name}.db</span> while the app is closed. A key file stays necessary if the
+            vault uses one.
           </p>
           <div className="dialog-actions">
             <button type="button" className="button button-primary" onClick={back} data-autofocus>

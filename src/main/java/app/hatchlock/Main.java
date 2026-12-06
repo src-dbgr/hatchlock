@@ -16,7 +16,9 @@ import app.hatchlock.crypto.Argon2idKdf;
 import app.hatchlock.vault.SqliteVault;
 import app.hatchlock.vault.SwitchableVault;
 import app.hatchlock.vault.VaultDirectory;
+import app.hatchlock.vault.VaultFormat;
 import app.hatchlock.vault.VaultInUseException;
+import app.hatchlock.vault.VaultService;
 import app.hatchlock.web.BrowserLauncher;
 import app.hatchlock.web.InstanceFile;
 import app.hatchlock.web.WebServer;
@@ -94,6 +96,8 @@ public final class Main {
               hatch vaults delete <name>  move a vault to the trash folder (type the name or --yes)
               hatch vaults backup <name> [<folder>]
                                           consistent copy, by default into <vault folder>/backups
+              hatch vaults restore <file> [<name>]
+                                          take a backup or sync conflict copy in as a new vault
               --vault <name>              use another vault, e.g. --vault work (created with hatch init
                                           or in the browser app); default: vault
               --vault <file>.db           a vault file somewhere else
@@ -129,7 +133,7 @@ public final class Main {
             if (!e.getMessage().contains("\n")) { // the command's usage is not part of it
                 System.err.println("Run hatch --help for all commands.");
             }
-            System.exit(2);
+            System.exit(VaultCli.USAGE);
             return;
         }
         if (!HardenedJvm.isActive()) {
@@ -184,7 +188,7 @@ public final class Main {
             location = vaultLocation(arguments.value("--vault").orElse(null));
         } catch (IllegalArgumentException e) {
             System.err.println(e.getMessage());
-            return 2;
+            return VaultCli.USAGE;
         }
         if (command.equals("vaults")) {
             return new VaultsCli(ConsoleTerminal.create(), location.directory(),
@@ -323,6 +327,9 @@ public final class Main {
         if (running.older()) {
             System.out.println("It is an older version (1.3 or earlier); quit it and start again to use this one.");
         }
+        if (running.version() != null) { // named in its answer after the proof verified: information only
+            System.out.println("It is version " + running.version() + ".");
+        }
         handOffNote(running.vaultName(), location, vaultChosen).ifPresent(System.out::println);
         if (openBrowser && BrowserLauncher.openAndWait(running.url())) {
             System.out.println("Opened it in your browser.");
@@ -340,6 +347,13 @@ public final class Main {
                     + " or the folder that holds it, is not private to you. Quit it and start again.");
             case UNVERIFIABLE -> Optional.of("Hatchlock is running but cannot be reached safely: this start could not"
                     + " determine your user account to check its instance file. Use its window, or quit it and start again.");
+            case ALARM -> Optional.of("Another program is listening on this app's address, or Hatchlock is overloaded."
+                    + " Nothing was opened. Try again in a moment; if it persists, quit Hatchlock and start it again.");
+            case LOCALHOST_UNEXPECTED -> Optional.of("Hatchlock is running, but \"localhost\" is not set up as expected"
+                    + " on this computer: it must resolve to 127.0.0.1 and ::1 only, the computer's own addresses. Nothing"
+                    + " was opened.");
+            case RESTART -> Optional.of("Hatchlock is running on 127.0.0.1 only, but this computer has an IPv6 loopback"
+                    + " address (::1) that another program could take. Nothing was opened; quit Hatchlock and start it again.");
             default -> Optional.empty();
         };
     }
@@ -404,6 +418,10 @@ public final class Main {
                 }, "shutdown"));
                 System.out.println("Hatchlock - vault \"" + vault.currentName() + "\" in " + vault.directory().path()
                         + (keyFile == null ? "" : ", key file " + keyFile));
+                if (vault.state() == VaultService.State.TOO_NEW) {
+                    System.err.println(VaultFormat.tooNewMessage(vault.tooNewFormat()) // the page says the same
+                            + " Your other vaults can be opened in the app.");
+                }
                 System.out.println("Running on http://127.0.0.1:" + server.port() + " (only reachable from this computer).");
                 if (!openBrowser || !BrowserLauncher.open(server.launchUrl())) {
                     printAddress(server.launchUrl());

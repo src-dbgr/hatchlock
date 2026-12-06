@@ -14,7 +14,9 @@ import java.util.UUID;
  * The password vault: encrypted entries (site, username, notes, password) in a local
  * database, unlocked with the master passphrase.
  * <p>
- * Life cycle: {@code UNINITIALIZED --create--> UNLOCKED <--unlock/lock--> LOCKED}.
+ * Life cycle: {@code UNINITIALIZED --create--> UNLOCKED <--unlock/lock--> LOCKED}. A file written by
+ * a newer Hatchlock is {@code TOO_NEW} and stays so: it can neither be created, unlocked nor
+ * changed ({@link VaultTooNewException}), and nothing is written to it.
  * All entry and key operations require {@code UNLOCKED} and throw {@link IllegalStateException}
  * otherwise. Implementations are thread-safe.
  * <p>
@@ -33,9 +35,18 @@ public interface VaultService {
     /** Longest stored password, in UTF-16 characters. */
     int MAX_STORED_PASSWORD_LENGTH = 4096;
 
-    enum State { UNINITIALIZED, LOCKED, UNLOCKED }
+    enum State {
+        UNINITIALIZED, LOCKED, UNLOCKED,
+        /** The file has a newer format than this build reads ({@link #tooNewFormat()}). */
+        TOO_NEW
+    }
 
     State state();
+
+    /** The format of the file in the state {@link State#TOO_NEW}, otherwise 0. */
+    default int tooNewFormat() {
+        return 0;
+    }
 
     /** Argon2id parameters of the vault ({@link KdfParameters#DEFAULT} before it is created). */
     KdfParameters kdfParameters();

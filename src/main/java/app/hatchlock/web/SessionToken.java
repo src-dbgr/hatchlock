@@ -71,4 +71,36 @@ final class SessionToken {
             Arrays.fill(key, (byte) 0);
         }
     }
+
+    /**
+     * Challenge v2, bound to the listener that answers it (docs/API.md, {@code POST
+     * /api/instance}): {@code base64url(HMAC-SHA-256(key = token, message = nonce || 0x00 ||
+     * listener))}, all three as ASCII, where {@code listener} is {@link #listener}. A process
+     * that squats one address family cannot relay the nonce to the instance on the other
+     * family and pass the answer off as its own: the answer names the address it came from.
+     * Frozen by the vectors in {@code challenge-v2-vectors.txt} (test resources).
+     */
+    static String proofV2(String token, String nonce, String listener) {
+        byte[] key = token.getBytes(US_ASCII);
+        try (Hmac hmac = new Hmac(new SHA256Digest(), key)) {
+            hmac.update(nonce.getBytes(US_ASCII));
+            hmac.update((byte) 0);
+            hmac.update(listener.getBytes(US_ASCII));
+            return Base64.getUrlEncoder().withoutPadding().encodeToString(hmac.doFinal());
+        } finally {
+            Arrays.fill(key, (byte) 0);
+        }
+    }
+
+    /**
+     * The constant string {@code A} of a listener in challenge v2: {@code "127.0.0.1:<port>"}
+     * or {@code "[::1]:<port>"}, the port in decimal without leading zeros. Never produced by
+     * Java's address formatting, which would give {@code 0:0:0:0:0:0:0:1} or a leading slash.
+     */
+    static String listener(boolean ipv6, int port) {
+        if (port < 1 || port > 65535) {
+            throw new IllegalArgumentException("port out of range: " + port);
+        }
+        return (ipv6 ? "[::1]:" : "127.0.0.1:") + port;
+    }
 }

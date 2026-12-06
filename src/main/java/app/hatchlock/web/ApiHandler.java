@@ -33,10 +33,12 @@ import app.hatchlock.vault.UnfinishedTransactionException;
 import app.hatchlock.vault.VaultCorruptedException;
 import app.hatchlock.vault.VaultDirectory;
 import app.hatchlock.vault.VaultExistsException;
+import app.hatchlock.vault.VaultFormat;
 import app.hatchlock.vault.VaultInUseException;
 import app.hatchlock.vault.VaultNotFoundException;
 import app.hatchlock.vault.VaultService;
 import app.hatchlock.vault.VaultStorageException;
+import app.hatchlock.vault.VaultTooNewException;
 import app.hatchlock.vault.WrongKeyFileException;
 import app.hatchlock.vault.WrongMasterException;
 import com.sun.net.httpserver.HttpExchange;
@@ -124,12 +126,27 @@ final class ApiHandler implements HttpHandler {
     record VaultNameDto(String name) {
     }
 
-    /** {@code version} is null for a build without a version (see {@link Version}). */
-    record StateDto(String state, KdfDto kdf, int idleLockSeconds, int minMasterLength, KeyFileDto keyFile,
-                    VaultNameDto vault, String version) {
+    /**
+     * A vault of a newer format (state {@code TOO_NEW}): its format, the first version that reads
+     * it (null if this build does not know), the message to show, and backups that a newer
+     * version wrote before it updated the vault (they open with this version).
+     */
+    record TooNewDto(int format, String requiredVersion, String message, List<String> backups) {
     }
 
-    record VaultsDto(String current, List<VaultNameDto> vaults, String directory) {
+    /**
+     * {@code version} is null for a build without a version (see {@link Version}); {@code tooNew}
+     * is set only in the state {@code TOO_NEW}.
+     */
+    record StateDto(String state, KdfDto kdf, int idleLockSeconds, int minMasterLength, KeyFileDto keyFile,
+                    VaultNameDto vault, String version, TooNewDto tooNew) {
+    }
+
+    /** A possible sync conflict copy: its file name in the vault folder, and the vault it may be a copy of (or null). */
+    record ConflictCopyDto(String file, String vault) {
+    }
+
+    record VaultsDto(String current, List<VaultNameDto> vaults, String directory, List<ConflictCopyDto> conflictCopies) {
     }
 
     record StrengthDto(double entropyBits, double groverBits, boolean recommended) {
@@ -182,7 +199,9 @@ final class ApiHandler implements HttpHandler {
         } catch (Http.UnsupportedMediaTypeException e) {
             Http.sendError(exchange, 415, e.getMessage());
         } catch (NotUnlockedException e) {
-            if (e.state == VaultService.State.UNINITIALIZED) {
+            if (e.state == VaultService.State.TOO_NEW) {
+                sendTooNew(exchange, vault.tooNewFormat());
+            } else if (e.state == VaultService.State.UNINITIALIZED) {
                 Http.sendError(exchange, 409, "The vault does not exist yet");
             } else {
                 Http.sendError(exchange, 423, "Vault is locked");
@@ -221,6 +240,8 @@ final class ApiHandler implements HttpHandler {
             Http.sendError(exchange, 404, "No such previous password");
         } catch (VaultCorruptedException e) {
             Http.sendError(exchange, 500, "The vault data failed its integrity check - it may have been tampered with");
+        } catch (VaultTooNewException e) {
+            sendTooNew(exchange, e.format());
         } catch (UnfinishedTransactionException e) {
             Http.sendError(exchange, 409, e.getMessage(), "UNFINISHED_TRANSACTION");
         } catch (VaultStorageException e) {
@@ -234,6 +255,7 @@ final class ApiHandler implements HttpHandler {
                 case UNINITIALIZED -> Http.sendError(exchange, 409, "The vault does not exist yet");
                 case LOCKED -> Http.sendError(exchange, 423, "Vault is locked");
                 case UNLOCKED -> Http.sendError(exchange, 409, e.getMessage());
+                case TOO_NEW -> sendTooNew(exchange, vault.tooNewFormat());
             }
         } catch (RuntimeException e) {
             // Never leak internals (stack traces, paths) to the client
@@ -241,7 +263,15 @@ final class ApiHandler implements HttpHandler {
         }
     }
 
-    /** An entry or key operation while the vault is not unlocked: 409 before it exists, 423 when locked. */
+    /** {@code 409 VAULT_TOO_NEW}: the current vault has a newer format; nothing was written. */
+    private static void sendTooNew(HttpExchange exchange, int format) throws IOException {
+        Http.sendError(exchange, 409, VaultFormat.tooNewMessage(format), "VAULT_TOO_NEW");
+    }
+
+    /**
+     * An entry or key operation while the vault is not unlocked: 409 before it exists (or if it
+     * is too new), 423 when locked.
+     */
     private static final class NotUnlockedException extends RuntimeException {
         private final VaultService.State state;
 
@@ -328,7 +358,18 @@ final class ApiHandler implements HttpHandler {
                 new KdfDto(kdf.memoryKiB() / 1024, kdf.iterations(), kdf.parallelism()),
                 idleLockSeconds, MasterPassphrase.MIN_CHARACTERS,
                 new KeyFileDto(vault.requiresKeyFile(), preloadedKeyFile != null),
-                new VaultNameDto(currentVaultName()), Version.current().orElse(null));
+                new VaultNameDto(currentVaultName()), Version.current().orElse(null), tooNew());
+    }
+
+    private TooNewDto tooNew() {
+        int format = vault.tooNewFormat();
+        if (format == 0) {
+            return null;
+        }
+        List<String> backups = vaults == null ? List.of()
+                : VaultFormat.preUpdateBackups(vaults.directory(), vaults.currentName()).stream().map(Path::toString).toList();
+        return new TooNewDto(format, VaultFormat.firstVersionFor(format).orElse(null), VaultFormat.tooNewMessage(format),
+                backups);
     }
 
     /** The vault that is currently open (also told to a second start, see {@link InstanceFile}). */
@@ -337,6 +378,9 @@ final class ApiHandler implements HttpHandler {
     }
 
     private void createVault(HttpExchange exchange) throws IOException {
+        if (vault.state() == VaultService.State.TOO_NEW) {
+            throw new VaultTooNewException(vault.tooNewFormat());
+        }
         if (vault.state() != VaultService.State.UNINITIALIZED) {
             Http.sendError(exchange, 409, "The vault already exists");
             return;
@@ -349,6 +393,9 @@ final class ApiHandler implements HttpHandler {
     }
 
     private void unlock(HttpExchange exchange) throws IOException, WrongMasterException, WrongKeyFileException {
+        if (vault.state() == VaultService.State.TOO_NEW) {
+            throw new VaultTooNewException(vault.tooNewFormat()); // before the body is read
+        }
         if (vault.state() == VaultService.State.UNINITIALIZED) {
             Http.sendError(exchange, 409, "The vault does not exist yet");
             return;
@@ -362,7 +409,8 @@ final class ApiHandler implements HttpHandler {
     private VaultsDto vaultList() {
         requireVaults();
         return new VaultsDto(vaults.currentName(), vaults.names().stream().map(VaultNameDto::new).toList(),
-                vaults.directory().path().toString());
+                vaults.directory().path().toString(), vaults.directory().conflictCopies().stream()
+                .map(copy -> new ConflictCopyDto(copy.file().getFileName().toString(), copy.vault())).toList());
     }
 
     /** Switches to an existing vault, or ({@code createNew}) to a new one that does not exist yet. */

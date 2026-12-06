@@ -19,3 +19,8 @@ web/dist/
 *.key
 *.csv
 .env
+
+# test fixtures: throwaway vaults with published test passphrases and key files, made for the
+# tests (src/test/resources/fixtures/README.md); never a real vault
+!src/test/resources/fixtures/**/*.db
+!src/test/resources/fixtures/**/*.key

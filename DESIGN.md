@@ -705,7 +705,31 @@ a version up to 1.3 (found through the old file), the terminal says so.
 Starters up to 1.3 look only for the old file: they find the folder's lock held
 and no file, and report the folder in use without opening anything. The token
 in the file gives no more than the address the browser was opened with, and
-only the user can read it. If two starts race and the other one wins the instance lock, the
+only the user can read it.
+
+**Starters for the next protocol.** From version 1.5 on a starter also knows
+`proto=2`, which instances write once the app moves to `http://localhost`
+(docs/concepts/unlock-and-recovery.md, section 6); instances of this version
+still write `proto=1`. A `proto=2` file adds `hosts=127.0.0.1,::1` (or
+`hosts=127.0.0.1`, only on Linux without an IPv6 loopback); any other `hosts`
+value, or none, makes the file invalid. The starter sends **challenge v2** to
+every address listed, `http://127.0.0.1:P` and `http://[::1]:P`: the answer
+must be `HMAC-SHA-256(key = token, message = nonce || 0x00 || A)`, where `A` is
+the fixed text of the address dialled, `127.0.0.1:P` or `[::1]:P` (`P` in
+decimal), so a program squatting one address cannot relay the nonce to the
+instance on the other and pass the answer off as its own. Both answers must
+name the same vault. Then `localhost` must resolve, through the system
+resolver, to `127.0.0.1` and `::1` only; only then is
+`http://localhost:P/#token=…` opened. A `hosts=127.0.0.1` file is accepted only
+if `[::1]:0` cannot be bound and `/proc/net/if_inet6` is absent (Linux);
+otherwise someone else could take `[::1]:P`, and the start says to restart
+Hatchlock. Any failed check opens nothing ("Another program is listening on
+this app's address, or Hatchlock is overloaded", or "localhost is not set up
+as expected"). The construction is frozen by known-answer vectors
+(`challenge-v2-vectors.txt`, pinned by its hash in `ChallengeV2VectorsTest`)
+that the instances of the localhost release must pass unchanged.
+
+If two starts race and the other one wins the instance lock, the
 loser stops its own server again and hands off to the winner. Two starts for
 the same vault meet even earlier, at the vault's own lock: the loser finds the
 vault in use and waits briefly for the winner's instance file to hand off to
@@ -771,6 +795,40 @@ the Epsilon GC.
   so it works while the vault is open, and the copy contains no free pages
   with old data. A backup is a complete vault and opens with `--vault <file>`,
   with the master passphrase and key file it had at that time.
+* *Restore* (`hatch vaults restore <file> [<name>]`, from version 1.5) takes a
+  vault file from anywhere (a backup, a file from `.trash/`, a sync conflict
+  copy) in as the vault `<name>` of the folder, as a copy: the file's format is
+  read first through a read-only connection (a newer format is refused with
+  the `TOO_NEW` message of 9.11, an unknown one as "not a vault"); under the new
+  name's lock, `VACUUM INTO` on a read-only connection writes an owner-only
+  temporary file in the folder, which must pass `PRAGMA integrity_check`, have
+  the same format, a schema with nothing but the vault tables and their
+  primary-key indexes (no trigger, view or other table: a crafted file could
+  otherwise run SQL when the vault is written) and readable vault metadata. It
+  is then put in place as `<name>.db` with a hard link, which fails if the name
+  exists (a rename would replace it on Linux and macOS); without hard links, a
+  move that also refuses an existing name. An existing vault is never
+  overwritten, and the source is never changed: its format is read from the
+  header, and a source with a hot journal or in write-ahead-logging mode is
+  refused, since SQLite would have to change it to read it. Every connection
+  sets `trusted_schema = OFF`. Without a name, the file name is turned into one
+  (`vault (conflicted copy 2026-12-24).db` → `vault-conflicted-copy-2026-12-24`).
+* *Possible sync conflict copies.* Sync services write copies such as
+  `vault (conflicted copy 2026-12-24).db` (Dropbox), `vault 2.db` (iCloud
+  Drive), `vault-LAPTOP.db` (OneDrive) or
+  `vault.sync-conflict-20261224-101500-ABCDEFG.db` (Syncthing) when a vault
+  changed on two computers at once. Their names are no vault names, so they are
+  never vaults and edits in them are stranded. The vault list of the web app
+  (*Manage vaults*) and `hatch vaults` name every other `.db` file of the folder
+  (not hidden ones, not in subfolders) under "Possible sync conflict copies",
+  with the vault whose name it starts with, and point to `hatch vaults
+  restore`. Only names are read: nothing is opened (a cloud placeholder is not
+  downloaded), changed or deleted. Limits: a copy whose name happens to be a
+  valid vault name (OneDrive's `vault-laptop.db` from a computer named in lower
+  case) is listed as a vault of its own, not as a copy; on a case-insensitive
+  file system a file renamed by hand to `Vault.db` is listed as a copy, and
+  `hatch vaults restore` without a name refuses it because its name turns into
+  that of the existing vault (`vault`).
 * A file with an unfinished transaction (a hot `-journal` next to it: one
   whose first byte is not zero) is not moved, because SQLite needs the
   journal to roll the transaction back. SQLite ignores an empty or zeroed
@@ -1105,6 +1163,52 @@ the ordinary CSV import (preview, duplicates, one transaction). The browser
 sends the passphrase and the file in one secret frame; preview and import
 decrypt again (no decrypted CSV is kept between the two requests). A file has
 at most 5 MiB of CSV, as for the CSV import, plus the age overhead.
+
+### 9.11 Vaults of a newer format
+
+A vault file whose format (`PRAGMA user_version`) is higher than this version
+reads (5) was created or updated by a newer Hatchlock. Versions up to 1.4
+threw an error while opening such a file: the web app did not start at all
+when it was the default vault, and `hatch` ended with an uncaught error. From
+version 1.5 on it is a **vault state**, `TOO_NEW`
+(`VaultService.State`, `VaultFormat`), not an error while opening it:
+
+* **Read only the version, before SQLite.** `VaultRepository` reads the
+  database header directly from the file, opened for reading: the 16-byte
+  magic `SQLite format 3\0`, `user_version` in bytes 60–63 (big-endian) and
+  the write-ahead-logging flags in bytes 18 and 19. A newer format is
+  `TOO_NEW` before any SQLite connection exists, so no connection can set
+  `journal_mode`, roll a hot journal back or create `-wal` and `-shm` files
+  (a hot journal and its database stay byte-identical; tests for both). A file
+  in write-ahead-logging mode with a format this version reads is refused the
+  same way, since no vault of this version uses it and its latest state could
+  be in a `-wal` file the header does not show. The ordinary connection's
+  version check still refuses a newer format as a second line.
+* **Nothing is written.** In this state the vault can be neither created,
+  unlocked nor changed (`VaultTooNewException`). The lock file next to it
+  (`<name>.db.lock`) is the only file that opening it creates. A test asserts
+  that the file stays byte-identical through every web app request and every
+  `hatch` command (`TooNewVaultTest`, `TooNewCliTest`, `WebServerTest`).
+* **The web app starts** and shows: the vault needs a newer Hatchlock (with the
+  version if this build knows the format), nothing was changed, a link to the
+  latest release, and the copies that the newer version saved before it
+  updated the vault (`backups/<name>-before-format-<n>-….db`), which this
+  version opens. The vault menu stays usable for the other vaults. `GET
+  /api/state` says `TOO_NEW`, every vault operation answers `409 VAULT_TOO_NEW`.
+* **`hatch`** prints the same message on standard error before it asks for
+  anything and exits with code 3 (README, *Exit codes*).
+* **Which version reads which format** is a table in the code
+  (`VaultFormat.FIRST_VERSION`): format 6 is read from version 2.0 on. A
+  released build keeps its table, so format 6 must never ship in a version
+  below 2.0; a format the table does not know gets "install the latest
+  Hatchlock".
+
+Constraint for every later format: it keeps `journal_mode = DELETE`. Versions
+up to 1.4 run `PRAGMA journal_mode = DELETE` before their version check, which
+would convert a WAL file. Format 6 and later do not use WAL, so these versions
+leave such a file byte-identical as well (they only fail to start); the
+fixture harness checks this with the released jars
+(`src/test/resources/fixtures/README.md`).
 
 ## 10. Local web app
 

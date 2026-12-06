@@ -8,7 +8,12 @@ import app.hatchlock.vault.VaultLock;
 import app.hatchlock.vault.VaultStorageException;
 
 import java.io.IOException;
+import java.net.Inet6Address;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
 import java.net.URI;
+import java.net.UnknownHostException;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -80,13 +85,21 @@ import static java.nio.charset.StandardCharsets.UTF_8;
  * only if it is a regular file owned by the user that nobody else can write
  * ({@link PrivateFiles#read}).
  * <p>
- * <b>Protocol.</b> {@code proto} names the challenge and hand-off protocol; this version knows
+ * <b>Protocol.</b> {@code proto} names the challenge and hand-off protocol. This version writes
  * {@code 1}: the server listens on {@code 127.0.0.1} only and proves that it knows the token by
  * answering a challenge with a random nonce with {@code HMAC-SHA-256(token, nonce)}
- * ({@code POST /api/instance}), which also names its open vault. The token itself is never sent
- * to the port. Lines {@code key=value} that this version does not know are ignored; a
- * {@code proto} it does not know means that a newer version runs. Whether an instance is newer is
- * decided only from this file, never from what answers on the port.
+ * ({@code POST /api/instance}), which also names its open vault. As a starter it also knows
+ * {@code 2}, which instances write once the app moves to {@code http://localhost}
+ * (docs/concepts/unlock-and-recovery.md, section 6.6): the file adds
+ * {@code hosts=127.0.0.1,::1} (or {@code hosts=127.0.0.1} on a Linux system without an IPv6
+ * loopback), the instance answers challenge v2 ({@link SessionToken#proofV2}, bound to the
+ * address it answers on) on every address listed, and both answers must name the same vault;
+ * then {@code localhost} must resolve to loopback addresses only, and the browser opens
+ * {@code http://localhost:<port>}. Any failed check opens nothing ({@link Status#ALARM},
+ * {@link Status#LOCALHOST_UNEXPECTED}, {@link Status#RESTART}). The token itself is never sent
+ * to the port, on any path. Lines {@code key=value} that this version does not know are
+ * ignored; a {@code proto} it does not know means that a newer version runs. Whether an
+ * instance is newer is decided only from this file, never from what answers on the port.
  */
 public final class InstanceFile implements AutoCloseable {
 
@@ -97,8 +110,13 @@ public final class InstanceFile implements AutoCloseable {
      * version on: while it is held, the file of versions up to 1.3 is never read.
      */
     static final String NEW_INSTANCE = ".instance-p1";
-    /** The protocol this version writes and understands. */
+    /** The protocol this version writes (and understands). */
     static final String PROTO = "1";
+    /** The protocol of instances on {@code http://localhost}, which this version understands as a starter. */
+    static final String PROTO_LOCALHOST = "2";
+    /** The {@code hosts=} values of {@link #PROTO_LOCALHOST}: both loopback addresses, or IPv4 only (Linux). */
+    static final String HOSTS_DUAL = "127.0.0.1,::1";
+    static final String HOSTS_IPV4 = "127.0.0.1";
     static final String SUFFIX = ".instance";
 
     private static final Duration TIMEOUT = Duration.ofSeconds(3);
@@ -106,6 +124,8 @@ public final class InstanceFile implements AutoCloseable {
     private static final Pattern LINE = Pattern.compile("([a-z][a-z0-9_]*)=([\\x21-\\x7e]*)");
     private static final Pattern PORT = Pattern.compile("\\d{1,5}");
     private static final Pattern PROTO_VALUE = Pattern.compile("\\d{1,9}");
+    /** A version an instance names in its challenge answer (shown only after its proof verified). */
+    private static final Pattern VERSION = Pattern.compile("\\d+\\.\\d+\\.\\d+[0-9A-Za-z.+-]{0,40}");
 
     /** Attempts of a lock that a starter may be probing at that moment ({@link VaultLock#isHeld} takes it briefly). */
     private static final int LOCK_ATTEMPTS = 5;
@@ -316,8 +336,10 @@ public final class InstanceFile implements AutoCloseable {
      * @param url       its address with the session token, to open in the browser
      * @param vaultName the vault it has open (a valid vault name), or null if it did not say
      * @param older     it is a version up to 1.3 (found through the file in the vault folder)
+     * @param version   the version it named in its challenge answer after its proof verified
+     *                  (information only), or null
      */
-    public record Running(String url, String vaultName, boolean older) {
+    public record Running(String url, String vaultName, boolean older, String version) {
     }
 
     /** What a second start found. */
@@ -333,7 +355,20 @@ public final class InstanceFile implements AutoCloseable {
         /** Who the current user is could not be determined, so no file can be checked. */
         UNVERIFIABLE,
         /** The folder is in use, but no instance answered as its file says (or there is no file yet). */
-        NO_ANSWER
+        NO_ANSWER,
+        /**
+         * A {@code proto=2} instance failed a check: a wrong or missing proof on one of its
+         * addresses, a timeout, or answers naming different vaults. Another program may listen
+         * on its address, or it is overloaded; nothing is opened.
+         */
+        ALARM,
+        /** {@code localhost} resolves to something other than {@code 127.0.0.1} and {@code ::1}: nothing is opened. */
+        LOCALHOST_UNEXPECTED,
+        /**
+         * A {@code proto=2} instance listens on {@code 127.0.0.1} only, but this system has (or may
+         * get) an IPv6 loopback: someone else could take {@code [::1]} on its port. Nothing is opened.
+         */
+        RESTART
     }
 
     /** The result of {@link #find}; {@code running} is set for {@link Status#RUNNING} only. */
@@ -341,6 +376,43 @@ public final class InstanceFile implements AutoCloseable {
         static Lookup of(Status status) {
             return new Lookup(status, null);
         }
+    }
+
+    /**
+     * What a starter asks the system for a {@code proto=2} hand-off (docs/concepts/
+     * unlock-and-recovery.md, sections 6.2 and 6.3); tests replace it.
+     */
+    interface Network {
+        /** Every address of a name, from the system resolver ({@link InetAddress#getAllByName}). */
+        InetAddress[] resolve(String name) throws UnknownHostException;
+
+        /**
+         * Linux only: this system has no IPv6 loopback and cannot get one without a reboot
+         * ({@code [::1]:0} cannot be bound and {@code /proc/net/if_inet6} is absent). False on
+         * every other system, where {@code ::1} is always present.
+         */
+        boolean ipv6LoopbackAbsentForGood();
+
+        Network SYSTEM = new Network() {
+            @Override
+            public InetAddress[] resolve(String name) throws UnknownHostException {
+                return InetAddress.getAllByName(name);
+            }
+
+            @Override
+            public boolean ipv6LoopbackAbsentForGood() {
+                if (!System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).startsWith("linux")
+                        || Files.exists(Path.of("/proc/net/if_inet6"))) {
+                    return false;
+                }
+                try (ServerSocket socket = new ServerSocket()) {
+                    socket.bind(new InetSocketAddress(InetAddress.getByAddress(IPV6_LOOPBACK), 0));
+                    return false;
+                } catch (IOException e) {
+                    return true;
+                }
+            }
+        };
     }
 
     /** The web app running for this vault folder, if any (see the class comment). */
@@ -354,10 +426,14 @@ public final class InstanceFile implements AutoCloseable {
         } catch (IOException e) {
             return Lookup.of(Status.UNVERIFIABLE); // who the user is could not be determined
         }
-        return find(local, folder);
+        return find(local, folder, Network.SYSTEM);
     }
 
     static Lookup find(InstanceDirectory local, Path folder) {
+        return find(local, folder, Network.SYSTEM);
+    }
+
+    static Lookup find(InstanceDirectory local, Path folder, Network network) {
         // Signs of an instance of this version first, then the folder's lock: an instance holds
         // its local lock whenever it holds the folder's lock, and takes .instance-p1.lock before
         // both and releases it after both. Neither sign depends on the vault folder alone (a
@@ -377,10 +453,10 @@ public final class InstanceFile implements AutoCloseable {
             return Lookup.of(Status.NONE); // no instance (or it crashed): whatever is on its port is not ours
         }
         if (directory.isPresent() && VaultLock.isHeld(directory.get().resolve(id))) {
-            return fromLocalFile(local.files(), directory.get().resolve(id + SUFFIX));
+            return fromLocalFile(local.files(), directory.get().resolve(id + SUFFIX), network);
         }
         if (scan.match().isPresent()) {
-            return fromLocalFile(local.files(), scan.match().get()); // another spelling of this folder
+            return fromLocalFile(local.files(), scan.match().get(), network); // another spelling of this folder
         }
         if (newInstanceLockHeld || scan.unknown()) {
             // an instance of this version is starting, stopping, or cannot be told apart: the
@@ -469,7 +545,7 @@ public final class InstanceFile implements AutoCloseable {
         }
     }
 
-    private static Lookup fromLocalFile(PrivateFiles files, Path file) {
+    private static Lookup fromLocalFile(PrivateFiles files, Path file, Network network) {
         PrivateFiles.Contents contents = files.read(file);
         if (contents.untrusted()) {
             return Lookup.of(Status.UNTRUSTED);
@@ -478,20 +554,84 @@ public final class InstanceFile implements AutoCloseable {
         if (fields.isEmpty() || !fields.get().containsKey("proto")) {
             return Lookup.of(Status.NO_ANSWER); // not written yet, or not readable
         }
-        if (!fields.get().get("proto").equals(PROTO)) {
-            return Lookup.of(Status.NEWER);
+        String proto = fields.get().get("proto");
+        Optional<Address> address = address(fields.get().get("port"), fields.get().get("token"));
+        if (proto.equals(PROTO)) {
+            return address.map(found -> challenged(found, false)).orElse(Lookup.of(Status.NO_ANSWER));
         }
-        return address(fields.get().get("port"), fields.get().get("token"))
-                .map(address -> challenged(address, false))
-                .orElse(Lookup.of(Status.NO_ANSWER));
+        if (proto.equals(PROTO_LOCALHOST)) {
+            String hosts = fields.get().get("hosts");
+            if (address.isEmpty() || !(HOSTS_DUAL.equals(hosts) || HOSTS_IPV4.equals(hosts))) {
+                return Lookup.of(Status.NO_ANSWER); // not a valid file: "cannot be reached"
+            }
+            return handOffToLocalhost(address.get(), HOSTS_DUAL.equals(hosts), network);
+        }
+        return Lookup.of(Status.NEWER);
     }
 
     private static Lookup challenged(Address address, boolean older) {
-        return challenge(address)
-                .map(vaultName -> new Lookup(Status.RUNNING,
-                        new Running(address.origin() + "/#token=" + address.token(), vaultName.orElse(null), older)))
+        return challenge(address.origin(), address, null)
+                .map(answer -> new Lookup(Status.RUNNING,
+                        new Running(address.origin() + "/#token=" + address.token(), answer.vaultName().orElse(null),
+                                older, null)))
                 .orElse(Lookup.of(Status.NO_ANSWER));
     }
+
+    /**
+     * Hand-off to a {@code proto=2} instance (docs/concepts/unlock-and-recovery.md, section 6.6,
+     * steps 4 to 6): challenge v2 on every address it holds, both answers naming the same vault,
+     * then the resolution check of {@code localhost}. Only then is its page on
+     * {@code http://localhost:<port>} opened.
+     */
+    static Lookup handOffToLocalhost(Address address, boolean dual, Network network) {
+        if (!dual && !network.ipv6LoopbackAbsentForGood()) {
+            return Lookup.of(Status.RESTART); // [::1]:port could be someone else's
+        }
+        Optional<Answer> ipv4 = challenge(address.origin(), address, SessionToken.listener(false, address.port()));
+        if (ipv4.isEmpty()) {
+            return Lookup.of(Status.ALARM);
+        }
+        if (dual) {
+            Optional<Answer> ipv6 = challenge(address.ipv6Origin(), address, SessionToken.listener(true, address.port()));
+            if (ipv6.isEmpty() || !ipv6.get().vaultText().equals(ipv4.get().vaultText())) {
+                return Lookup.of(Status.ALARM);
+            }
+        }
+        if (!resolvesToLoopbackOnly(network)) {
+            return Lookup.of(Status.LOCALHOST_UNEXPECTED);
+        }
+        return new Lookup(Status.RUNNING, new Running(address.localhostOrigin() + "/#token=" + address.token(),
+                ipv4.get().vaultName().orElse(null), false, ipv4.get().version().orElse(null)));
+    }
+
+    /**
+     * Section 6.3 of the concept: every address the system resolver gives for {@code localhost}
+     * is exactly {@code 127.0.0.1} or {@code ::1} (not {@code fe80::1%lo0}, nothing else), and
+     * there is at least one.
+     */
+    static boolean resolvesToLoopbackOnly(Network network) {
+        InetAddress[] addresses;
+        try {
+            addresses = network.resolve("localhost");
+        } catch (UnknownHostException | SecurityException e) {
+            return false;
+        }
+        if (addresses == null || addresses.length == 0) {
+            return false;
+        }
+        for (InetAddress address : addresses) {
+            byte[] bytes = address.getAddress();
+            boolean ipv4Loopback = Arrays.equals(bytes, new byte[] {127, 0, 0, 1});
+            boolean ipv6Loopback = address instanceof Inet6Address ipv6 && ipv6.getScopeId() == 0
+                    && ipv6.getScopedInterface() == null && Arrays.equals(bytes, IPV6_LOOPBACK);
+            if (!ipv4Loopback && !ipv6Loopback) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static final byte[] IPV6_LOOPBACK = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
 
     /**
      * Deletes the file and releases the locks, in the reverse order of {@link #publish}. The file
@@ -530,6 +670,14 @@ public final class InstanceFile implements AutoCloseable {
     record Address(int port, String token) {
         String origin() {
             return "http://127.0.0.1:" + port;
+        }
+
+        String ipv6Origin() {
+            return "http://[::1]:" + port;
+        }
+
+        String localhostOrigin() {
+            return "http://localhost:" + port;
         }
     }
 
@@ -580,16 +728,27 @@ public final class InstanceFile implements AutoCloseable {
     }
 
     /**
-     * Sends the challenge: the server on the port must answer with HMAC-SHA-256(token, nonce).
+     * What an instance said after its proof verified.
+     *
+     * @param vaultText the {@code vault} field as sent (compared between two addresses), "" if none
+     * @param vaultName the vault, if it is a valid vault name (then it may be printed)
+     * @param version   the version it named, if it looks like one
+     */
+    record Answer(String vaultText, Optional<String> vaultName, Optional<String> version) {
+    }
+
+    /**
+     * Sends the challenge to {@code origin}: the server must answer with
+     * {@code HMAC-SHA-256(token, nonce)} ({@code listener} null, challenge v1), or with
+     * {@link SessionToken#proofV2} for the listener string of the address dialled (challenge v2).
      * The token itself is never sent.
      *
-     * @return empty if the server did not prove the token; otherwise the vault it names, empty
-     *         if that is not a valid vault name (it is printed)
+     * @return empty if the server did not prove the token
      */
-    private static Optional<Optional<String>> challenge(Address address) {
+    private static Optional<Answer> challenge(String origin, Address address, String listener) {
         String nonce = SessionToken.randomValue(NONCES);
         try (HttpClient client = client()) {
-            HttpRequest request = HttpRequest.newBuilder(URI.create(address.origin() + RequestGuard.INSTANCE_PATH))
+            HttpRequest request = HttpRequest.newBuilder(URI.create(origin + RequestGuard.INSTANCE_PATH))
                     .header(WebServer.NONCE_HEADER, nonce)
                     .POST(HttpRequest.BodyPublishers.noBody())
                     .timeout(TIMEOUT)
@@ -599,12 +758,17 @@ public final class InstanceFile implements AutoCloseable {
                 return Optional.empty();
             }
             JsonNode answer = Http.JSON.readTree(response.body());
-            byte[] expected = SessionToken.proof(address.token(), nonce).getBytes(US_ASCII);
+            byte[] expected = (listener == null ? SessionToken.proof(address.token(), nonce)
+                    : SessionToken.proofV2(address.token(), nonce, listener)).getBytes(US_ASCII);
             JsonNode proof = answer.path("proof");
             if (!proof.isTextual() || !MessageDigest.isEqual(proof.asText().getBytes(US_ASCII), expected)) {
                 return Optional.empty(); // not one of ours
             }
-            return Optional.of(validVaultName(answer.path("vault")));
+            JsonNode vault = answer.path("vault");
+            JsonNode version = answer.path("version");
+            return Optional.of(new Answer(vault.isTextual() ? vault.asText() : "", validVaultName(vault),
+                    version.isTextual() && VERSION.matcher(version.asText()).matches()
+                            ? Optional.of(version.asText()) : Optional.empty()));
         } catch (IOException | IllegalArgumentException e) {
             return Optional.empty(); // nobody listens there any more, or not one of ours
         } catch (InterruptedException e) {

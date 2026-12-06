@@ -240,6 +240,10 @@ release notes, then:
      the old one first. If you chose another folder than the suggested one at
      the first installation, choose the same folder again. With the zip:
      delete the old `Hatchlock` folder and extract the new zip in its place.
+     An older `.msi` is expected to replace a newer one the same way, without
+     asking (going back to an earlier version; your vaults are not affected).
+     This was read from the sources of jpackage, which builds the installer,
+     and has not yet been confirmed by an install test on Windows.
    - **Linux (.deb):** `sudo apt install ./hatchlock-<version>-linux-x64.deb`
      with the new file; apt replaces the old version.
    - **Linux (.tar.gz):** delete the `Hatchlock` folder where you unpacked
@@ -376,6 +380,17 @@ An option a command does not use is an error, not ignored.
   passphrase with its strength (classical and against a quantum computer) for
   `hatch init` or `hatch master`. Run it again for another one.
 
+**A vault of a newer version:** a vault that a newer Hatchlock created or
+updated (a newer vault format) is left exactly as it is. The browser app shows
+which version opens it, `hatch` prints the same and stops with exit code 3.
+Install that version, or open a copy that the newer version saved before the
+update (`hatch vaults restore`, see *Backup, new computer, export*).
+
+**Exit codes** of `hatch`: `0` done, `1` failed (the message says why), `2`
+wrong usage (an unknown command or option, or the wrong number of arguments
+for `hatch vaults`), `3` the vault has a newer format than this version reads
+(nothing was changed).
+
 **One instance per vault:** while the browser app has a vault open, the `hatch`
 commands cannot use *that* vault (other vaults work). A second instance
 refuses to open the vault instead of risking damage.
@@ -432,6 +447,18 @@ file `<name>.db` in `~/.hatchlock/`; the first one is called `vault`.
   move it back.
 - **Command line:** `hatch vaults` lists them, and `--vault <name>` selects one
   for any command (`hatch list --vault work`).
+- **Restore a copy:** `hatch vaults restore <file> [<name>]` takes a vault file
+  (a backup, a file from `.trash`, a sync conflict copy) in as a new vault of
+  the folder. It copies the file, checks the copy and never overwrites a vault;
+  the file itself stays as it is. The copy opens with the master passphrase
+  (and key file) the vault had when the file was made.
+- **Sync conflict copies:** if the vault folder is synced (Dropbox, iCloud
+  Drive, OneDrive, Syncthing) and the vault changed on two computers at the
+  same time, the sync service may leave a copy such as
+  `vault (conflicted copy 2026-12-24).db`. Changes made in it are not in the
+  vault. *Manage vaults…* and `hatch vaults` list such files as "Possible sync
+  conflict copies"; Hatchlock never changes them. Restore one under a new name
+  to look at it, and delete it yourself when you no longer need it.
 
 ## Backup, new computer, export
 

@@ -17,3 +17,7 @@
 # age test vectors: exact bytes (some contain CR LF or binary data on purpose)
 src/test/resources/age/cctv/* binary
 src/test/resources/age/cctv/SOURCE.txt text eol=lf
+
+# vault fixtures: exact bytes (the downgrade tests compare them byte for byte)
+src/test/resources/fixtures/**/*.db binary
+src/test/resources/fixtures/**/*.key binary

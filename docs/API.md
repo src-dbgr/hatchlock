@@ -131,7 +131,7 @@ of the message.
 | 403 | missing/invalid token, Host or Origin |
 | 404 | entry or previous password not found, unknown path |
 | 405 | method not allowed for this path |
-| 409 | vault already exists / does not exist yet (also for entry endpoints before the vault is created); see the reasons below |
+| 409 | vault already exists / does not exist yet (also for entry endpoints before the vault is created) / has a newer format (`VAULT_TOO_NEW`); see the reasons below |
 | 413 | body too large |
 | 415 | wrong `Content-Type` |
 | 423 | vault is locked |
@@ -141,7 +141,7 @@ of the message.
 
 Reasons: `KEY_FILE_REQUIRED` (400), `MASTER_REQUIRED` (400), `SAME_MASTER`
 (400, see `POST /api/vault/master`), `WRONG_MASTER` (401), `WRONG_KEY_FILE` (401), `NO_SUCH_VAULT` (404), `VAULT_EXISTS`,
-`VAULT_IN_USE`, `CURRENT_VAULT`, `NO_KEY_FILE`, `UNFINISHED_TRANSACTION` (409).
+`VAULT_IN_USE`, `CURRENT_VAULT`, `NO_KEY_FILE`, `UNFINISHED_TRANSACTION`, `VAULT_TOO_NEW` (409).
 Import of an encrypted export (`POST /api/import/age`): `WRONG_EXPORT_PASSPHRASE`
 (401), `NOT_AN_AGE_FILE`, `AGE_UNSUPPORTED`, `AGE_WORK_FACTOR_TOO_HIGH`,
 `AGE_DAMAGED`, `AGE_TOO_LARGE` (400); see there.
@@ -208,15 +208,28 @@ currently open, as `vault.name` of `GET /api/state`.
 · `400` missing or malformed nonce · `405` other methods. Does not count as
 activity for the auto-lock.
 
+**Challenge v2** (frozen; answered by instances on `http://localhost`, which
+write `proto=2` into their instance file, from a later version on; starters
+from version 1.5 on check it): the same request, sent to each address the
+instance file lists, `http://127.0.0.1:<port>` and `http://[::1]:<port>`. The
+answer is `200 {"proof": "<proof>", "vault": "<name>", "version": "<version>"}`
+with `<proof>` = `base64url(HMAC-SHA-256(key = token, message = nonce || 0x00
+|| A))` without padding, token, nonce and `A` taken as ASCII, where `A` is the
+fixed text of the listener that answers: `127.0.0.1:<port>` or
+`[::1]:<port>`, the port in decimal without leading zeros. Known-answer
+vectors: `src/test/resources/app/hatchlock/web/challenge-v2-vectors.txt`.
+`version` is information only, shown after the proof verified.
+
 ### `GET /api/state`
 ```json
-{ "state": "UNINITIALIZED" | "LOCKED" | "UNLOCKED",
+{ "state": "UNINITIALIZED" | "LOCKED" | "UNLOCKED" | "TOO_NEW",
   "kdf": { "memoryMiB": 1024, "iterations": 2, "parallelism": 4 },
   "idleLockSeconds": 300,
   "minMasterLength": 12,
   "keyFile": { "required": false, "preloaded": false },
   "vault": { "name": "vault" },
-  "version": "1.1.0" }
+  "version": "1.1.0",
+  "tooNew": null }
 ```
 - Does not count as activity for the auto-lock (see "Auto-lock").
 - `version`: the version of the running app (`hatch --version`), or `null` for
@@ -235,6 +248,21 @@ activity for the auto-lock.
 - `keyFile.preloaded`: the app was started with `--keyfile <file>`. The server
   then uses that file whenever a request does not bring its own, so the
   frontend does not need to ask for it.
+- `TOO_NEW`: the open vault was created or updated by a newer Hatchlock (its
+  format is higher than this version reads; DESIGN.md 9.11). Nothing was
+  written to it, and nothing can be: creating, unlocking and every entry or key
+  operation answer `409 VAULT_TOO_NEW` with the message below. The vault
+  endpoints (switch, new, rename, delete, backup) work as usual, so the user can
+  switch to another vault. `tooNew` is set only in this state, otherwise `null`:
+  ```json
+  { "format": 6, "requiredVersion": "2.0",
+    "message": "This vault was created or updated by a newer Hatchlock (vault format 6); …",
+    "backups": ["/home/me/.hatchlock/backups/vault-before-format-6-g12-0a1b2c3d.db"] }
+  ```
+  `requiredVersion` is the first version that reads the format, `null` if
+  this version does not know it; `backups` are the copies a newer version saved
+  before it updated this vault (they open with this version), found by name in
+  the vault folder's `backups/`.
 
 ### Unlock body (used by `POST /api/vault` and `POST /api/unlock`)
 
@@ -329,10 +357,17 @@ is called `vault`.
 ```json
 { "current": "vault",
   "vaults": [ { "name": "vault" }, { "name": "work" } ],
-  "directory": "/Users/alice/.hatchlock" }
+  "directory": "/Users/alice/.hatchlock",
+  "conflictCopies": [ { "file": "vault (conflicted copy 2026-12-24).db", "vault": "vault" } ] }
 ```
 `vaults` lists every existing vault in the directory, sorted by name. The
 current vault is included even if it has not been created yet.
+`conflictCopies` lists the other `.db` files of the directory (file names,
+sorted; not hidden files, not subfolders): their names are no vault names, so
+they are typically copies a sync service made (DESIGN.md 9.4). `vault` is the
+vault whose name the file name starts with, or `null`. A hint only: no
+endpoint opens or changes them; `hatch vaults restore <file> <name>` takes one
+in as a new vault.
 
 #### `POST /api/vaults/open` – switch to another vault
 Body: `{ "name": "work" }`. Locks the current vault (wiping its keys) and

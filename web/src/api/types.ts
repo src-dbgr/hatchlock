@@ -1,4 +1,16 @@
-export type VaultState = "UNINITIALIZED" | "LOCKED" | "UNLOCKED";
+export type VaultState = "UNINITIALIZED" | "LOCKED" | "UNLOCKED" | "TOO_NEW";
+
+/** A vault written by a newer Hatchlock (state TOO_NEW): nothing in it can be read or changed here. */
+export interface TooNewInfo {
+  /** Its vault format (schema version). */
+  format: number;
+  /** The first version that reads it, e.g. "2.0"; null if this version does not know. */
+  requiredVersion: string | null;
+  /** What to tell the user (also printed by hatch). */
+  message: string;
+  /** Copies a newer version saved before it updated the vault; they open with this version. */
+  backups: string[];
+}
 
 export interface KdfParams {
   memoryMiB: number;
@@ -23,6 +35,8 @@ export interface StateInfo {
   vault: { name: string };
   /** Version of the running app (e.g. "1.1.0"); null for a development build without one. */
   version: string | null;
+  /** Set only in the state TOO_NEW. */
+  tooNew: TooNewInfo | null;
 }
 
 export interface VaultList {
@@ -30,6 +44,12 @@ export interface VaultList {
   /** Existing vaults sorted by name; includes the current one even if not created yet. */
   vaults: { name: string }[];
   directory: string;
+  /**
+   * Other .db files of the folder whose names are no vault names, e.g. "vault (conflicted copy
+   * 2026-12-24).db": possibly copies a sync service made. Shown as a hint, never touched;
+   * `vault` is the vault whose name the file starts with, if any.
+   */
+  conflictCopies: { file: string; vault: string | null }[];
 }
 
 /** Non-empty subset of "luds" (lower, upper, digits, symbols). */

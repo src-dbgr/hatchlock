@@ -38,6 +38,10 @@ export interface MockOptions {
   now?: () => number;
   /** Version in GET /api/state; null like a development build. Default MOCK_VERSION. */
   version?: string | null;
+  /** "vault" was written by a newer version with this vault format (state TOO_NEW). */
+  tooNewFormat?: number;
+  /** File names of possible sync conflict copies in the vault folder (GET /api/vaults). */
+  conflictCopies?: string[];
 }
 
 /** The version the mock reports (a real release, so the release-notes link works in dev). */
@@ -79,6 +83,8 @@ export class MockServer {
       this.dir.current.seed(SAMPLE_MASTER, initial === "unlocked");
       if (withKeyFile) this.dir.current.setSeedKeyFile(DEV_KEY_FILE, keyFileMode === "preloaded");
     }
+    if (options.tooNewFormat !== undefined) this.dir.current.makeTooNew(options.tooNewFormat);
+    this.dir.conflictCopies = options.conflictCopies ?? [];
     const work = this.dir.make();
     work.seed(SAMPLE_MASTER, false);
     work.setSeedKeyFile(DEV_KEY_FILE, false);

@@ -1,0 +1,17 @@
+# Known-answer vectors of the instance challenge v2 (docs/API.md, POST /api/instance;
+# docs/concepts/unlock-and-recovery.md, section 6.6; rules in 6.4). FROZEN: starters and instances of
+# every later version must pass them unchanged; ChallengeV2VectorsTest pins this file.
+#
+# proof = base64url-nopad(HMAC-SHA-256(key = ASCII(token), message = ASCII(nonce) || 0x00 || ASCII(a)))
+# a     = "127.0.0.1:<port>" (IPv4 listener) or "[::1]:<port>" (IPv6 listener), port in decimal
+#         without leading zeros. Computed with Python's hmac module.
+#
+# token nonce port a proof
+8AbPDcOTlmtku5u0hyrGJFFWzEhEdLPW_fMi_OKljr8 5hQc0vg6HAj0ClU6z1KjGmvsm_LRmkit0PO_PjCFEQk 53124 127.0.0.1:53124 vgI8n8nfReR8sd2JBNS8lRnZwRDpR_IbAMqpb-CrDck
+8AbPDcOTlmtku5u0hyrGJFFWzEhEdLPW_fMi_OKljr8 5hQc0vg6HAj0ClU6z1KjGmvsm_LRmkit0PO_PjCFEQk 53124 [::1]:53124 PS5iAo5uk45u6LV7SjZP0KpR6mfyyBx4dbokEGxG_3s
+CCsylCNNP3A7Vx-zl5Hv3OhcwxkM-HvmDDLTXcf0NDk fGrWy3xpTyvFOA_ZxGcMwpdjWlMuTwTiDWxBaQxFteM 1 127.0.0.1:1 Fuvk2QIyL4zx4cLGPFgkbcwHNTxrBDv9P0AhgcoMThk
+CCsylCNNP3A7Vx-zl5Hv3OhcwxkM-HvmDDLTXcf0NDk fGrWy3xpTyvFOA_ZxGcMwpdjWlMuTwTiDWxBaQxFteM 1 [::1]:1 42Wd3_CmzcwdUcOxWRqi64Uoy91YNsVVf98X77WUhR4
+8pjwxmjQLfLzFOcwYdl3WlUTCPr5JjpJnVTeVaK_7Gk hqW4TLOvM3NQQa8L9mcKra1e1QNJ5PdVxIdi1axl7iM 65535 127.0.0.1:65535 u9bEty7Z_qaP9BOIUL0gIxLXGlYNHzF8okq6IY_chvU
+8pjwxmjQLfLzFOcwYdl3WlUTCPr5JjpJnVTeVaK_7Gk hqW4TLOvM3NQQa8L9mcKra1e1QNJ5PdVxIdi1axl7iM 65535 [::1]:65535 r5WkoWEjyFd8flyP7gUg4atqeLNLhDXkiZq2GVClLl4
+igtxAqXqYEmoFlOmCdGBO4VY1vPHgyMNmueZ_LS8BAk 9qE1BR3IOm2nNx-xFNSeZ7FzMfJeTcrX6bIIEe_Baqg 8080 127.0.0.1:8080 uYZL99SOC_HiHsEEVkA72-MzQmE9GrlP23I0Q2Vhqak
+igtxAqXqYEmoFlOmCdGBO4VY1vPHgyMNmueZ_LS8BAk 9qE1BR3IOm2nNx-xFNSeZ7FzMfJeTcrX6bIIEe_Baqg 8080 [::1]:8080 _juWOKJ72nInHIr2wLDBAEXZjuJJI2zYwT4mbkPoY40

@@ -12,6 +12,8 @@ export class VaultDirectory {
   currentName = "vault";
   /** GET /api/state "version"; null like a development build. */
   version: string | null = null;
+  /** GET /api/vaults "conflictCopies": other .db files of the folder (file names). */
+  conflictCopies: string[] = [];
 
   constructor(
     private readonly idleLockSeconds: number,
@@ -43,7 +45,12 @@ export class VaultDirectory {
 
   list() {
     const names = [...this.vaults.keys()].filter((n) => this.exists(n) || n === this.currentName).sort();
-    return { current: this.currentName, vaults: names.map((name) => ({ name })), directory: this.directory };
+    return {
+      current: this.currentName,
+      vaults: names.map((name) => ({ name })),
+      directory: this.directory,
+      conflictCopies: this.conflictCopies.map((file) => ({ file, vault: conflictCopyOf(file, names) })),
+    };
   }
 
   private validName(value: unknown, key = "name"): string {
@@ -124,6 +131,22 @@ export class VaultDirectory {
     this.vaults.set(name, this.make());
     this.currentName = name;
   }
+}
+
+/**
+ * The vault a conflict copy's name starts with (the longest match), like the server
+ * (VaultDirectory.copyOf): followed by a character no vault name has, or by "-" and a rest with
+ * an upper-case letter (OneDrive's "-<COMPUTER>").
+ */
+function conflictCopyOf(file: string, names: string[]): string | null {
+  const stem = file.endsWith(".db") ? file.slice(0, -3) : file;
+  const matches = names.filter((n) => {
+    if (!stem.startsWith(n) || stem.length === n.length) return false;
+    const next = stem[n.length]!;
+    const rest = stem.slice(n.length);
+    return !/[a-z0-9_-]/.test(next) || (next === "-" && rest !== rest.toLowerCase());
+  });
+  return matches.sort((a, b) => b.length - a.length)[0] ?? null;
 }
 
 /** 20261201T101500Z */

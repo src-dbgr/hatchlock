@@ -118,8 +118,10 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     private final KeyDerivationFunction kdf;
     private final SecureRandom random;
 
-    /** null while UNINITIALIZED */
+    /** null while UNINITIALIZED or TOO_NEW */
     private Metadata metadata;
+    /** the format of a file that this build cannot read ({@link State#TOO_NEW}), else 0 */
+    private final int tooNewFormat;
     /** all three null while not UNLOCKED */
     private Secret keyEncryptionKey;
     private Secret dataKey;
@@ -147,7 +149,15 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         this.repository = new VaultRepository(Objects.requireNonNull(file));
         this.kdf = Objects.requireNonNull(kdf);
         this.random = Objects.requireNonNull(random);
-        this.metadata = repository.loadMetadata().orElse(null);
+        Metadata loaded = null;
+        int tooNew = 0;
+        try {
+            loaded = repository.loadMetadata().orElse(null);
+        } catch (VaultTooNewException e) {
+            tooNew = e.format(); // a state, not a failure: nothing was written (DESIGN.md 9.11)
+        }
+        this.metadata = loaded;
+        this.tooNewFormat = tooNew;
     }
 
     /**
@@ -205,6 +215,9 @@ public final class SqliteVault implements VaultService, AutoCloseable {
 
     @Override
     public synchronized State state() {
+        if (tooNewFormat != 0) {
+            return State.TOO_NEW;
+        }
         if (metadata == null) {
             return State.UNINITIALIZED;
         }
@@ -225,6 +238,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
 
     @Override
     public synchronized void create(Secret master, KeyFile keyFile) {
+        requireKnownFormat();
         if (metadata != null) {
             throw new IllegalStateException("The vault already exists");
         }
@@ -259,6 +273,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
 
     @Override
     public synchronized void unlockVault(Secret master, KeyFile keyFile) throws WrongMasterException, WrongKeyFileException {
+        requireKnownFormat();
         if (metadata == null) {
             throw new IllegalStateException("The vault has not been created yet");
         }
@@ -291,6 +306,18 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             if (!done) { // wrong master, corrupted data, already unlocked, or an Error
                 closeAll(kek, dk, rk);
             }
+        }
+    }
+
+    @Override
+    public synchronized int tooNewFormat() {
+        return tooNewFormat;
+    }
+
+    /** @throws VaultTooNewException in the state {@link State#TOO_NEW}: nothing may touch the file */
+    private void requireKnownFormat() {
+        if (tooNewFormat != 0) {
+            throw new VaultTooNewException(tooNewFormat);
         }
     }
 

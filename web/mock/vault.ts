@@ -109,6 +109,12 @@ function storedPassword(password: string): string {
   return password;
 }
 
+/** The server's message for a vault of a newer format (VaultFormat.tooNewMessage). */
+function tooNewMessage(format: number): string {
+  const install = format === 6 ? "Install Hatchlock 2.0 or newer to open it." : "Install the latest Hatchlock to open it.";
+  return `This vault was created or updated by a newer Hatchlock (vault format ${format}); this version reads vault formats up to 5. ${install} Nothing was changed.`;
+}
+
 function newToken(): string {
   return `spm1:${randomBytes(80).toString("base64url")}`;
 }
@@ -118,7 +124,9 @@ const duplicateKey = (site: string, username: string): string => `${site.toLower
 export type DuplicateMode = "skip" | "add";
 
 export class MockVault {
-  state: "UNINITIALIZED" | "LOCKED" | "UNLOCKED" = "UNINITIALIZED";
+  state: "UNINITIALIZED" | "LOCKED" | "UNLOCKED" | "TOO_NEW" = "UNINITIALIZED";
+  /** Vault format of a TOO_NEW vault (written by a newer version), else 0. */
+  private tooNewFormat = 0;
   private master: string | null = null;
   /** Derivation secret, fixed at creation: changing the master keeps every password. */
   private seedSecret = randomBytes(32).toString("hex");
@@ -156,8 +164,27 @@ export class MockVault {
     this.state = unlocked ? "UNLOCKED" : "LOCKED";
   }
 
+  /** Turns this vault into one a newer version wrote (format 6 is read from version 2.0 on). */
+  makeTooNew(format: number): void {
+    this.state = "TOO_NEW";
+    this.tooNewFormat = format;
+  }
+
+  private tooNewError(): HttpError {
+    return new HttpError(409, tooNewMessage(this.tooNewFormat), "VAULT_TOO_NEW");
+  }
+
   info() {
     return {
+      tooNew:
+        this.state === "TOO_NEW"
+          ? {
+              format: this.tooNewFormat,
+              requiredVersion: this.tooNewFormat === 6 ? "2.0" : null,
+              message: tooNewMessage(this.tooNewFormat),
+              backups: [] as string[],
+            }
+          : null,
       state: this.state,
       kdf: { memoryMiB: 1024, iterations: 2, parallelism: 4 },
       idleLockSeconds: this.idleLockSeconds,
@@ -178,6 +205,7 @@ export class MockVault {
   }
 
   createVault(master: string, keyFile: string): void {
+    if (this.state === "TOO_NEW") throw this.tooNewError();
     if (this.state !== "UNINITIALIZED") throw new HttpError(409, "vault already exists");
     this.checkMinLength(master);
     this.keyFile = keyFile === "" ? null : validKeyFile(keyFile);
@@ -198,6 +226,7 @@ export class MockVault {
   }
 
   unlock(master: string, keyFileFromRequest: string): void {
+    if (this.state === "TOO_NEW") throw this.tooNewError();
     if (this.state === "UNINITIALIZED") throw new HttpError(409, "vault does not exist yet");
     this.checkCredentials(master, keyFileFromRequest);
     this.state = "UNLOCKED";
@@ -238,6 +267,7 @@ export class MockVault {
   }
 
   requireUnlocked(): void {
+    if (this.state === "TOO_NEW") throw this.tooNewError();
     if (this.state === "UNINITIALIZED") throw new HttpError(409, "vault does not exist yet");
     if (this.state !== "UNLOCKED") throw new HttpError(423, "vault is locked");
   }

@@ -398,6 +398,54 @@ class WebServerTest {
     private static final String FIELDS = "{\"site\":\"shop.example\",\"url\":\"https://shop.example\",\"username\":\"alice\",\"notes\":\"\"}";
 
     @Test
+    void aVaultOfANewerFormatIsAStateAndStaysByteIdentical(@org.junit.jupiter.api.io.TempDir Path dir) throws Exception {
+        Path file = app.hatchlock.vault.NewerFormats.copy(6, dir.resolve("vault.db"));
+        String before = app.hatchlock.vault.NewerFormats.sha256(file);
+        startRealVault(dir, null); // the server starts: no exception from the vault
+
+        JsonNode state = json(get("/api/state", true));
+        assertEquals("TOO_NEW", state.get("state").asText());
+        assertEquals(6, state.get("tooNew").get("format").asInt());
+        assertEquals("2.0", state.get("tooNew").get("requiredVersion").asText());
+        assertTrue(state.get("tooNew").get("message").asText().contains("Nothing was changed."));
+        assertEquals(0, state.get("tooNew").get("backups").size());
+
+        for (HttpResponse<String> refused : List.of(unlock("/api/unlock", null, MASTER), unlock("/api/vault", null, MASTER),
+                get("/api/entries", true), postJson("/api/entries", "{\"site\":\"x\",\"policy\":{\"length\":20,\"classes\":\"l\"}}"))) {
+            assertEquals(409, refused.statusCode(), refused.body());
+            assertEquals("VAULT_TOO_NEW", json(refused).get("reason").asText());
+        }
+        Files.writeString(dir.resolve("vault 2.db"), "a sync conflict copy");
+        JsonNode copies = json(get("/api/vaults", true)).get("conflictCopies");
+        assertEquals(1, copies.size());
+        assertEquals("vault 2.db", copies.get(0).get("file").asText());
+        assertEquals("vault", copies.get(0).get("vault").asText());
+        postJson("/api/vaults", "{\"name\":\"work\"}"); // the other vaults stay usable
+        assertEquals("UNINITIALIZED", json(get("/api/state", true)).get("state").asText());
+        assertTrue(json(get("/api/state", true)).get("tooNew").isNull());
+        postJson("/api/vaults/open", "{\"name\":\"vault\"}");
+        assertEquals("TOO_NEW", json(get("/api/state", true)).get("state").asText());
+
+        // the file operations of the vault menu move or copy it; its bytes stay the same
+        Path other = app.hatchlock.vault.NewerFormats.copy(7, dir.resolve("other.db"));
+        String otherBefore = app.hatchlock.vault.NewerFormats.sha256(other);
+        assertEquals(200, postJson("/api/vaults/delete", "{\"name\":\"other\"}").statusCode());
+        try (var trash = Files.list(dir.resolve(".trash"))) {
+            Path trashed = trash.filter(f -> f.getFileName().toString().startsWith("other-")).findFirst().orElseThrow();
+            assertEquals(otherBefore, app.hatchlock.vault.NewerFormats.sha256(trashed));
+        }
+        HttpResponse<String> backup = postJson("/api/vaults/backup", "{\"name\":\"vault\"}");
+        assertEquals(200, backup.statusCode(), backup.body());
+        assertEquals(6, app.hatchlock.vault.NewerFormats.format(Path.of(json(backup).get("file").asText())));
+        assertEquals(204, postJson("/api/vaults/rename", "{\"from\":\"vault\",\"to\":\"newer\"}").statusCode());
+        assertEquals("TOO_NEW", json(get("/api/state", true)).get("state").asText());
+        assertEquals("newer", json(get("/api/state", true)).get("vault").get("name").asText());
+        server.close();
+        realVaults.close();
+        assertEquals(before, app.hatchlock.vault.NewerFormats.sha256(dir.resolve("newer.db")), "renamed, unchanged");
+    }
+
+    @Test
     void storedPasswordsOverHttp(@org.junit.jupiter.api.io.TempDir Path dir) throws Exception {
         startRealVault(dir, null);
         assertEquals(409, postRaw("/api/entries/stored", frame(FIELDS, "x")).statusCode(), "no vault yet");

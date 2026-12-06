@@ -21,6 +21,8 @@
     ".": {
       "changelog-path": "CHANGELOG.md",
       "prerelease": true,
+      "draft": true,
+      "force-tag-creation": true,
       "extra-files": [
         { "type": "generic", "path": "pom.xml" },
         { "type": "json", "path": "web/package.json", "jsonpath": "$.version" }

@@ -1698,6 +1698,23 @@
   overflow-wrap: anywhere;
 }
 
+.conflict-copies {
+  margin: 12px 0 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+
+.conflict-copies h3 {
+  margin: 0 0 6px;
+}
+
+.conflict-copies ul {
+  margin: 0 0 6px;
+  padding-left: 18px;
+}
+
 .path-box {
   display: flex;
   align-items: center;
