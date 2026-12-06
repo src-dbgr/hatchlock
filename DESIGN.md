@@ -824,11 +824,14 @@ the Epsilon GC.
   (any existing `.db` file is opened by its path, also when its name is no vault name;
   commands that need a vault name, the browser app among them, then refuse and point to
   `hatch vaults restore`), with the master passphrase and key file it had at that time. A
-  copy that Hatchlock made — a file in a folder named `backups` or `.trash` (in any case)
-  whose name is that of a backup (`<name>-<UTC time>.db`), a vault in the trash (the same) or a
-  copy saved before an update of the format (`<name>-before-format-6-g…-….db`) — is opened
-  read-only, never updated, and without a lock file beside it. A live vault that merely lies
-  in a folder called `backups` is an ordinary vault.
+  copy that Hatchlock made — a file whose name is that of a backup or a vault in the trash
+  (`<name>-<UTC time>[-k].db`, never a vault name) or of a copy saved before an update of the
+  format (`<name>-before-format-6-g…-…[-k].db`), in any folder (also one the user chose for
+  it), and every file in a folder named `.trash` (in any case) — is opened read-only, never
+  updated, and without a lock file beside it. A live vault that merely lies in a folder called
+  `backups` is an ordinary vault. The schema check (9.9) allows the statistics tables
+  `sqlite_stat1` and `sqlite_stat4` that `ANALYZE` of outside tools may add; it runs on every
+  unlock and in every write transaction.
 * *Restore* (`hatch vaults restore <file> [<name>]`, from version 1.5) takes a
   vault file from anywhere (a backup, a file from `.trash/`, a sync conflict
   copy) in as the vault `<name>` of the folder, as a copy: the file's format is
@@ -993,8 +996,8 @@ unlock that may do so:
   on a terminal. A script, cron job or `hatch` with piped output never updates: on a vault
   synced between two computers, a scheduled command on one would otherwise update a file
   that the other, still on 1.x, then cannot open;
-* the file is **not** a copy that Hatchlock made (9.4: a backup or trash name in `backups/` or
-  `.trash/`; those open read-only, also interactively; `hatch vaults restore` takes one in as
+* the file is **not** a copy that Hatchlock made (9.4: the name of a backup or of a copy saved
+  before an update, in any folder, or a file in `.trash/`; those open read-only, also interactively; `hatch vaults restore` takes one in as
   a vault);
 * the file and its folder can be written.
 

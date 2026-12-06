@@ -262,8 +262,10 @@ browser app, or with `hatch` in a terminal, it is updated, after a copy of the o
 saved and checked next to it, in `backups/<vault>-before-format-6-….db`; the app tells you
 where. No password changes. Versions 1.x cannot open an updated vault (1.5 says that a newer
 version is needed, older ones do not start on it), so **update Hatchlock on every computer that
-uses the vault**. The saved copy opens with 1.x and the master passphrase of its time
-(`--vault <file>`). A vault is not updated, and stays **read-only** in its old format (reading,
+uses the vault**. The saved copy opens with the master passphrase of its time: with 2.0 by
+`--vault <file>` (read-only); with 1.x only under a vault name, so take it in with
+`hatch vaults restore <file> <name>` (1.5) or copy it to a short name such as `old.db` (1.0 to
+1.4 accept names of up to 40 characters, a-z, 0-9, - and _). A vault is not updated, and stays **read-only** in its old format (reading,
 copying and exporting work, changes are refused) when:
 
 - `hatch` runs without a terminal (a script or a scheduled job): writing commands stop with
@@ -281,8 +283,9 @@ After you change the master or the key file, the app (*Security*) and `hatch mas
 that is not enough: other copies (sync history, other backups) may exist.
 
 Any backup opens with `--vault <file>` on the command line, also when its name is no vault name
-(`hatch list --vault ~/.hatchlock/backups/vault-20261206T101500Z.db`); copies in `backups/` and
-`.trash/` open read-only. To use one in the browser app, take it in under a name with
+(`hatch list --vault ~/.hatchlock/backups/vault-20261206T101500Z.db`). A file with the name of a
+backup or of a copy saved before an update, wherever it lies, and every file in `.trash/`, opens
+read-only and is never updated. To use one in the browser app, take it in under a name with
 `hatch vaults restore <file> <name>`. On Windows, `hatch` in Git Bash or another mintty terminal
 has no console and counts as a script: use Windows Terminal, PowerShell or cmd, or `winpty`.
 

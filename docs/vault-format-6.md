@@ -52,13 +52,13 @@ A vault is a SQLite 3 database file (https://sqlite.org/fileformat.html).
 * Writers use `PRAGMA secure_delete = ON` (freed pages are overwritten with zeros) and keep
   the file readable by the owner only (mode `600` where the system has it).
 * The schema contains exactly these four tables and their automatic primary-key index
-  (`sqlite_autoindex_slots_1`); no other table, index, view or trigger. A reader runs with
+  (`sqlite_autoindex_slots_1`); no other table, index, view or trigger (the statistics tables `sqlite_stat1` and `sqlite_stat4` that `ANALYZE` adds are allowed: data only). A reader runs with
   `PRAGMA trusted_schema = OFF` and does not depend on the text of the schema, only on the
   table and column names below (a vault updated from format 5 and a new vault have different
   `CREATE` texts). A reader checks `sqlite_master` on every unlock, in the same read
   transaction as the records, and a writer before every update of the format: a trigger, view,
   index or table that is not listed here refuses the vault (`trusted_schema = OFF` keeps
-  functions from running, not triggers).
+  functions from running, not triggers); so does every write transaction.
 
 ```sql
 CREATE TABLE vault (
