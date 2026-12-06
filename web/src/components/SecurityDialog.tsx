@@ -9,10 +9,11 @@ import { Dialog } from "./Dialog";
 import { AlertIcon, KeyIcon, ShieldIcon } from "./Icons";
 import { KeyFileExplainer, keyFileName, KeyFileSetup } from "./KeyFile";
 import { KeyFilePicker, useReEntryKeyFile } from "./KeyFilePicker";
+import { OldCopies } from "./OldCopies";
 import { PassphraseInput } from "./PassphraseInput";
-import { writeTitle } from "./ReadOnly";
+import { useReadOnlyControl, writeTitle } from "./ReadOnly";
 
-type Mode = "status" | "add" | "remove" | "master";
+type Mode = "status" | "add" | "remove" | "master" | "changed";
 
 /**
  * Shows whether the vault uses a key file; adds, replaces or removes it; changes the
@@ -58,6 +59,30 @@ export function SecurityDialog({ onClose }: { onClose: () => void }) {
     return value;
   };
 
+  // Copies that still open with the master (and key file) of before the change; shown after it.
+  const [copiesAfterChange, setCopiesAfterChange] = useState<readonly string[]>([]);
+
+  /**
+   * After a successful change of the master passphrase or the key file: if copies of the vault
+   * open with the old one (GET /api/vault/backups), offer to move them away; else close.
+   */
+  const finish = async () => {
+    let files: string[] = [];
+    try {
+      files = await api.oldCopies();
+    } catch {
+      files = []; // e.g. locked meanwhile: the change itself succeeded
+    }
+    if (files.length === 0) {
+      onClose();
+      return;
+    }
+    setBusy(false);
+    setMasterDirty(false);
+    setCopiesAfterChange(files);
+    go("changed");
+  };
+
   /**
    * PUT /api/vault/master with the same master passphrase: the re-entry is the current master and
    * key file, the new master slot gets `choice` as its key file.
@@ -90,7 +115,7 @@ export function SecurityDialog({ onClose }: { onClose: () => void }) {
       await api.setMaster({ master, keyFile: current }, choice(newKey), master); // the frame is zeroed by the client
       await refreshInfo();
       notify(success, "success");
-      onClose();
+      await finish();
     } catch (err) {
       setBusy(false);
       const failure = unlockFailure(err);
@@ -140,7 +165,9 @@ export function SecurityDialog({ onClose }: { onClose: () => void }) {
         ? "Remove key file?"
         : mode === "master"
           ? "Change master passphrase"
-          : "Security";
+          : mode === "changed"
+            ? "Copies of the vault"
+            : "Security";
 
   // In "add" a new key file was already generated and offered as a download: closing throws it away.
   const dirty = mode === "add" || (mode === "remove" && masterFilled) || (mode === "master" && masterDirty);
@@ -177,6 +204,7 @@ export function SecurityDialog({ onClose }: { onClose: () => void }) {
 
   const readOnly = info.readOnly !== null;
   const readOnlyTitle = writeTitle(info);
+  const ro = useReadOnlyControl();
 
   const errorLine = error ? (
     <p className="form-error" role="alert">
@@ -186,6 +214,7 @@ export function SecurityDialog({ onClose }: { onClose: () => void }) {
 
   return (
     <Dialog title={title} onClose={onClose} busy={busy} dirty={dirty} tone={mode === "remove" ? "danger" : "default"} viewKey={mode}>
+      {ro.reason}
       {mode === "status" ? (
         <>
           <div className={`security-status${protectedByKey ? " is-on" : ""}`}>
@@ -209,15 +238,15 @@ export function SecurityDialog({ onClose }: { onClose: () => void }) {
           <div className="dialog-actions">
             {protectedByKey ? (
               <>
-                <button type="button" className="button button-danger-ghost" onClick={() => go("remove")} disabled={readOnly} title={readOnlyTitle}>
+                <button type="button" className="button button-danger-ghost" onClick={() => go("remove")} disabled={readOnly} {...ro.a11y} title={readOnlyTitle}>
                   Remove key file
                 </button>
-                <button type="button" className="button button-primary" onClick={() => go("add")} disabled={readOnly} title={readOnlyTitle} data-autofocus>
+                <button type="button" className="button button-primary" onClick={() => go("add")} disabled={readOnly} {...ro.a11y} title={readOnlyTitle} data-autofocus>
                   Replace key file
                 </button>
               </>
             ) : (
-              <button type="button" className="button button-primary" onClick={() => go("add")} disabled={readOnly} title={readOnlyTitle} data-autofocus>
+              <button type="button" className="button button-primary" onClick={() => go("add")} disabled={readOnly} {...ro.a11y} title={readOnlyTitle} data-autofocus>
                 Add key file
               </button>
             )}
@@ -233,11 +262,12 @@ export function SecurityDialog({ onClose }: { onClose: () => void }) {
             </h3>
             <p className="small muted">Change it if it may be known to someone else. Your passwords stay the same.</p>
             <div className="dialog-actions">
-              <button type="button" className="button" onClick={() => go("master")} disabled={readOnly} title={readOnlyTitle}>
+              <button type="button" className="button" onClick={() => go("master")} disabled={readOnly} {...ro.a11y} title={readOnlyTitle}>
                 Change master passphrase
               </button>
             </div>
           </div>
+          <OldCopies />
           <div className="security-section security-about">
             <h3>About</h3>
             <p className="small muted">
@@ -248,13 +278,25 @@ export function SecurityDialog({ onClose }: { onClose: () => void }) {
         </>
       ) : null}
 
+      {mode === "changed" ? (
+        <>
+          <p className="small dialog-lead">The change is saved. Your passwords stay the same.</p>
+          <OldCopies initial={copiesAfterChange} afterChange />
+          <div className="dialog-actions">
+            <button type="button" className="button button-primary" onClick={onClose} data-autofocus>
+              Done
+            </button>
+          </div>
+        </>
+      ) : null}
+
       {mode === "master" ? (
         <ChangeMasterForm
           onBack={() => {
             setMasterDirty(false);
             go("status");
           }}
-          onDone={onClose}
+          onDone={() => void finish()}
           onBusyChange={setBusy}
           onDirtyChange={setMasterDirty}
         />
@@ -276,7 +318,7 @@ export function SecurityDialog({ onClose }: { onClose: () => void }) {
             <button type="button" className="button" onClick={() => go("status")} disabled={busy}>
               Back
             </button>
-            <button type="submit" className="button button-primary" disabled={busy || keyText === null || readOnly} title={readOnlyTitle}>
+            <button type="submit" className="button button-primary" disabled={busy || keyText === null || readOnly} title={readOnlyTitle} {...ro.a11y}>
               {busy ? <span className="spinner" aria-hidden="true" /> : null}
               {busy ? "Protecting…" : protectedByKey ? "Use new key file" : "Protect vault"}
             </button>
@@ -298,7 +340,7 @@ export function SecurityDialog({ onClose }: { onClose: () => void }) {
             <button type="button" className="button" onClick={() => go("status")} disabled={busy} data-autofocus>
               Cancel
             </button>
-            <button type="submit" className="button button-danger" disabled={busy || readOnly} title={readOnlyTitle}>
+            <button type="submit" className="button button-danger" disabled={busy || readOnly} title={readOnlyTitle} {...ro.a11y}>
               {busy ? <span className="spinner" aria-hidden="true" /> : null}
               Remove key file
             </button>

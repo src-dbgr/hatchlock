@@ -8,6 +8,8 @@ export interface MenuAction {
   /** Shown but not selectable; `title` says why. */
   disabled?: boolean;
   title?: string;
+  /** Id of the element that says why the item is disabled (aria-describedby). */
+  describedBy?: string;
 }
 
 interface MenuButtonProps {
@@ -107,6 +109,7 @@ export function MenuButton({ label, name, items, className = "button" }: MenuBut
                   disabled={item.disabled}
                   aria-disabled={item.disabled || undefined}
                   title={item.title}
+                  aria-describedby={item.describedBy}
                   onClick={() => {
                     close(true); // a dialog opened by the action returns focus to the button
                     item.onSelect();

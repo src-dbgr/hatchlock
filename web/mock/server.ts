@@ -175,8 +175,12 @@ export class MockServer {
       const reEntry = readReEntry(fields, 0);
       const folder = utf8(fields[RE_ENTRY_FIELDS]!);
       await this.delay(2500); // Argon2id, backup, update
-      vault.updateFormat(reEntry.keyFile, reEntry.master, folder, dir.currentName);
+      vault.updateFormat(reEntry.keyFile, reEntry.master, folder, dir.currentName, dir.directory);
       return json(200, dir.info());
+    }
+    if (route === "GET /api/vault/backups") return json(200, { files: vault.listOldCopies() });
+    if (route === "POST /api/vault/backups/trash") {
+      return json(200, { trashed: vault.trashOldCopies(parseJson(body), `${dir.directory}/.trash`) });
     }
     if (route === "POST /api/vault" || route === "POST /api/unlock") {
       let frame;

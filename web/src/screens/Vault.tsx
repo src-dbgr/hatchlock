@@ -10,7 +10,7 @@ import { EntryCard, type EntryAction } from "../components/EntryCard";
 import { ExportDialog } from "../components/ExportDialog";
 import { ImportIcon, KeyIcon, LockIcon, PlusIcon, PowerIcon, SearchIcon, ShieldIcon } from "../components/Icons";
 import { MenuButton } from "../components/MenuButton";
-import { READ_ONLY_HINT, ReadOnlyBanner, UpdateFormatDialog, writeTitle } from "../components/ReadOnly";
+import { READ_ONLY_HINT, ReadOnlyBanner, UpdateFormatDialog, useReadOnlyControl, writeTitle } from "../components/ReadOnly";
 import { SecurityDialog } from "../components/SecurityDialog";
 import { VaultSwitcher } from "../components/VaultSwitcher";
 import { useApp } from "../context";
@@ -36,6 +36,8 @@ export function Vault({ notice = null }: { notice?: ReactNode }) {
   // A read-only vault: reading, copying and export stay; every writing action is disabled up front.
   const readOnly = info.readOnly !== null;
   const readOnlyTitle = writeTitle(info);
+  const ro = useReadOnlyControl();
+  const menuReason = ro.id !== undefined ? { describedBy: ro.id } : {};
   useOpenFavicon();
   const [entries, setEntries] = useState<Entry[] | null>(null);
   const [query, setQuery] = useState("");
@@ -155,6 +157,7 @@ export function Vault({ notice = null }: { notice?: ReactNode }) {
             Passwords {entries !== null ? <span className="count">{total}</span> : null}
           </h1>
           <div className="vault-head-actions">
+            {ro.reason}
             <MenuButton
               name="Import and export"
               label={
@@ -163,12 +166,12 @@ export function Vault({ notice = null }: { notice?: ReactNode }) {
                 </>
               }
               items={[
-                { label: "Import from CSV…", onSelect: () => setDialog({ kind: "csv" }), disabled: readOnly, ...(readOnlyTitle ? { title: readOnlyTitle } : {}) },
-                { label: "Import token…", onSelect: () => setDialog({ kind: "import" }), disabled: readOnly, ...(readOnlyTitle ? { title: readOnlyTitle } : {}) },
+                { label: "Import from CSV…", onSelect: () => setDialog({ kind: "csv" }), disabled: readOnly, ...(readOnlyTitle ? { title: readOnlyTitle } : {}), ...menuReason },
+                { label: "Import token…", onSelect: () => setDialog({ kind: "import" }), disabled: readOnly, ...(readOnlyTitle ? { title: readOnlyTitle } : {}), ...menuReason },
                 { label: "Export…", onSelect: () => setDialog({ kind: "export" }) },
               ]}
             />
-            <button type="button" className="button button-primary" onClick={() => setDialog({ kind: "add" })} disabled={readOnly} title={readOnlyTitle}>
+            <button type="button" className="button button-primary" onClick={() => setDialog({ kind: "add" })} disabled={readOnly} title={readOnlyTitle} {...ro.a11y}>
               <PlusIcon /> New entry
             </button>
           </div>
@@ -209,6 +212,7 @@ export function Vault({ notice = null }: { notice?: ReactNode }) {
         ) : total === 0 ? (
           <EmptyState
             readOnly={readOnly}
+            a11y={ro.a11y}
             onAdd={() => setDialog({ kind: "add" })}
             onImportCsv={() => setDialog({ kind: "csv" })}
             onImport={() => setDialog({ kind: "import" })}
@@ -308,7 +312,7 @@ export function Vault({ notice = null }: { notice?: ReactNode }) {
   );
 }
 
-function EmptyState({ readOnly, onAdd, onImportCsv, onImport }: { readOnly: boolean; onAdd: () => void; onImportCsv: () => void; onImport: () => void }) {
+function EmptyState({ readOnly, a11y, onAdd, onImportCsv, onImport }: { readOnly: boolean; a11y: ReturnType<typeof useReadOnlyControl>["a11y"]; onAdd: () => void; onImportCsv: () => void; onImport: () => void }) {
   const title = readOnly ? READ_ONLY_HINT : undefined;
   return (
     <section className="empty card" aria-labelledby="empty-title">
@@ -321,13 +325,13 @@ function EmptyState({ readOnly, onAdd, onImportCsv, onImport }: { readOnly: bool
         whenever you need them – the vault stores only the token. Passwords you already use can be saved or imported from a CSV export.
       </p>
       <div className="empty-actions">
-        <button type="button" className="button button-primary" onClick={onAdd} disabled={readOnly} title={title}>
+        <button type="button" className="button button-primary" onClick={onAdd} disabled={readOnly} title={title} {...a11y}>
           <PlusIcon /> New entry
         </button>
-        <button type="button" className="button" onClick={onImportCsv} disabled={readOnly} title={title}>
+        <button type="button" className="button" onClick={onImportCsv} disabled={readOnly} title={title} {...a11y}>
           <ImportIcon /> Import from CSV
         </button>
-        <button type="button" className="button" onClick={onImport} disabled={readOnly} title={title}>
+        <button type="button" className="button" onClick={onImport} disabled={readOnly} title={title} {...a11y}>
           <ImportIcon /> Import token
         </button>
       </div>

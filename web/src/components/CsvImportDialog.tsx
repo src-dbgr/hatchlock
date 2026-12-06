@@ -17,7 +17,7 @@ import {
 import { Dialog } from "./Dialog";
 import { AlertIcon } from "./Icons";
 import { PassphraseInput } from "./PassphraseInput";
-import { writeTitle } from "./ReadOnly";
+import { useReadOnlyControl, writeTitle } from "./ReadOnly";
 
 /** Rows shown in the preview list; the rest is summarised. */
 const MAX_LISTED = 500;
@@ -32,6 +32,7 @@ const MAX_LISTED = 500;
  */
 export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; onImported: () => void }) {
   const { info, notify, handleError, refreshInfo } = useApp();
+  const ro = useReadOnlyControl();
   const [state, dispatch] = useReducer(csvReducer, INITIAL_CSV_STATE);
   const fileRef = useRef<HTMLInputElement>(null);
   const buffer = useRef<Uint8Array<ArrayBuffer> | null>(null);
@@ -188,6 +189,7 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
             </p>
           ) : null}
           <div className="dialog-actions">
+            {ro.reason}
             <button type="button" className="button" onClick={startOver} disabled={busy}>
               Choose another file
             </button>
@@ -326,6 +328,7 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
               onClick={() => void runImport()}
               disabled={busy || importCount(state.preview, state.duplicates) === 0 || info.readOnly !== null}
               title={writeTitle(info)}
+              {...ro.a11y}
               ref={importRef}
             >
               {state.step === "importing" ? <span className="spinner" aria-hidden="true" /> : null}

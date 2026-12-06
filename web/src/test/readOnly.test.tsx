@@ -68,6 +68,31 @@ describe("read-only vault", () => {
     expect(mock.calls.filter((c) => c.method !== "GET" && !c.url.startsWith("/api/entries/") && c.url !== "/api/ping")).toEqual([]);
   });
 
+  it("marks each disabled control with aria-disabled and a description of the reason", async () => {
+    const mock = installMock({ readOnly: "NOT_WRITABLE" });
+    const user = userEvent.setup();
+    renderApp();
+    await waitForVault();
+    const message = mock.server.dir.current.readOnly!.message;
+    const describedReason = (el: HTMLElement) => {
+      expect(el.getAttribute("aria-disabled")).toBe("true");
+      expect(disabled(el)).toBe(true);
+      const id = el.getAttribute("aria-describedby");
+      expect(id).not.toBeNull();
+      return document.getElementById(id!)?.textContent ?? "";
+    };
+    expect(describedReason(screen.getByRole("button", { name: /New entry/ }))).toBe(`${READ_ONLY_HINT} ${message}`);
+    await user.click(screen.getByRole("button", { name: "Import / Export" }));
+    expect(describedReason(await screen.findByRole("menuitem", { name: "Import token…" }))).toContain(message);
+    expect(screen.getByRole("menuitem", { name: "Export…" }).getAttribute("aria-disabled")).toBeNull();
+    await user.keyboard("{Escape}");
+    await user.click(await screen.findByRole("button", { name: "Show details for Bank" }));
+    expect(describedReason(screen.getByRole("button", { name: /Edit/ }))).toContain(message);
+    await user.click(screen.getByRole("button", { name: /Security/ }));
+    const security = await screen.findByRole("dialog", { name: "Security" });
+    expect(describedReason(within(security).getByRole("button", { name: "Change master passphrase" }))).toContain(message);
+  });
+
   it("disables the writing actions of the empty state", async () => {
     const mock = installMock();
     const vault = mock.server.dir.current;
@@ -184,6 +209,23 @@ describe("save the backup to another folder", () => {
     expect(screen.queryByRole("region", { name: "Read-only vault" })).toBeNull();
     expect(disabled(screen.getByRole("button", { name: /New entry/ }))).toBe(false);
     expect(screen.getByRole("status", { name: "Vault updated" }).textContent).toContain("/media/usb/backup/vault-format5.db");
+  });
+
+  it("refuses the vault's own folder (400) and keeps the dialog open", async () => {
+    const mock = installMock({ readOnly: "UPDATE_FAILED" });
+    const user = userEvent.setup();
+    renderApp();
+    await waitForVault();
+    await user.click(screen.getByRole("button", { name: "Save the backup to another folder" }));
+    const dialog = await screen.findByRole("dialog", { name: "Save the backup to another folder" });
+    await user.type(within(dialog).getByLabelText("Folder for the backup"), `${mock.server.dir.directory}/`);
+    await user.type(within(dialog).getByLabelText("Master passphrase"), SAMPLE_MASTER);
+    await user.click(within(dialog).getByRole("button", { name: "Save backup and update" }));
+    await waitFor(() =>
+      expect(formError()).toBe("Choose another folder than the vault's own: a copy there would be taken for a vault."),
+    );
+    expect(within(dialog).getByLabelText("Folder for the backup").getAttribute("aria-invalid")).toBe("true");
+    expect(mock.server.dir.current.readOnly?.reason).toBe("UPDATE_FAILED");
   });
 
   it("asks for the key file of a key file vault", async () => {

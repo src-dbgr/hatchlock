@@ -307,3 +307,106 @@ describe("security dialog: polish", () => {
     expect(within(dialog).getByText("vault.key")).toBeTruthy();
   });
 });
+
+describe("copies that open with an earlier master passphrase", () => {
+  const BACKUP = "/home/dev/.hatchlock/backups/vault-20261206T101500Z.db";
+  const PRE_UPDATE = "/media/usb/vault-before-format-6-g7-0a1b2c3d.db";
+  const HEADING = "Copies that open with an earlier master passphrase";
+
+  it("are listed in the security dialog, all ticked, and the ticked ones are moved to the trash", async () => {
+    const mock = installMock();
+    mock.server.dir.current.setOldCopies([BACKUP, PRE_UPDATE]);
+    const { user, dialog } = await openSecurity();
+    const section = (await within(dialog).findByRole("heading", { name: HEADING })).closest("section")!;
+    expect(
+      within(section).getByText(
+        "Each copy opens with the master passphrase (and key file) the vault had when it was made, and gives everything in the vault.",
+      ),
+    ).toBeTruthy();
+    expect(within(section).queryByText(/may have leaked/)).toBeNull();
+    const backup = within(section).getByRole("checkbox", { name: BACKUP }) as HTMLInputElement;
+    const preUpdate = within(section).getByRole("checkbox", { name: PRE_UPDATE }) as HTMLInputElement;
+    expect([backup.checked, preUpdate.checked]).toEqual([true, true]);
+
+    await user.click(preUpdate);
+    await user.click(within(section).getByRole("button", { name: /Move to trash/ }));
+    await waitFor(() => expect(toasts()).toContain("Moved 1 copy to the trash folder."));
+    const [call] = mock.callsTo("POST", "/api/vault/backups/trash");
+    expect(JSON.parse(text(call!.body))).toEqual({ files: [BACKUP] });
+    await waitFor(() => expect(within(dialog).queryByRole("checkbox", { name: BACKUP })).toBeNull());
+    expect(within(dialog).getByRole("checkbox", { name: PRE_UPDATE })).toBeTruthy();
+  });
+
+  it("shows nothing when there are none", async () => {
+    const mock = installMock();
+    const { dialog } = await openSecurity();
+    await waitFor(() => expect(mock.callsTo("GET", "/api/vault/backups")).toHaveLength(1));
+    expect(within(dialog).queryByRole("heading", { name: HEADING })).toBeNull();
+  });
+
+  it("are offered right after a master change, with the warning about a leaked master", async () => {
+    const mock = installMock();
+    mock.server.dir.current.setOldCopies([BACKUP]);
+    const { user, dialog } = await openSecurity();
+    await user.click(within(dialog).getByRole("button", { name: "Change master passphrase" }));
+    await user.type(within(dialog).getByLabelText("Current master passphrase"), SAMPLE_MASTER);
+    await user.type(within(dialog).getByLabelText("New master passphrase"), "a much better passphrase");
+    await user.type(within(dialog).getByLabelText("Repeat new master passphrase"), "a much better passphrase");
+    await user.click(within(dialog).getByRole("button", { name: "Change master passphrase" }));
+
+    const after = await screen.findByRole("dialog", { name: "Copies of the vault" });
+    expect(toasts()).toContain("Master passphrase changed. Your passwords stay the same.");
+    expect(
+      within(after).getByText(
+        "If you changed it because it may have leaked, moving the copies away is not enough: other copies (sync history, other backups) may exist; only a new vault with new passwords closes that.",
+      ),
+    ).toBeTruthy();
+    await user.click(within(after).getByRole("button", { name: /Move to trash/ }));
+    await waitFor(() => expect(toasts()).toContain("Moved 1 copy to the trash folder."));
+    expect(within(after).queryByRole("heading", { name: HEADING })).toBeNull();
+    await user.click(within(after).getByRole("button", { name: "Done" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("are offered after a key file change too", async () => {
+    const mock = installMock();
+    mock.server.dir.current.setOldCopies([BACKUP]);
+    const { user, dialog } = await openSecurity();
+    await user.click(within(dialog).getByRole("button", { name: "Add key file" }));
+    await within(dialog).findByLabelText("Key text");
+    await user.click(within(dialog).getByRole("checkbox", { name: "I have saved the key file" }));
+    await user.type(within(dialog).getByLabelText("Current master passphrase"), SAMPLE_MASTER);
+    await user.click(within(dialog).getByRole("button", { name: "Protect vault" }));
+    const after = await screen.findByRole("dialog", { name: "Copies of the vault" });
+    expect(within(after).getByRole("checkbox", { name: BACKUP })).toBeTruthy();
+  });
+
+  it("stay movable on a read-only vault (moving them does not write the vault)", async () => {
+    const mock = installMock({ readOnly: "NOT_WRITABLE" });
+    mock.server.dir.current.setOldCopies([BACKUP]);
+    const { dialog } = await openSecurity();
+    const button = await within(dialog).findByRole("button", { name: /Move to trash/ });
+    expect((button as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("the mock moves only listed copies, like the server (400 otherwise, 423 when locked)", async () => {
+    const mock = installMock();
+    mock.server.dir.current.setOldCopies([BACKUP]);
+    const send = (method: string, url: string, body?: unknown) =>
+      mock.server.handle({
+        method,
+        url,
+        headers: { authorization: "Bearer test-token", "content-type": body === undefined ? undefined : "application/json" },
+        body: Buffer.from(body === undefined ? "" : JSON.stringify(body)),
+      });
+    expect((await send("POST", "/api/vault/backups/trash", { files: ["/etc/passwd"] })).status).toBe(400);
+    expect((await send("POST", "/api/vault/backups/trash", { files: [BACKUP, "/home/dev/.hatchlock/vault.db"] })).status).toBe(400);
+    expect((await send("POST", "/api/vault/backups/trash", { files: [] })).status).toBe(400);
+    expect(mock.server.dir.current.listOldCopies()).toEqual([BACKUP]); // nothing was moved
+    const moved = await send("POST", "/api/vault/backups/trash", { files: [BACKUP] });
+    expect(JSON.parse(moved.body)).toEqual({ trashed: ["/home/dev/.hatchlock/.trash/vault-20261206T101500Z.db"] });
+    expect(JSON.parse((await send("GET", "/api/vault/backups")).body)).toEqual({ files: [] });
+    mock.server.dir.current.lock();
+    expect((await send("GET", "/api/vault/backups")).status).toBe(423);
+  });
+});

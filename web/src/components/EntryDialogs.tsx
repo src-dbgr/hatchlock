@@ -9,7 +9,7 @@ import { TextField } from "./Field";
 import { AlertIcon } from "./Icons";
 import { KeyFilePicker, useReEntryKeyFile } from "./KeyFilePicker";
 import { PassphraseInput } from "./PassphraseInput";
-import { ReadOnlyRefusal, writeTitle, type CopyField } from "./ReadOnly";
+import { ReadOnlyRefusal, useReadOnlyControl, writeTitle, type CopyField } from "./ReadOnly";
 import { DEFAULT_POLICY, PolicyFields, policyError } from "./PolicyFields";
 
 const EMPTY_FIELDS: EntryFields = { site: "", url: "", username: "", notes: "" };
@@ -90,12 +90,14 @@ function EntryFieldInputs({ value, onChange, siteInvalid }: { value: EntryFields
 function FormActions({ busy, label, busyLabel, onCancel, disabled = false }: { busy: boolean; label: string; busyLabel: string; onCancel: () => void; disabled?: boolean }) {
   const { info } = useApp();
   const readOnly = info.readOnly !== null;
+  const ro = useReadOnlyControl();
   return (
     <div className="dialog-actions">
+      {ro.reason}
       <button type="button" className="button" onClick={onCancel} disabled={busy}>
         Cancel
       </button>
-      <button type="submit" className="button button-primary" disabled={busy || disabled || readOnly} title={writeTitle(info)}>
+      <button type="submit" className="button button-primary" disabled={busy || disabled || readOnly} title={writeTitle(info)} {...ro.a11y}>
         {busy ? <span className="spinner" aria-hidden="true" /> : null}
         {busy ? busyLabel : label}
       </button>
@@ -386,6 +388,7 @@ export function ImportDialog({ onClose, onSaved }: { onClose: () => void; onSave
 function ImportMasterDialog({ entry, onBack, onClose, onSaved }: { entry: ImportEntry; onBack: () => void; onClose: () => void; onSaved: (e: Entry) => void }) {
   const { info, handleError, refreshInfo } = useApp();
   const masterRef = useRef<HTMLInputElement>(null);
+  const ro = useReadOnlyControl();
   const keyFile = useReEntryKeyFile();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<{ field: "master" | "keyFile" | null; message: string } | null>(null);
@@ -454,10 +457,11 @@ function ImportMasterDialog({ entry, onBack, onClose, onSaved }: { entry: Import
         {keyFile.needed ? <KeyFilePicker inputRef={keyFile.inputRef} disabled={busy} invalid={error?.field === "keyFile"} /> : null}
         <SubmitProblem error={error?.message ?? null} refused={refused} copies={copies} />
         <div className="dialog-actions">
+          {ro.reason}
           <button type="button" className="button" onClick={onBack} disabled={busy}>
             Back
           </button>
-          <button type="submit" className="button button-primary" disabled={busy || info.readOnly !== null} title={writeTitle(info)}>
+          <button type="submit" className="button button-primary" disabled={busy || info.readOnly !== null} title={writeTitle(info)} {...ro.a11y}>
             {busy ? <span className="spinner" aria-hidden="true" /> : null}
             {busy ? "Importing…" : "Add entry"}
           </button>

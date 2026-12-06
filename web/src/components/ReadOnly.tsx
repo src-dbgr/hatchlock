@@ -15,6 +15,24 @@ export function writeTitle(info: StateInfo, otherwise?: string): string | undefi
   return info.readOnly !== null ? READ_ONLY_HINT : otherwise;
 }
 
+/**
+ * Accessibility of the controls a read-only vault disables: spread `a11y` onto each (it adds
+ * aria-disabled and aria-describedby, the controls stay `disabled`), and render `reason` once in
+ * the same component: a visually hidden element with the reason the description points to.
+ */
+export function useReadOnlyControl() {
+  const { info } = useApp();
+  const id = useId();
+  const readOnly = info.readOnly !== null;
+  const a11y: { "aria-disabled"?: true; "aria-describedby"?: string } = readOnly ? { "aria-disabled": true, "aria-describedby": id } : {};
+  const reason = info.readOnly !== null ? (
+    <span id={id} className="sr-only">
+      {READ_ONLY_HINT} {info.readOnly.message}
+    </span>
+  ) : null;
+  return { readOnly, a11y, reason, id: readOnly ? id : undefined };
+}
+
 /** Always shown in the "Save the backup to another folder" dialog: the copy keeps the current master. */
 export const BACKUP_COPY_WARNING =
   "This copy opens with your current master passphrase for as long as it exists, also after you change the master.";

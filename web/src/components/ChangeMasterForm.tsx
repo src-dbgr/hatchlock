@@ -7,7 +7,7 @@ import { keyFileName } from "./KeyFile";
 import { KeyFilePicker, useReEntryKeyFile } from "./KeyFilePicker";
 import { NewPassphraseFields, useNewPassphrase } from "./NewPassphraseFields";
 import { PassphraseInput } from "./PassphraseInput";
-import { writeTitle } from "./ReadOnly";
+import { useReadOnlyControl, writeTitle } from "./ReadOnly";
 
 type ErrorField = "current" | "next" | "keyFile" | null;
 
@@ -32,6 +32,7 @@ export function ChangeMasterForm({
   onDirtyChange?: (dirty: boolean) => void;
 }) {
   const { info, notify, handleError, refreshInfo } = useApp();
+  const ro = useReadOnlyControl();
   const current = useRef<HTMLInputElement>(null);
   const passphrase = useNewPassphrase();
   const { first, second } = passphrase;
@@ -245,6 +246,7 @@ export function ChangeMasterForm({
         </p>
       ) : null}
       <div className="dialog-actions">
+        {ro.reason}
         <button type="button" className="button" onClick={onBack} disabled={busy}>
           Back
         </button>
@@ -253,6 +255,7 @@ export function ChangeMasterForm({
           className="button button-primary"
           disabled={busy || passphrase.suggesting || same || info.readOnly !== null}
           title={writeTitle(info)}
+          {...ro.a11y}
         >
           {sending ? <span className="spinner" aria-hidden="true" /> : null}
           {sending ? "Changing…" : "Change master passphrase"}

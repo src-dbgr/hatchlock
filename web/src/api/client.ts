@@ -372,7 +372,17 @@ export const api = {
   exportPlain: async (reEntry: ReEntry): Promise<ExportFile> =>
     exportFile(await sendSecret("POST", "/api/export/csv", buildSecretFrame(reEntryFields(reEntry)))),
 
-  renameVault: async (from: string, to: string): Promise<void> => {
+  /**
+   * Copies of the open vault that still open with an earlier master passphrase and key file
+   * (its backups and the copies saved before a format update). Unlocked vault only.
+   */
+  oldCopies: async (): Promise<string[]> => (await json<{ files: string[] }>(await request("GET", "/api/vault/backups"))).files,
+
+  /** Moves these copies (paths from oldCopies) into the trash folder; returns their new paths. */
+  trashOldCopies: async (files: readonly string[]): Promise<string[]> =>
+    (await json<{ trashed: string[] }>(await request("POST", "/api/vault/backups/trash", { kind: "json", value: { files } }))).trashed,
+
+  renameVault: async(from: string, to: string): Promise<void> => {
     await request("POST", "/api/vaults/rename", { kind: "json", value: { from, to } });
   },
 

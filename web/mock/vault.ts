@@ -351,9 +351,12 @@ export class MockVault {
    * `folder` (absolute). Only for UPDATE_FAILED; another read-only reason answers 409
    * VAULT_READ_ONLY, a vault of the current format 409. Returns nothing; the state tells the update.
    */
-  updateFormat(keyFile: string, master: string, folder: string, vaultName: string): void {
+  updateFormat(keyFile: string, master: string, folder: string, vaultName: string, vaultFolder: string): void {
     this.requireUnlocked();
     const target = backupFolder(folder);
+    if (target === vaultFolder) {
+      throw new HttpError(400, "Choose another folder than the vault's own: a copy there would be taken for a vault.");
+    }
     if (this.readOnly === null && this.format === CURRENT_FORMAT) throw new HttpError(409, "The vault has the current format already");
     if (this.readOnly !== null && !this.readOnly.mayUpdate) throw new HttpError(409, this.readOnly.message, "VAULT_READ_ONLY");
     this.checkCredentials(master, keyFile);
@@ -362,6 +365,36 @@ export class MockVault {
     this.readOnly = null;
     const separator = /^[A-Za-z]:/.test(target) ? "\\" : "/";
     this.formatUpdate = { fromFormat, backup: `${target === "/" ? "" : target}${separator}${vaultName}-format${fromFormat}.db` };
+    this.oldCopies = [...this.oldCopies, this.formatUpdate.backup].sort();
+  }
+
+  /** Copies of this vault that open with an earlier master (GET /api/vault/backups); tests set them. */
+  private oldCopies: string[] = [];
+
+  setOldCopies(files: readonly string[]): void {
+    this.oldCopies = [...files].sort();
+  }
+
+  /** GET /api/vault/backups: unlocked only (423 when locked). */
+  listOldCopies(): string[] {
+    this.requireUnlocked();
+    return [...this.oldCopies];
+  }
+
+  /**
+   * POST /api/vault/backups/trash: moves listed copies into `trash`; 400 for an empty list or a
+   * file that is not in the current list (nothing is moved then). Returns the new paths.
+   */
+  trashOldCopies(body: unknown, trash: string): string[] {
+    this.requireUnlocked();
+    const files = typeof body === "object" && body !== null ? (body as Record<string, unknown>).files : undefined;
+    if (!Array.isArray(files) || files.length === 0) throw new HttpError(400, "No files given");
+    for (const file of files) {
+      if (typeof file !== "string" || !this.oldCopies.includes(file)) throw new HttpError(400, `Not a copy of this vault: ${String(file)}`);
+    }
+    const chosen = files as string[];
+    this.oldCopies = this.oldCopies.filter((f) => !chosen.includes(f));
+    return chosen.map((f) => `${trash}/${f.slice(f.lastIndexOf("/") + 1)}`);
   }
 
   lock(): void {

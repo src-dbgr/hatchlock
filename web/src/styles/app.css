@@ -1820,3 +1820,14 @@
   flex: 1;
   margin: 0;
 }
+
+/* Copies that open with an earlier master passphrase (Security dialog) */
+.old-copies-list {
+  margin: 8px 0;
+  padding: 0;
+  list-style: none;
+}
+
+.old-copies-list .mono {
+  overflow-wrap: anywhere;
+}
