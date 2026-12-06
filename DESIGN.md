@@ -820,8 +820,15 @@ the Epsilon GC.
 * *Backup* writes `<name>-<UTC time>.db` (`600`) with SQLite's `VACUUM INTO`
   on a read-only connection. SQLite's own locking makes the copy consistent,
   so it works while the vault is open, and the copy contains no free pages
-  with old data. A backup is a complete vault and opens with `--vault <file>`,
-  with the master passphrase and key file it had at that time.
+  with old data. A backup is a complete vault and opens with `--vault <file>`
+  (any existing `.db` file is opened by its path, also when its name is no vault name;
+  commands that need a vault name, the browser app among them, then refuse and point to
+  `hatch vaults restore`), with the master passphrase and key file it had at that time. A
+  copy that Hatchlock made — a file in a folder named `backups` or `.trash` (in any case)
+  whose name is that of a backup (`<name>-<UTC time>.db`), a vault in the trash (the same) or a
+  copy saved before an update of the format (`<name>-before-format-6-g…-….db`) — is opened
+  read-only, never updated, and without a lock file beside it. A live vault that merely lies
+  in a folder called `backups` is an ordinary vault.
 * *Restore* (`hatch vaults restore <file> [<name>]`, from version 1.5) takes a
   vault file from anywhere (a backup, a file from `.trash/`, a sync conflict
   copy) in as the vault `<name>` of the folder, as a copy: the file's format is
@@ -986,8 +993,9 @@ unlock that may do so:
   on a terminal. A script, cron job or `hatch` with piped output never updates: on a vault
   synced between two computers, a scheduled command on one would otherwise update a file
   that the other, still on 1.x, then cannot open;
-* the file is **not** a copy under `backups/` or `.trash/` (those open read-only, also
-  interactively; `hatch vaults restore` takes one in as a vault);
+* the file is **not** a copy that Hatchlock made (9.4: a backup or trash name in `backups/` or
+  `.trash/`; those open read-only, also interactively; `hatch vaults restore` takes one in as
+  a vault);
 * the file and its folder can be written.
 
 Then, all while the vault lock is held: the old vault is unlocked and fully verified with its
@@ -1012,7 +1020,15 @@ slot (the old kek salt and parameters, `DK` wrapped under the `UK` just derived:
 re-encrypted, no password changed), a new `vault` table with the state record (the update's
 time and source format, the backup's path, the recovery code due from now on), the old
 `kek_salt` and `wrapped_dk` overwritten and their table dropped (`secure_delete` zeroes its
-pages), the format 6 manifest with generation + 1, `user_version = 6`. A crash in either
+pages), the format 6 manifest with generation + 1, `user_version = 6`. The new row gets the
+token salt, parameters and keyring that were verified, bound as values, not copied from the
+old row. Overwriting `wrapped_dk` is no guarantee that it is gone: the rollback journal of the
+transaction held the old page until it was deleted (its blocks are freed, not zeroed), the
+file system may keep older blocks, and the verified backup holds it on purpose. It opens with
+the master of its time only, like the backup itself. Before the update and on every unlock, the
+schema must have nothing but the vault's tables and their primary-key indexes: a planted trigger,
+view or index refuses the vault (`trusted_schema = OFF` stops functions in the schema, not
+triggers). A crash in either
 transaction leaves a valid older file, which the next unlock updates. The user is told once:
 the web app shows where the backup is; `hatch` prints "Vault updated to format 6; backup: …".
 
@@ -1028,9 +1044,22 @@ journal settlement on a read-only medium; a vault in a folder that cannot be wri
 without a lock file (nobody can write it there) and only through read-only connections. The
 next interactive unlock tries again. After a failed attempt the web app offers to save the
 backup to **another folder** the user chooses (with the master given again, since the vault
-keeps nothing derived from it); its path is recorded in the state record. There is no way to
-update without a verified backup. Formats 2 and 3 opened read-only are read through their
-migrated state in memory, of which nothing is written.
+keeps nothing derived from it), and `hatch` takes `--backup-to <folder>`; the vault's own folder
+is refused (a copy there would be taken for a vault); the path is recorded in the state record.
+There is no way to update without a verified backup. Formats 2 and 3 opened read-only are read
+through their migrated state in memory, of which nothing is written; that state keeps the old
+salt as its kek salt (it is never written, so it adds no oracle), which spares the second
+Argon2id run, but the keys of imported tokens are derived again on every such unlock.
+
+**Copies after a change of the master.** The verified backup, like every backup, opens with
+the master passphrase and key file of its time and gives the same data key as the current
+vault. After a change of the master or of the key file, the web app (*Security*) and `hatch
+master` / `hatch keyfile on|off` therefore list the copies of the vault that Hatchlock knows —
+its backups in `backups/` and the copies saved before an update, also in a folder the user
+chose (from the state record) — and offer to move them to `.trash/` (`--trash-backups` on the
+command line; API `GET /api/vault/backups`, `POST /api/vault/backups/trash`, which accepts
+only listed files). They say that this does not close a leak: other copies (sync history,
+backups elsewhere) may exist, and only a new data key with new passwords (a re-key) does.
 
 #### Formats 2, 3 and 4
 
@@ -1073,8 +1102,11 @@ keyring are sealed again under the new `RK`, `wrapped_dk` is wrapped anew
 under the current `UK`, and the manifest generation increases. This needs
 no Argon2id run. It all happens in one SQLite transaction: after a crash,
 SQLite rolls the journal back and the vault is the old format 4 vault, which
-is re-keyed again on the next unlock. No backup is written first, because a
-backup would keep the oracle on disk.
+is re-keyed again on the next unlock. Since format 6, the update writes a verified backup
+first (above), also of a format 2, 3 or 4 vault: the safety of a copy to go back to outweighs
+the oracle that such a copy keeps (the old salt and data key of formats 2 to 4, readable with
+the old master), which the copy shares with every other copy of the file from before. The
+user can move the copy to the trash, and is offered to after a change of the master.
 
 Tests create vaults in the old formats: 2 and 3 verified once against files
 written by the previous version, and 4 as the first migration left it,

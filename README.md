@@ -271,7 +271,20 @@ copying and exporting work, changes are refused) when:
   vault once in the app or run any `hatch` command in a terminal;
 - the file is a copy in `backups/` or `.trash/`, or lies on a read-only medium or folder;
 - the copy cannot be saved (for example the disk is full): the app says why and tries again at
-  the next unlock, and offers to save the copy to another folder.
+  the next unlock, and offers to save the copy to another folder (`hatch … --backup-to
+  <folder>` on the command line).
+
+A saved copy, like every backup, opens with the master passphrase (and key file) of its time.
+After you change the master or the key file, the app (*Security*) and `hatch master` /
+`hatch keyfile on|off` list such copies and offer to move them to the trash folder
+(`--trash-backups`: without asking). If you changed the master because it may have leaked,
+that is not enough: other copies (sync history, other backups) may exist.
+
+Any backup opens with `--vault <file>` on the command line, also when its name is no vault name
+(`hatch list --vault ~/.hatchlock/backups/vault-20261206T101500Z.db`); copies in `backups/` and
+`.trash/` open read-only. To use one in the browser app, take it in under a name with
+`hatch vaults restore <file> <name>`. On Windows, `hatch` in Git Bash or another mintty terminal
+has no console and counts as a script: use Windows Terminal, PowerShell or cmd, or `winpty`.
 
 **Your vaults are not part of the app.** They are in your home folder, in
 `~/.hatchlock/` (macOS and Linux) or `%USERPROFILE%\.hatchlock\` (Windows), so

@@ -55,7 +55,10 @@ A vault is a SQLite 3 database file (https://sqlite.org/fileformat.html).
   (`sqlite_autoindex_slots_1`); no other table, index, view or trigger. A reader runs with
   `PRAGMA trusted_schema = OFF` and does not depend on the text of the schema, only on the
   table and column names below (a vault updated from format 5 and a new vault have different
-  `CREATE` texts).
+  `CREATE` texts). A reader checks `sqlite_master` on every unlock, in the same read
+  transaction as the records, and a writer before every update of the format: a trigger, view,
+  index or table that is not listed here refuses the vault (`trusted_schema = OFF` keeps
+  functions from running, not triggers).
 
 ```sql
 CREATE TABLE vault (
@@ -304,7 +307,7 @@ salt (32) || m (4) || t (1) || p (1) || key (64)
 A key belongs to every token with this salt and these parameters; each (salt, m, t, p) occurs
 once. The parameters are checked as in section 2. Every token of every entry (current and
 previous) that is not the vault's own (section 12) must have its key in the keyring.
-Writers drop keys no token needs any more and accept at most 159 keys of imported tokens.
+Writers drop keys no token needs any more and accept at most 159 keys of imported tokens. A writer refuses an imported token whose salt is the Argon2id salt of a slot (the master slot's kek salt, a recovery salt): the import would put that slot's key into the keyring.
 
 ## 11. State record
 

@@ -416,6 +416,23 @@ the same, only the master slot is new (one transaction). → `204` · `409 VAULT
 `423` locked. Takes about 3 s (two Argon2id runs; one when only the key file changes). The
 command line (`hatch master`, `hatch keyfile on|off`) does the same.
 
+### `GET /api/vault/backups` – copies that open with an earlier master passphrase
+Vault must be unlocked. → `200 {"files": ["/…/backups/vault-20261201T101500Z.db",
+"/…/backups/vault-before-format-6-g12-0a1b2c3d.db"]}`: the backups of the open vault in
+`backups/` and the copies saved before an update of the format, also those in a folder the user
+chose (listed in the vault's state record), that exist. Each opens with the master passphrase
+(and key file) the vault had when it was made, and gives everything in it. The frontend lists
+them in *Security* and right after a change of the master or the key file, and says that
+moving them away does not close a leak (other copies may exist; only a new data key does).
+· `423` locked.
+
+### `POST /api/vault/backups/trash` – move such copies to the trash folder
+Vault must be unlocked. JSON `{"files": ["…", …]}`, each one a path from
+`GET /api/vault/backups` (anything else, or an empty list, is a `400` and nothing is moved).
+Each file is moved into `<vault folder>/.trash/` (a counter if the name exists there); nothing
+is deleted. Also on a read-only vault: it does not write the vault. → `200 {"trashed": ["…"]}`
+· `400` · `423`.
+
 ### `POST /api/vault/update` – update with the backup in another folder
 After an unlock could not update an older vault format (`readOnly.reason` `UPDATE_FAILED`, for
 example because `backups/` cannot be written): writes the verified backup into a folder the
@@ -425,7 +442,8 @@ master, which the update needs) and (4) the absolute path of the folder, UTF-8. 
 warns: "This copy opens with your current master passphrase for as long as it exists, also
 after you change the master." The folder is recorded in the vault's state record.
 → `200` with the state (as `GET /api/state`; `readOnly` is `null` again on success, still
-`UPDATE_FAILED` with the new reason if it failed once more) · `400` empty or relative folder ·
+`UPDATE_FAILED` with the new reason if it failed once more) · `400` empty or relative folder,
+or the vault's own folder (a copy there would be taken for a vault) ·
 `401` · `409 VAULT_READ_ONLY` for a vault that cannot be updated here (a copy, a read-only
 medium) · `409` if the vault has the current format already · `423` locked.
 
