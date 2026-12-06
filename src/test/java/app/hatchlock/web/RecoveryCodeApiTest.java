@@ -74,6 +74,10 @@ class RecoveryCodeApiTest {
     Path dir;
 
     private final HttpClient client = HttpClient.newHttpClient();
+    /** The server's clocks (monotonic, wall): they move only when a test moves them. */
+    private static final int IDLE_SECONDS = 600;
+    private final java.util.concurrent.atomic.AtomicLong nanos = new java.util.concurrent.atomic.AtomicLong();
+    private final java.util.concurrent.atomic.AtomicLong millis = new java.util.concurrent.atomic.AtomicLong(1_700_000_000_000L);
     private WebServer server;
     private SwitchableVault vaults;
     private String base;
@@ -81,7 +85,7 @@ class RecoveryCodeApiTest {
 
     private void start() throws IOException {
         vaults = new SwitchableVault(new VaultDirectory(dir), "vault", new FastTestKdf(), new SecureRandom());
-        server = WebServer.start(vaults, new SecureRandom(), 600, "/web-test", null, NO_BUDGET);
+        server = WebServer.start(vaults, new SecureRandom(), IDLE_SECONDS, "/web-test", null, NO_BUDGET, nanos::get, millis::get);
         base = "http://127.0.0.1:" + server.port();
         token = server.launchUrl().substring(server.launchUrl().indexOf("#token=") + 7);
     }
@@ -371,6 +375,72 @@ class RecoveryCodeApiTest {
         assertEquals(204, postEmpty("/api/lock").statusCode());
         assertReason(post("/api/recover/start", frame(code)), 401, "WRONG_RECOVERY_CODE");
         assertEquals(200, post("/api/recover/start", frame(offer.body())).statusCode());
+    }
+
+    /** Idle beyond the idle lock: both clocks move on, then the periodic check runs. */
+    private void idle() {
+        nanos.addAndGet(java.util.concurrent.TimeUnit.SECONDS.toNanos(IDLE_SECONDS + 1));
+        millis.addAndGet(java.util.concurrent.TimeUnit.SECONDS.toMillis(IDLE_SECONDS + 1));
+        server.lockIfIdle();
+    }
+
+    /** The computer slept: only the wall clock moved. */
+    private void slept() {
+        millis.addAndGet(WebServer.TIME_JUMP_MILLIS + 1);
+        server.lockIfClockJumped();
+    }
+
+    @Test
+    void theIdleLockAndTheLockOnWakeEndTheRecoverFlow() throws Exception {
+        start();
+        String code = create();
+        assertEquals(204, postEmpty("/api/lock").statusCode());
+        for (Runnable lock : List.<Runnable>of(this::idle, this::slept)) {
+            HttpResponse<String> offer = post("/api/recover/start", frame(code));
+            assertEquals(200, offer.statusCode());
+            assertEquals("RECOVERING", state().get("state").asText());
+            lock.run();
+            assertEquals("LOCKED", state().get("state").asText(), "the keys and the offered code are wiped");
+            String[] groups = groups(offer);
+            assertEquals(423, post("/api/recover/finish", frame(NO_KEY_FILE, "", NEW_MASTER, groups[0], groups[1])).statusCode(),
+                    "nobody at the tab can finish it afterwards");
+        }
+        assertEquals(204, post("/api/unlock", unlockFrame(MASTER)).statusCode(), "nothing changed");
+        assertEquals(204, postEmpty("/api/lock").statusCode());
+        assertEquals(200, post("/api/recover/start", frame(code)).statusCode(), "the old code still works");
+    }
+
+    @Test
+    void theIdleLockAndTheLockOnWakeLockTheMandatoryStep() throws Exception {
+        NewerFormats.format5(dir.resolve("vault.db"), new FastTestKdf(), MASTER);
+        start();
+        for (Runnable lock : List.<Runnable>of(this::idle, this::slept)) {
+            assertEquals(204, post("/api/unlock", unlockFrame(MASTER)).statusCode());
+            HttpResponse<String> offer = postEmpty("/api/slots/recovery/new");
+            assertEquals("RECOVERY_CODE_REQUIRED", state().get("state").asText());
+            lock.run();
+            assertEquals("LOCKED", state().get("state").asText());
+            String[] groups = groups(offer);
+            assertEquals(423, post("/api/slots/recovery", frame(groups[0], groups[1])).statusCode());
+        }
+        // a ping (the user is active in the tab) keeps it open while the code is written down
+        assertEquals(204, post("/api/unlock", unlockFrame(MASTER)).statusCode());
+        long almost = IDLE_SECONDS - 1;
+        nanos.addAndGet(java.util.concurrent.TimeUnit.SECONDS.toNanos(almost)); // the monotonic clock: no jump
+        assertEquals(204, postEmpty("/api/ping").statusCode());
+        nanos.addAndGet(java.util.concurrent.TimeUnit.SECONDS.toNanos(almost));
+        server.lockIfIdle();
+        assertEquals("RECOVERY_CODE_REQUIRED", state().get("state").asText());
+    }
+
+    @Test
+    void theIdleLockDiscardsTheCodeOfferedForANewVault() throws Exception {
+        start();
+        HttpResponse<String> offer = postEmpty("/api/slots/recovery/new");
+        idle();
+        String[] groups = groups(offer);
+        assertReason(post("/api/vault", frame("", MASTER, groups[0], groups[1])), 409, "RECOVERY_CODE_EXPIRED");
+        assertEquals("UNINITIALIZED", state().get("state").asText());
     }
 
     @Test
