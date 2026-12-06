@@ -6,14 +6,16 @@ import type {
   ExportFile,
   EntryFields,
   ImportEntry,
+  KeyFileChoice,
   NewEntry,
   PassphraseSuggestion,
   Policy,
   PolicyStrength,
+  ReEntry,
   StateInfo,
   VaultList,
 } from "./types";
-import { buildSecretFrame } from "../lib/secretFrame";
+import { buildSecretFrame, type FrameField } from "../lib/secretFrame";
 import { buildUnlockFrame } from "../lib/unlockFrame";
 
 /** How the UI should react to a failed request. */
@@ -63,6 +65,14 @@ export function isFatal(err: unknown): boolean {
 /** True if the error carries this machine-readable `reason` (docs/API.md "Errors"). */
 export function hasReason(err: unknown, reason: string): boolean {
   return err instanceof ApiError && err.reason === reason;
+}
+
+/**
+ * 409 VAULT_READ_ONLY: the vault is open read-only (state.readOnly); the message says why.
+ * Every writing endpoint answers it, also when the vault became read-only while a form was open.
+ */
+export function isReadOnlyRefusal(err: unknown): err is ApiError {
+  return err instanceof ApiError && err.reason === "VAULT_READ_ONLY";
 }
 
 /** POST /api/entries/import answers 400 MASTER_REQUIRED for a token made outside this vault. */
@@ -235,6 +245,26 @@ function jsonBytes(value: unknown): Uint8Array {
   return new TextEncoder().encode(JSON.stringify(value));
 }
 
+/** Kind byte of a master re-entry (docs/API.md "Re-entry"). */
+const RE_ENTRY_MASTER = 1;
+
+/** The three fields of a master re-entry: kind, key file text (empty: none or the preloaded one), passphrase. */
+function reEntryFields(reEntry: ReEntry): FrameField[] {
+  return [Uint8Array.of(RE_ENTRY_MASTER), reEntry.keyFile, reEntry.master];
+}
+
+/** The key file of a master slot spec: the choice byte (0 none, 1 this file, 2 preloaded), then the text. */
+function keyFileChoiceFields(choice: KeyFileChoice): FrameField[] {
+  switch (choice.kind) {
+    case "none":
+      return [Uint8Array.of(0), null];
+    case "file":
+      return [Uint8Array.of(1), choice.bytes];
+    case "preloaded":
+      return [Uint8Array.of(2), null];
+  }
+}
+
 export const api = {
   state: async (): Promise<StateInfo> => json<StateInfo>(await request("GET", "/api/state")),
 
@@ -249,17 +279,22 @@ export const api = {
   newKeyFile: async (): Promise<string> => (await request("POST", "/api/keyfile/new")).text(),
 
   /**
-   * Protects the vault with this key file (replaces an existing one). Secret frame:
-   * key file text, current master. The frame is zeroed after sending; the caller zeroes `keyFile`.
+   * Writes a new master slot (PUT /api/vault/master): every change of the master passphrase or
+   * the key file. Secret frame: re-entry (current master, current key file), key file choice
+   * (one byte), key file text (only with choice 1), new master passphrase (the current one to
+   * change only the key file). The key file is kept only if `keyFile` names it. The frame is
+   * zeroed after sending; the caller zeroes the key file bytes.
    */
-  setKeyFile: async (keyFile: Uint8Array, master: string): Promise<void> => {
-    await sendSecret("PUT", "/api/vault/keyfile", buildSecretFrame([keyFile, master]));
+  setMaster: async (reEntry: ReEntry, keyFile: KeyFileChoice, master: string): Promise<void> => {
+    await sendSecret("PUT", "/api/vault/master", buildSecretFrame([...reEntryFields(reEntry), ...keyFileChoiceFields(keyFile), master]));
   },
 
-  /** Removes key file protection. Secret frame: current master. */
-  removeKeyFile: async (master: string): Promise<void> => {
-    await sendSecret("DELETE", "/api/vault/keyfile", buildSecretFrame([master]));
-  },
+  /**
+   * Retries the failed update of an older vault format with the backup in this folder (absolute
+   * path); only offered when `readOnly.mayUpdate`. Answers the new state.
+   */
+  updateFormat: async (reEntry: ReEntry, folder: string): Promise<StateInfo> =>
+    json<StateInfo>(await sendSecret("POST", "/api/vault/update", buildSecretFrame([...reEntryFields(reEntry), folder]))),
 
   /** Keep-alive: counts as activity for the server's idle lock. */
   ping: async (): Promise<void> => {
@@ -302,9 +337,9 @@ export const api = {
   changeStoredPassword: async (id: string, password: string): Promise<Entry> =>
     json<Entry>(await sendSecret("PUT", `${entryPath(id)}/password`, new TextEncoder().encode(password))),
 
-  /** Repeats an import that answered MASTER_REQUIRED, with the master passphrase (secret frame). */
-  importEntryWithMaster: async (entry: ImportEntry, master: string): Promise<Entry> =>
-    json<Entry>(await sendSecret("POST", "/api/entries/import-with-master", buildSecretFrame([jsonBytes(entry), master]))),
+  /** Repeats an import that answered MASTER_REQUIRED, with a re-entry (secret frame: JSON, re-entry). */
+  importEntryWithMaster: async (entry: ImportEntry, reEntry: ReEntry): Promise<Entry> =>
+    json<Entry>(await sendSecret("POST", "/api/entries/import-with-master", buildSecretFrame([jsonBytes(entry), ...reEntryFields(reEntry)]))),
 
   /**
    * CSV import. `csv` is NOT zeroed here (preview and import send the same file);
@@ -327,23 +362,15 @@ export const api = {
     json<CsvImportResult>(await sendSecret("POST", `/api/import/age?mode=import&duplicates=${duplicates}`, buildSecretFrame([passphrase, file]))),
 
   /**
-   * Encrypted export (age file with the export passphrase). Secret frame: master passphrase
-   * (checked first, 401 WRONG_MASTER), export passphrase. The caller zeroes the returned bytes.
+   * Encrypted export (age file with the export passphrase). Secret frame: re-entry (checked
+   * first, 401 WRONG_MASTER / WRONG_KEY_FILE), export passphrase. The caller zeroes the returned bytes.
    */
-  exportEncrypted: async (master: string, passphrase: string): Promise<ExportFile> =>
-    exportFile(await sendSecret("POST", "/api/export/age", buildSecretFrame([master, passphrase]))),
+  exportEncrypted: async (reEntry: ReEntry, passphrase: string): Promise<ExportFile> =>
+    exportFile(await sendSecret("POST", "/api/export/age", buildSecretFrame([...reEntryFields(reEntry), passphrase]))),
 
-  /** Unencrypted export (Bitwarden CSV in plain text). Secret frame: master passphrase. */
-  exportPlain: async (master: string): Promise<ExportFile> =>
-    exportFile(await sendSecret("POST", "/api/export/csv", buildSecretFrame([master]))),
-
-  /**
-   * Changes the master passphrase. `keyFile`: trimmed key file bytes (zeroed by the
-   * caller), or null if the vault has none or it was preloaded.
-   */
-  changeMaster: async (keyFile: Uint8Array | null, current: string, next: string): Promise<void> => {
-    await sendSecret("POST", "/api/vault/master", buildSecretFrame([keyFile, current, next]));
-  },
+  /** Unencrypted export (Bitwarden CSV in plain text). Secret frame: re-entry. */
+  exportPlain: async (reEntry: ReEntry): Promise<ExportFile> =>
+    exportFile(await sendSecret("POST", "/api/export/csv", buildSecretFrame(reEntryFields(reEntry)))),
 
   renameVault: async (from: string, to: string): Promise<void> => {
     await request("POST", "/api/vaults/rename", { kind: "json", value: { from, to } });

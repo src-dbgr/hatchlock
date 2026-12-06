@@ -1,5 +1,5 @@
 import { useEffect, useId, useReducer, useRef, type ChangeEvent, type FormEvent } from "react";
-import { api, ApiError, hasReason } from "../api/client";
+import { api, ApiError, hasReason, isReadOnlyRefusal } from "../api/client";
 import type { DuplicateMode } from "../api/types";
 import { useApp } from "../context";
 import {
@@ -17,6 +17,7 @@ import {
 import { Dialog } from "./Dialog";
 import { AlertIcon } from "./Icons";
 import { PassphraseInput } from "./PassphraseInput";
+import { writeTitle } from "./ReadOnly";
 
 /** Rows shown in the preview list; the rest is summarised. */
 const MAX_LISTED = 500;
@@ -30,7 +31,7 @@ const MAX_LISTED = 500;
  * which JavaScript cannot wipe) until then and dropped with the buffer.
  */
 export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; onImported: () => void }) {
-  const { notify, handleError } = useApp();
+  const { info, notify, handleError, refreshInfo } = useApp();
   const [state, dispatch] = useReducer(csvReducer, INITIAL_CSV_STATE);
   const fileRef = useRef<HTMLInputElement>(null);
   const buffer = useRef<Uint8Array<ArrayBuffer> | null>(null);
@@ -147,6 +148,8 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
       if (!encrypted) notify("Now delete the exported CSV file – it contains your passwords in plain text.", "info");
       onImported();
     } catch (err) {
+      // The file stays chosen (preview kept); the state shows the vault as read-only.
+      if (isReadOnlyRefusal(err)) void refreshInfo();
       if (err instanceof ApiError && err.kind === "invalid") dispatch({ type: "failed", message: err.message });
       else fail(err);
     }
@@ -321,7 +324,8 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
               type="button"
               className="button button-primary"
               onClick={() => void runImport()}
-              disabled={busy || importCount(state.preview, state.duplicates) === 0}
+              disabled={busy || importCount(state.preview, state.duplicates) === 0 || info.readOnly !== null}
+              title={writeTitle(info)}
               ref={importRef}
             >
               {state.step === "importing" ? <span className="spinner" aria-hidden="true" /> : null}

@@ -5,6 +5,7 @@ import { useApp } from "../context";
 import { VAULT_NAME_RULE, vaultNameProblem } from "../lib/vaultName";
 import { Dialog } from "./Dialog";
 import { AlertIcon, CopyIcon, EditIcon, ImportIcon, TrashIcon, VaultIcon } from "./Icons";
+import { writeTitle } from "./ReadOnly";
 
 type View =
   | { kind: "list" }
@@ -122,7 +123,9 @@ export function ManageVaultsDialog({ unlocked, onClose }: { unlocked: boolean; o
                           setFormDirty(false);
                           setView({ kind: "rename", name });
                         }}
-                        disabled={anyBusy}
+                        // a read-only vault cannot be renamed while it is open
+                        disabled={anyBusy || (isCurrent && info.readOnly !== null)}
+                        title={isCurrent ? writeTitle(info) : undefined}
                         aria-label={`Rename ${name}`}
                       >
                         <EditIcon /> Rename

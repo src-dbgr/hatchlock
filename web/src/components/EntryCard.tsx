@@ -4,6 +4,7 @@ import type { Entry } from "../api/types";
 import { useApp } from "../context";
 import { entryPolicySummary, formatDate, KIND_INFO, KIND_TOOLTIP, safeHttpUrl } from "../lib/format";
 import { useReveal } from "../lib/useReveal";
+import { writeTitle } from "./ReadOnly";
 import {
   ChevronIcon,
   CopyIcon,
@@ -33,8 +34,11 @@ type PasswordKey = string;
 const keyFor = (history?: number): PasswordKey => (history === undefined ? "current" : `h${history}`);
 
 export function EntryCard({ entry, expanded, onToggle, onAction }: EntryCardProps) {
-  const { clipboard, notify, handleError } = useApp();
+  const { info, clipboard, notify, handleError } = useApp();
   const { revealed, show, hide } = useReveal();
+  // A read-only vault: reading and copying stay, every change is disabled up front.
+  const readOnly = info.readOnly !== null;
+  const readOnlyTitle = writeTitle(info);
   const [pending, setPending] = useState<PasswordKey | null>(null);
   const detailsId = useId();
   const url = safeHttpUrl(entry.url);
@@ -269,11 +273,11 @@ export function EntryCard({ entry, expanded, onToggle, onAction }: EntryCardProp
             <div className="entry-footer">
               <span className="muted small">Created {formatDate(entry.created)}</span>
               <div className="entry-footer-actions">
-                <button type="button" className="button button-sm" onClick={() => onAction("edit", entry)}>
+                <button type="button" className="button button-sm" onClick={() => onAction("edit", entry)} disabled={readOnly} title={readOnlyTitle}>
                   <EditIcon /> Edit
                 </button>
                 {stored ? (
-                  <button type="button" className="button button-sm" onClick={() => onAction("changePassword", entry)}>
+                  <button type="button" className="button button-sm" onClick={() => onAction("changePassword", entry)} disabled={readOnly} title={readOnlyTitle}>
                     <KeyIcon /> Change password
                   </button>
                 ) : null}
@@ -281,11 +285,12 @@ export function EntryCard({ entry, expanded, onToggle, onAction }: EntryCardProp
                   type="button"
                   className="button button-sm"
                   onClick={() => onAction("rotate", entry)}
-                  title={stored ? "Replace the saved password with a generated one" : undefined}
+                  disabled={readOnly}
+                  title={writeTitle(info, stored ? "Replace the saved password with a generated one" : undefined)}
                 >
                   <RotateIcon /> New password
                 </button>
-                <button type="button" className="button button-sm button-danger-ghost" onClick={() => onAction("delete", entry)}>
+                <button type="button" className="button button-sm button-danger-ghost" onClick={() => onAction("delete", entry)} disabled={readOnly} title={readOnlyTitle}>
                   <TrashIcon /> Delete
                 </button>
               </div>

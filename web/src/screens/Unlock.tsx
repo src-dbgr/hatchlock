@@ -5,6 +5,7 @@ import { Brand } from "../components/Brand";
 import { ConfirmDialog } from "../components/Dialog";
 import { LockIcon, PowerIcon, ShieldIcon } from "../components/Icons";
 import { PassphraseInput } from "../components/PassphraseInput";
+import { ReadOnlyBanner } from "../components/ReadOnly";
 import { keyFileName } from "../components/KeyFile";
 import { VaultSwitcher } from "../components/VaultSwitcher";
 import { useApp } from "../context";
@@ -104,6 +105,7 @@ export function Unlock({ notice, onUnlocked, onNoVault }: { notice: string | nul
         ) : (
           <p className="muted">Enter your master passphrase to continue.</p>
         )}
+        <ReadOnlyBanner readOnly={info.readOnly} />
         <form onSubmit={submit} noValidate aria-busy={busy}>
           <PassphraseInput
             label="Master passphrase"
