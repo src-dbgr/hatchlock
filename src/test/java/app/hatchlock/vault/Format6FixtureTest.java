@@ -58,6 +58,9 @@ class Format6FixtureTest {
                 assertTrue(vault.formatUpdate().isEmpty());
                 assertTrue(vault.stateForTest().migratedFrom().isEmpty(), "created as format 6");
                 assertTrue(vault.stateForTest().recoveryCodeRequiredSince().isPresent());
+                // created before recovery codes existed: {M}, the recovery code is due (also without a terminal: the
+                // grace period is the client's), and nothing opens it but the mandatory step
+                assertEquals(vault.stateForTest().recoveryCodeRequiredSince(), vault.recoveryCodeDue());
                 for (String[] row : expected) {
                     if (!row[0].equals(name)) {
                         continue;
@@ -70,6 +73,21 @@ class Format6FixtureTest {
                         default -> throw new AssertionError(row[2]);
                     };
                     assertEquals(row[3], actual, String.join(" ", row[0], row[1], row[2]));
+                }
+                if (!keyed) { // the mandatory step, then the code opens the recover flow (two Argon2id runs of 1 GiB)
+                    String code;
+                    try (RecoveryCodeOffer offer = vault.offerRecoveryCode(null)) {
+                        vault.commitRecoveryCode(TestVaults.confirm(offer));
+                        code = new String(offer.text());
+                    }
+                    assertTrue(vault.recoveryCodeDue().isEmpty());
+                    assertTrue(vault.stateForTest().recoveryCodeRequiredSince().isEmpty(), "removed with the commit");
+                    vault.lockVault();
+                    try (RecoveryCodeOffer next = vault.startRecovery(code.toCharArray())) {
+                        assertEquals(2, next.sequence());
+                        assertEquals(VaultService.State.RECOVERING, vault.state());
+                    }
+                    vault.lockVault(); // abandoned: nothing changed
                 }
             }
             assertEquals(OptionalInt.of(6), VaultRepository.headerVersion(file));

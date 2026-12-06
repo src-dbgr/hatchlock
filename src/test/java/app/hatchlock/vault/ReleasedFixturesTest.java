@@ -141,6 +141,17 @@ class ReleasedFixturesTest {
                     assertEquals(VaultFormat.CURRENT, opened.format(), "updated to format 6 on the unlock: " + release);
                     assertTrue(opened.readOnly().isEmpty(), release);
                     assertEquals(updated, opened.formatUpdate().isEmpty(), "updated once, then format 6");
+                    // updated vaults have no recovery code yet: the mandatory step (concept 5.4) is due, from the update on
+                    boolean committed = updated && !keyed; // the newest release's vault got its code on the first pass
+                    assertEquals(!committed, opened.recoveryCodeDue().isPresent(), "the recovery code is required: " + release);
+                    assertEquals(committed, opened.slots().recovery(), release);
+                    if (!updated && !keyed && release.equals(RELEASES.getLast())) {
+                        try (RecoveryCodeOffer offer = opened.offerRecoveryCode(null)) {
+                            opened.commitRecoveryCode(TestVaults.confirm(offer));
+                        }
+                        assertTrue(opened.recoveryCodeDue().isEmpty());
+                        assertEquals(new SlotSummary(true, false, 0, true, 0, 0), opened.slots());
+                    }
                     for (Expected row : vault.getValue()) {
                         Entry entry = opened.entries().stream().filter(e -> e.draft().site().equals(row.site()))
                                 .findFirst().orElseThrow(() -> new AssertionError(release + ": no entry " + row.site()));
