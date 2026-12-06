@@ -43,7 +43,7 @@ class RecoveryCodeCliTest {
         return dir.resolve("vault.db");
     }
 
-    private int run(boolean interactive, ScriptedTerminal terminal, String... args) {
+    private int run(boolean interactive, Terminal terminal, String... args) {
         try (SqliteVault vault = SqliteVault.open(file(), kdf, new SecureRandom(), interactive)) {
             return new VaultCli(terminal, vault, new SecureRandom(), new VaultHint(new VaultDirectory(dir), "vault", false))
                     .interactive(interactive).clock(clock).run(Arguments.parse(args));
@@ -86,7 +86,8 @@ class RecoveryCodeCliTest {
         ScriptedTerminal wrong = new ScriptedTerminal(MASTER, MASTER, ScriptedTerminal.WRONG_GROUP, GROUP,
                 GROUP, ScriptedTerminal.WRONG_GROUP, ScriptedTerminal.WRONG_GROUP, ScriptedTerminal.WRONG_GROUP);
         assertEquals(VaultCli.FAILED, run(true, wrong, "init"));
-        assertTrue(wrong.errors.getLast().startsWith("The groups you typed do not match groups"), wrong.errors.toString());
+        assertTrue(wrong.errors.getFirst().matches("Group \\d+ does not match the recovery code\\. .*"), wrong.errors.toString());
+        assertTrue(wrong.errors.getLast().matches("Groups \\d+ and \\d+ do not match the recovery code\\. .*"), wrong.errors.toString());
         assertEquals(3, wrong.errors.size(), "asked three times");
         assertFalse(Files.exists(file()), "nothing was created");
 
@@ -98,7 +99,7 @@ class RecoveryCodeCliTest {
     @Test
     void initWithoutATerminalPrintsTheCodeOnlyWhenAskedTo() {
         ScriptedTerminal refused = new ScriptedTerminal(MASTER, MASTER);
-        assertEquals(VaultCli.FAILED, run(false, refused, "init"));
+        assertEquals(VaultCli.USAGE, run(false, refused, "init"), "wrong usage: nothing was created");
         assertTrue(refused.errors.getFirst().contains("--print-recovery-code"), refused.errors.toString());
         assertTrue(refused.errors.getFirst().contains("Nothing was created."));
         assertFalse(Files.exists(file()));
@@ -112,6 +113,25 @@ class RecoveryCodeCliTest {
         // the printed code is the vault's
         ScriptedTerminal recover = ok(true, "recover", code, NEW_MASTER, NEW_MASTER, GROUP, GROUP);
         assertTrue(recover.output.stream().anyMatch(line -> line.startsWith("Done:")), recover.output.toString());
+    }
+
+    @Test
+    void printRecoveryCodeWritesNothingButTheCodeToStandardOutput() {
+        java.io.ByteArrayOutputStream stdout = new java.io.ByteArrayOutputStream();
+        java.io.ByteArrayOutputStream stderr = new java.io.ByteArrayOutputStream();
+        byte[] input = (MASTER + "\n" + MASTER + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        ConsoleTerminal console = new ConsoleTerminal(null, new java.io.ByteArrayInputStream(input),
+                new java.io.PrintStream(stdout, true, java.nio.charset.StandardCharsets.UTF_8), stdout, false,
+                new java.io.PrintStream(stderr, true, java.nio.charset.StandardCharsets.UTF_8));
+        assertEquals(VaultCli.OK, run(false, console, "init", "--print-recovery-code"), stderr.toString());
+        String out = stdout.toString(java.nio.charset.StandardCharsets.UTF_8);
+        assertTrue(out.matches("spmr1:([0-9A-HJKMNP-TV-Z]{5}-){10}[0-9A-HJKMNP-TV-Z]{5}\n"), "the code alone: [" + out + "]");
+        String err = stderr.toString(java.nio.charset.StandardCharsets.UTF_8);
+        for (String expected : new String[] {"Master passphrase:", "Creating the vault", "only way back into the vault",
+                "Vault created"}) {
+            assertTrue(err.contains(expected), expected + " on standard error: " + err);
+        }
+        ok(true, "recover", out.strip(), NEW_MASTER, NEW_MASTER, GROUP, GROUP); // it is the vault's code
     }
 
     @Test

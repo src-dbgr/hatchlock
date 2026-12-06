@@ -41,6 +41,22 @@ public interface Terminal {
      */
     void secret(String label, char[] value, boolean masked);
 
+    /**
+     * Writes a value alone on its line to standard output, without label or colour, and without
+     * turning it into a {@link String} (e.g. a recovery code for a script). The array is not modified.
+     */
+    default void output(char[] value) {
+        secret("", value, false);
+    }
+
+    /**
+     * This terminal with prompts, messages, warnings and errors on standard error, so that standard
+     * output carries nothing but {@link #output}.
+     */
+    default Terminal withMessagesOnStandardError() {
+        return this;
+    }
+
     final class EndOfInputException extends RuntimeException {
         public EndOfInputException() {
             super("No more input");

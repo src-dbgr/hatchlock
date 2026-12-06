@@ -31,7 +31,9 @@ import app.hatchlock.vault.SameMasterException;
 import app.hatchlock.vault.InvalidRecoveryCodeException;
 import app.hatchlock.vault.NoRecoveryCodeException;
 import app.hatchlock.vault.RecoveryCodeNotSavedException;
+import app.hatchlock.vault.RecoveryCode;
 import app.hatchlock.vault.RecoveryCodeOffer;
+import app.hatchlock.vault.ReEntryRequiredException;
 import app.hatchlock.vault.RecoveryConfirmation;
 import app.hatchlock.vault.RecoveryConfirmationException;
 import app.hatchlock.vault.WrongRecoveryCodeException;
@@ -125,7 +127,8 @@ public final class VaultCli {
 
     private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("yyyy-MM-dd").withZone(ZoneId.systemDefault());
 
-    private final Terminal terminal;
+    /** where prompts and messages go; for {@code hatch init --print-recovery-code} standard error (see {@link #run}) */
+    private Terminal terminal;
     private final VaultService vault;
     private final SecureRandom random;
     /** name of the vault (typed to confirm an export) and how to select it, for hints */
@@ -196,6 +199,25 @@ public final class VaultCli {
 
     /** Runs one command and returns the exit code. */
     public int run(Arguments args) {
+        Terminal original = terminal;
+        if (args.command().equals("init") && args.flag("--print-recovery-code") && !interactive) {
+            terminal = terminal.withMessagesOnStandardError(); // standard output carries the recovery code alone
+        }
+        try {
+            return runCommand(args);
+        } finally {
+            terminal = original;
+        }
+    }
+
+    /** Wrong usage of a command, found before anything was done (exit code {@link #USAGE}). */
+    private static final class UsageException extends RuntimeException {
+        UsageException(String message) {
+            super(message, null, false, false);
+        }
+    }
+
+    private int runCommand(Arguments args) {
         keyFilePath = args.value("--keyfile").map(Path::of).orElse(null);
         command = args.command();
         writing = writes(args);
@@ -249,6 +271,9 @@ public final class VaultCli {
         } catch (RecoveryCodeRequiredException e) {
             terminal.error(e.getMessage());
             return RECOVERY_CODE_REQUIRED;
+        } catch (UsageException e) {
+            terminal.error(e.getMessage());
+            return USAGE;
         } catch (WrongRecoveryCodeException e) {
             terminal.error(e.getMessage());
         } catch (NoMasterException | SlotPolicyException e) {
@@ -322,7 +347,7 @@ public final class VaultCli {
         }
         boolean print = args.flag("--print-recovery-code");
         if (!interactive && !print) {
-            throw new IllegalArgumentException("Without a terminal, hatch init would have to print the vault's recovery code"
+            throw new UsageException("Without a terminal, hatch init would have to print the vault's recovery code"
                     + " to standard output, where it may end up in a log. Run hatch init in a terminal, or add"
                     + " --print-recovery-code to print it anyway. Nothing was created." + noConsoleHint());
         }
@@ -368,11 +393,11 @@ public final class VaultCli {
      * that a script can take it; what it is for on standard error.
      */
     private void printRecoveryCode(RecoveryCodeOffer offer) {
-        terminal.note("The recovery code of " + vaultLabel() + " (number " + offer.sequence() + ") follows on standard output."
+        terminal.info("The recovery code of " + vaultLabel() + " (number " + offer.sequence() + ") follows on standard output."
                 + " It is the only way back into the vault if the master passphrase is forgotten. Print it or write it on"
                 + " paper and keep it offline; delete it from wherever this output went. Anyone with the code and a copy"
                 + " of the vault file can open the vault.");
-        terminal.secret("", offer.text(), false);
+        terminal.output(offer.text());
     }
 
     private String vaultLabel() {
@@ -395,6 +420,7 @@ public final class VaultCli {
             char[] second = null;
             try {
                 second = terminal.readSecret("Group " + offer.secondGroup() + ":");
+                requireMatchingGroups(offer, first, second); // before anything slow is announced or run
                 commit.with(new RecoveryConfirmation.Groups(first, second));
                 return;
             } catch (RecoveryConfirmationException e) {
@@ -407,6 +433,22 @@ public final class VaultCli {
                 if (second != null) {
                     Arrays.fill(second, '\0');
                 }
+            }
+        }
+    }
+
+    /** The groups typed must be those of the offered code (checked again by the vault). */
+    private static void requireMatchingGroups(RecoveryCodeOffer offer, char[] first, char[] second) {
+        try (RecoveryCode code = RecoveryCode.parse(offer.text())) {
+            List<Integer> wrong = new java.util.ArrayList<>();
+            if (!code.groupMatches(offer.firstGroup(), first)) {
+                wrong.add(offer.firstGroup());
+            }
+            if (!code.groupMatches(offer.secondGroup(), second)) {
+                wrong.add(offer.secondGroup());
+            }
+            if (!wrong.isEmpty()) {
+                throw new RecoveryConfirmationException(wrong);
             }
         }
     }
@@ -427,7 +469,8 @@ public final class VaultCli {
         for (int attempt = 1; offer == null; attempt++) {
             char[] code = terminal.readSecret("Recovery code:");
             try {
-                terminal.info("Checking the recovery code (Argon2id) ...");
+                RecoveryCode.parse(code).close(); // a typo is reported at once, before anything slow is announced
+                terminal.info("Checking the recovery code ...");
                 offer = vault.startRecovery(code);
             } catch (InvalidRecoveryCodeException e) {
                 if (attempt == 3) {
@@ -445,7 +488,7 @@ public final class VaultCli {
                  KeyFile keyFile = recoveredKeyFile()) {
                 showRecoveryCode(next);
                 confirmRecoveryCode(next, confirmation -> {
-                    terminal.info("Saving the new master passphrase and recovery code (Argon2id) ...");
+                    terminal.info("Saving the new master passphrase and recovery code ...");
                     vault.finishRecovery(master, keyFile, confirmation);
                 });
             }
@@ -453,7 +496,7 @@ public final class VaultCli {
                     + ". No password changed. The old master passphrase and the old recovery code no longer open this file.");
         }
         terminal.warning("Backups and copies of the vault file made before still open with the old master passphrase"
-                + " and the old recovery code.");
+                + " (and, if they were made after the vault had a recovery code, with the old recovery code).");
         offerToTrashOldCopies();
     }
 
@@ -514,7 +557,8 @@ public final class VaultCli {
                     if (!due) {
                         terminal.info("The new recovery code replaces the current one once you have confirmed it.");
                     }
-                    try (RecoveryCodeOffer offer = vault.offerRecoveryCode(due ? null : new ReEntry.Master(master, keyFile))) {
+                    try (RecoveryCodeOffer offer = due ? offerMandatory()
+                            : vault.offerRecoveryCode(new ReEntry.Master(master, keyFile))) {
                         commitNewCode(offer);
                     }
                     if (!due) {
@@ -531,11 +575,27 @@ public final class VaultCli {
     private void commitNewCode(RecoveryCodeOffer offer) throws WrongMasterException, WrongKeyFileException {
         showRecoveryCode(offer);
         confirmRecoveryCode(offer, confirmation -> {
-            terminal.info("Saving the recovery code (Argon2id) ...");
+            terminal.info("Saving the recovery code ...");
             vault.commitRecoveryCode(confirmation);
         });
         terminal.info("Recovery code " + offer.sequence() + " saved. Keep the sheet; a code of an earlier number no longer"
                 + " opens this vault file.");
+    }
+
+    /**
+     * The mandatory recovery code: without a re-entry right after the unlock; if the unlock was a
+     * while ago (the vault asks for it), with the master typed again.
+     */
+    private RecoveryCodeOffer offerMandatory() throws WrongMasterException, WrongKeyFileException {
+        try {
+            return vault.offerRecoveryCode(null);
+        } catch (ReEntryRequiredException e) {
+            terminal.info(e.getMessage());
+            try (Secret master = Prompts.master(terminal);
+                 KeyFile keyFile = vault.requiresKeyFile() ? KeyFile.read(keyFilePath) : null) {
+                return vault.offerRecoveryCode(new ReEntry.Master(master, keyFile));
+            }
+        }
     }
 
     private void requireInteractive(String what) {
@@ -567,7 +627,8 @@ public final class VaultCli {
             throw new RecoveryCodeRequiredException("This vault has no recovery code yet; run " + create + " in a terminal."
                     + " Scripted use stopped on " + DATE.format(end) + ". Nothing was changed.");
         }
-        terminal.warning("This vault has no recovery code yet. Every vault needs one.");
+        terminal.warning("This vault has no recovery code yet. Every vault needs one; it takes about two minutes, and you"
+                + " need only paper and a pen.");
         RECOVERY_CODE_EXPLANATION.forEach(terminal::info);
         String answer;
         try {
@@ -579,7 +640,7 @@ public final class VaultCli {
             throw new RecoveryCodeRequiredException("Nothing was done: this vault opens once it has a recovery code."
                     + " Create it with: " + create);
         }
-        try (RecoveryCodeOffer offer = vault.offerRecoveryCode(null)) {
+        try (RecoveryCodeOffer offer = offerMandatory()) {
             commitNewCode(offer);
         } catch (RecoveryCodeNotSavedException e) {
             terminal.error(e.getMessage()); // the vault is read-only now; reading commands go on
