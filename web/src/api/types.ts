@@ -44,6 +44,12 @@ export interface VaultList {
   /** Existing vaults sorted by name; includes the current one even if not created yet. */
   vaults: { name: string }[];
   directory: string;
+  /**
+   * Other .db files of the folder whose names are no vault names, e.g. "vault (conflicted copy
+   * 2026-12-24).db": possibly copies a sync service made. Shown as a hint, never touched;
+   * `vault` is the vault whose name the file starts with, if any.
+   */
+  conflictCopies: { file: string; vault: string | null }[];
 }
 
 /** Non-empty subset of "luds" (lower, upper, digits, symbols). */

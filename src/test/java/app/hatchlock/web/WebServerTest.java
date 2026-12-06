@@ -415,6 +415,11 @@ class WebServerTest {
             assertEquals(409, refused.statusCode(), refused.body());
             assertEquals("VAULT_TOO_NEW", json(refused).get("reason").asText());
         }
+        Files.writeString(dir.resolve("vault 2.db"), "a sync conflict copy");
+        JsonNode copies = json(get("/api/vaults", true)).get("conflictCopies");
+        assertEquals(1, copies.size());
+        assertEquals("vault 2.db", copies.get(0).get("file").asText());
+        assertEquals("vault", copies.get(0).get("vault").asText());
         postJson("/api/vaults", "{\"name\":\"work\"}"); // the other vaults stay usable
         assertEquals("UNINITIALIZED", json(get("/api/state", true)).get("state").asText());
         assertTrue(json(get("/api/state", true)).get("tooNew").isNull());

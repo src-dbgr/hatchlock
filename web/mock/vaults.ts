@@ -12,6 +12,8 @@ export class VaultDirectory {
   currentName = "vault";
   /** GET /api/state "version"; null like a development build. */
   version: string | null = null;
+  /** GET /api/vaults "conflictCopies": other .db files of the folder (file names). */
+  conflictCopies: string[] = [];
 
   constructor(
     private readonly idleLockSeconds: number,
@@ -43,7 +45,12 @@ export class VaultDirectory {
 
   list() {
     const names = [...this.vaults.keys()].filter((n) => this.exists(n) || n === this.currentName).sort();
-    return { current: this.currentName, vaults: names.map((name) => ({ name })), directory: this.directory };
+    return {
+      current: this.currentName,
+      vaults: names.map((name) => ({ name })),
+      directory: this.directory,
+      conflictCopies: this.conflictCopies.map((file) => ({ file, vault: conflictCopyOf(file, names) })),
+    };
   }
 
   private validName(value: unknown, key = "name"): string {
@@ -124,6 +131,13 @@ export class VaultDirectory {
     this.vaults.set(name, this.make());
     this.currentName = name;
   }
+}
+
+/** The vault a conflict copy's name starts with (the longest match), like the server. */
+function conflictCopyOf(file: string, names: string[]): string | null {
+  const lower = file.toLowerCase();
+  const matches = names.filter((n) => lower.startsWith(n) && lower.length > n.length && !/[a-z0-9_-]/.test(lower[n.length]!));
+  return matches.sort((a, b) => b.length - a.length)[0] ?? null;
 }
 
 /** 20261201T101500Z */

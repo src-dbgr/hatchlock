@@ -15,6 +15,7 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.OptionalInt;
 import java.util.regex.Pattern;
 
 /**
@@ -31,6 +32,11 @@ import java.util.regex.Pattern;
  * including this one: {@link SwitchableVault} renames its current vault itself (with the
  * lock it holds) and refuses to delete it. A backup takes no lock and works on an open
  * vault. Deleting never destroys data: the file is moved to {@value #TRASH}.
+ * <p>
+ * {@link #restore} takes a vault file from anywhere (a backup, a file from the trash, a sync
+ * conflict copy) in under a new name, as a copy; {@link #conflictCopies} lists the other
+ * {@code .db} files of the folder, which sync services leave as conflict copies and which are
+ * never listed or changed as vaults.
  */
 public final class VaultDirectory {
 
@@ -242,6 +248,161 @@ public final class VaultDirectory {
                 new VaultRepository(source).backupTo(target); // never overwrites (fails if created meanwhile)
                 return target;
             }
+        }
+    }
+
+    /**
+     * A {@code .db} file in the vault folder whose name is no vault name, so it is not one of the
+     * vaults: typically a copy that a sync service made when two computers changed the vault at
+     * the same time ({@code vault (conflicted copy 2026-12-24).db} of Dropbox,
+     * {@code vault 2.db} of iCloud Drive, {@code vault-LAPTOP.db} of OneDrive,
+     * {@code vault.sync-conflict-20261224-101500-ABCDEFG.db} of Syncthing). Changes made in it are
+     * not in the vault.
+     *
+     * @param file  the file
+     * @param vault the vault whose name the file name starts with (the longest such name), or
+     *              null: probably the vault it is a copy of
+     */
+    public record ConflictCopy(Path file, String vault) {
+    }
+
+    /**
+     * The other {@code .db} files of the folder (not in subfolders, not hidden), sorted by name,
+     * as possible sync conflict copies. Only names are read: nothing is opened (a cloud
+     * placeholder is not downloaded) and nothing is changed; the user decides, and takes one in
+     * with {@link #restore}.
+     */
+    public List<ConflictCopy> conflictCopies() {
+        List<ConflictCopy> copies = new ArrayList<>();
+        if (!Files.isDirectory(directory)) {
+            return copies;
+        }
+        List<String> vaults = names();
+        try (DirectoryStream<Path> files = Files.newDirectoryStream(directory, "*" + SUFFIX)) {
+            for (Path file : files) {
+                String fileName = file.getFileName().toString();
+                String stem = fileName.substring(0, fileName.length() - SUFFIX.length());
+                if (NAME.matcher(stem).matches() || fileName.startsWith(".")
+                        || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
+                    continue;
+                }
+                copies.add(new ConflictCopy(file, copyOf(stem, vaults)));
+            }
+        } catch (IOException e) {
+            throw new VaultStorageException("Cannot list the files in " + directory, e);
+        }
+        copies.sort(java.util.Comparator.comparing(copy -> copy.file().getFileName().toString()));
+        return copies;
+    }
+
+    /**
+     * The longest vault name that {@code stem} starts with, followed by a character no vault name
+     * has (a space, a dot, a bracket), or by {@code -} and a rest with an upper-case letter
+     * (OneDrive's {@code -<COMPUTER>}).
+     */
+    static String copyOf(String stem, List<String> vaults) {
+        String best = null;
+        for (String vault : vaults) {
+            if (!stem.startsWith(vault) || stem.length() == vault.length()) {
+                continue;
+            }
+            char next = stem.charAt(vault.length());
+            boolean nameCharacter = next >= 'a' && next <= 'z' || next >= '0' && next <= '9' || next == '_' || next == '-';
+            boolean computerName = next == '-' && !stem.substring(vault.length()).equals(stem.substring(vault.length())
+                    .toLowerCase(java.util.Locale.ROOT));
+            if ((!nameCharacter || computerName) && (best == null || vault.length() > best.length())) {
+                best = vault;
+            }
+        }
+        return best;
+    }
+
+    /**
+     * A vault name for a file to restore: its file name in lower case, every run of characters
+     * that no vault name has replaced by {@code -}, trimmed to 40 characters
+     * ({@code vault (conflicted copy 2026-12-24).db} becomes {@code vault-conflicted-copy-2026-12-24}).
+     * Empty if nothing usable is left.
+     */
+    public static java.util.Optional<String> suggestedName(Path file) {
+        String fileName = file.getFileName() == null ? "" : file.getFileName().toString();
+        String stem = fileName.endsWith(SUFFIX) ? fileName.substring(0, fileName.length() - SUFFIX.length()) : fileName;
+        String name = stem.toLowerCase(java.util.Locale.ROOT).replaceAll("[^a-z0-9_-]+", "-");
+        name = name.replaceAll("^[-_]+", "");
+        if (name.length() > 40) {
+            name = name.substring(0, 40);
+        }
+        name = name.replaceAll("[-_]+$", "");
+        return NAME.matcher(name).matches() ? java.util.Optional.of(name) : java.util.Optional.empty();
+    }
+
+    /**
+     * Takes a vault file in as the vault {@code name} of this folder: a consistent copy
+     * ({@code VACUUM INTO} through a read-only connection, so the source is never changed, also
+     * while another program has it open), verified ({@code integrity_check}, the same format, the
+     * vault metadata readable), then moved into place under the new name's lock. The source
+     * stays where it is. A backup restored this way opens with the master passphrase (and key
+     * file) the vault had when the backup was made.
+     *
+     * @return the new vault file
+     * @throws VaultExistsException     if a vault with this name exists
+     * @throws VaultInUseException      if another instance holds the name
+     * @throws VaultTooNewException     if the file has a newer format than this version reads
+     * @throws IllegalArgumentException if the name is invalid, or the source is no vault file
+     *                                  this version can read
+     */
+    public Path restore(Path source, String name) {
+        requireValidName(name);
+        Path from = source.toAbsolutePath().normalize();
+        if (!Files.isRegularFile(from)) {
+            throw new IllegalArgumentException("There is no file " + from);
+        }
+        OptionalInt version = VaultRepository.readOnlyVersion(from);
+        if (version.isEmpty()) {
+            throw new IllegalArgumentException(from + " is not a vault file that can be read (or it has an unfinished"
+                    + " transaction: open it once with --vault <file> first)");
+        }
+        if (version.getAsInt() > VaultRepository.SCHEMA_VERSION) {
+            throw new VaultTooNewException(version.getAsInt());
+        }
+        if (!VaultRepository.isVaultVersion(version.getAsInt())) {
+            throw new IllegalArgumentException(from + " is not a Hatchlock vault");
+        }
+        try {
+            createPrivateDirectory(directory);
+        } catch (IOException e) {
+            throw new VaultStorageException("Cannot create the vault folder " + directory, e);
+        }
+        try (VaultLock lock = lockNewName(name)) {
+            Path temporary = directory.resolve("." + name + "-restore-" + java.util.UUID.randomUUID() + ".tmp");
+            try {
+                new VaultRepository(from).backupTo(temporary);
+                VaultRepository copy = new VaultRepository(temporary);
+                copy.requireIntact(version.getAsInt());
+                if (copy.loadMetadata().isEmpty()) {
+                    throw new IllegalArgumentException(from + " is not a Hatchlock vault (it has no vault data)");
+                }
+                Path target = fileOf(name);
+                if (Files.exists(target)) {
+                    throw new VaultExistsException(name);
+                }
+                Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE);
+                return target;
+            } catch (VaultCorruptedException e) {
+                throw new IllegalArgumentException(from + " is not a valid vault: " + e.getMessage(), e);
+            } catch (IOException e) {
+                throw new VaultStorageException("Cannot restore " + from + " as " + name + ": " + e.getMessage(), e);
+            } finally {
+                deleteQuietly(temporary);
+                deleteQuietly(temporary.resolveSibling(temporary.getFileName() + "-journal"));
+            }
+        }
+    }
+
+    private static void deleteQuietly(Path file) {
+        try {
+            Files.deleteIfExists(file);
+        } catch (IOException ignored) {
+            // an owner-only leftover with a dot name; never listed as a vault
         }
     }
 

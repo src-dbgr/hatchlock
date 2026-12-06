@@ -1,0 +1,150 @@
+package app.hatchlock.vault;
+
+import app.hatchlock.FastTestKdf;
+import app.hatchlock.crypto.Secret;
+import app.hatchlock.password.Password;
+import app.hatchlock.password.PasswordPolicy;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.security.SecureRandom;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/** {@code hatch vaults restore} and the list of possible sync conflict copies (VaultDirectory). */
+class RestoreAndConflictCopiesTest {
+
+    private static final SecureRandom RANDOM = new SecureRandom();
+
+    @TempDir
+    Path dir;
+
+    private static Secret master() {
+        return Secret.fromPassphrase("a long master passphrase".toCharArray());
+    }
+
+    /** A vault with one entry; returns its password. */
+    private String createVault(Path file) {
+        try (SqliteVault vault = SqliteVault.open(file, new FastTestKdf(), RANDOM)) {
+            vault.create(master());
+            UUID id = vault.add(new EntryDraft("github.com", "", "octo", ""), PasswordPolicy.DEFAULT).id();
+            try (Password password = vault.password(id)) {
+                return new String(password.characters());
+            }
+        }
+    }
+
+    private static String onlyPassword(Path file) throws Exception {
+        try (SqliteVault vault = SqliteVault.open(file, new FastTestKdf(), RANDOM)) {
+            vault.unlockVault(master());
+            List<Entry> entries = vault.entries();
+            assertEquals(1, entries.size());
+            try (Password password = vault.password(entries.getFirst().id())) {
+                return new String(password.characters());
+            }
+        }
+    }
+
+    @Test
+    void aBackupIsTakenInAsACopyUnderANewName() throws Exception {
+        VaultDirectory directory = new VaultDirectory(dir.resolve("vaults"));
+        Path backup = dir.resolve("elsewhere").resolve("vault-20261201T101500Z.db");
+        String password = createVault(backup);
+        String before = NewerFormats.sha256(backup);
+
+        Path restored = directory.restore(backup, "restored");
+        assertEquals(directory.fileOf("restored"), restored);
+        assertEquals(List.of("restored"), directory.names());
+        assertEquals(password, onlyPassword(restored), "every password as in the backup");
+        assertEquals(before, NewerFormats.sha256(backup), "the backup itself is not changed");
+        if (dir.getFileSystem().supportedFileAttributeViews().contains("posix")) {
+            assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(restored)));
+        }
+        try (var files = Files.list(directory.path())) {
+            assertTrue(files.noneMatch(f -> f.getFileName().toString().endsWith(".tmp")), "no temporary file left");
+        }
+    }
+
+    @Test
+    void anExistingOrBusyNameIsNeverOverwritten() throws Exception {
+        VaultDirectory directory = new VaultDirectory(dir);
+        Path backup = dir.resolve("backups").resolve("copy.db");
+        createVault(backup);
+        String existing = createVault(directory.fileOf("vault"));
+        assertThrows(VaultExistsException.class, () -> directory.restore(backup, "vault"));
+        assertEquals(existing, onlyPassword(directory.fileOf("vault")));
+        try (VaultLock held = VaultLock.acquire(directory.fileOf("busy"))) {
+            assertNotNull(held);
+            assertThrows(VaultInUseException.class, () -> directory.restore(backup, "busy"));
+        }
+        assertFalse(directory.exists("busy"));
+        assertThrows(IllegalArgumentException.class, () -> directory.restore(backup, "Bad Name"));
+    }
+
+    @Test
+    void onlyReadableVaultsOfAKnownFormatAreRestored() throws Exception {
+        VaultDirectory directory = new VaultDirectory(dir);
+        Path text = Files.writeString(dir.resolve("text.db"), "this is not a database at all, just some text in a file");
+        assertThrows(IllegalArgumentException.class, () -> directory.restore(text, "x"));
+        assertThrows(IllegalArgumentException.class, () -> directory.restore(dir.resolve("missing.db"), "x"));
+        Path newer = NewerFormats.copy(6, dir.resolve("newer.db"));
+        String before = NewerFormats.sha256(newer);
+        assertEquals(6, assertThrows(VaultTooNewException.class, () -> directory.restore(newer, "x")).format());
+        assertEquals(before, NewerFormats.sha256(newer));
+        Path otherDatabase = dir.resolve("other.db");
+        try (var connection = java.sql.DriverManager.getConnection("jdbc:sqlite:" + otherDatabase);
+             var statement = connection.createStatement()) {
+            statement.execute("CREATE TABLE notes (text TEXT)");
+        }
+        assertThrows(IllegalArgumentException.class, () -> directory.restore(otherDatabase, "x"), "user_version 0");
+        assertFalse(directory.exists("x"));
+    }
+
+    @Test
+    void otherDbFilesAreListedAsPossibleConflictCopiesAndNeverTouched() throws Exception {
+        VaultDirectory directory = new VaultDirectory(dir);
+        createVault(directory.fileOf("vault"));
+        createVault(directory.fileOf("vault-work"));
+        Path dropbox = Files.copy(directory.fileOf("vault"), dir.resolve("vault (conflicted copy 2026-12-24).db"));
+        Path icloud = Files.copy(directory.fileOf("vault"), dir.resolve("vault 2.db"));
+        Path syncthing = Files.copy(directory.fileOf("vault-work"),
+                dir.resolve("vault-work.sync-conflict-20261224-101500-ABCDEFG.db"));
+        Path onedrive = Files.copy(directory.fileOf("vault"), dir.resolve("vault-LAPTOP-7.db"));
+        Path unrelated = Files.writeString(dir.resolve("Notes.db"), "x");
+        Files.writeString(dir.resolve(".hidden.db"), "x");
+        Files.writeString(dir.resolve("vault.db-journal"), "");
+        Files.createDirectories(dir.resolve("folder (1).db"));
+        String before = NewerFormats.sha256(dropbox);
+
+        List<VaultDirectory.ConflictCopy> copies = directory.conflictCopies();
+        assertEquals(List.of(new VaultDirectory.ConflictCopy(unrelated, null),
+                new VaultDirectory.ConflictCopy(dropbox, "vault"),
+                new VaultDirectory.ConflictCopy(icloud, "vault"),
+                new VaultDirectory.ConflictCopy(onedrive, "vault"),
+                new VaultDirectory.ConflictCopy(syncthing, "vault-work")), copies);
+        assertEquals(List.of("vault", "vault-work"), directory.names(), "never listed as vaults");
+        assertEquals(before, NewerFormats.sha256(dropbox));
+
+        Path restored = directory.restore(dropbox, VaultDirectory.suggestedName(dropbox).orElseThrow());
+        assertEquals("vault-conflicted-copy-2026-12-24.db", restored.getFileName().toString());
+        assertTrue(Files.exists(dropbox), "restoring copies; the user deletes the conflict copy");
+    }
+
+    @Test
+    void suggestedNamesAreValidVaultNames() {
+        assertEquals(Optional.of("vault-conflicted-copy-2026-12-24"),
+                VaultDirectory.suggestedName(Path.of("vault (conflicted copy 2026-12-24).db")));
+        assertEquals(Optional.of("vault-2"), VaultDirectory.suggestedName(Path.of("vault 2.db")));
+        assertEquals(Optional.of("vault-20261201t101500z"), VaultDirectory.suggestedName(Path.of("vault-20261201T101500Z.db")));
+        assertEquals(Optional.of("work"), VaultDirectory.suggestedName(Path.of("(work).db")));
+        assertEquals(40, VaultDirectory.suggestedName(Path.of("a".repeat(60) + ".db")).orElseThrow().length());
+        assertEquals(Optional.empty(), VaultDirectory.suggestedName(Path.of("äöü.db")));
+        assertEquals(Optional.empty(), VaultDirectory.suggestedName(Path.of("--.db")));
+    }
+}

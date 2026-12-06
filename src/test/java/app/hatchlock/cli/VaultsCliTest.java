@@ -44,6 +44,7 @@ class VaultsCliTest {
         createVault("work");
         ScriptedTerminal list = vaults("");
         assertTrue(list.output.contains("Manage them with: hatch vaults rename <from> <to> | delete <name> | backup <name> [<folder>]"
+                + " | restore <file> [<name>]"
                 + ", each with --vault " + folder.resolve("work.db")), list.output.toString());
         assertEquals("Vaults in " + dir.toAbsolutePath().normalize() + ":", list.output.getFirst());
         assertTrue(list.output.contains("  vault"));
@@ -54,7 +55,8 @@ class VaultsCliTest {
         ScriptedTerminal inDefault = new ScriptedTerminal();
         new VaultsCli(inDefault, new VaultDirectory(dir), true).run(Arguments.parse(new String[]{"vaults"}));
         assertTrue(inDefault.output.contains("Use one with --vault, e.g. hatch list --vault work"));
-        assertTrue(inDefault.output.contains("Manage them with: hatch vaults rename <from> <to> | delete <name> | backup <name> [<folder>]"));
+        assertTrue(inDefault.output.contains("Manage them with: hatch vaults rename <from> <to> | delete <name> | backup <name> [<folder>]"
+                + " | restore <file> [<name>]"));
 
         ScriptedTerminal emptyDefault = new ScriptedTerminal();
         new VaultsCli(emptyDefault, new VaultDirectory(dir.resolve("empty")), true).run(Arguments.parse(new String[]{"vaults"}));
@@ -212,5 +214,51 @@ class VaultsCliTest {
         }
         assertEquals("There is no vault named missing", vaults("backup missing").errors.getFirst());
         assertTrue(vaults("unknown").errors.getFirst().startsWith("Usage: hatch vaults"));
+    }
+
+    @Test
+    void restoreTakesABackupInUnderANewNameAndLeavesTheFile() throws Exception {
+        createVault("vault");
+        Path backup = new VaultDirectory(dir).backup("vault", dir.resolve("backups"));
+        byte[] before = Files.readAllBytes(backup);
+        ScriptedTerminal restored = vaults("restore " + backup + " old");
+        assertTrue(restored.output.getFirst().startsWith("Restored " + backup + " as the vault \"old\""), restored.output.toString());
+        assertTrue(Files.isRegularFile(dir.resolve("old.db")));
+        assertArrayEquals(before, Files.readAllBytes(backup));
+
+        ScriptedTerminal again = new ScriptedTerminal();
+        assertEquals(VaultCli.FAILED, new VaultsCli(again, new VaultDirectory(dir), false)
+                .run(Arguments.parse(new String[]{"vaults", "restore", backup.toString(), "old"})));
+        assertEquals("A vault named old exists already", again.errors.getFirst().replace("\"", ""));
+
+        ScriptedTerminal suggested = vaults("restore " + backup);
+        String name = VaultDirectory.suggestedName(backup).orElseThrow();
+        assertTrue(suggested.output.getFirst().contains("as the vault \"" + name + "\""), suggested.output.toString());
+        ScriptedTerminal clash = new ScriptedTerminal();
+        assertEquals(VaultCli.FAILED, new VaultsCli(clash, new VaultDirectory(dir), false)
+                .run(Arguments.parse(new String[]{"vaults", "restore", backup.toString()})));
+        assertTrue(clash.errors.getFirst().startsWith("A vault \"" + name + "\" exists already. Choose another name"));
+    }
+
+    @Test
+    void restoreRefusesAVaultOfANewerFormatWithItsExitCode() throws Exception {
+        Path newer = app.hatchlock.vault.NewerFormats.copy(6, dir.resolve("elsewhere").resolve("new.db"));
+        ScriptedTerminal terminal = new ScriptedTerminal();
+        assertEquals(VaultCli.TOO_NEW, new VaultsCli(terminal, new VaultDirectory(dir), false)
+                .run(Arguments.parse(new String[]{"vaults", "restore", newer.toString(), "new"})));
+        assertTrue(terminal.errors.getFirst().contains("Install Hatchlock 2.0 or newer"));
+        assertFalse(Files.exists(dir.resolve("new.db")));
+    }
+
+    @Test
+    void theListNamesPossibleConflictCopies() throws Exception {
+        createVault("vault");
+        assertTrue(vaults("").output.stream().noneMatch(line -> line.contains("conflict")), "none: nothing said");
+        Files.copy(dir.resolve("vault.db"), dir.resolve("vault (conflicted copy 2026-12-24).db"));
+        ScriptedTerminal list = vaults("");
+        assertTrue(list.output.contains("Possible sync conflict copies in this folder (not vaults; Hatchlock does not change them):"));
+        assertTrue(list.output.contains("  vault (conflicted copy 2026-12-24).db   (a copy of \"vault\"?)"), list.output.toString());
+        assertTrue(list.output.stream().anyMatch(line -> line.contains("hatch vaults restore <file> <new name> --vault "
+                + dir.toAbsolutePath().normalize().resolve("vault.db"))), list.output.toString());
     }
 }

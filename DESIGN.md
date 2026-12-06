@@ -795,6 +795,28 @@ the Epsilon GC.
   so it works while the vault is open, and the copy contains no free pages
   with old data. A backup is a complete vault and opens with `--vault <file>`,
   with the master passphrase and key file it had at that time.
+* *Restore* (`hatch vaults restore <file> [<name>]`, from version 1.5) takes a
+  vault file from anywhere (a backup, a file from `.trash/`, a sync conflict
+  copy) in as the vault `<name>` of the folder, as a copy: the file's format is
+  read first through a read-only connection (a newer format is refused with
+  the `TOO_NEW` message of 9.11, an unknown one as "not a vault"); under the new
+  name's lock, `VACUUM INTO` on a read-only connection writes an owner-only
+  temporary file in the folder, which must pass `PRAGMA integrity_check`, have
+  the same format and readable vault metadata before it is moved to
+  `<name>.db`. An existing vault is never overwritten, and the source is never
+  changed. Without a name, the file name is turned into one
+  (`vault (conflicted copy 2026-12-24).db` → `vault-conflicted-copy-2026-12-24`).
+* *Possible sync conflict copies.* Sync services write copies such as
+  `vault (conflicted copy 2026-12-24).db` (Dropbox), `vault 2.db` (iCloud
+  Drive), `vault-LAPTOP.db` (OneDrive) or
+  `vault.sync-conflict-20261224-101500-ABCDEFG.db` (Syncthing) when a vault
+  changed on two computers at once. Their names are no vault names, so they are
+  never vaults and edits in them are stranded. The vault list of the web app
+  (*Manage vaults*) and `hatch vaults` name every other `.db` file of the folder
+  (not hidden ones, not in subfolders) under "Possible sync conflict copies",
+  with the vault whose name it starts with, and point to `hatch vaults
+  restore`. Only names are read: nothing is opened (a cloud placeholder is not
+  downloaded), changed or deleted.
 * A file with an unfinished transaction (a hot `-journal` next to it: one
   whose first byte is not zero) is not moved, because SQLite needs the
   journal to roll the transaction back. SQLite ignores an empty or zeroed

@@ -142,7 +142,11 @@ final class ApiHandler implements HttpHandler {
                     VaultNameDto vault, String version, TooNewDto tooNew) {
     }
 
-    record VaultsDto(String current, List<VaultNameDto> vaults, String directory) {
+    /** A possible sync conflict copy: its file name in the vault folder, and the vault it may be a copy of (or null). */
+    record ConflictCopyDto(String file, String vault) {
+    }
+
+    record VaultsDto(String current, List<VaultNameDto> vaults, String directory, List<ConflictCopyDto> conflictCopies) {
     }
 
     record StrengthDto(double entropyBits, double groverBits, boolean recommended) {
@@ -405,7 +409,8 @@ final class ApiHandler implements HttpHandler {
     private VaultsDto vaultList() {
         requireVaults();
         return new VaultsDto(vaults.currentName(), vaults.names().stream().map(VaultNameDto::new).toList(),
-                vaults.directory().path().toString());
+                vaults.directory().path().toString(), vaults.directory().conflictCopies().stream()
+                .map(copy -> new ConflictCopyDto(copy.file().getFileName().toString(), copy.vault())).toList());
     }
 
     /** Switches to an existing vault, or ({@code createNew}) to a new one that does not exist yet. */

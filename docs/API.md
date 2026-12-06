@@ -357,10 +357,17 @@ is called `vault`.
 ```json
 { "current": "vault",
   "vaults": [ { "name": "vault" }, { "name": "work" } ],
-  "directory": "/Users/alice/.hatchlock" }
+  "directory": "/Users/alice/.hatchlock",
+  "conflictCopies": [ { "file": "vault (conflicted copy 2026-12-24).db", "vault": "vault" } ] }
 ```
 `vaults` lists every existing vault in the directory, sorted by name. The
 current vault is included even if it has not been created yet.
+`conflictCopies` lists the other `.db` files of the directory (file names,
+sorted; not hidden files, not subfolders): their names are no vault names, so
+they are typically copies a sync service made (DESIGN.md 9.4). `vault` is the
+vault whose name the file name starts with, or `null`. A hint only: no
+endpoint opens or changes them; `hatch vaults restore <file> <name>` takes one
+in as a new vault.
 
 #### `POST /api/vaults/open` – switch to another vault
 Body: `{ "name": "work" }`. Locks the current vault (wiping its keys) and

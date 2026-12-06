@@ -96,6 +96,8 @@ public final class Main {
               hatch vaults delete <name>  move a vault to the trash folder (type the name or --yes)
               hatch vaults backup <name> [<folder>]
                                           consistent copy, by default into <vault folder>/backups
+              hatch vaults restore <file> [<name>]
+                                          take a backup or sync conflict copy in as a new vault
               --vault <name>              use another vault, e.g. --vault work (created with hatch init
                                           or in the browser app); default: vault
               --vault <file>.db           a vault file somewhere else

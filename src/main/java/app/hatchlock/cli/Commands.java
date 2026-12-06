@@ -124,6 +124,10 @@ public final class Commands {
                     hatch vaults backup <name> [<folder>]
                                                         consistent copy, by default into
                                                         <vault folder>/backups
+                    hatch vaults restore <file> [<name>]
+                                                        take a vault file (a backup, a file from
+                                                        the trash, a sync conflict copy) in as a
+                                                        new vault; the file itself stays as it is
                       --vault <name or file.db>  the vault folder (default ~/.hatchlock;
                                                  hatch vaults shows the folder in use)
                       --yes                      delete without typing the vault name"""),

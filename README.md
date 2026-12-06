@@ -442,6 +442,18 @@ file `<name>.db` in `~/.hatchlock/`; the first one is called `vault`.
   move it back.
 - **Command line:** `hatch vaults` lists them, and `--vault <name>` selects one
   for any command (`hatch list --vault work`).
+- **Restore a copy:** `hatch vaults restore <file> [<name>]` takes a vault file
+  (a backup, a file from `.trash`, a sync conflict copy) in as a new vault of
+  the folder. It copies the file, checks the copy and never overwrites a vault;
+  the file itself stays as it is. The copy opens with the master passphrase
+  (and key file) the vault had when the file was made.
+- **Sync conflict copies:** if the vault folder is synced (Dropbox, iCloud
+  Drive, OneDrive, Syncthing) and the vault changed on two computers at the
+  same time, the sync service may leave a copy such as
+  `vault (conflicted copy 2026-12-24).db`. Changes made in it are not in the
+  vault. *Manage vaults…* and `hatch vaults` list such files as "Possible sync
+  conflict copies"; Hatchlock never changes them. Restore one under a new name
+  to look at it, and delete it yourself when you no longer need it.
 
 ## Backup, new computer, export
 

@@ -619,6 +619,37 @@ final class VaultRepository {
         }
     }
 
+    /** A format of a vault file this version reads: 2, 3, 4 or 5 (0 is an empty database). */
+    static boolean isVaultVersion(int version) {
+        return version == 2 || version == 3 || version == DATA_KEY_VERSION || version == SCHEMA_VERSION;
+    }
+
+    /**
+     * Checks a copy before it is used: {@code PRAGMA integrity_check} is {@code ok} and its
+     * format is {@code expectedVersion}. Read-only connection.
+     *
+     * @throws VaultCorruptedException if not
+     */
+    void requireIntact(int expectedVersion) {
+        SQLiteConfig config = new SQLiteConfig();
+        config.setReadOnly(true);
+        try (Connection connection = new JDBC().connect(url, config.toProperties());
+             Statement statement = connection.createStatement()) {
+            try (ResultSet row = statement.executeQuery("PRAGMA integrity_check")) {
+                if (!row.next() || !"ok".equals(row.getString(1)) || row.next()) {
+                    throw new VaultCorruptedException("The integrity check of " + file + " failed", null);
+                }
+            }
+            try (ResultSet row = statement.executeQuery("PRAGMA user_version")) {
+                if (!row.next() || row.getInt(1) != expectedVersion) {
+                    throw new VaultCorruptedException("The copy " + file + " has another format", null);
+                }
+            }
+        } catch (SQLException e) {
+            throw new VaultCorruptedException("Cannot check " + file, e);
+        }
+    }
+
     private Connection connect() throws SQLException {
         Connection connection = new JDBC().connect(url, new Properties());
         try (Statement pragmas = connection.createStatement()) {
