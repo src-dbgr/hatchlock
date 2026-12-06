@@ -636,14 +636,21 @@ Lock files are empty and never deleted (section 9.4 above). A local file whose
 lock is free is stale (a crash) and ignored, even if the folder's lock is held,
 for example by a version up to 1.3 started afterwards. If only the local file
 cannot be written, the instance keeps the folder's locks (no second instance
-starts for the folder) and says that a second start will not find it.
+starts for the folder) and its local lock, and says that a second start will
+not find it. A second start for the folder then gets no answer and reports the
+folder in use; a live local lock without a file also holds back the fallback
+of starters for other folders (below) while it runs. Only if the local folder
+cannot be created or locked at all is there no local lock; then
+`.instance-p1.lock` is the only sign of the instance.
 
 A second start first looks for signs of an instance of this version: whether
 `.instance-p1.lock` is held, and every live `<id>.lock` in the local folder
 (the user's own, never synced). It does nothing unless the folder's lock is
 held. It then reads the local file of its own name if that is live, or else
 the live local file whose `folder=` line names the same folder
-(`Files.isSameFile`: another spelling of it). Only if neither exists, no live
+(the same real path, or else `Files.isSameFile`: another spelling of it; the
+path is compared first, since file ids are not stable on every network or FAT
+volume and asking a share can block). Only if neither exists, no live
 local instance could be this folder's (one without a file yet or any more, or
 without a `folder=` line that can be compared, could be), and
 `.instance-p1.lock` is free, does it read `<vault folder>/.instance`, the file
@@ -652,9 +659,14 @@ of versions up to 1.3, and only in its old two-line form (`port=…`,
 while an instance of this version holds the folder: in a synced folder it may
 have been planted, and on Windows the user's own sync client writes it with the
 user as owner. The lock file in the vault folder is only one sign, since a sync
-peer can delete it while it is held; the local folder decides. On Linux and
-macOS the old file is also read only from a vault folder that nobody else may
-write (as above), and after reading it the starter checks again that the
+peer can delete it while it is held; the local folder decides. The old file is
+also read only from a vault folder that nobody else may write, since a file can
+be replaced while it is read (on Windows the JDK opens it for reading with
+`FILE_SHARE_WRITE` and `FILE_SHARE_DELETE`): on Linux and macOS as above, on
+Windows no entry of the folder's DACL lets anyone but the user, SYSTEM and
+Administrators write in it. On Windows the read file is not compared with the
+path through its open handle; the folder rule and the file's own owner and ACL
+stand in for that. After reading it the starter checks again that the
 folder's lock is still held and that no instance of this version has appeared;
 otherwise it opens nothing. A new instance deletes a stale `.instance` when it takes the
 folder; if the folder is synced, the sync client deletes it on the other

@@ -594,6 +594,32 @@ class InstanceFileTest {
         assertFalse(VaultLock.isHeld(folder.resolve(InstanceFile.NEW_INSTANCE)));
     }
 
+    /**
+     * The local file cannot be written (here: a folder is in its way): the instance keeps its
+     * local lock without a file, so even with .instance-p1.lock deleted by a sync peer a starter
+     * never falls back to a planted file in the vault folder; it gets no answer.
+     */
+    @Test
+    void withoutItsLocalFileAnInstanceStillHoldsBackTheFallback() throws Exception {
+        Path folder = folder();
+        InstanceDirectory local = local();
+        Files.createDirectories(local.create().resolve(InstanceFile.id(folder) + ".instance").resolve("in-the-way"));
+        List<String> requests = new CopyOnWriteArrayList<>();
+        HttpServer planted = answering(PLANTED_TOKEN, "\"vault\"", requests);
+        try (InstanceFile instance = InstanceFile.publish(local, folder, 1234, "A".repeat(43))) {
+            assertTrue(instance.failure().isPresent(), "the file could not be written");
+            assertTrue(VaultLock.isHeld(local.path().resolve(InstanceFile.id(folder))), "the local lock stays held");
+            Files.delete(folder.resolve(".instance-p1.lock"));
+            writePrivate(folder.resolve(InstanceFile.NAME), "port=" + planted.getAddress().getPort() + "\ntoken="
+                    + PLANTED_TOKEN + "\n");
+            assertNotEquals(Status.RUNNING, InstanceFile.find(local, folder).status());
+            assertEquals(List.of(), requests, "the planted file is never used");
+        } finally {
+            planted.stop(0);
+        }
+        assertFalse(VaultLock.isHeld(local.path().resolve(InstanceFile.id(folder))), "released when it stops");
+    }
+
     @Test
     void leftoverTemporaryFilesOfACrashAreDeleted() throws Exception {
         Path folder = folder();

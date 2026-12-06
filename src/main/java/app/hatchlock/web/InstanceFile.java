@@ -222,9 +222,12 @@ public final class InstanceFile implements AutoCloseable {
                 Files.write(temporary, content, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING);
                 Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
             } catch (IOException e) {
-                // a live local lock without a file would hold back the fallback of every starter
-                localLock.close();
-                return new InstanceFile(null, null, null, folderLock, newInstanceLock, e);
+                // The local lock stays held without a file: a starter's scan cannot tell which
+                // folder it serves and never falls back to a vault folder's file of versions up to
+                // 1.3 while it runs (a sync peer may have deleted .instance-p1.lock). A second start
+                // for this folder gets no answer and reports the folder in use; a start for another
+                // folder with a 1.3 instance in it waits until this one stops.
+                return new InstanceFile(null, null, localLock, folderLock, newInstanceLock, e);
             } finally {
                 Files.deleteIfExists(temporary);
             }
@@ -425,6 +428,7 @@ public final class InstanceFile implements AutoCloseable {
     private static final Pattern ID = Pattern.compile("[0-9a-f]{64}");
 
     static Scan scan(PrivateFiles files, Path directory, String ownId, Path folder) throws IOException {
+        String realFolder = folder.toRealPath().toString();
         Optional<Path> match = Optional.empty();
         boolean unknown = false;
         try (DirectoryStream<Path> locks = Files.newDirectoryStream(directory, "*.lock")) {
@@ -442,7 +446,9 @@ public final class InstanceFile implements AutoCloseable {
                     continue;
                 }
                 try {
-                    if (Files.isSameFile(served.get(), folder)) {
+                    // the path first: file ids are not stable on every file system (SMB, FAT), and
+                    // asking a network share can block
+                    if (served.get().toString().equals(realFolder) || Files.isSameFile(served.get(), folder)) {
                         match = Optional.of(file);
                     }
                 } catch (IOException | SecurityException e) {

@@ -263,9 +263,18 @@ abstract class PrivateFiles {
             return true; // %LOCALAPPDATA% is in the user's profile
         }
 
+        /**
+         * The JDK opens a file for reading with FILE_SHARE_WRITE and FILE_SHARE_DELETE, so it can be
+         * replaced while it is read: refused if the folder's DACL lets anyone but the user, SYSTEM
+         * and Administrators write (add, delete or replace files) in it.
+         */
         @Override
         boolean isSafeVaultFolder(Path folder) {
-            return true; // the file's owner and ACL are checked, and Windows locks it while it is open
+            try {
+                return WindowsSecurity.onlyTrustedMayWrite(WindowsSecurity.read(folder), user);
+            } catch (IOException | RuntimeException e) {
+                return false;
+            }
         }
 
         @Override
