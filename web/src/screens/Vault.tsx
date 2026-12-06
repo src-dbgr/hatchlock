@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { Entry } from "../api/types";
 import { AppVersion } from "../components/AppVersion";
-import { Brand } from "../components/Brand";
+import { Brand, useOpenFavicon } from "../components/Brand";
 import { ConfirmDialog } from "../components/Dialog";
 import { CsvImportDialog } from "../components/CsvImportDialog";
 import { AddEntryDialog, ChangePasswordDialog, EditEntryDialog, ImportDialog, RotateDialog } from "../components/EntryDialogs";
@@ -30,6 +30,7 @@ type DialogState =
 
 export function Vault() {
   const { info, notify, handleError, lock, quit } = useApp();
+  useOpenFavicon();
   const [entries, setEntries] = useState<Entry[] | null>(null);
   const [query, setQuery] = useState("");
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -123,7 +124,7 @@ export function Vault() {
     <div className="vault-page">
       <header className="topbar">
         <div className="topbar-inner">
-          <Brand />
+          <Brand open />
           <div className="topbar-actions">
             <VaultSwitcher unlocked />
             <button type="button" className="button button-ghost" onClick={() => setDialog({ kind: "security" })}>
