@@ -28,6 +28,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -230,6 +231,21 @@ class Format6VectorsTest {
             assertEquals(v.get("unknownKeys").size(), state.unknownKeys().size());
             checked++;
         }
+        for (JsonNode v : all.get("state")) {
+            String rewritten = new String(VaultState.parse(v.get("json").asText().getBytes(UTF_8))
+                    .recoveryCodeDue(java.time.Instant.parse("2027-01-01T00:00:00Z")).encode(), UTF_8);
+            assertEquals(v.get("rewritten").asText(), rewritten);
+            assertTrue(rewritten.contains("\"zFuture\":{\"kept\":true}"), rewritten);
+            checked++;
+        }
+        for (JsonNode v : all.get("negative")) {
+            try (Secret key = Secret.wrap(unhex(v.get("key")))) {
+                assertThrows(RecordCipher.InvalidRecordException.class,
+                        () -> RecordCipher.open(key, v.get("aad").asText().getBytes(US_ASCII), unhex(v.get("record"))),
+                        v.get("what").asText());
+            }
+            checked++;
+        }
         for (JsonNode v : all.get("manifest")) {
             assertEquals(v.get("plaintext").asText(), hex(manifest(v)));
             byte[] sealed = seal(unhex(v.get("rk")), Manifest.AAD, manifest(v), unhex(v.get("nonce")));
@@ -357,6 +373,23 @@ class Format6VectorsTest {
 
         ObjectNode state = root.putArray("state").addObject().put("json", stateText);
         state.putArray("unknownKeys").add("zFuture");
+        // rewritten by this version (the recovery code due from another time): the unknown key stays byte for byte
+        state.put("rewrittenWith", "recoveryCodeDue 2027-01-01T00:00:00Z").put("rewritten", new String(VaultState
+                .parse(stateText.getBytes(UTF_8)).recoveryCodeDue(java.time.Instant.parse("2027-01-01T00:00:00Z")).encode(), UTF_8));
+
+        // negative vectors: the master slot's wrap with one byte of the parameters changed (the aad then
+        // names another hash) and with one byte of the record changed: both must fail the tag
+        ArrayNode negative = root.putArray("negative");
+        byte[] flippedParams = masterParams.clone();
+        flippedParams[1] ^= 1;
+        negative.addObject().put("what", "params byte 1 flipped: another aad").put("key", hex(masterKey(kek, null)))
+                .put("aad", new String(Slot.aad(SlotKind.MASTER, masterId, flippedParams), US_ASCII)).put("record", hex(wrapped));
+        byte[] flippedRecord = wrapped.clone();
+        flippedRecord[40] ^= 1;
+        negative.addObject().put("what", "ciphertext byte flipped").put("key", hex(masterKey(kek, null)))
+                .put("aad", masterAad).put("record", hex(flippedRecord));
+        negative.addObject().put("what", "the wrap under a key file it was not sealed with").put("key", hex(masterKey(kek, keyFileKey)))
+                .put("aad", masterAad).put("record", hex(wrapped));
 
         ObjectNode manifest = root.putArray("manifest").addObject();
         manifest.put("generation", 8).put("tokenSalt", hex(bytes("token salt", 32)));

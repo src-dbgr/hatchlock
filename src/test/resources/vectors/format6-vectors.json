@@ -168,7 +168,25 @@
   } ],
   "state" : [ {
     "json" : "{\"migratedFrom\":5,\"migratedAt\":\"2026-12-06T10:00:00Z\",\"recoveryCode\":{\"requiredSince\":\"2026-12-06T10:00:00Z\"},\"preUpdateBackups\":[{\"file\":\"/home/me/.hatchlock/backups/vault-before-format-6-g7-0a1b2c3d.db\",\"fromFormat\":5,\"created\":\"2026-12-06T10:00:00Z\"}],\"zFuture\":{\"kept\":true}}",
-    "unknownKeys" : [ "zFuture" ]
+    "unknownKeys" : [ "zFuture" ],
+    "rewrittenWith" : "recoveryCodeDue 2027-01-01T00:00:00Z",
+    "rewritten" : "{\"migratedFrom\":5,\"migratedAt\":\"2026-12-06T10:00:00Z\",\"recoveryCode\":{\"requiredSince\":\"2027-01-01T00:00:00Z\"},\"preUpdateBackups\":[{\"file\":\"/home/me/.hatchlock/backups/vault-before-format-6-g7-0a1b2c3d.db\",\"fromFormat\":5,\"created\":\"2026-12-06T10:00:00Z\"}],\"zFuture\":{\"kept\":true}}"
+  } ],
+  "negative" : [ {
+    "what" : "params byte 1 flipped: another aad",
+    "key" : "44bc2151af9d85762a5b381a1043a93b79802b86ae3afa5cef0281d255948a9e1c7206d6ffdfed99f0c900cdf191838dcd3a5ba0cbe67f975da50f441f33ec0f",
+    "aad" : "vault-slot/master/ffd809b261bc2468fd160c1fe8bed756/1e7a5276cf9b11ee0f3b45fad64028bb6945ffa1a5dda0c9c28bedca2a72e26121b7d33ccb8981e847c414065d0133de473a7f485157d5cb4487643925429732",
+    "record" : "01bcec95246b572a1b99f36b3937bf271572e21d4296caa2d3f105d8cea0c9ecb81c4a31e09397a07b0f3a48c9f3fced92db0a600a34899361cd745c9cef21fe251a3dbcc22e79b96b610473b8c404d72de4589e5f7362e641c65e6324cf0afff81c5191bad7dd8fb113bf4b501004feb04e19e3985b7ee73f6e1930fb7a9cb7cf61a775457f9dae42b8df2eadddd8d5dec02b3b5150169bc5c259e8fd003b469a"
+  }, {
+    "what" : "ciphertext byte flipped",
+    "key" : "44bc2151af9d85762a5b381a1043a93b79802b86ae3afa5cef0281d255948a9e1c7206d6ffdfed99f0c900cdf191838dcd3a5ba0cbe67f975da50f441f33ec0f",
+    "aad" : "vault-slot/master/ffd809b261bc2468fd160c1fe8bed756/a613ab043384d6a6c2a6a81b2ec14013e214ae434adccd2e18c261803eaf8380a374c9da5b35e486d1a7edf7704b4d19d6ba359510004f38695a382e593c1f5c",
+    "record" : "01bcec95246b572a1b99f36b3937bf271572e21d4296caa2d3f105d8cea0c9ecb81c4a31e09397a07a0f3a48c9f3fced92db0a600a34899361cd745c9cef21fe251a3dbcc22e79b96b610473b8c404d72de4589e5f7362e641c65e6324cf0afff81c5191bad7dd8fb113bf4b501004feb04e19e3985b7ee73f6e1930fb7a9cb7cf61a775457f9dae42b8df2eadddd8d5dec02b3b5150169bc5c259e8fd003b469a"
+  }, {
+    "what" : "the wrap under a key file it was not sealed with",
+    "key" : "69421154b04699ff2bbc6b2bd3d1819d851c50444777c3b994f33ea49c11f4292c452a695207b98d701addde64a2302eff5c710e27e36f68ee2d184e569aae6e",
+    "aad" : "vault-slot/master/ffd809b261bc2468fd160c1fe8bed756/a613ab043384d6a6c2a6a81b2ec14013e214ae434adccd2e18c261803eaf8380a374c9da5b35e486d1a7edf7704b4d19d6ba359510004f38695a382e593c1f5c",
+    "record" : "01bcec95246b572a1b99f36b3937bf271572e21d4296caa2d3f105d8cea0c9ecb81c4a31e09397a07b0f3a48c9f3fced92db0a600a34899361cd745c9cef21fe251a3dbcc22e79b96b610473b8c404d72de4589e5f7362e641c65e6324cf0afff81c5191bad7dd8fb113bf4b501004feb04e19e3985b7ee73f6e1930fb7a9cb7cf61a775457f9dae42b8df2eadddd8d5dec02b3b5150169bc5c259e8fd003b469a"
   } ],
   "manifest" : [ {
     "generation" : 8,

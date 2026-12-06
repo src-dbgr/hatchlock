@@ -151,6 +151,21 @@ def main():
         state = json.loads(v["json"])
         known = {"migratedFrom", "migratedAt", "recoveryCode", "preUpdateBackups", "rotation"}
         check(sorted(k for k in state if k not in known), sorted(v["unknownKeys"]), "state keys")
+        rewritten = json.loads(v["rewritten"])
+        for key in v["unknownKeys"]:
+            # the value survives the rewrite, and its JSON text byte for byte
+            check(rewritten[key], state[key], "unknown state value " + key)
+            text = json.dumps(state[key], separators=(",", ":"), ensure_ascii=False)
+            check('"{}":{}'.format(key, text) in v["rewritten"], True, "unknown state bytes " + key)
+        check(rewritten["recoveryCode"], {"requiredSince": "2027-01-01T00:00:00Z"}, "rewritten known key")
+    for v in vectors["negative"]:
+        record = bytes.fromhex(v["record"])
+        nonce, ciphertext, tag = record[1:33], record[33:-64], record[-64:]
+        k = hkdf_expand(bytes.fromhex(v["key"]), RECORD_LABEL + nonce, 128)
+        aad_bytes = v["aad"].encode("ascii")
+        expected = hmac.new(k[64:], bytes([1]) + struct.pack(">H", len(aad_bytes)) + aad_bytes + nonce + ciphertext,
+                            hashlib.sha512).digest()
+        check(hmac.compare_digest(expected, tag), False, "negative: " + v["what"])
     for v in vectors["manifest"]:
         plaintext = manifest(v)
         check(plaintext.hex(), v["plaintext"], "manifest")
