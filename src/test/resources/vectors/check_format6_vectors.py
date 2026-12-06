@@ -5,7 +5,9 @@ hmac, unicodedata, base64). Everything is checked except the Argon2id outputs th
 (Python has no Argon2id without a package; the Java test checks them, and Argon2id with the
 program's associated data is pinned by the token known-answer tests as well): the NFC input
 of Argon2id, slot parameter encodings, associated data, the slot keys of every kind, the key
-file id and text, the record key, the record encryption, the state record and the manifest.
+file id and text, the recovery code (Crockford base32 with its 19-bit checksum, the forms a user
+may type, typos and the group they are in, and SK_R from the Argon2id output), the record key,
+the record encryption, the state record and the manifest.
 
 Run from anywhere: python3 check_format6_vectors.py [path of format6-vectors.json]
 Exit code 0 if every vector matches; it prints the number of checked vectors.
@@ -88,6 +90,72 @@ def key_file_text(key):
     return "spmk1:" + base64.urlsafe_b64encode(body).decode().rstrip("=")
 
 
+CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+RECOVERY_PREFIX = "spmr1:"
+
+
+def recovery_check(secret):
+    """The first 19 bits of SHA-256("spmr1" || secret)."""
+    return int.from_bytes(hashlib.sha256(b"spmr1" + secret).digest()[:3], "big") >> 5
+
+
+def recovery_text(secret):
+    """spmr1: and Crockford base32 of secret || check (275 bits, most significant first), 11 groups of 5."""
+    bits = (int.from_bytes(secret, "big") << 19) | recovery_check(secret)
+    digits = "".join(CROCKFORD[(bits >> (5 * (54 - i))) & 31] for i in range(55))
+    return RECOVERY_PREFIX + "-".join(digits[i:i + 5] for i in range(0, 55, 5))
+
+
+class InvalidRecoveryCode(Exception):
+    def __init__(self, problem, group):
+        super().__init__(problem)
+        self.problem, self.group = problem, group
+
+
+def recovery_values(typed):
+    """The values of a typed code: optional prefix (any case), spaces and hyphens ignored, O = 0, I = L = 1."""
+    text = typed.strip()
+    if text.lower().startswith(RECOVERY_PREFIX):
+        text = text[len(RECOVERY_PREFIX):]
+    values = []
+    for c in text:
+        if c.isspace() or c == "-":
+            continue
+        upper = c.upper() if "a" <= c <= "z" else c
+        upper = {"O": "0", "I": "1", "L": "1"}.get(upper, upper)
+        if upper not in CROCKFORD:
+            group = len(values) // 5 + 1
+            raise InvalidRecoveryCode("CHARACTER", group if group <= 11 else None)
+        values.append(CROCKFORD.index(upper))
+    if len(values) != 55:
+        raise InvalidRecoveryCode("LENGTH", None)
+    return values
+
+
+def recovery_split(values):
+    bits = 0
+    for v in values:
+        bits = (bits << 5) | v
+    return (bits >> 19).to_bytes(32, "big"), bits & ((1 << 19) - 1)
+
+
+def recovery_parse(typed):
+    values = recovery_values(typed)
+    secret, check = recovery_split(values)
+    if recovery_check(secret) == check:
+        return secret
+    groups = set()
+    for position in range(55):
+        for value in range(32):
+            if value == values[position]:
+                continue
+            candidate = values[:position] + [value] + values[position + 1:]
+            s, c = recovery_split(candidate)
+            if recovery_check(s) == c:
+                groups.add(position // 5 + 1)
+    raise InvalidRecoveryCode("CHECKSUM", groups.pop() if len(groups) == 1 else None)
+
+
 def manifest(v):
     sha = lambda b: hashlib.sha512(b).digest()
     token_header = sha(bytes.fromhex(v["tokenSalt"]) + kdf_bytes(v["tokenKdf"]))
@@ -139,6 +207,24 @@ def main():
         check(hkdf_expand(prk, b"seed-perm-pw-mgr/v1/vault/slot/passkey", 64).hex(), v["sk"], "SK_P")
     for v in vectors["recoveryKey"]:
         check(hkdf_expand(bytes.fromhex(v["stretched"]), b"seed-perm-pw-mgr/v1/vault/slot/recovery", 64).hex(), v["sk"], "SK_R")
+    for v in vectors["recoveryCode"]:
+        secret = bytes.fromhex(v["secret"])
+        check(recovery_check(secret), v["check"], "recovery code check")
+        check(recovery_text(secret), v["text"], "recovery code text")
+        for typed in v["typed"]:
+            check(recovery_parse(typed).hex(), v["secret"], "typed recovery code " + typed)
+    for v in vectors["recoveryCodeInvalid"]:
+        try:
+            recovery_parse(v["typed"])
+            failure = None
+        except InvalidRecoveryCode as e:
+            failure = (e.problem, e.group)
+        check(failure, (v["problem"], v["group"]), "invalid recovery code " + v["typed"])
+    for v in vectors["recoverySlot"]:
+        check(recovery_parse(v["text"]).hex(), v["secret"], "recovery slot code")
+        check(params({"kind": 3, "fields": v}).hex(), v["params"], "recovery slot params")
+        check(hkdf_expand(bytes.fromhex(v["stretched"]), b"seed-perm-pw-mgr/v1/vault/slot/recovery", 64).hex(), v["sk"],
+              "SK_R of the recovery slot")
     for v in vectors["deviceKey"]:
         prk = hkdf_extract(bytes.fromhex(v["slotId"]), bytes.fromhex(v["deviceKey"]))
         check(hkdf_expand(prk, b"seed-perm-pw-mgr/v1/vault/slot/device", 64).hex(), v["sk"], "SK_D")

@@ -35,8 +35,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * Language-neutral known-answer vectors of everything vault format 6 adds
  * ({@code src/test/resources/vectors/format6-vectors.json}; docs/vault-format-6.md, section 16):
  * Argon2id with the program's associated data and NFC, slot parameter encodings, associated
- * data, the slot keys of every kind, the record key, the record encryption, the state record and
- * the manifest. This test recomputes every output from the inputs in the file; the file was
+ * data, the slot keys of every kind, the recovery code (text, checksum, typed forms with aliases,
+ * typos and the group they are in) and a whole recovery slot key from its code, the record key,
+ * the record encryption, the state record and the manifest. This test recomputes every output from the inputs in the file; the file was
  * written by {@link #write} and is recomputed independently (except Argon2id) by
  * {@code src/test/resources/vectors/check_format6_vectors.py}. A second implementation must
  * produce exactly these values.
@@ -60,6 +61,12 @@ class Format6VectorsTest {
         } catch (Exception e) {
             throw new IllegalStateException(e);
         }
+    }
+
+    private static byte[] filled(byte value) {
+        byte[] bytes = new byte[32];
+        java.util.Arrays.fill(bytes, value);
+        return bytes;
     }
 
     private static String hex(byte[] value) {
@@ -205,6 +212,42 @@ class Format6VectorsTest {
             }
             checked++;
         }
+        for (JsonNode v : all.get("recoveryCode")) {
+            byte[] secret = unhex(v.get("secret"));
+            assertEquals(v.get("check").asInt(), RecoveryCode.check(secret), v.toString());
+            try (RecoveryCode code = RecoveryCode.ofSecret(secret)) {
+                assertEquals(v.get("text").asText(), new String(code.text()));
+            }
+            for (JsonNode typed : v.get("typed")) {
+                try (RecoveryCode code = RecoveryCode.parse(typed.asText().toCharArray())) {
+                    assertArrayEquals(secret, code.secret(), typed.asText());
+                }
+            }
+            checked++;
+        }
+        for (JsonNode v : all.get("recoveryCodeInvalid")) {
+            InvalidRecoveryCodeException e = assertThrows(InvalidRecoveryCodeException.class,
+                    () -> RecoveryCode.parse(v.get("typed").asText().toCharArray()), v.toString());
+            assertEquals(v.get("problem").asText(), e.problem().name(), v.toString());
+            assertEquals(v.get("group").isNull() ? java.util.OptionalInt.empty() : java.util.OptionalInt.of(v.get("group").asInt()),
+                    e.group(), v.toString());
+            checked++;
+        }
+        for (JsonNode v : all.get("recoverySlot")) {
+            SlotParams.Recovery params = new SlotParams.Recovery(unhex(v.get("salt")), kdf(v), v.get("sequence").asLong());
+            assertEquals(v.get("params").asText(), hex(params.encode()));
+            try (RecoveryCode code = RecoveryCode.parse(v.get("text").asText().toCharArray())) {
+                assertArrayEquals(unhex(v.get("secret")), code.secret());
+            }
+            try (Secret input = Secret.wrap(unhex(v.get("secret")));
+                 Secret stretched = new Argon2idKdf().deriveKey(input, params.salt(), params.kdf())) {
+                assertEquals(v.get("stretched").asText(), hex(stretched.bytes()), "Argon2id of the 32 raw bytes");
+            }
+            try (Secret sk = SlotKeys.recovery(new Argon2idKdf(), unhex(v.get("secret")), params)) {
+                assertEquals(v.get("sk").asText(), hex(sk.bytes()));
+            }
+            checked++;
+        }
         for (JsonNode v : all.get("deviceKey")) {
             try (Secret sk = SlotKeys.device(unhex(v.get("slotId")), unhex(v.get("deviceKey")))) {
                 assertEquals(v.get("sk").asText(), hex(sk.bytes()));
@@ -252,7 +295,7 @@ class Format6VectorsTest {
             assertEquals(v.get("record").asText(), hex(sealed));
             checked++;
         }
-        assertTrue(checked >= 25, "every group has vectors: " + checked);
+        assertTrue(checked >= 35, "every group has vectors: " + checked);
     }
 
     // ------------------------------------------------------------------ write
@@ -320,6 +363,52 @@ class Format6VectorsTest {
         try (Secret stretched = Secret.wrap(bytes("argon2id of a recovery secret", 64)); Secret sk = SlotKeys.recovery(stretched)) {
             root.putArray("recoveryKey").addObject().put("stretched", hex(bytes("argon2id of a recovery secret", 64)))
                     .put("sk", hex(sk.bytes()));
+        }
+        // the recovery code (concept 3.3): secret, its 19-bit check, the canonical text, and typed forms
+        ArrayNode codes = root.putArray("recoveryCode");
+        byte[][] secrets = {bytes("recovery secret 1", 32), bytes("recovery secret 2", 32), new byte[32], filled((byte) 0xFF)};
+        for (byte[] secret : secrets) {
+            String text;
+            try (RecoveryCode code = RecoveryCode.ofSecret(secret)) {
+                text = new String(code.text());
+            }
+            String digits = text.substring(RecoveryCode.PREFIX.length()).replace("-", "");
+            ObjectNode v = codes.addObject().put("secret", hex(secret)).put("check", RecoveryCode.check(secret)).put("text", text);
+            ArrayNode typed = v.putArray("typed");
+            typed.add(text).add(digits).add(digits.toLowerCase()).add("SPMR1:" + text.substring(6).replace('-', ' '))
+                    .add(digits.replace('0', 'O').replace('1', 'I')).add(digits.replace('1', 'l').replace('0', 'o'));
+        }
+        ArrayNode invalid = root.putArray("recoveryCodeInvalid");
+        String first;
+        try (RecoveryCode code = RecoveryCode.ofSecret(secrets[0])) {
+            first = new String(code.characters());
+        }
+        invalid.addObject().put("typed", first.substring(1)).put("problem", "LENGTH").putNull("group");
+        invalid.addObject().put("typed", first.substring(0, 12) + "U" + first.substring(13)).put("problem", "CHARACTER").put("group", 3);
+        // single substitutions: the group of the typo (all candidates that pass lie in it)
+        for (int position : new int[] {0, 17, 54}) {
+            char[] typo = first.toCharArray();
+            typo[position] = RecoveryCode.ALPHABET.charAt((RecoveryCode.ALPHABET.indexOf(typo[position]) + 7) % 32);
+            ObjectNode v = invalid.addObject().put("typed", new String(typo)).put("problem", "CHECKSUM");
+            java.util.OptionalInt group = ((InvalidRecoveryCodeException) assertThrows(InvalidRecoveryCodeException.class,
+                    () -> RecoveryCode.parse(typo))).group();
+            if (group.isPresent()) {
+                v.put("group", group.getAsInt());
+            } else {
+                v.putNull("group");
+            }
+        }
+        // a recovery slot: SK_R from the secret through Argon2id (minimum parameters) and HKDF
+        byte[] recoverySalt = bytes("recovery salt", 32);
+        SlotParams.Recovery recoveryParams = new SlotParams.Recovery(recoverySalt, minimum, 1);
+        ObjectNode recoverySlot = root.putArray("recoverySlot").addObject().put("secret", hex(secrets[0]))
+                .put("text", codes.get(0).get("text").asText()).put("salt", hex(recoverySalt)).put("sequence", 1);
+        recoverySlot.setAll(kdfNode(minimum));
+        recoverySlot.put("params", hex(recoveryParams.encode()));
+        try (Secret input = Secret.wrap(secrets[0].clone());
+             Secret stretched = new Argon2idKdf().deriveKey(input, recoverySalt, minimum);
+             Secret sk = SlotKeys.recovery(stretched)) {
+            recoverySlot.put("stretched", hex(stretched.bytes())).put("sk", hex(sk.bytes()));
         }
         byte[] deviceSlot = bytes("slot id 4", 16);
         try (Secret sk = SlotKeys.device(deviceSlot, bytes("device key", 32))) {
