@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.4.0](https://github.com/src-dbgr/hatchlock/compare/v1.3.2...v1.4.0) (2026-12-06)
+
+
+### Features
+
+* show the lock open while the vault is unlocked ([#37](https://github.com/src-dbgr/hatchlock/issues/37)) ([b13aad3](https://github.com/src-dbgr/hatchlock/commit/b13aad382ca53e01fecce1948607ff460bd627e1))
+
+
+### Documentation
+
+* concept for key slots, passkey unlock, recovery and re-keying ([#36](https://github.com/src-dbgr/hatchlock/issues/36)) ([991c2d1](https://github.com/src-dbgr/hatchlock/commit/991c2d154443494364e634fe8ef92af038ab28fd))
+
 ## [1.3.2](https://github.com/src-dbgr/hatchlock/compare/v1.3.1...v1.3.2) (2026-12-06)
 
 
