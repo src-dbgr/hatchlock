@@ -26,6 +26,7 @@ import java.io.PrintStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Optional;
+import java.util.OptionalInt;
 
 public final class Main {
 
@@ -215,8 +216,9 @@ public final class Main {
      */
     private static int startWebApp(VaultDirectory.Location location, boolean vaultChosen, Path keyFile,
                                    boolean openBrowser) throws Exception {
-        if (handOffToRunningInstance(location, vaultChosen, openBrowser)) {
-            return 0;
+        OptionalInt handedOff = handOffToRunningInstance(location, vaultChosen, openBrowser);
+        if (handedOff.isPresent()) {
+            return handedOff.getAsInt();
         }
         SwitchableVault vault;
         try {
@@ -224,16 +226,17 @@ public final class Main {
         } catch (VaultInUseException e) {
             return vaultInUseAtStart(location, () -> awaitRunningInstance(location, vaultChosen, openBrowser), System.err);
         }
-        boolean ran;
+        OptionalInt ran;
         try (vault) {
             ran = runWeb(vault, keyFile, openBrowser);
         }
-        if (ran) {
-            return 0;
+        if (ran.isPresent()) {
+            return ran.getAsInt();
         }
         // Two starts raced and the other one won the folder: use it, as if it had run before.
-        if (awaitRunningInstance(location, vaultChosen, openBrowser)) {
-            return 0;
+        OptionalInt other = awaitRunningInstance(location, vaultChosen, openBrowser);
+        if (other.isPresent()) {
+            return other.getAsInt();
         }
         System.err.println("Hatchlock has just been started a second time for " + location.directory().path()
                 + ", but that instance does not answer. Use its window, or quit it and start again.");
@@ -243,8 +246,8 @@ public final class Main {
     /** Waits for a running instance to show up and hands off to it. */
     @FunctionalInterface
     interface HandOff {
-        /** @return true if it handed off */
-        boolean await() throws InterruptedException;
+        /** @return the exit code if this start is done (handed off, or told the user why not) */
+        OptionalInt await() throws InterruptedException;
     }
 
     /**
@@ -257,8 +260,9 @@ public final class Main {
      */
     static int vaultInUseAtStart(VaultDirectory.Location location, HandOff handOff, PrintStream err)
             throws InterruptedException {
-        if (handOff.await()) {
-            return 0;
+        OptionalInt handedOff = handOff.await();
+        if (handedOff.isPresent()) {
+            return handedOff.getAsInt();
         }
         err.println(vaultInUseMessage(location, true));
         return 1;
@@ -300,22 +304,42 @@ public final class Main {
      * If the browser app already runs for this vault folder, opens the browser there instead of
      * starting a second one (docs/API.md, "One instance per vault directory").
      *
-     * @return true if a running instance was found
+     * @return the exit code if this start is done: it handed off, or a running instance cannot
+     *         be used (newer, or its instance file is not trustworthy); empty to go on
      */
-    private static boolean handOffToRunningInstance(VaultDirectory.Location location, boolean vaultChosen,
-                                                    boolean openBrowser) {
-        Optional<InstanceFile.Running> running = InstanceFile.running(location.directory().path());
-        if (running.isEmpty()) {
-            return false;
+    private static OptionalInt handOffToRunningInstance(VaultDirectory.Location location, boolean vaultChosen,
+                                                        boolean openBrowser) {
+        InstanceFile.Lookup found = InstanceFile.find(location.directory().path());
+        Optional<String> refusal = handOffRefusal(found.status());
+        if (refusal.isPresent()) {
+            System.err.println(refusal.get());
+            return OptionalInt.of(1);
         }
+        if (found.status() != InstanceFile.Status.RUNNING) {
+            return OptionalInt.empty();
+        }
+        InstanceFile.Running running = found.running();
         System.out.println("Hatchlock is already running for " + location.directory().path() + ".");
-        handOffNote(running.get().vaultName(), location, vaultChosen).ifPresent(System.out::println);
-        if (openBrowser && BrowserLauncher.openAndWait(running.get().url())) {
+        if (running.older()) {
+            System.out.println("It is an older version (1.3 or earlier); quit it and start again to use this one.");
+        }
+        handOffNote(running.vaultName(), location, vaultChosen).ifPresent(System.out::println);
+        if (openBrowser && BrowserLauncher.openAndWait(running.url())) {
             System.out.println("Opened it in your browser.");
         } else {
-            printAddress(running.get().url());
+            printAddress(running.url());
         }
-        return true;
+        return OptionalInt.of(0);
+    }
+
+    /** Why a running instance is not used, for the statuses that end this start without a hand-off. */
+    static Optional<String> handOffRefusal(InstanceFile.Status status) {
+        return switch (status) {
+            case NEWER -> Optional.of("A newer Hatchlock is running; update this one or quit the running one.");
+            case UNTRUSTED -> Optional.of("Hatchlock is running but cannot be reached safely: its instance file,"
+                    + " or the folder that holds it, is not private to you. Quit it and start again.");
+            default -> Optional.empty();
+        };
     }
 
     /**
@@ -338,32 +362,36 @@ public final class Main {
      * The second start of a race that lost the vault or the folder to the other one: waits
      * briefly for it to publish its instance file, then hands off to it.
      *
-     * @return false if it never showed up
+     * @return the exit code if this start is done; empty if it never showed up
      */
-    private static boolean awaitRunningInstance(VaultDirectory.Location location, boolean vaultChosen,
-                                                boolean openBrowser) throws InterruptedException {
+    private static OptionalInt awaitRunningInstance(VaultDirectory.Location location, boolean vaultChosen,
+                                                    boolean openBrowser) throws InterruptedException {
         for (int attempt = 0; attempt < 10; attempt++) {
-            if (handOffToRunningInstance(location, vaultChosen, openBrowser)) {
-                return true;
+            OptionalInt handedOff = handOffToRunningInstance(location, vaultChosen, openBrowser);
+            if (handedOff.isPresent()) {
+                return handedOff;
             }
             Thread.sleep(200);
         }
-        return false;
+        return OptionalInt.empty();
     }
 
     /**
      * Runs the web app until it stops.
      *
-     * @return false if another start for the same vault folder won the race: nothing ran, the
-     *         server has been stopped again and the caller hands off to the other one
+     * @return the exit code; empty if another start for the same vault folder won the race:
+     *         nothing ran, the server has been stopped again and the caller hands off to the other one
      */
-    private static boolean runWeb(SwitchableVault vault, Path keyFile, boolean openBrowser) throws Exception {
+    private static OptionalInt runWeb(SwitchableVault vault, Path keyFile, boolean openBrowser) throws Exception {
         try (WebServer server = WebServer.start(vault, Randomness.drbg(), WebServer.DEFAULT_IDLE_LOCK_SECONDS, keyFile)) {
             InstanceFile published;
             try {
                 published = publish(vault.directory().path(), server);
             } catch (InstanceFile.AlreadyRunningException e) {
-                return false;
+                return OptionalInt.empty();
+            } catch (InstanceFile.NotPrivateException e) {
+                System.err.println(e.getMessage());
+                return OptionalInt.of(1);
             }
             try (InstanceFile instance = published) {
                 Runtime.getRuntime().addShutdownHook(new Thread(() -> {
@@ -382,7 +410,7 @@ public final class Main {
                 server.awaitStop();
             }
         }
-        return true;
+        return OptionalInt.of(0);
     }
 
     /**
@@ -390,14 +418,17 @@ public final class Main {
      *
      * @throws InstanceFile.AlreadyRunningException if another instance runs for the folder: this
      *         one must not run as well
+     * @throws InstanceFile.NotPrivateException if the local instance folder is a link or someone
+     *         else's: web mode does not start
      */
-    static InstanceFile publish(Path directory, WebServer server) throws InstanceFile.AlreadyRunningException {
+    static InstanceFile publish(Path directory, WebServer server)
+            throws InstanceFile.AlreadyRunningException, InstanceFile.NotPrivateException {
         try {
             return InstanceFile.publish(directory, server);
-        } catch (InstanceFile.AlreadyRunningException e) {
+        } catch (InstanceFile.AlreadyRunningException | InstanceFile.NotPrivateException e) {
             throw e;
         } catch (IOException e) {
-            System.err.println("Note: cannot write " + directory.resolve(InstanceFile.NAME) + " (" + e.getClass().getSimpleName()
+            System.err.println("Note: cannot write the instance file for " + directory + " (" + e.getClass().getSimpleName()
                     + "). Starting the app again will not find this one; use this window instead.");
             return null;
         }

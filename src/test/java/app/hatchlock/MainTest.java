@@ -127,13 +127,29 @@ class MainTest {
         var err = new java.io.ByteArrayOutputStream();
         var errors = new java.io.PrintStream(err, true, java.nio.charset.StandardCharsets.UTF_8);
         int[] attempts = {0};
-        assertEquals(0, Main.vaultInUseAtStart(location, () -> ++attempts[0] > 0, errors));
+        assertEquals(0, Main.vaultInUseAtStart(location, () -> {
+            attempts[0]++;
+            return java.util.OptionalInt.of(0);
+        }, errors));
         assertEquals(1, attempts[0], "it looked for the running instance");
         assertEquals("", err.toString(java.nio.charset.StandardCharsets.UTF_8), "handed off: no complaint");
 
-        assertEquals(1, Main.vaultInUseAtStart(location, () -> false, errors));
+        assertEquals(1, Main.vaultInUseAtStart(location, java.util.OptionalInt::empty, errors));
         assertEquals("The vault \"vault\" is open in another instance (the browser app or a hatch command). Quit it first.",
                 err.toString(java.nio.charset.StandardCharsets.UTF_8).strip());
+    }
+
+    /** A running instance that this start cannot use ends the start with a plain reason; nothing is opened. */
+    @Test
+    void aNewerOrUntrustedInstanceIsExplained() {
+        assertEquals(java.util.Optional.of("A newer Hatchlock is running; update this one or quit the running one."),
+                Main.handOffRefusal(app.hatchlock.web.InstanceFile.Status.NEWER));
+        assertTrue(Main.handOffRefusal(app.hatchlock.web.InstanceFile.Status.UNTRUSTED).orElseThrow()
+                .startsWith("Hatchlock is running but cannot be reached safely"));
+        for (var status : java.util.List.of(app.hatchlock.web.InstanceFile.Status.NONE, app.hatchlock.web.InstanceFile.Status.RUNNING,
+                app.hatchlock.web.InstanceFile.Status.NO_ANSWER)) {
+            assertTrue(Main.handOffRefusal(status).isEmpty(), status.toString());
+        }
     }
 
     @Test
