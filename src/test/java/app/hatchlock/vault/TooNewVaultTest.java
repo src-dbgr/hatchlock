@@ -75,8 +75,11 @@ class TooNewVaultTest {
              var statement = connection.createStatement()) {
             statement.execute("PRAGMA cache_size = 1"); // changed pages go to the file before the commit
             statement.execute("BEGIN IMMEDIATE");
-            for (int i = 0; i < 50; i++) {
-                statement.execute("INSERT INTO entries VALUES ('" + UUID.randomUUID() + "', randomblob(4000))");
+            try (var insert = connection.prepareStatement("INSERT INTO entries VALUES (?, randomblob(4000))")) {
+                for (int i = 0; i < 50; i++) {
+                    insert.setString(1, UUID.randomUUID().toString());
+                    insert.executeUpdate();
+                }
             }
             // the state a crash leaves: the database with uncommitted pages, and the journal
             Files.copy(source, folder.resolve("vault.db"));
