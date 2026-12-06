@@ -65,7 +65,9 @@ jobs:
       )
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      # write: a draft release is visible only with write access (releases are drafts until
+      # the upload job publishes them); this job only reads it and runs no third-party action
+      contents: write
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
     steps:
