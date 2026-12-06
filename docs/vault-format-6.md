@@ -191,7 +191,9 @@ For example the secret `0x00…00` (32 zero bytes) has a check of its own and it
 
 1. Leading white space is ignored; then a prefix `spmr1:` in any case is removed if present. The
    prefix needs its colon; without it the letters count as characters of the code.
-2. White space and `-` are ignored anywhere.
+2. White space and `-` are ignored anywhere. White space is exactly U+0020 (space), U+0009 (tab),
+   U+000A and U+000D (line breaks); any other space character (a no-break space, U+00A0, for
+   example) is an invalid character under rule 3, so that every reader accepts the same codes.
 3. Letters are read in either case. `O` counts as `0`, `I` and `L` as `1` (Crockford's
    aliases). Any other character outside the alphabet, `U` included, is invalid; the group of the
    first such character is reported (the position among the characters read so far, divided by

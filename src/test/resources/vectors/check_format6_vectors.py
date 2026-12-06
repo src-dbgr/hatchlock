@@ -92,6 +92,8 @@ def key_file_text(key):
 
 CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 RECOVERY_PREFIX = "spmr1:"
+# the only white space a typed code may contain (docs/vault-format-6.md, 4.4.1); a no-break space is invalid
+SEPARATORS = " \t\n\r"
 
 
 def recovery_check(secret):
@@ -114,12 +116,12 @@ class InvalidRecoveryCode(Exception):
 
 def recovery_values(typed):
     """The values of a typed code: optional prefix (any case), spaces and hyphens ignored, O = 0, I = L = 1."""
-    text = typed.strip()
+    text = typed.lstrip(SEPARATORS)
     if text.lower().startswith(RECOVERY_PREFIX):
         text = text[len(RECOVERY_PREFIX):]
     values = []
     for c in text:
-        if c.isspace() or c == "-":
+        if c in SEPARATORS or c == "-":
             continue
         upper = c.upper() if "a" <= c <= "z" else c
         upper = {"O": "0", "I": "1", "L": "1"}.get(upper, upper)

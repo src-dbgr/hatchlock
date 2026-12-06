@@ -253,7 +253,7 @@ public final class RecoveryCode implements AutoCloseable {
     /** The characters after an optional prefix "spmr1:" (any case, surrounding white space ignored). */
     private static char[] withoutPrefix(char[] typed) {
         int start = 0;
-        while (start < typed.length && Character.isWhitespace(typed[start])) {
+        while (start < typed.length && isSeparator(typed[start])) {
             start++;
         }
         if (typed.length - start >= PREFIX.length()) {
@@ -277,7 +277,7 @@ public final class RecoveryCode implements AutoCloseable {
         int count = 0;
         try {
             for (char c : chars) {
-                if (Character.isWhitespace(c) || c == '-') {
+                if (isSeparator(c) || c == '-') {
                     continue;
                 }
                 int value = valueOf(c);
@@ -296,6 +296,15 @@ public final class RecoveryCode implements AutoCloseable {
         } finally {
             Arrays.fill(values, 0);
         }
+    }
+
+    /**
+     * White space a typed code may contain anywhere: exactly ASCII space, tab, line feed and carriage
+     * return (docs/vault-format-6.md, 4.4.1). Any other space, such as a no-break space, is an invalid
+     * character, so that every implementation reads the same codes.
+     */
+    static boolean isSeparator(char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\r';
     }
 
     /** The value of a typed character (Crockford, with aliases), or -1. */

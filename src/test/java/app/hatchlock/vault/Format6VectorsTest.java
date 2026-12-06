@@ -376,7 +376,8 @@ class Format6VectorsTest {
             ObjectNode v = codes.addObject().put("secret", hex(secret)).put("check", RecoveryCode.check(secret)).put("text", text);
             ArrayNode typed = v.putArray("typed");
             typed.add(text).add(digits).add(digits.toLowerCase()).add("SPMR1:" + text.substring(6).replace('-', ' '))
-                    .add(digits.replace('0', 'O').replace('1', 'I')).add(digits.replace('1', 'l').replace('0', 'o'));
+                    .add(digits.replace('0', 'O').replace('1', 'I')).add(digits.replace('1', 'l').replace('0', 'o'))
+                    .add("\t" + text.substring(6).replace("-", "\r\n") + "\n"); // tab, CR and LF are the only white space
         }
         ArrayNode invalid = root.putArray("recoveryCodeInvalid");
         String first;
@@ -385,6 +386,8 @@ class Format6VectorsTest {
         }
         invalid.addObject().put("typed", first.substring(1)).put("problem", "LENGTH").putNull("group");
         invalid.addObject().put("typed", first.substring(0, 12) + "U" + first.substring(13)).put("problem", "CHARACTER").put("group", 3);
+        // a no-break space is not white space in a recovery code (only space, tab, CR, LF): every reader refuses it
+        invalid.addObject().put("typed", first.substring(0, 5) + "\u00A0" + first.substring(5)).put("problem", "CHARACTER").put("group", 2);
         // single substitutions: the group of the typo (all candidates that pass lie in it)
         for (int position : new int[] {0, 17, 54}) {
             char[] typo = first.toCharArray();

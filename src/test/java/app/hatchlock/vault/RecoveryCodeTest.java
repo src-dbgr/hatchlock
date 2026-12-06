@@ -66,6 +66,23 @@ class RecoveryCodeTest {
     }
 
     @Test
+    void whiteSpaceIsExactlySpaceTabAndLineBreaks() {
+        byte[] secret = Format6VectorsTest.bytes("recovery secret 1", 32);
+        String canonical;
+        try (RecoveryCode code = RecoveryCode.ofSecret(secret)) {
+            canonical = text(code);
+        }
+        String groups = canonical.substring(6);
+        assertArrayEquals(secret, secretOf("\t \r\n" + groups.replace("-", "\r\n\t ") + "\n"));
+        for (char other : new char[] {' ', ' ', ' ', ' ', '\u000B', '\u000C', '　'}) {
+            InvalidRecoveryCodeException e = assertThrows(InvalidRecoveryCodeException.class,
+                    () -> RecoveryCode.parse((groups.substring(0, 5) + other + groups.substring(5)).toCharArray()), "U+" + (int) other);
+            assertEquals(InvalidRecoveryCodeException.Problem.CHARACTER, e.problem());
+            assertEquals(OptionalInt.of(2), e.group());
+        }
+    }
+
+    @Test
     void refusesUOtherCharactersAndWrongLengthsBeforeAnyKeyDerivation() {
         byte[] secret = Format6VectorsTest.bytes("recovery secret 1", 32);
         String digits;
