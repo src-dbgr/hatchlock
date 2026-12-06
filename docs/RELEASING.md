@@ -65,6 +65,11 @@ the job that attests, `contents` to the job that uploads the files and publishes
    maintainers right away; installers, jar, `SHA256SUMS.txt` and attestations appear on
    it as the packaging, attest and upload jobs finish, and the last step publishes it
    (about 15 to 20 minutes in all).
+6. **Add the release's fixtures** in a `test:` pull request:
+   `src/test/resources/fixtures/released/make-released-fixtures.sh <work folder> X.Y.Z`
+   (see the README there), and add the version to `ReleasedFixturesTest.RELEASES`.
+   The build fails at the next release otherwise (`ReleasedFixturesTest` checks that the
+   newest release before the current version has its fixtures).
 
 Between releases `pom.xml` keeps the version of the last release; there are no
 `-SNAPSHOT` versions any more. The workflow checks that the tag is exactly `v` + the pom
@@ -118,9 +123,11 @@ users see the previous release as the latest one, with its files. If packaging f
 draft stays a draft: package it again as described above, which publishes it at the end.
 Do not publish a draft by hand before its files are there.
 
-A pre-release (a version with a suffix) is published as a pre-release, as before. A draft
-cannot be the *latest* release; publishing a normal release makes GitHub mark it as the
-latest one.
+A pre-release (a version with a suffix) is published as a pre-release, as before, and is
+never marked *latest*. A normal release is marked *latest* only if its version is above
+every published release; a draft of an older version published later (for example
+`v1.5.0` packaged again after `v1.5.1` is out) is published without taking that mark, so
+the *latest release* link of the README and the app always points to the newest version.
 
 ### Repository settings this relies on
 

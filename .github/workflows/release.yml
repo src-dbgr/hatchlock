@@ -201,8 +201,9 @@ jobs:
           GH_REPO: ${{ github.repository }}
         # Only after every file is on the release: each one must be there (the attested files
         # and SHA256SUMS.txt), compared by name with what this run built. A release that is
-        # already published (a repeated run for an older release) is left as it is, so this
-        # never changes which release is the latest.
+        # already published (a repeated run) is left as it is. A draft becomes the latest
+        # release only if its version is above every published release (a draft of v1.5.0
+        # published after v1.5.1 must not replace it as latest); pre-releases never do.
         run: |
           expected="$(cd dist && ls -1 | sort)"
           present="$(gh release view "${RELEASE_TAG}" --json assets --jq '.assets[].name' | sort)"
@@ -212,8 +213,18 @@ jobs:
             exit 1
           fi
           if [ "$(gh release view "${RELEASE_TAG}" --json isDraft --jq .isDraft)" = "true" ]; then
-            gh release edit "${RELEASE_TAG}" --draft=false
-            echo "Published ${RELEASE_TAG}."
+            latest=false
+            stable='^v[0-9]+\.[0-9]+\.[0-9]+$'
+            if [[ "${RELEASE_TAG}" =~ ${stable} ]]; then
+              highest="$( { gh release list --exclude-drafts --exclude-pre-releases --limit 1000 \
+                  --json tagName --jq '.[].tagName'; echo "${RELEASE_TAG}"; } \
+                | grep -E "${stable}" | sort -V | tail -n 1)"
+              if [ "${highest}" = "${RELEASE_TAG}" ]; then
+                latest=true
+              fi
+            fi
+            gh release edit "${RELEASE_TAG}" --draft=false --latest="${latest}"
+            echo "Published ${RELEASE_TAG} (latest: ${latest})."
           else
             echo "${RELEASE_TAG} was published already; left as it is."
           fi
