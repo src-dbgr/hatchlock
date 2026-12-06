@@ -65,29 +65,41 @@ Java 25; releases 1.0.0, 1.4.0, 1.5.0 and this build, 96 runs):
 
 ## `released/<version>/`: vaults made by each released version
 
-One folder per release from 1.0.0 to 1.5.0, made by that release's own jar
+One folder per release from 1.0.0 on, made by that release's own jar
 (`hatchlock-<version>.jar` from the GitHub release; it must be listed in the release's
 `SHA256SUMS.txt` with the right checksum and carry the release workflow's build
 provenance attestation, `gh attestation verify --signer-workflow …/release.yml`) through `hatch` with the input piped in (the path without a console), by
 `released/make-released-fixtures.sh`:
 
 ```sh
-src/test/resources/fixtures/released/make-released-fixtures.sh /tmp/hatchlock-fixtures 1.0.0 1.5.0
+src/test/resources/fixtures/released/make-released-fixtures.sh /tmp/hatchlock-fixtures 1.0.0 1.5.0 2.0.0
 ```
 
 The script runs each jar with `user.home` set to a fresh folder below the work folder and
 gives every vault with `--vault`, so it never touches a real home folder or vault. Master
 passphrase of every vault: `fixture master passphrase`.
 
+From 2.0 on a vault has a mandatory recovery code, and `hatch init` without a terminal refuses
+unless it is given `--print-recovery-code`, which prints the code alone on standard output
+(everything else goes to standard error). For these versions the script runs `hatch init
+--print-recovery-code` and keeps the code as `vault.recovery` and `keyed.recovery`. Like the
+master passphrase and the key file, these recovery codes are published test secrets of throwaway
+vaults. The entries and `expected.tsv` are the same as for 1.x.
+
 | File | Content |
 |---|---|
 | `vault.db` | `github.com` (generated, rotated once: one previous password), `bank.example` (generated, 20 characters, lower case, upper case, digits), `library.example` (saved password, replaced once: one previous saved password), `imported.example` (the token of `keyed.db`'s entry, imported: another salt, so its key is derived into the keyring with the master passphrase) |
 | `keyed.db` | with the key file `keyed.key`: `mail.example` (generated) |
 | `expected.tsv` | what the jar itself showed afterwards (`hatch get --show`, `--previous 1`, the tokens printed by `hatch add`): vault, site, `password` / `previous1` / `token`, base64 of the UTF-8 value |
+| `vault.recovery`, `keyed.recovery` | 2.0 and later only: the recovery code of each vault, as `hatch init --print-recovery-code` printed it |
 
-All of these releases write vault format 5. `ReleasedFixturesTest` opens the vaults with
-the current code (real Argon2id, the 1 GiB the vaults were made with), which updates them to
-format 6 after a verified backup, and compares every value: in every build those of 1.0.0, the last release of each minor version and the
+The releases 1.x write vault format 5, 2.0 and later format 6. `ReleasedFixturesTest` opens
+the vaults with the current code (real Argon2id, the 1 GiB the vaults were made with) and
+compares every value. Format 5 vaults are updated to format 6 after a verified backup; those of
+the newest 1.x release (1.5.0) also get their recovery code in the mandatory step and are opened
+again after the update. Format 6 vaults open without an update, must have their master and
+recovery slot and no recovery code due, and the stored recovery code must open the recover flow
+(which the test then abandons, so nothing is written). In every build the test opens those of 1.0.0, the last release of each minor version and the
 newest one; with `-Dhatchlock.allFixtures=true` those of every release. It also fails if
 the newest release in `CHANGELOG.md` before the current version has no folder here. A new release gets its folder by running the script for its version and adding the
 version to `ReleasedFixturesTest.RELEASES`.

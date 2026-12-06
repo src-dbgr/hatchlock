@@ -20,6 +20,9 @@
 #             once: one previous saved password), imported.example (the token of keyed.db's
 #             entry, imported: another salt, so its key is derived into the keyring)
 # expected.tsv: <vault> <TAB> <site> <TAB> password|previous1|token <TAB> base64(UTF-8 value)
+# From 2.0 on (vault format 6, a recovery code is mandatory), hatch init without a terminal needs
+# --print-recovery-code, which prints the code alone on standard output: it is kept as
+# vault.recovery and keyed.recovery (published test secrets, like the master passphrase).
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -65,11 +68,23 @@ for version in "$@"; do
   keyed=(--vault "$out/keyed.db" --keyfile "$out/keyed.key")
   plain=(--vault "$out/vault.db")
 
+  # init: up to 1.x without more; from 2.0 on with the recovery code, kept as <vault>.recovery
+  init() { # vault-name options...
+    local name="$1"
+    shift
+    if [ "${version%%.*}" -ge 2 ]; then
+      printf '%s\n%s\n' "$master" "$master" | hatch init --print-recovery-code "$@" > "$out/$name.recovery"
+      [ -s "$out/$name.recovery" ] || { echo "no recovery code for $name" >&2; exit 1; }
+    else
+      printf '%s\n%s\n' "$master" "$master" | hatch init "$@" > /dev/null
+    fi
+  }
+
   hatch keyfile new "$out/keyed.key" > /dev/null
-  printf '%s\n%s\n' "$master" "$master" | hatch init "${keyed[@]}" > /dev/null
+  init keyed "${keyed[@]}"
   token="$(printf '%s\n' "$master" | hatch add mail.example --user me "${keyed[@]}" | value 'Token')"
 
-  printf '%s\n%s\n' "$master" "$master" | hatch init "${plain[@]}" > /dev/null
+  init vault "${plain[@]}"
   printf '%s\n' "$master" | hatch add github.com --user octo "${plain[@]}" > /dev/null
   printf '%s\n' "$master" | hatch rotate github --yes "${plain[@]}" > /dev/null
   printf '%s\n' "$master" | hatch add bank.example --user jane --length 20 --classes lud "${plain[@]}" > /dev/null
