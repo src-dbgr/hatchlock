@@ -217,7 +217,7 @@ class RecoveryCodeCliTest {
         ScriptedTerminal regenerated = ok(true, "recovery-code new", MASTER, GROUP, GROUP);
         String next = regenerated.recoveryCode();
         assertNotEquals(code, next);
-        assertTrue(regenerated.output.stream().anyMatch(line -> line.startsWith("Recovery code 2 saved.")), regenerated.output.toString());
+        assertTrue(regenerated.output.stream().anyMatch(line -> line.startsWith("Recovery code 2 is set up")), regenerated.output.toString());
         assertTrue(ok(false, "recovery-code", MASTER).output.getFirst().contains("has recovery code 2"));
         assertEquals(VaultCli.FAILED, run(true, new ScriptedTerminal(code), "recover"), "the old code is replaced");
         ok(true, "recover", next, NEW_MASTER, NEW_MASTER, GROUP, GROUP);
@@ -256,7 +256,7 @@ class RecoveryCodeCliTest {
         assertTrue(status.output.getFirst().contains("has no recovery code yet"), status.output.toString());
         ScriptedTerminal created = ok(true, "recovery-code new", MASTER, GROUP, GROUP);
         assertTrue(created.prompts.stream().noneMatch(p -> p.startsWith("Create it now?")), created.prompts.toString());
-        assertTrue(created.output.stream().anyMatch(line -> line.startsWith("Recovery code 1 saved.")), created.output.toString());
+        assertTrue(created.output.stream().anyMatch(line -> line.startsWith("Recovery code 1 is set up")), created.output.toString());
     }
 
     @Test

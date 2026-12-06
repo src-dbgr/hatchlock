@@ -53,7 +53,7 @@ public final class Commands {
             vaultCommand("recover", Set.of(), """
                     hatch recover [--keyfile <file>]
                       Forgot the master passphrase: type the recovery code, choose a new master
-                      passphrase, and confirm the new recovery code you get. Both are saved together
+                      passphrase, and confirm the new recovery code you get. Both take effect together
                       at the end; until then nothing changes and the old code stays valid. No password
                       changes. With a key file vault, give the key file to keep it."""),
             vaultCommand("recovery-code", Set.of("--trash-backups"), """

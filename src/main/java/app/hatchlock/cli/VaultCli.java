@@ -580,8 +580,8 @@ public final class VaultCli {
             terminal.info("Saving the recovery code ...");
             vault.commitRecoveryCode(confirmation);
         });
-        terminal.info("Recovery code " + offer.sequence() + " saved. Keep the sheet; a code of an earlier number no longer"
-                + " opens this vault file.");
+        terminal.info("Recovery code " + offer.sequence() + " is set up and now opens this vault. Hatchlock keeps no copy of"
+                + " it: keep the sheet; a code of an earlier number no longer opens this vault file.");
     }
 
     /**

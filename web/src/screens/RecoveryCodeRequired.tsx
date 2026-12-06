@@ -92,7 +92,7 @@ export function RecoveryCodeRequired({ onDone, onCancelled }: { onDone: () => vo
   const commit = async (groups: [string, string]) => {
     await api.commitRecoveryCode(groups);
     setOffer(null);
-    notify("Recovery code saved. Keep the sheet somewhere safe and offline.", "success");
+    notify("Your recovery code is set up and now opens this vault. Hatchlock keeps no copy of it: your sheet is the only one, so keep it somewhere safe and offline.", "success");
     onDone();
   };
 

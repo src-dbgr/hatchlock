@@ -196,9 +196,9 @@ export function SecurityDialog({ onClose }: { onClose: () => void }) {
     await api.commitRecoveryCode(groups);
     setOffer(null);
     await refreshInfo();
-    notify(`Recovery code ${sequence} saved. Your previous recovery code no longer opens this vault.`, "success");
+    notify(`Recovery code ${sequence} is set up and now opens this vault; your previous code no longer does. Hatchlock keeps no copy: keep the new sheet safe and destroy the old one.`, "success");
     setChangedNote(
-      `Recovery code ${sequence} is saved. Copies of the vault made before still open with the master passphrase of their time (and, if they were made after the vault had a recovery code, with the previous recovery code).`,
+      `Recovery code ${sequence} is set up. Copies of the vault made before still open with the master passphrase of their time (and, if they were made after the vault had a recovery code, with the previous recovery code).`,
     );
     await finish();
   };

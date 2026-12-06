@@ -92,7 +92,7 @@ describe("recovery code: the mandatory step", () => {
     const code = await confirmRecoveryCode(user);
     await waitForVault();
     expect(mock.server.dir.current.currentRecoveryCode()).toBe(code);
-    expect(toasts()).toContain("Recovery code saved. Keep the sheet somewhere safe and offline.");
+    expect(toasts()).toContain("Your recovery code is set up and now opens this vault. Hatchlock keeps no copy of it: your sheet is the only one, so keep it somewhere safe and offline.");
     expect(mock.callsTo("POST", "/api/slots/recovery/new")[0]!.body).toHaveLength(0); // no re-entry
   });
 
@@ -307,7 +307,7 @@ describe("recovery code: the Security dialog", () => {
     expect(reEntry).toEqual(["\u0001", "", SAMPLE_MASTER]);
     expect(mock.server.dir.current.currentRecoveryCode()).toBe(old); // not until confirmed
     const next = await confirmRecoveryCode(user);
-    await waitFor(() => expect(toasts()).toContain("Recovery code 2 saved. Your previous recovery code no longer opens this vault."));
+    await waitFor(() => expect(toasts()).toContain("Recovery code 2 is set up and now opens this vault; your previous code no longer does. Hatchlock keeps no copy: keep the new sheet safe and destroy the old one."));
     expect(mock.server.dir.current.currentRecoveryCode()).toBe(next);
   });
 
