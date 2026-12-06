@@ -5,7 +5,13 @@ applied; findings of two rounds of adversarial review of the localhost move
 and of the review of updates and migration folded in).
 Phase 0 (lock on wake, the 5-minute idle lock and the instance file in a
 private local folder) shipped in Hatchlock 1.3.2; DESIGN.md describes it as
-built. Everything else here is not implemented yet. Section numbers of the form "DESIGN 9.1" refer to
+built. Phase U, the compatibility release, is implemented for the next minor
+release after 1.4.0 (version 1.5; this document called it "1.4" before 1.4.0
+was taken by another release): `TOO_NEW` (DESIGN 9.11), the starter side of
+`proto=2` with challenge v2, `hatch vaults restore` and the conflict-copy list
+(DESIGN 9.4), draft releases (docs/RELEASING.md), the fixture harness
+(`src/test/resources/fixtures/`) and the MSI downgrade check (15.1). Everything
+else here is not implemented yet. Section numbers of the form "DESIGN 9.1" refer to
 [DESIGN.md](../../DESIGN.md), which remains the description of what the code
 does today (vault format 5).*
 
@@ -783,14 +789,15 @@ hosts=127.0.0.1,::1          or  hosts=127.0.0.1   (only as in 6.2, step 3)
 
 **Forward compatibility.** Starters ignore `key=value` lines they do not know.
 `proto` names the challenge and handoff protocol. Phase 0 starters know
-`proto=1`; starters from 1.4 on know 1 and 2. Whether an instance is newer is
+`proto=1`; starters from the compatibility release (1.5) on know 1 and 2. Whether an instance is newer is
 decided **only from `proto` in the user's own local file**, never from the
 `version` in a challenge response, which is unauthenticated text from whatever
 answered on the port. A starter that finds a `proto` it does not know says "A
 newer Hatchlock is running; update this one or quit the running one"; with a
 known `proto`, a failed proof is the alarm of step 6. The challenge v2 test
-vectors are frozen in phase U, so that 1.4 starters and later instances
-agree.
+vectors are frozen in phase U, so that 1.5 starters and later instances
+agree (`src/test/resources/app/hatchlock/web/challenge-v2-vectors.txt`, pinned
+by its hash in `ChallengeV2VectorsTest`).
 
 A second start (new version), step by step:
 
@@ -853,9 +860,9 @@ lock) hold across versions, so two versions never write the same vault.
 
 | Running | Starting | What happens |
 |---|---|---|
-| ≤ 1.3 (two-line file in the vault folder, `127.0.0.1` only) | 1.4 or newer | 6.6 step 3: opens the old instance's page at `127.0.0.1`; terminal note. No passkeys in that session. |
+| ≤ 1.3 (two-line file in the vault folder, `127.0.0.1` only) | 1.5 or newer | 6.6 step 3: opens the old instance's page at `127.0.0.1`; terminal note. No passkeys in that session. |
 | any instance from phase 0 on (file in the local instance directory) | ≤ 1.3 | old starters look for `.instance` in the vault folder and find none, but the folder's `.instance.lock` is held. Same vault: "The vault is open in another instance … Quit it first." Other vault of the folder: "Hatchlock has just been started a second time … does not answer." No token sent, no page opened. |
-| phase 0 instance (`proto=1`) or localhost instance (`proto=2`) | 1.4 (compatibility release, 16 phase U) | 1.4 contains the starter of 6.6 (both protocols, Windows owner and ACL check, challenge v2), so it hands off correctly. |
+| phase 0 instance (`proto=1`) or localhost instance (`proto=2`) | 1.5 or newer (compatibility release, 16 phase U) | 1.5 contains the starter of 6.6 (both protocols, Windows owner and ACL check, challenge v2), so it hands off correctly. |
 | localhost instance (`proto=2`) | phase 0 starter (knows only `proto=1`) | "A newer Hatchlock is running; update this one or quit the running one". Nothing opened. |
 | instance with an older `proto` than the starter | newer | handed off as in 6.6; the starter says that an older Hatchlock runs. |
 | any | `hatch` command | vault lock: "vault is open in another instance", as today. |
@@ -1437,8 +1444,26 @@ provenance attestations):
 | System | Package | Update |
 |---|---|---|
 | macOS (Apple Silicon) | `hatchlock-X-macos-arm64.dmg` | drag the app into *Applications*, replacing the old one; then **Open Anyway** in *Privacy & Security* (or `xattr -dr com.apple.quarantine`) **for every new version**, because the app is not signed |
-| Windows (x64) | `hatchlock-X-windows-x64.msi` (per user, `%LOCALAPPDATA%\Hatchlock`) | run the new `.msi`; the fixed upgrade UUID (`Package.WINDOWS_UPGRADE_UUID`) replaces the old version in place; SmartScreen warns (unsigned). If Hatchlock runs and the user chooses "do not close" in the files-in-use dialog, the install stays mixed until a reboot: the README says to quit first. What the MSI does when an *older* version is installed over a newer one is to be checked (phase U) |
+| Windows (x64) | `hatchlock-X-windows-x64.msi` (per user, `%LOCALAPPDATA%\Hatchlock`) | run the new `.msi`; the fixed upgrade UUID (`Package.WINDOWS_UPGRADE_UUID`) replaces the old version in place; SmartScreen warns (unsigned). If Hatchlock runs and the user chooses "do not close" in the files-in-use dialog, the install stays mixed until a reboot: the README says to quit first. An *older* `.msi` installed over a newer one replaces it silently (downgrade allowed; see below) |
 | Linux | `.deb`, `.tar.gz` | `sudo apt install ./hatchlock-X-linux-x64.deb` upgrades in place. The tarball must **replace** the old folder, not be unpacked over it (left-over files of the old runtime) |
+
+**MSI downgrades (checked in phase U).** jpackage builds the `.msi` from its
+own WiX template. In the JDK the release uses (25), `WinMsiBundler` defines
+`JpAllowDowngrades` for every application installer (only runtime installers
+leave it out), and with it `main.wxs` makes the `UpgradeVersion` entry for
+newer installed versions a real upgrade entry (`OnlyDetect="no"`, `Minimum` =
+the version being installed) and leaves out the `JpDisallowDowngrade` error
+action. So installing an older `.msi` over a newer one removes the newer
+version and installs the older one, without a message. This was read from the
+JDK 25 sources (`WinMsiBundler.java`, `main.wxs`), not run on Windows; the
+install-over test of 15.11 is to confirm it in CI. **Decision: allowed, as
+it is.** Vaults are outside the installation and never touched by it; from
+1.5 on, an older version shows `TOO_NEW` for a vault of a newer format and
+changes nothing (15.6), and 1.0–1.4 do not start on such a default vault, also
+without changing it. Going back to an older version on purpose (a broken
+release) stays possible without uninstalling first. Blocking downgrades would
+need our own copy of jpackage's WiX template, which would then have to follow
+every JDK update.
 
 Vaults live in `~/.hatchlock/` (Windows `%USERPROFILE%\.hatchlock\`), outside
 the app, so installing or removing the app never touches them. The `hatch`
@@ -1501,7 +1526,7 @@ A format 5 vault (or 2–4) is migrated only when **all** of these hold:
 * the unlock is **interactive**: in the web app, or by `hatch` with a terminal
   on standard input. Never by a non-interactive `hatch` run (cron, scripts):
   on a vault synced between two computers, a scheduled command on one would
-  otherwise update a file that the other, still on 1.3, then cannot open
+  otherwise update a file that the other, still on 1.x, then cannot open
   (15.5);
 * the file is **not** under `backups/` or `.trash/` of a vault folder (those
   open read-only; 15.4);
@@ -1589,7 +1614,8 @@ because the migration needs it, so read-only access costs nothing extra.
   old master and offers to move them to the trash (`.trash/`).
 * **Files under `backups/` and `.trash/` are never migrated.** They open
   read-only (format 5 read path). To use one, the user restores it explicitly:
-  `hatch vaults restore <file> [<name>]` (new in 1.4) copies it into the vault
+  `hatch vaults restore <file> [<name>]` (new in the compatibility release,
+  1.5) copies it into the vault
   folder under a new name, where it is an ordinary vault.
 * **The user is told:** after the migration, the web app shows once "Vault
   updated. A copy of the previous version was saved in <path>"; `hatch`
@@ -1601,14 +1627,15 @@ A vault folder synced between computers (a cloud folder) meets two versions:
 
 * **Order of updates.** The release notes and the post-migration message say:
   "If you use this vault on another computer, update Hatchlock there too.
-  Hatchlock 1.3 and older cannot open the updated vault." Since only an
+  Hatchlock 1.x cannot open the updated vault." (1.5 and later 1.x versions
+  say that a newer version is needed; 1.4 and older do not start on it.) Since only an
   interactive unlock migrates (15.3), a scheduled `hatch` command never
   updates the file behind the user's back.
 * **Conflict copies.** Sync services write copies such as
   `vault (conflicted copy 2026-12-24).db` or `vault 2.db`, whose names do not
   match the vault-name pattern `[a-z0-9][a-z0-9_-]{0,39}`
   (`VaultDirectory.NAME`), so the vault list never shows them and edits in them
-  are stranded. New in 1.4: the vault list shows other `.db` files of the
+  are stranded. New in 1.5: the vault list shows other `.db` files of the
   folder under "Possible sync conflict copies", with `hatch vaults restore` to
   take one in under a valid name.
 * **A sync that brings back an older copy.** If the service replaces the
@@ -1620,17 +1647,17 @@ A vault folder synced between computers (a cloud folder) meets two versions:
 
 ### 15.6 Going back to an older version
 
-* **Format 6 and Hatchlock 1.0–1.3.** `SqliteVault.open` reads
+* **Format 6 and Hatchlock 1.0–1.4.** `SqliteVault.open` reads
   `user_version`; any value other than 0, 2, 3, 4, 5 throws
   `VaultStorageException("Unsupported vault schema version 6")` before
-  anything is written. In 1.0–1.3 that call happens in `Main`, outside every
+  anything is written. In 1.0–1.4 that call happens in `Main`, outside every
   handler for that exception: **the web app does not start at all** when its
   default vault is format 6 (when started from the Dock or Start menu, nothing
   visible happens), and `hatch` ends with an uncaught error. Released versions
   cannot be changed; the release notes and the README say what to do: install
   the new version again, or open the pre-update backup with the old version
   (`--vault <backup file>`).
-* **From the compatibility release 1.4 on (16, phase U):** an unknown higher
+* **From the compatibility release 1.5 on (16, phase U):** an unknown higher
   format is a **vault state**, `TOO_NEW`, not an exception from the
   constructor: the web app starts and shows "This vault was updated by a newer
   Hatchlock (vault format 6). Install Hatchlock 2.0 or newer to open it; a copy
@@ -1642,9 +1669,11 @@ A vault folder synced between computers (a cloud folder) meets two versions:
   (`VaultRepository.connect`). This is harmless only because format 6, and
   every later format, keeps `journal_mode = DELETE`: a WAL vault would be
   converted by an old version's first connection. **Constraint: no future
-  format may use WAL.** A test runs the released jars 1.0.0 to 1.3.x and 1.4
-  against format 6 fixtures (web app start, every command) and asserts that the
-  file is byte-identical afterwards.
+  format may use WAL.** A test runs the released jars 1.0.0 to 1.4.0 against
+  format 6 fixtures (web app start, every command) and asserts that the file is
+  byte-identical afterwards (`src/test/resources/fixtures/newer/check-old-versions.sh`,
+  results in the README there); the compatibility release itself is covered
+  by unit tests on the same fixtures.
 
 ### 15.7 Rules for later format changes
 
@@ -1710,7 +1739,7 @@ security releases.
   `main` stays releasable for 1.x fixes meanwhile. (Rejected: a feature flag, which would
   put a second, switched-off write path into security code; a 1.x maintenance
   branch, which Release Please would need extra configuration for.)
-* **Order and spacing:** 1.4 (compatibility) first, then several weeks before
+* **Order and spacing:** 1.5 (compatibility) first, then several weeks before
   2.0, since there is no updater and users update when they notice. Signing
   (15.2) as its own release, ideally before 2.0. Localhost (phase L) as its
   own release between them.
@@ -1718,12 +1747,13 @@ security releases.
   *Latest*) when the release PR is merged, and `release.yml` uploads the files
   afterwards, so for a while the latest release has no downloads. Recommended:
   Release Please creates drafts; the workflow publishes after upload and
-  attestation.
+  attestation. Implemented in phase U (`draft` and `force-tag-creation` in
+  `release-please-config.json`; docs/RELEASING.md).
 * **Release notes of 2.0** start with *Upgrade notes*, written for users coming
-  from any of 1.0–1.3 (added to the release PR, `BEGIN_COMMIT_OVERRIDE` or an
+  from any 1.x version (added to the release PR, `BEGIN_COMMIT_OVERRIDE` or an
   edit of the text; docs/RELEASING.md gets a checklist item): the vault format
-  changes on the first unlock in the app; versions up to 1.3 cannot open
-  updated vaults and do not even start on them; where the automatic backup is;
+  changes on the first unlock in the app; 1.x versions cannot open updated
+  vaults, and versions up to 1.4 do not even start on them; where the automatic backup is;
   update every computer that uses the vault; the mandatory recovery code and
   why; the address is now `http://localhost:<port>`; quit the running app
   before installing.
@@ -1734,11 +1764,12 @@ security releases.
 ### 15.11 Test strategy for updates
 
 * **Fixtures from every release.** A script builds the tagged jars 1.0.0 to
-  1.3.x, creates vaults with each (`hatch init`, entries of every kind:
+  1.4.0, creates vaults with each (`hatch init`, entries of every kind:
   generated, stored, imported tokens, history; with and without key file;
   several vaults in a folder) through the non-console input path, and commits
-  the files with the expected passwords. All of 1.0–1.3 write format 5; the
-  existing fixtures of formats 2–4 stay.
+  the files with the expected passwords. All of 1.0–1.4 write format 5; the
+  existing fixtures of formats 2–4 stay. Implemented in phase U with the
+  released jars (`src/test/resources/fixtures/released/`, `ReleasedFixturesTest`).
 * **Upgrade tests:** each fixture opened by the new version through the web
   app and through `hatch` with and without a terminal: every current and
   previous password unchanged; backup written and verified; the mandatory
@@ -1759,7 +1790,7 @@ security releases.
 * **Crash tests:** a fault injected at every step (after the backup, inside each
   transaction, before each commit): the file is a valid format 5 (or 2–4)
   file, and the next interactive unlock migrates.
-* **Downgrade tests:** 15.6, byte-identical file; web app start of 1.4 on a
+* **Downgrade tests:** 15.6, byte-identical file; web app start of 1.5 on a
   format 6 vault shows `TOO_NEW`.
 * **Format evolution tests:** a vault with an unknown slot kind and with
   unknown state keys (15.7).
@@ -1794,7 +1825,7 @@ a half state.
      ≤ 1.3 starters against such an instance.
 S. **macOS signing and notarization** (15.2), its own release, if the owner
    agrees to the cost.
-U. **Compatibility release 1.4** (before any format change): `TOO_NEW` as a
+U. **Compatibility release (1.5)** (before any format change): `TOO_NEW` as a
    vault state (15.6); the starter side of the handoff of 6.6 (`proto=1` and
    `proto=2` files, unknown lines ignored, unknown `proto` → "a newer Hatchlock is
    running", challenge v2 with **frozen test vectors** that phase L must
@@ -1812,7 +1843,7 @@ L. **localhost** (section 6), its own release after U, **after a second
    squatter against challenge v2; the constant `A` strings, and that
    `java.net.http` to `http://[::1]:P/` sends exactly `Host: [::1]:P` and the
    guard accepts it end to end; the probe on Windows and macOS (skipped) and
-   Linux; `proto=` forward compatibility against the 1.4 starter; the
+   Linux; `proto=` forward compatibility against the 1.5 starter; the
    non-synced instance directory; retry-before-wipe in the frontend; a forged
    instance file on Windows; resolution check with a fake resolver; a
    recording listener proves that no starter ever sends the token.
@@ -1880,7 +1911,10 @@ Recorded December 2026.
 Owner decisions still open are marked **[owner]**, with the recommendation.
 
 1. **[owner] Version number of the format change.** 2.0.0, so that the number
-   says "no way back" (recommended), or 1.5.
+   says "no way back" (recommended). 1.5 is the compatibility release, whose
+   `TOO_NEW` message says "Install Hatchlock 2.0 or newer" for format 6
+   (`VaultFormat.FIRST_VERSION`): format 6 must therefore not ship in any
+   version below 2.0.
 2. **[owner] macOS signing and notarization** (USD 99 per year, CI work, the
    legal name shown in dialogs): recommended, as its own release before 2.0.
    Windows signing: later.

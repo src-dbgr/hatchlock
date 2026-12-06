@@ -31,7 +31,8 @@ What Hatchlock protects against, and what it deliberately does not (for example 
 already running on the computer), is described in the threat model in
 [DESIGN.md](DESIGN.md) (section 1) and in the README's *Security* section. Reports about
 the release process are in scope too: the release files are built only by GitHub Actions
-and carry build provenance attestations (see [docs/RELEASING.md](docs/RELEASING.md)).
+and carry build provenance attestations, and a release is published only once all its
+files are uploaded (see [docs/RELEASING.md](docs/RELEASING.md)).
 
 ## Cryptography
 
@@ -155,7 +156,9 @@ untouched.
   any other research, affect an algorithm used here, we will publish an advisory and a fix.
 - Every vault and every token carries a format version, so algorithms can be replaced:
   vaults with a one-time migration on unlock, as the move to vault format 5 did; tokens
-  with a new token version next to the old one.
+  with a new token version next to the old one. From version 1.5 on, a version that meets
+  a vault of a newer format opens it in the state `TOO_NEW` and leaves the file
+  byte-identical (DESIGN.md, section 9.11).
 
 ### Basis of this assessment
 

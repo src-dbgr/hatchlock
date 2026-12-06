@@ -240,6 +240,10 @@ release notes, then:
      the old one first. If you chose another folder than the suggested one at
      the first installation, choose the same folder again. With the zip:
      delete the old `Hatchlock` folder and extract the new zip in its place.
+     An older `.msi` is expected to replace a newer one the same way, without
+     asking (going back to an earlier version; your vaults are not affected).
+     This was read from the sources of jpackage, which builds the installer,
+     and has not yet been confirmed by an install test on Windows.
    - **Linux (.deb):** `sudo apt install ./hatchlock-<version>-linux-x64.deb`
      with the new file; apt replaces the old version.
    - **Linux (.tar.gz):** delete the `Hatchlock` folder where you unpacked
