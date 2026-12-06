@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.5.0](https://github.com/src-dbgr/hatchlock/compare/v1.4.0...v1.5.0) (2026-12-06)
+
+
+### Features
+
+* prepare for the next vault format (compatibility release) ([#42](https://github.com/src-dbgr/hatchlock/issues/42)) ([5dc95d3](https://github.com/src-dbgr/hatchlock/commit/5dc95d3c419c437b5b6f8ce2b99f3fb725e9786f))
+
+
+### Documentation
+
+* explain installing and updating the unsigned builds ([#40](https://github.com/src-dbgr/hatchlock/issues/40)) ([d50a614](https://github.com/src-dbgr/hatchlock/commit/d50a614c9abc8dbc66f2941d9edc2e2df3aa4768))
+
 ## [1.4.0](https://github.com/src-dbgr/hatchlock/compare/v1.3.2...v1.4.0) (2026-12-06)
 
 
