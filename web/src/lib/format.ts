@@ -61,6 +61,9 @@ export function formatDuration(seconds: number): string {
   return `${seconds} ${seconds === 1 ? "second" : "seconds"}`;
 }
 
+/** Shown when the tab comes back and finds the vault locked (the computer slept, or the idle time passed). */
+export const AWAY_NOTICE = "Locked while this tab was in the background";
+
 export function lockedMessage(idleLockSeconds: number): string {
   return `Locked (inactive for ${formatDuration(idleLockSeconds)})`;
 }

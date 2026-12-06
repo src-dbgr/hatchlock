@@ -69,8 +69,8 @@ export class MockServer {
     this.token = options.token ?? "dev";
     this.delay = options.delay ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
     this.now = options.now ?? (() => Date.now());
-    const idle = options.idleLockSeconds ?? 600;
-    this.dir = new VaultDirectory(Number.isFinite(idle) && idle > 0 ? idle : 600, 12);
+    const idle = options.idleLockSeconds ?? 300;
+    this.dir = new VaultDirectory(Number.isFinite(idle) && idle > 0 ? idle : 300, 12);
     this.dir.version = options.version === undefined ? MOCK_VERSION : options.version;
     const keyFileMode = options.keyFile ?? "";
     const withKeyFile = keyFileMode === "required" || keyFileMode === "preloaded";
@@ -116,10 +116,11 @@ export class MockServer {
 
     const dir = this.dir;
     const vault = dir.current;
-    // Auto-lock after idleLockSeconds without API requests; every request (ping included) is activity.
+    // Auto-lock after idleLockSeconds without API requests; every request (ping included) is
+    // activity, except GET /api/state (the tab asks it when it becomes visible again).
     const now = this.now();
     if (now - this.lastRequest > vault.idleLockSeconds * 1000) vault.lock();
-    this.lastRequest = now;
+    if (!(method === "GET" && url.pathname === "/api/state")) this.lastRequest = now;
 
     const path = url.pathname;
     const route = `${method} ${path}`;

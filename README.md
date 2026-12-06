@@ -146,8 +146,9 @@ forget it, the vault cannot be opened.
 
 **3. Daily use.** Open the vault, search, click *Copy*, paste. While you use
 the tab (scrolling, typing, moving the mouse) the vault stays unlocked; after
-10 minutes without activity it locks itself. Closing the tab is safe: starting
-Hatchlock again while it runs just opens the browser at the running app.
+5 minutes without activity it locks itself, and it is locked when the computer
+wakes from sleep. Closing the tab is safe: starting Hatchlock again while it
+runs just opens the browser at the running app.
 
 **4. Upgrade weak or old passwords** with *New password*. The entry then has a
 generated password, also if it had a saved one before. The previous password
@@ -223,6 +224,17 @@ An option a command does not use is an error, not ignored.
 **One instance per vault:** while the browser app has a vault open, the `hatch`
 commands cannot use *that* vault (other vaults work). A second instance
 refuses to open the vault instead of risking damage.
+
+**Finding the running app:** the browser app notes its address in a private
+folder of your user account that is never synced
+(`~/Library/Application Support/Hatchlock/instances` on macOS,
+`%LOCALAPPDATA%\Hatchlock\instances` on Windows,
+`~/.local/state/hatchlock/instances` on Linux), not in the vault folder. If
+Hatchlock reports that this folder "is not private", one of its folders is a
+symbolic link (for example into a synced dotfiles folder), belongs to another
+user, or others may write to it; the browser app does not start until that is
+fixed, the `hatch` commands work. "A newer Hatchlock is running" means that a newer version has the vault
+folder open: update this one, or quit the running one.
 
 ## Optional: key file (second factor)
 
@@ -363,6 +375,7 @@ The reasoning behind every choice is in **[DESIGN.md](DESIGN.md)**.
 | Someone steals the vault file | Everything is encrypted, saved passwords included. Each guess of the master passphrase costs one Argon2id run with 1 GiB of memory. With a key file, guessing is impossible without it. |
 | Someone tampers with the vault file | Each record is authenticated, and a manifest detects modified, rolled-back or deleted records. |
 | A malicious website while the app runs | The app listens only on `127.0.0.1`, needs a secret session token, checks `Host` and `Origin`, and uses a strict CSP. |
+| An unattended computer | The vault locks after 5 minutes without activity, and on wake from sleep. The session token is kept in a private local folder, never in the (possibly synced) vault folder. |
 | Secrets lingering in memory | Secrets are never Java `String`s and are wiped after use. A non-moving garbage collector never copies them, and heap and core dumps are blocked. |
 | Future quantum computers | There is no public-key cryptography, nothing that Shor's algorithm breaks. Every random key of the vault keeps at least 128 bits against Grover's algorithm (an encrypted export's 128-bit file key keeps about 64, as in the age format); keys derived from the master passphrase keep about half of its bits against Grover, and each guess still costs a full Argon2id run (see [Post-quantum status](#post-quantum-status)). |
 
@@ -379,6 +392,9 @@ The reasoning behind every choice is in **[DESIGN.md](DESIGN.md)**.
 - **In the browser,** the master passphrase and shown passwords become
   JavaScript strings that cannot be wiped. The `hatch` commands avoid the
   browser entirely.
+- **The vault locks on wake, not before sleep:** while the computer sleeps, its
+  keys are still in memory (on disk during hibernation, where only full-disk
+  encryption such as FileVault, BitLocker or LUKS protects them).
 - **No program protects against malware** already running on your computer.
 - **Not yet independently audited.** Besides the author's own, reviews so far
   were done by AI models during development; no human cryptographer or security firm has audited the

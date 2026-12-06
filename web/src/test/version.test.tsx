@@ -32,7 +32,7 @@ describe("version in the footer", () => {
     installMock();
     renderApp();
     await waitForVault();
-    expect(footer().textContent).toContain("Locks after 10 minutes without activity");
+    expect(footer().textContent).toContain("Locks after 5 minutes without activity");
     expectVersionLinks(footer());
   });
 

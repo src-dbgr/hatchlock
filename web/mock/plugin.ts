@@ -11,7 +11,7 @@ import { error, isApiPath, MockServer, type MockResponse } from "./server.ts";
  * Environment variables:
  *   MOCK_TOKEN  session token to accept (default "dev")
  *   MOCK_STATE  state of the vault "vault": unlocked (default) | locked | uninitialized
- *   MOCK_IDLE   idleLockSeconds (default 600)
+ *   MOCK_IDLE   idleLockSeconds (default 300)
  *   MOCK_KEYFILE  required | preloaded – "vault" is protected with DEV_KEY_FILE
  *               (preloaded = as if started with --keyfile); implies MOCK_STATE=locked if unset
  * Further vaults: "work" (locked, key file DEV_KEY_FILE), "busy" (always VAULT_IN_USE),
@@ -28,7 +28,7 @@ export function mockApi(): Plugin {
       const state = (process.env.MOCK_STATE ?? "").toLowerCase();
       const mock = new MockServer({
         token: process.env.MOCK_TOKEN ?? "dev",
-        idleLockSeconds: Number(process.env.MOCK_IDLE ?? 600),
+        idleLockSeconds: Number(process.env.MOCK_IDLE ?? 300),
         keyFile: keyFileMode === "required" || keyFileMode === "preloaded" ? keyFileMode : "",
         ...(state === "locked" || state === "unlocked" || state === "uninitialized" ? { initial: state } : {}),
       });

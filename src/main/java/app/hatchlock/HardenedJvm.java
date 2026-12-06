@@ -25,7 +25,8 @@ import java.util.stream.Stream;
  *       jcmd/jmap and take a heap dump.</li>
  *   <li><b>No core dump</b> on a JVM crash, and no shared performance-data file.</li>
  *   <li><b>Native access</b> is enabled explicitly for the class path (the shaded jar),
- *       because the SQLite driver loads its native library; Java 24+ would warn otherwise.</li>
+ *       because the SQLite driver loads its native library and, on Windows, the instance file
+ *       check calls the Windows API ({@code web.WindowsSecurity}); Java 24+ would warn otherwise.</li>
  *   <li><b>Limits of the web server</b> ({@link JdkServerLimits}): the JDK reads them once, so
  *       they are set before anything runs.</li>
  * </ul>
@@ -39,7 +40,8 @@ final class HardenedJvm {
             "-XX:+DisableAttachMechanism",
             "-XX:-CreateCoredumpOnCrash",
             "-XX:-UsePerfData",
-            // the SQLite driver loads a native library (class path is one unnamed module)
+            // the SQLite driver loads a native library, WindowsSecurity calls the Windows API
+            // (class path is one unnamed module)
             "--enable-native-access=ALL-UNNAMED"),
             // limits of the web server's JDK HTTP server, in effect from the start of the JVM
             JdkServerLimits.jvmOptions().stream()).toList();

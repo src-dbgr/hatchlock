@@ -172,7 +172,16 @@
                 <configuration>
                     <!-- enough for the heap pre-check of the default 1 GiB Argon2id (tests themselves use 64 MiB
                          or a fast stand-in); a 2 GiB token still exceeds it, which WebServerTest relies on -->
+                    <!-- a throwaway home folder: nothing a test runs (the local instance folder of a web
+                         start above all) ever writes into the real user's home or %LOCALAPPDATA% -->
                     <argLine>-Xmx2g</argLine>
+                    <!-- set as properties, not on the command line: a project path with spaces stays one value -->
+                    <systemPropertyVariables>
+                        <user.home>${project.build.directory}/test-home</user.home>
+                    </systemPropertyVariables>
+                    <environmentVariables>
+                        <LOCALAPPDATA>${project.build.directory}/test-home/AppData/Local</LOCALAPPDATA>
+                    </environmentVariables>
                 </configuration>
             </plugin>
             <plugin>
