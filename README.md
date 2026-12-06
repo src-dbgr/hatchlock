@@ -387,8 +387,9 @@ Install that version, or open a copy that the newer version saved before the
 update (`hatch vaults restore`, see *Backup, new computer, export*).
 
 **Exit codes** of `hatch`: `0` done, `1` failed (the message says why), `2`
-wrong usage (unknown command or option), `3` the vault has a newer format than
-this version reads (nothing was changed).
+wrong usage (an unknown command or option, or the wrong number of arguments
+for `hatch vaults`), `3` the vault has a newer format than this version reads
+(nothing was changed).
 
 **One instance per vault:** while the browser app has a vault open, the `hatch`
 commands cannot use *that* vault (other vaults work). A second instance

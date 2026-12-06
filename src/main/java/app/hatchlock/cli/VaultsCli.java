@@ -64,10 +64,13 @@ public final class VaultsCli {
                     requireArguments(words, 2, 3, "hatch vaults restore <file> [<name>]");
                     restore(Path.of(words.get(1)), words.size() == 3 ? words.get(2) : null);
                 }
-                default -> throw new IllegalArgumentException("Usage: hatch vaults [rename <from> <to> | delete <name>"
+                default -> throw new UsageException("Usage: hatch vaults [rename <from> <to> | delete <name>"
                         + " | backup <name> [<folder>] | restore <file> [<name>]]");
             }
             return VaultCli.OK;
+        } catch (UsageException e) {
+            terminal.error(e.getMessage());
+            return VaultCli.USAGE;
         } catch (VaultInUseException e) {
             terminal.error("The vault is open in another instance (browser app or command line). Quit it first.");
         } catch (VaultTooNewException e) {
@@ -201,7 +204,14 @@ public final class VaultsCli {
 
     private static void requireArguments(List<String> words, int min, int max, String usage) {
         if (words.size() < min || words.size() > max) {
-            throw new IllegalArgumentException("Usage: " + usage);
+            throw new UsageException("Usage: " + usage);
+        }
+    }
+
+    /** Wrong usage (an unknown action, the wrong number of arguments): exit code {@link VaultCli#USAGE}. */
+    private static final class UsageException extends IllegalArgumentException {
+        UsageException(String message) {
+            super(message);
         }
     }
 }

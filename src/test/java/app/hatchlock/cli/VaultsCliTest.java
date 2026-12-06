@@ -31,7 +31,9 @@ class VaultsCliTest {
         ScriptedTerminal terminal = new ScriptedTerminal(input);
         int exit = new VaultsCli(terminal, new VaultDirectory(dir), false)
                 .run(Arguments.parse(("vaults " + commandLine).strip().split(" ")));
-        assertEquals(terminal.errors.isEmpty() ? VaultCli.OK : VaultCli.FAILED, exit, terminal.errors.toString());
+        int expected = terminal.errors.isEmpty() ? VaultCli.OK
+                : terminal.errors.getFirst().startsWith("Usage:") ? VaultCli.USAGE : VaultCli.FAILED;
+        assertEquals(expected, exit, terminal.errors.toString());
         return terminal;
     }
 

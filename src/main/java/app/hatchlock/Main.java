@@ -133,7 +133,7 @@ public final class Main {
             if (!e.getMessage().contains("\n")) { // the command's usage is not part of it
                 System.err.println("Run hatch --help for all commands.");
             }
-            System.exit(2);
+            System.exit(VaultCli.USAGE);
             return;
         }
         if (!HardenedJvm.isActive()) {
@@ -188,7 +188,7 @@ public final class Main {
             location = vaultLocation(arguments.value("--vault").orElse(null));
         } catch (IllegalArgumentException e) {
             System.err.println(e.getMessage());
-            return 2;
+            return VaultCli.USAGE;
         }
         if (command.equals("vaults")) {
             return new VaultsCli(ConsoleTerminal.create(), location.directory(),
