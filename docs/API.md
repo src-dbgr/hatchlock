@@ -89,6 +89,7 @@ frontend (static files) and this JSON API under `/api`.
   proto=1
   port=<port>
   token=<token>
+  folder=<base64url of the UTF-8 bytes of the vault directory's real path>
   ```
 
   Readers ignore keys they do not know. `proto` names the hand-off protocol;
@@ -96,10 +97,12 @@ frontend (static files) and this JSON API under `/api`.
   start of the app (web mode) hands off only if
   1. the lock of `.instance.lock` is held (after a crash the OS has released
      it: whatever listens on the old port now gets nothing),
-  2. it finds a file: the local file if its `<id>.lock` is held; only if there
-     is no such live file and `.instance-p1.lock` is free (no instance of this
-     version holds the folder), `<vault directory>/.instance` of versions up to
-     1.3, in its old two-line form `port=<port>` / `token=<token>`,
+  2. it finds a file: the local file if its `<id>.lock` is held, or else a
+     live local file whose `folder=` names the same directory; only if there is
+     none, no other live local instance could be this directory's, and
+     `.instance-p1.lock` is free, `<vault directory>/.instance` of versions up
+     to 1.3, in its old two-line form `port=<port>` / `token=<token>` (on Linux
+     and macOS only from a directory nobody else may write),
   3. that file is a regular file (not a symbolic link) owned by the current
      user that nobody else can write: on Linux and macOS mode `600`; on Windows
      owner and ACL as in DESIGN.md 9.4 (fails closed). Otherwise the start ends

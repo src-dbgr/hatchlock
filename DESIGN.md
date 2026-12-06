@@ -591,17 +591,26 @@ folder in use. That fails safe. Each missing folder below the home folder
 at creation rather than left to the umask (Windows: an owner-only ACL). An
 existing folder on the way that is a symbolic link or a junction is refused,
 and so is one that belongs to anybody but the user, root or (Windows) SYSTEM
-and Administrators, or that (Linux, macOS) group or others may write, the home
-folder included; web mode then does not start ("The folder … is not
-private"). This also refuses a dotfiles setup that links `~/.local/state` into
+and Administrators, or that (Linux, macOS) others may write, or a group other
+than the user's private group, the home folder included; web mode then does not
+start ("The folder … is not private"). The user's private group is the group
+of the owner's name: Debian, Ubuntu and Fedora give each user one and the
+umask `002`, so `~/.local` is often `775` there. This also refuses a dotfiles setup that links `~/.local/state` into
 a synced folder. The last folder, `instances`, must belong to the user and is
 made owner-only again at every start: mode `700`, or on Windows a protected
 DACL (nothing inherited from above, now or later) with full access for the
 user (and the owner the process gives its files, Administrators for an
 elevated administrator) that every new file in it inherits, so a token file is
-private from its first moment. A starter changes nothing and refuses an
-`instances` folder that is not owner-only; on Windows every entry counts there,
-also those that only apply to new files, and reading counts too.
+private from its first moment. It is set right after checking that `instances`
+is still a real folder, and checked again afterwards (`SetNamedSecurityInfoW`
+follows reparse points); a failure there, also while passing the entries on to
+files already in it, means that the instance file is not written (below). A
+starter changes nothing and refuses an `instances` folder that is not
+owner-only; on Windows every entry counts there, also those that only apply to
+new files, and reading counts too. Since an elevated run of the same user
+creates `instances` and its files owned by Administrators, with an entry for
+them, Administrators are accepted as owner and in that entry; a later normal
+run applies its own DACL again instead of refusing the folder.
 
 The file holds `key=value` lines:
 
@@ -609,6 +618,7 @@ The file holds `key=value` lines:
 proto=1
 port=53124
 token=<43 base64url characters>
+folder=<base64url of the UTF-8 bytes of the vault folder's real path>
 ```
 
 `proto` names the hand-off protocol (`1`: the app listens on `127.0.0.1` only,
@@ -616,9 +626,11 @@ the challenge below). It is written owner-only (`600`; on Windows a protected
 owner-only DACL), atomically, and deleted when the app stops (compared and
 deleted while the locks are still held, so it never deletes a newer instance's
 file). Temporary files a crash left while writing it are deleted at the next
-start. The instance holds three locks for its whole life, taken in this order
-and released in the reverse one: `<vault folder>/.instance-p1.lock`,
-`<vault folder>/.instance.lock` and `<id>.lock`. Each is taken with a few short
+start. The instance holds three locks for its whole life, taken in this order:
+`<vault folder>/.instance-p1.lock`, `<id>.lock`, `<vault folder>/.instance.lock`;
+then it writes the file. When it stops it deletes the file and releases
+`.instance.lock`, `<id>.lock` and `.instance-p1.lock`. So whenever it holds the
+folder's lock it also holds its local lock. Each lock is taken with a few short
 retries, because a starter that looks at a lock takes a free one for a moment.
 Lock files are empty and never deleted (section 9.4 above). A local file whose
 lock is free is stale (a crash) and ignored, even if the folder's lock is held,
@@ -626,26 +638,35 @@ for example by a version up to 1.3 started afterwards. If only the local file
 cannot be written, the instance keeps the folder's locks (no second instance
 starts for the folder) and says that a second start will not find it.
 
-A second start in web mode does nothing unless the folder's lock is held. It
-then reads the local file if its lock is held. Only if there is no live local
-file, and `.instance-p1.lock` is free, does it read `<vault folder>/.instance`,
-the file of versions up to 1.3, and only in its old two-line form (`port=…`,
-`token=…`); it never writes that file. While `.instance-p1.lock` is held, an
-instance of this version holds the folder, even when its local file is not
-live (it is starting or stopping) or has another name (another spelling of the
-folder), and the folder's file is never read: in a synced folder it may have
-been planted, and on Windows the user's own sync client writes it with the
-user as owner. A new instance deletes a stale `.instance` when it takes the
+A second start first looks for signs of an instance of this version: whether
+`.instance-p1.lock` is held, and every live `<id>.lock` in the local folder
+(the user's own, never synced). It does nothing unless the folder's lock is
+held. It then reads the local file of its own name if that is live, or else
+the live local file whose `folder=` line names the same folder
+(`Files.isSameFile`: another spelling of it). Only if neither exists, no live
+local instance could be this folder's (one without a file yet or any more, or
+without a `folder=` line that can be compared, could be), and
+`.instance-p1.lock` is free, does it read `<vault folder>/.instance`, the file
+of versions up to 1.3, and only in its old two-line form (`port=…`,
+`token=…`); it never writes that file. The vault folder's file is never read
+while an instance of this version holds the folder: in a synced folder it may
+have been planted, and on Windows the user's own sync client writes it with the
+user as owner. The lock file in the vault folder is only one sign, since a sync
+peer can delete it while it is held; the local folder decides. On Linux and
+macOS the old file is also read only from a vault folder that nobody else may
+write (as above), and after reading it the starter checks again that the
+folder's lock is still held and that no instance of this version has appeared;
+otherwise it opens nothing. A new instance deletes a stale `.instance` when it takes the
 folder; if the folder is synced, the sync client deletes it on the other
 devices too, where it is just as dead (its token belongs to a process of this
 device). A starter trusts either file only if it is a regular file, opened
-without following links, at most 1 KiB, owned by the user, and writable by
+without following links, at most 4 KiB, owned by the user, and writable by
 nobody else, and if it is still the same file (file key, times, size) after
-reading: on Linux and macOS mode `600`; on Windows the owner is the user or
-the owner this process gives its own files (Administrators for an elevated
-administrator; a user who is not an administrator cannot assign it, nor
-anybody else) and no entry of its ACL grants any right beyond reading to anyone
-but the user, SYSTEM and Administrators.
+reading and the open file's size matches the bytes read: on Linux and macOS
+mode `600`; on Windows the owner is the user, the owner this process gives its
+own files, or Administrators (a user who is not an administrator cannot assign
+either, nor anybody else) and no entry of its ACL grants any right beyond
+reading to anyone but the user, SYSTEM and Administrators.
 The ACL is read with the Windows API (`GetNamedSecurityInfoW`), not through the
 JDK's ACL view, which drops generic rights and entry types it does not know;
 entries that only apply to children (`INHERIT_ONLY`) and deny entries are
