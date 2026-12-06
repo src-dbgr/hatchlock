@@ -668,7 +668,10 @@ normalisation. Browsers send the host in lower case.
   `"127.0.0.1:P"` for the IPv4 listener, `"[::1]:P"` for the IPv6 listener
   (ASCII, `P` in decimal without leading zeros). It is never produced by
   Java's address formatting, which would give `0:0:0:0:0:0:0:1` or a leading
-  `/`. The starter uses the same two strings for the address it dialled. A process squatting
+  `/`. **The server takes `A` from the listener that accepted the connection
+  (the socket's local address, fixed when the listener is created), never from
+  the `Host` header**, which the client chooses: a squatter could otherwise
+  send `Host: [::1]:P` to the IPv4 listener and relay the answer. The starter uses the same two strings for the address it dialled. A process squatting
   one address family therefore cannot relay the nonce to our listener on the
   other family and pass the proof off as its own. Two-line `.instance` files
   (old instances) keep today's proof `HMAC-SHA-256(token, nonce)`.
@@ -1840,7 +1843,9 @@ L. **localhost** (section 6), its own release after U, **after a second
    bind cases of 6.2 (squat `[::1]:P` and assert that `hosts=127.0.0.1` is
    never written; no IPv6 stack; IPv6 stack without `::1`; `preferIPv4Stack`;
    exclusive binds on Windows); handoff rows of 6.7 with old jars; a relaying
-   squatter against challenge v2; the constant `A` strings, and that
+   squatter against challenge v2; that the server computes the v2 proof from
+   the accepting listener and never from `Host` (a request to the IPv4
+   listener with `Host: [::1]:P` gets the IPv4 proof); the constant `A` strings, and that
    `java.net.http` to `http://[::1]:P/` sends exactly `Host: [::1]:P` and the
    guard accepts it end to end; the probe on Windows and macOS (skipped) and
    Linux; `proto=` forward compatibility against the 1.5 starter; the

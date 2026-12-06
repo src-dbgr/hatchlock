@@ -39,7 +39,7 @@ export function TooNew() {
           <a className="link" href={LATEST_RELEASE_URL} target="_blank" rel="noopener noreferrer">
             latest release<span className="visually-hidden"> (opens in a new tab)</span>
           </a>
-          . You can still use your other vaults: choose one in the vault menu above.
+          . Your other vaults are not affected: switch to one, or start a new vault, in the vault menu above.
         </p>
         {tooNew && tooNew.backups.length > 0 ? (
           <div>

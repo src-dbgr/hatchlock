@@ -133,10 +133,19 @@ export class VaultDirectory {
   }
 }
 
-/** The vault a conflict copy's name starts with (the longest match), like the server. */
+/**
+ * The vault a conflict copy's name starts with (the longest match), like the server
+ * (VaultDirectory.copyOf): followed by a character no vault name has, or by "-" and a rest with
+ * an upper-case letter (OneDrive's "-<COMPUTER>").
+ */
 function conflictCopyOf(file: string, names: string[]): string | null {
-  const lower = file.toLowerCase();
-  const matches = names.filter((n) => lower.startsWith(n) && lower.length > n.length && !/[a-z0-9_-]/.test(lower[n.length]!));
+  const stem = file.endsWith(".db") ? file.slice(0, -3) : file;
+  const matches = names.filter((n) => {
+    if (!stem.startsWith(n) || stem.length === n.length) return false;
+    const next = stem[n.length]!;
+    const rest = stem.slice(n.length);
+    return !/[a-z0-9_-]/.test(next) || (next === "-" && rest !== rest.toLowerCase());
+  });
   return matches.sort((a, b) => b.length - a.length)[0] ?? null;
 }
 
