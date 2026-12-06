@@ -41,10 +41,10 @@ class VaultManagementTest {
     /** Creates the vaults "vault" (current, unlocked) and "work" (closed). */
     private SwitchableVault twoVaults() {
         SwitchableVault vaults = vaults();
-        vaults.create(master("private passphrase"));
+        TestVaults.create(vaults, master("private passphrase"));
         vaults.add(new EntryDraft("bank.example", "", "", ""), PasswordPolicy.DEFAULT);
         vaults.openNew("work");
-        vaults.create(master("work passphrase!"));
+        TestVaults.create(vaults, master("work passphrase!"));
         vaults.add(new EntryDraft("jira.example", "", "", ""), PasswordPolicy.DEFAULT);
         vaults.open("vault");
         return vaults;
@@ -187,7 +187,7 @@ class VaultManagementTest {
 
             // the same name deleted again in the same second does not overwrite the first
             vaults.openNew("work");
-            vaults.create(master("work passphrase!"));
+            TestVaults.create(vaults, master("work passphrase!"));
             vaults.open("vault");
             Path second = vaults.delete("work");
             assertEquals("work-20261201T101530Z-2.db", second.getFileName().toString());

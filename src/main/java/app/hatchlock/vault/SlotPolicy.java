@@ -10,13 +10,13 @@ import java.util.Collection;
  *       passkey slots and {@value #MAX_DEVICES} device slots;</li>
  *   <li>allowed sets: {@code {M, R}}, {@code {M, R, P…}}, {@code {R, P…}}, each with any number of
  *       device slots: exactly one recovery slot, and a master or a passkey besides it;</li>
- *   <li>{@code {M}} (with device slots) only while the vault has no recovery slot yet: the
- *       transient set of a vault updated from format 5, until the mandatory recovery code is
- *       created.</li>
+ *   <li>{@code {M}} (with device slots) only while the mandatory recovery code is due (the state key
+ *       {@code recoveryCode}): the transient set of a vault updated from format 5, or created by the
+ *       first builds of format 6, until the mandatory step (concept 5.4) commits the recovery slot.
+ *       New vaults are never {@code {M}}: they are created with their recovery code.</li>
  * </ul>
- * Recovery codes do not exist in this version yet, so every vault is {@code {M}}; the version
- * that adds them (with the mandatory step) narrows {@link #check} by its {@code recoveryCodeDue}
- * argument and needs no change of the format.
+ * Consequences (concept 5.1, 2): the recovery code can be replaced, never removed; the master can be
+ * removed only while a passkey remains; the last passkey of {@code {R, P}} only after a master was set.
  */
 final class SlotPolicy {
 

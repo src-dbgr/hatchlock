@@ -206,13 +206,21 @@ final class VaultState {
     }
 
     /**
-     * The state of a new vault that has no recovery slot yet: the recovery code is due from
-     * {@code since} on. (Until recovery codes exist every vault is in this state; the version that
-     * adds them creates vaults with a recovery slot instead and removes the key when it commits one.)
+     * The state of a vault that has no recovery slot: the recovery code is due from {@code since}
+     * on. Vaults created by the first builds of format 6, before recovery codes existed, have it;
+     * new vaults are created with a recovery slot instead, and committing one removes the key
+     * ({@link #recoveryCodeCommitted}).
      */
     VaultState recoveryCodeDue(Instant since) {
         ObjectNode next = json.deepCopy();
         next.putObject(RECOVERY_CODE).put("requiredSince", since.toString());
+        return new VaultState(next);
+    }
+
+    /** The state once the recovery slot is written: the mandatory recovery code is no longer due. */
+    VaultState recoveryCodeCommitted() {
+        ObjectNode next = json.deepCopy();
+        next.remove(RECOVERY_CODE);
         return new VaultState(next);
     }
 

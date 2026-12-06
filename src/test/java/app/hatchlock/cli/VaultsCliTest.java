@@ -1,5 +1,7 @@
 package app.hatchlock.cli;
 
+import app.hatchlock.vault.TestVaults;
+
 import app.hatchlock.FastTestKdf;
 import app.hatchlock.crypto.Secret;
 import app.hatchlock.vault.SqliteVault;
@@ -22,7 +24,7 @@ class VaultsCliTest {
     private void createVault(String name) {
         try (SqliteVault vault = SqliteVault.open(dir.resolve(name + ".db"), new FastTestKdf(), new SecureRandom());
              Secret master = Secret.fromPassphrase("a long master passphrase".toCharArray())) {
-            vault.create(master);
+            TestVaults.create(vault, master);
         }
     }
 

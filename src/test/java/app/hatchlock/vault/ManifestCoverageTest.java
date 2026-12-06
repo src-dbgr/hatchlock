@@ -41,7 +41,7 @@ class ManifestCoverageTest {
     private SqliteVault created() {
         SqliteVault vault = new SqliteVault(file(), kdf, RANDOM);
         try (Secret master = master()) {
-            vault.create(master);
+            TestVaults.create(vault, master);
         }
         return vault;
     }

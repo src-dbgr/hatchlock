@@ -69,10 +69,31 @@ final class InMemoryVault implements VaultService {
         return keyFileId != null;
     }
 
+    /** The fake recovery code a new vault gets: groups "0000A" to "0000M"; groups 2 and 5 confirm it. */
+    static final String RECOVERY_CODE = "spmr1:0000A-0000B-0000C-0000D-0000E-0000F-0000G-0000H-0000J-0000K-0000M";
+    private boolean offered;
+
     @Override
-    public synchronized void create(Secret master, KeyFile keyFile) {
+    public synchronized app.hatchlock.vault.RecoveryCodeOffer offerRecoveryCode(ReEntry reEntry) {
+        if (masterBytes != null) {
+            throw new IllegalArgumentException("A new recovery code replaces the current one: confirm it with your master"
+                    + " passphrase.");
+        }
+        offered = true;
+        return new app.hatchlock.vault.RecoveryCodeOffer(RECOVERY_CODE.toCharArray(), 2, 5, 1);
+    }
+
+    @Override
+    public synchronized void create(Secret master, KeyFile keyFile, app.hatchlock.vault.RecoveryConfirmation confirmation) {
         if (masterBytes != null) {
             throw new IllegalStateException("exists");
+        }
+        if (!offered) {
+            throw new app.hatchlock.vault.RecoveryCodeExpiredException();
+        }
+        if (confirmation instanceof app.hatchlock.vault.RecoveryConfirmation.Groups(char[] first, char[] second)
+                && !(new String(first).equals("0000B") && new String(second).equals("0000E"))) {
+            throw new app.hatchlock.vault.RecoveryConfirmationException(2, 5);
         }
         masterBytes = master.bytes().clone();
         keyFileId = keyFile == null ? null : keyFile.id();

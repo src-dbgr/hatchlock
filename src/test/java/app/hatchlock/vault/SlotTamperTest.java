@@ -47,7 +47,7 @@ class SlotTamperTest {
     /** A vault with an entry and, besides the master slot, a device slot (as a native app would add it). */
     private Path vault(Path file) throws Exception {
         try (SqliteVault vault = new SqliteVault(file, kdf, RANDOM); Secret master = master()) {
-            vault.create(master);
+            TestVaults.create(vault, master);
             vault.add(new EntryDraft("a.example", "", "", ""), PasswordPolicy.DEFAULT);
             byte[] id = new byte[16];
             RANDOM.nextBytes(id);
@@ -107,8 +107,8 @@ class SlotTamperTest {
         vault(file());
         try (SqliteVault vault = new SqliteVault(file(), kdf, RANDOM); Secret master = master()) {
             vault.unlockVault(master);
-            assertEquals(2, vault.slotsForTest().size());
-            assertEquals(new SlotSummary(true, false, 0, false, 1, 0), vault.slots());
+            assertEquals(3, vault.slotsForTest().size());
+            assertEquals(new SlotSummary(true, false, 0, true, 1, 0), vault.slots());
         }
     }
 
@@ -122,7 +122,7 @@ class SlotTamperTest {
     @Test
     void anInsertedSlotIsDetected() throws Exception {
         vault(file());
-        Slot device = slots(file()).get(1);
+        Slot device = slots(file()).get(2); // master, recovery, device
         byte[] id = new byte[16];
         RANDOM.nextBytes(id);
         insert(file(), new Slot(id, device.kind(), device.params(), device.wrapped(), device.meta()));
@@ -141,7 +141,7 @@ class SlotTamperTest {
         vault(dir.resolve("third.db"));
         Path third = dir.resolve("fourth.db");
         vault(third);
-        Slot foreignDevice = slots(third).get(1);
+        Slot foreignDevice = slots(third).get(2); // master, recovery, device
         Files.delete(file());
         vault(file());
         insert(file(), foreignDevice);
@@ -153,7 +153,7 @@ class SlotTamperTest {
         vault(file());
         List<Slot> slots = slots(file());
         Slot master = slots.get(0);
-        Slot device = slots.get(1);
+        Slot device = slots.get(2); // master, recovery, device
         // the device slot's meta under the master slot's id: its aad names the device's id
         sql(file(), "UPDATE slots SET meta = ? WHERE kind = 1", device.meta());
         assertRefused(VaultCorruptedException.class);

@@ -92,7 +92,7 @@ class ChangeMasterTest {
     void newMasterOpensTheVaultTheOldOneNotAndNoPasswordChanges() throws Exception {
         SqliteVault vault = vault();
         try (Secret master = master(OLD)) {
-            vault.create(master);
+            TestVaults.create(vault, master);
         }
         Map<UUID, List<String>> before = fill(vault);
         Map<String, byte[]> records = records();
@@ -125,7 +125,7 @@ class ChangeMasterTest {
         try (KeyFile keyFile = KeyFile.generate(RANDOM); KeyFile other = KeyFile.generate(RANDOM)) {
             SqliteVault vault = vault();
             try (Secret master = master(OLD)) {
-                vault.create(master, keyFile);
+                TestVaults.create(vault, master, keyFile);
             }
             Map<UUID, List<String>> before = fill(vault, keyFile);
             // the same passphrase is refused before the key file is even asked for
@@ -160,7 +160,7 @@ class ChangeMasterTest {
     void aFailedChangeKeepsTheOldMaster() throws Exception {
         SqliteVault vault = vault();
         try (Secret master = master(OLD)) {
-            vault.create(master);
+            TestVaults.create(vault, master);
         }
         vault.add(new EntryDraft("github.com", "", "", ""), PasswordPolicy.DEFAULT);
         try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + file());
@@ -188,7 +188,7 @@ class ChangeMasterTest {
     void aWrongCurrentMasterChangesNothing() throws Exception {
         SqliteVault vault = vault();
         try (Secret master = master(OLD)) {
-            vault.create(master);
+            TestVaults.create(vault, master);
         }
         fill(vault);
         byte[] kekSalt = kekSalt();
@@ -211,7 +211,7 @@ class ChangeMasterTest {
     void theSameMasterIsRefusedBeforeAnyKeyDerivationAndChangesNothing() throws Exception {
         SqliteVault vault = vault();
         try (Secret master = master(OLD)) {
-            vault.create(master);
+            TestVaults.create(vault, master);
         }
         byte[] kekSalt = kekSalt();
         byte[] wrapped = slotColumn("wrapped");
@@ -262,10 +262,10 @@ class ChangeMasterTest {
     private byte[] slotColumn(String name) throws Exception {
         try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + file());
              Statement statement = connection.createStatement();
-             ResultSet row = statement.executeQuery("SELECT " + name + " FROM slots")) {
+             ResultSet row = statement.executeQuery("SELECT " + name + " FROM slots WHERE kind = 1")) {
             assertTrue(row.next());
             byte[] value = row.getBytes(1);
-            assertFalse(row.next(), "one slot");
+            assertFalse(row.next(), "one master slot");
             return value;
         }
     }

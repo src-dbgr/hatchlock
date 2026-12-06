@@ -184,7 +184,7 @@ public final class ConsoleTerminal implements Terminal {
             warning("This terminal cannot mask output - the password is shown in plain text.");
         }
         String style = !colors ? "" : masked ? HIDDEN : MAGENTA;
-        out.print(Printable.of(label) + " " + style);
+        out.print((label.isEmpty() ? "" : Printable.of(label) + " ") + style); // no label: the value alone on its line
         out.flush();
         char[] printable = value.clone(); // a saved password may contain anything
         int replaced = Printable.replaceInPlace(printable);

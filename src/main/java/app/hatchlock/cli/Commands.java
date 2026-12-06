@@ -43,9 +43,24 @@ public final class Commands {
                       Starts the vault in your browser. If it already runs for this vault folder,
                       the browser is opened at the running app instead.
                       --no-browser   only print the address, do not open the browser"""),
-            vaultCommand("init", Set.of(), """
-                    hatch init [--keyfile <file>]
-                      Creates the vault, optionally protected with a key file (hatch keyfile new <file>)."""),
+            vaultCommand("init", Set.of("--print-recovery-code"), """
+                    hatch init [--keyfile <file>] [--print-recovery-code]
+                      Creates the vault, optionally protected with a key file (hatch keyfile new <file>),
+                      and its recovery code: the only way back if you forget the master passphrase.
+                      The code is shown once; you type two of its groups to confirm you have it.
+                      --print-recovery-code   without a terminal: print the code to standard output
+                                              (else hatch init refuses there, as it could end up in a log)"""),
+            vaultCommand("recover", Set.of(), """
+                    hatch recover [--keyfile <file>]
+                      Forgot the master passphrase: type the recovery code, choose a new master
+                      passphrase, and confirm the new recovery code you get. Both are saved together
+                      at the end; until then nothing changes and the old code stays valid. No password
+                      changes. With a key file vault, give the key file to keep it."""),
+            vaultCommand("recovery-code", Set.of("--trash-backups"), """
+                    hatch recovery-code          show whether the vault has a recovery code (number, date)
+                    hatch recovery-code new      a new code that replaces it (asks for the master passphrase;
+                                                 the old one stays valid until you confirm the new one)
+                      --trash-backups   new: move the copies made before to the trash folder without asking"""),
             vaultCommand("list", Set.of(), """
                     hatch list [<word> ...]
                       Lists the entries, or those that contain all the words (site, username, URL

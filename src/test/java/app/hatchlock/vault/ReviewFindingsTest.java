@@ -93,7 +93,7 @@ class ReviewFindingsTest {
     void statisticsTablesOfOutsideToolsAreAllowed() throws Exception {
         Path file = dir.resolve("vault.db");
         try (SqliteVault vault = SqliteVault.open(file, kdf, RANDOM); Secret master = master()) {
-            vault.create(master);
+            TestVaults.create(vault, master);
             vault.add(new EntryDraft("a.example", "", "", ""), PasswordPolicy.DEFAULT);
         }
         try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + file);
@@ -111,7 +111,7 @@ class ReviewFindingsTest {
     void aTriggerPlantedWhileTheVaultIsOpenRefusesTheNextWrite() throws Exception {
         Path file = dir.resolve("vault.db");
         try (SqliteVault vault = SqliteVault.open(file, kdf, RANDOM); Secret master = master()) {
-            vault.create(master);
+            TestVaults.create(vault, master);
             try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + file);
                  Statement ddl = connection.createStatement()) {
                 ddl.execute("CREATE TRIGGER planted AFTER INSERT ON entries BEGIN DELETE FROM secrets; END");
@@ -128,7 +128,7 @@ class ReviewFindingsTest {
         Files.createDirectories(file.getParent());
         try (SqliteVault vault = SqliteVault.open(file, kdf, RANDOM, false); Secret master = master()) {
             assertTrue(vault.readOnly().isEmpty());
-            vault.create(master);
+            TestVaults.create(vault, master);
             vault.add(new EntryDraft("a.example", "", "", ""), PasswordPolicy.DEFAULT);
         }
         try (SqliteVault vault = SqliteVault.open(file, kdf, RANDOM, false); Secret master = master()) {
@@ -142,7 +142,7 @@ class ReviewFindingsTest {
     void aBackupOpensByItsPathReadOnlyWithoutALockFileBesideIt() throws Exception {
         Path live = dir.resolve("vault.db");
         try (SqliteVault vault = SqliteVault.open(live, kdf, RANDOM); Secret master = master()) {
-            vault.create(master);
+            TestVaults.create(vault, master);
             vault.add(new EntryDraft("a.example", "", "", ""), PasswordPolicy.DEFAULT);
         }
         Path backup = new VaultDirectory(dir).backup("vault", dir.resolve("backups"));
@@ -197,7 +197,7 @@ class ReviewFindingsTest {
     void aPlantedTriggerOrIndexRefusesTheUnlock(String table) throws Exception {
         Path file = dir.resolve("vault.db");
         try (SqliteVault vault = SqliteVault.open(file, kdf, RANDOM); Secret master = master()) {
-            vault.create(master);
+            TestVaults.create(vault, master);
         }
         try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + file);
              Statement ddl = connection.createStatement()) {
@@ -237,7 +237,7 @@ class ReviewFindingsTest {
     void aTokenWithTheSaltOfTheMasterSlotIsRefused() throws Exception {
         Path file = dir.resolve("vault.db");
         try (SqliteVault vault = SqliteVault.open(file, kdf, RANDOM); Secret master = master()) {
-            vault.create(master);
+            TestVaults.create(vault, master);
             SlotParams.Master params = (SlotParams.Master) vault.slotsForTest().getFirst().decodedParams().orElseThrow();
             byte[] seed = new byte[Token.SEED_LENGTH];
             Token crafted = new Token(params.kdf(), params.kekSalt(), seed, PasswordPolicy.DEFAULT);
@@ -299,7 +299,7 @@ class ReviewFindingsTest {
         Path live = directory.fileOf("work");
         Files.createDirectories(live.getParent());
         try (SqliteVault vault = SqliteVault.open(live, kdf, RANDOM); Secret master = master()) {
-            vault.create(master);
+            TestVaults.create(vault, master);
         }
         assertThrows(IllegalArgumentException.class, () -> directory.rename("work", copyName));
         assertThrows(IllegalArgumentException.class, () -> directory.restore(live, copyName));
@@ -326,7 +326,7 @@ class ReviewFindingsTest {
     void aVaultThatAlreadyHasSuchANameStillOpensReadOnly() throws Exception {
         Path made = dir.resolve("made").resolve("vault.db");
         try (SqliteVault vault = SqliteVault.open(made, kdf, RANDOM); Secret master = master()) {
-            vault.create(master);
+            TestVaults.create(vault, master);
             vault.add(new EntryDraft("a.example", "", "", ""), PasswordPolicy.DEFAULT);
         }
         Path named = Files.copy(made, dir.resolve("x-before-format-6-g1-deadbeef.db"));

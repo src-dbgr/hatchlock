@@ -473,7 +473,7 @@ class FormatUpdateTest {
     void aSlotOfAKindThisVersionDoesNotKnowOpensTheVaultReadOnlyAndIsKept() throws Exception {
         Slot newer;
         try (SqliteVault vault = new SqliteVault(file(), kdf, RANDOM); Secret master = master()) {
-            vault.create(master);
+            TestVaults.create(vault, master);
             vault.add(new EntryDraft("a.example", "", "", ""), PasswordPolicy.DEFAULT);
             newer = vault.addRawSlotForTest(Format6VectorsTest.bytes("a slot of kind 9", 16), 9, new byte[] {1, 2, 3},
                     Format6VectorsTest.bytes("its wrap", 160)); // as a later version would write it
@@ -496,7 +496,7 @@ class FormatUpdateTest {
     @Test
     void keysOfTheStateRecordThisVersionDoesNotKnowAreKept() throws Exception {
         try (SqliteVault vault = new SqliteVault(file(), kdf, RANDOM); Secret master = master()) {
-            vault.create(master);
+            TestVaults.create(vault, master);
             // a later version of format 6 wrote a key this version does not know
             vault.rewriteStateForTest(VaultState.parse(("{\"zFuture\":{\"list\":[1,2.5,\"x\"]},\"recoveryCode\":"
                     + "{\"requiredSince\":\"2026-12-06T10:00:00Z\"}}").getBytes(java.nio.charset.StandardCharsets.UTF_8)));

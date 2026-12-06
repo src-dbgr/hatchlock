@@ -30,7 +30,7 @@ class ReadOnlyCliTest {
     private int run(Path file, boolean interactive, ScriptedTerminal terminal, String... args) {
         try (SqliteVault vault = SqliteVault.open(file, new FastTestKdf(), new SecureRandom(), interactive)) {
             VaultHint hint = new VaultHint(new VaultDirectory(dir), "vault", false);
-            return new VaultCli(terminal, vault, new SecureRandom(), hint).run(Arguments.parse(args));
+            return new VaultCli(terminal, vault, new SecureRandom(), hint).interactive(interactive).run(Arguments.parse(args));
         }
     }
 
@@ -80,7 +80,7 @@ class ReadOnlyCliTest {
     void anInteractiveUnlockUpdatesAndSaysWhereTheBackupIs() throws Exception {
         Path file = dir.resolve("vault.db");
         NewerFormats.format5(file, new FastTestKdf(), MASTER);
-        ScriptedTerminal terminal = new ScriptedTerminal(MASTER);
+        ScriptedTerminal terminal = new ScriptedTerminal(MASTER, "y", ScriptedTerminal.GROUP, ScriptedTerminal.GROUP); // the mandatory recovery code
         assertEquals(VaultCli.OK, run(file, true, terminal, "add", "new.example"));
         assertTrue(terminal.output.stream().anyMatch(line -> line.startsWith("Vault updated to format 6; backup: "
                 + dir.toAbsolutePath().normalize().resolve("backups").resolve("vault-before-format-6-g7-"))), terminal.output.toString());
@@ -136,7 +136,7 @@ class ReadOnlyCliTest {
     void afterAMasterChangeTheOldCopiesAreListedAndMovedToTheTrashOnRequest() throws Exception {
         Path file = dir.resolve("vault.db");
         NewerFormats.format5(file, new FastTestKdf(), MASTER);
-        assertEquals(VaultCli.OK, run(file, true, new ScriptedTerminal(MASTER), "list")); // updated: a pre-update copy
+        assertEquals(VaultCli.OK, run(file, true, new ScriptedTerminal(MASTER, "y", ScriptedTerminal.GROUP, ScriptedTerminal.GROUP), "list")); // updated: a pre-update copy
         Path backup = new VaultDirectory(dir).backup("vault", dir.resolve("backups"));
         String next = "the new master passphrase";
         ScriptedTerminal declined = new ScriptedTerminal(MASTER, next, next, "n");

@@ -53,7 +53,7 @@ class SwitchableVaultTest {
     @Test
     void newVaultWritesNothingUntilCreated() {
         try (SwitchableVault vaults = vaults()) {
-            vaults.create(master("private passphrase"));
+            TestVaults.create(vaults, master("private passphrase"));
             vaults.openNew("work");
             assertEquals("work", vaults.currentName());
             assertEquals(VaultService.State.UNINITIALIZED, vaults.state());
@@ -69,11 +69,11 @@ class SwitchableVaultTest {
     @Test
     void switchingLocksTheOldVaultAndKeepsEachVaultSeparate() throws Exception {
         try (SwitchableVault vaults = vaults()) {
-            vaults.create(master("private passphrase"));
+            TestVaults.create(vaults, master("private passphrase"));
             vaults.add(new EntryDraft("bank.example", "", "", ""), PasswordPolicy.DEFAULT);
 
             vaults.openNew("work");
-            vaults.create(master("work passphrase!"));
+            TestVaults.create(vaults, master("work passphrase!"));
             vaults.add(new EntryDraft("jira.example", "", "", ""), PasswordPolicy.DEFAULT);
             assertEquals(List.of("vault", "work"), vaults.names());
 
@@ -93,9 +93,9 @@ class SwitchableVaultTest {
     @Test
     void aVaultOpenElsewhereCannotBeOpenedAndNothingChanges() {
         try (SwitchableVault vaults = vaults()) {
-            vaults.create(master("private passphrase"));
+            TestVaults.create(vaults, master("private passphrase"));
             vaults.openNew("work");
-            vaults.create(master("work passphrase!"));
+            TestVaults.create(vaults, master("work passphrase!"));
             vaults.open("vault");
 
             // another instance (e.g. the command line) holds "work"
@@ -113,7 +113,7 @@ class SwitchableVaultTest {
     @Test
     void theCurrentVaultIsLockedForOthersButTheOthersAreFree() {
         try (SwitchableVault vaults = vaults()) {
-            vaults.create(master("private passphrase"));
+            TestVaults.create(vaults, master("private passphrase"));
             assertThrows(VaultInUseException.class,
                     () -> SqliteVault.open(dir.resolve("vault.db"), new FastTestKdf(), RANDOM));
             try (SqliteVault work = SqliteVault.open(dir.resolve("work.db"), new FastTestKdf(), RANDOM)) {
@@ -125,7 +125,7 @@ class SwitchableVaultTest {
     @Test
     void invalidSwitchesAreRejected() {
         try (SwitchableVault vaults = vaults()) {
-            vaults.create(master("private passphrase"));
+            TestVaults.create(vaults, master("private passphrase"));
             assertThrows(VaultNotFoundException.class, () -> vaults.open("missing"));
             assertThrows(VaultExistsException.class, () -> vaults.openNew("vault"));
             assertThrows(IllegalArgumentException.class, () -> vaults.open("../etc"));
@@ -136,7 +136,7 @@ class SwitchableVaultTest {
     @Test
     void lockFilesAndOtherFilesAreNotListedAsVaults() throws Exception {
         try (SwitchableVault vaults = vaults()) {
-            vaults.create(master("private passphrase"));
+            TestVaults.create(vaults, master("private passphrase"));
             Files.writeString(dir.resolve("notes.txt"), "x");
             Files.writeString(dir.resolve("Bad Name.db"), "x");
             assertEquals(List.of("vault"), new VaultDirectory(dir).names());

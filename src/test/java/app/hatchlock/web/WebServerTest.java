@@ -1,5 +1,7 @@
 package app.hatchlock.web;
 
+import app.hatchlock.vault.TestVaults;
+
 import com.fasterxml.jackson.databind.JsonNode;
 import app.hatchlock.vault.VaultService.State;
 import org.junit.jupiter.api.AfterEach;
@@ -501,6 +503,10 @@ class WebServerTest {
         assertTrue(state.get("readOnly").isNull());
         assertEquals(6, state.get("format").asInt());
         assertTrue(state.get("formatUpdate").get("backup").asText().startsWith(dir.resolve("elsewhere").toString()));
+        assertEquals("RECOVERY_CODE_REQUIRED", state.get("state").asText(), "updated: the recovery code comes first");
+        assertReason(postJson("/api/entries", "{\"site\":\"x\",\"policy\":{\"length\":20,\"classes\":\"l\"}}"), 423,
+                "RECOVERY_CODE_REQUIRED");
+        createMandatoryRecoveryCode();
         assertEquals(201, postJson("/api/entries", "{\"site\":\"x\",\"policy\":{\"length\":20,\"classes\":\"l\"}}").statusCode());
 
         // the copies that open with the master of their time, and moving them to the trash
@@ -982,7 +988,7 @@ class WebServerTest {
         // a vault open in another instance
         try (app.hatchlock.vault.SqliteVault elsewhere = app.hatchlock.vault.SqliteVault.open(
                 dir.resolve("other.db"), new app.hatchlock.FastTestKdf(), new SecureRandom())) {
-            elsewhere.create(app.hatchlock.crypto.Secret.fromPassphrase(MASTER.toCharArray()));
+            TestVaults.create(elsewhere, app.hatchlock.crypto.Secret.fromPassphrase(MASTER.toCharArray()));
             assertReason(postJson("/api/vaults/delete", "{\"name\":\"other\"}"), 409, "VAULT_IN_USE");
             assertReason(postJson("/api/vaults/rename", "{\"from\":\"other\",\"to\":\"free\"}"), 409, "VAULT_IN_USE");
         }
@@ -1022,6 +1028,23 @@ class WebServerTest {
         for (String secret : secrets) {
             assertFalse(response.body().contains(secret), "response contains \"" + secret + "\": " + response.body());
         }
+    }
+
+    /** The mandatory step as the app does it: a new code without re-entry, then its two groups; returns the code. */
+    private String createMandatoryRecoveryCode() throws Exception {
+        HttpResponse<String> offer = postRaw("/api/slots/recovery/new", new byte[0]);
+        assertEquals(200, offer.statusCode(), offer.body());
+        String[] groups = confirmGroups(offer);
+        HttpResponse<String> committed = postRaw("/api/slots/recovery", frame(groups[0], groups[1]));
+        assertEquals(204, committed.statusCode(), committed.body());
+        return offer.body();
+    }
+
+    /** The two groups an offered recovery code asks for (X-Recovery-Groups), read from the code in the body. */
+    private static String[] confirmGroups(HttpResponse<String> offer) {
+        String[] numbers = offer.headers().firstValue("X-Recovery-Groups").orElseThrow().split(",");
+        String[] groups = offer.body().substring("spmr1:".length()).split("-");
+        return new String[] {groups[Integer.parseInt(numbers[0]) - 1], groups[Integer.parseInt(numbers[1]) - 1]};
     }
 
     private static byte[] frame(String... fields) {
@@ -1612,7 +1635,16 @@ class WebServerTest {
     }
 
     /** Sends the unlock frame of docs/API.md: 2-byte key file length, key file text, passphrase. */
+    /**
+     * POST /api/unlock with the unlock frame, or for POST /api/vault the way the app creates a vault: a
+     * recovery code from POST /api/slots/recovery/new, then the frame with its two groups typed back.
+     */
     private HttpResponse<String> unlock(String path, String keyText, String passphrase) throws Exception {
+        if (path.equals("/api/vault")) {
+            HttpResponse<String> offer = postRaw("/api/slots/recovery/new", new byte[0]);
+            String[] groups = offer.statusCode() == 200 ? confirmGroups(offer) : new String[] {"00000", "00000"};
+            return postRaw("/api/vault", frame(keyText == null ? "" : keyText, passphrase, groups[0], groups[1]));
+        }
         byte[] key = keyText == null ? new byte[0] : keyText.getBytes(US_ASCII);
         byte[] pass = passphrase.getBytes(UTF_8);
         byte[] frame = new byte[2 + key.length + pass.length];

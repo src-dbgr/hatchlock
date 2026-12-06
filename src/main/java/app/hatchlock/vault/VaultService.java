@@ -21,7 +21,9 @@ import java.util.UUID;
  * medium, or a slot only a newer version understands. Then every writing operation throws
  * {@link VaultReadOnlyException}, and nothing is written to the file.
  * <p>
- * Life cycle: {@code UNINITIALIZED --create--> UNLOCKED <--unlock/lock--> LOCKED}. A file written by
+ * Life cycle: {@code UNINITIALIZED --create--> UNLOCKED <--unlock/lock--> LOCKED}, and
+ * {@code LOCKED --startRecovery--> RECOVERING --finishRecovery--> UNLOCKED} (or {@code --lock--> LOCKED}:
+ * abandoned, nothing changed). A file written by
  * a newer Hatchlock is {@code TOO_NEW} and stays so: it can neither be created, unlocked nor
  * changed ({@link VaultTooNewException}), and nothing is written to it.
  * All entry and key operations require {@code UNLOCKED} and throw {@link IllegalStateException}
@@ -45,7 +47,12 @@ public interface VaultService {
     enum State {
         UNINITIALIZED, LOCKED, UNLOCKED,
         /** The file has a newer format than this build reads ({@link #tooNewFormat()}). */
-        TOO_NEW
+        TOO_NEW,
+        /**
+         * The recovery code opened the vault into the restricted recover flow (concept 5.2): every
+         * operation is refused except {@link #finishRecovery} and {@link #lockVault} (which abandons it).
+         */
+        RECOVERING
     }
 
     State state();
@@ -98,16 +105,97 @@ public interface VaultService {
     boolean requiresKeyFile();
 
     /**
-     * Creates the vault and leaves it unlocked. The caller keeps ownership of {@code master}
-     * and {@code keyFile} and closes them; the implementation copies what it needs.
+     * Creates the vault with a master slot and a recovery slot (concept 5.1: there is no vault
+     * without a recovery code) in one transaction, and leaves it unlocked. The recovery code is the
+     * one {@link #offerRecoveryCode} offered before, confirmed by the user. The caller keeps ownership
+     * of {@code master} and {@code keyFile} and closes them; the implementation copies what it needs.
      *
-     * @param keyFile optional second factor, null for none
-     * @throws IllegalStateException if the vault already exists
+     * @param keyFile      optional second factor, null for none
+     * @param confirmation the two groups the user typed, or {@link RecoveryConfirmation.Printed} for
+     *                     {@code hatch init --print-recovery-code} without a terminal
+     * @throws IllegalStateException          if the vault already exists
+     * @throws RecoveryCodeExpiredException   if no recovery code was offered (or the vault was locked since)
+     * @throws RecoveryConfirmationException  if the groups do not match; the code stays offered
      */
-    void create(Secret master, KeyFile keyFile);
+    void create(Secret master, KeyFile keyFile, RecoveryConfirmation confirmation);
 
-    default void create(Secret master) {
-        create(master, null);
+    /**
+     * A new recovery code to show (concept 3.3), kept by the vault until it is committed, replaced
+     * by the next offer, or discarded on {@link #lockVault}; the previous code stays valid until
+     * the commit:
+     * <ul>
+     *   <li>before the vault exists, for {@link #create} (no re-entry);</li>
+     *   <li>unlocked, for {@link #commitRecoveryCode}: the mandatory recovery code of a vault that
+     *       has none ({@link #recoveryCodeDue()}; no re-entry, it follows the unlock), or a new code
+     *       that replaces the current one (needs a re-entry: someone at an unattended session must not
+     *       replace it).</li>
+     * </ul>
+     * The recovery code is never a re-entry itself.
+     *
+     * @param reEntry null for a new vault and for the mandatory recovery code
+     * @throws IllegalArgumentException if a re-entry is needed and missing
+     * @throws VaultReadOnlyException   if the vault is read-only
+     */
+    default RecoveryCodeOffer offerRecoveryCode(ReEntry reEntry) throws WrongMasterException, WrongKeyFileException {
+        throw new UnsupportedOperationException("This vault has no recovery codes");
+    }
+
+    /**
+     * Writes the recovery code offered last ({@link #offerRecoveryCode}) as the vault's recovery
+     * slot, in one transaction that also removes the previous one: from then on only the new code
+     * opens this file (copies made before still open with the old one, concept 3.3).
+     *
+     * @throws RecoveryCodeExpiredException  if no code is offered (or the vault was locked since)
+     * @throws RecoveryConfirmationException if the groups do not match; the code stays offered
+     * @throws RecoveryCodeNotSavedException if the write failed: the code is discarded; after the
+     *                                       mandatory step the vault is read-only from then on
+     */
+    default void commitRecoveryCode(RecoveryConfirmation confirmation) {
+        throw new UnsupportedOperationException("This vault has no recovery codes");
+    }
+
+    /**
+     * Starts the recover flow (concept 13.5, "forgot the master passphrase"): the recovery code
+     * opens the recovery slot, the vault is verified as on an unlock and enters {@link State#RECOVERING},
+     * in which nothing but {@link #finishRecovery} and {@link #lockVault} is possible. Answers the new
+     * recovery code that will replace this one. Nothing is written: abandoning the flow leaves the vault
+     * and its recovery code as they were.
+     *
+     * @param code the code as typed; not modified (the caller wipes it)
+     * @throws InvalidRecoveryCodeException if it is not a well-formed code (checked before any key derivation)
+     * @throws WrongRecoveryCodeException   if it does not open this vault
+     * @throws NoRecoveryCodeException      if the vault has no recovery code
+     * @throws VaultReadOnlyException       if the vault is read-only (the flow would have to write it)
+     */
+    default RecoveryCodeOffer startRecovery(char[] code) throws WrongRecoveryCodeException {
+        throw new NoRecoveryCodeException();
+    }
+
+    /**
+     * Ends the recover flow: one transaction writes a new master slot ({@code newMaster}, with
+     * {@code newKeyFile} if not null) and the recovery code offered by {@link #startRecovery}, and
+     * removes the old master and recovery slots; then the vault is unlocked. The data key stays the
+     * same: no password changes. The caller confirms the new master (entered twice, minimum length).
+     *
+     * @throws RecoveryConfirmationException if the groups do not match the new code; nothing was written
+     */
+    default void finishRecovery(Secret newMaster, KeyFile newKeyFile, RecoveryConfirmation confirmation) {
+        throw new IllegalStateException("The vault is not being recovered");
+    }
+
+    /**
+     * Since when the mandatory recovery code is due (concept 5.4), while it applies: the vault is
+     * unlocked, writable and has no recovery slot (a vault updated from format 5, or created before
+     * recovery codes existed). Empty otherwise, in particular on a read-only vault: the gate never
+     * keeps a vault locked that cannot take the slot.
+     */
+    default Optional<java.time.Instant> recoveryCodeDue() {
+        return Optional.empty();
+    }
+
+    /** The vault's recovery code (number and date, never the code) while unlocked; empty if it has none. */
+    default Optional<RecoveryCodeInfo> recoveryCode() {
+        return Optional.empty();
     }
 
     /**

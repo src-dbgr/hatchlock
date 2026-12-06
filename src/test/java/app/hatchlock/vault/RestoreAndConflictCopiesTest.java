@@ -32,7 +32,7 @@ class RestoreAndConflictCopiesTest {
     /** A vault with one entry; returns its password. */
     private String createVault(Path file) {
         try (SqliteVault vault = SqliteVault.open(file, new FastTestKdf(), RANDOM)) {
-            vault.create(master());
+            TestVaults.create(vault, master());
             UUID id = vault.add(new EntryDraft("github.com", "", "octo", ""), PasswordPolicy.DEFAULT).id();
             try (Password password = vault.password(id)) {
                 return new String(password.characters());

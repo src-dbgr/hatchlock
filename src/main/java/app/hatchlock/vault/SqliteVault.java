@@ -55,8 +55,12 @@ import static java.nio.charset.StandardCharsets.US_ASCII;
  *   password  = PasswordManager.passwordFromKey(DK, token)              vault tokens (token salt, vault parameters)
  *             = PasswordManager.passwordFromKey(K, token)               other tokens, K from the keyring
  * </pre>
- * Opening a slot is the check of its secret. This version unlocks with the master slot only;
- * slots of the other kinds are read, kept and verified, never dropped or rewritten. While
+ * Opening a slot is the check of its secret. This version unlocks with the master slot; the
+ * recovery slot opens only the restricted recover flow ({@link #startRecovery}, {@link State#RECOVERING}),
+ * which ends with a new master and a new recovery code in one transaction ({@link #finishRecovery}).
+ * Slots of the other kinds are read, kept and verified, never dropped or rewritten. A vault is
+ * created with a master and a recovery code ({@code {M, R}}, concept 5.1); a vault without recovery
+ * slot (updated from format 5) gets it in the mandatory step ({@link #recoveryCodeDue}). While
  * unlocked the vault holds DK and RK only: the master passphrase and the key encryption key
  * are not kept, so every operation that needs the master (a master or key file change, an
  * export, the import of a foreign token) gets it again in its own request, a <i>re-entry</i>
@@ -154,6 +158,27 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     private FormatUpdate formatUpdate;
     /** a folder the user chose for the backup before the update ({@link #updateFormat}); null: next to the vault */
     private Path backupFolderOverride;
+    /** the recover flow: the data key was opened with the recovery code; only finishRecovery and lock are possible */
+    private boolean recovering;
+
+    /** What an offered recovery code is for. */
+    private enum Purpose {
+        /** a new vault ({@link #create}) */
+        CREATE,
+        /** the mandatory recovery code of a vault without one (concept 5.4) */
+        MANDATORY,
+        /** a new code that replaces the current one */
+        REGENERATE,
+        /** the new code of the recover flow ({@link #finishRecovery}) */
+        RECOVER
+    }
+
+    /** the recovery code offered last and not committed yet (null if none), what it is for, its groups to confirm */
+    private RecoveryCode pendingCode;
+    private Purpose pendingPurpose;
+    private int pendingFirstGroup;
+    private int pendingSecondGroup;
+    private long pendingSequence;
 
     /**
      * An interactive vault (an unlock may update an older format), as the web app opens it.
@@ -294,7 +319,10 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         if (metadata == null) {
             return State.UNINITIALIZED;
         }
-        return dataKey == null ? State.LOCKED : State.UNLOCKED;
+        if (dataKey == null) {
+            return State.LOCKED;
+        }
+        return recovering ? State.RECOVERING : State.UNLOCKED;
     }
 
     @Override
@@ -429,7 +457,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     // ------------------------------------------------------------------ create, unlock, lock
 
     @Override
-    public synchronized void create(Secret master, KeyFile keyFile) {
+    public synchronized void create(Secret master, KeyFile keyFile, RecoveryConfirmation confirmation) {
         requireKnownFormat();
         if (metadata != null) {
             throw new IllegalStateException("The vault already exists");
@@ -437,6 +465,8 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         if (locationReadOnly != null) {
             throw new VaultReadOnlyException(locationReadOnly);
         }
+        Objects.requireNonNull(master, "master");
+        RecoveryCode code = confirmedCode(confirmation, Purpose.CREATE); // before any Argon2id run
         byte[] kekSalt = randomBytes(Token.SALT_LENGTH);
         byte[] tokenSalt = randomBytes(Token.SALT_LENGTH);
         KdfParameters parameters = KdfParameters.DEFAULT;
@@ -447,22 +477,26 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             dk = Secret.wrap(randomBytes(DATA_KEY_LENGTH));
             rk = recordKeyOf(dk);
             Instant now = Instant.now();
-            Slot slot = newMasterSlot(kek, kekSalt, parameters, keyFile, dk, rk);
-            // until recovery codes exist, a new vault is {M}: the recovery code is due from its creation on
-            VaultState initial = VaultState.empty().recoveryCodeDue(now);
+            Slot masterSlot = newMasterSlot(kek, kekSalt, parameters, keyFile, dk, rk);
+            Slot recoverySlot = newRecoverySlot(code, parameters, pendingSequence, dk, rk);
+            VaultState initial = VaultState.empty(); // {M, R}: no recovery code is due
             byte[] sealedState = RecordCipher.seal(rk, VaultState.AAD, initial.encode(), random);
             byte[] keyring = Keyring.seal(rk, new byte[0], random);
-            Metadata created = Metadata.format6(tokenSalt, parameters, now, List.of(slot));
-            SlotPolicy.check(created.slots(), true);
+            Metadata created = Metadata.format6(tokenSalt, parameters, now, List.of(masterSlot, recoverySlot));
+            SlotPolicy.check(created.slots(), false);
             Manifest initialManifest = Manifest.ofSlots(0, created.tokenHeaderDigest(), keyring, sealedState,
                     created.slots(), Map.of(), Map.of());
             repository.create(created, keyring, sealedState, sealManifest(rk, initialManifest));
             this.stored = created;
             this.metadata = created;
-            install(dk, rk, new Loaded(initialManifest, Map.of(), Map.of(), keyring, Set.of(), created.slots(),
-                    Map.of(slot.idHex(), SlotMeta.parse(openRecord(rk, slot.metaAad(), slot.meta(), "The slot meta"))),
+            Map<String, SlotMeta> metas = new HashMap<>();
+            for (Slot slot : created.slots()) {
+                metas.put(slot.idHex(), SlotMeta.parse(openRecord(rk, slot.metaAad(), slot.meta(), "The slot meta")));
+            }
+            install(dk, rk, new Loaded(initialManifest, Map.of(), Map.of(), keyring, Set.of(), created.slots(), metas,
                     sealedState, initial));
             done = true;
+            discardPendingCode();
         } finally {
             if (!done) { // also on Errors such as OutOfMemoryError
                 closeAll(dk, rk);
@@ -852,6 +886,8 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         metadata = stored;
         unlockReadOnly = null;
         formatUpdate = null;
+        recovering = false; // an unfinished recover flow is abandoned: nothing was written
+        discardPendingCode();
     }
 
     /** Everything read and verified on unlock; slots, metas and state only for format 6 (else empty and null). */
@@ -1359,6 +1395,274 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         if (!MessageDigest.isEqual(keyFile.id(), params.keyFileId())) {
             throw new WrongKeyFileException();
         }
+    }
+
+    // ------------------------------------------------------------------ recovery code
+
+    /** The recovery slot of a slot list; empty if there is none. */
+    private static Optional<Slot> recoverySlotOf(List<Slot> list) {
+        Slot found = null;
+        for (Slot slot : list) {
+            if (slot.kind() == SlotKind.RECOVERY.code()) {
+                if (found != null) {
+                    throw new VaultCorruptedException("The vault has more than one recovery slot");
+                }
+                found = slot;
+            }
+        }
+        return Optional.ofNullable(found);
+    }
+
+    private static SlotParams.Recovery recoveryParams(Slot slot) {
+        try {
+            return slot.decodedParams().map(SlotParams.Recovery.class::cast).orElseThrow(() -> new IllegalStateException(
+                    "The recovery code of this vault was set by a newer Hatchlock; install the latest version."));
+        } catch (IllegalArgumentException e) {
+            throw new VaultCorruptedException("The recovery slot of the vault is malformed", e);
+        }
+    }
+
+    /** The sequence number of the next recovery code: one more than the current one, 1 for the first. */
+    private long nextRecoverySequence(List<Slot> list) {
+        long current = recoverySlotOf(list).map(slot -> recoveryParams(slot).sequence()).orElse(0L);
+        if (current >= 0xFFFF_FFFFL) {
+            throw new IllegalStateException("The recovery code cannot be replaced any more (sequence number exhausted)");
+        }
+        return current + 1;
+    }
+
+    /**
+     * A new recovery slot for {@code dk}: SK_R = HKDF-Expand(Argon2id(the code's 32 raw bytes, a new
+     * salt, {@code parameters}), "…/vault/slot/recovery", 64); meta sealed under {@code rk}.
+     */
+    private Slot newRecoverySlot(RecoveryCode code, KdfParameters parameters, long sequence, Secret dk, Secret rk) {
+        byte[] id = randomBytes(Slot.ID_LENGTH);
+        SlotParams.Recovery params = new SlotParams.Recovery(randomBytes(Token.SALT_LENGTH), parameters, sequence);
+        byte[] encoded = params.encode();
+        byte[] wrapped;
+        try (Secret sk = SlotKeys.recovery(kdf, code.secret(), params)) {
+            wrapped = RecordCipher.seal(sk, Slot.aad(SlotKind.RECOVERY, id, encoded), dk.bytes(), random);
+        }
+        byte[] meta = RecordCipher.seal(rk, Slot.metaAad(id), new SlotMeta("", Instant.now(), null).encode(), random);
+        return new Slot(id, SlotKind.RECOVERY.code(), encoded, wrapped, meta);
+    }
+
+    /** Offers a new code for {@code purpose}, replacing any offered before; the caller gets its text. */
+    private RecoveryCodeOffer offer(Purpose purpose, long sequence) {
+        discardPendingCode();
+        RecoveryCode code = RecoveryCode.generate(random);
+        int first = 1 + random.nextInt(RecoveryCode.GROUPS);
+        int second;
+        do {
+            second = 1 + random.nextInt(RecoveryCode.GROUPS);
+        } while (second == first);
+        pendingCode = code;
+        pendingPurpose = purpose;
+        pendingFirstGroup = Math.min(first, second);
+        pendingSecondGroup = Math.max(first, second);
+        pendingSequence = sequence;
+        return new RecoveryCodeOffer(code.text(), pendingFirstGroup, pendingSecondGroup, sequence);
+    }
+
+    private void discardPendingCode() {
+        if (pendingCode != null) {
+            pendingCode.close();
+        }
+        pendingCode = null;
+        pendingPurpose = null;
+    }
+
+    /**
+     * The code offered for {@code purpose}, confirmed by {@code confirmation} (the two groups, compared
+     * as typed with the aliases); it stays offered until the caller commits or discards it.
+     */
+    private RecoveryCode confirmedCode(RecoveryConfirmation confirmation, Purpose... purposes) {
+        Objects.requireNonNull(confirmation, "confirmation");
+        if (pendingCode == null || !List.of(purposes).contains(pendingPurpose)) {
+            throw new RecoveryCodeExpiredException();
+        }
+        switch (confirmation) {
+            case RecoveryConfirmation.Printed printed -> {
+                if (pendingPurpose != Purpose.CREATE) {
+                    throw new IllegalArgumentException("Confirm the recovery code by typing two of its groups");
+                }
+            }
+            case RecoveryConfirmation.Groups groups -> {
+                boolean first = pendingCode.groupMatches(pendingFirstGroup, groups.first());
+                boolean second = pendingCode.groupMatches(pendingSecondGroup, groups.second());
+                if (!(first & second)) {
+                    throw new RecoveryConfirmationException(pendingFirstGroup, pendingSecondGroup);
+                }
+            }
+        }
+        return pendingCode;
+    }
+
+    @Override
+    public synchronized RecoveryCodeOffer offerRecoveryCode(ReEntry reEntry) throws WrongMasterException, WrongKeyFileException {
+        requireKnownFormat();
+        switch (state()) {
+            case UNINITIALIZED -> {
+                if (locationReadOnly != null) {
+                    throw new VaultReadOnlyException(locationReadOnly);
+                }
+                return offer(Purpose.CREATE, 1);
+            }
+            case UNLOCKED -> {
+                requireWritable();
+                boolean due = recoveryCodeDue().isPresent();
+                if (reEntry != null) {
+                    verifyReEntry(reEntry);
+                } else if (!due) {
+                    throw new IllegalArgumentException("A new recovery code replaces the current one: confirm it with your"
+                            + " master passphrase.");
+                }
+                return offer(due ? Purpose.MANDATORY : Purpose.REGENERATE, nextRecoverySequence(slots));
+            }
+            default -> throw new IllegalStateException("The vault is " + state().name().toLowerCase(java.util.Locale.ROOT));
+        }
+    }
+
+    @Override
+    public synchronized void commitRecoveryCode(RecoveryConfirmation confirmation) {
+        requireUnlocked();
+        requireWritable();
+        RecoveryCode code = confirmedCode(confirmation, Purpose.MANDATORY, Purpose.REGENERATE);
+        Purpose purpose = pendingPurpose;
+        Slot old = recoverySlotOf(slots).orElse(null);
+        Slot slot = newRecoverySlot(code, metadata.kdf(), pendingSequence, dataKey, recordKey);
+        Change change = new Change();
+        if (old != null) {
+            change.removeSlot(old);
+        }
+        change.addSlot(slot, new SlotMeta("", Instant.now(), null));
+        if (state.recoveryCodeRequiredSince().isPresent()) {
+            change.setState(state.recoveryCodeCommitted());
+        }
+        try {
+            change.commit();
+        } catch (VaultStorageException e) {
+            discardPendingCode(); // never stored: it opens nothing
+            String cause = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+            if (purpose == Purpose.MANDATORY) {
+                unlockReadOnly = recoveryCodeNotSaved(cause);
+                throw new RecoveryCodeNotSavedException("The recovery code could not be saved (" + cause + "). The code"
+                        + " shown was not stored and opens nothing: do not keep it. The vault is open read-only for now;"
+                        + " unlock it again to create its recovery code.", e);
+            }
+            throw new RecoveryCodeNotSavedException("The new recovery code could not be saved (" + cause + "). The code"
+                    + " shown was not stored and opens nothing; your previous recovery code stays valid.", e);
+        }
+        discardPendingCode();
+    }
+
+    private static ReadOnly recoveryCodeNotSaved(String cause) {
+        return new ReadOnly(ReadOnly.Reason.RECOVERY_CODE_NOT_SAVED, "The recovery code of this vault could not be saved ("
+                + cause + "), so it is open read-only for now. Lock it and unlock it again to create its recovery code.");
+    }
+
+    @Override
+    public synchronized RecoveryCodeOffer startRecovery(char[] code) throws WrongRecoveryCodeException {
+        requireKnownFormat();
+        Objects.requireNonNull(code, "code");
+        if (metadata == null) {
+            throw new IllegalStateException("The vault has not been created yet");
+        }
+        if (dataKey != null) {
+            throw new IllegalStateException("Lock the vault before you recover it");
+        }
+        Optional<ReadOnly> readOnly = readOnly();
+        if (readOnly.isPresent()) {
+            throw new VaultReadOnlyException(readOnly.get()); // the flow ends with a write
+        }
+        if (!metadata.hasSlots() || recoverySlotOf(metadata.slots()).isEmpty()) {
+            throw new NoRecoveryCodeException();
+        }
+        Secret dk = null;
+        Secret rk = null;
+        boolean done = false;
+        try (RecoveryCode typed = RecoveryCode.parse(code)) { // the checksum before any Argon2id run
+            Snapshot snapshot = repository.loadSnapshot();
+            Slot slot = recoverySlotOf(snapshot.slots()).orElseThrow(NoRecoveryCodeException::new);
+            SlotParams.Recovery params = recoveryParams(slot); // Argon2id parameters within bounds
+            try (Secret sk = SlotKeys.recovery(kdf, typed.secret(), params)) {
+                dk = openDataKey(sk, slot.aad(), slot.wrapped());
+            } catch (WrongMasterException e) {
+                throw new WrongRecoveryCodeException();
+            }
+            rk = recordKeyOf(dk);
+            Loaded loaded = loadSlots(rk, snapshot);
+            this.stored = snapshot.metadata();
+            this.metadata = snapshot.metadata();
+            install(dk, rk, loaded);
+            done = true;
+            recovering = true;
+            unlockReadOnly = slots.stream().allMatch(SqliteVault::understood) ? null : newerSlot();
+            if (unlockReadOnly != null) {
+                ReadOnly refused = unlockReadOnly;
+                lockVault();
+                throw new VaultReadOnlyException(refused);
+            }
+            return offer(Purpose.RECOVER, nextRecoverySequence(slots));
+        } finally {
+            if (!done) {
+                closeAll(dk, rk);
+            }
+        }
+    }
+
+    @Override
+    public synchronized void finishRecovery(Secret newMaster, KeyFile newKeyFile, RecoveryConfirmation confirmation) {
+        if (state() != State.RECOVERING) {
+            throw new IllegalStateException("The vault is not being recovered");
+        }
+        Objects.requireNonNull(newMaster, "newMaster");
+        RecoveryCode code = confirmedCode(confirmation, Purpose.RECOVER); // typed groups only; before any Argon2id run
+        byte[] salt = randomBytes(Token.SALT_LENGTH);
+        KdfParameters parameters = metadata.kdf();
+        try (Secret kek = kdf.deriveKey(newMaster, salt, parameters)) {
+            Slot master = newMasterSlot(kek, salt, parameters, newKeyFile, dataKey, recordKey);
+            Slot recovery = newRecoverySlot(code, parameters, pendingSequence, dataKey, recordKey);
+            Change change = new Change();
+            for (Slot slot : slots) {
+                if (slot.kind() == SlotKind.MASTER.code() || slot.kind() == SlotKind.RECOVERY.code()) {
+                    change.removeSlot(slot);
+                }
+            }
+            change.addSlot(master, new SlotMeta("", Instant.now(), null));
+            change.addSlot(recovery, new SlotMeta("", Instant.now(), null));
+            if (state.recoveryCodeRequiredSince().isPresent()) {
+                change.setState(state.recoveryCodeCommitted());
+            }
+            change.commit(); // one transaction; on failure nothing changed and the flow can be retried or abandoned
+        }
+        recovering = false;
+        discardPendingCode();
+    }
+
+    @Override
+    public synchronized Optional<Instant> recoveryCodeDue() {
+        if (state() != State.UNLOCKED || !metadata.hasSlots() || readOnly().isPresent()
+                || recoverySlotOf(slots).isPresent()) {
+            return Optional.empty();
+        }
+        // a vault without recovery slot always has the date (the slot policy); without it, the grace period is over
+        return Optional.of(state == null ? Instant.EPOCH : state.recoveryCodeRequiredSince().orElse(Instant.EPOCH));
+    }
+
+    @Override
+    public synchronized Optional<RecoveryCodeInfo> recoveryCode() {
+        if (state() != State.UNLOCKED || !metadata.hasSlots()) {
+            return Optional.empty();
+        }
+        return recoverySlotOf(slots).flatMap(slot -> {
+            try {
+                return slot.decodedParams().map(params -> new RecoveryCodeInfo(((SlotParams.Recovery) params).sequence(),
+                        slotMetas.get(slot.idHex()) == null ? null : slotMetas.get(slot.idHex()).created()));
+            } catch (IllegalArgumentException e) {
+                return Optional.empty();
+            }
+        });
     }
 
     // ------------------------------------------------------------------ entries
@@ -1987,6 +2291,32 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         change.skipPolicy = true;
         change.commit();
         return slot;
+    }
+
+    /**
+     * Test hook: a slot of {@code kind} with these parameters that wraps nothing usable (its wrap is
+     * sealed under a random key) and a meta record under this vault's record key.
+     */
+    synchronized Slot slotForTest(SlotKind kind, byte[] params) {
+        requireUnlocked();
+        byte[] id = randomBytes(Slot.ID_LENGTH);
+        byte[] wrapped;
+        try (Secret key = Secret.wrap(randomBytes(DATA_KEY_LENGTH))) {
+            wrapped = RecordCipher.seal(key, Slot.aad(kind, id, params), randomBytes(DATA_KEY_LENGTH), random);
+        }
+        byte[] meta = RecordCipher.seal(recordKey, Slot.metaAad(id), new SlotMeta("test", Instant.now(), null).encode(), random);
+        return new Slot(id, kind.code(), params, wrapped, meta);
+    }
+
+    /** Test hook: removes and adds slots in one transaction through the ordinary write path, with the slot policy. */
+    synchronized void changeSlotsForTest(List<Slot> removed, List<Slot> added) {
+        requireUnlocked();
+        Change change = new Change();
+        removed.forEach(change::removeSlot);
+        for (Slot slot : added) {
+            change.addSlot(slot, SlotMeta.parse(openRecord(recordKey, slot.metaAad(), slot.meta(), "The slot meta")));
+        }
+        change.commit();
     }
 
     /** Test hook: the verified slots while unlocked. */

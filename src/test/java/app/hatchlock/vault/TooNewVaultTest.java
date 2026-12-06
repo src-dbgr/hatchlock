@@ -45,7 +45,7 @@ class TooNewVaultTest {
             assertFalse(vault.requiresKeyFile());
             VaultTooNewException unlock = assertThrows(VaultTooNewException.class, () -> vault.unlockVault(master()));
             assertEquals(format, unlock.format());
-            assertThrows(VaultTooNewException.class, () -> vault.create(master()), "never creates over it");
+            assertThrows(VaultTooNewException.class, () -> TestVaults.create(vault, master()), "never creates over it");
             assertThrows(IllegalStateException.class, vault::entries);
             assertThrows(IllegalStateException.class,
                     () -> vault.add(new EntryDraft("site", "", "", ""), PasswordPolicy.DEFAULT));
@@ -184,7 +184,7 @@ class TooNewVaultTest {
             vaults.openNew("work");
             assertEquals(VaultService.State.UNINITIALIZED, vaults.state());
             assertEquals(0, vaults.tooNewFormat());
-            vaults.create(master());
+            TestVaults.create(vaults, master());
             vaults.open("vault");
             assertEquals(VaultService.State.TOO_NEW, vaults.state());
             assertEquals(List.of("vault", "work"), vaults.names());

@@ -27,8 +27,16 @@ import app.hatchlock.vault.EntryDraft;
 import app.hatchlock.vault.KeyFileRequiredException;
 import app.hatchlock.vault.MasterRequiredException;
 import app.hatchlock.vault.NoMasterException;
+import app.hatchlock.vault.InvalidRecoveryCodeException;
+import app.hatchlock.vault.NoRecoveryCodeException;
 import app.hatchlock.vault.ReEntry;
 import app.hatchlock.vault.ReadOnly;
+import app.hatchlock.vault.RecoveryCodeExpiredException;
+import app.hatchlock.vault.RecoveryCodeNotSavedException;
+import app.hatchlock.vault.RecoveryCodeOffer;
+import app.hatchlock.vault.RecoveryConfirmation;
+import app.hatchlock.vault.RecoveryConfirmationException;
+import app.hatchlock.vault.WrongRecoveryCodeException;
 import app.hatchlock.vault.SlotPolicyException;
 import app.hatchlock.vault.SlotSummary;
 import app.hatchlock.vault.NoKeyFileException;
@@ -146,7 +154,14 @@ final class ApiHandler implements HttpHandler {
      */
     record StateDto(String state, KdfDto kdf, int idleLockSeconds, int minMasterLength, KeyFileDto keyFile,
                     VaultNameDto vault, String version, TooNewDto tooNew, int format, ReadOnlyDto readOnly,
-                    SlotsDto slots, FormatUpdateDto formatUpdate) {
+                    SlotsDto slots, FormatUpdateDto formatUpdate, RecoveryCodeDto recoveryCode) {
+    }
+
+    /**
+     * The vault's recovery code while unlocked (never the code): its number, when it was created
+     * (ISO-8601, null if unknown), and since when the mandatory code is due (null if it has one).
+     */
+    record RecoveryCodeDto(boolean exists, Long sequence, String created, String requiredSince) {
     }
 
     /**
@@ -243,11 +258,28 @@ final class ApiHandler implements HttpHandler {
                 sendTooNew(exchange, vault.tooNewFormat());
             } else if (e.state == VaultService.State.UNINITIALIZED) {
                 Http.sendError(exchange, 409, "The vault does not exist yet");
+            } else if (e.state == VaultService.State.RECOVERING) {
+                sendRecovering(exchange);
             } else {
                 Http.sendError(exchange, 423, "Vault is locked");
             }
+        } catch (RecoveryCodeRequiredException e) {
+            sendRecoveryCodeRequired(exchange);
         } catch (NotFoundException e) {
             Http.sendError(exchange, 404, "Not found");
+        } catch (InvalidRecoveryCodeException e) {
+            Http.sendError(exchange, 400, e.getMessage(), "RECOVERY_CODE_TYPO", e.group().isPresent()
+                    ? java.util.Map.of("group", e.group().getAsInt()) : java.util.Map.of());
+        } catch (WrongRecoveryCodeException e) {
+            Http.sendError(exchange, 401, e.getMessage(), "WRONG_RECOVERY_CODE");
+        } catch (NoRecoveryCodeException e) {
+            Http.sendError(exchange, 409, e.getMessage(), "NO_RECOVERY_CODE");
+        } catch (RecoveryConfirmationException e) {
+            Http.sendError(exchange, 400, e.getMessage(), "RECOVERY_CODE_CONFIRMATION");
+        } catch (RecoveryCodeExpiredException e) {
+            Http.sendError(exchange, 409, e.getMessage(), "RECOVERY_CODE_EXPIRED");
+        } catch (RecoveryCodeNotSavedException e) {
+            Http.sendError(exchange, 500, e.getMessage(), "RECOVERY_CODE_NOT_SAVED");
         } catch (WrongMasterException e) {
             Http.sendError(exchange, 401, "Wrong master passphrase", "WRONG_MASTER");
         } catch (WrongKeyFileException e) {
@@ -302,10 +334,41 @@ final class ApiHandler implements HttpHandler {
                 case LOCKED -> Http.sendError(exchange, 423, "Vault is locked");
                 case UNLOCKED -> Http.sendError(exchange, 409, e.getMessage());
                 case TOO_NEW -> sendTooNew(exchange, vault.tooNewFormat());
+                case RECOVERING -> sendRecovering(exchange);
             }
         } catch (RuntimeException e) {
             // Never leak internals (stack traces, paths) to the client
             Http.sendError(exchange, 500, "Internal error");
+        }
+    }
+
+    /** {@code 423 RECOVERING}: the restricted recover flow refuses everything but its own end and the lock. */
+    private static void sendRecovering(HttpExchange exchange) throws IOException {
+        Http.sendError(exchange, 423, "The vault is being recovered: set a new master passphrase and confirm the new"
+                + " recovery code, or cancel.", "RECOVERING");
+    }
+
+    /** {@code 423 RECOVERY_CODE_REQUIRED}: the mandatory recovery code (concept 5.4) comes first. */
+    private static void sendRecoveryCodeRequired(HttpExchange exchange) throws IOException {
+        Http.sendError(exchange, 423, "Create the recovery code of this vault first; it opens once you have.",
+                "RECOVERY_CODE_REQUIRED");
+    }
+
+    /**
+     * What the restricted states allow (docs/API.md): in {@code RECOVERING} only the end of the recover
+     * flow; while the mandatory recovery code is due only the steps that create it. Both allow reading
+     * the state, a passphrase suggestion, the keep-alive, lock (which cancels) and quit.
+     */
+    private static final java.util.Set<String> ALWAYS = java.util.Set.of("GET /api/state", "POST /api/lock", "POST /api/quit",
+            "POST /api/ping", "POST /api/passphrase");
+    private static final java.util.Set<String> RECOVERING_ROUTES = java.util.Set.of("POST /api/recover/finish");
+    private static final java.util.Set<String> RECOVERY_CODE_ROUTES = java.util.Set.of("POST /api/slots/recovery/new",
+            "POST /api/slots/recovery");
+
+    /** The mandatory recovery code is due: only the steps that create it are allowed. */
+    private static final class RecoveryCodeRequiredException extends RuntimeException {
+        RecoveryCodeRequiredException() {
+            super("The recovery code is required", null, false, false);
         }
     }
 
@@ -335,10 +398,28 @@ final class ApiHandler implements HttpHandler {
     }
 
     private void route(HttpExchange exchange, String method, String path)
-            throws IOException, WrongMasterException, WrongKeyFileException, InvalidTokenException, AgeException {
-        switch (method + " " + path) {
+            throws IOException, WrongMasterException, WrongKeyFileException, InvalidTokenException, AgeException,
+            WrongRecoveryCodeException {
+        String route = method + " " + path;
+        if (!ALWAYS.contains(route)) {
+            VaultService.State current = vault.state();
+            if (current == VaultService.State.RECOVERING && !RECOVERING_ROUTES.contains(route)) {
+                sendRecovering(exchange);
+                return;
+            }
+            if (current == VaultService.State.UNLOCKED && !RECOVERY_CODE_ROUTES.contains(route)
+                    && vault.recoveryCodeDue().isPresent()) {
+                sendRecoveryCodeRequired(exchange);
+                return;
+            }
+        }
+        switch (route) {
             case "GET /api/state" -> Http.sendJson(exchange, 200, state());
             case "POST /api/vault" -> createVault(exchange);
+            case "POST /api/slots/recovery/new" -> offerRecoveryCode(exchange);
+            case "POST /api/slots/recovery" -> commitRecoveryCode(exchange);
+            case "POST /api/recover/start" -> startRecovery(exchange);
+            case "POST /api/recover/finish" -> finishRecovery(exchange);
             case "POST /api/unlock" -> unlock(exchange);
             case "POST /api/ping" -> Http.sendNoContent(exchange); // activity, see WebServer
             case "POST /api/lock" -> {
@@ -399,16 +480,34 @@ final class ApiHandler implements HttpHandler {
 
     // ---- handlers ----
 
+    /**
+     * The state as the API names it: the vault's, except {@code RECOVERY_CODE_REQUIRED} for an unlocked
+     * vault whose mandatory recovery code is due (concept 5.4): it does not open until it has one.
+     */
+    private String stateName(java.util.Optional<java.time.Instant> due) {
+        VaultService.State current = vault.state();
+        return current == VaultService.State.UNLOCKED && due.isPresent() ? "RECOVERY_CODE_REQUIRED" : current.name();
+    }
+
+    private RecoveryCodeDto recoveryCodeDto(java.util.Optional<java.time.Instant> due) {
+        if (due.isPresent()) {
+            return new RecoveryCodeDto(false, null, null, due.get().toString());
+        }
+        return vault.recoveryCode().map(code -> new RecoveryCodeDto(true, code.sequence(),
+                code.created() == null ? null : code.created().toString(), null)).orElse(null);
+    }
+
     private StateDto state() {
         KdfParameters kdf = vault.kdfParameters();
-        return new StateDto(vault.state().name(),
+        java.util.Optional<java.time.Instant> due = vault.recoveryCodeDue();
+        return new StateDto(stateName(due),
                 new KdfDto(kdf.memoryKiB() / 1024, kdf.iterations(), kdf.parallelism()),
                 idleLockSeconds, MasterPassphrase.MIN_CHARACTERS,
                 new KeyFileDto(vault.requiresKeyFile(), preloadedKeyFile != null),
                 new VaultNameDto(currentVaultName()), Version.current().orElse(null), tooNew(), vault.format(),
                 vault.readOnly().map(ReadOnlyDto::of).orElse(null), SlotsDto.of(vault.slots()),
                 vault.formatUpdate().map(update -> new FormatUpdateDto(update.fromFormat(), update.backup().toString()))
-                        .orElse(null));
+                        .orElse(null), recoveryCodeDto(due));
     }
 
     private TooNewDto tooNew() {
@@ -435,11 +534,143 @@ final class ApiHandler implements HttpHandler {
             Http.sendError(exchange, 409, "The vault already exists");
             return;
         }
-        try (UnlockRequest request = readUnlockRequest(exchange)) {
-            MasterPassphrase.requireStrongEnough(request.master());
-            vault.create(request.master(), request.keyFile());
+        // Frame: (1) key file text (empty: none, or the one given at start), (2) master passphrase, (3) and
+        // (4) the two groups of the recovery code offered by POST /api/slots/recovery/new
+        try (SecretFrame frame = readFrame(exchange, 4);
+             KeyFile keyFile = !frame.isEmpty(0) ? KeyFile.parse(frame.field(0))
+                     : preloadedKeyFile != null ? KeyFile.read(preloadedKeyFile) : null;
+             Secret master = frame.passphrase(1, "master passphrase");
+             Groups groups = Groups.read(frame, 2)) {
+            MasterPassphrase.requireStrongEnough(master);
+            vault.create(master, keyFile, groups.confirmation());
         }
         Http.sendNoContent(exchange);
+    }
+
+    /** The two groups that confirm a recovery code, from two fields of a secret frame; wiped on close. */
+    private record Groups(char[] first, char[] second) implements AutoCloseable {
+        static Groups read(SecretFrame frame, int index) {
+            char[] first = frame.chars(index);
+            try {
+                return new Groups(first, frame.chars(index + 1));
+            } catch (RuntimeException e) {
+                Arrays.fill(first, '\0');
+                throw e;
+            }
+        }
+
+        RecoveryConfirmation confirmation() {
+            return new RecoveryConfirmation.Groups(first, second);
+        }
+
+        @Override
+        public void close() {
+            Arrays.fill(first, '\0');
+            Arrays.fill(second, '\0');
+        }
+    }
+
+    /**
+     * A new recovery code to show (docs/API.md, POST /api/slots/recovery/new): before the vault exists
+     * (for POST /api/vault) and for the mandatory step without a body; to replace the current code with
+     * a re-entry (a secret frame of three fields). Answers the code as raw UTF-8, like a revealed
+     * password, with the groups to confirm and its number in headers.
+     */
+    private void offerRecoveryCode(HttpExchange exchange) throws IOException, WrongMasterException, WrongKeyFileException {
+        VaultService.State current = vault.state();
+        if (current == VaultService.State.TOO_NEW) {
+            throw new VaultTooNewException(vault.tooNewFormat());
+        }
+        if (current != VaultService.State.UNINITIALIZED) {
+            requireUnlockedOrDue();
+        }
+        byte[] body = Http.readBody(exchange);
+        try {
+            if (body.length == 0) {
+                sendOffer(exchange, vault.offerRecoveryCode(null));
+                return;
+            }
+            Http.requireContentType(exchange, "application/octet-stream");
+            try (SecretFrame frame = SecretFrame.parse(body, ReEntryFields.MASTER_FIELDS);
+                 ReEntryFields reEntry = ReEntryFields.read(frame, 0, preloadedKeyFile)) {
+                sendOffer(exchange, vault.offerRecoveryCode(reEntry.reEntry()));
+            }
+        } finally {
+            Arrays.fill(body, (byte) 0);
+        }
+    }
+
+    private static void sendOffer(HttpExchange exchange, RecoveryCodeOffer offer) throws IOException {
+        try (offer) {
+            exchange.getResponseHeaders().set("X-Recovery-Groups", offer.firstGroup() + "," + offer.secondGroup());
+            exchange.getResponseHeaders().set("X-Recovery-Sequence", Long.toString(offer.sequence()));
+            Http.send(exchange, 200, "text/plain; charset=utf-8", Secret.encodeUtf8(offer.text())); // wiped after sending
+        }
+    }
+
+    /** Commits the offered recovery code. Frame: (1) and (2) the two groups as typed. */
+    private void commitRecoveryCode(HttpExchange exchange) throws IOException {
+        requireUnlockedOrDue();
+        try (SecretFrame frame = readFrame(exchange, 2); Groups groups = Groups.read(frame, 0)) {
+            vault.commitRecoveryCode(groups.confirmation());
+        }
+        Http.sendNoContent(exchange);
+    }
+
+    /**
+     * "Forgot your master passphrase?" (docs/API.md, POST /api/recover/start). Frame: (1) the recovery
+     * code as typed. The vault enters the state RECOVERING; answers the new recovery code like
+     * POST /api/slots/recovery/new.
+     */
+    private void startRecovery(HttpExchange exchange) throws IOException, WrongRecoveryCodeException {
+        VaultService.State current = vault.state();
+        if (current == VaultService.State.TOO_NEW) {
+            throw new VaultTooNewException(vault.tooNewFormat());
+        }
+        if (current != VaultService.State.LOCKED) {
+            Http.sendError(exchange, 409, current == VaultService.State.UNINITIALIZED ? "The vault does not exist yet"
+                    : "Lock the vault before you recover it");
+            return;
+        }
+        RecoveryCodeOffer offer;
+        try (SecretFrame frame = readFrame(exchange, 1)) {
+            char[] code = frame.chars(0);
+            try {
+                offer = vault.startRecovery(code);
+            } finally {
+                Arrays.fill(code, '\0');
+            }
+        }
+        sendOffer(exchange, offer);
+    }
+
+    /**
+     * Ends the recover flow (POST /api/recover/finish). Frame: the master slot spec of
+     * PUT /api/vault/master, i.e. (1) key file choice, (2) key file text, (3) new master passphrase,
+     * then (4) and (5) the two groups of the new recovery code. One transaction; then the vault is unlocked.
+     */
+    private void finishRecovery(HttpExchange exchange) throws IOException {
+        VaultService.State current = vault.state();
+        if (current != VaultService.State.RECOVERING) {
+            throw current == VaultService.State.UNLOCKED ? new IllegalStateException("The vault is not being recovered")
+                    : new NotUnlockedException(current);
+        }
+        try (SecretFrame frame = readFrame(exchange, 5);
+             KeyFile newKeyFile = newKeyFileOf(frame, 0);
+             Secret next = frame.passphrase(2, "new master passphrase");
+             Groups groups = Groups.read(frame, 3)) {
+            MasterPassphrase.requireStrongEnough(next);
+            vault.finishRecovery(next, newKeyFile, groups.confirmation());
+        }
+        Http.sendNoContent(exchange);
+    }
+
+    /** Unlocked, also while the mandatory recovery code is due (the steps that create it). */
+    private void requireUnlockedOrDue() {
+        VaultService.State state = vault.state();
+        if (state != VaultService.State.UNLOCKED) {
+            throw new NotUnlockedException(state);
+        }
     }
 
     private void unlock(HttpExchange exchange) throws IOException, WrongMasterException, WrongKeyFileException {
@@ -1052,10 +1283,14 @@ final class ApiHandler implements HttpHandler {
         }
     }
 
+    /** Unlocked and open: not while the mandatory recovery code is due (concept 5.4). */
     private void requireUnlocked() {
         VaultService.State state = vault.state();
         if (state != VaultService.State.UNLOCKED) {
             throw new NotUnlockedException(state);
+        }
+        if (vault.recoveryCodeDue().isPresent()) {
+            throw new RecoveryCodeRequiredException();
         }
     }
 

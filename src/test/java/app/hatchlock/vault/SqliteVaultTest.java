@@ -63,7 +63,7 @@ class SqliteVaultTest {
     private SqliteVault createdVault() {
         SqliteVault vault = newVault();
         try (Secret master = master(MASTER)) {
-            vault.create(master);
+            TestVaults.create(vault, master);
         }
         return vault;
     }
@@ -82,7 +82,7 @@ class SqliteVaultTest {
         assertFalse(Files.exists(file()), "nothing is written before create");
 
         try (Secret master = master(MASTER)) {
-            vault.create(master);
+            TestVaults.create(vault, master);
             assertDoesNotThrow(master::bytes, "the caller keeps ownership of the master");
         }
         assertEquals(State.UNLOCKED, vault.state());
@@ -154,9 +154,9 @@ class SqliteVaultTest {
     void createTwiceIsRejected() {
         SqliteVault vault = createdVault();
         try (Secret master = master(MASTER)) {
-            assertThrows(IllegalStateException.class, () -> vault.create(master));
+            assertThrows(IllegalStateException.class, () -> vault.create(master, null, new RecoveryConfirmation.Printed()));
             // also from a second instance on the same file
-            assertThrows(IllegalStateException.class, () -> newVault().create(master));
+            assertThrows(IllegalStateException.class, () -> newVault().create(master, null, new RecoveryConfirmation.Printed()));
         }
     }
 
@@ -672,7 +672,7 @@ class SqliteVaultTest {
         Path nested = dir.resolve("a").resolve("b").resolve("vault.db");
         SqliteVault vault = new SqliteVault(nested, kdf, random);
         try (Secret master = master(MASTER)) {
-            vault.create(master);
+            TestVaults.create(vault, master);
         }
         vault.add(draft("example.org", "alice"), POLICY);
         try {
@@ -863,7 +863,7 @@ class SqliteVaultTest {
         Path otherFile = dir.resolve("other.db");
         SqliteVault other = new SqliteVault(otherFile, kdf, random);
         try (Secret master = master(MASTER)) {
-            other.create(master);
+            TestVaults.create(other, master);
         }
         Entry foreign = other.add(draft("foreign.org", "mallory"), POLICY);
 
@@ -973,27 +973,29 @@ class SqliteVaultTest {
     }
 
     @Test
-    void errorDuringCreateWipesTheDerivedKey() {
+    void errorDuringCreateWipesTheDerivedKey() throws Exception {
         List<Secret> derived = new ArrayList<>();
         app.hatchlock.crypto.KeyDerivationFunction capturing = (passphrase, salt, parameters) -> {
             Secret key = kdf.deriveKey(passphrase, salt, parameters);
             derived.add(key);
             return key;
         };
-        SecureRandom failing = new SecureRandom() {
+        var failing = new SecureRandom() {
+            private boolean armed; // after the recovery code was offered
             private int calls = 0;
 
             @Override
             public void nextBytes(byte[] bytes) {
-                if (++calls > 3) { // the two salts and the data key succeed, the first nonce fails
+                if (armed && ++calls > 3) { // the two salts and the data key succeed, the first nonce fails
                     throw new OutOfMemoryError("simulated");
                 }
                 super.nextBytes(bytes);
             }
         };
         SqliteVault vault = new SqliteVault(file(), capturing, failing);
-        try (Secret master = master(MASTER)) {
-            assertThrows(OutOfMemoryError.class, () -> vault.create(master));
+        try (Secret master = master(MASTER); RecoveryCodeOffer offer = vault.offerRecoveryCode(null)) {
+            failing.armed = true;
+            assertThrows(OutOfMemoryError.class, () -> vault.create(master, null, TestVaults.confirm(offer)));
         }
         assertEquals(1, derived.size());
         assertThrows(IllegalStateException.class, derived.getFirst()::bytes, "the key was closed");

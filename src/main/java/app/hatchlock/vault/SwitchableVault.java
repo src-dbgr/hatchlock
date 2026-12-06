@@ -193,8 +193,38 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     }
 
     @Override
-    public synchronized void create(Secret master, KeyFile keyFile) {
-        current.create(master, keyFile);
+    public synchronized void create(Secret master, KeyFile keyFile, RecoveryConfirmation confirmation) {
+        current.create(master, keyFile, confirmation);
+    }
+
+    @Override
+    public synchronized RecoveryCodeOffer offerRecoveryCode(ReEntry reEntry) throws WrongMasterException, WrongKeyFileException {
+        return current.offerRecoveryCode(reEntry);
+    }
+
+    @Override
+    public synchronized void commitRecoveryCode(RecoveryConfirmation confirmation) {
+        current.commitRecoveryCode(confirmation);
+    }
+
+    @Override
+    public synchronized RecoveryCodeOffer startRecovery(char[] code) throws WrongRecoveryCodeException {
+        return current.startRecovery(code);
+    }
+
+    @Override
+    public synchronized void finishRecovery(Secret newMaster, KeyFile newKeyFile, RecoveryConfirmation confirmation) {
+        current.finishRecovery(newMaster, newKeyFile, confirmation);
+    }
+
+    @Override
+    public synchronized Optional<java.time.Instant> recoveryCodeDue() {
+        return current.recoveryCodeDue();
+    }
+
+    @Override
+    public synchronized Optional<RecoveryCodeInfo> recoveryCode() {
+        return current.recoveryCode();
     }
 
     @Override

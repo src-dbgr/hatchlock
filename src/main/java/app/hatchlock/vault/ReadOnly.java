@@ -22,7 +22,12 @@ public record ReadOnly(Reason reason, String message) {
         /** The update of an older format failed (full disk, failed backup or verification); retried next time. */
         UPDATE_FAILED,
         /** A slot of a kind, or with parameters, that only a newer version understands (concept 15.7, rule 2). */
-        NEWER_SLOT
+        NEWER_SLOT,
+        /**
+         * The mandatory recovery code could not be saved (concept 5.4): the code shown was discarded,
+         * and the vault stays read-only until it is locked; the next unlock asks for the code again.
+         */
+        RECOVERY_CODE_NOT_SAVED
     }
 
     public ReadOnly {

@@ -20,7 +20,7 @@ public final class Arguments {
             "--previous", "--duplicates", "--words");
     /** Options without a value. */
     static final Set<String> FLAGS = Set.of("--trash-backups", "--show", "--copy", "--yes", "--no-browser", "--help", "--stored", "--dry-run",
-            "--version", "--plain");
+            "--version", "--plain", "--print-recovery-code");
 
     private final String command;
     private final List<String> positional;

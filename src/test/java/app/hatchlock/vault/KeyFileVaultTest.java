@@ -71,7 +71,7 @@ class KeyFileVaultTest {
     void vaultWithKeyFileNeedsTheRightKeyFileAndMaster() throws Exception {
         try (KeyFile keyFile = KeyFile.generate(RANDOM); KeyFile other = KeyFile.generate(RANDOM)) {
             SqliteVault created = vault();
-            created.create(master(), keyFile);
+            TestVaults.create(created, master(), keyFile);
             assertTrue(created.requiresKeyFile());
             created.lockVault();
 
@@ -90,7 +90,7 @@ class KeyFileVaultTest {
     void withoutTheKeyFileTheMasterSlotCannotBeOpenedEvenWithTheRightMaster() throws Exception {
         try (KeyFile keyFile = KeyFile.generate(RANDOM)) {
             SqliteVault vault = vault();
-            vault.create(master(), keyFile);
+            TestVaults.create(vault, master(), keyFile);
             vault.add(new EntryDraft("github.com", "", "alice", ""), PasswordPolicy.DEFAULT);
             vault.lockVault();
         }
@@ -111,7 +111,7 @@ class KeyFileVaultTest {
         UUID id;
         String password;
         SqliteVault vault = vault();
-        vault.create(master());
+        TestVaults.create(vault, master());
         id = vault.add(new EntryDraft("github.com", "", "alice", ""), PasswordPolicy.DEFAULT).id();
         vault.rotate(id, PasswordPolicy.DEFAULT);
         password = text(vault.password(id));
@@ -144,7 +144,7 @@ class KeyFileVaultTest {
     @Test
     void keyFileChangesOnlyWriteANewMasterSlot() throws Exception {
         SqliteVault vault = vault();
-        vault.create(master());
+        TestVaults.create(vault, master());
         vault.add(new EntryDraft("github.com", "", "alice", ""), PasswordPolicy.DEFAULT);
         vault.addStored(new EntryDraft("shop.example", "", "", ""), "stored password".toCharArray());
         Map<String, byte[]> records = records();
@@ -161,7 +161,7 @@ class KeyFileVaultTest {
             SlotParams.Master after = (SlotParams.Master) withFirst.decodedParams().orElseThrow();
             assertArrayEquals(before.kekSalt(), after.kekSalt(), "the master is unchanged, so is its salt");
             assertArrayEquals(first.id(), after.keyFileId());
-            assertEquals(1, slots().size());
+            assertEquals(2, slots().size(), "the new master slot replaced the old one; the recovery slot stays");
 
             enable(vault, second, first);
             assertRecordsUnchanged(records, keyring);
@@ -187,7 +187,7 @@ class KeyFileVaultTest {
     void replacingTheKeyFileInvalidatesTheOldOne() throws Exception {
         try (KeyFile first = KeyFile.generate(RANDOM); KeyFile second = KeyFile.generate(RANDOM)) {
             SqliteVault vault = vault();
-            vault.create(master(), first);
+            TestVaults.create(vault, master(), first);
             vault.add(new EntryDraft("a.example", "", "", ""), PasswordPolicy.DEFAULT);
             assertThrows(WrongKeyFileException.class, () -> enable(vault, second, second), "the current key file is needed");
             enable(vault, second, first);
@@ -204,7 +204,7 @@ class KeyFileVaultTest {
     void clearingTheKeyFileFlagInTheParametersIsNoDowngrade() throws Exception {
         try (KeyFile keyFile = KeyFile.generate(RANDOM)) {
             SqliteVault vault = vault();
-            vault.create(master(), keyFile);
+            TestVaults.create(vault, master(), keyFile);
             vault.lockVault();
         }
         Slot slot = masterSlot();
@@ -224,7 +224,7 @@ class KeyFileVaultTest {
     @Test
     void removingAKeyFileThatIsNotThereIsRefusedAndLockWipesTheKeys() throws Exception {
         SqliteVault vault = vault();
-        vault.create(master());
+        TestVaults.create(vault, master());
         assertThrows(SameMasterException.class, () -> disable(vault, null), "nothing would change");
         try (KeyFile keyFile = KeyFile.generate(RANDOM)) {
             enable(vault, keyFile, null);
@@ -240,7 +240,7 @@ class KeyFileVaultTest {
     @Test
     void keyFileChangeIsAWriteForTheManifest() throws Exception {
         SqliteVault vault = vault();
-        vault.create(master());
+        TestVaults.create(vault, master());
         vault.add(new EntryDraft("a.example", "", "", ""), PasswordPolicy.DEFAULT);
         long before = vault.generationForTest();
         try (KeyFile keyFile = KeyFile.generate(RANDOM)) {
@@ -257,7 +257,7 @@ class KeyFileVaultTest {
     void anOldMasterSlotCannotBeSwappedBackIn() throws Exception {
         try (KeyFile keyFile = KeyFile.generate(RANDOM)) {
             SqliteVault vault = vault();
-            vault.create(master(), keyFile);
+            TestVaults.create(vault, master(), keyFile);
             vault.add(new EntryDraft("a.example", "", "", ""), PasswordPolicy.DEFAULT);
             Slot old = masterSlot();
             disable(vault, keyFile); // e.g. because the key file was lost to an attacker... then turned off
@@ -285,7 +285,7 @@ class KeyFileVaultTest {
     @Test
     void keyFileChangesNeedTheCurrentMaster() throws Exception {
         SqliteVault vault = vault();
-        vault.create(master());
+        TestVaults.create(vault, master());
         Slot slot = masterSlot();
         try (KeyFile keyFile = KeyFile.generate(RANDOM); Secret wrong = master("not the master passphrase")) {
             assertThrows(WrongMasterException.class,
@@ -331,7 +331,7 @@ class KeyFileVaultTest {
     }
 
     private Slot masterSlot() throws Exception {
-        List<Slot> slots = slots();
+        List<Slot> slots = slots().stream().filter(slot -> slot.kind() == SlotKind.MASTER.code()).toList();
         assertEquals(1, slots.size());
         return slots.getFirst();
     }

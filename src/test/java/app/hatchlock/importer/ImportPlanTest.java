@@ -1,5 +1,7 @@
 package app.hatchlock.importer;
 
+import app.hatchlock.vault.TestVaults;
+
 import app.hatchlock.FastTestKdf;
 import app.hatchlock.crypto.Secret;
 import app.hatchlock.password.Password;
@@ -37,7 +39,7 @@ class ImportPlanTest {
     private SqliteVault vault() {
         SqliteVault vault = new SqliteVault(dir.resolve("vault.db"), new FastTestKdf(), new SecureRandom());
         try (Secret master = Secret.fromPassphrase("a long master passphrase".toCharArray())) {
-            vault.create(master);
+            TestVaults.create(vault, master);
         }
         vault.add(new EntryDraft("github.com", "", "x", ""), PasswordPolicy.DEFAULT);
         vault.add(new EntryDraft(" GITHUB ", "", "alice", ""), PasswordPolicy.DEFAULT);
