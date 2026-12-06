@@ -55,7 +55,7 @@ class InstanceFileTest {
     void aSecondStartFindsTheRunningInstance() throws Exception {
         Path folder = folder();
         InstanceDirectory local = local();
-        try (WebServer server = WebServer.start(new InMemoryVault(), new SecureRandom(), 600, "/web-test")) {
+        try (WebServer server = WebServer.start(new InMemoryVault(), new SecureRandom(), 600, "/web-test", null, () -> false)) {
             assertEquals(Status.NONE, InstanceFile.find(local, folder).status(), "nothing runs yet");
             try (InstanceFile instance = InstanceFile.publish(local, folder, server.port(), server.sessionToken())) {
                 assertNotNull(instance);
@@ -151,7 +151,7 @@ class InstanceFileTest {
     void aLocalFileWithoutItsLockIsStaleEvenIfTheServerAnswers() throws Exception {
         Path folder = folder();
         InstanceDirectory local = local();
-        try (WebServer server = WebServer.start(new InMemoryVault(), new SecureRandom(), 600, "/web-test")) {
+        try (WebServer server = WebServer.start(new InMemoryVault(), new SecureRandom(), 600, "/web-test", null, () -> false)) {
             // left behind by a crash: the right port and token, but nobody holds either lock
             local.create();
             writePrivate(localFile(folder), "proto=1\nport=" + server.port() + "\ntoken=" + server.sessionToken() + "\n");
@@ -175,7 +175,7 @@ class InstanceFileTest {
         InstanceDirectory local = local();
         String oldToken = "O".repeat(43);
         HttpServer old = answering(oldToken, "\"vault\"", new CopyOnWriteArrayList<>());
-        try (WebServer crashed = WebServer.start(new InMemoryVault(), new SecureRandom(), 600, "/web-test");
+        try (WebServer crashed = WebServer.start(new InMemoryVault(), new SecureRandom(), 600, "/web-test", null, () -> false);
              VaultLock folderLock = VaultLock.acquire(folder.resolve(InstanceFile.NAME))) {
             local.create();
             // the stale file even points to a server that would prove its token
@@ -199,7 +199,7 @@ class InstanceFileTest {
         List<String> requests = new CopyOnWriteArrayList<>();
         String otherToken = "P".repeat(43);
         HttpServer other = answering(otherToken, "\"other\"", requests);
-        try (WebServer server = WebServer.start(new InMemoryVault(), new SecureRandom(), 600, "/web-test");
+        try (WebServer server = WebServer.start(new InMemoryVault(), new SecureRandom(), 600, "/web-test", null, () -> false);
              InstanceFile instance = InstanceFile.publish(local, folder, server.port(), server.sessionToken())) {
             assertNotNull(instance);
             writePrivate(folder.resolve(InstanceFile.NAME), "port=" + other.getAddress().getPort() + "\ntoken=" + otherToken + "\n");
@@ -267,7 +267,7 @@ class InstanceFileTest {
             impostor.stop(0);
         }
 
-        try (WebServer server = WebServer.start(new InMemoryVault(), new SecureRandom(), 600, "/web-test");
+        try (WebServer server = WebServer.start(new InMemoryVault(), new SecureRandom(), 600, "/web-test", null, () -> false);
              InstanceFile instance = InstanceFile.publish(local, folder, server.port(), "A".repeat(43))) {
             assertNotNull(instance);
             assertEquals(Lookup.of(Status.NO_ANSWER), InstanceFile.find(local, folder), "a server with another token is not this one");
@@ -395,7 +395,7 @@ class InstanceFileTest {
         Path variant = temp.resolve("VAULTS");
         assumeTrue(Files.isDirectory(variant), "skipped: this file system is case-sensitive");
         InstanceDirectory local = local();
-        try (WebServer server = WebServer.start(new InMemoryVault(), new SecureRandom(), 600, "/web-test");
+        try (WebServer server = WebServer.start(new InMemoryVault(), new SecureRandom(), 600, "/web-test", null, () -> false);
              InstanceFile instance = InstanceFile.publish(local, folder, server.port(), server.sessionToken())) {
             assertNotNull(instance);
             // a lookalike behind a file planted in the (synced) vault folder
@@ -488,7 +488,7 @@ class InstanceFileTest {
         List<String> requests = new CopyOnWriteArrayList<>();
         HttpServer planted = answering(PLANTED_TOKEN, "\"vault\"", requests);
         String plantedFile = "port=" + planted.getAddress().getPort() + "\ntoken=" + PLANTED_TOKEN + "\n";
-        try (WebServer server = WebServer.start(new InMemoryVault(), new SecureRandom(), 600, "/web-test")) {
+        try (WebServer server = WebServer.start(new InMemoryVault(), new SecureRandom(), 600, "/web-test", null, () -> false)) {
             try (InstanceFile instance = InstanceFile.publish(local, folder, server.port(), server.sessionToken())) {
                 assertNotNull(instance);
                 Files.delete(folder.resolve(".instance-p1.lock"));
