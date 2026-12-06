@@ -302,8 +302,8 @@ tells you where the old one is.
 **1. Choose a strong master passphrase.** Everything depends on it. Take six
 or more **randomly chosen** words, for example with dice and the
 [EFF word list](https://www.eff.org/dice). Self-made sentences are much weaker
-than they look. You can change it later, but **there is no recovery:** if you
-forget it, the vault cannot be opened.
+than they look. You can change it later. If you forget it, only the **recovery
+code** brings you back in (step 2); there is no reset by e-mail.
 
 - **Let the app suggest one:** *Suggest a passphrase* on the create screen
   (and in *Security → Change master passphrase*), or `hatch passphrase` in the
@@ -328,7 +328,34 @@ forget it, the vault cannot be opened.
   the passphrase matters less; it still protects the vault if someone gets
   both.
 
-**2. Move your accounts in.**
+**2. Keep the recovery code safe.** Every vault has a recovery code: 55 characters in 11
+groups, such as `spmr1:B5KBH-M7QDP-G6JRH-…-S6QB1`, shown once when you create the vault. It is
+the only way back into the vault if you forget the master passphrase; without it, a forgotten
+master means every password in the vault is lost. **Print it or write it on paper** (with the
+vault name, the date and the code's number, which the sheet shows) and keep it somewhere safe
+and offline, like a spare house key: not in a photo, a note app, a cloud document or an e-mail.
+Anyone with the code and a copy of your vault file can open the vault. To be sure you have it,
+the app asks you to type two of its groups before it saves anything.
+
+- **Forgot the master passphrase?** On the unlock screen choose *Forgot your master
+  passphrase?* (or run `hatch recover`), type the recovery code (case, spaces and hyphens do
+  not matter; `O` counts as `0`, `I` and `L` as `1`; a typo is pointed out by its group), choose
+  a new master passphrase and write down the **new** recovery code you get. Both are saved
+  together at the end; until then nothing changes and the old code keeps working. No password
+  changes. Afterwards the old master and the old code no longer open the vault; copies of the
+  file made before still do, and the app offers to move the ones it knows to the trash.
+- **A new code** (the sheet is lost, or someone may have seen it): *Security → Create a new
+  recovery code*, or `hatch recovery-code new`; it asks for the master passphrase. The old code
+  works until the new one is confirmed. `hatch recovery-code` shows the number and date of the
+  current code (never the code).
+- **Vaults from before version 2.0** have no recovery code yet. The first unlock in the app asks
+  you to create it before the vault opens (*Cancel* locks it again; it takes about two minutes).
+  `hatch` in a terminal asks right after the unlock and stops if you decline. Scripts (no
+  terminal) keep working for 14 days after the update, with a note on standard error, then stop
+  with exit code 5 until you run `hatch recovery-code new` in a terminal or open the vault in the
+  app. A vault that is open read-only (a copy, a read-only medium) is never held up by this.
+
+**3. Move your accounts in.**
 - **From another password manager:** export a CSV there and choose
   *Import / Export → Import from CSV…*. Bitwarden, 1Password, Chrome/Edge/Brave and
   Firefox exports are recognised; you see a preview before anything is saved.
@@ -336,18 +363,18 @@ forget it, the vault cannot be opened.
 - **By hand:** *New entry*, either with a new generated password (then change
   it on the website) or with *Save an existing password*.
 
-**3. Daily use.** Open the vault, search, click *Copy*, paste. While you use
+**4. Daily use.** Open the vault, search, click *Copy*, paste. While you use
 the tab (scrolling, typing, moving the mouse) the vault stays unlocked; after
 5 minutes without activity it locks itself, and it is locked when the computer
 wakes from sleep. Closing the tab is safe: starting Hatchlock again while it
 runs just opens the browser at the running app.
 
-**4. Upgrade weak or old passwords** with *New password*. The entry then has a
+**5. Upgrade weak or old passwords** with *New password*. The entry then has a
 generated password, also if it had a saved one before. The previous password
 stays under *Previous passwords*, so you can still log in while you change it
 on the website.
 
-**5. Version and updates.** The footer of every screen (and *Security → About*)
+**6. Version and updates.** The footer of every screen (and *Security → About*)
 shows the version, e.g. *Hatchlock 1.1.0* (`hatch --version` in the terminal),
 with links to its *Release notes* and to *Check for updates* (the latest
 release on GitHub). By design the app never checks for updates on its own;
@@ -367,7 +394,7 @@ symbols). The app shows the resulting strength and warns below 128 bits.
 | **Change password** | For saved entries: type in a new existing password. |
 | **Edit / Delete** | Changes site, username, URL and notes, or removes the entry. |
 | **Import / Export** | Import a CSV export of another password manager, an encrypted Hatchlock export (`.age`) or an `spm1:` token. *Export…* downloads all entries with their passwords, encrypted with a passphrase (recommended) or as plain CSV; it asks for the master passphrase again. |
-| **Security** | Change the master passphrase; add, replace or remove the key file (each asks for the master passphrase). No password changes. |
+| **Security** | Change the master passphrase; add, replace or remove the key file; create a new recovery code (each asks for the master passphrase). Shows whether the vault has a recovery code and when it was created. No password changes. |
 | **Vault ▾** | Switch vaults or create a new one. *Manage vaults…* renames, backs up or deletes (moves to the trash) a vault. |
 | **Lock / Quit** | Lock wipes all keys from memory. Quit also stops the app. |
 
@@ -377,7 +404,7 @@ The same vaults in the terminal. The command line never touches the browser,
 so the master passphrase and passwords stay inside the hardened JVM:
 
 ```sh
-hatch init                                  # create the vault (alternative to the browser)
+hatch init                                  # create the vault and its recovery code (alternative to the browser)
 hatch add github.com --user octo-dev        # new entry with a generated password
 hatch add bank.example --user jane --stored # new entry with a saved password (one you type in)
 hatch list git jane                         # list entries matching "git" and "jane"
@@ -387,6 +414,8 @@ hatch rotate github                         # new password; the old one: hatch g
 hatch import-csv export.csv --dry-run       # preview an import from another manager
 hatch export backup.csv.age                 # all entries, encrypted with a passphrase you choose
 hatch master                                # change the master passphrase
+hatch recover                               # forgot the master: new master and new code with the recovery code
+hatch recovery-code new                     # a new recovery code (the old one works until you confirm it)
 hatch passphrase                            # suggest a master passphrase (6 random words; --words 5 to 10)
 ```
 
@@ -407,6 +436,11 @@ An option a command does not use is an error, not ignored.
   (Ctrl+C clears it right away). Clipboard managers and the clipboard history
   of your desktop (Windows: Win+V) may keep their own copy, which `hatch` cannot
   clear.
+- **The recovery code** is shown by `hatch init`, `hatch recover` and `hatch recovery-code new`,
+  which ask for two of its groups (not echoed) before anything is saved, so they need a
+  terminal. Without one, `hatch init` refuses, because the code would end up wherever the
+  output goes (a log); `hatch init --print-recovery-code` prints it anyway: the code alone on
+  standard output, what it is for on standard error.
 - **`hatch keyfile new <file>`** needs no vault, so you can create the key file
   before `hatch init --keyfile <file>`.
 - **`hatch passphrase`** needs no vault either: it prints one suggested master
@@ -424,7 +458,10 @@ wrong usage (an unknown command or option, or the wrong number of arguments
 for `hatch vaults`), `3` the vault has a newer format than this version reads
 (nothing was changed), `4` a writing command on a vault that is open read-only: an older
 format that only an interactive run updates ("must be updated first"), a copy in `backups/`
-or `.trash/`, a read-only medium, or a failed update (nothing was changed).
+or `.trash/`, a read-only medium, or a failed update (nothing was changed), `5` the vault has no
+recovery code yet: a run without a terminal more than 14 days after the vault was updated, or
+you declined to create the code in a terminal (nothing was changed; run
+`hatch recovery-code new` in a terminal).
 
 **One instance per vault:** while the browser app has a vault open, the `hatch`
 commands cannot use *that* vault (other vaults work). A second instance
@@ -598,6 +635,7 @@ The reasoning behind every choice is in **[DESIGN.md](DESIGN.md)**.
 |---|---|
 | Someone steals the vault file | Everything is encrypted, saved passwords included. Each guess of the master passphrase costs one Argon2id run with 1 GiB of memory. With a key file, guessing is impossible without it. |
 | Someone tampers with the vault file | Each record is authenticated, and a manifest detects modified, rolled-back or deleted records. |
+| You forget the master passphrase | The recovery code (256 random bits, kept on paper offline) sets a new master. It opens nothing else, and the file holds only its salt; guessing it is out of reach. Whoever has the code and a copy of the file has the vault: keep the sheet like a house key. |
 | A malicious website while the app runs | The app listens only on `127.0.0.1`, needs a secret session token, checks `Host` and `Origin`, and uses a strict CSP. |
 | An unattended computer | The vault locks after 5 minutes without activity, and on wake from sleep. The session token is kept in a private local folder, never in the (possibly synced) vault folder. |
 | Secrets lingering in memory | Secrets are never Java `String`s and are wiped after use. A non-moving garbage collector never copies them, and heap and core dumps are blocked. |

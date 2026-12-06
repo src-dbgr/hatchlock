@@ -96,7 +96,7 @@ check of that secret: a wrong secret fails the 512-bit tag.
 |---|---|---|---|
 | 1 | `master` | 0 or 1 | master passphrase, optionally with a key file |
 | 2 | `passkey` | 0 to 16 | WebAuthn PRF output of a passkey |
-| 3 | `recovery` | 0 or 1 (exactly 1 once recovery codes exist) | recovery code |
+| 3 | `recovery` | exactly 1 (0 only while the recovery code is due, 4.6) | recovery code (the recover flow only) |
 | 4 | `device` | 0 to 16 | device key of a native app |
 
 `kind` is an integer from 1 to 255. A value outside that range is invalid. A kind this
@@ -163,12 +163,51 @@ wrapped   = seal(SK, aad, DK)                                                   
   `allowCredentials`. (Passkey slots are used from a later version on; their construction is
   fixed now.)
 * **Recovery code.** The secret is 32 random bytes; the code the user writes down encodes the
-  secret and a checksum (concept 3.3) and is not part of the file. The sequence number counts
-  regenerations (1 for the first code). (Used from a later version on.)
+  secret and a checksum (4.4.1) and is not part of the file. Argon2id gets the 32 raw bytes, not
+  the text; its parameters are those of the slot (the reference writes the vault's parameters).
+  The sequence number counts new codes (1 for the first code, one more for each that replaces
+  it).
 * **Device.** 32 random bytes kept in the platform keychain of one device, never in the file.
   (Used by the native apps.)
 
 The plaintext of `wrapped` is exactly 64 bytes (`DK`); any other length is invalid.
+
+#### 4.4.1 The recovery code
+
+```
+secret = 32 random bytes
+check  = first 19 bits of SHA-256("spmr1" || secret)             "spmr1": 5 ASCII bytes, no colon
+bits   = secret (256 bits) || check (19 bits)                    275 bits, most significant bit first
+code   = 55 characters: each 5 bits of `bits`, in order, as a character of
+         "0123456789ABCDEFGHJKMNPQRSTVWXYZ" (Crockford base32; no I, L, O, U)
+text   = "spmr1:" || the 55 characters in 11 groups of 5, joined by "-"
+```
+
+For example the secret `0x00…00` (32 zero bytes) has a check of its own and its text starts
+`spmr1:00000-…`; the vectors (section 16) give complete examples. There is no padding: 256 + 19 =
+275 = 55 · 5.
+
+**Reading** a typed code (every implementation must accept exactly these forms):
+
+1. Leading white space is ignored; then a prefix `spmr1:` in any case is removed if present. The
+   prefix needs its colon; without it the letters count as characters of the code.
+2. White space and `-` are ignored anywhere.
+3. Letters are read in either case. `O` counts as `0`, `I` and `L` as `1` (Crockford's
+   aliases). Any other character outside the alphabet, `U` included, is invalid; the group of the
+   first such character is reported (the position among the characters read so far, divided by
+   5, plus 1).
+4. Exactly 55 characters must remain.
+5. The last 19 bits must equal the check of the first 256. Otherwise the code has a typo: the
+   reader tries every single substitution (each of the 55 positions with each of the 31 other
+   values) and, if every candidate that passes lies in one group (1 to 11), names that group;
+   otherwise none. A reader never corrects a code silently.
+
+The checksum is checked before any key derivation, so a typo is reported without an Argon2id
+run. A typed code that passes the checksum but does not open the slot is a wrong code.
+
+**Confirming a new code.** Before a code is stored, the user types two groups the program
+chooses at random (two different numbers from 1 to 11); a typed group is read like a code (case,
+white space, hyphens, aliases) and compared with the group of the code.
 
 ### 4.5 Slot meta
 
@@ -190,9 +229,13 @@ The reference writes `{"label":"","created":"…"}` for master slots.
 Allowed sets: one recovery slot and a master or at least one passkey besides it — `{M, R}`,
 `{M, R, P…}`, `{R, P…}` — each with any number of device slots. `{M}` (with device slots) is
 allowed only while the recovery code is due (the state key `recoveryCode`, section 11): the
-transient set of a vault updated from format 5, and of vaults created before recovery codes
-exist. A writer checks the set on every change of the slots, in the same transaction; a reader
-refuses a vault with more than one master or recovery slot.
+transient set of a vault updated from format 5, and of vaults created by the first builds of
+format 6, before recovery codes existed. New vaults are created with a master and a recovery
+slot in their first transaction and never have the key. A writer checks the set on every change
+of the slots, in the same transaction, and removes the key `recoveryCode` in the transaction that
+adds the recovery slot; a reader refuses a vault with more than one master or recovery slot.
+Replacing the recovery code removes the old recovery slot and adds the new one in one
+transaction; the recover flow does the same with the master slot and the recovery slot together.
 
 ## 5. Unlock
 
@@ -208,6 +251,12 @@ refuses a vault with more than one master or recovery slot.
 Before the manifest has verified, everything read from the file is untrusted: it is used only to
 choose the slot and to run the KDF with bounded parameters; nothing is written and nothing is
 shown as trusted.
+
+The **recovery slot** is opened the same way (the typed code read and its checksum checked as in
+4.4.1, then `SK_R`, then step 3), but only to set a new master and a new recovery code: the
+reference then refuses every other operation until both are written in one transaction, which
+removes the old master and recovery slots (DESIGN.md 9.12). A recovery code is never accepted in
+place of the master.
 
 ## 6. Data key and record key
 
@@ -318,7 +367,7 @@ all optional:
 |---|---|---|
 | `migratedFrom` | integer 2 to 5 | the format before the vault was updated to 6; absent for a vault created as 6 |
 | `migratedAt` | string, instant | when that update ran |
-| `recoveryCode` | object `{"requiredSince": instant}` | the mandatory recovery code is due since then; removed when the recovery slot is committed. The grace period for non-interactive runs (14 days) is counted from it |
+| `recoveryCode` | object `{"requiredSince": instant}` | the mandatory recovery code is due since then (a vault without recovery slot); removed in the transaction that adds the recovery slot. The grace period for non-interactive runs (14 days, compared with the local wall clock) is counted from it |
 | `preUpdateBackups` | array of `{"file": string, "fromFormat": integer, "created": instant}` | copies saved before an update of the format, with their absolute path |
 | `rotation` | object `{"since": instant, "entries": [entry id, …]}` | the open rotation list of a re-key (used from a later version on) |
 
@@ -434,10 +483,14 @@ backup, the conditions for an update and what happens when it cannot be done are
 
 * `src/test/resources/vectors/format6-vectors.json`: known answers for Argon2id with NFC input
   and the program's associated data, every slot parameter encoding, associated data, `SK_M`
-  with and without key file (with the key file's id and text), `SK_P`, `SK_R`, `SK_D`, `RK`,
+  with and without key file (with the key file's id and text), `SK_P`, `SK_R`, `SK_D`, the
+  recovery code (secret, check and text of four secrets, typed forms with prefix, case,
+  spaces and aliases, invalid codes with their problem and group, and a whole recovery slot from
+  its code: parameters, Argon2id of the raw secret, `SK_R`), `RK`,
   the record encryption of every record type, a state record with an unknown key, and a
   manifest with slots of a known, a device and an unknown kind. Checked by `Format6VectorsTest`
   (Java) and recomputed, except Argon2id, by `check_format6_vectors.py` (Python standard library
-  only).
+  only; the recovery code's encoding, reading, typo location and `SK_R` from the Argon2id output
+  independently of the Java code).
 * `src/test/resources/fixtures/format6/`: two vaults of format 6 with published secrets and every
   expected password (`Format6FixtureTest`; README there).

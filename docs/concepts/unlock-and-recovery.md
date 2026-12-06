@@ -13,7 +13,10 @@ was taken by another release): `TOO_NEW` (DESIGN 9.11), the starter side of
 (`src/test/resources/fixtures/`) and the MSI downgrade check (15.1). Phase 1
 (vault format 6, section 16) is implemented on the integration branch for 2.0;
 DESIGN.md section 9 and [docs/vault-format-6.md](../vault-format-6.md) describe it
-as built. Everything else here is not implemented yet. Section numbers of the form
+as built. Phase 2 (the mandatory recovery code, section 16) is implemented on the integration
+branch as well: the code, its slot, the mandatory step with the grace period, the restricted
+recover state, `hatch recover` and `hatch recovery-code` (DESIGN 9.12). Everything else here is
+not implemented yet. Section numbers of the form
 "DESIGN 9.1" refer to [DESIGN.md](../../DESIGN.md), which describes what the code
 does.*
 

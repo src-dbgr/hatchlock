@@ -961,8 +961,8 @@ public final class VaultCli {
         }
         try (Secret current = unlockWithMaster("Current master passphrase:");
              KeyFile keyFile = vault.requiresKeyFile() ? KeyFile.read(keyFilePath) : null) {
-            terminal.info("Choose the new master passphrase. It cannot be recovered - several random words are best."
-                    + " For a suggestion: hatch passphrase");
+            terminal.info("Choose the new master passphrase - several random words are best; if you forget it, only the"
+                    + " recovery code brings you back in. For a suggestion: hatch passphrase");
             try (Secret next = Prompts.newMaster(terminal, "New master passphrase:", "Repeat new master passphrase:")) {
                 if (MasterPassphrase.same(current, next)) {
                     throw new SameMasterException(); // the vault refuses it too; here before the message below

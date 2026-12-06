@@ -503,8 +503,8 @@ class VaultCliTest {
 
         ScriptedTerminal changed = hatch("master", MASTER, NEW_MASTER, NEW_MASTER);
         assertTrue(changed.output.contains("Master passphrase changed. No password changed."), changed.output.toString());
-        assertTrue(changed.output.contains("Choose the new master passphrase. It cannot be recovered - several random words"
-                + " are best. For a suggestion: hatch passphrase"), changed.output.toString());
+        assertTrue(changed.output.contains("Choose the new master passphrase - several random words are best; if you forget"
+                + " it, only the recovery code brings you back in. For a suggestion: hatch passphrase"), changed.output.toString());
         assertEquals("Wrong master passphrase.", hatch("list", MASTER).errors.getFirst());
         assertEquals(password, hatch("get github --show", NEW_MASTER).secrets.getFirst());
     }
