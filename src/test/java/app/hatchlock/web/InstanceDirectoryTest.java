@@ -140,7 +140,8 @@ class InstanceDirectoryTest {
         assumeTrue(POSIX);
         Path home = Files.createDirectory(temp.resolve("home"));
         Files.createDirectories(home.resolve(".local/state"));
-        Files.setPosixFilePermissions(home.resolve(".local"), PosixFilePermissions.fromString("rwxrwxr-x"));
+        // Write by others: refused whatever the group (group write alone depends on the runner's groups).
+        Files.setPosixFilePermissions(home.resolve(".local"), PosixFilePermissions.fromString("rwxr-xrwx"));
         InstanceDirectory local = new InstanceDirectory(home, List.of(".local", "state", "hatchlock", "instances"),
                 PrivateFiles.forCurrentUser());
         InstanceDirectory.NotPrivateException refused = assertThrows(InstanceDirectory.NotPrivateException.class, local::create);
@@ -278,7 +279,7 @@ class InstanceDirectoryTest {
     void onWindowsAJunctionOnTheWayIsRefused() throws Exception {
         Path base = Files.createDirectory(temp.resolve("Local"));
         Path elsewhere = Files.createDirectory(temp.resolve("Synced"));
-        Process mklink = new ProcessBuilder("cmd", "/c", "mklink", "/J", base.resolve("Hatchlock").toString(), elsewhere.toString())
+        Process mklink = new ProcessBuilder(Path.of(System.getenv("SystemRoot"), "System32", "cmd.exe").toString(), "/c", "mklink", "/J", base.resolve("Hatchlock").toString(), elsewhere.toString())
                 .redirectErrorStream(true).start();
         mklink.getInputStream().readAllBytes();
         assumeTrue(mklink.waitFor() == 0, "mklink /J failed");

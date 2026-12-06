@@ -112,7 +112,9 @@ class InstanceFileTest {
         try (InstanceFile instance = InstanceFile.publish(local(), folder, 45678, token)) {
             assertNotNull(instance);
             try (Stream<Path> files = Files.walk(folder)) {
-                for (Path file : files.filter(Files::isRegularFile).toList()) {
+                // The lock files are held (Windows refuses to read a locked range); their size is checked below.
+                for (Path file : files.filter(Files::isRegularFile)
+                        .filter(path -> !path.getFileName().toString().endsWith(".lock")).toList()) {
                     String content = Files.readString(file, java.nio.charset.StandardCharsets.ISO_8859_1);
                     assertFalse(content.contains(token), file + " holds the token");
                     assertFalse(content.contains("45678"), file + " holds the port");
@@ -123,6 +125,7 @@ class InstanceFileTest {
                         files.map(path -> path.getFileName().toString()).sorted().toList());
             }
             assertEquals(0, Files.size(folder.resolve(".instance.lock")), "the folder's lock file stays empty");
+            assertEquals(0, Files.size(folder.resolve(".instance-p1.lock")), "the new-instance lock file stays empty");
         }
     }
 
