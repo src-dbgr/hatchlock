@@ -41,56 +41,149 @@ vault key. Without them the vault file is useless.
 ## Install
 
 Download the file for your system from the
-[latest release](https://github.com/src-dbgr/hatchlock/releases/latest).
-Java is included, so nothing else is needed. Unlocking a vault needs about
-1.5 GB of free memory.
+[latest release](https://github.com/src-dbgr/hatchlock/releases/latest)
+(under *Assets*). The files are named `hatchlock-<version>-<system>.<type>`,
+for example `hatchlock-1.4.0-macos-arm64.dmg`. Java is included, so nothing
+else is needed. Unlocking a vault needs about 1.5 GB of free memory.
 
-**macOS** (Apple Silicon)
+| System | File |
+|---|---|
+| macOS, Apple Silicon (M1 or newer) | `hatchlock-<version>-macos-arm64.dmg` |
+| Windows, 64-bit | `hatchlock-<version>-windows-x64.msi` (installer) or `hatchlock-<version>-windows-x64.zip` (no installation) |
+| Linux x64, Debian/Ubuntu | `hatchlock-<version>-linux-x64.deb` |
+| Linux x64, other distributions | `hatchlock-<version>-linux-x64.tar.gz` |
+| Any system with Java 25 | `hatchlock-<version>.jar` (start it with `java -jar`) |
 
-1. Open `hatchlock-…-macos-arm64.dmg` and drag **Hatchlock** into
-   *Applications*.
-2. The app is not signed by Apple, so macOS blocks the first start
-   ("Apple could not verify …"):
-   1. Click *Done*.
-   2. Open *System Settings → Privacy & Security*, scroll down and click
-      **Open Anyway** next to "Hatchlock".
-   3. Confirm.
+Hatchlock is **not code-signed** (see
+[Why is Hatchlock not signed?](#why-is-hatchlock-not-signed)), so macOS and
+Windows warn the first time you start it. The steps below show how to get past
+that warning. It is expected and does not mean that something is wrong with
+your download; if you want to be sure, check the download first
+([Verify the download](#verify-the-download-optional)).
 
-   This is needed once for each new version. Alternatively, in the Terminal:
-   `xattr -dr com.apple.quarantine "/Applications/Hatchlock.app"`. If it says
-   "Operation not permitted", give Terminal the *App Management* permission
-   (*System Settings → Privacy & Security → App Management*). Up to version
-   1.2.0 it also prints "Permission denied" for the license files of the
-   bundled Java runtime; that is harmless, the app itself is no longer
-   quarantined.
-3. Command line: `sudo ln -s "/Applications/Hatchlock.app/Contents/MacOS/hatch" /usr/local/bin/hatch`
+### macOS
 
-**Windows** (64-bit)
+1. Open the downloaded `hatchlock-<version>-macos-arm64.dmg` (double-click).
+2. In the window that opens, drag **Hatchlock** onto the *Applications*
+   folder. Then eject the disk image (the eject button next to "Hatchlock" in
+   the Finder sidebar).
+3. Open **Hatchlock** from *Applications* (not from the disk image). macOS
+   refuses to open it: *"Hatchlock" Not Opened*, "Apple could not verify
+   "Hatchlock" is free of malware …". Click **Done** (not *Move to Trash*).
+4. Open *System Settings* (Apple menu → *System Settings…*) and click
+   **Privacy & Security** in the sidebar.
+5. Scroll down to the *Security* section. It says that "Hatchlock" was
+   blocked. Click **Open Anyway** next to it. The button is shown only for
+   about an hour after step 3; if it is missing, repeat step 3.
+6. macOS asks you to confirm: click **Open Anyway** and enter your login
+   password (or use Touch ID). Hatchlock starts and opens your vault in the
+   browser.
 
-1. Run `hatchlock-…-windows-x64.msi`. SmartScreen may warn because the
-   installer is not signed. Click **More info → Run anyway**.
-2. The installer works for your user only (no administrator rights) and
-   installs to `%LOCALAPPDATA%\Hatchlock`.
-3. Command line: `"%LOCALAPPDATA%\Hatchlock\hatch.exe"`. You can also add the
-   folder to your `PATH`.
+From then on this version starts normally. On current macOS (15 and later)
+right-click → *Open* no longer gets past the warning; use *Open Anyway* as
+above.
 
-**Linux** (x64)
+**With the Terminal instead of steps 3 to 6** (if you prefer): remove the
+download mark from the app, then start it as usual.
 
-1. On Debian/Ubuntu: `sudo apt install ./hatchlock-…-linux-x64.deb`, then
-   `sudo ln -s /opt/hatchlock/bin/hatch /usr/local/bin/hatch`.
-2. On other distributions, unpack `hatchlock-…-linux-x64.tar.gz` and run
-   `"Hatchlock/bin/hatch"`.
+```sh
+xattr -dr com.apple.quarantine "/Applications/Hatchlock.app"
+```
 
-`SHA256SUMS.txt` in the release lets you verify the download, and each file has
-a signed build provenance attestation
-(`gh attestation verify <file> --repo src-dbgr/hatchlock`). Your vaults live
-in `~/.hatchlock/` (Windows: `%USERPROFILE%\.hatchlock\`), so
-updating or uninstalling the app never touches them. Vaults from before the
-rename keep working from the old folder `~/.seed-perm-pw-mgr/`, which is used
-as long as there is no folder `~/.hatchlock/`; to switch, quit the app and
-rename the folder to `.hatchlock`. Once both exist, `hatch vaults` points to the
-old one. The full instructions are
-in [docs/RELEASING.md](docs/RELEASING.md#install-text-for-the-readme).
+If it says "Operation not permitted", give Terminal the *App Management*
+permission (*System Settings → Privacy & Security → App Management*). Up to
+version 1.2.0 it also prints "Permission denied" for the license files of the
+bundled Java runtime; that is harmless, the app itself is no longer
+quarantined.
+
+**Command line** (optional): the `hatch` command is inside the app. To call it
+as `hatch`:
+`sudo ln -s "/Applications/Hatchlock.app/Contents/MacOS/hatch" /usr/local/bin/hatch`
+
+### Windows
+
+1. Your browser may warn that the file "isn't commonly downloaded". In Edge,
+   click **…** next to the download, choose **Keep**, then **Show more** →
+   **Keep anyway**.
+2. Run the downloaded `hatchlock-<version>-windows-x64.msi` (double-click).
+3. Windows shows "Windows protected your PC". Click **More info**, check that
+   the app is `hatchlock-<version>-windows-x64.msi`, then click
+   **Run anyway**. The publisher shows as "Unknown publisher" because the
+   installer is not signed.
+4. Follow the installer. It installs for your user only (no administrator
+   rights), by default to `%LOCALAPPDATA%\Hatchlock`, lets you choose whether
+   to add a desktop shortcut and adds **Hatchlock** to the Start menu.
+5. Start **Hatchlock** from the Start menu. It opens your vault in the browser.
+
+**Without installing:** extract `hatchlock-<version>-windows-x64.zip`
+(right-click → **Extract All…**) and start `Hatchlock.exe` in the extracted
+`Hatchlock` folder. SmartScreen may show the same warning as in step 3:
+**More info** → **Run anyway**.
+
+**Command line** (optional): use `hatch.exe` in the installation folder, e.g.
+`"%LOCALAPPDATA%\Hatchlock\hatch.exe" list`, or add that folder to your `PATH`
+(*Settings → System → About → Advanced system settings → Environment
+Variables*). `Hatchlock.exe` itself prints nothing to a terminal.
+
+### Linux
+
+**Debian, Ubuntu and derivatives** (`.deb`): in a terminal, in the folder with
+the download (usually `cd ~/Downloads`):
+
+```sh
+sudo apt install ./hatchlock-<version>-linux-x64.deb
+```
+
+The `./` matters: it tells apt to install this file. Hatchlock is installed to
+`/opt/hatchlock` and appears in the application menu. For the command line:
+`sudo ln -s /opt/hatchlock/bin/hatch /usr/local/bin/hatch`, then
+`hatch --help`.
+
+**Other distributions** (`.tar.gz`): unpack it into a folder of your choice,
+for example:
+
+```sh
+mkdir -p ~/Apps && tar -xzf hatchlock-<version>-linux-x64.tar.gz -C ~/Apps
+```
+
+This creates the folder `~/Apps/Hatchlock`. Start the app with
+`~/Apps/Hatchlock/bin/Hatchlock`; the command line is
+`~/Apps/Hatchlock/bin/hatch`.
+
+### Verify the download (optional)
+
+Since the files are not signed, this check is how you make sure that a
+download is complete and was built by this repository's release workflow.
+Each release has a file `SHA256SUMS.txt` with the SHA-256 checksum of every
+file. Download it into the same folder as your file and run, in that folder:
+
+```sh
+shasum -a 256 -c SHA256SUMS.txt --ignore-missing   # macOS
+sha256sum -c SHA256SUMS.txt --ignore-missing       # Linux
+```
+
+Your file must be reported as `OK`. On Windows, run
+`Get-FileHash .\hatchlock-<version>-windows-x64.msi` in PowerShell and compare
+the hash with the line for that file in `SHA256SUMS.txt` (upper or lower case
+does not matter).
+
+Every file also has a signed build provenance attestation that ties it to this
+repository, the release workflow and the commit it was built from. With the
+[GitHub CLI](https://cli.github.com):
+
+```sh
+gh attestation verify hatchlock-<version>-macos-arm64.dmg -R src-dbgr/hatchlock
+```
+
+It must report that the verification succeeded. Details are in
+[docs/RELEASING.md](docs/RELEASING.md#what-the-workflow-produces).
+
+### Why is Hatchlock not signed?
+
+Code signing costs a yearly fee (the Apple Developer Program for macOS, a
+code-signing certificate for Windows), and Hatchlock does not pay for it for
+now. The checksums and attestations above show where a file comes from, which
+is what a signature would show.
 
 <details>
 <summary><b>Build from source</b> (Java 25, Maven, Node via <a href="https://mise.jdx.dev">mise</a>)</summary>
@@ -104,6 +197,49 @@ mvn clean verify      # build and test (without mise activated: mise x -- mvn cl
 ```
 
 </details>
+
+## Update
+
+Hatchlock never checks for updates on its own; it makes no network requests.
+To look for a new version, click *Check for updates* in the footer of the
+vault (or *Security → About*). It opens the latest release on GitHub; read its
+release notes, then:
+
+1. **Quit Hatchlock:** *Quit* at the top of the vault, or *Quit the app* on
+   the unlock screen. Closing the browser tab is not enough, the app keeps
+   running.
+2. **Back up your vaults before a major update** (the first number of the
+   version changes, e.g. from 1.x to 2.0): *Vault ▾ → Manage vaults… → Back up*
+   or `hatch vaults backup <name>` (see
+   [Backup, new computer, export](#backup-new-computer-export)). It does no harm
+   before any other update either.
+3. **Install the new version** the same way as the first time:
+   - **macOS:** open the new `.dmg` and drag **Hatchlock** onto *Applications*
+     again; choose **Replace** when asked. The new version is unsigned too, so
+     repeat steps 3 to 6 of [macOS](#macos) (or the `xattr` command) once for
+     it.
+   - **Windows:** run the new `.msi`, with the same SmartScreen steps as
+     above. It replaces the installed version; you do not need to uninstall
+     the old one first. With the zip: delete the old `Hatchlock` folder and
+     extract the new zip in its place.
+   - **Linux (.deb):** `sudo apt install ./hatchlock-<version>-linux-x64.deb`
+     with the new file; apt replaces the old version.
+   - **Linux (.tar.gz):** delete the old `Hatchlock` folder, then unpack the
+     new archive in its place (`rm -rf ~/Apps/Hatchlock`, then the `tar`
+     command above). Do not unpack over the old folder: files that the new
+     version no longer has would stay behind and mix with it.
+
+   A `hatch` link or `PATH` entry you set up keeps working, because the app
+   is in the same place as before.
+4. Start Hatchlock. The footer shows the new version.
+
+**Your vaults are not part of the app.** They are in your home folder, in
+`~/.hatchlock/` (macOS and Linux) or `%USERPROFILE%\.hatchlock\` (Windows), so
+updating, replacing or uninstalling the app never touches them. Vaults from
+before the rename keep working from the old folder `~/.seed-perm-pw-mgr/`,
+which is used as long as there is no folder `~/.hatchlock/`; to switch, quit
+the app and rename the folder to `.hatchlock`. Once both exist, `hatch vaults`
+tells you where the old one is.
 
 ## How to use it
 
