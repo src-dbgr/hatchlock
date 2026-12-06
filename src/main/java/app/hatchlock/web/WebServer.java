@@ -15,6 +15,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 
@@ -48,15 +49,19 @@ public final class WebServer implements AutoCloseable {
      * this) mean that the process was not running in between: the computer slept, the process
      * was stopped, or the clock was set. The vault then locks. The clock is observed once a
      * second and at the start of every authenticated request, so normally the gap is about a
-     * second. The value is far above that, because the maintenance thread can be delayed for
-     * seconds without any sleep: a 1 GiB Argon2id run on all cores (it runs on a request
-     * thread and never blocks the maintenance thread, see {@code WebServerTest}, which measures
-     * the gap during one) or memory pressure must not lock a vault that was just unlocked. A
-     * false alarm only costs an unlock. A sleep shorter than this is not noticed, nor needed:
-     * the idle lock still counts it on the wall clock.
+     * second. The value is far above that, because the observing thread can be delayed for
+     * seconds without any sleep: an Argon2id run of a default unlock on a request thread (its
+     * lanes are computed one after the other; see {@code WebServerTest}, which measures the gaps
+     * during one), a busy machine or memory pressure must not lock a vault that was just
+     * unlocked. The observer has a thread of its own that never waits for the vault, so a long
+     * operation holding the vault does not delay it. A false alarm only costs an unlock. A
+     * sleep shorter than this is not noticed, nor needed: the idle lock counts it on the wall
+     * clock.
      */
     static final long TIME_JUMP_MILLIS = 30_000;
     static final int THREADS = 4;
+    /** Asking for the state does not count as activity (see {@link #dispatch}). */
+    static final String STATE_PATH = "/api/state";
     static final double MEMORY_BUDGET = 0.85;
     static final String STATIC_ROOT = "/web";
     /**
@@ -91,9 +96,15 @@ public final class WebServer implements AutoCloseable {
      * advances while the computer sleeps (on macOS and Linux {@code nanoTime} does not).
      */
     private final LongSupplier wallClock;
-    /** Guards {@link #lastClockMillis}: one observer at a time sees (and acts on) a jump. */
+    /** Guards {@link #lastClockMillis}: one observer at a time sees a jump. */
     private final Object clockCheck = new Object();
     private long lastClockMillis;
+    /** Observes the wall clock; never waits for the vault (locking is left to the other threads). */
+    private final ScheduledExecutorService clockObserver;
+    /** Jumps seen so far, and (guarded by {@link #jumpLock}) jumps whose lock is done. */
+    private final AtomicLong jumpsSeen = new AtomicLong();
+    private final Object jumpLock = new Object();
+    private long jumpsHandled;
     /** Requests the guard rejects. */
     private final RateLimiter rejected;
     /** Static files and the instance challenge: never drained by rejected requests. */
@@ -125,6 +136,11 @@ public final class WebServer implements AutoCloseable {
         this.api = new ApiHandler(vault, idleLockSeconds, this::shutdownSoon, random, preloadedKeyFile);
         this.files = new StaticHandler(staticRoot);
         this.executor = Executors.newFixedThreadPool(THREADS, runnable -> new Thread(runnable, "http"));
+        this.clockObserver = Executors.newSingleThreadScheduledExecutor(runnable -> {
+            Thread thread = new Thread(runnable, "web-clock");
+            thread.setDaemon(true);
+            return thread;
+        });
         this.scheduler = Executors.newSingleThreadScheduledExecutor(runnable -> {
             Thread thread = new Thread(runnable, "web-maintenance");
             thread.setDaemon(true);
@@ -179,10 +195,13 @@ public final class WebServer implements AutoCloseable {
         long checkSeconds = Math.max(1, Math.min(5, idleLockSeconds));
         webServer.scheduler.scheduleAtFixedRate(() -> webServer.runMaintenance(webServer::lockIfIdle),
                 checkSeconds, checkSeconds, TimeUnit.SECONDS);
-        // Lock on wake: observes the wall clock once a second. It never waits for the vault
-        // unless it has to lock it, so a long unlock on a request thread does not delay it.
-        webServer.scheduler.scheduleAtFixedRate(() -> webServer.runMaintenance(webServer::lockIfClockJumped),
-                1, 1, TimeUnit.SECONDS);
+        // Lock on wake: observes the wall clock once a second on a thread of its own, which never
+        // waits for the vault, so a long unlock on a request thread does not delay it.
+        webServer.clockObserver.scheduleAtFixedRate(() -> webServer.runMaintenance(() -> {
+            if (webServer.observeClock()) {
+                webServer.scheduler.execute(() -> webServer.runMaintenance(webServer::lockIfJumped));
+            }
+        }), 1, 1, TimeUnit.SECONDS);
         // Also without requests that reach dispatch: rejected ones and connections the JDK
         // server closes by itself allocate memory as well.
         webServer.scheduler.scheduleAtFixedRate(() -> webServer.runMaintenance(webServer::stopIfMemoryBudgetExceeded),
@@ -255,8 +274,11 @@ public final class WebServer implements AutoCloseable {
         // the vault open.
         lockIfClockJumped();
         lockIfIdle();
-        lastActivityNanos = nanoClock.getAsLong();
-        lastActivityMillis = wallClock.getAsLong();
+        // Asking for the state is no activity: the tab asks when it becomes visible again, and
+        // that must not restart the idle time.
+        if (!(exchange.getRequestMethod().equals("GET") && path.equals(STATE_PATH))) {
+            recordActivity();
+        }
         api.handle(exchange);
     }
 
@@ -289,29 +311,69 @@ public final class WebServer implements AutoCloseable {
      * during sleep on macOS and Linux) and setting the clock back does not extend it.
      */
     void lockIfIdle() {
-        long idleNanos = Math.max(nanoClock.getAsLong() - lastActivityNanos,
-                TimeUnit.MILLISECONDS.toNanos(wallClock.getAsLong() - lastActivityMillis));
-        if (idleNanos > TimeUnit.SECONDS.toNanos(idleLockSeconds) && vault.state() == VaultService.State.UNLOCKED) {
+        // state() waits while another thread uses the vault (a long unlock): the idle time is
+        // checked again afterwards, since that unlock was a request, i.e. activity
+        if (isIdle() && vault.state() == VaultService.State.UNLOCKED && isIdle()) {
             vault.lockVault();
         }
     }
 
+    /** An authenticated request: the idle time starts again. */
+    void recordActivity() {
+        lastActivityNanos = nanoClock.getAsLong();
+        lastActivityMillis = wallClock.getAsLong();
+    }
+
+    private boolean isIdle() {
+        long idleNanos = Math.max(nanoClock.getAsLong() - lastActivityNanos,
+                TimeUnit.MILLISECONDS.toNanos(wallClock.getAsLong() - lastActivityMillis));
+        return idleNanos > TimeUnit.SECONDS.toNanos(idleLockSeconds);
+    }
+
     /**
-     * Lock on wake: locks the vault if the wall clock moved by more than {@link #TIME_JUMP_MILLIS}
-     * (either way) since it was last observed, which means that the process was not running in
-     * between (sleep, a stopped process) or the clock was set. Runs once a second and before
-     * every authenticated request. Observing and locking happen under one monitor, so a request
-     * that comes right after the observer that saw the jump waits until the vault is locked.
+     * Lock on wake, as done before every authenticated request (and by tests): observes the wall
+     * clock, then locks if this or any earlier observation saw a jump whose lock is not done yet.
      */
     void lockIfClockJumped() {
+        observeClock();
+        lockIfJumped();
+    }
+
+    /**
+     * Observes the wall clock: a move by more than {@link #TIME_JUMP_MILLIS} (either way) since
+     * the last observation means that the process was not running in between (sleep, a stopped
+     * process) or the clock was set. Never waits for the vault.
+     *
+     * @return true if this observation saw a jump (the vault must be locked)
+     */
+    boolean observeClock() {
         synchronized (clockCheck) {
             long now = wallClock.getAsLong();
             long gap = now - lastClockMillis;
             lastClockMillis = now;
-            if (Math.abs(gap) > TIME_JUMP_MILLIS && vault.state() == VaultService.State.UNLOCKED) {
-                vault.lockVault();
-                System.err.println("Vault locked: the clock jumped by " + gap / 1000
-                        + " s (the computer slept, or the clock was set).");
+            if (Math.abs(gap) <= TIME_JUMP_MILLIS) {
+                return false;
+            }
+            jumpsSeen.incrementAndGet();
+            System.err.println("Locking the vault: the clock jumped by " + gap / 1000
+                    + " s (the computer slept, or the clock was set).");
+            return true;
+        }
+    }
+
+    /**
+     * Locks the vault if a jump was seen and its lock is not done yet. One thread at a time: a
+     * request that comes while another thread locks waits until the vault is locked, and only
+     * then goes on, so no request is served between a jump being seen and the lock.
+     */
+    void lockIfJumped() {
+        synchronized (jumpLock) {
+            long seen = jumpsSeen.get();
+            if (jumpsHandled < seen) {
+                if (vault.state() == VaultService.State.UNLOCKED) {
+                    vault.lockVault();
+                }
+                jumpsHandled = seen;
             }
         }
     }
@@ -372,6 +434,7 @@ public final class WebServer implements AutoCloseable {
             server.stop(0);
             executor.shutdownNow();
             scheduler.shutdownNow();
+            clockObserver.shutdownNow();
             stopped.countDown();
         }
     }

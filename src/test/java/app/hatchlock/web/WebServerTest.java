@@ -979,6 +979,67 @@ class WebServerTest {
         assertEquals(State.LOCKED, vault.state(), "the clock was set back");
     }
 
+    /** The observer never waits for the vault: a long operation holding it does not delay it. */
+    @Test
+    void theClockObserverNeverWaitsForTheVault() throws Exception {
+        AtomicLong millis = new AtomicLong(1_700_000_000_000L);
+        restart(WebServer.start(vault, new SecureRandom(), 600, "/web-test", null, () -> false, System::nanoTime, millis::get));
+        unlock("/api/vault", null, MASTER);
+        java.util.concurrent.CountDownLatch held = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        Thread longOperation = Thread.ofPlatform().start(() -> {
+            synchronized (vault) { // as a long unlock holds the vault
+                held.countDown();
+                try {
+                    release.await();
+                } catch (InterruptedException ignored) {
+                    // released
+                }
+            }
+        });
+        held.await();
+        millis.addAndGet(WebServer.TIME_JUMP_MILLIS + 1);
+        assertTrue(CompletableFuture.supplyAsync(server::observeClock).get(2, TimeUnit.SECONDS), "seen without waiting");
+        release.countDown();
+        longOperation.join();
+        server.lockIfJumped();
+        assertEquals(State.LOCKED, vault.state(), "and locked once the vault is free");
+        unlock("/api/unlock", null, MASTER);
+        server.lockIfJumped();
+        assertEquals(State.UNLOCKED, vault.state(), "each jump locks once");
+    }
+
+    /** A tick that waited for the vault during an unlock does not lock the vault just unlocked. */
+    @Test
+    void anIdleCheckThatWaitedForAnUnlockLooksAgain() throws Exception {
+        AtomicLong nanos = new AtomicLong();
+        restart(WebServer.start(vault, new SecureRandom(), 60, "/web-test", null, () -> false, nanos::get));
+        unlock("/api/vault", null, MASTER);
+        nanos.addAndGet(TimeUnit.SECONDS.toNanos(61));
+        CompletableFuture<Void> tick;
+        synchronized (vault) { // a long unlock holds the vault; its request counted as activity
+            tick = CompletableFuture.runAsync(server::lockIfIdle);
+            Thread.sleep(200); // the tick found the idle time passed and waits in state()
+            server.recordActivity();
+        }
+        tick.get(5, TimeUnit.SECONDS);
+        assertEquals(State.UNLOCKED, vault.state());
+    }
+
+    /** The tab asks for the state when it comes back: that must not restart the idle time. */
+    @Test
+    void askingForTheStateIsNoActivity() throws Exception {
+        AtomicLong nanos = new AtomicLong();
+        restart(WebServer.start(vault, new SecureRandom(), 60, "/web-test", null, () -> false, nanos::get));
+        unlock("/api/vault", null, MASTER);
+        for (int i = 0; i < 3; i++) {
+            nanos.addAndGet(TimeUnit.SECONDS.toNanos(25));
+            assertEquals(200, get("/api/state", true).statusCode());
+        }
+        server.lockIfIdle();
+        assertEquals(State.LOCKED, vault.state(), "75 s without activity, three state requests");
+    }
+
     /** The first request after waking must not overtake the next tick: it is refused and the vault locks. */
     @Test
     void theFirstRequestAfterWakingFindsTheVaultLocked() throws Exception {

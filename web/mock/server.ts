@@ -116,10 +116,11 @@ export class MockServer {
 
     const dir = this.dir;
     const vault = dir.current;
-    // Auto-lock after idleLockSeconds without API requests; every request (ping included) is activity.
+    // Auto-lock after idleLockSeconds without API requests; every request (ping included) is
+    // activity, except GET /api/state (the tab asks it when it becomes visible again).
     const now = this.now();
     if (now - this.lastRequest > vault.idleLockSeconds * 1000) vault.lock();
-    this.lastRequest = now;
+    if (!(method === "GET" && url.pathname === "/api/state")) this.lastRequest = now;
 
     const path = url.pathname;
     const route = `${method} ${path}`;

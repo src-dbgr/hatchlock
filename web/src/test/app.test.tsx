@@ -60,6 +60,36 @@ describe("lock on wake", () => {
   });
 });
 
+describe("lock on wake, tab visible all along", () => {
+  it("asks the server when the window gets the focus again", async () => {
+    const mock = installMock();
+    renderApp();
+    await waitForVault();
+    const before = mock.callsTo("GET", "/api/state").length;
+    mock.server.dir.current.lock();
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await screen.findByRole("heading", { name: /Unlock/ });
+    expect(mock.callsTo("GET", "/api/state")).toHaveLength(before + 1);
+  });
+
+  it("asking for the state does not keep the vault unlocked", async () => {
+    let now = 1_000_000;
+    const mock = installMock({ now: () => now, idleLockSeconds: 60 });
+    renderApp();
+    await waitForVault();
+    for (let i = 0; i < 3; i++) {
+      now += 25_000;
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      await waitFor(() => expect(mock.callsTo("GET", "/api/state").length).toBeGreaterThan(i + 1));
+    }
+    expect(mock.server.dir.current.info().state).toBe("LOCKED"); // 75 s without activity
+  });
+});
+
 describe("keep-alive", () => {
   it("pings at most once a minute while the user is active, never while hidden", async () => {
     const mock = installMock();

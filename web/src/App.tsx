@@ -119,8 +119,10 @@ export function App() {
 
   // Lock on wake: the server locks the vault after the computer slept (or after the idle
   // time), but this tab would only learn it with its next request. When the tab becomes
-  // visible again, or is restored from the back/forward cache, ask the server at once, so
-  // the lock screen shows instead of the entry list (DESIGN.md, section 10).
+  // visible again, is restored from the back/forward cache, or its window gets the focus
+  // again (a tab that stayed visible through the sleep fires no visibilitychange), ask the
+  // server at once, so the lock screen shows instead of the entry list (DESIGN.md, section
+  // 10). Asking for the state does not count as activity on the server.
   const screenRef = useRef(screen);
   screenRef.current = screen;
   useEffect(() => {
@@ -138,9 +140,11 @@ export function App() {
     };
     document.addEventListener("visibilitychange", check);
     window.addEventListener("pageshow", check);
+    window.addEventListener("focus", check);
     return () => {
       document.removeEventListener("visibilitychange", check);
       window.removeEventListener("pageshow", check);
+      window.removeEventListener("focus", check);
     };
   }, [clipboard, handleError]);
 
