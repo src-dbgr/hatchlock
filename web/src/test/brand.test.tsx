@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { screen } from "@testing-library/react";
+import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
 import { installMock, renderApp, waitForVault } from "./harness";
@@ -22,11 +22,12 @@ describe("the lock in the logo", () => {
     renderApp();
     await waitForVault();
     expect(mark()?.classList.contains("brand-mark-open")).toBe(true);
-    expect(favicon()).toBe("/favicon-open.svg");
+    // The tab icon changes in an effect after the render, which a slow runner may not have run yet.
+    await waitFor(() => expect(favicon()).toBe("/favicon-open.svg"));
 
     await user.click(screen.getByRole("button", { name: "Lock" }));
     await screen.findByRole("heading", { name: /Unlock/ });
     expect(mark()?.classList.contains("brand-mark-open")).toBe(false);
-    expect(favicon()).toBe("/favicon.svg");
+    await waitFor(() => expect(favicon()).toBe("/favicon.svg"));
   });
 });
