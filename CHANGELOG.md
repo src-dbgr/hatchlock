@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.0.1](https://github.com/src-dbgr/hatchlock/compare/v2.0.0...v2.0.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* recommend writing the recovery code by hand and explain the risks of printing ([ba6351a](https://github.com/src-dbgr/hatchlock/commit/ba6351a4d8ed907252468f4111978635459b7d88))
+* say that the recovery code is set up, and that Hatchlock keeps no copy of it ([ba6351a](https://github.com/src-dbgr/hatchlock/commit/ba6351a4d8ed907252468f4111978635459b7d88))
+
 ## [2.0.0](https://github.com/src-dbgr/hatchlock/compare/v1.5.0...v2.0.0) (2026-12-06)
 
 
