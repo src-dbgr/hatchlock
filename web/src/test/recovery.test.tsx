@@ -34,7 +34,7 @@ describe("recovery code: a new vault", () => {
 
     await screen.findByRole("heading", { name: "Your recovery code" });
     expect(document.body.textContent).toContain("this code is the only way back into this vault");
-    expect(document.body.textContent).toContain("not in a photo, a note app, a cloud document or an e-mail");
+    expect(document.body.textContent).toContain("Not in a photo, a note app, a cloud document or an e-mail");
     expect(shownRecoveryCode()).toHaveLength(11);
     expect(screen.getByRole("button", { name: "Print" })).toBeTruthy();
     expect(mock.callsTo("POST", "/api/vault")).toHaveLength(0);
@@ -76,7 +76,7 @@ describe("recovery code: the mandatory step", () => {
     renderApp();
     await screen.findByRole("heading", { name: "Create your recovery code" });
     expect(document.body.textContent).toContain("has no recovery code yet. It opens once you have created it.");
-    expect(document.body.textContent).toContain("Print it, or write it on paper");
+    expect(document.body.textContent).toContain("Write it on paper by hand");
     expect(screen.queryByRole("button", { name: /Not now/ })).toBeNull();
     expect(mock.callsTo("GET", "/api/entries")).toHaveLength(0);
 
@@ -92,7 +92,7 @@ describe("recovery code: the mandatory step", () => {
     const code = await confirmRecoveryCode(user);
     await waitForVault();
     expect(mock.server.dir.current.currentRecoveryCode()).toBe(code);
-    expect(toasts()).toContain("Recovery code saved. Keep the sheet somewhere safe and offline.");
+    expect(toasts()).toContain("Your recovery code is set up and now opens this vault. Hatchlock keeps no copy of it: your sheet is the only one, so keep it somewhere safe and offline.");
     expect(mock.callsTo("POST", "/api/slots/recovery/new")[0]!.body).toHaveLength(0); // no re-entry
   });
 
@@ -307,7 +307,7 @@ describe("recovery code: the Security dialog", () => {
     expect(reEntry).toEqual(["\u0001", "", SAMPLE_MASTER]);
     expect(mock.server.dir.current.currentRecoveryCode()).toBe(old); // not until confirmed
     const next = await confirmRecoveryCode(user);
-    await waitFor(() => expect(toasts()).toContain("Recovery code 2 saved. Your previous recovery code no longer opens this vault."));
+    await waitFor(() => expect(toasts()).toContain("Recovery code 2 is set up and now opens this vault; your previous code no longer does. Hatchlock keeps no copy: keep the new sheet safe and destroy the old one."));
     expect(mock.server.dir.current.currentRecoveryCode()).toBe(next);
   });
 

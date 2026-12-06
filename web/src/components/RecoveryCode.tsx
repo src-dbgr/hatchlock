@@ -13,9 +13,14 @@ export function RecoveryCodeExplanation() {
         for good.
       </p>
       <p>
-        <strong>Print it, or write it on paper</strong>, and keep it somewhere safe and offline, like a spare house key:
-        not in a photo, a note app, a cloud document or an e-mail. Anyone with the code and a copy of your vault file can
-        open the vault.
+        <strong>Write it on paper by hand</strong> and keep it somewhere safe and offline, like a spare house key: with
+        your important documents, for example, but not next to your computer or in your laptop bag. Not in a photo, a
+        note app, a cloud document or an e-mail. Anyone with the code and a copy of your vault file can open the vault.
+      </p>
+      <p className="small muted">
+        Printing leaves copies outside Hatchlock: in the print queue, in the printer&apos;s memory, and a network or cloud
+        printer passes it on. If you print it, use a printer connected directly to this computer, and never “Save as
+        PDF”.
       </p>
     </div>
   );
@@ -35,7 +40,7 @@ export function RecoveryCodeSheet({ offer, vaultName }: { offer: RecoveryOffer; 
   return (
     <section className="recovery-sheet" aria-label="Recovery code">
       <p className="recovery-sheet-head small">
-        Hatchlock recovery code {offer.sequence} of the vault <strong>{vaultName}</strong>, {today}
+        Hatchlock recovery code {offer.sequence} of the vault “<strong>{vaultName}</strong>”, {today}
       </p>
       <ol className="recovery-groups mono" aria-label="The 11 groups of the code">
         {codeGroups(offer.code).map((group, i) => (
@@ -51,7 +56,7 @@ export function RecoveryCodeSheet({ offer, vaultName }: { offer: RecoveryOffer; 
       </ol>
       <p className="recovery-sheet-foot small muted">
         Type it in any case; O counts as 0, I and L as 1. Keep this sheet offline. A sheet with a lower number no longer
-        opens the vault. Print it on paper: “Save as PDF” in the print dialog would put the code on the disk.
+        opens the vault. Printed: only on a printer connected directly to the computer; “Save as PDF” would put the code on the disk.
       </p>
     </section>
   );

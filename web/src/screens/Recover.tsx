@@ -144,7 +144,7 @@ export function Recover({ interrupted, onCancel, onDone }: { interrupted: boolea
     if (next === null) return;
     await api.recoverFinish(choice.current, next, groups);
     wipe();
-    notify("New master passphrase and recovery code saved. Your passwords stay the same.", "success");
+    notify("Your new master passphrase and your new recovery code are set up. Your passwords stay the same.", "success");
     try {
       setCopies(await api.oldCopies());
     } catch {
@@ -196,7 +196,7 @@ export function Recover({ interrupted, onCancel, onDone }: { interrupted: boolea
           <form onSubmit={(e) => void submitCode(e)} noValidate aria-busy={busy}>
             <p className="muted">
               Your recovery code opens the vault <span className="vault-name">{info.vault.name}</span> once, to set a new master
-              passphrase. You then get a new recovery code. Until both are saved at the end, nothing changes.
+              passphrase. You then get a new recovery code. Until both are set up at the end, nothing changes.
             </p>
             <div className="field">
               <label htmlFor={codeId}>Recovery code</label>
@@ -303,14 +303,14 @@ export function Recover({ interrupted, onCancel, onDone }: { interrupted: boolea
             busyLabel="Saving…"
             lead={
               <p className="small muted">
-                It replaces your current recovery code, which stops working once this is saved.
+                It replaces your current recovery code, which stops working once the new one is set up.
               </p>
             }
           />
         ) : step === "done" ? (
           <>
             <p>
-              The new master passphrase and recovery code are saved. Your old master passphrase and your old recovery code no
+              The new master passphrase and recovery code are set up. Your old master passphrase and your old recovery code no
               longer open this vault file. Copies of the file made before still open with the old master passphrase (and, if
               they were made after the vault had a recovery code, with the old recovery code).
             </p>
