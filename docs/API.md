@@ -147,9 +147,11 @@ Reasons: `KEY_FILE_REQUIRED` (400), `MASTER_REQUIRED` (400), `SAME_MASTER`
 Recovery code (see "Recovery code" below): `RECOVERY_CODE_TYPO` (400: not a well-formed code,
 found before any key derivation; the body has `"group": n` (1 to 11) when the typo can be
 located), `RECOVERY_CODE_CONFIRMATION` (400: the two groups typed do not match the code
-offered; it stays offered), `WRONG_RECOVERY_CODE` (401), `NO_RECOVERY_CODE` (409: the vault
+offered; the message names the group, or both, by number; it stays offered), `WRONG_RECOVERY_CODE` (401), `NO_RECOVERY_CODE` (409: the vault
 has none yet), `RECOVERY_CODE_EXPIRED` (409: no code is offered any more, e.g. the vault was
-locked meanwhile; nothing was written), `RECOVERY_CODE_REQUIRED` and `RECOVERING` (423),
+locked meanwhile; nothing was written; the sheet written from it opens nothing),
+`RE_ENTRY_REQUIRED` (400: a new code needs a re-entry with the master, also the mandatory one
+more than 5 minutes after the unlock), `RECOVERY_CODE_REQUIRED` and `RECOVERING` (423),
 `RECOVERY_CODE_NOT_SAVED` (500: the commit failed; the code shown was never stored and opens
 nothing; after the mandatory step the vault is then read-only with `readOnly.reason`
 `RECOVERY_CODE_NOT_SAVED`).
@@ -279,7 +281,9 @@ vectors: `src/test/resources/app/hatchlock/web/challenge-v2-vectors.txt`.
 - `RECOVERING`: the recovery code opened the restricted recover flow (`POST /api/recover/start`).
   Every endpoint answers `423 RECOVERING` except `GET /api/state`, `POST /api/recover/finish`,
   `POST /api/lock` (cancels: nothing was written), `POST /api/quit`, `POST /api/ping` and `POST
-  /api/passphrase`. The idle lock cancels it as well. After a reload the frontend no longer has
+  /api/passphrase`. The idle lock and the lock on wake cancel it as well (as they lock every
+  state that holds keys or an offered code); the frontend sends the keep-alive ping on user
+  activity while a code is shown. After a reload the frontend no longer has
   the new code, so it offers to start again (lock, then the code again).
 - `recoveryCode`: while unlocked or `RECOVERY_CODE_REQUIRED`, `null` otherwise: whether the vault
   has a recovery code, its number (1 for the first, one more for each new one), when it was
@@ -392,10 +396,12 @@ on the sheet). The frontend drops every reference to it once the code is committ
 
 #### `POST /api/slots/recovery/new` – a new code to show
 - **Without a body**: before the vault exists (for `POST /api/vault`), and while the state is
-  `RECOVERY_CODE_REQUIRED` (the mandatory step follows the unlock, so it needs no re-entry).
+  `RECOVERY_CODE_REQUIRED` within 5 minutes of the unlock (the mandatory step follows the unlock,
+  so it needs no re-entry); later `400 RE_ENTRY_REQUIRED`, and the request is repeated with a
+  re-entry.
 - **With a re-entry** (secret frame of three fields, "Re-entry"): to replace the current code
   (*Security → Create a new recovery code*); someone at an unattended session must not.
-→ an offered code · `400` a re-entry is needed · `401 WRONG_MASTER` / `WRONG_KEY_FILE` ·
+→ an offered code · `400 RE_ENTRY_REQUIRED` a re-entry is needed · `401 WRONG_MASTER` / `WRONG_KEY_FILE` ·
 `409 VAULT_READ_ONLY` · `423` locked or `RECOVERING`.
 
 #### `POST /api/slots/recovery` – save the offered code

@@ -1395,8 +1395,18 @@ offline; not a photo, a note app, a cloud document or an e-mail; what is lost wi
 the vault is created only with the two randomly chosen groups the user types back (compared as
 typed, with the aliases). Nothing is written before. `hatch init` does the same in a terminal;
 without one it would have to print the code where it may end up in a log, so it creates nothing
-unless `--print-recovery-code` is given, and then prints the code alone on standard output and
-what it is for on standard error.
+unless `--print-recovery-code` is given (wrong usage, exit code 2), and then prints the code
+alone on standard output and everything else (prompts, messages, what the code is for) on
+standard error. The print view of the web app shows the sheet alone and warns that "Save as PDF"
+would put the code on the disk.
+
+**While a code is shown.** The vault holds keys or an offered code in every state but `LOCKED`
+and `TOO_NEW`: unlocked (also while the mandatory code is due), `RECOVERING`, and before a new
+vault exists with a code offered for it. The idle lock and the lock on wake (section 10) lock it
+in all of them; an offered code is then discarded and the user told to destroy the sheet, as it
+opens nothing. So that the idle lock does not strike while someone writes the code down, the
+screens that show a code send the keep-alive of the vault list on real activity in the tab (at
+most one ping a minute, never from a hidden tab).
 
 **The mandatory step** for vaults without a code (`{M}`: updated from format 5, or created by
 an early build of format 6). The state record holds `recoveryCode.requiredSince` (the time of the
@@ -1408,8 +1418,12 @@ never kept locked: it opens read-only, and the banner says that no code can be c
 * **Web app.** The unlock succeeds, but the state is `RECOVERY_CODE_REQUIRED` and every endpoint
   except the steps that create the code (and the state, lock, quit, ping, a passphrase
   suggestion) answers `423 RECOVERY_CODE_REQUIRED`; the app shows a full screen with the
-  explanation, the code and the two groups. *Cancel* locks the vault ("You can open the vault
-  once you have created its recovery code"); there is no "Not now".
+  explanation (it takes about two minutes; paper and a pen are all that is needed), the code and
+  the two groups. *Cancel* locks the vault ("You can open the vault once you have created its
+  recovery code"); there is no "Not now". Right after the unlock the code needs no re-entry (the
+  master was just typed); more than 5 minutes after it, a re-entry with the master is required
+  (`400 RE_ENTRY_REQUIRED`; the app and `hatch` then ask for it), so that someone at an unattended
+  session cannot create a code they keep.
 * **Failed commit.** If writing the slot fails (a full disk, a medium that became read-only),
   the code shown was never stored and opens nothing: it is discarded, the user is told so, and
   the vault stays open **read-only** for this session (`RECOVERY_CODE_NOT_SAVED`); the next
@@ -1433,7 +1447,8 @@ kept by giving it, or removed by an explicit choice), writes down the new code a
 its groups. Only then does **one transaction** remove the old master and recovery slots and
 write the new ones (new salts, sequence + 1); the vault is unlocked. Until that commit nothing
 is written: cancelling, the idle lock, closing the tab or a failed confirmation leave the vault
-byte-identical, and the old code and master keep working. Recovery always sets a new master in
+byte-identical, and the old code and master keep working; the idle lock and the lock on wake
+end the flow like any other unlocked state. Recovery always sets a new master in
 this version ("no master" needs passkeys, which come later). A read-only vault cannot be
 recovered (the flow ends with a write); it is refused before the code is used.
 

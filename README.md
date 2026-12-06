@@ -349,7 +349,9 @@ the app asks you to type two of its groups before it saves anything.
   works until the new one is confirmed. `hatch recovery-code` shows the number and date of the
   current code (never the code).
 - **Vaults from before version 2.0** have no recovery code yet. The first unlock in the app asks
-  you to create it before the vault opens (*Cancel* locks it again; it takes about two minutes).
+  you to create it before the vault opens (*Cancel* locks it again; it takes about two minutes,
+  and you need only paper and a pen; if the vault was unlocked more than 5 minutes ago, it asks for
+  the master passphrase first).
   `hatch` in a terminal asks right after the unlock and stops if you decline. Scripts (no
   terminal) keep working for 14 days after the update, with a note on standard error, then stop
   with exit code 5 until you run `hatch recovery-code new` in a terminal or open the vault in the
@@ -438,9 +440,10 @@ An option a command does not use is an error, not ignored.
   clear.
 - **The recovery code** is shown by `hatch init`, `hatch recover` and `hatch recovery-code new`,
   which ask for two of its groups (not echoed) before anything is saved, so they need a
-  terminal. Without one, `hatch init` refuses, because the code would end up wherever the
-  output goes (a log); `hatch init --print-recovery-code` prints it anyway: the code alone on
-  standard output, what it is for on standard error.
+  terminal. Without one, `hatch init` refuses (exit code 2), because the code would end up wherever
+  the output goes (a log); `hatch init --print-recovery-code` prints it anyway: the code alone on
+  standard output, everything else on standard error. Print the sheet on paper; "Save as PDF" in
+  the browser's print dialog would put the code on the disk.
 - **`hatch keyfile new <file>`** needs no vault, so you can create the key file
   before `hatch init --keyfile <file>`.
 - **`hatch passphrase`** needs no vault either: it prints one suggested master
