@@ -319,7 +319,8 @@ final class ApiHandler implements HttpHandler {
     record FieldOrderRequest(List<String> order) {
     }
 
-    record CodeDto(String code, int remaining, int period) {
+    /** A one-time code: the digits and the seconds it stays valid, nothing else (docs/vault-format-7.md 11.3). */
+    record CodeDto(String code, int remaining) {
     }
 
     record SettingsDto(boolean cardNumberHint) {
@@ -1315,7 +1316,7 @@ final class ApiHandler implements HttpHandler {
             case "GET {field}/code" -> {
                 requireUnlocked();
                 Totp.Code code = vault.oneTimeCode(id, fieldId);
-                Http.sendJson(exchange, 200, new CodeDto(code.code(), code.remaining(), code.period()));
+                Http.sendJson(exchange, 200, new CodeDto(code.code(), code.remaining()));
             }
             default -> Http.sendError(exchange, 405, "Method not allowed");
         }

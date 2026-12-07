@@ -851,7 +851,7 @@ normalised `otpauth://totp/` URI ("show secret"). As for passwords: only on an e
 never cached. `400` for text and date fields.
 
 #### `GET /api/entries/{id}/fields/{field}/code` – the current one-time code
-→ `200 { "code": "123456", "remaining": 17, "period": 30 }`, computed in the backend (RFC 6238);
+→ `200 { "code": "123456", "remaining": 17 }` (nothing else), computed in the backend (RFC 6238);
 the key never leaves it. **Does not count as activity** (like `GET /api/state`): the frontend asks
 at most once per period while the code is visible, and an open code view must not keep the vault
 unlocked. `400` the field is no TOTP field · `409` the stored value breaks the reader rules of

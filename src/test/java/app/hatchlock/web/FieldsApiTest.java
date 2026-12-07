@@ -240,8 +240,7 @@ class FieldsApiTest {
         JsonNode body = read(code);
         assertTrue(body.get("code").asText().matches("\\d{6}"), code.body());
         assertTrue(body.get("remaining").asInt() >= 1 && body.get("remaining").asInt() <= 30);
-        assertEquals(30, body.get("period").asInt());
-        assertEquals(3, body.size(), "code, remaining and period only");
+        assertEquals(2, body.size(), "code and remaining only (11.3)");
         assertFalse(code.body().contains(KEY));
         assertEquals("no-store", code.headers().firstValue("Cache-Control").orElseThrow());
         assertFalse(get("/api/entries").body().contains(KEY));
