@@ -48,7 +48,7 @@ export interface MockOptions {
   /** "vault" is open read-only for this reason (GET /api/state "readOnly"; writes answer 409 VAULT_READ_ONLY). */
   readOnly?: ReadOnlyReason;
   /** "vault" was just updated to format 6 by its unlock (GET /api/state "formatUpdate", until it is locked). */
-  formatUpdate?: { fromFormat: number; backup: string };
+  formatUpdate?: { fromFormat: number; backup: string; movedNotes?: string[] };
   /** "missing": "vault" has no recovery code yet ({M}, updated from format 5): the mandatory step is due. */
   recoveryCode?: "missing";
 }
@@ -299,14 +299,16 @@ export class MockServer {
       await this.delay(1500); // Argon2id for the master
       vault.verifyReEntry(reEntry.keyFile, reEntry.master);
       await this.delay(1500); // scrypt
-      return exportResponse("application/octet-stream", ".csv.age", dir.info().vault.name, vault.size(), mockAge(vault.exportCsv(), pass));
+      const csv = vault.exportCsv();
+      return exportResponse("application/octet-stream", ".csv.age", dir.info().vault.name, vault.size(), mockAge(csv, pass), vault.lastExportSkipped);
     }
     if (route === "POST /api/export/csv") {
       vault.requireUnlocked();
       const reEntry = readReEntry(frameFields(body, RE_ENTRY_FIELDS), 0);
       await this.delay(1500);
       vault.verifyReEntry(reEntry.keyFile, reEntry.master);
-      return exportResponse("text/csv; charset=utf-8", ".csv", dir.info().vault.name, vault.size(), vault.exportCsv());
+      const csv = vault.exportCsv();
+      return exportResponse("text/csv; charset=utf-8", ".csv", dir.info().vault.name, vault.size(), csv, vault.lastExportSkipped);
     }
     if (route === "POST /api/import/age") {
       vault.requireUnlocked();
@@ -554,7 +556,7 @@ function openMockAge(file: string, passphrase: string): Uint8Array {
   return new Uint8Array(Buffer.from(lines[4]!, "base64"));
 }
 
-function exportResponse(type: string, extension: string, vaultName: string, count: number, body: string): MockResponse {
+function exportResponse(type: string, extension: string, vaultName: string, count: number, body: string, skipped: string[] = []): MockResponse {
   const date = new Date().toISOString().slice(0, 10);
   return {
     status: 200,
@@ -563,6 +565,8 @@ function exportResponse(type: string, extension: string, vaultName: string, coun
       "Content-Type": type,
       "Content-Disposition": `attachment; filename="hatchlock-${vaultName}-${date}${extension}"`,
       "X-Export-Entries": String(count),
+      // values left out because they are damaged: a percent-encoded JSON array (docs/API.md "Export")
+      ...(skipped.length > 0 ? { "X-Export-Skipped": encodeURIComponent(JSON.stringify(skipped)) } : {}),
     },
     body,
   };

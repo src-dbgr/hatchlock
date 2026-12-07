@@ -312,7 +312,7 @@ export class MockVault {
   /** Why nothing can be written (GET /api/state "readOnly"); null: writable. */
   readOnly: ReadOnlyState | null = null;
   /** The unlock that updated the format, told until the vault is locked. */
-  formatUpdate: { fromFormat: number; backup: string } | null = null;
+  formatUpdate: { fromFormat: number; backup: string; movedNotes?: string[] } | null = null;
 
   constructor(
     readonly idleLockSeconds: number,
@@ -526,7 +526,7 @@ export class MockVault {
   }
 
   /** Like an unlock that updated the vault to format 6 (tests and dev); cleared by lock(). */
-  setFormatUpdate(update: { fromFormat: number; backup: string } | null): void {
+  setFormatUpdate(update: { fromFormat: number; backup: string; movedNotes?: string[] } | null): void {
     this.formatUpdate = update;
   }
 
@@ -666,6 +666,7 @@ export class MockVault {
   verifyReEntry(keyFile: string, master: string): void {
     this.requireUnlocked();
     this.checkCredentials(master, keyFile);
+    this.repromptUntil = Date.now() + 120_000; // every successful re-entry opens the re-prompt entries (docs/API.md)
   }
 
   /**
@@ -987,6 +988,7 @@ export class MockVault {
     const e = this.get(id);
     const f = this.field(e, fieldId);
     if (f.secret === null) throw new HttpError(400, "This field has no hidden value");
+    if (this.damaged.has(f.id)) throw new HttpError(409, "The value of this field cannot be opened: it is damaged.");
     this.requireReprompt(e, "its hidden values are shown or copied");
     return f.secret;
   }
@@ -1212,15 +1214,31 @@ export class MockVault {
     this.requireUnlocked();
     const quote = (v: string) => `"${v.replaceAll('"', '""')}"`;
     const header = "folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp";
+    const skipped: string[] = [];
     const rows = [...this.entries.values()].map((e) => {
       const c = e.current;
       const password = c === null ? "" : c.kind === "STORED" ? c.password : derive(this.seedSecret, c.token, c.policy);
       const lines = c?.kind === "GENERATED" ? [`hatchlock-token: ${c.token}`] : [];
-      for (const f of e.fields) lines.push(`${f.label}: ${f.secret ?? f.value ?? ""}`);
+      for (const f of e.fields) {
+        if (this.damaged.has(f.id)) skipped.push(`${e.site}: ${f.label}`);
+        else lines.push(`${f.label}: ${f.secret ?? f.value ?? ""}`);
+      }
       const type = e.kind === "note" ? "note" : "login";
       return ["", e.favorite ? "1" : "", type, e.site, e.notes, lines.join("\n"), e.reprompt ? "1" : "0", e.url, e.username, password, ""].map(quote).join(",");
     });
+    this.lastExportSkipped = skipped;
     return [header, ...rows].map((line) => `${line}\r\n`).join("");
+  }
+
+  /** Values the last export left out because they are damaged, as "<title>: <label>" (X-Export-Skipped). */
+  lastExportSkipped: string[] = [];
+
+  /** Fields whose secret record is damaged (tests): shown as such, left out of an export. */
+  private damaged = new Set<string>();
+
+  damageField(title: string, label: string): void {
+    const e = this.get(this.idOf(title));
+    this.damaged.add(e.fields.find((f) => f.label === label)!.id);
   }
 
   /** Number of entries (for X-Export-Entries). */
