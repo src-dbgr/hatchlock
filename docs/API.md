@@ -156,7 +156,8 @@ offered; the message names the group, or both, by number; it stays offered), `WR
 has none yet), `RECOVERY_CODE_EXPIRED` (409: no code is offered any more, e.g. the vault was
 locked meanwhile; nothing was written; the sheet written from it opens nothing),
 `RE_ENTRY_REQUIRED` (400: a new code needs a re-entry with the master, also the mandatory one
-more than 5 minutes after the unlock), `RECOVERY_CODE_REQUIRED` and `RECOVERING` (423),
+more than 5 minutes after the unlock; or an entry with `reprompt` is not open, see
+`POST /api/reprompt`), `RECOVERY_CODE_REQUIRED` and `RECOVERING` (423),
 `RECOVERY_CODE_NOT_SAVED` (500: the commit failed; the code shown was never stored and opens
 nothing; after the mandatory step the vault is then read-only with `readOnly.reason`
 `RECOVERY_CODE_NOT_SAVED`).
@@ -224,7 +225,9 @@ its older 2-byte prefix for the key file.
 
 Sensitive operations (exports, a change of the master or of the key file, the import of a
 token that needs the master) carry a **re-entry**: proof, in the request itself, that whoever
-asks holds a slot secret of the vault. There is no "re-authenticated for a while" state. A
+asks holds a slot secret of the vault. There is no "re-authenticated for a while" state, with
+one exception that grants nothing but showing values: every successful re-entry opens the
+entries with `reprompt` for two minutes (`POST /api/reprompt`). A
 re-entry is a group of frame fields: first its kind, exactly one byte, then the kind's fields.
 
 | Kind | Fields after the kind byte |
@@ -821,19 +824,40 @@ message for `otpauth://hotp/`, vendor schemes (`steam://`, `encoder=`), `#`, dup
 malformed parameters, and keys that break 11.2. Every change raises `rev` by one; a changed hidden
 or TOTP value is a new secret record, and the old one is deleted in the same transaction.
 
+`known: false` (a field of a later kind): shown with its label, `value` and `hint` `null`; it cannot
+be changed or opened (`400` for `/value` and `/code`), but it can be removed (`DELETE`, with every
+secret it names), unless the entry is read-only.
+
+**Re-prompt** (`"reprompt": true`, docs/concepts/entry-model-2.md 4.2): the entry asks for the master
+passphrase again before a hidden or TOTP value is shown or copied (`POST …/value`), a one-time code is
+computed (`GET …/code`), its hidden values are exported, the flag is cleared, a hidden or TOTP field
+becomes a text or date field, or the kind changes. Without an open re-prompt window these answer
+`400 RE_ENTRY_REQUIRED` and change nothing; the frontend asks for the master, sends
+`POST /api/reprompt` and repeats the request. Setting the flag needs no re-entry. It guards against
+someone at an unattended session; it is not encryption. A login's password is not guarded by it.
+
+#### `POST /api/reprompt` – open the entries with re-prompt for two minutes
+Body: secret frame of three fields, a re-entry (see "Re-entry"): one Argon2id run, about 1.5 s. →
+`200 { "openUntil": "2026-12-07T10:02:00Z" }`: until then (wall clock) the operations above are
+allowed on every entry with `reprompt`, so that a card number and its CVV cost one re-entry. Every
+lock ends the window. Every other successful re-entry (an export, for example) opens it as well. ·
+`401 WRONG_MASTER` / `WRONG_KEY_FILE` · `400 KEY_FILE_REQUIRED` · `423` locked.
+
 #### `GET /api/entries/{id}` → `200 EntryDetails` · `404`
 
 #### `POST /api/entries/kinds` – new note, card, identity or other entry
 Body: secret frame: (1) JSON `{ "kind", "title", "urls", "notes", "tags", "favorite", "expires",
-"fields": [Field, …] }`, then one field per `hidden` or `totp` field, in the order of `fields`,
+"reprompt", "fields": [Field, …] }` (`reprompt` optional, default `false`), then one field per `hidden` or `totp` field, in the order of `fields`,
 with its value as UTF-8 (nothing for text and date fields). → `201 EntryDetails` · `400` a rule
 of the format (the message says which), a missing or surplus frame field, or a login (use
 `POST /api/entries`).
 
 #### `PUT /api/entries/{id}/content` – edit kind, title, websites, notes, tags, flags
-Body: `{ "kind", "title", "username", "urls", "notes", "tags", "favorite", "expires" }` →
+Body: `{ "kind", "title", "username", "urls", "notes", "tags", "favorite", "expires", "reprompt" }` →
 `200 EntryDetails`. Fields and passwords stay. The kind changes only among note, card, identity and
-other; a login stays a login and is the only kind with a username.
+other; a login stays a login and is the only kind with a username. `reprompt`: absent or `null` keeps
+the flag, `true` sets it, `false` clears it. `400 RE_ENTRY_REQUIRED`: clearing the flag or changing the
+kind of an entry with `reprompt` while it is not open.
 
 #### `POST /api/entries/{id}/fields` – add a field
 Body: secret frame: (1) JSON Field, (2) the hidden or TOTP value as UTF-8 (empty for text and
@@ -841,25 +865,31 @@ date). → `201 EntryDetails`.
 
 #### `PUT /api/entries/{id}/fields/{field}` – change a field
 Body as for adding; the field keeps its id. An empty field (2) keeps the current hidden or TOTP
-value (only if the kind stays the same). → `200 EntryDetails` · `404` no such field.
+value (only if the kind stays the same). → `200 EntryDetails` · `404` no such field ·
+`400 RE_ENTRY_REQUIRED` a hidden or TOTP field of an entry with `reprompt` becomes text or a date
+while it is not open.
 
 #### `PUT /api/entries/{id}/fields` – reorder
 Body: `{ "order": ["<field id>", …] }`, every field once. → `200 EntryDetails`.
 
 #### `DELETE /api/entries/{id}/fields/{field}` → `200 EntryDetails`
-Its secret record is deleted in the same transaction.
+Its secret records are deleted in the same transaction, also those of a field of a later kind.
 
 #### `POST /api/entries/{id}/fields/{field}/value` – reveal a hidden value
 → `200`, `Content-Type: text/plain; charset=utf-8`, body = the value. For a TOTP field the stored,
 normalised `otpauth://totp/` URI ("show secret"). As for passwords: only on an explicit click,
-never cached. `400` for text and date fields.
+never cached. Also for entries in the trash and entries of a newer version (they are shown and
+copied, not changed). `400` for text and date fields and fields of a later kind ·
+`400 RE_ENTRY_REQUIRED` the entry has `reprompt` and is not open · `409` a stored TOTP value that
+breaks the rules of sections 10 and 11.1 (not text, or of an invalid length).
 
 #### `GET /api/entries/{id}/fields/{field}/code` – the current one-time code
 → `200 { "code": "123456", "remaining": 17 }` (nothing else), computed in the backend (RFC 6238);
 the key never leaves it. **Does not count as activity** (like `GET /api/state`): the frontend asks
 at most once per period while the code is visible, and an open code view must not keep the vault
-unlocked. `400` the field is no TOTP field · `409` the stored value breaks the reader rules of
-11.1 (an error for this field only).
+unlocked. `400` the field is no TOTP field · `400 RE_ENTRY_REQUIRED` the entry has `reprompt` and is
+not open · `409` the stored value breaks the reader rules of 11.1 or the length of section 10 (an
+error for this field only; the rest of the vault stays usable).
 
 ### Attachments (vault format 7)
 
@@ -888,8 +918,12 @@ file name as UTF-8, (2) the content. → `201 Attachment`. `400`: the name break
 trimming, more than 255 characters, `.` or `..`, a control or format character such as a
 bidirectional override, or one of `/ \ : " * ? < > |`), the entry has an attachment of that name
 already, or a limit is reached (the message says which: 1 MiB per file, 10 per entry, 32 MiB per
-vault); `409 MEMORY_LOW`; `413` body too large. The general limit of 64 KiB stays for every other
-endpoint.
+vault); `404` no such entry; `409` the entry is in the trash or read-only, or `MEMORY_LOW`; `413` body
+too large. The general limit of 64 KiB stays for every other endpoint. Everything that needs no
+content is checked before the body is read, on the declared `Content-Length` (less 4 KiB for the
+name and the framing): a missing, trashed or read-only entry, 10 attachments already, no room left in
+the 32 MiB; the server then answers without reading the body (`Connection: close`). The name rules and
+a duplicate name are checked after it.
 
 #### `POST /api/entries/{id}/attachments/{attachment}/content` – download
 No body. → `200` with the content as the body, sent only after every chunk opened with its

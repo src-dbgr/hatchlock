@@ -483,7 +483,9 @@ sequences of slot operations against a model of these sets (`SlotPolicyPropertyT
   and every change of the master or the key file. The vault derives `KEK` (one Argon2id run),
   opens its master slot with it (and the key file, if the slot has one) and compares the data
   key it yields with the one it holds, in constant time; a wrong master changes nothing. There
-  is no "re-authenticated for a while" state. On a key-file vault the re-entry therefore needs
+  is no "re-authenticated for a while" state, except for the re-prompt flag of entries
+  (concept entry-model-2 4.2): a successful re-entry lets their hidden and TOTP values be shown
+  for two minutes on the wall clock, until any lock, and grants nothing else. On a key-file vault the re-entry therefore needs
   the key file too (or the one given at start with `--keyfile`).
 * **Changing the master passphrase writes a new master slot.** Every change of the master or
   of the key file (on, off, replace) is one call (`setMaster`): the re-entry, then a new slot
