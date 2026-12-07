@@ -344,3 +344,32 @@ span.tag {
     flex: 1 1 auto;
   }
 }
+
+/* Review fixes: secret notes, field conversion, read-only entries */
+.secret-note {
+  white-space: pre-wrap;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  overflow-wrap: anywhere;
+}
+
+.reveal-timer-long {
+  animation-duration: 60s;
+}
+
+.convert-warning p,
+.kind-switch p {
+  margin: 0 0 8px;
+}
+
+.convert-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+}
+
+.entry-read-only {
+  margin: 10px 0 0;
+}

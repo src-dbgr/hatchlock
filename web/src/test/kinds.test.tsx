@@ -62,6 +62,11 @@ describe("entry kinds", () => {
     expect(mock.callsTo("POST", "/api/entries/kinds")).toHaveLength(0);
 
     await user.selectOptions(within(dialog).getByLabelText("Kind"), "note");
+    // what was typed for the card would be lost: asked first
+    expect(within(dialog).getByText(/Switching to Secure note clears what you entered/)).toBeTruthy();
+    expect((within(dialog).getByLabelText("Kind") as HTMLSelectElement).value).toBe("card");
+    expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "Keep editing" }));
+    await user.click(within(dialog).getByRole("button", { name: "Switch and clear" }));
     expect(within(dialog).queryByLabelText(/^Expiry/)).toBeNull();
     await user.type(within(dialog).getByLabelText("Title"), "Door codes");
     await user.type(within(dialog).getByLabelText(/^Notes/), "Front 1234");

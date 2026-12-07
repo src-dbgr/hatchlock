@@ -47,21 +47,31 @@ export function OneTimeCode({ entryId, fieldId, label, title, confirm = direct }
     tick.current = undefined;
   }, []);
 
+  // The code of the current period and when the period ends: shown again without a request when the
+  // tab comes back within the period. Dropped with the component (the entry closes, the vault locks).
+  const last = useRef<{ code: Code; ends: number } | null>(null);
+
   const load = useCallback(
     async (ask: Ask) => {
       stop();
       const mine = generation.current;
       if (tabHidden()) return;
-      try {
-        const answer = await ask(() => api.oneTimeCode(entryId, fieldId));
-        if (mine !== generation.current || tabHidden()) return;
+      const display = (answer: Code, ends: number) => {
         setCode(answer);
         setProblem(null);
         setHeld(false);
-        const ends = Date.now() + answer.remaining * 1000;
-        setLeft(answer.remaining);
+        setLeft(Math.max(0, Math.ceil((ends - Date.now()) / 1000)));
         tick.current = window.setInterval(() => setLeft(Math.max(0, Math.ceil((ends - Date.now()) / 1000))), 1000);
-        next.current = window.setTimeout(() => void load(direct), answer.remaining * 1000 + PERIOD_MARGIN_MS);
+        next.current = window.setTimeout(() => void load(direct), Math.max(0, ends - Date.now()) + PERIOD_MARGIN_MS);
+      };
+      const cached = last.current;
+      if (cached !== null && Date.now() < cached.ends) return display(cached.code, cached.ends); // at most once per period
+      try {
+        const answer = await ask(() => api.oneTimeCode(entryId, fieldId));
+        if (mine !== generation.current || tabHidden()) return;
+        const ends = Date.now() + answer.remaining * 1000;
+        last.current = { code: answer, ends };
+        display(answer, ends);
       } catch (err) {
         if (mine !== generation.current) return;
         setCode(null);

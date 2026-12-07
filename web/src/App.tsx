@@ -58,7 +58,7 @@ export function App() {
   const [token] = useState(adoptToken);
   const [screen, setScreen] = useState<Screen>(token === null ? { kind: "noToken" } : { kind: "loading" });
   const [info, setInfo] = useState<StateInfo | null>(null);
-  const { toasts, notify, dismiss } = useToasts();
+  const { toasts, notify, dismiss, pause, resume } = useToasts();
   const clipboard = useMemo(() => createSecretClipboard(browserClipboardEnv()), []);
   const infoRef = useRef<StateInfo | null>(null);
   infoRef.current = info;
@@ -246,7 +246,7 @@ export function App() {
   return (
     <>
       {renderScreen()}
-      <ToastRegion toasts={toasts} dismiss={dismiss} />
+      <ToastRegion toasts={toasts} dismiss={dismiss} pause={pause} resume={resume} />
     </>
   );
 

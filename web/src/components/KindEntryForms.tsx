@@ -1,7 +1,7 @@
 import { createRef, useEffect, useId, useMemo, useRef, useState, type FormEvent, type RefObject } from "react";
-import { api } from "../api/client";
+import { api, ApiError } from "../api/client";
 import type { Entry, EntryContent, EntryDetails, FieldSpec, NewKindEntry } from "../api/types";
-import { BUILT_IN, detailsOf, isKnownKind, KINDS, kindLabel, LIMITS, parseDateInput, parseTags, type FreeKind } from "../lib/entryModel";
+import { BUILT_IN, detailsOf, isKnownKind, KINDS, kindLabel, LIMITS, NOTE_BODY, NOTE_BODY_BYTES, noteBody, parseDateInput, parseTags, utf8Length, type FreeKind } from "../lib/entryModel";
 import { safeHttpUrl } from "../lib/format";
 import { Dialog } from "./Dialog";
 import { FormActions, SubmitProblem, useSubmit, type FormState } from "./EntryDialogs";
@@ -131,13 +131,38 @@ export function EditContentDialog({ entry, onClose, onSaved }: { entry: Entry; o
     // only a change is sent: clearing the flag asks for the master passphrase (re-prompt)
     reprompt: form.reprompt === d.reprompt ? null : form.reprompt,
   });
-  const { busy, error, setError, refused, submit } = useSubmit(() => confirm(() => api.editContent(entry.id, content())), onSaved);
-  const dirty = JSON.stringify(form) !== JSON.stringify(initial);
+  // A secret note keeps its text in a hidden field (role note.body) instead of `notes` (concept 3.8).
+  // Marking adds that field first and then empties `notes`; unmarking writes the text back into `notes`
+  // first and then removes the field: a failure in between leaves both, never neither.
+  const body = d.kind === "note" ? noteBody(d) : null;
+  const [secretNote, setSecretNote] = useState(body !== null);
+  const marking = secretNote && body === null;
+  const unmarking = !secretNote && body !== null;
+  const save = async (): Promise<EntryDetails> => {
+    const next = content();
+    if (marking) {
+      await confirm(() => api.addField(entry.id, { kind: "hidden", label: "Note", role: NOTE_BODY, value: null }, form.notes));
+      next.notes = "";
+    }
+    if (unmarking && body !== null) {
+      const text = await confirm(() => api.fieldValue(entry.id, body.id));
+      if (text.length > LIMITS.notes) {
+        throw new ApiError(400, `This secret note has ${text.length.toLocaleString()} characters; notes can have at most ${LIMITS.notes.toLocaleString()}, so it stays secret.`);
+      }
+      next.notes = text;
+      await confirm(() => api.editContent(entry.id, next));
+      return api.removeField(entry.id, body.id);
+    }
+    return confirm(() => api.editContent(entry.id, next));
+  };
+  const { busy, error, setError, refused, submit } = useSubmit(save, onSaved);
+  const dirty = JSON.stringify(form) !== JSON.stringify(initial) || secretNote !== (body !== null);
 
   const onSubmit = (e: FormEvent) => {
     e.preventDefault();
     setTouched(true);
     if (form.title.trim() === "") return setError(isLogin ? "Enter a site name." : "Enter a title.");
+    if (marking && form.notes.trim() === "") return setError("Write the note before you mark it secret.");
     const tagProblem = parseTags(form.tags).problem;
     if (tagProblem) return setError(tagProblem);
     const expiresProblem = dateProblem("Expires", form.expires);
@@ -180,7 +205,14 @@ export function EditContentDialog({ entry, onClose, onSaved }: { entry: Entry; o
         />
         {isLogin ? <TextField label="Username" value={form.username} onChange={set("username")} maxLength={200} /> : null}
         <WebsitesInput value={form.urls} onChange={set("urls")} disabled={busy} />
-        <TextField label="Notes" value={form.notes} onChange={set("notes")} maxLength={LIMITS.notes} multiline counter />
+        {body !== null ? (
+          <p className="field-hint">
+            {secretNote ? "The text of this secret note is changed in Fields (Secret note)." : "The text of the secret note becomes the notes when you save."}
+          </p>
+        ) : (
+          <TextField label="Notes" value={form.notes} onChange={set("notes")} maxLength={LIMITS.notes} multiline counter />
+        )}
+        {d.kind === "note" && form.kind === "note" ? <SecretNoteCheckbox checked={secretNote} onChange={setSecretNote} disabled={busy} unmarking={unmarking} /> : null}
         <TagsInput value={form.tags} onChange={set("tags")} />
         <ExpiresInput value={form.expires} onChange={set("expires")} />
         <FavoriteCheckbox checked={form.favorite} onChange={set("favorite")} disabled={busy} />
@@ -189,6 +221,25 @@ export function EditContentDialog({ entry, onClose, onSaved }: { entry: Entry; o
         <FormActions busy={busy} label="Save" busyLabel="Saving…" onCancel={onClose} />
       </form>
     </Dialog>
+  );
+}
+
+/** Marks a note secret: its text moves into a hidden field, opened only on request (concept 3.8). */
+export function SecretNoteCheckbox({ checked, onChange, disabled, unmarking = false }: { checked: boolean; onChange: (v: boolean) => void; disabled: boolean; unmarking?: boolean }) {
+  const id = useId();
+  const hintId = useId();
+  return (
+    <div className="field check-field">
+      <label htmlFor={id} className="check-label">
+        <input id={id} type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} aria-describedby={hintId} />
+        Secret note
+      </label>
+      <p id={hintId} className="field-hint">
+        {unmarking
+          ? `Its text moves back into the notes, listed and searched; only up to ${LIMITS.notes.toLocaleString()} characters.`
+          : `Every note is encrypted in the vault, but its text is listed and searched. A secret note is opened only when you ask (up to ${NOTE_BODY_BYTES.toLocaleString()} bytes).`}
+      </p>
+    </div>
   );
 }
 
@@ -259,7 +310,7 @@ export function RepromptCheckbox({ checked, onChange, disabled, clearing = false
 }
 
 const DESCRIPTIONS: Record<FreeKind, string> = {
-  note: "A secure note: text kept encrypted in the vault.",
+  note: "Encrypted in the vault like every entry; its text is listed and searched. Mark it secret to open the text only when you ask.",
   card: "Number, security code and PIN are hidden values: shown or copied only when you ask.",
   identity: "Personal details for forms. The document number is a hidden value.",
   other: "Anything else. Add your own fields once it is saved.",
@@ -291,6 +342,24 @@ export function NewKindEntryForm({
   const [expires, setExpires] = useState("");
   const [favorite, setFavorite] = useState(false);
   const [touched, setTouched] = useState(false);
+  // a secret note: the text in an uncontrolled textarea (never React state), sent as the note.body field
+  const [secretNote, setSecretNote] = useState(false);
+  const bodyRef = useRef<HTMLTextAreaElement>(null);
+  const carried = useRef("");
+  const [bodyFilled, setBodyFilled] = useState(false);
+  const bodyId = useId();
+  const bodyHintId = useId();
+  const toggleSecretNote = (on: boolean) => {
+    if (on) {
+      carried.current = notes; // the textarea starts with what was typed as notes
+      setNotes("");
+      setBodyFilled(notes !== "");
+    } else {
+      setNotes((bodyRef.current?.value ?? "").slice(0, LIMITS.notes));
+      setBodyFilled(false);
+    }
+    setSecretNote(on);
+  };
   const hiddenRefs = useMemo(
     () => Object.fromEntries(builtIns.filter((f) => f.kind === "hidden").map((f) => [f.role, createRef<HTMLInputElement>()])) as Record<string, RefObject<HTMLInputElement | null>>,
     [builtIns],
@@ -311,6 +380,8 @@ export function NewKindEntryForm({
         fields.push({ spec, secret: null });
       }
     }
+    const body = secretNote ? (bodyRef.current?.value ?? "") : "";
+    if (body !== "") fields.push({ spec: { kind: "hidden", label: "Note", role: NOTE_BODY, value: null }, secret: body });
     return { kind, title: title.trim(), urls: cleanUrls(urls), notes, tags: parseTags(tags).tags, favorite, expires: expires.trim() === "" ? null : parseDateInput(expires), reprompt, fields };
   };
 
@@ -318,11 +389,13 @@ export function NewKindEntryForm({
     () => api.createKindEntry(build()),
     (details) => {
       for (const ref of Object.values(hiddenRefs)) if (ref.current) ref.current.value = "";
+      if (bodyRef.current) bodyRef.current.value = "";
+      carried.current = "";
       onSaved(details);
     },
   );
 
-  const dirty = title !== "" || cleanUrls(urls).length > 0 || notes !== "" || Object.values(values).some((v) => v !== "") || hiddenFilled || reprompt || tags !== "" || favorite || expires !== "";
+  const dirty = title !== "" || cleanUrls(urls).length > 0 || notes !== "" || Object.values(values).some((v) => v !== "") || hiddenFilled || bodyFilled || reprompt || tags !== "" || favorite || expires !== "";
   const description = DESCRIPTIONS[kind];
   useEffect(() => onState({ busy, dirty, description }), [busy, dirty, description, onState]);
 
@@ -330,6 +403,9 @@ export function NewKindEntryForm({
     e.preventDefault();
     setTouched(true);
     if (title.trim() === "") return setError("Enter a title.");
+    if (secretNote && utf8Length(bodyRef.current?.value ?? "") > NOTE_BODY_BYTES) {
+      return setError(`A secret note can have at most ${NOTE_BODY_BYTES.toLocaleString()} bytes (letters outside ASCII take more than one).`);
+    }
     const tagProblem = parseTags(tags).problem;
     if (tagProblem) return setError(tagProblem);
     const expiresProblem = dateProblem("Expires", expires);
@@ -376,7 +452,29 @@ export function NewKindEntryForm({
         ),
       )}
       <WebsitesInput value={urls} onChange={setUrls} disabled={busy} />
-      <TextField label="Notes" value={notes} onChange={setNotes} maxLength={LIMITS.notes} multiline counter />
+      {secretNote ? (
+        <div className="field">
+          <label htmlFor={bodyId}>Secret note</label>
+          <textarea
+            ref={bodyRef}
+            id={bodyId}
+            className="input"
+            rows={8}
+            defaultValue={carried.current}
+            disabled={busy}
+            autoComplete="off"
+            spellCheck={false}
+            aria-describedby={bodyHintId}
+            onInput={() => setBodyFilled((bodyRef.current?.value ?? "") !== "")}
+          />
+          <p id={bodyHintId} className="field-hint">
+            At most {NOTE_BODY_BYTES.toLocaleString()} bytes; line breaks are kept.
+          </p>
+        </div>
+      ) : (
+        <TextField label="Notes" value={notes} onChange={setNotes} maxLength={LIMITS.notes} multiline counter />
+      )}
+      {kind === "note" ? <SecretNoteCheckbox checked={secretNote} onChange={toggleSecretNote} disabled={busy} /> : null}
       <TagsInput value={tags} onChange={setTags} />
       <ExpiresInput value={expires} onChange={setExpires} />
       <FavoriteCheckbox checked={favorite} onChange={setFavorite} disabled={busy} />

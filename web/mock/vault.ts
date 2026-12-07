@@ -124,6 +124,8 @@ interface StoredEntry extends Fields {
   attachments: StoredAttachment[];
   trashed: string | null;
   rev: number;
+  /** written by a newer version (tests): shown, not changed */
+  readOnly?: boolean;
 }
 
 /** Fixed key file for MOCK_KEYFILE=required|preloaded (dev only, not a secret). */
@@ -788,7 +790,7 @@ export class MockVault {
       expires: e.expires,
       reprompt: e.reprompt,
       hasPassword: e.current !== null,
-      readOnly: false,
+      readOnly: e.readOnly === true,
       trashed: e.trashed,
       rev: e.rev,
       created: e.created,
@@ -837,6 +839,7 @@ export class MockVault {
     this.requireWritable();
     const e = this.get(id);
     if (e.trashed !== null) throw new HttpError(409, "The entry is in the trash: restore it first.");
+    if (e.readOnly === true) throw new HttpError(409, `The entry "${e.site}" was written by a newer Hatchlock; it can be read but not changed here.`);
     return e;
   }
 
@@ -894,7 +897,7 @@ export class MockVault {
   }
 
   private storedField(f: FieldRequest, secret: string, id: string = randomUUID()): StoredField {
-    const value = f.kind === "hidden" ? hiddenValue(secret) : f.kind === "totp" ? normaliseTotp(secret) : null;
+    const value = f.kind === "hidden" ? hiddenValue(secret, f.role) : f.kind === "totp" ? normaliseTotp(secret) : null;
     return { id, kind: f.kind, label: f.label, role: f.role, value: f.value, secret: value };
   }
 
@@ -1064,6 +1067,11 @@ export class MockVault {
     e.trashed = null;
     e.rev++;
     return this.view(e);
+  }
+
+  /** Tests and dev: an entry as if a newer Hatchlock wrote it (shown, refused with 409 when changed). */
+  makeEntryReadOnly(title: string): void {
+    this.get(this.idOf(title)).readOnly = true;
   }
 
   /** Tests and dev: the id of the entry with this title. */

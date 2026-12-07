@@ -4,8 +4,8 @@ import type { Entry } from "../api/types";
 import { useApp } from "../context";
 import { entryPolicySummary, formatDate, KIND_INFO, KIND_TOOLTIP, safeHttpUrl } from "../lib/format";
 import type { EntryField } from "../api/types";
-import { cardHint, detailsOf, expiryState, fieldLabel, formatDateValue, kindLabel } from "../lib/entryModel";
-import { useReveal } from "../lib/useReveal";
+import { cardHint, detailsOf, ENTRY_READ_ONLY_HINT, expiryState, fieldLabel, formatDateValue, kindLabel, NOTE_BODY } from "../lib/entryModel";
+import { REVEAL_TEXT_MS, useReveal } from "../lib/useReveal";
 import { Attachments } from "./Attachments";
 import { KindIcon } from "./KindIcon";
 import { OneTimeCode } from "./OneTimeCode";
@@ -65,6 +65,12 @@ export function EntryCard({ entry, expanded, onToggle, onAction, onToggleFavorit
   const details = detailsOf(entry);
   const isLogin = details.kind === "login";
   const hint = cardHint(details);
+  // An entry written by a newer Hatchlock is shown and copied, never changed: its change buttons are
+  // disabled with the same explanation as the star and the attachments.
+  const entryReadOnlyId = useId();
+  const changeProps = details.readOnly
+    ? { disabled: true, title: ENTRY_READ_ONLY_HINT, "aria-describedby": entryReadOnlyId }
+    : { disabled: readOnly, title: readOnlyTitle, ...ro.a11y };
   const expiry = expiryState(details.expires);
   const expiryText = expiry === "expired" ? "Expired" : expiry === "soon" ? "Expires soon" : null;
   const summary = entryPolicySummary(entry);
@@ -118,12 +124,12 @@ export function EntryCard({ entry, expanded, onToggle, onAction, onToggleFavorit
 
   const copyPassword = (history?: number) => copySecret(keyFor(history), history === undefined ? "Password" : `Previous password ${history + 1}`);
 
-  const toggleSecret = async (key: SecretKey) => {
+  const toggleSecret = async (key: SecretKey, ms?: number) => {
     if (revealed?.key === `${version}#${key}`) return hide();
     if (!begin(key)) return;
     try {
       const value = await confirm(() => fetchSecret(key));
-      if (versionRef.current === version) show(`${version}#${key}`, value);
+      if (versionRef.current === version) show(`${version}#${key}`, value, ms);
     } catch (err) {
       handleError(err);
     } finally {
@@ -144,18 +150,22 @@ export function EntryCard({ entry, expanded, onToggle, onAction, onToggleFavorit
 
   const shown = (key: PasswordKey) => (revealed?.key === `${version}#${key}` ? revealed.value : null);
 
-  // Notes moved by the update to format 7: a secret record, fetched on request, dropped when the card closes.
-  const [movedNotes, setMovedNotes] = useState<string | null>(null);
+  // Notes moved by the update to format 7: a secret record, fetched on request, and dropped like any
+  // revealed value: when the tab is hidden, after REVEAL_TEXT_MS (a minute: long text), when the card
+  // closes and on unmount (lock).
+  const notes = useReveal();
+  const hideNotes = notes.hide;
+  const movedNotes = notes.revealed?.value ?? null;
   const [notesPending, setNotesPending] = useState(false);
   useEffect(() => {
-    if (!expanded) setMovedNotes(null);
-  }, [expanded]);
+    if (!expanded) hideNotes();
+  }, [expanded, hideNotes]);
   const toggleMovedNotes = async () => {
     if (notesPending) return;
-    if (movedNotes !== null) return setMovedNotes(null);
+    if (movedNotes !== null) return hideNotes();
     setNotesPending(true);
     try {
-      setMovedNotes(await confirm(() => api.movedNotes(entry.id)));
+      notes.show("moved", await confirm(() => api.movedNotes(entry.id)), REVEAL_TEXT_MS);
     } catch (err) {
       handleError(err);
     } finally {
@@ -221,7 +231,7 @@ export function EntryCard({ entry, expanded, onToggle, onAction, onToggleFavorit
               aria-pressed={details.favorite}
               disabled={readOnly || details.readOnly}
               aria-label={`Favourite: ${entry.site}`}
-              title={writeTitle(info, details.favorite ? "Remove from favourites" : "Add to favourites")}
+              title={details.readOnly ? ENTRY_READ_ONLY_HINT : writeTitle(info, details.favorite ? "Remove from favourites" : "Add to favourites")}
             >
               <StarIcon />
             </button>
@@ -317,13 +327,13 @@ export function EntryCard({ entry, expanded, onToggle, onAction, onToggleFavorit
               ) : null}
               {details.fields.map((f) => (
                 <FieldDetail
-                  key={`${f.id}:${details.rev}`}
+                  key={f.id}
                   entryId={entry.id}
                   field={f}
                   title={entry.site}
                   shown={shown(`f:${f.id}`)}
                   busy={pending === `f:${f.id}`}
-                  onToggle={() => void toggleSecret(`f:${f.id}`)}
+                  onToggle={() => void toggleSecret(`f:${f.id}`, f.role === NOTE_BODY ? REVEAL_TEXT_MS : undefined)}
                   onCopySecret={() => void copySecret(`f:${f.id}`, fieldLabel(f))}
                   onCopyText={(value) => void copyPlain(value, fieldLabel(f))}
                 />
@@ -444,21 +454,26 @@ export function EntryCard({ entry, expanded, onToggle, onAction, onToggleFavorit
                 </div>
               ) : null}
             </dl>
-            {entry.details !== null ? <Attachments entryId={entry.id} title={entry.site} writable={!details.readOnly} /> : null}
+            {details.readOnly ? (
+              <p id={entryReadOnlyId} className="muted small entry-read-only">
+                {ENTRY_READ_ONLY_HINT}
+              </p>
+            ) : null}
+            {entry.details !== null ? <Attachments entryId={entry.id} title={entry.site} writable={!details.readOnly} blockedReason={details.readOnly ? ENTRY_READ_ONLY_HINT : undefined} /> : null}
             <div className="entry-footer">
               <span className="muted small">Created {formatDate(entry.created)}</span>
               <div className="entry-footer-actions">
                 {ro.reason}
-                <button type="button" className="button button-sm" onClick={() => onAction("edit", entry)} disabled={readOnly} {...ro.a11y} title={readOnlyTitle}>
+                <button type="button" className="button button-sm" onClick={() => onAction("edit", entry)} {...changeProps}>
                   <EditIcon /> Edit
                 </button>
                 {entry.details !== null ? (
-                  <button type="button" className="button button-sm" onClick={() => onAction("fields", entry)} disabled={readOnly} {...ro.a11y} title={readOnlyTitle}>
+                  <button type="button" className="button button-sm" onClick={() => onAction("fields", entry)} {...changeProps}>
                     <ListIcon /> Fields
                   </button>
                 ) : null}
                 {stored && details.hasPassword ? (
-                  <button type="button" className="button button-sm" onClick={() => onAction("changePassword", entry)} disabled={readOnly} {...ro.a11y} title={readOnlyTitle}>
+                  <button type="button" className="button button-sm" onClick={() => onAction("changePassword", entry)} {...changeProps}>
                     <KeyIcon /> Change password
                   </button>
                 ) : null}
@@ -467,13 +482,13 @@ export function EntryCard({ entry, expanded, onToggle, onAction, onToggleFavorit
                     type="button"
                     className="button button-sm"
                     onClick={() => onAction("rotate", entry)}
-                    disabled={readOnly} {...ro.a11y}
-                    title={writeTitle(info, stored ? "Replace the saved password with a generated one" : undefined)}
+                    {...changeProps}
+                    {...(details.readOnly ? {} : { title: writeTitle(info, stored ? "Replace the saved password with a generated one" : undefined) })}
                   >
                     <RotateIcon /> New password
                   </button>
                 ) : null}
-                <button type="button" className="button button-sm button-danger-ghost" onClick={() => onAction("delete", entry)} disabled={readOnly} {...ro.a11y} title={readOnlyTitle}>
+                <button type="button" className="button button-sm button-danger-ghost" onClick={() => onAction("delete", entry)} {...changeProps}>
                   <TrashIcon /> Delete
                 </button>
               </div>
@@ -543,9 +558,9 @@ function FieldDetail({
             </span>
           ) : (
             <span className="detail-value revealed">
-              <code className="password">{shown}</code>
-              <span className="reveal-timer" aria-hidden="true" />
-              <span className="sr-only">Hides again in 10 seconds.</span>
+              {field.role === NOTE_BODY ? <span className="notes secret-note">{shown}</span> : <code className="password">{shown}</code>}
+              <span className={`reveal-timer${field.role === NOTE_BODY ? " reveal-timer-long" : ""}`} aria-hidden="true" />
+              <span className="sr-only">{field.role === NOTE_BODY ? "Hides again in a minute." : "Hides again in 10 seconds."}</span>
             </span>
           )}
           <div className="detail-actions">

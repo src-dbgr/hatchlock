@@ -125,7 +125,13 @@ export function fieldRequestOf(value: unknown): FieldRequest {
   return { kind: kind as FieldKind, label, role, value: fieldValue };
 }
 
-export function hiddenValue(value: string): string {
+/** A hidden value: 1 to 4096 characters; the body of a secret note (role note.body) 1 to 16 000 bytes of UTF-8. */
+export function hiddenValue(value: string, role = ""): string {
+  if (role === "note.body") {
+    const bytes = Buffer.byteLength(value, "utf8");
+    if (bytes < 1 || bytes > 16_000) throw new HttpError(400, "A secret note may have at most 16000 bytes");
+    return value;
+  }
   if (value.length === 0) throw new HttpError(400, "A hidden value is 1 to 4096 characters");
   if (value.length > LIMITS.hidden) throw new HttpError(400, "A hidden value is 1 to 4096 characters");
   return value;

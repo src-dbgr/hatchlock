@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { api, ApiError, isReadOnlyRefusal, needsMasterForImport, UNLOCK_FAILURE_MESSAGES, unlockFailure } from "../api/client";
 import type { Entry, EntryFields, ImportEntry, KindName, Policy } from "../api/types";
 import { useApp } from "../context";
-import { entryFromDetails, KINDS } from "../lib/entryModel";
+import { entryFromDetails, kindLabel, KINDS } from "../lib/entryModel";
 import { NewKindEntryForm } from "./KindEntryForms";
 import { duplicateKey, entryFieldsProblem, FIELD_LIMITS, findDuplicate, MAX_STORED_PASSWORD, storedPasswordProblem, trimmedFields } from "../lib/entryFields";
 import { safeHttpUrl } from "../lib/format";
@@ -186,18 +186,52 @@ export function AddEntryDialog({
   const [kind, setKind] = useState<KindName>("login");
   const [state, setState] = useState<FormState>({ busy: false, dirty: false, description: "" });
   const kindId = useId();
+  // a kind switch would drop what was typed: asked first
+  const [pendingKind, setPendingKind] = useState<KindName | null>(null);
+  const keepRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (pendingKind !== null) keepRef.current?.focus();
+  }, [pendingKind]);
+  const choose = (next: KindName) => {
+    if (next === kind) return setPendingKind(null);
+    if (state.dirty) setPendingKind(next);
+    else setKind(next);
+  };
   return (
     <Dialog title="New entry" onClose={onClose} busy={state.busy} dirty={state.dirty} description={state.description}>
       {kinds ? (
         <div className="field kind-field">
           <label htmlFor={kindId}>Kind</label>
-          <select id={kindId} className="input" value={kind} disabled={state.busy} onChange={(e) => setKind(e.target.value as KindName)}>
+          <select id={kindId} className="input" value={kind} disabled={state.busy} onChange={(e) => choose(e.target.value as KindName)}>
             {KINDS.map((k) => (
               <option key={k.id} value={k.id}>
                 {k.label}
               </option>
             ))}
           </select>
+          {pendingKind !== null ? (
+            <div className="warning small kind-switch" role="alert">
+              <AlertIcon />
+              <div>
+                <p>Switching to {kindLabel(pendingKind)} clears what you entered for this {kindLabel(kind).toLowerCase()}.</p>
+                <div className="convert-actions">
+                  <button ref={keepRef} type="button" className="button button-sm" onClick={() => setPendingKind(null)}>
+                    Keep editing
+                  </button>
+                  <button
+                    type="button"
+                    className="button button-sm button-danger"
+                    onClick={() => {
+                      setKind(pendingKind);
+                      setPendingKind(null);
+                    }}
+                  >
+                    Switch and clear
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : null}
         </div>
       ) : null}
       {kind === "login" ? (

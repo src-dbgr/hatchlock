@@ -20,7 +20,7 @@ export const MAX_ATTACHMENTS = 10;
  * saved from a Blob of type application/octet-stream through an <a download>, and zeroed; the page
  * never opens a blob: URL and never shows the content.
  */
-export function Attachments({ entryId, title, writable }: { entryId: string; title: string; writable: boolean }) {
+export function Attachments({ entryId, title, writable, blockedReason }: { entryId: string; title: string; writable: boolean; /** Why the entry cannot be changed (a newer version wrote it). */ blockedReason?: string | undefined }) {
   const { info, notify, handleError, refreshInfo } = useApp();
   const reprompt = useReprompt();
   const ro = useReadOnlyControl();
@@ -136,7 +136,7 @@ export function Attachments({ entryId, title, writable }: { entryId: string; tit
                   className="button button-sm button-danger-ghost"
                   onClick={() => setConfirm(a)}
                   disabled={!canWrite}
-                  title={writeTitle(info)}
+                  title={blockedReason ?? writeTitle(info)}
                   aria-label={`Delete ${a.name}`}
                   {...ro.a11y}
                 >

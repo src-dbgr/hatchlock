@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { api, isReadOnlyRefusal } from "../api/client";
+import { api, ApiError, isReadOnlyRefusal } from "../api/client";
 import type { Entry } from "../api/types";
 import { AppVersion } from "../components/AppVersion";
 import { Brand, useOpenFavicon } from "../components/Brand";
@@ -164,11 +164,25 @@ export function Vault({ notice = null }: { notice?: ReactNode }) {
 
   // Format 7: Delete moves the entry to the trash at once, with Undo in the toast.
   const headingRef = useRef<HTMLHeadingElement>(null);
+  /** The toast's Undo (its button disappears): the focus goes to the restored entry, else the heading. */
   const restore = async (entry: Entry) => {
+    const focusRestored = () =>
+      window.setTimeout(() => {
+        const target = document.getElementById(`entry-${entry.id}`)?.querySelector<HTMLElement>(".entry-main") ?? headingRef.current;
+        target?.focus();
+      }, 0);
     try {
       upsert(await api.restoreEntry(entry.id));
       notify(`${entry.site} restored.`, "success");
+      focusRestored();
     } catch (err) {
+      if (err instanceof ApiError && err.status === 409 && !isReadOnlyRefusal(err)) {
+        // not in the trash (any more): restored meanwhile, e.g. in the Trash view or another tab
+        notify(`${entry.site} is not in the trash.`, "info");
+        reloadEntries();
+        focusRestored();
+        return;
+      }
       handleError(err);
       if (isReadOnlyRefusal(err)) void refreshInfo();
     }

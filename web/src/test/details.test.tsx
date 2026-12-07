@@ -135,10 +135,10 @@ describe("fields", () => {
     expect(JSON.parse(spec!)).toEqual({ kind: "hidden", label: "Password", role: "", value: null });
     expect(secret).toBe("letmein-2026");
 
-    // reorder: the hidden field first; focus stays on its button
+    // reorder: the hidden field first; its up arrow is disabled now, so the focus goes to its down arrow
     await user.click(within(dialog).getByRole("button", { name: "Move Password up" }));
     await waitFor(() => expect(mock.callsTo("PUT", `/api/entries/${id}/fields`)).toHaveLength(1));
-    await waitFor(() => expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "Move Password up" })));
+    await waitFor(() => expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "Move Password down" })));
     expect([...dialog.querySelectorAll(".field-list-name strong")].map((s) => s.textContent)).toEqual(["Password", "Network"]);
 
     // change the label of the hidden field, keeping its value (empty secret)

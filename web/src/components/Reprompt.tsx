@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { api, ApiError, needsReprompt, UNLOCK_FAILURE_MESSAGES, unlockFailure } from "../api/client";
 import { useApp } from "../context";
 import { RepromptCancelled, type Confirm } from "../lib/reprompt";
@@ -43,6 +43,16 @@ export function RepromptProvider({ children }: { children: ReactNode }) {
     }
     return pending.current.promise;
   }, []);
+
+  // The vault screen goes away (lock, quit, another vault) while the dialog is open: the waiting
+  // requests end as cancelled instead of waiting for ever.
+  useEffect(
+    () => () => {
+      pending.current?.reject(new RepromptCancelled());
+      pending.current = null;
+    },
+    [],
+  );
 
   const finish = (ok: boolean) => {
     const current = pending.current;

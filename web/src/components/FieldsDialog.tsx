@@ -2,12 +2,12 @@ import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { api, ApiError, isReadOnlyRefusal } from "../api/client";
 import type { Entry, EntryDetails, EntryField, FieldKind, FieldSpec } from "../api/types";
 import { useApp } from "../context";
-import { detailsOf, FIELD_KINDS, fieldLabel, formatDateValue, isSecretKind, LIMITS, parseDateInput } from "../lib/entryModel";
+import { detailsOf, FIELD_KINDS, fieldLabel, formatDateValue, isSecretKind, LIMITS, NOTE_BODY, NOTE_BODY_BYTES, parseDateInput, utf8Length } from "../lib/entryModel";
+import { canReadQrCodes, QrUnsupported, readQrCode } from "../lib/qr";
 import { Dialog } from "./Dialog";
 import { FormError } from "./EntryDialogs";
 import { TextField } from "./Field";
-import { canReadQrCodes, readQrCode } from "../lib/qr";
-import { AlertIcon, ArrowDownIcon, ArrowUpIcon, EditIcon, PlusIcon, TrashIcon } from "./Icons";
+import { AlertIcon, ArrowDownIcon, ArrowUpIcon, EditIcon, EyeIcon, PlusIcon, TrashIcon } from "./Icons";
 import { PassphraseInput } from "./PassphraseInput";
 import { useReadOnlyControl, writeTitle } from "./ReadOnly";
 import { useReprompt } from "./Reprompt";
@@ -36,7 +36,16 @@ export function FieldsDialog({ entry, firstTotp, onClose, onChanged }: { entry: 
 
   useEffect(() => {
     if (focusAfter === null || view.kind !== "list") return;
-    listRef.current?.querySelector<HTMLElement>(`[data-focus="${focusAfter}"]`)?.focus();
+    // a moved field at the top or the bottom has its arrow disabled: the other arrow, else its Edit button
+    const [, id] = /^(?:up|down|edit)-(.+)$/.exec(focusAfter) ?? [];
+    const candidates = id === undefined ? [focusAfter] : [focusAfter, focusAfter.startsWith("up-") ? `down-${id}` : `up-${id}`, `edit-${id}`];
+    for (const key of candidates) {
+      const target = listRef.current?.querySelector<HTMLButtonElement>(`[data-focus="${key}"]`) ?? document.querySelector<HTMLButtonElement>(`[data-focus="${key}"]`);
+      if (target && !target.disabled) {
+        target.focus();
+        break;
+      }
+    }
     setFocusAfter(null);
   }, [focusAfter, view, details]);
 
@@ -97,7 +106,7 @@ export function FieldsDialog({ entry, firstTotp, onClose, onChanged }: { entry: 
                 <li key={f.id} className="field-list-row">
                   <span className="field-list-name">
                     <strong>{fieldLabel(f)}</strong>
-                    <span className="muted small"> · {kindName(f.kind)}</span>
+                    <span className="muted small"> · {f.role === NOTE_BODY ? "Secret note" : kindName(f.kind)}</span>
                     {f.kind === "text" && f.value ? <span className="field-list-value">{f.value}</span> : null}
                     {f.kind === "date" && f.value ? <span className="field-list-value">{formatDateValue(f.value)}</span> : null}
                   </span>
@@ -205,6 +214,7 @@ export function FieldsDialog({ entry, firstTotp, onClose, onChanged }: { entry: 
           error={error}
           setError={setError}
           onDirty={setDirty}
+          onReveal={(field) => confirm(() => api.fieldValue(entry.id, field.id))}
           onCancel={() => back(view.kind === "edit" ? `edit-${view.field.id}` : "add")}
           onSave={async (spec, secret) => {
             const ok = await change(() => (view.kind === "edit" ? api.updateField(entry.id, view.field.id, spec, secret) : api.addField(entry.id, spec, secret)));
@@ -236,7 +246,26 @@ export function SameVaultNotice() {
 
 const kindName = (kind: string): string => FIELD_KINDS.find((k) => k.id === kind)?.label ?? "Field of a newer version";
 
-/** Add or change one field. The hidden or TOTP value is read from its input on save and cleared then. */
+/** Whether this browser can read QR codes (async: the formats of its BarcodeDetector); false until known. */
+function useQrSupport(): boolean {
+  const [supported, setSupported] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    void canReadQrCodes().then((ok) => {
+      if (!cancelled) setSupported(ok);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  return supported;
+}
+
+/**
+ * Add or change one field. The hidden or TOTP value is read from its input on save and cleared then.
+ * Changing the kind of a hidden or TOTP field deletes its value: the form says so and asks for a
+ * confirmation, or offers "Show and convert", which fetches the value (re-prompt aware) into the new input.
+ */
 function FieldForm({
   firstTotp,
   field,
@@ -244,6 +273,7 @@ function FieldForm({
   error,
   setError,
   onDirty,
+  onReveal,
   onCancel,
   onSave,
 }: {
@@ -254,23 +284,43 @@ function FieldForm({
   error: string | null;
   setError: (message: string | null) => void;
   onDirty: (dirty: boolean) => void;
+  /** The current hidden or TOTP value of the field, on an explicit click. */
+  onReveal: (field: EntryField) => Promise<string>;
   onCancel: () => void;
   onSave: (spec: FieldSpec, secret: string) => Promise<boolean>;
 }) {
+  const { handleError } = useApp();
   const initialKind = (field?.kind ?? "text") as FieldKind;
   const [kind, setKind] = useState<FieldKind>(initialKind);
   const [label, setLabel] = useState(field?.label ?? "");
   const [value, setValue] = useState(field?.kind === "text" || field?.kind === "date" ? (field.value ?? "") : "");
   const [secretFilled, setSecretFilled] = useState(false);
   const secretRef = useRef<HTMLInputElement>(null);
+  const bodyRef = useRef<HTMLTextAreaElement>(null);
   const kindId = useId();
+  const bodyId = useId();
+  const bodyHintId = useId();
+  const ackId = useId();
   const role = field?.role ?? "";
   const roleBound = KNOWN_ROLES.test(role);
+  const noteBody = role === NOTE_BODY && kind === "hidden";
   const secret = isSecretKind(kind);
   const keepsSecret = field !== null && secret && field.kind === kind;
+  // the kind of a hidden or TOTP field changes: its stored value is deleted on save
+  const losesSecret = field !== null && isSecretKind(field.kind) && field.kind !== kind;
+  const [acknowledged, setAcknowledged] = useState(false);
+  const [converted, setConverted] = useState(false);
+  const [revealing, setRevealing] = useState(false);
   const qrId = useId();
   const qrHintId = useId();
+  const qrSupported = useQrSupport();
   const [reading, setReading] = useState(false);
+
+  const secretValue = (): string => (noteBody ? bodyRef.current?.value : secretRef.current?.value) ?? "";
+  const clearSecret = () => {
+    if (secretRef.current) secretRef.current.value = "";
+    if (bodyRef.current) bodyRef.current.value = "";
+  };
 
   /** Puts the text of the QR code into the key input (never into state); the file input is cleared. */
   const readImage = async (input: HTMLInputElement) => {
@@ -280,14 +330,37 @@ function FieldForm({
     setError(null);
     try {
       const text = await readQrCode(file);
-      if (text === null) return setError("No QR code was found in this image. Paste the key instead.");
+      if (text === null) return setError("No QR code was found in this image. Try a sharper screenshot, or paste the key.");
       if (secretRef.current) secretRef.current.value = text;
       setSecretFilled(true);
-    } catch {
-      setError("This image could not be read. Paste the key instead.");
+    } catch (err) {
+      setError(err instanceof QrUnsupported ? "This browser cannot read QR codes. Paste the key instead." : "This image could not be read. Paste the key instead.");
     } finally {
       input.value = "";
       setReading(false);
+    }
+  };
+
+  /** "Show and convert": the old value into the input of the new kind. */
+  const revealInto = async () => {
+    if (field === null) return;
+    setRevealing(true);
+    setError(null);
+    try {
+      const old = await onReveal(field);
+      if (kind === "text" || kind === "date") {
+        if (kind === "text" && old.length > LIMITS.text) return setError(`The value has more than ${LIMITS.text} characters, the most a text field can have.`);
+        setValue(old);
+      } else if (secretRef.current) {
+        secretRef.current.value = old;
+        setSecretFilled(true);
+      }
+      setConverted(true);
+    } catch (err) {
+      if (err instanceof ApiError && err.kind === "invalid") setError(err.message);
+      else handleError(err); // a cancelled re-prompt is ignored there
+    } finally {
+      setRevealing(false);
     }
   };
 
@@ -297,18 +370,24 @@ function FieldForm({
 
   const onSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (losesSecret && !converted && !acknowledged) {
+      return setError("Confirm that the hidden value is deleted, or use “Show and convert”.");
+    }
     let stored: string | null = null;
     if (kind === "date") {
       stored = parseDateInput(value);
       if (stored === null) return setError("Enter the date as YYYY-MM-DD, YYYY-MM or MM/YY.");
     } else if (kind === "text") stored = value;
-    const typed = secret ? (secretRef.current?.value ?? "") : "";
+    const typed = secret ? secretValue() : "";
     if (secret && typed === "" && !keepsSecret) {
-      secretRef.current?.focus();
+      (noteBody ? bodyRef : secretRef).current?.focus();
       return setError(kind === "totp" ? "Paste the key or the otpauth:// address of the one-time code." : "Enter the hidden value.");
     }
+    if (noteBody && utf8Length(typed) > NOTE_BODY_BYTES) {
+      return setError(`A secret note can have at most ${NOTE_BODY_BYTES.toLocaleString()} bytes (letters outside ASCII take more than one).`);
+    }
     const ok = await onSave({ kind, label: label.trim(), role, value: stored }, typed);
-    if (ok && secretRef.current) secretRef.current.value = "";
+    if (ok) clearSecret();
   };
 
   return (
@@ -323,6 +402,8 @@ function FieldForm({
           onChange={(e) => {
             setKind(e.target.value as FieldKind);
             setError(null);
+            setConverted(false);
+            setAcknowledged(false);
           }}
           data-autofocus={field === null || undefined}
         >
@@ -334,11 +415,54 @@ function FieldForm({
         </select>
         {roleBound ? <p className="field-hint">A built-in field keeps its kind.</p> : null}
       </div>
+      {losesSecret ? (
+        <div className="warning small convert-warning" role="alert">
+          <AlertIcon />
+          <div>
+            <p>
+              The {field?.kind === "totp" ? "key of the one-time code" : "hidden value"} is deleted when you save; copy it
+              first, or let it be shown in the new field.
+            </p>
+            <div className="convert-actions">
+              <button type="button" className="button button-sm" onClick={() => void revealInto()} disabled={busy || revealing || converted}>
+                <EyeIcon /> {converted ? "Shown in the new field" : "Show and convert"}
+              </button>
+              {converted ? null : (
+                <label htmlFor={ackId} className="check-label">
+                  <input id={ackId} type="checkbox" checked={acknowledged} onChange={(e) => setAcknowledged(e.target.checked)} />
+                  Delete the {field?.kind === "totp" ? "key" : "hidden value"}
+                </label>
+              )}
+            </div>
+          </div>
+        </div>
+      ) : null}
       <TextField label="Label" value={label} onChange={setLabel} maxLength={LIMITS.label} autoFocus={field !== null} />
       {kind === "text" ? <TextField label="Value" value={value} onChange={setValue} maxLength={LIMITS.text} multiline /> : null}
       {kind === "date" ? <TextField label="Date" value={value} onChange={setValue} maxLength={10} required placeholder="YYYY-MM-DD" hint="YYYY-MM-DD, YYYY-MM or MM/YY" /> : null}
       {kind === "totp" && firstTotp && field?.kind !== "totp" ? <SameVaultNotice /> : null}
-      {secret ? (
+      {noteBody ? (
+        <div className="field">
+          <label htmlFor={bodyId}>
+            Secret note{keepsSecret ? <span className="optional"> optional</span> : null}
+          </label>
+          <textarea
+            ref={bodyRef}
+            id={bodyId}
+            className="input"
+            rows={8}
+            disabled={busy}
+            autoComplete="off"
+            spellCheck={false}
+            aria-describedby={bodyHintId}
+            onInput={() => setSecretFilled((bodyRef.current?.value ?? "") !== "")}
+          />
+          <p id={bodyHintId} className="field-hint">
+            {keepsSecret ? "Leave it empty to keep the current note. " : ""}At most {NOTE_BODY_BYTES.toLocaleString()} bytes; line
+            breaks are kept.
+          </p>
+        </div>
+      ) : secret ? (
         <>
           <PassphraseInput
             label={kind === "totp" ? "Key or otpauth:// address" : "Hidden value"}
@@ -354,7 +478,7 @@ function FieldForm({
               The base32 key the website shows (“enter this code manually”), or the otpauth://totp/ address of its QR code.
             </p>
           ) : null}
-          {kind === "totp" && canReadQrCodes() ? (
+          {kind === "totp" && qrSupported ? (
             <div className="field">
               <label htmlFor={qrId}>
                 Or read the QR code from an image<span className="optional"> optional</span>

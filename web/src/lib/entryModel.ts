@@ -60,6 +60,18 @@ export const BUILT_IN: Record<FreeKind, readonly BuiltInField[]> = {
   ],
 };
 
+/** The role of the body of a secret note: a hidden field of up to 16 000 bytes of UTF-8 (concept 3.8, 4). */
+export const NOTE_BODY = "note.body";
+export const NOTE_BODY_BYTES = 16_000;
+/** Notes (and a note unmarked as secret) have at most 4 000 UTF-16 code units. */
+export const utf8Length = (text: string): number => new TextEncoder().encode(text).length;
+
+/** The body field of a secret note, if the entry is one. */
+export const noteBody = (d: EntryDetails): EntryField | null => d.fields.find((f) => f.role === NOTE_BODY && f.kind === "hidden") ?? null;
+
+/** What a read-only entry (written by a newer Hatchlock) says on its disabled buttons. */
+export const ENTRY_READ_ONLY_HINT = "Written by a newer Hatchlock version: shown and copied here, not changed. Install the latest Hatchlock to change it.";
+
 export const LIMITS = { title: 200, url: 2000, urls: 20, notes: 4000, tags: 20, tag: 50, fields: 50, label: 100, text: 1000, hidden: 4096 } as const;
 
 /**
