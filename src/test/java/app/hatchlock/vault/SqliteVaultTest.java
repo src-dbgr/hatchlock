@@ -573,7 +573,7 @@ class SqliteVaultTest {
 
         String emoji = "\uD83D\uDE00".repeat(EntryDraft.MAX_NOTES_LENGTH / 2); // 4000 chars, 24000 bytes
         IllegalArgumentException tooLarge = assertThrows(IllegalArgumentException.class,
-                () -> new EntryDraft("ab", "", "", emoji));
+                () -> vault.add(new EntryDraft("ab", "", "", emoji), POLICY));
         assertTrue(tooLarge.getMessage().contains("too large"), tooLarge.getMessage());
         assertThrows(IllegalArgumentException.class, () -> new EntryDraft("ab", "", "", "lone \uD800 surrogate"));
     }

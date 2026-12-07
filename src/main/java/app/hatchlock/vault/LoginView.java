@@ -115,7 +115,11 @@ final class LoginView {
 
     /**
      * The URLs with {@code url} as the first: kept if it is the same; replaced (its {@code ext} kept)
-     * if it changed; removed if {@code url} is empty; added if there was none.
+     * if it changed; removed if {@code url} is empty and it is the only one; added if there was none.
+     *
+     * @throws IllegalArgumentException if {@code url} is empty and the entry has several websites: the
+     *                                  next one would silently become the main website, and this API
+     *                                  cannot show or edit the others
      */
     private static List<EntryV2.Url> urls(List<EntryV2.Url> old, String url) {
         List<EntryV2.Url> urls = new ArrayList<>(old);
@@ -124,6 +128,11 @@ final class LoginView {
                 urls.add(new EntryV2.Url(url));
             }
         } else if (url.isEmpty()) {
+            if (urls.size() > 1) {
+                throw new IllegalArgumentException("This entry has " + urls.size() + " websites, so its URL cannot be"
+                        + " removed here: the next website would take its place. Change the URL instead, or edit the"
+                        + " websites in a version of Hatchlock that shows all of them.");
+            }
             urls.removeFirst();
         } else if (!urls.getFirst().url().equals(url)) {
             EntryV2.Url first = urls.getFirst();

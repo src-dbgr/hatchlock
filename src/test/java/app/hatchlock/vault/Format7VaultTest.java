@@ -179,18 +179,21 @@ class Format7VaultTest {
             vault.update(id, new EntryDraft("Bank", "https://www.bank.example", "alice", "")); // the main website
             assertEquals(List.of(new EntryV2.Url("https://www.bank.example"), before.urls().get(1)),
                     vault.entryV2ForTest(id).urls());
-            vault.update(id, new EntryDraft("Bank", "", "alice", "")); // removed: the next one is the main website
-            assertEquals(List.of(before.urls().get(1)), vault.entryV2ForTest(id).urls());
-            assertEquals("https://m.bank.example", vault.entries().stream().filter(e -> e.id().equals(id)).findFirst()
-                    .orElseThrow().draft().url());
+            // removing the URL would make the second website the main one without the user seeing it: refused
+            List<EntryV2.Url> urls = vault.entryV2ForTest(id).urls();
+            IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                    () -> vault.update(id, new EntryDraft("Bank", "", "alice", "")));
+            assertTrue(refused.getMessage().contains("2 websites"), refused.getMessage());
+            assertEquals(urls, vault.entryV2ForTest(id).urls(), "nothing changed");
+            assertEquals(3, vault.entryV2ForTest(id).rev());
             vault.rotate(id, PasswordPolicy.DEFAULT);
             assertEquals(List.of(EntryV2.PasswordRef.token(token)), vault.entryV2ForTest(id).history());
             assertEquals(before.ext(), vault.entryV2ForTest(id).ext());
-            assertEquals(5, vault.entryV2ForTest(id).rev());
+            assertEquals(4, vault.entryV2ForTest(id).rev());
         }
         try (SqliteVault vault = reopened()) {
             EntryV2 v2 = vault.entryV2ForTest(id);
-            assertEquals(5, v2.rev());
+            assertEquals(4, v2.rev());
             assertTrue(new String(EntryV2Codec.encode(v2), UTF_8).contains("\"big\":123456789012345678901234567890"));
             vault.delete(id);
             assertTrue(vault.tombstonesForTest().contains(id.toString()));
@@ -261,6 +264,42 @@ class Format7VaultTest {
         try (SqliteVault vault = reopened()) {
             assertEquals(List.of("a.example", "b.example", "c.example"),
                     vault.entries().stream().map(entry -> entry.draft().site()).toList());
+        }
+    }
+
+    @Test
+    void theOnlyUrlCanBeRemoved() throws Exception {
+        try (SqliteVault vault = created()) {
+            UUID id = vault.add(new EntryDraft("a.example", "https://a.example", "", ""), PasswordPolicy.DEFAULT).id();
+            vault.update(id, new EntryDraft("a.example", "", "", ""));
+            assertEquals(List.of(), vault.entryV2ForTest(id).urls());
+        }
+    }
+
+    @Test
+    void anEntryAboveTheBudgetOfNewDraftsCanStillBeChangedIfItDoesNotGrowPastTheByteLimit() throws Exception {
+        try (SqliteVault vault = created()) {
+            String token = TokenCodec.encode(vault.add(new EntryDraft("own.example", "", "", ""), PasswordPolicy.DEFAULT).token());
+            // notes of control characters (6 bytes each): fields above 13 600 bytes, the entry at about 13 900
+            String notes = "\u0001".repeat(2_266);
+            UUID id = vault.insertRawEntryForTest(entryJson("login", "Large", token, ",\"ext\":{},\"crit\":[]")
+                    .replace("\"notes\":\"\"", "\"notes\":\"" + "\\u0001".repeat(2_266) + "\"").getBytes(UTF_8), Map.of());
+            EntryV2 before = vault.entryV2ForTest(id);
+            assertEquals(notes, before.notes());
+            assertTrue(EntryDraft.encodedLength("Large", "", "", notes) > EntryDraft.MAX_ENCODED_LENGTH);
+            int count = EntryV2Codec.byteCount(before);
+            assertTrue(count > 13_850 && count < 13_950, "about 13 900 bytes: " + count);
+
+            vault.update(id, new EntryDraft("Large", "", "octo", notes)); // a username: still within 14 000
+            assertEquals("octo", vault.entryV2ForTest(id).username());
+            assertEquals(2, vault.entryV2ForTest(id).rev());
+
+            String longer = "\u0001".repeat(EntryDraft.MAX_NOTES_LENGTH / 2);
+            IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                    () -> vault.update(id, new EntryDraft("Large", "", "octo", notes + longer.substring(0, 30))));
+            assertTrue(refused.getMessage().contains("too large"), refused.getMessage());
+            vault.update(id, new EntryDraft("Large", "", "octo", notes.substring(10))); // shrinking is always allowed
+            assertEquals(3, vault.entryV2ForTest(id).rev());
         }
     }
 
