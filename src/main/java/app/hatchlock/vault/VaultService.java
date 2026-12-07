@@ -484,12 +484,17 @@ public interface VaultService {
      * is deleted in the same transaction (secrets are immutable, section 10); a null value keeps it.
      *
      * @throws java.util.NoSuchElementException if the entry has no such field
+     * @throws ReEntryRequiredException          if a hidden or TOTP field of an entry with the re-prompt flag
+     *                                           becomes text or a date, and no re-entry opened it
      */
     default EntryDetails updateField(UUID id, UUID fieldId, FieldDraft field) {
         throw new UnsupportedOperationException("This vault has no fields");
     }
 
-    /** Removes a field and deletes its secret record in the same transaction. */
+    /**
+     * Removes a field and deletes its secret records in the same transaction; also a field of a later kind
+     * (section 12, rule 4), with every secret it names.
+     */
     default EntryDetails removeField(UUID id, UUID fieldId) {
         throw new UnsupportedOperationException("This vault has no fields");
     }

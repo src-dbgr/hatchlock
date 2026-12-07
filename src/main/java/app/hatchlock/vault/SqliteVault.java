@@ -30,6 +30,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
@@ -2826,11 +2827,19 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         requireWritable();
         StoredEntry old = fieldEditable(id);
         List<EntryV2.Field> fields = new ArrayList<>(old.v2().fields());
+        // also a field of a later kind (section 12, rule 4): a field whose own crit names a key this version does
+        // not know makes the whole entry read-only (rule 3), refused by fieldEditable already
         EntryV2.Field removed = fields.remove(indexOfField(old.v2(), fieldId));
-        requireKnownField(removed);
         Change change = new Change();
         if (removed.secret() != null) {
             change.deleteSecret(removed.secret()); // no orphan: in the same transaction (section 19)
+        }
+        if (removed.secrets() != null) {
+            for (UUID secret : new LinkedHashSet<>(removed.secrets())) {
+                if (!secret.equals(removed.secret())) {
+                    change.deleteSecret(secret);
+                }
+            }
         }
         return commitEntry(change, old, withFields(old.v2(), fields));
     }

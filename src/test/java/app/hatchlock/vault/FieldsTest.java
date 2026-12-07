@@ -273,7 +273,7 @@ class FieldsTest {
     }
 
     @Test
-    void aFieldOfALaterKindIsKeptAndCannotBeChangedOrRemoved() throws Exception {
+    void aFieldOfALaterKindIsKeptAndCannotBeChanged() throws Exception {
         try (SqliteVault vault = created()) {
             UUID fieldId = UUID.randomUUID();
             String fields = "\"fields\":[{\"id\":\"" + fieldId + "\",\"kind\":\"passkey\",\"label\":\"Key\",\"role\":\"\","
@@ -282,12 +282,50 @@ class FieldsTest {
                     ",\"ext\":{},\"crit\":[]").replace("\"fields\":[]", fields).getBytes(UTF_8), Map.of());
             EntryDetails details = vault.details(id);
             assertFalse(details.fields().getFirst().known());
-            assertThrows(EntryReadOnlyException.class, () -> vault.removeField(id, fieldId));
+            assertNull(details.fields().getFirst().value(), "shown without its value (section 12)");
             assertThrows(EntryReadOnlyException.class, () -> vault.updateField(id, fieldId, FieldDraft.text("Key", "", "w")));
             EntryDetails added = vault.addField(id, FieldDraft.text("Note", "", "n"));
             assertEquals(2, added.fields().size(), "other fields can be added beside it");
             assertEquals(List.of(added.fields().get(1).id(), fieldId), vault.reorderFields(id,
                     List.of(added.fields().get(1).id(), fieldId)).fields().stream().map(EntryField::id).toList());
+        }
+    }
+
+    /** Section 12, rule 4: a whole field of a later kind may be removed, with every secret it names. */
+    @Test
+    void aFieldOfALaterKindIsRemovedWithItsSecretsUnlessItsCritNamesAnUnknownKey() throws Exception {
+        UUID id;
+        UUID fieldId = UUID.randomUUID();
+        UUID secret = UUID.randomUUID();
+        UUID first = UUID.randomUUID();
+        UUID second = UUID.randomUUID();
+        try (SqliteVault vault = created()) {
+            String fields = "\"fields\":[{\"id\":\"" + fieldId + "\",\"kind\":\"passkey\",\"label\":\"Key\",\"role\":\"\","
+                    + "\"value\":\"v\",\"secret\":\"" + secret + "\",\"secrets\":[\"" + first + "\",\"" + second + "\"],"
+                    + "\"ext\":{\"later\":1},\"crit\":[]}]";
+            id = vault.insertRawEntryForTest(Format7VaultTest.entryJson("other", "Later", null,
+                    ",\"ext\":{},\"crit\":[]").replace("\"fields\":[]", fields).getBytes(UTF_8), Map.of(
+                    secret, "s".getBytes(UTF_8), first, "a".getBytes(UTF_8), second, "b".getBytes(UTF_8)));
+            assertTrue(secretIds().containsAll(Set.of(secret.toString(), first.toString(), second.toString())));
+            EntryDetails removed = vault.removeField(id, fieldId);
+            assertTrue(removed.fields().isEmpty());
+            assertFalse(removed.readOnly());
+        }
+        Set<String> left = secretIds();
+        for (UUID gone : List.of(secret, first, second)) {
+            assertFalse(left.contains(gone.toString()), "no orphan secret (section 19)");
+        }
+        try (SqliteVault vault = reopened()) { // the manifest agrees
+            assertTrue(vault.details(id).fields().isEmpty());
+
+            UUID critical = UUID.randomUUID();
+            String fields = "\"fields\":[{\"id\":\"" + critical + "\",\"kind\":\"passkey\",\"label\":\"Key\",\"role\":\"\","
+                    + "\"value\":\"v\",\"ext\":{\"later\":1},\"crit\":[\"later\"]}]";
+            UUID guarded = vault.insertRawEntryForTest(Format7VaultTest.entryJson("other", "Guarded", null,
+                    ",\"ext\":{},\"crit\":[]").replace("\"fields\":[]", fields).getBytes(UTF_8), Map.of());
+            long generation = vault.generationForTest();
+            assertThrows(EntryReadOnlyException.class, () -> vault.removeField(guarded, critical), "rule 3 applies");
+            assertEquals(generation, vault.generationForTest(), "nothing written");
         }
     }
 
