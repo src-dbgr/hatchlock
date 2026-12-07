@@ -456,6 +456,11 @@ final class VaultState {
         return new VaultState(with(json, RECOVERY_CODE, requiredSince(since)));
     }
 
+    /** The state with the card number hint setting (section 16), in place if present, else appended. */
+    VaultState withCardNumberHint(boolean enabled) {
+        return new VaultState(with(json, CARD_NUMBER_HINT, new JsonValue.Bool(enabled)));
+    }
+
     /** The state once the recovery slot is written: the mandatory recovery code is no longer due. */
     VaultState recoveryCodeCommitted() {
         return new VaultState(without(json, RECOVERY_CODE));

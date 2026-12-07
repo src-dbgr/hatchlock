@@ -6,6 +6,7 @@ import app.hatchlock.token.Token;
 import app.hatchlock.token.TokenCodec;
 import app.hatchlock.vault.Entry;
 import app.hatchlock.vault.EntryExport;
+import app.hatchlock.vault.VaultCorruptedException;
 import app.hatchlock.vault.VaultService;
 
 import java.io.IOException;
@@ -66,22 +67,41 @@ public final class CsvExport {
     }
 
     /**
-     * Builds the CSV for {@code entries} of an unlocked vault. The caller wipes the result.
+     * Builds the CSV for {@code entries} of an unlocked vault. The caller wipes the result. A value that cannot be
+     * opened (a damaged secret record) is left out and the export goes on; {@code skipped} gets
+     * {@code "<title>: <label>"} for each, {@code "<title>: password"} for a password.
      */
-    public static byte[] build(VaultService vault, List<Entry> entries) {
+    public static byte[] build(VaultService vault, List<Entry> entries, List<String> skipped) {
         try (WipingBuffer out = new WipingBuffer()) {
             out.append(HEADER.getBytes(UTF_8));
             out.append(CRLF);
             for (Entry entry : entries) {
                 try (EntryExport export = vault.exportOf(entry.id())) {
-                    row(out, vault, entry, export);
+                    export.skipped().forEach(label -> skipped.add(entry.draft().site() + ": " + label));
+                    row(out, vault, entry, export, skipped);
                 }
             }
             return out.toByteArray();
         }
     }
 
-    private static void row(WipingBuffer out, VaultService vault, Entry entry, EntryExport export) {
+    /** The current password, or null (and the entry named in {@code skipped}) if it cannot be opened or derived. */
+    private static Password passwordOrSkip(VaultService vault, Entry entry, List<String> skipped) {
+        try {
+            return vault.password(entry.id());
+        } catch (VaultCorruptedException e) {
+            skipped.add(entry.draft().site() + ": password");
+            return null;
+        } catch (IllegalStateException e) {
+            if (vault.state() != VaultService.State.UNLOCKED) {
+                throw e; // locked meanwhile: the export fails rather than leave out every password
+            }
+            skipped.add(entry.draft().site() + ": password"); // no key for its token
+            return null;
+        }
+    }
+
+    private static void row(WipingBuffer out, VaultService vault, Entry entry, EntryExport export, List<String> skipped) {
         out.field("", true);                                                    // folder
         out.field("", true);                                                    // favorite
         out.field(NOTE_KIND.equals(export.kind()) ? "note" : "login", true);   // type
@@ -119,8 +139,9 @@ public final class CsvExport {
         out.field("0", true);                                                   // reprompt
         out.field(entry.draft().url(), true);                                   // login_uri
         out.field(entry.draft().username(), true);                              // login_username
-        if (export.hasPassword()) {
-            try (Password password = vault.password(entry.id())) {
+        Password password = export.hasPassword() ? passwordOrSkip(vault, entry, skipped) : null;
+        if (password != null) {
+            try (password) {
                 out.chars(password.characters(), true);                         // login_password
             }
         } else {

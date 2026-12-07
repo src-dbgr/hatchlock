@@ -101,6 +101,9 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
       downloadBytes(name, bytes, exportMediaType(format));
       clearAll();
       notify(exportedMessage(file.entries, name), "success");
+      if (file.skipped.length > 0) {
+        notify(`Left out of the export because they are damaged and could not be opened: ${file.skipped.join(", ")}.`, "error");
+      }
       if (format === "plain") {
         notify("The CSV file contains all your passwords in plain text. Import it where you need it, then delete it.", "info");
       }

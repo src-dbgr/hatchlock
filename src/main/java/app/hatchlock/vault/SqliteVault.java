@@ -30,6 +30,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
@@ -181,7 +182,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     /** format 7, while unlocked: sealed tombstones and attachment headers by id, and the chunk count of each attachment */
     private final Map<String, byte[]> tombstoneRecords = new HashMap<>();
     private final Map<String, byte[]> attachmentRecords = new HashMap<>();
-    private final Map<String, Integer> attachmentChunks = new HashMap<>();
+    private final Map<String, AttachmentHeader> attachmentHeaders = new HashMap<>();
     /** the update of the format done by the last unlock; null if none */
     private FormatUpdate formatUpdate;
     /** a folder the user chose for the backup before the update ({@link #updateFormat}); null: next to the vault */
@@ -200,6 +201,10 @@ public final class SqliteVault implements VaultService, AutoCloseable {
      * the master was just typed; later someone at an unattended session could create a code they keep.
      */
     static final java.time.Duration MANDATORY_WITHOUT_REENTRY = java.time.Duration.ofMinutes(5);
+    /** The wall clock of the re-prompt window ({@link #REPROMPT_WINDOW}); replaceable in tests. */
+    private java.time.InstantSource wallClock = java.time.InstantSource.system();
+    /** When the last re-entry opened the entries with the re-prompt flag; null: closed (also after every lock). */
+    private Instant repromptOpened;
 
     /** What an offered recovery code is for. */
     private enum Purpose {
@@ -1188,6 +1193,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         recovering = false; // an unfinished recover flow is abandoned: nothing was written
         recoveryUpdateFailure = null;
         unlockedAt = null;
+        repromptOpened = null; // any lock ends the re-prompt window
         discardPendingCode();
     }
 
@@ -1205,7 +1211,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         manifestRecord = null;
         tombstoneRecords.clear();
         attachmentRecords.clear();
-        attachmentChunks.clear();
+        attachmentHeaders.clear();
     }
 
     /**
@@ -1216,7 +1222,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     private record Loaded(Manifest manifest, Map<UUID, StoredEntry> entries, Map<UUID, byte[]> secrets,
                           byte[] keyring, Set<KeyId> keyringIds, List<Slot> slots, Map<String, SlotMeta> metas,
                           byte[] stateRecord, VaultState state, Map<String, byte[]> tombstones,
-                          Map<String, byte[]> attachments, Map<String, Integer> attachmentChunks, byte[] manifestRecord) {
+                          Map<String, byte[]> attachments, Map<String, AttachmentHeader> attachmentHeaders, byte[] manifestRecord) {
 
         Loaded(Manifest manifest, Map<UUID, StoredEntry> entries, Map<UUID, byte[]> secrets, byte[] keyring,
                Set<KeyId> keyringIds, List<Slot> slots, Map<String, SlotMeta> metas, byte[] stateRecord, VaultState state) {
@@ -1245,7 +1251,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         this.state = loaded.state();
         this.tombstoneRecords.putAll(loaded.tombstones());
         this.attachmentRecords.putAll(loaded.attachments());
-        this.attachmentChunks.putAll(loaded.attachmentChunks());
+        this.attachmentHeaders.putAll(loaded.attachmentHeaders());
         this.manifestRecord = loaded.manifestRecord();
     }
 
@@ -1374,7 +1380,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         if (!referenced.equals(secrets.keySet())) {
             throw new VaultCorruptedException("The vault contains secrets that belong to no entry");
         }
-        Map<String, Integer> chunksOf = new HashMap<>();
+        Map<String, AttachmentHeader> chunksOf = new HashMap<>();
         long total = 0;
         for (StoredEntry entry : loaded.values()) {
             for (UUID attachment : entry.v2().attachments()) {
@@ -1391,7 +1397,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 } catch (IllegalArgumentException e) {
                     throw new VaultCorruptedException("An attachment header cannot be read: " + e.getMessage(), e);
                 }
-                chunksOf.put(id, header.chunks());
+                chunksOf.put(id, header);
                 total += header.size();
             }
         }
@@ -1402,14 +1408,15 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         for (String id : snapshot.chunkIds()) {
             java.util.regex.Matcher m = AttachmentHeader.CHUNK_ID.matcher(id);
             m.matches();
-            Integer count = chunksOf.get(m.group(1));
+            AttachmentHeader of = chunksOf.get(m.group(1));
+            Integer count = of == null ? null : of.chunks();
             int n = Integer.parseInt(m.group(2), 16);
             if (count == null || n >= count || !chunks.computeIfAbsent(m.group(1), key -> new HashSet<>()).add(n)) {
                 throw new VaultCorruptedException("Chunk " + id + " belongs to no attachment");
             }
         }
-        for (Map.Entry<String, Integer> header : chunksOf.entrySet()) {
-            if (chunks.getOrDefault(header.getKey(), Set.of()).size() != header.getValue()) {
+        for (Map.Entry<String, AttachmentHeader> header : chunksOf.entrySet()) {
+            if (chunks.getOrDefault(header.getKey(), Set.of()).size() != header.getValue().chunks()) {
                 throw new VaultCorruptedException("Attachment " + header.getKey() + " lacks a chunk");
             }
         }
@@ -1749,6 +1756,30 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         requireUnlocked();
         switch (Objects.requireNonNull(reEntry, "reEntry")) {
             case ReEntry.Master master -> verifyMaster(master.passphrase(), master.keyFile());
+        }
+        repromptOpened = wallClock.instant(); // one re-entry opens every re-prompt entry (concept 4.2)
+    }
+
+    @Override
+    public synchronized Optional<Instant> repromptOpenUntil() {
+        if (repromptOpened == null || dataKey == null) {
+            return Optional.empty();
+        }
+        Instant now = wallClock.instant();
+        Instant until = repromptOpened.plus(REPROMPT_WINDOW);
+        // a clock set back before the re-entry closes the window rather than stretching it
+        return now.isBefore(repromptOpened) || !now.isBefore(until) ? Optional.empty() : Optional.of(until);
+    }
+
+    /**
+     * Refuses an operation on an entry with the re-prompt flag unless a re-entry opened it
+     * (concept entry-model-2 4.2); entries without the flag pass at once.
+     */
+    private void requireReprompt(StoredEntry entry, String what) {
+        EntryV2 v2 = entry.v2();
+        if (v2 != null && v2.reprompt() && repromptOpenUntil().isEmpty()) {
+            throw new ReEntryRequiredException("\"" + entry.entry().draft().site() + "\" asks for the master passphrase"
+                    + " again before " + what + ".");
         }
     }
 
@@ -2548,8 +2579,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     public synchronized void delete(UUID id) {
         requireUnlocked();
         requireWritable();
-        StoredEntry existing = existing(id);
-        StoredEntry old = inTrash(existing) ? trashable(id) : changeable(id); // delete for good
+        StoredEntry old = trashable(id); // delete for good: any entry this version may write, of every kind
         Change change = new Change();
         change.deleteEntry(old);
         change.commit();
@@ -2565,6 +2595,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         if (token == null && entry.secret() == null) {
             throw new IllegalStateException("This entry has no password");
         }
+        requireReprompt(entry, "its password is shown or copied");
         return token != null ? derive(token) : openSecret(id, entry.secret());
     }
 
@@ -2574,6 +2605,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         StoredEntry entry = existing(id);
         List<Entry.Previous> history = entry.entry().history();
         Objects.checkIndex(index, history.size());
+        requireReprompt(entry, "a previous password of it is shown or copied");
         Token token = history.get(index).token();
         return token != null ? derive(token) : openSecret(id, entry.previousSecrets().get(index));
     }
@@ -2589,7 +2621,11 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         requireUnlocked();
         StoredEntry entry = existing(id);
         EntryV2.Field field = movedNotesField(entry);
-        return field == null ? Optional.empty() : Optional.of(openText(id, field.secret()));
+        if (field == null) {
+            return Optional.empty();
+        }
+        requireReprompt(entry, "its notes are shown");
+        return Optional.of(openText(id, field.secret()));
     }
 
     @Override
@@ -2601,10 +2637,14 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             return EntryExport.login();
         }
         EntryV2.Field moved = movedNotesField(entry);
+        if (entry.hasPassword() || v2.fields().stream().anyMatch(field -> field.secret() != null || field.secrets() != null)) {
+            requireReprompt(entry, "its password and hidden values are exported");
+        }
         List<Password> opened = new ArrayList<>();
+        List<String> skipped = new ArrayList<>();
         boolean done = false;
         try {
-            Password notes = moved == null ? null : openText(id, moved.secret());
+            Password notes = moved == null ? null : openForExport(id, moved.secret(), MOVED_NOTES_LABEL, skipped);
             if (notes != null) {
                 opened.add(notes);
             }
@@ -2618,17 +2658,23 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                     values.add(new Password(field.value().toCharArray()));
                 }
                 if (field.secret() != null) {
-                    values.add(openText(id, field.secret()));
+                    Password value = openForExport(id, field.secret(), field.label(), skipped);
+                    if (value != null) {
+                        values.add(value);
+                    }
                 }
                 if (field.secrets() != null) { // a field of a later kind
                     for (UUID secret : field.secrets()) {
-                        values.add(openText(id, secret));
+                        Password value = openForExport(id, secret, field.label(), skipped);
+                        if (value != null) {
+                            values.add(value);
+                        }
                     }
                 }
                 opened.addAll(values);
                 values.forEach(value -> fields.add(new EntryExport.Field(field.label(), field.kind(), value)));
             }
-            EntryExport export = new EntryExport(v2.kind(), entry.hasPassword(), notes, fields);
+            EntryExport export = new EntryExport(v2.kind(), entry.hasPassword(), notes, fields, skipped);
             done = true;
             return export;
         } finally {
@@ -2660,6 +2706,19 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             }
         }
         return null;
+    }
+
+    /**
+     * A secret record as text for an export; null, with {@code label} added to {@code skipped}, if it cannot be
+     * opened (missing, its tag fails, not UTF-8): one damaged value never fails the whole export.
+     */
+    private Password openForExport(UUID entryId, UUID secretId, String label, List<String> skipped) {
+        try {
+            return openText(entryId, secretId);
+        } catch (VaultCorruptedException e) {
+            skipped.add(label);
+            return null;
+        }
     }
 
     /** The label of the hidden field into which the update to format 7 moves notes (section 20, step 3). */
@@ -2740,6 +2799,588 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         }
     }
 
+    // ------------------------------------------------------------------ kinds and fields (format 7)
+
+    /** Role of the hidden field that holds the body of a secret note (9.6). */
+    static final String NOTE_BODY = "note.body";
+    /** Longest body of a secret note, in bytes of UTF-8 (section 10). */
+    static final int MAX_NOTE_BODY_BYTES = 16_000;
+
+    @Override
+    public synchronized EntryDetails details(UUID id) {
+        requireUnlocked();
+        return EntryDetails.of(existing(id));
+    }
+
+    @Override
+    public synchronized EntryDetails createEntry(EntryContent content, List<FieldDraft> fields) {
+        requireUnlocked();
+        requireWritable();
+        Objects.requireNonNull(content, "content");
+        if (content.kind().equals(EntryV2.LOGIN)) {
+            throw new IllegalArgumentException("A login is created with its password (hatch add, or the login form)");
+        }
+        requireWritableKind(content);
+        UUID id = UUID.randomUUID();
+        Instant now = Instant.now();
+        Change change = new Change();
+        List<EntryV2.Field> written = new ArrayList<>();
+        for (FieldDraft draft : fields) {
+            written.add(change.writeField(id, Objects.requireNonNull(draft, "field"), null));
+        }
+        EntryV2 v2 = new EntryV2(content.kind(), content.title(), content.username(), urls(List.of(), content.urls()),
+                null, null, List.of(), content.notes(), written, List.of(), content.tags(), content.favorite(),
+                content.expires(), Boolean.TRUE.equals(content.reprompt()), null, 1, now, now, JsonValue.Obj.EMPTY,
+                List.of());
+        StoredEntry entry = LoginView.view(id, v2);
+        change.insertEntry(entry);
+        change.commit();
+        return EntryDetails.of(entry);
+    }
+
+    @Override
+    public synchronized EntryDetails editEntry(UUID id, EntryContent content) {
+        requireUnlocked();
+        requireWritable();
+        Objects.requireNonNull(content, "content");
+        StoredEntry old = fieldEditable(id);
+        requireWritableKind(content);
+        EntryV2 b = old.v2();
+        boolean reprompt = content.reprompt() == null ? b.reprompt() : content.reprompt();
+        if (b.reprompt() && !reprompt) {
+            requireReprompt(old, "its re-prompt is turned off");
+        }
+        if (b.reprompt() && !content.kind().equals(b.kind())) {
+            requireReprompt(old, "its kind is changed");
+        }
+        EntryV2 next = new EntryV2(content.kind(), content.title(), content.username(), urls(b.urls(), content.urls()),
+                b.token(), b.secret(), b.history(), content.notes(), b.fields(), b.attachments(), content.tags(),
+                content.favorite(), content.expires(), reprompt, b.trashed(), b.rev(), b.created(), b.updated(),
+                b.ext(), b.crit());
+        return commitEntry(new Change(), old, next);
+    }
+
+    @Override
+    public synchronized EntryDetails addField(UUID id, FieldDraft field) {
+        requireUnlocked();
+        requireWritable();
+        Objects.requireNonNull(field, "field");
+        StoredEntry old = fieldEditable(id);
+        Change change = new Change();
+        List<EntryV2.Field> fields = new ArrayList<>(old.v2().fields());
+        fields.add(change.writeField(id, field, null));
+        return commitEntry(change, old, withFields(old.v2(), fields));
+    }
+
+    @Override
+    public synchronized EntryDetails updateField(UUID id, UUID fieldId, FieldDraft field) {
+        requireUnlocked();
+        requireWritable();
+        Objects.requireNonNull(field, "field");
+        StoredEntry old = fieldEditable(id);
+        List<EntryV2.Field> fields = new ArrayList<>(old.v2().fields());
+        int index = indexOfField(old.v2(), fieldId);
+        EntryV2.Field previous = fields.get(index);
+        requireKnownField(previous);
+        if (previous.secret() != null && !field.secretKind()) {
+            requireReprompt(old, "a hidden value of it is turned into text");
+        }
+        Change change = new Change();
+        fields.set(index, change.writeField(id, field, previous));
+        return commitEntry(change, old, withFields(old.v2(), fields));
+    }
+
+    @Override
+    public synchronized EntryDetails removeField(UUID id, UUID fieldId) {
+        requireUnlocked();
+        requireWritable();
+        StoredEntry old = fieldEditable(id);
+        List<EntryV2.Field> fields = new ArrayList<>(old.v2().fields());
+        // also a field of a later kind (section 12, rule 4): a field whose own crit names a key this version does
+        // not know makes the whole entry read-only (rule 3), refused by fieldEditable already
+        EntryV2.Field removed = fields.remove(indexOfField(old.v2(), fieldId));
+        Change change = new Change();
+        if (removed.secret() != null) {
+            change.deleteSecret(removed.secret()); // no orphan: in the same transaction (section 19)
+        }
+        if (removed.secrets() != null) {
+            for (UUID secret : new LinkedHashSet<>(removed.secrets())) {
+                if (!secret.equals(removed.secret())) {
+                    change.deleteSecret(secret);
+                }
+            }
+        }
+        return commitEntry(change, old, withFields(old.v2(), fields));
+    }
+
+    @Override
+    public synchronized EntryDetails reorderFields(UUID id, List<UUID> order) {
+        requireUnlocked();
+        requireWritable();
+        StoredEntry old = fieldEditable(id);
+        List<EntryV2.Field> current = old.v2().fields();
+        if (order.size() != current.size() || new HashSet<>(order).size() != order.size()) {
+            throw new IllegalArgumentException("The new order must name every field of the entry once");
+        }
+        List<EntryV2.Field> fields = new ArrayList<>();
+        for (UUID fieldId : order) {
+            fields.add(current.get(indexOfField(old.v2(), fieldId)));
+        }
+        return commitEntry(new Change(), old, withFields(old.v2(), fields));
+    }
+
+    @Override
+    public synchronized Password fieldValue(UUID id, UUID fieldId) {
+        requireUnlocked();
+        StoredEntry entry = existing(id);
+        EntryV2.Field field = entry.v2() == null ? null : entry.v2().fields().get(indexOfField(entry.v2(), fieldId));
+        if (field == null) {
+            throw new NoSuchElementException("The entry has no such field");
+        }
+        if (field.kind().equals(EntryV2.Field.HIDDEN)) {
+            requireReprompt(entry, "a hidden value of it is shown or copied");
+            return new Password(openHidden(id, field));
+        }
+        if (field.kind().equals(EntryV2.Field.TOTP)) {
+            requireReprompt(entry, "the key of its one-time code is shown");
+            byte[] uri = openTotp(id, field);
+            try {
+                return new Password(Utf8.decode(uri));
+            } catch (Utf8.InvalidUtf8Exception e) {
+                throw new IllegalStateException("The one-time code \"" + field.label() + "\" is not valid text", e);
+            } finally {
+                wipe(uri);
+            }
+        }
+        throw new IllegalArgumentException("The field \"" + field.label() + "\" is not hidden: its value is shown with"
+                + " the entry");
+    }
+
+    @Override
+    public synchronized app.hatchlock.otp.Totp.Code oneTimeCode(UUID id, UUID fieldId, Instant at) {
+        requireUnlocked();
+        Objects.requireNonNull(at, "at");
+        StoredEntry entry = existing(id);
+        if (entry.v2() == null) {
+            throw new NoSuchElementException("The entry has no such field");
+        }
+        EntryV2.Field field = entry.v2().fields().get(indexOfField(entry.v2(), fieldId));
+        if (!field.kind().equals(EntryV2.Field.TOTP)) {
+            throw new IllegalArgumentException("The field \"" + field.label() + "\" is not a one-time code");
+        }
+        requireReprompt(entry, "its one-time code is shown or copied");
+        byte[] uri = openTotp(id, field);
+        try (app.hatchlock.otp.OtpUri.Parameters parameters = app.hatchlock.otp.OtpUri.read(uri)) {
+            return app.hatchlock.otp.Totp.at(parameters, at.getEpochSecond());
+        } catch (app.hatchlock.otp.InvalidOtpException e) {
+            // the reader rules of 11.1: an error for this field, never for the vault
+            throw new IllegalStateException("The one-time code \"" + field.label() + "\" cannot be computed: "
+                    + e.getMessage(), e);
+        } finally {
+            wipe(uri);
+        }
+    }
+
+    @Override
+    public synchronized boolean cardNumberHint() {
+        requireUnlocked();
+        return state == null || state.cardNumberHint();
+    }
+
+    @Override
+    public synchronized CardNumberHintChange setCardNumberHint(boolean enabled) {
+        requireUnlocked();
+        requireWritable();
+        Change change = new Change();
+        change.setState(state.withCardNumberHint(enabled));
+        List<String> skipped = new ArrayList<>();
+        int changed = 0;
+        Instant now = Instant.now();
+        List<StoredEntry> all = new ArrayList<>(entries.values());
+        all.sort(Comparator.comparing(StoredEntry::entry, ORDER));
+        for (StoredEntry entry : all) {
+            EntryV2 v2 = entry.v2();
+            if (v2 == null || v2.fields().stream().noneMatch(field -> hintMayChange(field, enabled))) {
+                continue;
+            }
+            String title = entry.entry().draft().site();
+            if (v2.readOnly()) {
+                skipped.add(title); // section 12, rule 3
+                continue;
+            }
+            try {
+                List<EntryV2.Field> fields = new ArrayList<>(v2.fields());
+                boolean differs = false;
+                for (int i = 0; i < fields.size(); i++) {
+                    EntryV2.Field field = fields.get(i);
+                    if (!hintMayChange(field, enabled)) {
+                        continue;
+                    }
+                    String hint = "";
+                    if (enabled) {
+                        char[] value = openHidden(entry.id(), field); // a damaged secret skips the entry
+                        try {
+                            hint = EntryV2Codec.cardNumberHint(java.nio.CharBuffer.wrap(value));
+                        } finally {
+                            Arrays.fill(value, '\0');
+                        }
+                    }
+                    if (!hint.equals(field.hint())) {
+                        fields.set(i, new EntryV2.Field(field.id(), field.kind(), field.label(), field.role(), null,
+                                field.secret(), null, hint, field.ext(), field.crit()));
+                        differs = true;
+                    }
+                }
+                if (differs) {
+                    EntryV2 next = LoginView.revised(v2, withFields(v2, fields), now); // refused at the largest rev
+                    change.updateEntry(LoginView.view(entry.id(), next)); // refused by the byte limit
+                    changed++;
+                }
+            } catch (IllegalArgumentException | VaultCorruptedException e) {
+                skipped.add(title);
+            }
+        }
+        change.commit();
+        return new CardNumberHintChange(enabled, changed, skipped);
+    }
+
+    /** Whether turning the hint on or off may change this field: a card number (on), any non-empty hint (off). */
+    private static boolean hintMayChange(EntryV2.Field field, boolean enabled) {
+        if (!field.kind().equals(EntryV2.Field.HIDDEN)) {
+            return false;
+        }
+        return enabled ? field.role().equals(EntryV2Codec.CARD_NUMBER) : !field.hint().isEmpty();
+    }
+
+    /** The hint a writer writes for a hidden value with this role (9.3.1). */
+    private String hintFor(String role, char[] value) {
+        boolean enabled = state == null || state.cardNumberHint();
+        return enabled && role.equals(EntryV2Codec.CARD_NUMBER) ? EntryV2Codec.cardNumberHint(java.nio.CharBuffer.wrap(value))
+                : "";
+    }
+
+    // ------------------------------------------------------------------ attachments (format 7, section 14)
+
+    @Override
+    public synchronized List<AttachmentInfo> attachments(UUID id) {
+        requireUnlocked();
+        StoredEntry entry = existing(id);
+        if (entry.v2() == null) {
+            return List.of();
+        }
+        List<AttachmentInfo> list = new ArrayList<>(entry.v2().attachments().size());
+        for (UUID attachment : entry.v2().attachments()) {
+            String key = attachment.toString();
+            list.add(AttachmentInfo.of(key, attachmentHeaders.get(key)));
+        }
+        return List.copyOf(list);
+    }
+
+    @Override
+    public synchronized AttachmentInfo attach(UUID id, String name, byte[] content) {
+        requireUnlocked();
+        requireWritable();
+        Objects.requireNonNull(content, "content");
+        StoredEntry old = attachable(id);
+        String written = AttachmentHeader.writerName(name);
+        requireRoomFor(old, content.length);
+        List<UUID> current = old.v2().attachments();
+        for (UUID attachment : current) {
+            if (attachmentHeaders.get(attachment.toString()).name().equals(written)) {
+                throw new IllegalArgumentException("The entry has an attachment named \"" + written + "\" already");
+            }
+        }
+        HeapCheck.require(content.length);
+        Change change = new Change();
+        String attachmentId = change.insertAttachment(id, written, content);
+        List<UUID> attachments = new ArrayList<>(current);
+        attachments.add(UUID.fromString(attachmentId));
+        commitEntry(change, old, withAttachments(old.v2(), attachments));
+        return AttachmentInfo.of(attachmentId, attachmentHeaders.get(attachmentId));
+    }
+
+    @Override
+    public synchronized void checkAttach(UUID id, long minSize) {
+        requireUnlocked();
+        requireWritable();
+        requireRoomFor(attachable(id), minSize);
+    }
+
+    /** The limits of 14.1 for a file of {@code size} bytes: 1 MiB, 10 per entry, 32 MiB per vault with the trash. */
+    private void requireRoomFor(StoredEntry entry, long size) {
+        if (size > AttachmentHeader.MAX_SIZE) {
+            throw new IllegalArgumentException("A file may have at most 1 MiB (" + AttachmentHeader.MAX_SIZE
+                    + " bytes); this one has " + size + " bytes");
+        }
+        if (entry.v2().attachments().size() >= EntryV2Codec.MAX_ATTACHMENTS) {
+            throw new IllegalArgumentException("An entry may have at most " + EntryV2Codec.MAX_ATTACHMENTS + " attachments");
+        }
+        long total = 0;
+        for (AttachmentHeader header : attachmentHeaders.values()) { // trashed entries included (13.1)
+            total += header.size();
+        }
+        if (total + size > AttachmentHeader.MAX_VAULT_SIZE) {
+            throw new IllegalArgumentException("The attachments of a vault may have at most 32 MiB together, those in"
+                    + " the trash included; " + (AttachmentHeader.MAX_VAULT_SIZE - total) + " bytes are left");
+        }
+    }
+
+    @Override
+    public synchronized byte[] attachment(UUID id, UUID attachmentId) {
+        requireUnlocked();
+        StoredEntry entry = existing(id);
+        String key = attachmentOf(entry, attachmentId);
+        AttachmentHeader header = attachmentHeaders.get(key);
+        HeapCheck.require(header.size());
+        byte[] content = new byte[(int) header.size()];
+        boolean verified = false;
+        try {
+            int[] filled = {0};
+            repository.readChunks(key, header.chunks(), (n, record) -> {
+                // every chunk but the last has 16 000 bytes, the last 1 to 16 000; together size (14.4 step 1)
+                int expected = n < header.chunks() - 1 ? AttachmentHeader.CHUNK_SIZE
+                        : (int) (header.size() - (long) AttachmentHeader.CHUNK_SIZE * n);
+                if (record.length != RecordCipher.OVERHEAD + expected || filled[0] != n * AttachmentHeader.CHUNK_SIZE) {
+                    throw new VaultCorruptedException("Chunk " + n + " has the wrong length", null);
+                }
+                try {
+                    filled[0] += RecordCipher.openInto(recordKey, AttachmentHeader.chunkAad(key, n, header.chunks()),
+                            record, content, filled[0]);
+                } catch (InvalidRecordException e) {
+                    throw new VaultCorruptedException("Chunk " + n + " was modified or is damaged", e);
+                }
+            });
+            if (filled[0] != content.length) {
+                throw new VaultCorruptedException("The chunks do not add up to the size", null);
+            }
+            // 14.4 step 2: the SHA-512 of the plaintext against the digest, in constant time
+            byte[] digest = Manifest.sha512(content);
+            if (!java.security.MessageDigest.isEqual(digest, java.util.HexFormat.of().parseHex(header.digest()))) {
+                throw new VaultCorruptedException("The content does not match its digest", null);
+            }
+            verified = true;
+            return content;
+        } catch (VaultCorruptedException e) {
+            throw new AttachmentDamagedException(header.name(), e);
+        } finally {
+            if (!verified) {
+                wipe(content);
+            }
+        }
+    }
+
+    @Override
+    public synchronized void detach(UUID id, UUID attachmentId) {
+        requireUnlocked();
+        requireWritable();
+        StoredEntry old = attachable(id);
+        String key = attachmentOf(old, attachmentId);
+        Change change = new Change();
+        change.deleteAttachment(key); // header and chunks in the same transaction (section 19)
+        List<UUID> attachments = new ArrayList<>(old.v2().attachments());
+        attachments.remove(attachmentId);
+        commitEntry(change, old, withAttachments(old.v2(), attachments));
+    }
+
+    /** An entry whose attachments this version may change: format 7, not read-only, not in the trash. */
+    private StoredEntry attachable(UUID id) {
+        StoredEntry entry = trashable(id);
+        if (entry.v2() == null) {
+            throw new IllegalStateException("Attachments need vault format 7");
+        }
+        if (inTrash(entry)) {
+            throw new IllegalStateException("The entry \"" + entry.entry().draft().site() + "\" is in the trash: restore"
+                    + " it to change it.");
+        }
+        return entry;
+    }
+
+    /** The id of an attachment of the entry. */
+    private static String attachmentOf(StoredEntry entry, UUID attachmentId) {
+        Objects.requireNonNull(attachmentId, "attachmentId");
+        if (entry.v2() == null || !entry.v2().attachments().contains(attachmentId)) {
+            throw new NoSuchElementException("The entry has no such attachment");
+        }
+        return attachmentId.toString();
+    }
+
+    /** {@code old} with other attachments; everything else kept. */
+    private static EntryV2 withAttachments(EntryV2 old, List<UUID> attachments) {
+        return new EntryV2(old.kind(), old.title(), old.username(), old.urls(), old.token(), old.secret(), old.history(),
+                old.notes(), old.fields(), attachments, old.tags(), old.favorite(), old.expires(), old.reprompt(),
+                old.trashed(), old.rev(), old.created(), old.updated(), old.ext(), old.crit());
+    }
+
+    /**
+     * Writes a changed entry: 9.8 for {@code rev} and {@code updated}, the reader and writer rules, one
+     * transaction with the secrets the change inserted and deleted. An unchanged entry is not written.
+     */
+    private EntryDetails commitEntry(Change change, StoredEntry old, EntryV2 next) {
+        EntryV2 revised = LoginView.revised(old.v2(), next, Instant.now());
+        if (revised == old.v2() && change.isEmpty()) {
+            return EntryDetails.of(old);
+        }
+        StoredEntry updated = LoginView.view(old.id(), revised);
+        change.updateEntry(updated);
+        change.commit();
+        return EntryDetails.of(updated);
+    }
+
+    /**
+     * An entry whose content this version may change through the API of kinds and fields: of format 7,
+     * not read-only (section 12, rule 3) and not in the trash. Logins included.
+     */
+    private StoredEntry fieldEditable(UUID id) {
+        StoredEntry entry = trashable(id);
+        if (entry.v2() == null) {
+            throw new IllegalStateException("Fields need vault format 7");
+        }
+        if (inTrash(entry)) {
+            throw new IllegalStateException("The entry \"" + entry.entry().draft().site() + "\" is in the trash: restore"
+                    + " it to change it.");
+        }
+        return entry;
+    }
+
+    /** The kinds a writer writes (9.1); only a login has a username. */
+    private static void requireWritableKind(EntryContent content) {
+        if (!EntryV2.KINDS.contains(content.kind())) {
+            throw new IllegalArgumentException("An entry is a login, note, card, identity or other, not \""
+                    + content.kind() + "\"");
+        }
+        if (!content.kind().equals(EntryV2.LOGIN) && !content.username().isEmpty()) {
+            throw new IllegalArgumentException("Only a login has a username; use a field for it");
+        }
+    }
+
+    private static void requireKnownField(EntryV2.Field field) {
+        if (!field.knownKind()) {
+            throw new EntryReadOnlyException("The field \"" + field.label() + "\" was written by a newer Hatchlock and"
+                    + " cannot be changed or removed here.");
+        }
+    }
+
+    private static int indexOfField(EntryV2 entry, UUID fieldId) {
+        Objects.requireNonNull(fieldId, "fieldId");
+        List<EntryV2.Field> fields = entry.fields();
+        for (int i = 0; i < fields.size(); i++) {
+            if (fields.get(i).id().equals(fieldId)) {
+                return i;
+            }
+        }
+        throw new NoSuchElementException("The entry has no such field");
+    }
+
+    /** {@code old} with other fields; everything else kept. */
+    private static EntryV2 withFields(EntryV2 old, List<EntryV2.Field> fields) {
+        return new EntryV2(old.kind(), old.title(), old.username(), old.urls(), old.token(), old.secret(), old.history(),
+                old.notes(), fields, old.attachments(), old.tags(), old.favorite(), old.expires(), old.reprompt(),
+                old.trashed(), old.rev(), old.created(), old.updated(), old.ext(), old.crit());
+    }
+
+    /**
+     * The websites a user wants, in their order: a URL that was there keeps its URL object (with
+     * {@code ext} and {@code crit}); each old object is used at most once.
+     */
+    private static List<EntryV2.Url> urls(List<EntryV2.Url> old, List<String> wanted) {
+        List<EntryV2.Url> available = new ArrayList<>(old);
+        List<EntryV2.Url> urls = new ArrayList<>();
+        for (String url : wanted) {
+            EntryV2.Url kept = null;
+            for (EntryV2.Url candidate : available) {
+                if (candidate.url().equals(url)) {
+                    kept = candidate;
+                    break;
+                }
+            }
+            if (kept != null) {
+                available.remove(kept);
+                urls.add(kept);
+            } else {
+                urls.add(new EntryV2.Url(url));
+            }
+        }
+        return urls;
+    }
+
+    /**
+     * Opens the secret of a hidden field and checks the length rule of section 10: 1 to 4 096 code units,
+     * or 1 to 16 000 bytes for the body of a secret note; valid UTF-8 either way.
+     *
+     * @return an owned array the caller wipes
+     */
+    private char[] openHidden(UUID entryId, EntryV2.Field field) {
+        String what = "The field \"" + field.label() + "\" of entry " + entryId;
+        byte[] utf8 = openSecretBytes(entryId, field.secret(), what);
+        try {
+            boolean noteBody = field.role().equals(NOTE_BODY);
+            if (noteBody && (utf8.length < 1 || utf8.length > MAX_NOTE_BODY_BYTES)) {
+                throw new VaultCorruptedException(what + " has an invalid length");
+            }
+            char[] chars = Utf8.decode(utf8);
+            if (!noteBody && (chars.length < 1 || chars.length > MAX_STORED_PASSWORD_LENGTH)) {
+                Arrays.fill(chars, '\0');
+                throw new VaultCorruptedException(what + " has an invalid length");
+            }
+            return chars;
+        } catch (Utf8.InvalidUtf8Exception e) {
+            throw new VaultCorruptedException(what + " is not valid UTF-8", e);
+        } finally {
+            wipe(utf8);
+        }
+    }
+
+    /** Opens the secret of a TOTP field: 1 to 2 048 bytes (section 10). An owned array the caller wipes. */
+    private byte[] openTotp(UUID entryId, EntryV2.Field field) {
+        String what = "The one-time code \"" + field.label() + "\" of entry " + entryId;
+        byte[] uri = openSecretBytes(entryId, field.secret(), what);
+        if (uri.length < 1 || uri.length > app.hatchlock.otp.OtpUri.MAX_LENGTH) {
+            wipe(uri);
+            // sealed and verified, but against the rules of section 10: an error for this field, never for the vault
+            throw new IllegalStateException("The one-time code \"" + field.label() + "\" is damaged: its stored value"
+                    + " has an invalid length");
+        }
+        return uri;
+    }
+
+    private byte[] openSecretBytes(UUID entryId, UUID secretId, String what) {
+        byte[] record = secretId == null ? null : secretRecords.get(secretId);
+        if (record == null) {
+            throw new VaultCorruptedException(what + " is missing");
+        }
+        return openRecord(recordKey, secretAad(entryId, secretId), record, what);
+    }
+
+    /**
+     * A hidden value as section 10 allows it: not empty, valid UTF-16, at most 4 096 code units, or for
+     * the body of a secret note at most 16 000 bytes of UTF-8.
+     */
+    private static void requireValidHiddenValue(char[] value, String role) {
+        if (value.length == 0) {
+            throw new IllegalArgumentException("A hidden value must not be empty");
+        }
+        long bytes = 0;
+        for (int i = 0; i < value.length; i++) {
+            char c = value[i];
+            if (Character.isHighSurrogate(c) && i + 1 < value.length && Character.isLowSurrogate(value[i + 1])) {
+                bytes += 4;
+                i++;
+            } else if (Character.isSurrogate(c)) {
+                throw new IllegalArgumentException("The value contains an invalid character");
+            } else {
+                bytes += c < 0x80 ? 1 : c < 0x800 ? 2 : 3;
+            }
+        }
+        if (role.equals(NOTE_BODY)) {
+            if (bytes > MAX_NOTE_BODY_BYTES) {
+                throw new IllegalArgumentException("A secret note may have at most " + MAX_NOTE_BODY_BYTES + " bytes");
+            }
+        } else if (value.length > MAX_STORED_PASSWORD_LENGTH) {
+            throw new IllegalArgumentException("A hidden value may have at most " + MAX_STORED_PASSWORD_LENGTH
+                    + " characters");
+        }
+    }
+
     // ------------------------------------------------------------------ keyring
 
     /** Keys of imported tokens the entry needs: its current and previous tokens that are not the vault's own. */
@@ -2786,7 +3427,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         private final Set<UUID> removedSecrets = new HashSet<>();
         private final Map<String, byte[]> putTombstones = new HashMap<>();
         private final Map<String, byte[]> putAttachments = new HashMap<>();
-        private final Map<String, Integer> putAttachmentChunks = new HashMap<>();
+        private final Map<String, AttachmentHeader> putAttachmentHeaders = new HashMap<>();
         private final Set<String> removedAttachments = new HashSet<>();
         private byte[] newKeyring;
         private Set<KeyId> newKeyringIds;
@@ -2891,7 +3532,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
 
         /** An attachment header with its chunks. */
         private void deleteAttachment(String id) {
-            int chunks = attachmentChunks.get(id);
+            int chunks = attachmentHeaders.get(id).chunks();
             for (int n = 0; n < chunks; n++) {
                 String chunk = AttachmentHeader.chunkId(id, n);
                 write.deletedChunks.add(chunk);
@@ -2907,11 +3548,11 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             String id = UUID.randomUUID().toString();
             int chunks = AttachmentHeader.chunksFor(content.length);
             for (int n = 0; n < chunks; n++) {
-                byte[] piece = Arrays.copyOfRange(content, n * AttachmentHeader.CHUNK_SIZE,
-                        Math.min(content.length, (n + 1) * AttachmentHeader.CHUNK_SIZE));
+                int from = n * AttachmentHeader.CHUNK_SIZE; // sealed in place: no plaintext copy per chunk
+                int length = Math.min(content.length - from, AttachmentHeader.CHUNK_SIZE);
                 String chunk = AttachmentHeader.chunkId(id, n);
-                write.insertedChunks.put(chunk, RecordCipher.seal(recordKey, AttachmentHeader.chunkAad(id, n, chunks), piece,
-                        random));
+                write.insertedChunks.put(chunk, RecordCipher.seal(recordKey, AttachmentHeader.chunkAad(id, n, chunks),
+                        content, from, length, random));
                 next = next.withChunk(chunk);
             }
             AttachmentHeader header = new AttachmentHeader(name, content.length, chunks,
@@ -2920,7 +3561,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             write.insertedAttachments.put(id, record);
             next = next.withAttachment(id, record);
             putAttachments.put(id, record);
-            putAttachmentChunks.put(id, chunks);
+            putAttachmentHeaders.put(id, header);
             return id;
         }
 
@@ -2936,6 +3577,84 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             } finally {
                 wipe(utf8);
             }
+        }
+
+        /** A new secret record of {@code entryId} with these bytes; the caller wipes them. */
+        UUID insertSecretBytes(UUID entryId, byte[] plaintext) {
+            UUID secretId = UUID.randomUUID();
+            byte[] record = RecordCipher.seal(recordKey, secretAad(entryId, secretId), plaintext, random);
+            write.insertedSecrets.put(secretId.toString(), record);
+            next = next.withSecret(secretId.toString(), record);
+            putSecrets.put(secretId, record);
+            return secretId;
+        }
+
+        /**
+         * The field as it is to be written: a new one ({@code previous} null) gets a new id, a changed one
+         * keeps its id, {@code ext} and {@code crit}. A new hidden or TOTP value becomes a new secret record
+         * and the one it replaces is deleted (section 10: secrets are immutable); a null value keeps the
+         * current secret of a field of the same kind. A TOTP value is normalised (11.1), the card number
+         * hint written (9.3.1).
+         */
+        EntryV2.Field writeField(UUID entryId, FieldDraft draft, EntryV2.Field previous) {
+            UUID fieldId = previous == null ? UUID.randomUUID() : previous.id();
+            JsonValue.Obj ext = previous == null ? JsonValue.Obj.EMPTY : previous.ext();
+            List<String> crit = previous == null ? List.of() : previous.crit();
+            UUID oldSecret = previous == null ? null : previous.secret();
+            if (!draft.secretKind()) {
+                if (oldSecret != null) {
+                    deleteSecret(oldSecret);
+                }
+                return new EntryV2.Field(fieldId, draft.kind(), draft.label(), draft.role(), draft.value(), null, null,
+                        null, ext, crit);
+            }
+            boolean hidden = draft.kind().equals(FieldDraft.HIDDEN);
+            UUID secret;
+            String hint = null;
+            if (draft.secret() == null) {
+                if (previous == null || !previous.kind().equals(draft.kind()) || oldSecret == null) {
+                    throw new IllegalArgumentException("A " + draft.kind() + " field needs a value");
+                }
+                secret = oldSecret;
+                if (hidden) {
+                    if (previous.role().equals(draft.role())) {
+                        hint = previous.hint();
+                    } else {
+                        char[] value = openHidden(entryId, previous);
+                        try {
+                            hint = hintFor(draft.role(), value);
+                        } finally {
+                            Arrays.fill(value, '\0');
+                        }
+                    }
+                }
+            } else if (hidden) {
+                requireValidHiddenValue(draft.secret(), draft.role());
+                secret = insertSecret(entryId, draft.secret());
+                hint = hintFor(draft.role(), draft.secret());
+            } else {
+                requireValidHiddenValue(draft.secret(), ""); // valid UTF-16; the URI rules follow
+                byte[] utf8 = Utf8.encode(draft.secret());
+                byte[] uri = null;
+                try {
+                    uri = app.hatchlock.otp.OtpUri.normalise(utf8);
+                    secret = insertSecretBytes(entryId, uri);
+                } finally {
+                    wipe(utf8);
+                    wipe(uri);
+                }
+            }
+            if (oldSecret != null && !oldSecret.equals(secret)) {
+                deleteSecret(oldSecret);
+            }
+            return new EntryV2.Field(fieldId, draft.kind(), draft.label(), draft.role(), null, secret, null, hint, ext,
+                    crit);
+        }
+
+        /** Whether nothing has been changed yet. */
+        boolean isEmpty() {
+            return write.insertedSecrets.isEmpty() && write.deletedSecrets.isEmpty() && putEntries.isEmpty()
+                    && removedEntries.isEmpty() && newState == null;
         }
 
         void deleteSecret(UUID secretId) {
@@ -3019,10 +3738,10 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             tombstoneRecords.putAll(putTombstones);
             for (String id : removedAttachments) {
                 attachmentRecords.remove(id);
-                attachmentChunks.remove(id);
+                attachmentHeaders.remove(id);
             }
             attachmentRecords.putAll(putAttachments);
-            attachmentChunks.putAll(putAttachmentChunks);
+            attachmentHeaders.putAll(putAttachmentHeaders);
             manifest = committed;
             manifestRecord = write.manifest;
         }
@@ -3089,7 +3808,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         EntryV2 v2 = entry.v2();
         if (v2 != null && !v2.kind().equals(EntryV2.LOGIN)) {
             throw new EntryReadOnlyException("The entry \"" + entry.entry().draft().site() + "\" is of the kind \""
-                    + v2.kind() + "\", which this version of Hatchlock shows but cannot change yet.");
+                    + v2.kind() + "\", not a login: its login values and passwords cannot be changed this way.");
         }
         return entry;
     }
@@ -3206,6 +3925,11 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     }
 
     /** Test hook: pretends the last unlock happened at {@code when}. */
+    /** Test hook: another wall clock for the re-prompt window. */
+    synchronized void wallClockForTest(java.time.InstantSource clock) {
+        wallClock = Objects.requireNonNull(clock, "clock");
+    }
+
     synchronized void unlockedAtForTest(Instant when) {
         requireUnlocked();
         unlockedAt = when;

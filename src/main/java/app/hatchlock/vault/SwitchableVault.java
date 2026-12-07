@@ -244,6 +244,11 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     }
 
     @Override
+    public synchronized Optional<java.time.Instant> repromptOpenUntil() {
+        return current.repromptOpenUntil();
+    }
+
+    @Override
     public synchronized void updateFormat(Secret master, KeyFile keyFile, Path backupFolder)
             throws WrongMasterException, WrongKeyFileException {
         current.updateFormat(master, keyFile, backupFolder);
@@ -348,6 +353,86 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     @Override
     public synchronized EntryExport exportOf(UUID id) {
         return current.exportOf(id);
+    }
+
+    @Override
+    public synchronized EntryDetails details(UUID id) {
+        return current.details(id);
+    }
+
+    @Override
+    public synchronized EntryDetails createEntry(EntryContent content, List<FieldDraft> fields) {
+        return current.createEntry(content, fields);
+    }
+
+    @Override
+    public synchronized EntryDetails editEntry(UUID id, EntryContent content) {
+        return current.editEntry(id, content);
+    }
+
+    @Override
+    public synchronized EntryDetails addField(UUID id, FieldDraft field) {
+        return current.addField(id, field);
+    }
+
+    @Override
+    public synchronized EntryDetails updateField(UUID id, UUID fieldId, FieldDraft field) {
+        return current.updateField(id, fieldId, field);
+    }
+
+    @Override
+    public synchronized EntryDetails removeField(UUID id, UUID fieldId) {
+        return current.removeField(id, fieldId);
+    }
+
+    @Override
+    public synchronized EntryDetails reorderFields(UUID id, List<UUID> order) {
+        return current.reorderFields(id, order);
+    }
+
+    @Override
+    public synchronized Password fieldValue(UUID id, UUID fieldId) {
+        return current.fieldValue(id, fieldId);
+    }
+
+    @Override
+    public synchronized app.hatchlock.otp.Totp.Code oneTimeCode(UUID id, UUID fieldId, java.time.Instant at) {
+        return current.oneTimeCode(id, fieldId, at);
+    }
+
+    @Override
+    public synchronized boolean cardNumberHint() {
+        return current.cardNumberHint();
+    }
+
+    @Override
+    public synchronized CardNumberHintChange setCardNumberHint(boolean enabled) {
+        return current.setCardNumberHint(enabled);
+    }
+
+    @Override
+    public synchronized List<AttachmentInfo> attachments(UUID id) {
+        return current.attachments(id);
+    }
+
+    @Override
+    public synchronized AttachmentInfo attach(UUID id, String name, byte[] content) {
+        return current.attach(id, name, content);
+    }
+
+    @Override
+    public synchronized byte[] attachment(UUID id, UUID attachmentId) {
+        return current.attachment(id, attachmentId);
+    }
+
+    @Override
+    public synchronized void checkAttach(UUID id, long minSize) {
+        current.checkAttach(id, minSize);
+    }
+
+    @Override
+    public synchronized void detach(UUID id, UUID attachmentId) {
+        current.detach(id, attachmentId);
     }
 
     @Override

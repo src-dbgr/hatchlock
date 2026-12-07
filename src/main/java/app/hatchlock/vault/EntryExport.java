@@ -17,9 +17,11 @@ import java.util.Objects;
  * @param hasPassword whether {@link VaultService#password} gives a password for the entry
  * @param movedNotes  the notes the update moved into the hidden field "Notes"; null if none
  * @param fields      the other fields in the order of the entry
+ * @param skipped     the labels of values that could not be opened (a damaged secret record): left out, so that
+ *                    one damaged value never fails a whole export
  */
-public record EntryExport(String kind, boolean hasPassword, Password movedNotes, List<Field> fields)
-        implements AutoCloseable {
+public record EntryExport(String kind, boolean hasPassword, Password movedNotes, List<Field> fields,
+                          List<String> skipped) implements AutoCloseable {
 
     /** A field with its label, field kind ({@code text}, {@code hidden}, {@code totp}, {@code date} or later) and value. */
     public record Field(String label, String kind, Password value) {
@@ -34,11 +36,12 @@ public record EntryExport(String kind, boolean hasPassword, Password movedNotes,
     public EntryExport {
         Objects.requireNonNull(kind, "kind");
         fields = List.copyOf(fields);
+        skipped = List.copyOf(skipped);
     }
 
     /** A login of an older format: nothing beyond the login view. */
     public static EntryExport login() {
-        return new EntryExport(EntryV2.LOGIN, true, null, List.of());
+        return new EntryExport(EntryV2.LOGIN, true, null, List.of(), List.of());
     }
 
     @Override

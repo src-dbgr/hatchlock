@@ -12,6 +12,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -48,7 +49,9 @@ class ExportAndMovedNotesTest {
     }
 
     private static String csv(VaultService vault) {
-        byte[] bytes = CsvExport.build(vault, vault.entries());
+        List<String> skipped = new ArrayList<>();
+        byte[] bytes = CsvExport.build(vault, vault.entries(), skipped);
+        assertEquals(List.of(), skipped);
         return new String(bytes, UTF_8);
     }
 
@@ -114,6 +117,44 @@ class ExportAndMovedNotesTest {
     private static String text(String kind, String label, String role, String value) {
         return "{\"id\":\"" + UUID.randomUUID() + "\",\"kind\":\"" + kind + "\",\"label\":\"" + label + "\",\"role\":\"" + role
                 + "\",\"value\":\"" + value + "\",\"ext\":{},\"crit\":[]}";
+    }
+
+    /** One damaged value never fails a whole export: it is left out and named; the rest is exported. */
+    @Test
+    void aDamagedValueIsLeftOutAndNamedAndEverythingElseExported() throws Exception {
+        try (SqliteVault vault = new SqliteVault(file(), kdf, RANDOM);
+             Secret master = Secret.fromPassphrase(MASTER.toCharArray())) {
+            TestVaults.create(vault, master);
+            vault.createEntry(EntryContent.titled("note", "Fine"), List.of(FieldDraft.hidden("PIN", "", "2468".toCharArray())));
+            UUID bytes = UUID.randomUUID();
+            UUID code = UUID.randomUUID();
+            UUID text = UUID.randomUUID();
+            UUID passkey = UUID.randomUUID();
+            TestVaults.insertRawEntry(vault, "other", "Damaged", "[{\"id\":\"" + UUID.randomUUID() + "\",\"kind\":\"hidden\","
+                    + "\"label\":\"Bytes\",\"role\":\"\",\"secret\":\"" + bytes + "\",\"hint\":\"\",\"ext\":{},\"crit\":[]},"
+                    + "{\"id\":\"" + UUID.randomUUID() + "\",\"kind\":\"totp\",\"label\":\"Code\",\"role\":\"\",\"secret\":\""
+                    + code + "\",\"ext\":{},\"crit\":[]},{\"id\":\"" + UUID.randomUUID() + "\",\"kind\":\"passkey\","
+                    + "\"label\":\"Key\",\"role\":\"\",\"secrets\":[\"" + passkey + "\"],\"ext\":{},\"crit\":[]},"
+                    + "{\"id\":\"" + UUID.randomUUID() + "\",\"kind\":\"hidden\",\"label\":\"Good\",\"role\":\"\",\"secret\":\""
+                    + text + "\",\"hint\":\"\",\"ext\":{},\"crit\":[]}]", Map.of(
+                    bytes, new byte[]{'a', (byte) 0xff}, code, new byte[]{(byte) 0xc3}, passkey, new byte[]{(byte) 0x80},
+                    text, "still here".getBytes(UTF_8)));
+            UUID secret = UUID.randomUUID();
+            vault.insertRawEntryForTest(Format7VaultTest.entryJson("login", "Broken login", null, ",\"ext\":{},\"crit\":[]")
+                    .replace("\"secret\":null", "\"secret\":\"" + secret + "\"").getBytes(UTF_8),
+                    Map.of(secret, new byte[]{(byte) 0xfe}));
+            vault.add(new EntryDraft("fine.example", "me", "", ""), PasswordPolicy.DEFAULT);
+
+            List<String> skipped = new ArrayList<>();
+            String csv = new String(CsvExport.build(vault, vault.entries(), skipped), UTF_8);
+            assertEquals(List.of("Broken login: password", "Damaged: Bytes", "Damaged: Code", "Damaged: Key"), skipped.stream()
+                    .sorted().toList());
+            assertTrue(csv.contains("still here"), "the rest of the damaged entry");
+            assertTrue(csv.contains("2468"));
+            assertTrue(csv.contains("fine.example"));
+            assertTrue(csv.contains("Broken login"), "the entry without its password");
+            assertEquals(5, csv.split("\r\n").length, "the header and all four entries");
+        }
     }
 
     @Test

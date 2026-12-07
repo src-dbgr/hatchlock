@@ -275,8 +275,9 @@ public final class WebServer implements AutoCloseable {
         lockIfClockJumped();
         lockIfIdle();
         // Asking for the state is no activity: the tab asks when it becomes visible again, and
-        // that must not restart the idle time.
-        if (!(exchange.getRequestMethod().equals("GET") && path.equals(STATE_PATH))) {
+        // that must not restart the idle time. Nor is asking for a one-time code: an open code view
+        // asks once per period and must not keep the vault unlocked (concept 4.1).
+        if (!ApiHandler.passive(exchange.getRequestMethod(), path)) {
             recordActivity();
         }
         api.handle(exchange);

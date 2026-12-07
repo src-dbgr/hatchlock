@@ -232,7 +232,18 @@ async function sendSecret(method: string, path: string, bytes: Uint8Array<ArrayB
 async function exportFile(res: Response): Promise<ExportFile> {
   const bytes = new Uint8Array(await res.arrayBuffer());
   const entries = Number(res.headers.get("X-Export-Entries") ?? "0");
-  return { bytes, entries: Number.isFinite(entries) ? entries : 0 };
+  return { bytes, entries: Number.isFinite(entries) ? entries : 0, skipped: skippedValues(res.headers.get("X-Export-Skipped")) };
+}
+
+/** X-Export-Skipped: a percent-encoded JSON array of strings (docs/API.md, "Export"); anything else counts as none. */
+export function skippedValues(header: string | null): string[] {
+  if (!header) return [];
+  try {
+    const parsed: unknown = JSON.parse(decodeURIComponent(header));
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string") : [];
+  } catch {
+    return [];
+  }
 }
 
 /** Sends the unlock frame (docs/API.md "Unlock body"). The caller zeroes `keyFile`. */

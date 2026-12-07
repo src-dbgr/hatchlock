@@ -260,8 +260,8 @@ paragraph.
 ### 4.2 Re-prompt
 
 `reprompt` asks for the master passphrase again (a re-entry as for the export, DESIGN 9.10: one
-Argon2id run) before any hidden or TOTP value of that entry is shown, copied or exported, and
-before the flag is cleared, a hidden field of the entry is turned into text, or its kind is
+Argon2id run) before any password (current or previous), hidden or TOTP value of that entry is
+shown, copied or exported, and before the flag is cleared, a hidden field of the entry is turned into text, or its kind is
 changed. One re-entry opens the re-prompt entries of the vault for **two minutes** (wall clock,
 ended by any lock), so that copying a card number and its CVV costs one Argon2id run, not two.
 It is not encryption: the vault is open; the flag protects against someone at an unattended
@@ -593,7 +593,7 @@ that restores old copies.
 | Memory exhaustion | format limits for attachments (7.1); no chunk read on unlock; heap check at 80 % before transfers and imports; upload body limit; TOTP polling once per period; re-prompt grace window (4.2) |
 | Malicious import file | importers bound every KDF parameter before running it (a KDBX Argon2 memory of at most 1 GiB drawn from the shared KDF pool, iterations and AES-KDF rounds bounded, as the age work factor in DESIGN 9.10), read archives with caps on entry count and total size (40 MiB) and refuse path traversal, enforce the limits of 3.5 and 7.1 before allocating, and run the heap check before the preview |
 | Malicious attachment | opaque bytes; saved only as a download through an `application/octet-stream` Blob and `<a download>`; never rendered, never a `blob:` navigation; names without format characters or path syntax (7.2, 7.4) |
-| Someone at an unattended session | `reprompt` guards showing, copying and exporting hidden values and the changes that would bypass it (4.2); export needs re-entry anyway |
+| Someone at an unattended session | `reprompt` guards showing, copying and exporting passwords and hidden values and the changes that would bypass it (4.2); export needs re-entry anyway |
 | TOTP secret in the same vault | owner decision with an explicit notice and a documented second-vault setup (4.1) |
 | Card number hint | four digits, cards only, can be turned off (3.3) |
 | Trash keeps deleted data | stated in the UI; *Delete for good* purges at once; purge removes secrets, headers and chunks; `secure_delete` overwrites the freed pages |

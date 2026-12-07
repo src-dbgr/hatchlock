@@ -399,7 +399,7 @@ symbols). The app shows the resulting strength and warns below 128 bits.
 | **New password** | A new generated password; a saved password becomes a generated one. The last five previous passwords stay available. |
 | **Change password** | For saved entries: type in a new existing password. |
 | **Edit / Delete** | Changes site, username, URL and notes, or removes the entry. |
-| **Import / Export** | Import a CSV export of another password manager, an encrypted Hatchlock export (`.age`) or an `spm1:` token. *Export…* downloads all entries with their passwords, encrypted with a passphrase (recommended) or as plain CSV; it asks for the master passphrase again. |
+| **Import / Export** | Import a CSV export of another password manager, an encrypted Hatchlock export (`.age`) or an `spm1:` token. *Export…* downloads all entries with their passwords, encrypted with a passphrase (recommended) or as plain CSV; it asks for the master passphrase again. A damaged value never stops an export: it is left out and named. |
 | **Security** | Change the master passphrase; add, replace or remove the key file; create a new recovery code (each asks for the master passphrase). Shows whether the vault has a recovery code and when it was created. No password changes. |
 | **Vault ▾** | Switch vaults or create a new one. *Manage vaults…* renames, backs up or deletes (moves to the trash) a vault. |
 | **Lock / Quit** | Lock wipes all keys from memory. Quit also stops the app. |
@@ -417,6 +417,16 @@ hatch list git jane                         # list entries matching "git" and "j
 hatch get github                            # show the password (masked; --show for plain text)
 hatch get github --copy                     # copy it; the clipboard is cleared after 20 s
 hatch notes github                          # the notes, also those the update to format 7 moved
+hatch new --kind card Visa                  # an entry without password: note, card, identity or other
+hatch field add Visa --label Number --kind hidden --role card.number   # asks for the value, not echoed
+hatch fields Visa                           # its fields; hidden values closed as ••••, codes not computed
+hatch fields Visa --show                    # ... with the hidden values in plain text and the current codes
+hatch reprompt Visa on                      # ask for the master again before its passwords, hidden values, codes
+hatch field add github --label 2FA --kind totp   # a one-time code: paste the otpauth:// URI or its key
+hatch totp github                           # the current code (--copy: clipboard, cleared after 20 s)
+hatch attach github recovery-codes.pdf      # attach a file (at most 1 MiB); hatch attachments github lists them
+hatch save github recovery-codes.pdf ~/codes.pdf   # save it to exactly that path (never overwrites; mode 600)
+hatch detach github recovery-codes.pdf      # remove it for good (asks first; --yes does not)
 hatch rotate github                         # new password; the old one: hatch get github --previous 1
 hatch import-csv export.csv --dry-run       # preview an import from another manager
 hatch export backup.csv.age                 # all entries, encrypted with a passphrase you choose
@@ -427,13 +437,27 @@ hatch passphrase                            # suggest a master passphrase (6 ran
 ```
 
 Every command asks for the master passphrase once and locks the vault when it
-is done. `hatch --help` lists all commands, including key files (`hatch keyfile`),
+is done. An entry with re-prompt (`hatch reprompt <entry> on`) asks for it once
+more before its passwords, hidden values or one-time codes are shown, copied or
+exported, and before re-prompt is turned off; in the browser one such confirmation
+opens every re-prompt entry for two minutes, until the vault locks. Re-prompt guards
+against someone at an unattended session; it is not encryption: the vault is open.
+`hatch --help` lists all commands, including key files (`hatch keyfile`),
 several vaults (`hatch vaults`) and the export (`hatch export`, `hatch export --plain`);
 `hatch <command> --help` shows the details of one, `hatch --version` the version.
 An option a command does not use is an error, not ignored.
 
 - **Same account twice:** if the vault already has an entry with the same site
   and username, `hatch add` warns and asks; `--yes` adds it without asking.
+- **Fields** (`hatch field add|set|rm`) are text, hidden, one-time codes (`totp`) or dates.
+  Hidden values and one-time code keys are always asked for without echo, never taken from the
+  command line. A one-time code in the same vault as its password turns two factors into one for
+  anyone who opens the vault; to keep them apart, keep the codes in a second vault with its own
+  master passphrase (`hatch init --vault codes`, then `--vault codes` on every command).
+- **Attachments** are small files kept encrypted in the vault: at most 1 MiB each, 10 per entry and
+  32 MiB per vault, entries in the trash included. A file is checked completely (every piece and its
+  SHA-512) before `hatch save` writes anything; a damaged one is refused on its own and the rest of
+  the vault stays usable.
 - **Previous passwords** are numbered as in the browser: `--previous 1` is the
   most recent one.
 - **`--copy`** uses the system's clipboard tool (`pbcopy` on macOS, `clip.exe`

@@ -483,7 +483,9 @@ sequences of slot operations against a model of these sets (`SlotPolicyPropertyT
   and every change of the master or the key file. The vault derives `KEK` (one Argon2id run),
   opens its master slot with it (and the key file, if the slot has one) and compares the data
   key it yields with the one it holds, in constant time; a wrong master changes nothing. There
-  is no "re-authenticated for a while" state. On a key-file vault the re-entry therefore needs
+  is no "re-authenticated for a while" state, except for the re-prompt flag of entries
+  (concept entry-model-2 4.2): a successful re-entry lets their hidden and TOTP values be shown
+  for two minutes on the wall clock, until any lock, and grants nothing else. On a key-file vault the re-entry therefore needs
   the key file too (or the one given at start with `--keyfile`).
 * **Changing the master passphrase writes a new master slot.** Every change of the master or
   of the key file (on, off, replace) is one call (`setMaster`): the re-entry, then a new slot
@@ -1479,7 +1481,7 @@ the Java backend on `127.0.0.1`. docs/API.md specifies the API.
 | Other users on the machine | loopback only, random port; the token never appears in the process list (the browser opens a private `600` redirect file that is deleted again) |
 | Caching | `Cache-Control: no-store` everywhere; passwords only via `POST` |
 | Forgotten open session | auto-lock after 5 minutes without requests, measured on the wall clock as well, and lock on wake from sleep (below); the tab asks for the state when it becomes visible again; Lock and Quit buttons |
-| Memory | under Epsilon GC the heap only grows. Argon2id and scrypt share one block pool that is reused across runs (9.10), static files are cached, and before and after every request that reaches the app, after every rejected or rate-limited one, and once a second in any case, the server checks the heap: at 85 % the vault locks, a request gets `503` and the server stops, instead of failing in the middle of an operation. The periodic tasks (memory check, auto-lock) survive their own exceptions; an `Error` such as an `OutOfMemoryError` in one of them locks the vault and stops the server |
+| Memory | under Epsilon GC the heap only grows. Argon2id and scrypt share one block pool that is reused across runs (9.10), static files are cached, and before and after every request that reaches the app, after every rejected or rate-limited one, and once a second in any case, the server checks the heap: at 85 % the vault locks, a request gets `503` and the server stops, instead of failing in the middle of an operation. The periodic tasks (memory check, auto-lock) survive their own exceptions; an `Error` such as an `OutOfMemoryError` in one of them locks the vault and stops the server. Moving an attachment (upload, download, an import with attachments) is refused before anything is read if the used heap plus four times its size would pass 80 % (`vault/HeapCheck`, concept entry-model-2 7.4); request bodies are limited to 64 KiB (`Http.MAX_BODY_BYTES`), except the CSV and age imports (5 MiB) and the upload of an attachment (1 MiB + 4 KiB) |
 | Slow or many connections (slowloris) | 4 worker threads; incomplete requests are dropped after 10 s, as are clients that do not read their response within 10 s; at most 32 connections; a rejected request's body is never read (the JDK server drains nothing). The JDK reads these limits once, with the first server of the JVM, so the app's JVM gets them on its command line |
 | A local process flooding the server | requests without the token pass a token bucket (64 at once, 16 per second), so they never block the user's own requests. It cannot protect the memory: every connection costs about 60 KiB that the Epsilon GC never frees, so a flood forces the clean stop of the memory budget within a minute: the vault locks, nothing leaks, the user restarts the app (availability only) |
 | Early answers (413, 415, 403, 423 …) | the unread rest of the body is discarded (up to 8 MiB) and the answer carries `Connection: close`, so a keep-alive client never sends its next request into the old body, and closing sends no TCP reset that could destroy the answer |
@@ -1504,7 +1506,9 @@ Argon2id with the work of a default unlock while observing the gaps. A false
 alarm costs one unlock. The frontend asks for `GET /api/state` when its tab
 becomes visible again, is restored from the back/forward cache, or its window
 gets the focus again, so it shows the lock screen at once; that request does
-not count as activity. Limits: the vault locks on wake, not before sleep, so
+not count as activity, nor does asking for a one-time code (`GET
+/api/entries/{id}/fields/{field}/code`, at most once per period while a code is
+visible), so that an open code view never keeps the vault unlocked. Limits: the vault locks on wake, not before sleep, so
 its keys stay in memory while the computer sleeps (on disk during hibernation,
 protected only by full-disk encryption). A tab that stays visible and focused
 through the sleep learns of the lock with its next request. A locked screen

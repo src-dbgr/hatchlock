@@ -232,11 +232,15 @@ class Format7VaultTest {
                 assertThrows(EntryReadOnlyException.class, () -> vault.update(id, draft));
                 assertThrows(EntryReadOnlyException.class, () -> vault.rotate(id, PasswordPolicy.DEFAULT));
                 assertThrows(EntryReadOnlyException.class, () -> vault.setStoredPassword(id, "x".toCharArray()));
+            }
+            for (UUID id : List.of(recipe, critical)) { // unknown kind, unknown critical extension
                 assertThrows(EntryReadOnlyException.class, () -> vault.delete(id));
             }
             assertTrue(vault.readOnly().isEmpty(), "the rest of the vault stays writable");
             vault.add(new EntryDraft("more.example", "", "", ""), PasswordPolicy.DEFAULT);
             assertEquals(1, vault.entryV2ForTest(critical).rev(), "never touched");
+            vault.delete(note); // a known kind other than login can be deleted for good
+            assertTrue(vault.entries().stream().noneMatch(entry -> entry.id().equals(note)));
         }
     }
 

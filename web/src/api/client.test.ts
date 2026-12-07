@@ -7,6 +7,7 @@ import {
   kindForStatus,
   needsMasterForImport,
   setSessionToken,
+  skippedValues,
   UNLOCK_FAILURE_MESSAGES,
   unlockFailure,
   vaultFailure,
@@ -375,5 +376,19 @@ describe("api client", () => {
     expect(init.method).toBe("POST");
     expect(new Headers(init.headers).get("Content-Type")).toBe("application/json");
     expect(JSON.parse(init.body as string)).toEqual({ name: "work" });
+  });
+});
+
+describe("skippedValues", () => {
+  it("reads the percent-encoded JSON array of X-Export-Skipped", () => {
+    const header = encodeURIComponent(JSON.stringify(["Visa: Code", "Café: password"]));
+    expect(skippedValues(header)).toEqual(["Visa: Code", "Café: password"]);
+  });
+
+  it("is empty without the header or for anything malformed", () => {
+    expect(skippedValues(null)).toEqual([]);
+    expect(skippedValues("%E0%A4%A")).toEqual([]);
+    expect(skippedValues(encodeURIComponent('{"a":1}'))).toEqual([]);
+    expect(skippedValues(encodeURIComponent('["a", 2]'))).toEqual(["a"]);
   });
 });

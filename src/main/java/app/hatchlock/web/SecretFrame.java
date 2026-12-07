@@ -59,6 +59,34 @@ final class SecretFrame implements AutoCloseable {
         }
     }
 
+    /**
+     * Splits {@code body} into as many fields as it holds (at least one), for requests whose number
+     * of fields depends on their first one. The body is not modified; the caller wipes it.
+     *
+     * @throws IllegalArgumentException if the frame is malformed
+     */
+    static SecretFrame parseAll(byte[] body) {
+        int count = 0;
+        int offset = 0;
+        while (offset < body.length) {
+            if (body.length - offset < 4) {
+                throw malformed();
+            }
+            long length = ((long) (body[offset] & 0xFF) << 24) | ((body[offset + 1] & 0xFF) << 16)
+                    | ((body[offset + 2] & 0xFF) << 8) | (body[offset + 3] & 0xFF);
+            offset += 4;
+            if (length > body.length - offset) {
+                throw malformed();
+            }
+            offset += (int) length;
+            count++;
+        }
+        if (count == 0) {
+            throw malformed();
+        }
+        return parse(body, count);
+    }
+
     int size() {
         return fields.length;
     }
