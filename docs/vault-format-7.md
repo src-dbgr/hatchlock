@@ -1,7 +1,8 @@
 # Vault format 7: specification
 
-*Status: draft for review, December 2026 (`PRAGMA user_version = 7`); nothing of it is
-implemented yet. This document describes the file independently of the Java code: everything a
+*Status: the format written by Hatchlock 2.1 and later (`PRAGMA user_version = 7`). The Java
+implementation is the reference; where this text and the code disagree, that is a bug in one of
+them. This document describes the file independently of the Java code: everything a
 second implementation (for example the planned Rust core of the native apps) needs to read, verify
 and write a vault of format 7. It is the exact form of the concept
 [docs/concepts/entry-model-2.md](concepts/entry-model-2.md) (revision 1), which gives the reasons;
@@ -1067,7 +1068,9 @@ updated to 6 (F6 §15), each step in a transaction of its own.
 * `src/test/resources/fixtures/format7/` (`Format7FixtureTest`; README there): a format 7 vault
   with published secrets that holds every kind, every field kind, a trashed entry, a tombstone and
   an attachment; and a format 6 vault before and after the update (the update run against the
-  fixture, with the process killed at every step of the transaction in the test).
+  fixture). `Format7UpdateKillTest` runs the update of a format 6 vault of the same shape (fast
+  test KDF) in a separate process killed at every step of the transaction, after the commit and
+  at staggered moments during it.
 
 ## 22. Choices made by this specification
 
