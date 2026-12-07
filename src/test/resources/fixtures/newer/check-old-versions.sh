@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Downgrade check (docs/concepts/unlock-and-recovery.md, sections 15.6 and 15.11): runs the
-# released jars against the format 6 fixture (../format6/vault.db) and the stand-ins of formats
-# 7 and 8 in this folder and checks that every vault
-# file stays byte-identical. Prints a Markdown table of what each version does.
+# released jars against the format 6 fixture (../format6/vault.db), the format 7 fixture
+# (../format7/vault.db) and the stand-ins of formats 8 and 9 in this folder and checks that
+# every vault file stays byte-identical. Prints a Markdown table of what each version does.
 #
 #   check-old-versions.sh <work folder> <version>...
 #   e.g. check-old-versions.sh /tmp/hatchlock-fixtures 1.0.0 1.4.0
@@ -45,13 +45,15 @@ for version in "$@"; do
     gh attestation verify "$jar" --repo src-dbgr/hatchlock \
       --signer-workflow src-dbgr/hatchlock/.github/workflows/release.yml > /dev/null
   fi
-  for format in 6 8 9; do
+  for format in 6 7 8 9; do
     for command in "${commands[@]}"; do
       run="$work/run-$version-$format"
       rm -rf "$run"
       mkdir -p "$run/home" "$run/vaults"
       fixture="$here/format$format.db"
-      if [ "$format" = 6 ]; then fixture="$here/../format6/vault.db"; fi # the real format 6 vault
+      if [ "$format" = 6 ] || [ "$format" = 7 ]; then # the real vaults of formats 6 and 7
+        fixture="$here/../format$format/vault.db"
+      fi
       cp "$fixture" "$run/vaults/vault.db"
       before="$(shasum -a 256 < "$run/vaults/vault.db")"
       set +e

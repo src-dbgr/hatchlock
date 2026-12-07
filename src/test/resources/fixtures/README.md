@@ -49,7 +49,8 @@ that the file stays byte-identical.
 
 **Downgrade check with the released jars.** `newer/check-old-versions.sh` runs released
 jars (and, given its path, the jar of this checkout) against copies of the real format 6
-fixture (`format6/vault.db`) and of `format8.db` and `format9.db`: `list`, `get`, `add`,
+fixture (`format6/vault.db`), the real format 7 fixture (`format7/vault.db`) and of
+`format8.db` and `format9.db`: `list`, `get`, `add`,
 `init`, `master`, `keyfile`, `export` with the master passphrase piped in, and the web start
 (`--no-browser`, stopped after 10 seconds), each in a fresh home folder, and compares the file
 before and after:
@@ -58,7 +59,19 @@ before and after:
 src/test/resources/fixtures/newer/check-old-versions.sh /tmp/hatchlock-fixtures 1.0.0 1.5.0 target/hatchlock.jar
 ```
 
-Result of the last run (for the compatibility release 1.5, with the stand-ins of formats 6 and 7
+Result of the last run (format 7 work, before its release; macOS, Java 25), 160 runs of the
+releases 1.0.0, 1.4.0, 1.5.0, 2.0.0 and 2.0.1 against the real format 6 and format 7 fixtures and
+the stand-ins of formats 8 and 9, jars downloaded from the GitHub releases and checked against
+`SHA256SUMS.txt` and their build provenance attestation:
+
+| Versions | What happens | File unchanged |
+|---|---|---|
+| 1.0.0 and 1.4.0, formats 6 to 9, every command and the web start | exit code 1, `Unsupported vault schema version 6` (7, 8, 9); the web app does not start; 1.0.0 `export`: exit code 2, `Unknown command "export"` | yes, every run, no journal left |
+| 1.5.0, formats 6 to 9 | every command: exit code 3 and the `TOO_NEW` message ("created or updated by a newer Hatchlock (vault format 7)"); the web start runs and shows the `TOO_NEW` page (stopped after 10 s) | yes, every run |
+| 2.0.0 and 2.0.1, format 7 (the real fixture), 8 and 9 | every command: exit code 3 and the `TOO_NEW` message; the web start runs and shows the `TOO_NEW` page | yes, every run, no journal left |
+| 2.0.0 and 2.0.1, format 6 | their own format: `list`, `get`, `export` and `keyfile` work (exit code 0; the first line is the note that the vault has no recovery code yet), `init` and `master` fail (exit code 1), the web start runs; `add` writes the vault | yes, except `add` |
+
+Earlier result (for the compatibility release 1.5, with the stand-ins of formats 6 and 7
 of that time; macOS, Java 25), 176 runs of the eleven releases 1.0.0 to 1.4.0 and 16 of the 1.5
 build:
 
