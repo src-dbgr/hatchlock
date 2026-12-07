@@ -181,7 +181,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     /** format 7, while unlocked: sealed tombstones and attachment headers by id, and the chunk count of each attachment */
     private final Map<String, byte[]> tombstoneRecords = new HashMap<>();
     private final Map<String, byte[]> attachmentRecords = new HashMap<>();
-    private final Map<String, Integer> attachmentChunks = new HashMap<>();
+    private final Map<String, AttachmentHeader> attachmentHeaders = new HashMap<>();
     /** the update of the format done by the last unlock; null if none */
     private FormatUpdate formatUpdate;
     /** a folder the user chose for the backup before the update ({@link #updateFormat}); null: next to the vault */
@@ -1205,7 +1205,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         manifestRecord = null;
         tombstoneRecords.clear();
         attachmentRecords.clear();
-        attachmentChunks.clear();
+        attachmentHeaders.clear();
     }
 
     /**
@@ -1216,7 +1216,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     private record Loaded(Manifest manifest, Map<UUID, StoredEntry> entries, Map<UUID, byte[]> secrets,
                           byte[] keyring, Set<KeyId> keyringIds, List<Slot> slots, Map<String, SlotMeta> metas,
                           byte[] stateRecord, VaultState state, Map<String, byte[]> tombstones,
-                          Map<String, byte[]> attachments, Map<String, Integer> attachmentChunks, byte[] manifestRecord) {
+                          Map<String, byte[]> attachments, Map<String, AttachmentHeader> attachmentHeaders, byte[] manifestRecord) {
 
         Loaded(Manifest manifest, Map<UUID, StoredEntry> entries, Map<UUID, byte[]> secrets, byte[] keyring,
                Set<KeyId> keyringIds, List<Slot> slots, Map<String, SlotMeta> metas, byte[] stateRecord, VaultState state) {
@@ -1245,7 +1245,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         this.state = loaded.state();
         this.tombstoneRecords.putAll(loaded.tombstones());
         this.attachmentRecords.putAll(loaded.attachments());
-        this.attachmentChunks.putAll(loaded.attachmentChunks());
+        this.attachmentHeaders.putAll(loaded.attachmentHeaders());
         this.manifestRecord = loaded.manifestRecord();
     }
 
@@ -1374,7 +1374,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         if (!referenced.equals(secrets.keySet())) {
             throw new VaultCorruptedException("The vault contains secrets that belong to no entry");
         }
-        Map<String, Integer> chunksOf = new HashMap<>();
+        Map<String, AttachmentHeader> chunksOf = new HashMap<>();
         long total = 0;
         for (StoredEntry entry : loaded.values()) {
             for (UUID attachment : entry.v2().attachments()) {
@@ -1391,7 +1391,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 } catch (IllegalArgumentException e) {
                     throw new VaultCorruptedException("An attachment header cannot be read: " + e.getMessage(), e);
                 }
-                chunksOf.put(id, header.chunks());
+                chunksOf.put(id, header);
                 total += header.size();
             }
         }
@@ -1402,14 +1402,15 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         for (String id : snapshot.chunkIds()) {
             java.util.regex.Matcher m = AttachmentHeader.CHUNK_ID.matcher(id);
             m.matches();
-            Integer count = chunksOf.get(m.group(1));
+            AttachmentHeader of = chunksOf.get(m.group(1));
+            Integer count = of == null ? null : of.chunks();
             int n = Integer.parseInt(m.group(2), 16);
             if (count == null || n >= count || !chunks.computeIfAbsent(m.group(1), key -> new HashSet<>()).add(n)) {
                 throw new VaultCorruptedException("Chunk " + id + " belongs to no attachment");
             }
         }
-        for (Map.Entry<String, Integer> header : chunksOf.entrySet()) {
-            if (chunks.getOrDefault(header.getKey(), Set.of()).size() != header.getValue()) {
+        for (Map.Entry<String, AttachmentHeader> header : chunksOf.entrySet()) {
+            if (chunks.getOrDefault(header.getKey(), Set.of()).size() != header.getValue().chunks()) {
                 throw new VaultCorruptedException("Attachment " + header.getKey() + " lacks a chunk");
             }
         }
@@ -2977,6 +2978,146 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 : "";
     }
 
+    // ------------------------------------------------------------------ attachments (format 7, section 14)
+
+    @Override
+    public synchronized List<AttachmentInfo> attachments(UUID id) {
+        requireUnlocked();
+        StoredEntry entry = existing(id);
+        if (entry.v2() == null) {
+            return List.of();
+        }
+        List<AttachmentInfo> list = new ArrayList<>(entry.v2().attachments().size());
+        for (UUID attachment : entry.v2().attachments()) {
+            String key = attachment.toString();
+            list.add(AttachmentInfo.of(key, attachmentHeaders.get(key)));
+        }
+        return List.copyOf(list);
+    }
+
+    @Override
+    public synchronized AttachmentInfo attach(UUID id, String name, byte[] content) {
+        requireUnlocked();
+        requireWritable();
+        Objects.requireNonNull(content, "content");
+        StoredEntry old = attachable(id);
+        String written = AttachmentHeader.writerName(name);
+        if (content.length > AttachmentHeader.MAX_SIZE) {
+            throw new IllegalArgumentException("A file may have at most 1 MiB (" + AttachmentHeader.MAX_SIZE
+                    + " bytes); this one has " + content.length + " bytes");
+        }
+        List<UUID> current = old.v2().attachments();
+        if (current.size() >= EntryV2Codec.MAX_ATTACHMENTS) {
+            throw new IllegalArgumentException("An entry may have at most " + EntryV2Codec.MAX_ATTACHMENTS + " attachments");
+        }
+        for (UUID attachment : current) {
+            if (attachmentHeaders.get(attachment.toString()).name().equals(written)) {
+                throw new IllegalArgumentException("The entry has an attachment named \"" + written + "\" already");
+            }
+        }
+        long total = 0;
+        for (AttachmentHeader header : attachmentHeaders.values()) { // trashed entries included (13.1)
+            total += header.size();
+        }
+        if (total + content.length > AttachmentHeader.MAX_VAULT_SIZE) {
+            throw new IllegalArgumentException("The attachments of a vault may have at most 32 MiB together, those in"
+                    + " the trash included; " + (AttachmentHeader.MAX_VAULT_SIZE - total) + " bytes are left");
+        }
+        HeapCheck.require(content.length);
+        Change change = new Change();
+        String attachmentId = change.insertAttachment(id, written, content);
+        List<UUID> attachments = new ArrayList<>(current);
+        attachments.add(UUID.fromString(attachmentId));
+        commitEntry(change, old, withAttachments(old.v2(), attachments));
+        return AttachmentInfo.of(attachmentId, attachmentHeaders.get(attachmentId));
+    }
+
+    @Override
+    public synchronized byte[] attachment(UUID id, UUID attachmentId) {
+        requireUnlocked();
+        StoredEntry entry = existing(id);
+        String key = attachmentOf(entry, attachmentId);
+        AttachmentHeader header = attachmentHeaders.get(key);
+        HeapCheck.require(header.size());
+        byte[] content = new byte[(int) header.size()];
+        boolean verified = false;
+        try {
+            int[] filled = {0};
+            repository.readChunks(key, header.chunks(), (n, record) -> {
+                // every chunk but the last has 16 000 bytes, the last 1 to 16 000; together size (14.4 step 1)
+                int expected = n < header.chunks() - 1 ? AttachmentHeader.CHUNK_SIZE
+                        : (int) (header.size() - (long) AttachmentHeader.CHUNK_SIZE * n);
+                if (record.length != RecordCipher.OVERHEAD + expected || filled[0] != n * AttachmentHeader.CHUNK_SIZE) {
+                    throw new VaultCorruptedException("Chunk " + n + " has the wrong length", null);
+                }
+                try {
+                    filled[0] += RecordCipher.openInto(recordKey, AttachmentHeader.chunkAad(key, n, header.chunks()),
+                            record, content, filled[0]);
+                } catch (InvalidRecordException e) {
+                    throw new VaultCorruptedException("Chunk " + n + " was modified or is damaged", e);
+                }
+            });
+            if (filled[0] != content.length) {
+                throw new VaultCorruptedException("The chunks do not add up to the size", null);
+            }
+            // 14.4 step 2: the SHA-512 of the plaintext against the digest, in constant time
+            byte[] digest = Manifest.sha512(content);
+            if (!java.security.MessageDigest.isEqual(digest, java.util.HexFormat.of().parseHex(header.digest()))) {
+                throw new VaultCorruptedException("The content does not match its digest", null);
+            }
+            verified = true;
+            return content;
+        } catch (VaultCorruptedException e) {
+            throw new AttachmentDamagedException(header.name(), e);
+        } finally {
+            if (!verified) {
+                wipe(content);
+            }
+        }
+    }
+
+    @Override
+    public synchronized void detach(UUID id, UUID attachmentId) {
+        requireUnlocked();
+        requireWritable();
+        StoredEntry old = attachable(id);
+        String key = attachmentOf(old, attachmentId);
+        Change change = new Change();
+        change.deleteAttachment(key); // header and chunks in the same transaction (section 19)
+        List<UUID> attachments = new ArrayList<>(old.v2().attachments());
+        attachments.remove(attachmentId);
+        commitEntry(change, old, withAttachments(old.v2(), attachments));
+    }
+
+    /** An entry whose attachments this version may change: format 7, not read-only, not in the trash. */
+    private StoredEntry attachable(UUID id) {
+        StoredEntry entry = trashable(id);
+        if (entry.v2() == null) {
+            throw new IllegalStateException("Attachments need vault format 7");
+        }
+        if (inTrash(entry)) {
+            throw new IllegalStateException("The entry \"" + entry.entry().draft().site() + "\" is in the trash: restore"
+                    + " it to change it.");
+        }
+        return entry;
+    }
+
+    /** The id of an attachment of the entry. */
+    private static String attachmentOf(StoredEntry entry, UUID attachmentId) {
+        Objects.requireNonNull(attachmentId, "attachmentId");
+        if (entry.v2() == null || !entry.v2().attachments().contains(attachmentId)) {
+            throw new NoSuchElementException("The entry has no such attachment");
+        }
+        return attachmentId.toString();
+    }
+
+    /** {@code old} with other attachments; everything else kept. */
+    private static EntryV2 withAttachments(EntryV2 old, List<UUID> attachments) {
+        return new EntryV2(old.kind(), old.title(), old.username(), old.urls(), old.token(), old.secret(), old.history(),
+                old.notes(), old.fields(), attachments, old.tags(), old.favorite(), old.expires(), old.reprompt(),
+                old.trashed(), old.rev(), old.created(), old.updated(), old.ext(), old.crit());
+    }
+
     /**
      * Writes a changed entry: 9.8 for {@code rev} and {@code updated}, the reader and writer rules, one
      * transaction with the secrets the change inserted and deleted. An unchanged entry is not written.
@@ -3191,7 +3332,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         private final Set<UUID> removedSecrets = new HashSet<>();
         private final Map<String, byte[]> putTombstones = new HashMap<>();
         private final Map<String, byte[]> putAttachments = new HashMap<>();
-        private final Map<String, Integer> putAttachmentChunks = new HashMap<>();
+        private final Map<String, AttachmentHeader> putAttachmentHeaders = new HashMap<>();
         private final Set<String> removedAttachments = new HashSet<>();
         private byte[] newKeyring;
         private Set<KeyId> newKeyringIds;
@@ -3296,7 +3437,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
 
         /** An attachment header with its chunks. */
         private void deleteAttachment(String id) {
-            int chunks = attachmentChunks.get(id);
+            int chunks = attachmentHeaders.get(id).chunks();
             for (int n = 0; n < chunks; n++) {
                 String chunk = AttachmentHeader.chunkId(id, n);
                 write.deletedChunks.add(chunk);
@@ -3312,11 +3453,11 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             String id = UUID.randomUUID().toString();
             int chunks = AttachmentHeader.chunksFor(content.length);
             for (int n = 0; n < chunks; n++) {
-                byte[] piece = Arrays.copyOfRange(content, n * AttachmentHeader.CHUNK_SIZE,
-                        Math.min(content.length, (n + 1) * AttachmentHeader.CHUNK_SIZE));
+                int from = n * AttachmentHeader.CHUNK_SIZE; // sealed in place: no plaintext copy per chunk
+                int length = Math.min(content.length - from, AttachmentHeader.CHUNK_SIZE);
                 String chunk = AttachmentHeader.chunkId(id, n);
-                write.insertedChunks.put(chunk, RecordCipher.seal(recordKey, AttachmentHeader.chunkAad(id, n, chunks), piece,
-                        random));
+                write.insertedChunks.put(chunk, RecordCipher.seal(recordKey, AttachmentHeader.chunkAad(id, n, chunks),
+                        content, from, length, random));
                 next = next.withChunk(chunk);
             }
             AttachmentHeader header = new AttachmentHeader(name, content.length, chunks,
@@ -3325,7 +3466,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             write.insertedAttachments.put(id, record);
             next = next.withAttachment(id, record);
             putAttachments.put(id, record);
-            putAttachmentChunks.put(id, chunks);
+            putAttachmentHeaders.put(id, header);
             return id;
         }
 
@@ -3502,10 +3643,10 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             tombstoneRecords.putAll(putTombstones);
             for (String id : removedAttachments) {
                 attachmentRecords.remove(id);
-                attachmentChunks.remove(id);
+                attachmentHeaders.remove(id);
             }
             attachmentRecords.putAll(putAttachments);
-            attachmentChunks.putAll(putAttachmentChunks);
+            attachmentHeaders.putAll(putAttachmentHeaders);
             manifest = committed;
             manifestRecord = write.manifest;
         }

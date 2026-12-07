@@ -591,6 +591,52 @@ final class VaultRepository {
         }
     }
 
+    /** Receives the chunk records of one attachment in order (see {@link #readChunks}). */
+    @FunctionalInterface
+    interface ChunkSink {
+        void accept(int n, byte[] record);
+    }
+
+    /**
+     * Format 7, download (docs/vault-format-7.md, 14.4 step 1): reads the chunk records {@code 0 … chunks − 1}
+     * of an attachment in order, in one read transaction; before each record is fetched, SQL checks that
+     * it is a BLOB of 97 to 16 097 bytes. The records go to {@code sink} one at a time.
+     *
+     * @throws VaultCorruptedException if a chunk is missing or out of bounds
+     */
+    void readChunks(String attachmentId, int chunks, ChunkSink sink) {
+        try (Connection connection = connect()) {
+            connection.setAutoCommit(false);
+            try (PreparedStatement bounds = connection.prepareStatement(
+                         "SELECT " + badRecord("record", MAX_CHUNK_RECORD) + " FROM chunks WHERE id = ?");
+                 PreparedStatement fetch = connection.prepareStatement("SELECT record FROM chunks WHERE id = ?")) {
+                for (int n = 0; n < chunks; n++) {
+                    String id = AttachmentHeader.chunkId(attachmentId, n);
+                    bounds.setString(1, id);
+                    try (ResultSet row = bounds.executeQuery()) {
+                        if (!row.next()) {
+                            throw new VaultCorruptedException("Chunk " + id + " is missing", null);
+                        }
+                        if (row.getLong(1) != 0) {
+                            throw new VaultCorruptedException("Chunk " + id + " is out of bounds", null);
+                        }
+                    }
+                    fetch.setString(1, id);
+                    try (ResultSet row = fetch.executeQuery()) {
+                        if (!row.next()) {
+                            throw new VaultCorruptedException("Chunk " + id + " is missing", null);
+                        }
+                        sink.accept(n, row.getBytes(1));
+                    }
+                }
+            } finally {
+                connection.rollback(); // read-only
+            }
+        } catch (SQLException e) {
+            throw new VaultStorageException("Cannot read an attachment of " + file, e);
+        }
+    }
+
     /** A record column: a BLOB of 97 to {@code max} bytes; the SQL is true if the row breaks it. */
     private static String badRecord(String column, int max) {
         return "(typeof(" + column + ") != 'blob' OR length(" + column + ") < " + RECORD_OVERHEAD + " OR length("

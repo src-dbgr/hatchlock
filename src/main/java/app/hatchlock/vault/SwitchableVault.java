@@ -406,6 +406,26 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     }
 
     @Override
+    public synchronized List<AttachmentInfo> attachments(UUID id) {
+        return current.attachments(id);
+    }
+
+    @Override
+    public synchronized AttachmentInfo attach(UUID id, String name, byte[] content) {
+        return current.attach(id, name, content);
+    }
+
+    @Override
+    public synchronized byte[] attachment(UUID id, UUID attachmentId) {
+        return current.attachment(id, attachmentId);
+    }
+
+    @Override
+    public synchronized void detach(UUID id, UUID attachmentId) {
+        current.detach(id, attachmentId);
+    }
+
+    @Override
     public synchronized Entry moveToTrash(UUID id) {
         return current.moveToTrash(id);
     }

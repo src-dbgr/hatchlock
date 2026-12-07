@@ -93,6 +93,60 @@ record AttachmentHeader(String name, long size, int chunks, String digest, Insta
         return new AttachmentHeader(name, size, chunks, digest, created, Format7Json.ext(json.get("ext")));
     }
 
+    /**
+     * The name a writer writes (14.2): {@code name} trimmed (section 1), then the reader rules, valid
+     * UTF-16 and no character of category Cf (format characters, bidirectional overrides included).
+     *
+     * @throws IllegalArgumentException with a message for the user if a rule is broken
+     */
+    static String writerName(String name) {
+        String trimmed = name == null ? "" : name.strip();
+        if (trimmed.isEmpty()) {
+            throw new IllegalArgumentException("An attachment needs a name");
+        }
+        if (trimmed.length() > MAX_NAME) {
+            throw new IllegalArgumentException("The name of an attachment may have at most " + MAX_NAME + " characters");
+        }
+        if (trimmed.equals(".") || trimmed.equals("..")) {
+            throw new IllegalArgumentException("An attachment cannot be named \".\" or \"..\"");
+        }
+        for (int i = 0; i < trimmed.length(); ) {
+            int c = trimmed.codePointAt(i);
+            if (Character.isSurrogate((char) c) && Character.charCount(c) == 1) {
+                throw new IllegalArgumentException("The name of an attachment contains an invalid character");
+            }
+            if (Character.getType(c) == Character.CONTROL || Character.getType(c) == Character.FORMAT) {
+                throw new IllegalArgumentException("The name of an attachment may not contain control or format"
+                        + " characters");
+            }
+            if (c < 0x80 && "/\\:\"*?<>|".indexOf(c) >= 0) {
+                throw new IllegalArgumentException("The name of an attachment may not contain any of / \\ : \" * ? < > |");
+            }
+            i += Character.charCount(c);
+        }
+        requireValidName(trimmed);
+        return trimmed;
+    }
+
+    /**
+     * The name a reader offers for saving (14.2): every control character and every character of
+     * category Cf replaced by {@code _}.
+     */
+    static String saveName(String name) {
+        StringBuilder safe = new StringBuilder(name.length());
+        for (int i = 0; i < name.length(); ) {
+            int c = name.codePointAt(i);
+            int type = Character.getType(c);
+            if (type == Character.CONTROL || type == Character.FORMAT) {
+                safe.append('_');
+            } else {
+                safe.appendCodePoint(c);
+            }
+            i += Character.charCount(c);
+        }
+        return safe.toString();
+    }
+
     /** Reader rules of the name: 1 to 255 code units, not {@code .} or {@code ..}, no Cc, none of {@code / \ : " * ? < > |}. */
     static void requireValidName(String name) {
         if (name.isEmpty() || name.length() > MAX_NAME || name.equals(".") || name.equals("..")) {

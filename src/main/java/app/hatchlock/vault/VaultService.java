@@ -540,4 +540,48 @@ public interface VaultService {
     default CardNumberHintChange setCardNumberHint(boolean enabled) {
         throw new UnsupportedOperationException("This vault has no card number hint");
     }
+
+    // ---- attachments of format 7 (docs/vault-format-7.md, section 14) ----
+
+    /**
+     * The attachments of an entry (also in the trash), in their order: the data of their headers, never
+     * their content.
+     *
+     * @throws java.util.NoSuchElementException if there is no such entry
+     */
+    default List<AttachmentInfo> attachments(UUID id) {
+        return List.of();
+    }
+
+    /**
+     * Adds a file to an entry, in one transaction: a header, the chunks and the reference ({@code rev + 1}).
+     * The name is trimmed; the limits of the format apply: 1 MiB per file, 10 files per entry, 32 MiB per
+     * vault with the trash. The caller keeps and wipes {@code content}.
+     *
+     * @throws IllegalArgumentException if a limit or a rule of the name refuses it (the message says which)
+     * @throws HeapCheck.Refused         if the app has too little memory for the file right now
+     * @throws EntryReadOnlyException    if the entry was written by a newer version (section 12, rule 3)
+     * @throws IllegalStateException     if it is in the trash
+     * @throws VaultReadOnlyException    if the vault is read-only
+     */
+    default AttachmentInfo attach(UUID id, String name, byte[] content) {
+        throw new UnsupportedOperationException("This vault has no attachments");
+    }
+
+    /**
+     * The content of an attachment, handed out only after every chunk opened with its associated data,
+     * the lengths add up to its size and the SHA-512 matches its digest (14.4). The caller wipes it.
+     *
+     * @throws java.util.NoSuchElementException if the entry has no such attachment
+     * @throws AttachmentDamagedException        if a check fails; nothing is handed out
+     * @throws HeapCheck.Refused                 if the app has too little memory for the file right now
+     */
+    default byte[] attachment(UUID id, UUID attachmentId) {
+        throw new UnsupportedOperationException("This vault has no attachments");
+    }
+
+    /** Removes an attachment: its header and chunks go in the same transaction as the reference ({@code rev + 1}). */
+    default void detach(UUID id, UUID attachmentId) {
+        throw new UnsupportedOperationException("This vault has no attachments");
+    }
 }
