@@ -2548,8 +2548,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     public synchronized void delete(UUID id) {
         requireUnlocked();
         requireWritable();
-        StoredEntry existing = existing(id);
-        StoredEntry old = inTrash(existing) ? trashable(id) : changeable(id); // delete for good
+        StoredEntry old = trashable(id); // delete for good: any entry this version may write, of every kind
         Change change = new Change();
         change.deleteEntry(old);
         change.commit();
