@@ -300,4 +300,44 @@ class FieldsApiTest {
         assertTrue(read(on).get("cardNumberHint").asBoolean());
         assertEquals(400, json("PUT", "/api/settings/card-number-hint", "{}").statusCode());
     }
+
+    @Test
+    void theListCarriesTheDetailsWithoutAHiddenValue() throws Exception {
+        createCard();
+        JsonNode listed = read(get("/api/entries")).get(0);
+        JsonNode details = listed.get("details");
+        assertEquals("card", details.get("kind").asText());
+        assertEquals("bank", details.get("tags").get(0).asText());
+        assertTrue(details.get("favorite").asBoolean());
+        assertEquals("2029-03", details.get("expires").asText());
+        assertEquals("4242", field(details, "Number").get("hint").asText());
+        assertTrue(field(details, "Number").get("value").isNull());
+        assertEquals("Jane", field(details, "Holder").get("value").asText());
+    }
+
+    @Test
+    void anEntryMovesToTheTrashIsListedThereAndComesBackOrIsDeletedForGood() throws Exception {
+        String id = createCard().get("id").asText();
+        HttpResponse<String> trashed = send("POST", "/api/entries/" + id + "/trash", null, null);
+        assertEquals(200, trashed.statusCode(), trashed.body());
+        assertFalse(read(trashed).get("details").get("trashed").isNull());
+        assertEquals(0, read(get("/api/entries")).size());
+        JsonNode trash = read(get("/api/trash"));
+        assertEquals(1, trash.size());
+        assertEquals(id, trash.get(0).get("id").asText());
+        assertEquals(409, send("POST", "/api/entries/" + id + "/trash", null, null).statusCode(), "in the trash already");
+
+        HttpResponse<String> restored = send("POST", "/api/entries/" + id + "/restore", null, null);
+        assertEquals(200, restored.statusCode(), restored.body());
+        assertTrue(read(restored).get("details").get("trashed").isNull());
+        assertEquals(1, read(get("/api/entries")).size());
+        assertEquals(0, read(get("/api/trash")).size());
+        assertEquals(409, send("POST", "/api/entries/" + id + "/restore", null, null).statusCode(), "not in the trash");
+
+        assertEquals(200, send("POST", "/api/entries/" + id + "/trash", null, null).statusCode());
+        assertEquals(204, send("DELETE", "/api/entries/" + id, null, null).statusCode());
+        assertEquals(0, read(get("/api/trash")).size());
+        assertEquals(404, send("POST", "/api/entries/" + id + "/restore", null, null).statusCode());
+        assertEquals(405, send("GET", "/api/entries/" + id + "/trash", null, null).statusCode());
+    }
 }

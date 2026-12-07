@@ -203,7 +203,11 @@ Responses that the JDK HTTP server generates by itself, before our code runs
   "updated": "2026-11-30T21:00:00Z",
   "movedNotes": false,                   // true: the update to format 7 moved the notes into a hidden
                                          // field; read them with POST /api/entries/{id}/notes
-  "entryKind": "login"                   // login, note, card, identity, other, or a kind of a later version
+  "entryKind": "login",                  // login, note, card, identity, other, or a kind of a later version
+  "details": { … }                       // EntryDetails (see "Entry kinds and fields"): kind, websites, fields
+                                         // (text and date values and the card number hint, never a hidden
+                                         // value), tags and flags, so that the list is searched and filtered
+                                         // without a request per entry; null for a vault without kinds
 }
 ```
 
@@ -776,6 +780,17 @@ Body: `{ "policy": Policy }` → `200 Entry`. The previous password (token or
 stored password) moves into the history. A `STORED` entry becomes `GENERATED`.
 
 ### `DELETE /api/entries/{id}` → `204`
+Deletes the entry for good, also from the trash (*delete for good*): its passwords, secrets and
+attachments are gone. The frontend asks first; its *Delete* moves an entry to the trash instead.
+
+### Trash (vault format 7)
+A deleted entry stays in the trash for 30 days (docs/concepts/entry-model-2.md 5): it is not listed
+or searched, keeps its secrets and attachments, and the first interactive unlock after 30 days purges
+it.
+- `POST /api/entries/{id}/trash` → `200 Entry` (`details.trashed` set) · `409` in the trash already,
+  read-only, or a vault without a trash.
+- `POST /api/entries/{id}/restore` → `200 Entry` · `409` not in the trash.
+- `GET /api/trash` → `200 [Entry, …]`, the entries in the trash, ordered like `GET /api/entries`.
 
 ### `POST /api/entries/{id}/password` – reveal a password
 Optional query `?history=<n>` (0 = most recent previous password).
