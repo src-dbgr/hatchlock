@@ -6,6 +6,7 @@ import { entryPolicySummary, formatDate, KIND_INFO, KIND_TOOLTIP, safeHttpUrl } 
 import type { EntryField } from "../api/types";
 import { cardHint, detailsOf, fieldLabel, formatDateValue, kindLabel } from "../lib/entryModel";
 import { useReveal } from "../lib/useReveal";
+import { Attachments } from "./Attachments";
 import { KindIcon } from "./KindIcon";
 import { OneTimeCode } from "./OneTimeCode";
 import { useReadOnlyControl, writeTitle } from "./ReadOnly";
@@ -361,6 +362,7 @@ export function EntryCard({ entry, expanded, onToggle, onAction }: EntryCardProp
                 </div>
               ) : null}
             </dl>
+            {entry.details !== null ? <Attachments entryId={entry.id} title={entry.site} writable={!details.readOnly} /> : null}
             <div className="entry-footer">
               <span className="muted small">Created {formatDate(entry.created)}</span>
               <div className="entry-footer-actions">
