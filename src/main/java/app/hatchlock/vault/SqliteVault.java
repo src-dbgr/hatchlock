@@ -2740,6 +2740,412 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         }
     }
 
+    // ------------------------------------------------------------------ kinds and fields (format 7)
+
+    /** Role of the hidden field that holds the body of a secret note (9.6). */
+    static final String NOTE_BODY = "note.body";
+    /** Longest body of a secret note, in bytes of UTF-8 (section 10). */
+    static final int MAX_NOTE_BODY_BYTES = 16_000;
+
+    @Override
+    public synchronized EntryDetails details(UUID id) {
+        requireUnlocked();
+        return EntryDetails.of(existing(id));
+    }
+
+    @Override
+    public synchronized EntryDetails createEntry(EntryContent content, List<FieldDraft> fields) {
+        requireUnlocked();
+        requireWritable();
+        Objects.requireNonNull(content, "content");
+        if (content.kind().equals(EntryV2.LOGIN)) {
+            throw new IllegalArgumentException("A login is created with its password (hatch add, or the login form)");
+        }
+        requireWritableKind(content);
+        UUID id = UUID.randomUUID();
+        Instant now = Instant.now();
+        Change change = new Change();
+        List<EntryV2.Field> written = new ArrayList<>();
+        for (FieldDraft draft : fields) {
+            written.add(change.writeField(id, Objects.requireNonNull(draft, "field"), null));
+        }
+        EntryV2 v2 = new EntryV2(content.kind(), content.title(), content.username(), urls(List.of(), content.urls()),
+                null, null, List.of(), content.notes(), written, List.of(), content.tags(), content.favorite(),
+                content.expires(), false, null, 1, now, now, JsonValue.Obj.EMPTY, List.of());
+        StoredEntry entry = LoginView.view(id, v2);
+        change.insertEntry(entry);
+        change.commit();
+        return EntryDetails.of(entry);
+    }
+
+    @Override
+    public synchronized EntryDetails editEntry(UUID id, EntryContent content) {
+        requireUnlocked();
+        requireWritable();
+        Objects.requireNonNull(content, "content");
+        StoredEntry old = fieldEditable(id);
+        requireWritableKind(content);
+        EntryV2 b = old.v2();
+        EntryV2 next = new EntryV2(content.kind(), content.title(), content.username(), urls(b.urls(), content.urls()),
+                b.token(), b.secret(), b.history(), content.notes(), b.fields(), b.attachments(), content.tags(),
+                content.favorite(), content.expires(), b.reprompt(), b.trashed(), b.rev(), b.created(), b.updated(),
+                b.ext(), b.crit());
+        return commitEntry(new Change(), old, next);
+    }
+
+    @Override
+    public synchronized EntryDetails addField(UUID id, FieldDraft field) {
+        requireUnlocked();
+        requireWritable();
+        Objects.requireNonNull(field, "field");
+        StoredEntry old = fieldEditable(id);
+        Change change = new Change();
+        List<EntryV2.Field> fields = new ArrayList<>(old.v2().fields());
+        fields.add(change.writeField(id, field, null));
+        return commitEntry(change, old, withFields(old.v2(), fields));
+    }
+
+    @Override
+    public synchronized EntryDetails updateField(UUID id, UUID fieldId, FieldDraft field) {
+        requireUnlocked();
+        requireWritable();
+        Objects.requireNonNull(field, "field");
+        StoredEntry old = fieldEditable(id);
+        List<EntryV2.Field> fields = new ArrayList<>(old.v2().fields());
+        int index = indexOfField(old.v2(), fieldId);
+        EntryV2.Field previous = fields.get(index);
+        requireKnownField(previous);
+        Change change = new Change();
+        fields.set(index, change.writeField(id, field, previous));
+        return commitEntry(change, old, withFields(old.v2(), fields));
+    }
+
+    @Override
+    public synchronized EntryDetails removeField(UUID id, UUID fieldId) {
+        requireUnlocked();
+        requireWritable();
+        StoredEntry old = fieldEditable(id);
+        List<EntryV2.Field> fields = new ArrayList<>(old.v2().fields());
+        EntryV2.Field removed = fields.remove(indexOfField(old.v2(), fieldId));
+        requireKnownField(removed);
+        Change change = new Change();
+        if (removed.secret() != null) {
+            change.deleteSecret(removed.secret()); // no orphan: in the same transaction (section 19)
+        }
+        return commitEntry(change, old, withFields(old.v2(), fields));
+    }
+
+    @Override
+    public synchronized EntryDetails reorderFields(UUID id, List<UUID> order) {
+        requireUnlocked();
+        requireWritable();
+        StoredEntry old = fieldEditable(id);
+        List<EntryV2.Field> current = old.v2().fields();
+        if (order.size() != current.size() || new HashSet<>(order).size() != order.size()) {
+            throw new IllegalArgumentException("The new order must name every field of the entry once");
+        }
+        List<EntryV2.Field> fields = new ArrayList<>();
+        for (UUID fieldId : order) {
+            fields.add(current.get(indexOfField(old.v2(), fieldId)));
+        }
+        return commitEntry(new Change(), old, withFields(old.v2(), fields));
+    }
+
+    @Override
+    public synchronized Password fieldValue(UUID id, UUID fieldId) {
+        requireUnlocked();
+        StoredEntry entry = existing(id);
+        EntryV2.Field field = entry.v2() == null ? null : entry.v2().fields().get(indexOfField(entry.v2(), fieldId));
+        if (field == null) {
+            throw new NoSuchElementException("The entry has no such field");
+        }
+        if (field.kind().equals(EntryV2.Field.HIDDEN)) {
+            return new Password(openHidden(id, field));
+        }
+        if (field.kind().equals(EntryV2.Field.TOTP)) {
+            byte[] uri = openTotp(id, field);
+            try {
+                return new Password(Utf8.decode(uri));
+            } catch (Utf8.InvalidUtf8Exception e) {
+                throw new IllegalStateException("The one-time code \"" + field.label() + "\" is not valid text", e);
+            } finally {
+                wipe(uri);
+            }
+        }
+        throw new IllegalArgumentException("The field \"" + field.label() + "\" is not hidden: its value is shown with"
+                + " the entry");
+    }
+
+    @Override
+    public synchronized app.hatchlock.otp.Totp.Code oneTimeCode(UUID id, UUID fieldId, Instant at) {
+        requireUnlocked();
+        Objects.requireNonNull(at, "at");
+        StoredEntry entry = existing(id);
+        if (entry.v2() == null) {
+            throw new NoSuchElementException("The entry has no such field");
+        }
+        EntryV2.Field field = entry.v2().fields().get(indexOfField(entry.v2(), fieldId));
+        if (!field.kind().equals(EntryV2.Field.TOTP)) {
+            throw new IllegalArgumentException("The field \"" + field.label() + "\" is not a one-time code");
+        }
+        byte[] uri = openTotp(id, field);
+        try (app.hatchlock.otp.OtpUri.Parameters parameters = app.hatchlock.otp.OtpUri.read(uri)) {
+            return app.hatchlock.otp.Totp.at(parameters, at.getEpochSecond());
+        } catch (app.hatchlock.otp.InvalidOtpException e) {
+            // the reader rules of 11.1: an error for this field, never for the vault
+            throw new IllegalStateException("The one-time code \"" + field.label() + "\" cannot be computed: "
+                    + e.getMessage(), e);
+        } finally {
+            wipe(uri);
+        }
+    }
+
+    @Override
+    public synchronized boolean cardNumberHint() {
+        requireUnlocked();
+        return state == null || state.cardNumberHint();
+    }
+
+    @Override
+    public synchronized CardNumberHintChange setCardNumberHint(boolean enabled) {
+        requireUnlocked();
+        requireWritable();
+        Change change = new Change();
+        change.setState(state.withCardNumberHint(enabled));
+        List<String> skipped = new ArrayList<>();
+        int changed = 0;
+        Instant now = Instant.now();
+        List<StoredEntry> all = new ArrayList<>(entries.values());
+        all.sort(Comparator.comparing(StoredEntry::entry, ORDER));
+        for (StoredEntry entry : all) {
+            EntryV2 v2 = entry.v2();
+            if (v2 == null || v2.fields().stream().noneMatch(field -> hintMayChange(field, enabled))) {
+                continue;
+            }
+            String title = entry.entry().draft().site();
+            if (v2.readOnly()) {
+                skipped.add(title); // section 12, rule 3
+                continue;
+            }
+            try {
+                List<EntryV2.Field> fields = new ArrayList<>(v2.fields());
+                boolean differs = false;
+                for (int i = 0; i < fields.size(); i++) {
+                    EntryV2.Field field = fields.get(i);
+                    if (!hintMayChange(field, enabled)) {
+                        continue;
+                    }
+                    String hint = "";
+                    if (enabled) {
+                        char[] value = openHidden(entry.id(), field); // a damaged secret skips the entry
+                        try {
+                            hint = EntryV2Codec.cardNumberHint(java.nio.CharBuffer.wrap(value));
+                        } finally {
+                            Arrays.fill(value, '\0');
+                        }
+                    }
+                    if (!hint.equals(field.hint())) {
+                        fields.set(i, new EntryV2.Field(field.id(), field.kind(), field.label(), field.role(), null,
+                                field.secret(), null, hint, field.ext(), field.crit()));
+                        differs = true;
+                    }
+                }
+                if (differs) {
+                    EntryV2 next = LoginView.revised(v2, withFields(v2, fields), now); // refused at the largest rev
+                    change.updateEntry(LoginView.view(entry.id(), next)); // refused by the byte limit
+                    changed++;
+                }
+            } catch (IllegalArgumentException | VaultCorruptedException e) {
+                skipped.add(title);
+            }
+        }
+        change.commit();
+        return new CardNumberHintChange(enabled, changed, skipped);
+    }
+
+    /** Whether turning the hint on or off may change this field: a card number (on), any non-empty hint (off). */
+    private static boolean hintMayChange(EntryV2.Field field, boolean enabled) {
+        if (!field.kind().equals(EntryV2.Field.HIDDEN)) {
+            return false;
+        }
+        return enabled ? field.role().equals(EntryV2Codec.CARD_NUMBER) : !field.hint().isEmpty();
+    }
+
+    /** The hint a writer writes for a hidden value with this role (9.3.1). */
+    private String hintFor(String role, char[] value) {
+        boolean enabled = state == null || state.cardNumberHint();
+        return enabled && role.equals(EntryV2Codec.CARD_NUMBER) ? EntryV2Codec.cardNumberHint(java.nio.CharBuffer.wrap(value))
+                : "";
+    }
+
+    /**
+     * Writes a changed entry: 9.8 for {@code rev} and {@code updated}, the reader and writer rules, one
+     * transaction with the secrets the change inserted and deleted. An unchanged entry is not written.
+     */
+    private EntryDetails commitEntry(Change change, StoredEntry old, EntryV2 next) {
+        EntryV2 revised = LoginView.revised(old.v2(), next, Instant.now());
+        if (revised == old.v2() && change.isEmpty()) {
+            return EntryDetails.of(old);
+        }
+        StoredEntry updated = LoginView.view(old.id(), revised);
+        change.updateEntry(updated);
+        change.commit();
+        return EntryDetails.of(updated);
+    }
+
+    /**
+     * An entry whose content this version may change through the API of kinds and fields: of format 7,
+     * not read-only (section 12, rule 3) and not in the trash. Logins included.
+     */
+    private StoredEntry fieldEditable(UUID id) {
+        StoredEntry entry = trashable(id);
+        if (entry.v2() == null) {
+            throw new IllegalStateException("Fields need vault format 7");
+        }
+        if (inTrash(entry)) {
+            throw new IllegalStateException("The entry \"" + entry.entry().draft().site() + "\" is in the trash: restore"
+                    + " it to change it.");
+        }
+        return entry;
+    }
+
+    /** The kinds a writer writes (9.1); only a login has a username. */
+    private static void requireWritableKind(EntryContent content) {
+        if (!EntryV2.KINDS.contains(content.kind())) {
+            throw new IllegalArgumentException("An entry is a login, note, card, identity or other, not \""
+                    + content.kind() + "\"");
+        }
+        if (!content.kind().equals(EntryV2.LOGIN) && !content.username().isEmpty()) {
+            throw new IllegalArgumentException("Only a login has a username; use a field for it");
+        }
+    }
+
+    private static void requireKnownField(EntryV2.Field field) {
+        if (!field.knownKind()) {
+            throw new EntryReadOnlyException("The field \"" + field.label() + "\" was written by a newer Hatchlock and"
+                    + " cannot be changed or removed here.");
+        }
+    }
+
+    private static int indexOfField(EntryV2 entry, UUID fieldId) {
+        Objects.requireNonNull(fieldId, "fieldId");
+        List<EntryV2.Field> fields = entry.fields();
+        for (int i = 0; i < fields.size(); i++) {
+            if (fields.get(i).id().equals(fieldId)) {
+                return i;
+            }
+        }
+        throw new NoSuchElementException("The entry has no such field");
+    }
+
+    /** {@code old} with other fields; everything else kept. */
+    private static EntryV2 withFields(EntryV2 old, List<EntryV2.Field> fields) {
+        return new EntryV2(old.kind(), old.title(), old.username(), old.urls(), old.token(), old.secret(), old.history(),
+                old.notes(), fields, old.attachments(), old.tags(), old.favorite(), old.expires(), old.reprompt(),
+                old.trashed(), old.rev(), old.created(), old.updated(), old.ext(), old.crit());
+    }
+
+    /**
+     * The websites a user wants, in their order: a URL that was there keeps its URL object (with
+     * {@code ext} and {@code crit}); each old object is used at most once.
+     */
+    private static List<EntryV2.Url> urls(List<EntryV2.Url> old, List<String> wanted) {
+        List<EntryV2.Url> available = new ArrayList<>(old);
+        List<EntryV2.Url> urls = new ArrayList<>();
+        for (String url : wanted) {
+            EntryV2.Url kept = null;
+            for (EntryV2.Url candidate : available) {
+                if (candidate.url().equals(url)) {
+                    kept = candidate;
+                    break;
+                }
+            }
+            if (kept != null) {
+                available.remove(kept);
+                urls.add(kept);
+            } else {
+                urls.add(new EntryV2.Url(url));
+            }
+        }
+        return urls;
+    }
+
+    /**
+     * Opens the secret of a hidden field and checks the length rule of section 10: 1 to 4 096 code units,
+     * or 1 to 16 000 bytes for the body of a secret note; valid UTF-8 either way.
+     *
+     * @return an owned array the caller wipes
+     */
+    private char[] openHidden(UUID entryId, EntryV2.Field field) {
+        String what = "The field \"" + field.label() + "\" of entry " + entryId;
+        byte[] utf8 = openSecretBytes(entryId, field.secret(), what);
+        try {
+            boolean noteBody = field.role().equals(NOTE_BODY);
+            if (noteBody && (utf8.length < 1 || utf8.length > MAX_NOTE_BODY_BYTES)) {
+                throw new VaultCorruptedException(what + " has an invalid length");
+            }
+            char[] chars = Utf8.decode(utf8);
+            if (!noteBody && (chars.length < 1 || chars.length > MAX_STORED_PASSWORD_LENGTH)) {
+                Arrays.fill(chars, '\0');
+                throw new VaultCorruptedException(what + " has an invalid length");
+            }
+            return chars;
+        } catch (Utf8.InvalidUtf8Exception e) {
+            throw new VaultCorruptedException(what + " is not valid UTF-8", e);
+        } finally {
+            wipe(utf8);
+        }
+    }
+
+    /** Opens the secret of a TOTP field: 1 to 2 048 bytes (section 10). An owned array the caller wipes. */
+    private byte[] openTotp(UUID entryId, EntryV2.Field field) {
+        String what = "The one-time code \"" + field.label() + "\" of entry " + entryId;
+        byte[] uri = openSecretBytes(entryId, field.secret(), what);
+        if (uri.length < 1 || uri.length > app.hatchlock.otp.OtpUri.MAX_LENGTH) {
+            wipe(uri);
+            throw new VaultCorruptedException(what + " has an invalid length");
+        }
+        return uri;
+    }
+
+    private byte[] openSecretBytes(UUID entryId, UUID secretId, String what) {
+        byte[] record = secretId == null ? null : secretRecords.get(secretId);
+        if (record == null) {
+            throw new VaultCorruptedException(what + " is missing");
+        }
+        return openRecord(recordKey, secretAad(entryId, secretId), record, what);
+    }
+
+    /**
+     * A hidden value as section 10 allows it: not empty, valid UTF-16, at most 4 096 code units, or for
+     * the body of a secret note at most 16 000 bytes of UTF-8.
+     */
+    private static void requireValidHiddenValue(char[] value, String role) {
+        if (value.length == 0) {
+            throw new IllegalArgumentException("A hidden value must not be empty");
+        }
+        long bytes = 0;
+        for (int i = 0; i < value.length; i++) {
+            char c = value[i];
+            if (Character.isHighSurrogate(c) && i + 1 < value.length && Character.isLowSurrogate(value[i + 1])) {
+                bytes += 4;
+                i++;
+            } else if (Character.isSurrogate(c)) {
+                throw new IllegalArgumentException("The value contains an invalid character");
+            } else {
+                bytes += c < 0x80 ? 1 : c < 0x800 ? 2 : 3;
+            }
+        }
+        if (role.equals(NOTE_BODY)) {
+            if (bytes > MAX_NOTE_BODY_BYTES) {
+                throw new IllegalArgumentException("A secret note may have at most " + MAX_NOTE_BODY_BYTES + " bytes");
+            }
+        } else if (value.length > MAX_STORED_PASSWORD_LENGTH) {
+            throw new IllegalArgumentException("A hidden value may have at most " + MAX_STORED_PASSWORD_LENGTH
+                    + " characters");
+        }
+    }
+
     // ------------------------------------------------------------------ keyring
 
     /** Keys of imported tokens the entry needs: its current and previous tokens that are not the vault's own. */
@@ -2938,6 +3344,84 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             }
         }
 
+        /** A new secret record of {@code entryId} with these bytes; the caller wipes them. */
+        UUID insertSecretBytes(UUID entryId, byte[] plaintext) {
+            UUID secretId = UUID.randomUUID();
+            byte[] record = RecordCipher.seal(recordKey, secretAad(entryId, secretId), plaintext, random);
+            write.insertedSecrets.put(secretId.toString(), record);
+            next = next.withSecret(secretId.toString(), record);
+            putSecrets.put(secretId, record);
+            return secretId;
+        }
+
+        /**
+         * The field as it is to be written: a new one ({@code previous} null) gets a new id, a changed one
+         * keeps its id, {@code ext} and {@code crit}. A new hidden or TOTP value becomes a new secret record
+         * and the one it replaces is deleted (section 10: secrets are immutable); a null value keeps the
+         * current secret of a field of the same kind. A TOTP value is normalised (11.1), the card number
+         * hint written (9.3.1).
+         */
+        EntryV2.Field writeField(UUID entryId, FieldDraft draft, EntryV2.Field previous) {
+            UUID fieldId = previous == null ? UUID.randomUUID() : previous.id();
+            JsonValue.Obj ext = previous == null ? JsonValue.Obj.EMPTY : previous.ext();
+            List<String> crit = previous == null ? List.of() : previous.crit();
+            UUID oldSecret = previous == null ? null : previous.secret();
+            if (!draft.secretKind()) {
+                if (oldSecret != null) {
+                    deleteSecret(oldSecret);
+                }
+                return new EntryV2.Field(fieldId, draft.kind(), draft.label(), draft.role(), draft.value(), null, null,
+                        null, ext, crit);
+            }
+            boolean hidden = draft.kind().equals(FieldDraft.HIDDEN);
+            UUID secret;
+            String hint = null;
+            if (draft.secret() == null) {
+                if (previous == null || !previous.kind().equals(draft.kind()) || oldSecret == null) {
+                    throw new IllegalArgumentException("A " + draft.kind() + " field needs a value");
+                }
+                secret = oldSecret;
+                if (hidden) {
+                    if (previous.role().equals(draft.role())) {
+                        hint = previous.hint();
+                    } else {
+                        char[] value = openHidden(entryId, previous);
+                        try {
+                            hint = hintFor(draft.role(), value);
+                        } finally {
+                            Arrays.fill(value, '\0');
+                        }
+                    }
+                }
+            } else if (hidden) {
+                requireValidHiddenValue(draft.secret(), draft.role());
+                secret = insertSecret(entryId, draft.secret());
+                hint = hintFor(draft.role(), draft.secret());
+            } else {
+                requireValidHiddenValue(draft.secret(), ""); // valid UTF-16; the URI rules follow
+                byte[] utf8 = Utf8.encode(draft.secret());
+                byte[] uri = null;
+                try {
+                    uri = app.hatchlock.otp.OtpUri.normalise(utf8);
+                    secret = insertSecretBytes(entryId, uri);
+                } finally {
+                    wipe(utf8);
+                    wipe(uri);
+                }
+            }
+            if (oldSecret != null && !oldSecret.equals(secret)) {
+                deleteSecret(oldSecret);
+            }
+            return new EntryV2.Field(fieldId, draft.kind(), draft.label(), draft.role(), null, secret, null, hint, ext,
+                    crit);
+        }
+
+        /** Whether nothing has been changed yet. */
+        boolean isEmpty() {
+            return write.insertedSecrets.isEmpty() && write.deletedSecrets.isEmpty() && putEntries.isEmpty()
+                    && removedEntries.isEmpty() && newState == null;
+        }
+
         void deleteSecret(UUID secretId) {
             write.deletedSecrets.add(secretId.toString());
             next = next.withoutSecret(secretId.toString());
@@ -3089,7 +3573,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         EntryV2 v2 = entry.v2();
         if (v2 != null && !v2.kind().equals(EntryV2.LOGIN)) {
             throw new EntryReadOnlyException("The entry \"" + entry.entry().draft().site() + "\" is of the kind \""
-                    + v2.kind() + "\", which this version of Hatchlock shows but cannot change yet.");
+                    + v2.kind() + "\", not a login: its login values and passwords cannot be changed this way.");
         }
         return entry;
     }

@@ -107,7 +107,7 @@ final class LoginView {
      *
      * @throws IllegalArgumentException if {@code rev} is at its maximum
      */
-    private static EntryV2 revised(EntryV2 old, EntryV2 next, Instant now) {
+    static EntryV2 revised(EntryV2 old, EntryV2 next, Instant now) {
         if (java.util.Arrays.equals(EntryV2Codec.encode(old), EntryV2Codec.encode(next))) {
             return old;
         }

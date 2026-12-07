@@ -437,4 +437,107 @@ public interface VaultService {
     default EntryExport exportOf(UUID id) {
         return EntryExport.login();
     }
+
+    // ---- entries of format 7: kinds and fields (docs/vault-format-7.md, sections 9 to 11) ----
+
+    /**
+     * Everything a client shows of an entry (also in the trash): kind, websites, fields with their
+     * labels and card number hints, tags, flags; never a password, hidden value or TOTP key.
+     *
+     * @throws java.util.NoSuchElementException if there is no such entry
+     */
+    default EntryDetails details(UUID id) {
+        throw new UnsupportedOperationException("This vault has no entry kinds");
+    }
+
+    /**
+     * Creates an entry of the kind {@code note}, {@code card}, {@code identity} or {@code other}
+     * with its fields, in one transaction (a login is created with its password: {@link #add},
+     * {@link #addStored}). Hidden and TOTP values become secret records; the card number hint is
+     * written if the vault setting allows it.
+     *
+     * @throws IllegalArgumentException if a rule of the format refuses it (the message says which)
+     * @throws VaultReadOnlyException   if the vault is read-only
+     */
+    default EntryDetails createEntry(EntryContent content, List<FieldDraft> fields) {
+        throw new UnsupportedOperationException("This vault has no entry kinds");
+    }
+
+    /**
+     * Changes kind, title, username, websites, notes, tags, favourite and expiry of an entry; its
+     * fields and passwords stay. The kind changes only among note, card, identity and other.
+     *
+     * @throws EntryReadOnlyException if the entry was written by a newer version (section 12, rule 3)
+     * @throws IllegalStateException  if it is in the trash
+     */
+    default EntryDetails editEntry(UUID id, EntryContent content) {
+        throw new UnsupportedOperationException("This vault has no entry kinds");
+    }
+
+    /** Adds a field at the end of the entry's fields. A hidden or TOTP value becomes a new secret record. */
+    default EntryDetails addField(UUID id, FieldDraft field) {
+        throw new UnsupportedOperationException("This vault has no fields");
+    }
+
+    /**
+     * Changes a field; its id stays. A new hidden or TOTP value is a new secret record and the old one
+     * is deleted in the same transaction (secrets are immutable, section 10); a null value keeps it.
+     *
+     * @throws java.util.NoSuchElementException if the entry has no such field
+     */
+    default EntryDetails updateField(UUID id, UUID fieldId, FieldDraft field) {
+        throw new UnsupportedOperationException("This vault has no fields");
+    }
+
+    /** Removes a field and deletes its secret record in the same transaction. */
+    default EntryDetails removeField(UUID id, UUID fieldId) {
+        throw new UnsupportedOperationException("This vault has no fields");
+    }
+
+    /**
+     * Puts the fields in the given order.
+     *
+     * @param order every field id of the entry, each once
+     */
+    default EntryDetails reorderFields(UUID id, List<UUID> order) {
+        throw new UnsupportedOperationException("This vault has no fields");
+    }
+
+    /**
+     * The value of a hidden field, or the stored {@code otpauth://totp/} URI of a TOTP field ("show
+     * secret"), opened on request only. The caller closes it.
+     *
+     * @throws IllegalArgumentException if the field is neither hidden nor TOTP
+     */
+    default Password fieldValue(UUID id, UUID fieldId) {
+        throw new UnsupportedOperationException("This vault has no fields");
+    }
+
+    /** The current code of a TOTP field ({@link #oneTimeCode(UUID, UUID, java.time.Instant)} now). */
+    default app.hatchlock.otp.Totp.Code oneTimeCode(UUID id, UUID fieldId) {
+        return oneTimeCode(id, fieldId, java.time.Instant.now());
+    }
+
+    /**
+     * The code of a TOTP field at {@code at} (RFC 6238, computed here; the key never leaves the vault).
+     *
+     * @throws IllegalStateException if the stored value breaks the reader rules of 11.1: an error for
+     *                               this field only, never for the vault
+     */
+    default app.hatchlock.otp.Totp.Code oneTimeCode(UUID id, UUID fieldId, java.time.Instant at) {
+        throw new UnsupportedOperationException("This vault has no fields");
+    }
+
+    /** The vault setting for the card number hint (section 16): on unless turned off. */
+    default boolean cardNumberHint() {
+        return true;
+    }
+
+    /**
+     * Turns the card number hint on or off and rewrites the hint of every card number in the same
+     * transaction; entries for which the change is refused are skipped and named.
+     */
+    default CardNumberHintChange setCardNumberHint(boolean enabled) {
+        throw new UnsupportedOperationException("This vault has no card number hint");
+    }
 }
