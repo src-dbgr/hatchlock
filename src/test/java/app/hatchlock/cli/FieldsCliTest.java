@@ -255,6 +255,27 @@ class FieldsCliTest {
                 .run(Arguments.parse("reprompt Visa maybe".split(" "))));
     }
 
+    /** Re-prompt guards a login's current and previous passwords as well. */
+    @Test
+    void aLoginWithRePromptAsksForTheMasterOnceMoreForItsPasswords() {
+        hatch("add github.com --user octo --yes", MASTER);
+        hatch("reprompt github on", MASTER);
+        ScriptedTerminal rotated = hatch("rotate github --yes", MASTER, MASTER);
+        assertEquals(2, rotated.prompts.size(), "the new password is shown: " + rotated.prompts);
+        ScriptedTerminal shown = hatch("get github --show", MASTER, MASTER);
+        assertEquals(List.of("Master passphrase:", "Master passphrase:"), shown.prompts);
+        assertEquals(1, shown.secrets.size());
+        ScriptedTerminal previous = hatch("get github --previous 1", MASTER, MASTER);
+        assertEquals(2, previous.prompts.size());
+        assertEquals(1, previous.secrets.size());
+        ScriptedTerminal wrong = new ScriptedTerminal(MASTER, "not the master passphrase");
+        assertEquals(VaultCli.FAILED, new VaultCli(wrong, vault, new SecureRandom()).run(Arguments.parse("get github"
+                .split(" "))));
+        assertTrue(wrong.secrets.isEmpty());
+        hatch("reprompt github off", MASTER, MASTER);
+        assertEquals(1, hatch("get github", MASTER).prompts.size());
+    }
+
     @Test
     void newNeedsAKindWithoutPassword() {
         assertEquals("hatch new needs --kind note, card, identity or other.", hatch("new Title").errors.getFirst());

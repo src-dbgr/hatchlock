@@ -723,7 +723,8 @@ public final class VaultCli {
         }
         String label = previous == 0 ? "Password" : "Previous password " + previous;
         ClipboardCopy copied = null;
-        try (Password password = previous == 0 ? vault.password(entry.id()) : vault.previousPassword(entry.id(), previous - 1)) {
+        try (Password password = withReprompt(() -> previous == 0 ? vault.password(entry.id())
+                : vault.previousPassword(entry.id(), previous - 1))) {
             if (copy) {
                 copied = ClipboardCopy.of(target, password.characters());
             } else {
@@ -1923,9 +1924,9 @@ public final class VaultCli {
         return args.flag("--yes") || terminal.readLine(question).equalsIgnoreCase("y");
     }
 
-    private void showPassword(Entry entry, Arguments args) {
+    private void showPassword(Entry entry, Arguments args) throws WrongMasterException, WrongKeyFileException {
         terminal.info("Token:    " + TokenCodec.encode(entry.token()));
-        try (Password password = vault.password(entry.id())) {
+        try (Password password = withReprompt(() -> vault.password(entry.id()))) {
             terminal.secret("Password:", password.characters(), !args.flag("--show"));
         }
     }

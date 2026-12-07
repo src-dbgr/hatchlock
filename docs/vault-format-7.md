@@ -599,8 +599,8 @@ computed in the backend; a code response carries `code` and `remaining` only.
 ### 11.4 What the format does not decide
 
 Whether codes are kept in the same vault as the passwords is a user decision (concept 4.1). The
-`reprompt` flag (section 9.1) asks for the master passphrase before a hidden or TOTP value of the
-entry is shown, copied, exported or used for a code, and before the flag is cleared, a hidden field
+`reprompt` flag (section 9.1) asks for the master passphrase before a password (current or previous),
+hidden or TOTP value of the entry is shown, copied, exported or used for a code, and before the flag is cleared, a hidden field
 turned into text, or the kind changed; one re-entry opens all re-prompt entries for two minutes.
 It is a rule of the app, not encryption: the file is the same with or without it.
 

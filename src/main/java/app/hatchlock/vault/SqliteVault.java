@@ -2595,6 +2595,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         if (token == null && entry.secret() == null) {
             throw new IllegalStateException("This entry has no password");
         }
+        requireReprompt(entry, "its password is shown or copied");
         return token != null ? derive(token) : openSecret(id, entry.secret());
     }
 
@@ -2604,6 +2605,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         StoredEntry entry = existing(id);
         List<Entry.Previous> history = entry.entry().history();
         Objects.checkIndex(index, history.size());
+        requireReprompt(entry, "a previous password of it is shown or copied");
         Token token = history.get(index).token();
         return token != null ? derive(token) : openSecret(id, entry.previousSecrets().get(index));
     }
@@ -2635,8 +2637,8 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             return EntryExport.login();
         }
         EntryV2.Field moved = movedNotesField(entry);
-        if (v2.fields().stream().anyMatch(field -> field.secret() != null || field.secrets() != null)) {
-            requireReprompt(entry, "its hidden values are exported");
+        if (entry.hasPassword() || v2.fields().stream().anyMatch(field -> field.secret() != null || field.secrets() != null)) {
+            requireReprompt(entry, "its password and hidden values are exported");
         }
         List<Password> opened = new ArrayList<>();
         boolean done = false;

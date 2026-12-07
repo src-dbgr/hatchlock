@@ -102,9 +102,9 @@ public final class Commands {
                       --field   which one, if the entry has several"""),
             vaultCommand("reprompt", new Needs("a search term and on or off", 2), Set.of(), """
                     hatch reprompt <search> on|off
-                      on: the entry asks for the master passphrase again before its hidden values or
-                      one-time codes are shown, copied or exported; once opens every such entry for two
-                      minutes. It guards against someone at an unattended session; it is not encryption.
+                      on: the entry asks for the master passphrase again before its passwords, hidden
+                      values or one-time codes are shown, copied or exported; once opens every such
+                      entry for two minutes. It guards against someone at an unattended session; it is not encryption.
                       off asks for the master passphrase first."""),
             vaultCommand("new", Set.of("--kind", "--url", "--notes"), """
                     hatch new --kind note|card|identity|other <title> [--url <url>] [--notes <text>]

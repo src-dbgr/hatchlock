@@ -421,7 +421,7 @@ hatch new --kind card Visa                  # an entry without password: note, c
 hatch field add Visa --label Number --kind hidden --role card.number   # asks for the value, not echoed
 hatch fields Visa                           # its fields; hidden values closed as ••••, codes not computed
 hatch fields Visa --show                    # ... with the hidden values in plain text and the current codes
-hatch reprompt Visa on                      # ask for the master again before its hidden values and codes
+hatch reprompt Visa on                      # ask for the master again before its passwords, hidden values, codes
 hatch field add github --label 2FA --kind totp   # a one-time code: paste the otpauth:// URI or its key
 hatch totp github                           # the current code (--copy: clipboard, cleared after 20 s)
 hatch attach github recovery-codes.pdf      # attach a file (at most 1 MiB); hatch attachments github lists them
@@ -437,11 +437,12 @@ hatch passphrase                            # suggest a master passphrase (6 ran
 ```
 
 Every command asks for the master passphrase once and locks the vault when it
-is done. An entry with re-prompt (`hatch reprompt <entry> on`) asks for it once more
-before its hidden values or one-time codes are shown, copied or exported, and before
-re-prompt is turned off; in the browser one such confirmation opens every re-prompt
-entry for two minutes, until the vault locks. Re-prompt guards against someone at an
-unattended session; it is not encryption: the vault is open. `hatch --help` lists all commands, including key files (`hatch keyfile`),
+is done. An entry with re-prompt (`hatch reprompt <entry> on`) asks for it once
+more before its passwords, hidden values or one-time codes are shown, copied or
+exported, and before re-prompt is turned off; in the browser one such confirmation
+opens every re-prompt entry for two minutes, until the vault locks. Re-prompt guards
+against someone at an unattended session; it is not encryption: the vault is open.
+`hatch --help` lists all commands, including key files (`hatch keyfile`),
 several vaults (`hatch vaults`) and the export (`hatch export`, `hatch export --plain`);
 `hatch <command> --help` shows the details of one, `hatch --version` the version.
 An option a command does not use is an error, not ignored.

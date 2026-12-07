@@ -774,7 +774,8 @@ stored password) moves into the history. A `STORED` entry becomes `GENERATED`.
 
 ### `POST /api/entries/{id}/password` – reveal a password
 Optional query `?history=<n>` (0 = most recent previous password).
-→ `200`, `Content-Type: text/plain; charset=utf-8`, body = the password, nothing else.
+→ `200`, `Content-Type: text/plain; charset=utf-8`, body = the password, nothing else ·
+`400 RE_ENTRY_REQUIRED` the entry has `reprompt` and is not open (see "Re-prompt" below).
 POST (not GET) so that nothing caches or prefetches it. The frontend should
 request it only on an explicit click ("Copy" / "Show"), copy it with
 `navigator.clipboard.writeText`, and drop every reference right away.
@@ -829,12 +830,13 @@ be changed or opened (`400` for `/value` and `/code`), but it can be removed (`D
 secret it names), unless the entry is read-only.
 
 **Re-prompt** (`"reprompt": true`, docs/concepts/entry-model-2.md 4.2): the entry asks for the master
-passphrase again before a hidden or TOTP value is shown or copied (`POST …/value`), a one-time code is
-computed (`GET …/code`), its hidden values are exported, the flag is cleared, a hidden or TOTP field
+passphrase again before its current or a previous password is shown or copied
+(`POST /api/entries/{id}/password`), a hidden or TOTP value is shown or copied (`POST …/value`), a one-time code is
+computed (`GET …/code`), its password and hidden values are exported, the flag is cleared, a hidden or TOTP field
 becomes a text or date field, or the kind changes. Without an open re-prompt window these answer
 `400 RE_ENTRY_REQUIRED` and change nothing; the frontend asks for the master, sends
 `POST /api/reprompt` and repeats the request. Setting the flag needs no re-entry. It guards against
-someone at an unattended session; it is not encryption. A login's password is not guarded by it.
+someone at an unattended session; it is not encryption.
 
 #### `POST /api/reprompt` – open the entries with re-prompt for two minutes
 Body: secret frame of three fields, a re-entry (see "Re-entry"): one Argon2id run, about 1.5 s. →

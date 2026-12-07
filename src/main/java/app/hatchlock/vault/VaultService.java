@@ -288,7 +288,7 @@ public interface VaultService {
     /**
      * Until when a re-entry ({@link #verifyReEntry}) opens the entries with the re-prompt flag; empty if
      * no re-entry since the unlock, if the window has passed, or while locked. Until then, showing, copying
-     * or exporting a hidden or TOTP value of such an entry, computing its one-time code, clearing the flag,
+     * or exporting a password (current or previous), hidden or TOTP value of such an entry, computing its one-time code, clearing the flag,
      * turning a hidden field into text and changing the kind throw {@link ReEntryRequiredException}.
      * Setting the flag needs no re-entry. The flag is a rule of the app, not encryption.
      */
@@ -427,10 +427,18 @@ public interface VaultService {
         return List.of();
     }
 
-    /** The current password of an entry: derived from its token or decrypted. The caller closes it. */
+    /**
+     * The current password of an entry: derived from its token or decrypted. The caller closes it.
+     *
+     * @throws ReEntryRequiredException if the entry has the re-prompt flag and no re-entry opened it
+     */
     Password password(UUID id);
 
-    /** The {@code index}-th previous password (0 = most recent previous). The caller closes it. */
+    /**
+     * The {@code index}-th previous password (0 = most recent previous). The caller closes it.
+     *
+     * @throws ReEntryRequiredException if the entry has the re-prompt flag and no re-entry opened it
+     */
     Password previousPassword(UUID id, int index);
 
     /**
@@ -457,8 +465,8 @@ public interface VaultService {
      * What an export writes of an entry beyond {@link Entry}: its kind, whether it has a password, its moved
      * notes and its other fields with their values (hidden values opened). The caller closes it.
      *
-     * @throws ReEntryRequiredException if the entry has the re-prompt flag and hidden values, and no re-entry
-     *                                  opened it (an export checks a re-entry first, which opens it)
+     * @throws ReEntryRequiredException if the entry has the re-prompt flag and a password or hidden values, and no
+     *                                  re-entry opened it (an export checks a re-entry first, which opens it)
      */
     default EntryExport exportOf(UUID id) {
         return EntryExport.login();

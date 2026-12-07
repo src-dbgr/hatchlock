@@ -55,6 +55,7 @@ class ProtectedFieldsApiTest {
     private String token;
 
     private UUID card;
+    private UUID login;
     private UUID number;
     private UUID code;
     private UUID trashed;
@@ -79,6 +80,10 @@ class ProtectedFieldsApiTest {
             card = created.id();
             number = created.fields().getFirst().id();
             code = created.fields().get(1).id();
+            login = vault.add(new app.hatchlock.vault.EntryDraft("bank.example", "jane", "", ""),
+                    app.hatchlock.password.PasswordPolicy.DEFAULT).id();
+            vault.rotate(login, app.hatchlock.password.PasswordPolicy.DEFAULT);
+            vault.editEntry(login, EntryContent.of(vault.details(login)).withReprompt(true));
 
             EntryDetails old = vault.createEntry(EntryContent.titled("other", "Old"), List.of(FieldDraft.totp("Code", "",
                     KEY.toCharArray())));
@@ -170,6 +175,8 @@ class ProtectedFieldsApiTest {
         assertReEntryRequired(value(card, number));
         assertReEntryRequired(value(card, code));
         assertReEntryRequired(code(card, code));
+        assertReEntryRequired(send("POST", "/api/entries/" + login + "/password", null, null));
+        assertReEntryRequired(send("POST", "/api/entries/" + login + "/password?history=0", null, null));
         assertReEntryRequired(content(card, "{\"kind\":\"card\",\"title\":\"Visa\",\"reprompt\":false}"));
         assertReEntryRequired(content(card, "{\"kind\":\"other\",\"title\":\"Visa\"}"));
         HttpResponse<String> renamed = content(card, "{\"kind\":\"card\",\"title\":\"Visa gold\"}");
@@ -187,6 +194,8 @@ class ProtectedFieldsApiTest {
                 vaults.repromptOpenUntil().orElseThrow().getEpochSecond());
         assertEquals("4111111111114242", value(card, number).body());
         assertEquals(200, code(card, code).statusCode());
+        assertEquals(32, send("POST", "/api/entries/" + login + "/password", null, null).body().length());
+        assertEquals(200, send("POST", "/api/entries/" + login + "/password?history=0", null, null).statusCode());
         HttpResponse<String> cleared = content(card, "{\"kind\":\"card\",\"title\":\"Visa\",\"reprompt\":false}");
         assertEquals(200, cleared.statusCode(), cleared.body());
         assertFalse(read(cleared).get("reprompt").asBoolean());

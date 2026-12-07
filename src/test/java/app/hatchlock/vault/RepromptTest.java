@@ -43,6 +43,7 @@ class RepromptTest {
     private UUID code;
     private UUID plain;
     private UUID plainNumber;
+    private UUID login;
 
     @BeforeEach
     void create() {
@@ -63,6 +64,9 @@ class RepromptTest {
                 FieldDraft.hidden("Number", "card.number", "5555555555554444".toCharArray())));
         plain = other.id();
         plainNumber = other.fields().getFirst().id();
+        login = vault.add(new EntryDraft("Visa online", "jane", "", ""), PasswordPolicy.DEFAULT).id();
+        vault.rotate(login, PasswordPolicy.DEFAULT); // a previous password
+        assertTrue(vault.editEntry(login, EntryContent.of(vault.details(login)).withReprompt(true)).reprompt());
     }
 
     @AfterEach
@@ -88,7 +92,10 @@ class RepromptTest {
                 () -> reveal(vault.fieldValue(card, number)),
                 () -> reveal(vault.fieldValue(card, code)),
                 () -> vault.oneTimeCode(card, code, Instant.ofEpochSecond(59)),
-                () -> vault.exportOf(card).close());
+                () -> vault.exportOf(card).close(),
+                () -> reveal(vault.password(login)),
+                () -> reveal(vault.previousPassword(login, 0)),
+                () -> vault.exportOf(login).close());
     }
 
     private void assertAllRefused(String when) {
@@ -111,6 +118,8 @@ class RepromptTest {
         assertTrue(vault.repromptOpenUntil().isEmpty(), "the unlock is no re-entry");
         assertAllRefused("before the re-entry");
         assertEquals("5555555555554444", reveal(vault.fieldValue(plain, plainNumber)), "entries without the flag");
+        Entry unflagged = vault.add(new EntryDraft("other site", "", "", ""), PasswordPolicy.DEFAULT);
+        assertEquals(32, reveal(vault.password(unflagged.id())).length(), "logins without the flag");
         assertEquals("Visa", vault.details(card).title(), "the details never hold a hidden value: always shown");
 
         int calls = kdf.calls();
