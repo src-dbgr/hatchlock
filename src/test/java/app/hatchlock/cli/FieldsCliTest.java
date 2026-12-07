@@ -196,7 +196,7 @@ class FieldsCliTest {
         assertFalse(printed.contains("9876"), printed);
         assertFalse(printed.contains("cannot mask"), "nothing to mask: " + printed);
         assertTrue(printed.contains(" 1  Number: •••• 4242"), printed);
-        assertTrue(printed.contains(" 2  PIN: ••••\n"), printed);
+        assertTrue(printed.lines().anyMatch(" 2  PIN: ••••"::equals), printed); // no hint: nothing after the dots
         assertTrue(printed.contains(" 3  Code: (one-time code)"), printed);
         assertFalse(printed.matches("(?s).*\\d{6}   \\(.*"), "no code computed: " + printed);
 
