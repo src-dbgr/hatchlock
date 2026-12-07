@@ -21,7 +21,10 @@ import app.hatchlock.password.PasswordPolicy;
 import app.hatchlock.token.InvalidTokenException;
 import app.hatchlock.token.Token;
 import app.hatchlock.token.TokenCodec;
+import app.hatchlock.vault.AttachmentDamagedException;
+import app.hatchlock.vault.AttachmentInfo;
 import app.hatchlock.vault.CurrentVaultException;
+import app.hatchlock.vault.HeapCheck;
 import app.hatchlock.vault.DuplicateMode;
 import app.hatchlock.vault.Entry;
 import app.hatchlock.vault.CardNumberHintChange;
@@ -91,6 +94,15 @@ final class ApiHandler implements HttpHandler {
             "/api/entries/([0-9a-fA-F-]{36})(/rotate|/password|/notes|/content)?");
     private static final Pattern FIELD_PATH = Pattern.compile(
             "/api/entries/([0-9a-fA-F-]{36})/fields(?:/([0-9a-fA-F-]{36})(/value|/code)?)?");
+    private static final Pattern ATTACHMENT_PATH = Pattern.compile(
+            "/api/entries/([0-9a-fA-F-]{36})/attachments(?:/([0-9a-fA-F-]{36})(/content)?)?");
+
+    /**
+     * Body limit of an upload (docs/concepts/entry-model-2.md, 7.4): a file of 1 MiB plus the frame (two
+     * lengths and a name of at most 255 code units, at most 765 bytes of UTF-8), rounded up to 4 KiB. Every
+     * other endpoint keeps {@link Http#MAX_BODY_BYTES}.
+     */
+    static final int MAX_UPLOAD_BYTES = 1_048_576 + 4096;
 
     /**
      * Requests that do not count as activity (DESIGN.md 10, concept 4.1): asking for the state, and
@@ -323,6 +335,13 @@ final class ApiHandler implements HttpHandler {
     record CodeDto(String code, int remaining) {
     }
 
+    /** An attachment: the data of its header, never its content or digest. */
+    record AttachmentDto(String id, String name, long size, String created) {
+        static AttachmentDto of(AttachmentInfo info) {
+            return new AttachmentDto(info.id().toString(), info.name(), info.size(), info.created().toString());
+        }
+    }
+
     record SettingsDto(boolean cardNumberHint) {
     }
 
@@ -377,6 +396,10 @@ final class ApiHandler implements HttpHandler {
             sendRecoveryCodeRequired(exchange);
         } catch (NotFoundException e) {
             Http.sendError(exchange, 404, "Not found");
+        } catch (AttachmentDamagedException e) {
+            Http.sendError(exchange, 422, e.getMessage(), "ATTACHMENT_DAMAGED");
+        } catch (HeapCheck.Refused e) {
+            Http.sendError(exchange, 409, e.getMessage(), "MEMORY_LOW");
         } catch (InvalidRecoveryCodeException e) {
             Http.sendError(exchange, 400, e.getMessage(), "RECOVERY_CODE_TYPO", e.group().isPresent()
                     ? java.util.Map.of("group", e.group().getAsInt()) : java.util.Map.of());
@@ -576,6 +599,13 @@ final class ApiHandler implements HttpHandler {
     }
 
     private void routeEntry(HttpExchange exchange, String method, String path) throws IOException {
+        Matcher attachments = ATTACHMENT_PATH.matcher(path);
+        if (attachments.matches()) {
+            routeAttachment(exchange, method, parseId(attachments.group(1)),
+                    attachments.group(2) == null ? null : parseId(attachments.group(2)),
+                    attachments.group(3) == null ? "" : attachments.group(3));
+            return;
+        }
         Matcher fields = FIELD_PATH.matcher(path);
         if (fields.matches()) {
             routeField(exchange, method, parseId(fields.group(1)), fields.group(2) == null ? null : parseId(fields.group(2)),
@@ -1320,6 +1350,89 @@ final class ApiHandler implements HttpHandler {
             }
             default -> Http.sendError(exchange, 405, "Method not allowed");
         }
+    }
+
+    // ---- attachments of format 7 (docs/API.md, "Attachments")
+
+    private void routeAttachment(HttpExchange exchange, String method, UUID id, UUID attachmentId, String action)
+            throws IOException {
+        String route = method + " " + (attachmentId == null ? "" : "{attachment}") + action;
+        switch (route) {
+            case "GET " -> {
+                requireUnlocked();
+                Http.sendJson(exchange, 200, vault.attachments(id).stream().map(AttachmentDto::of).toList());
+            }
+            case "POST " -> upload(exchange, id);
+            case "POST {attachment}/content" -> download(exchange, id, attachmentId);
+            case "DELETE {attachment}" -> {
+                requireUnlocked();
+                vault.detach(id, attachmentId);
+                Http.sendNoContent(exchange);
+            }
+            default -> Http.sendError(exchange, 405, "Method not allowed");
+        }
+    }
+
+    /**
+     * Frame: (1) the file name as UTF-8, (2) the content. The body limit is {@link #MAX_UPLOAD_BYTES}; the heap
+     * check runs before the body is read, on its declared length.
+     */
+    private void upload(HttpExchange exchange, UUID id) throws IOException {
+        requireUnlocked();
+        Http.requireContentType(exchange, "application/octet-stream");
+        long declared = Http.declaredLength(exchange);
+        if (declared > MAX_UPLOAD_BYTES) {
+            throw new Http.BodyTooLargeException();
+        }
+        HeapCheck.require(declared >= 0 ? declared : MAX_UPLOAD_BYTES);
+        byte[] body = Http.readBody(exchange, MAX_UPLOAD_BYTES);
+        AttachmentInfo info;
+        try (SecretFrame frame = SecretFrame.parse(body, 2)) {
+            Arrays.fill(body, (byte) 0);
+            String name = new String(frame.chars(0)); // a name is not secret
+            info = vault.attach(id, name, frame.field(1));
+        } finally {
+            Arrays.fill(body, (byte) 0);
+        }
+        Http.sendJson(exchange, 201, AttachmentDto.of(info));
+    }
+
+    /**
+     * The content as opaque bytes: {@code application/octet-stream}, {@code Content-Disposition: attachment}
+     * with the name for saving (control and format characters replaced) in RFC 6266 form, {@code nosniff}.
+     * Sent only after every check of the download passed; wiped after sending.
+     */
+    private void download(HttpExchange exchange, UUID id, UUID attachmentId) throws IOException {
+        requireUnlocked();
+        AttachmentInfo info = vault.attachments(id).stream().filter(a -> a.id().equals(attachmentId)).findFirst()
+                .orElseThrow(() -> new NoSuchElementException("No such attachment"));
+        byte[] content = vault.attachment(id, attachmentId);
+        exchange.getResponseHeaders().set("Content-Disposition", contentDisposition(info.suggestedFileName()));
+        Http.send(exchange, 200, "application/octet-stream", content);
+    }
+
+    /**
+     * {@code attachment; filename="<ASCII fallback>"; filename*=UTF-8''<percent-encoded name>} (RFC 6266,
+     * RFC 8187): the fallback replaces everything but printable ASCII, {@code "} and {@code \} by {@code _}.
+     */
+    static String contentDisposition(String name) {
+        StringBuilder ascii = new StringBuilder(name.length());
+        StringBuilder encoded = new StringBuilder(name.length() * 3);
+        for (int i = 0; i < name.length(); ) {
+            int c = name.codePointAt(i);
+            ascii.append(c >= 0x20 && c < 0x7f && c != '"' && c != '\\' ? (char) c : '_');
+            i += Character.charCount(c);
+        }
+        for (byte b : name.getBytes(java.nio.charset.StandardCharsets.UTF_8)) {
+            int c = b & 0xff;
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || "!#$&+-.^_`|~".indexOf(c) >= 0) {
+                encoded.append((char) c);
+            } else {
+                encoded.append('%').append(Character.toUpperCase(Character.forDigit(c >> 4, 16)))
+                        .append(Character.toUpperCase(Character.forDigit(c & 0xf, 16)));
+            }
+        }
+        return "attachment; filename=\"" + ascii + "\"; filename*=UTF-8''" + encoded;
     }
 
     /**

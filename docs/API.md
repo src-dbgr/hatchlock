@@ -31,7 +31,9 @@ frontend (static files) and this JSON API under `/api`.
   `413`. Only the CSV import accepts up to 5 MiB, and the import of an
   encrypted export 5 MiB + 128 KiB for the age header and tags, plus the
   frame (`POST /api/import/age`); a file within that limit whose content is
-  larger than 5 MiB gets `400 AGE_TOO_LARGE`. Whenever the server answers
+  larger than 5 MiB gets `400 AGE_TOO_LARGE`. The upload of an attachment
+  (`POST /api/entries/{id}/attachments`) accepts 1 MiB + 4 KiB (the file and its
+  frame). Whenever the server answers
   without reading the whole request body (`413`, `415`, early `4xx`), it sends
   `Connection: close` and closes the connection, so a keep-alive client never
   sends its next request into the unread rest of the old body. For a request
@@ -134,6 +136,7 @@ of the message.
 | 405 | method not allowed for this path |
 | 409 | vault already exists / does not exist yet (also for entry endpoints before the vault is created) / has a newer format (`VAULT_TOO_NEW`) / is read-only (`VAULT_READ_ONLY`); see the reasons below |
 | 413 | body too large |
+| 422 | an attachment is damaged (`ATTACHMENT_DAMAGED`): nothing of it was sent; the rest of the vault is usable |
 | 415 | wrong `Content-Type` |
 | 423 | vault is locked; or, with a reason, in a restricted state: `RECOVERY_CODE_REQUIRED` (the mandatory recovery code comes first) or `RECOVERING` (the recover flow refuses everything else) |
 | 429 | too many requests without a valid token (no body, see "Requests without a valid token") |
@@ -143,7 +146,8 @@ of the message.
 Reasons: `KEY_FILE_REQUIRED` (400), `MASTER_REQUIRED` (400), `SAME_MASTER`
 (400, see `POST /api/vault/master`), `WRONG_MASTER` (401), `WRONG_KEY_FILE` (401), `NO_SUCH_VAULT` (404), `VAULT_EXISTS`,
 `VAULT_IN_USE`, `CURRENT_VAULT`, `NO_KEY_FILE`, `UNFINISHED_TRANSACTION`, `VAULT_TOO_NEW`, `VAULT_READ_ONLY`,
-`SLOT_POLICY`, `NO_MASTER` (409).
+`SLOT_POLICY`, `NO_MASTER`, `MEMORY_LOW` (409: the heap check refused moving an attachment, see
+"Attachments"), `ATTACHMENT_DAMAGED` (422).
 
 Recovery code (see "Recovery code" below): `RECOVERY_CODE_TYPO` (400: not a well-formed code,
 found before any key derivation; the body has `"group": n` (1 to 11) when the typo can be
@@ -856,6 +860,54 @@ the key never leaves it. **Does not count as activity** (like `GET /api/state`):
 at most once per period while the code is visible, and an open code view must not keep the vault
 unlocked. `400` the field is no TOTP field · `409` the stored value breaks the reader rules of
 11.1 (an error for this field only).
+
+### Attachments (vault format 7)
+
+Small files on an entry (docs/vault-format-7.md, section 14): at most 1 MiB each, 10 per entry and
+32 MiB per vault, entries in the trash included. The content is opaque: it is never interpreted,
+never part of a JSON response, and leaves only on an explicit `POST`. An attachment is immutable: a
+changed file is a new upload. Changing the attachments of an entry raises its `rev` by one; an entry
+written by a newer Hatchlock or in the trash is refused with `409`, as for fields.
+
+```jsonc
+// Attachment (never the content or its digest)
+{ "id": "…", "name": "passport.pdf", "size": 183402, "created": "2026-12-06T10:00:00Z" }
+```
+
+**Heap check.** Before an upload (on its declared length, before the body is read) and before a
+download the server estimates the cost as four times the bytes and answers `409 MEMORY_LOW` if
+the used heap plus that cost would pass 80 % of the maximum heap (below the 85 % at which the
+server stops, `503`). Nothing is read or written; the user restarts the app.
+
+#### `GET /api/entries/{id}/attachments` → `200 [Attachment, …]`
+In the order of the entry. `404` no such entry.
+
+#### `POST /api/entries/{id}/attachments` – upload
+Body (`application/octet-stream`, at most 1 MiB + 4 KiB): secret frame with two fields: (1) the
+file name as UTF-8, (2) the content. → `201 Attachment`. `400`: the name breaks a rule (empty after
+trimming, more than 255 characters, `.` or `..`, a control or format character such as a
+bidirectional override, or one of `/ \ : " * ? < > |`), the entry has an attachment of that name
+already, or a limit is reached (the message says which: 1 MiB per file, 10 per entry, 32 MiB per
+vault); `409 MEMORY_LOW`; `413` body too large. The general limit of 64 KiB stays for every other
+endpoint.
+
+#### `POST /api/entries/{id}/attachments/{attachment}/content` – download
+No body. → `200` with the content as the body, sent only after every chunk opened with its
+associated data, the lengths added up to the size and the SHA-512 matched the digest (14.4), and
+the headers
+- `Content-Type: application/octet-stream`,
+- `Content-Disposition: attachment; filename="<ASCII fallback>"; filename*=UTF-8''<name>` (RFC 6266
+  and 8187; in the name every control and format character is replaced by `_`, and the fallback
+  has `_` for everything but printable ASCII, `"` and `\`),
+- `X-Content-Type-Options: nosniff` and `Cache-Control: no-store` like every response.
+
+`404` no such attachment of this entry · `409 MEMORY_LOW` · `422 ATTACHMENT_DAMAGED`. `GET` is
+`405`. The frontend fetches the bytes with the session token, always builds
+`new Blob([bytes], {type: "application/octet-stream"})` and saves it through an `<a download>` with
+the name; it never navigates to a `blob:` URL and never shows the content in the page.
+
+#### `DELETE /api/entries/{id}/attachments/{attachment}` → `204`
+The header and every chunk are deleted in the same transaction as the reference.
 
 #### `GET /api/settings` → `200 { "cardNumberHint": true }`
 

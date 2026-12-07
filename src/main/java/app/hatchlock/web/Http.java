@@ -104,7 +104,7 @@ final class Http {
     }
 
     /** The Content-Length header, -1 if absent or not a plain number. */
-    private static long declaredLength(HttpExchange exchange) {
+    static long declaredLength(HttpExchange exchange) {
         String value = exchange.getRequestHeaders().getFirst("Content-Length");
         if (value == null || value.isEmpty() || value.length() > 18 || !value.chars().allMatch(c -> c >= '0' && c <= '9')) {
             return -1;
