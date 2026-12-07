@@ -32,11 +32,11 @@ describe("re-prompt", () => {
     await user.type(within(dialog).getByLabelText("Master passphrase"), SAMPLE_MASTER);
     await user.click(within(dialog).getByRole("button", { name: "Confirm" }));
     expect(await within(card).findByText("X1234567")).toBeTruthy();
-    expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     const reprompts = mock.callsTo("POST", "/api/reprompt");
     expect(reprompts).toHaveLength(2);
     expect(parseSecretFrame(reprompts[1]!.body, 3).map(text)).toEqual(["\u0001", "", SAMPLE_MASTER]);
-    expect(document.activeElement).toBe(within(card).getByRole("button", { name: "Hide Passport of Jane Doe" }));
+    await waitFor(() => expect(document.activeElement).toBe(within(card).getByRole("button", { name: "Hide Passport of Jane Doe" })));
 
     // the window is open: a copy does not ask again
     await user.click(within(card).getByRole("button", { name: "Copy Passport of Jane Doe" }));

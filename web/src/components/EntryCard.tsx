@@ -83,8 +83,22 @@ export function EntryCard({ entry, expanded, onToggle, onAction, onToggleFavorit
   const fetchSecret = (key: SecretKey): Promise<string> =>
     key.startsWith("f:") ? api.fieldValue(entry.id, key.slice(2)) : api.password(entry.id, key === "current" ? undefined : Number(key.slice(1)));
 
-  const copySecret = async (key: SecretKey, what: string) => {
+  // The buttons of a pending request stay enabled (aria-disabled), so that they keep the focus,
+  // also when a re-prompt dialog returns it to them; a second click while pending does nothing.
+  const busyKey = useRef<SecretKey | null>(null);
+  const begin = (key: SecretKey): boolean => {
+    if (busyKey.current !== null) return false;
+    busyKey.current = key;
     setPending(key);
+    return true;
+  };
+  const end = () => {
+    busyKey.current = null;
+    setPending(null);
+  };
+
+  const copySecret = async (key: SecretKey, what: string) => {
+    if (!begin(key)) return;
     const secret = confirm(() => fetchSecret(key));
     secret.catch(() => undefined); // handled below
     try {
@@ -98,7 +112,7 @@ export function EntryCard({ entry, expanded, onToggle, onAction, onToggleFavorit
       if (apiError !== null) handleError(apiError);
       else notify("Could not copy to the clipboard.", "error");
     } finally {
-      setPending(null);
+      end();
     }
   };
 
@@ -106,14 +120,14 @@ export function EntryCard({ entry, expanded, onToggle, onAction, onToggleFavorit
 
   const toggleSecret = async (key: SecretKey) => {
     if (revealed?.key === `${version}#${key}`) return hide();
-    setPending(key);
+    if (!begin(key)) return;
     try {
       const value = await confirm(() => fetchSecret(key));
       if (versionRef.current === version) show(`${version}#${key}`, value);
     } catch (err) {
       handleError(err);
     } finally {
-      setPending(null);
+      end();
     }
   };
 
@@ -137,6 +151,7 @@ export function EntryCard({ entry, expanded, onToggle, onAction, onToggleFavorit
     if (!expanded) setMovedNotes(null);
   }, [expanded]);
   const toggleMovedNotes = async () => {
+    if (notesPending) return;
     if (movedNotes !== null) return setMovedNotes(null);
     setNotesPending(true);
     try {
@@ -191,7 +206,7 @@ export function EntryCard({ entry, expanded, onToggle, onAction, onToggleFavorit
               type="button"
               className="icon-button"
               onClick={() => void copyPassword()}
-              disabled={pending === "current"}
+              aria-disabled={pending === "current" || undefined}
               aria-label={`Copy password for ${entry.site}`}
               title="Copy password"
             >
@@ -258,7 +273,7 @@ export function EntryCard({ entry, expanded, onToggle, onAction, onToggleFavorit
                     <PasswordValue value={shown("current")} length={maskLength} />
                     <div className="detail-actions">
                       <RevealButton shown={shown("current") !== null} busy={pending === "current"} onClick={() => void togglePassword()} />
-                      <button type="button" className="button button-sm" onClick={() => void copyPassword()} disabled={pending === "current"}>
+                      <button type="button" className="button button-sm" onClick={() => void copyPassword()} aria-disabled={pending === "current" || undefined}>
                         <CopyIcon /> Copy
                       </button>
                     </div>
@@ -368,7 +383,7 @@ export function EntryCard({ entry, expanded, onToggle, onAction, onToggleFavorit
                         type="button"
                         className="button button-sm"
                         onClick={() => void toggleMovedNotes()}
-                        disabled={notesPending}
+                        aria-disabled={notesPending || undefined}
                         aria-label={movedNotes === null ? `Show notes of ${entry.site}` : `Hide notes of ${entry.site}`}
                       >
                         {movedNotes === null ? <EyeIcon /> : <EyeOffIcon />} {movedNotes === null ? "Show" : "Hide"}
@@ -417,7 +432,7 @@ export function EntryCard({ entry, expanded, onToggle, onAction, onToggleFavorit
                             <PasswordValue value={shown(key)} length={12} />
                             <div className="detail-actions">
                               <RevealButton shown={shown(key) !== null} busy={pending === key} onClick={() => void togglePassword(i)} />
-                              <button type="button" className="button button-sm" onClick={() => void copyPassword(i)} disabled={pending === key}>
+                              <button type="button" className="button button-sm" onClick={() => void copyPassword(i)} aria-disabled={pending === key || undefined}>
                                 <CopyIcon /> Copy
                               </button>
                             </div>
@@ -534,11 +549,11 @@ function FieldDetail({
             </span>
           )}
           <div className="detail-actions">
-            <button type="button" className="button button-sm" onClick={onToggle} disabled={busy} aria-pressed={shown !== null} aria-label={`${shown === null ? "Show" : "Hide"} ${label} of ${title}`}>
+            <button type="button" className="button button-sm" onClick={onToggle} aria-disabled={busy || undefined} aria-pressed={shown !== null} aria-label={`${shown === null ? "Show" : "Hide"} ${label} of ${title}`}>
               {busy ? <span className="spinner" aria-hidden="true" /> : shown === null ? <EyeIcon /> : <EyeOffIcon />}
               {shown === null ? "Show" : "Hide"}
             </button>
-            <button type="button" className="button button-sm" onClick={onCopySecret} disabled={busy} aria-label={`Copy ${label} of ${title}`}>
+            <button type="button" className="button button-sm" onClick={onCopySecret} aria-disabled={busy || undefined} aria-label={`Copy ${label} of ${title}`}>
               <CopyIcon /> Copy
             </button>
           </div>
@@ -598,7 +613,7 @@ function PasswordValue({ value, length }: { value: string | null; length: number
 
 function RevealButton({ shown, busy, onClick }: { shown: boolean; busy: boolean; onClick: () => void }) {
   return (
-    <button type="button" className="button button-sm" onClick={onClick} disabled={busy} aria-pressed={shown}>
+    <button type="button" className="button button-sm" onClick={onClick} aria-disabled={busy || undefined} aria-pressed={shown}>
       {busy ? <span className="spinner" aria-hidden="true" /> : shown ? <EyeOffIcon /> : <EyeIcon />}
       {shown ? "Hide" : "Show"}
     </button>
