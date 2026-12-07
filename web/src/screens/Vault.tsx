@@ -165,12 +165,17 @@ export function Vault({ notice = null }: { notice?: ReactNode }) {
   // Format 7: Delete moves the entry to the trash at once, with Undo in the toast.
   const headingRef = useRef<HTMLHeadingElement>(null);
   /** The toast's Undo (its button disappears): the focus goes to the restored entry, else the heading. */
+  const [focusEntry, setFocusEntry] = useState<string | null>(null);
+  useEffect(() => {
+    if (focusEntry === null || entries === null) return;
+    const target = document.getElementById(`entry-${focusEntry}`)?.querySelector<HTMLElement>(".entry-main");
+    if (target) target.focus();
+    else if (visible.some((e) => e.id === focusEntry)) return; // shown with the next render
+    else headingRef.current?.focus(); // filtered out or gone
+    setFocusEntry(null);
+  }, [focusEntry, entries, visible]);
   const restore = async (entry: Entry) => {
-    const focusRestored = () =>
-      window.setTimeout(() => {
-        const target = document.getElementById(`entry-${entry.id}`)?.querySelector<HTMLElement>(".entry-main") ?? headingRef.current;
-        target?.focus();
-      }, 0);
+    const focusRestored = () => setFocusEntry(entry.id);
     try {
       upsert(await api.restoreEntry(entry.id));
       notify(`${entry.site} restored.`, "success");
