@@ -812,6 +812,16 @@ class Format7VectorsTest {
         cases.put("a token with a wrong checksum (one character changed)", replace(login, token("invalid base"),
                 token("invalid base").substring(0, 50) + (token("invalid base").charAt(50) == 'A' ? "B" : "A")
                         + token("invalid base").substring(51)));
+        String good = token("invalid base");
+        cases.put("a token with a space inside (not its text form, section 17)", replace(login, good,
+                good.substring(0, 54) + " " + good.substring(54)));
+        cases.put("a token with a line break at the end", replace(login, good, good + "\\n"));
+        cases.put("a token with base64 padding", replace(login, good, good + "="));
+        String alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        cases.put("a token whose unused last bits are not zero", replace(login, good, good.substring(0, 107)
+                + alphabet.charAt(alphabet.indexOf(good.charAt(107)) ^ 1)));
+        cases.put("a history token with a space inside", replace(login, "\"history\":[]", "\"history\":[{\"token\":\""
+                + token("h").substring(0, 54) + " " + token("h").substring(54) + "\",\"secret\":null}]"));
         cases.put("other with a password", replace(base, "\"token\":null", "\"token\":\"" + token("invalid base") + "\""));
         cases.put("6 history items", replace(login, "\"history\":[]", "\"history\":["
                 + String.join(",", List.of(0, 1, 2, 3, 4, 5).stream().map(i -> "{\"token\":null,\"secret\":\"" + uuid("h" + i)

@@ -314,13 +314,12 @@ def ext_and_crit(ext, crit):
 # ---------------------------------------------------------------------------- tokens (section 17)
 
 def check_token(text):
+    """The text form of section 17 exactly: "spm1:" and base64url without padding (no white space, unused bits zero)."""
     require(isinstance(text, str) and text.startswith("spm1:"), "a token has no prefix")
     body = text[5:]
-    require(re.match(r"[A-Za-z0-9_-]*\Z", body) is not None, "a token is not base64url")
-    try:
-        raw = base64.urlsafe_b64decode(body + "=" * (-len(body) % 4))
-    except ValueError:
-        raise Invalid("a token is not base64url")
+    require(re.match(r"[A-Za-z0-9_-]{103}\Z", body) is not None, "a token is not 103 characters of base64url")
+    raw = base64.urlsafe_b64decode(body + "=")
+    require(base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=") == body, "a token is not in its text form")
     require(len(raw) == 77, "a token has the wrong length")
     require(hashlib.sha256(raw[:73]).digest()[:4] == raw[73:], "a token checksum does not match")
     require(raw[0] == 1, "a token of another version")
