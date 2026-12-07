@@ -140,3 +140,23 @@ fieldset.websites legend {
 .toast-action {
   flex: none;
 }
+
+/* One-time codes */
+.totp {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+}
+
+.totp-code {
+  font-family: var(--font-mono);
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+}
+
+.totp-left {
+  font-size: 12.5px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}

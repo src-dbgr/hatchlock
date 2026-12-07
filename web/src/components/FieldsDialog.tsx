@@ -6,7 +6,8 @@ import { detailsOf, FIELD_KINDS, fieldLabel, formatDateValue, isSecretKind, LIMI
 import { Dialog } from "./Dialog";
 import { FormError } from "./EntryDialogs";
 import { TextField } from "./Field";
-import { ArrowDownIcon, ArrowUpIcon, EditIcon, PlusIcon, TrashIcon } from "./Icons";
+import { canReadQrCodes, readQrCode } from "../lib/qr";
+import { AlertIcon, ArrowDownIcon, ArrowUpIcon, EditIcon, PlusIcon, TrashIcon } from "./Icons";
 import { PassphraseInput } from "./PassphraseInput";
 import { useReadOnlyControl, writeTitle } from "./ReadOnly";
 
@@ -19,7 +20,7 @@ const KNOWN_ROLES = /^(note\.body|card\.(holder|number|expiry|cvv|pin|brand)|id\
  * the new details). Hidden and TOTP values are typed into uncontrolled inputs and leave in a secret
  * frame; an empty value keeps the current one when a field is changed.
  */
-export function FieldsDialog({ entry, onClose, onChanged }: { entry: Entry; onClose: () => void; onChanged: (d: EntryDetails) => void }) {
+export function FieldsDialog({ entry, firstTotp, onClose, onChanged }: { entry: Entry; firstTotp: boolean; onClose: () => void; onChanged: (d: EntryDetails) => void }) {
   const { info, handleError, refreshInfo } = useApp();
   const ro = useReadOnlyControl();
   const readOnly = info.readOnly !== null;
@@ -197,6 +198,7 @@ export function FieldsDialog({ entry, onClose, onChanged }: { entry: Entry; onCl
         <FieldForm
           key={viewKey}
           field={view.kind === "edit" ? view.field : null}
+          firstTotp={firstTotp && !details.fields.some((f) => f.kind === "totp")}
           busy={busy}
           error={error}
           setError={setError}
@@ -213,10 +215,28 @@ export function FieldsDialog({ entry, onClose, onChanged }: { entry: Entry; onCl
   );
 }
 
+/**
+ * The first one-time code of a vault (concept 4.1): what a code next to its password costs, and how
+ * to keep the codes apart.
+ */
+export function SameVaultNotice() {
+  return (
+    <div className="warning small same-vault" role="note">
+      <AlertIcon />
+      <span>
+        A one-time code in the same vault as its password turns two factors into one for anyone who opens the vault. To
+        keep them apart, keep your one-time codes in a second vault with its own master passphrase (the vault menu at the
+        top → <strong>New vault…</strong>).
+      </span>
+    </div>
+  );
+}
+
 const kindName = (kind: string): string => FIELD_KINDS.find((k) => k.id === kind)?.label ?? "Field of a newer version";
 
 /** Add or change one field. The hidden or TOTP value is read from its input on save and cleared then. */
 function FieldForm({
+  firstTotp,
   field,
   busy,
   error,
@@ -226,6 +246,8 @@ function FieldForm({
   onSave,
 }: {
   field: EntryField | null;
+  /** No field of the vault is a one-time code yet: say what one costs (concept 4.1). */
+  firstTotp: boolean;
   busy: boolean;
   error: string | null;
   setError: (message: string | null) => void;
@@ -244,6 +266,28 @@ function FieldForm({
   const roleBound = KNOWN_ROLES.test(role);
   const secret = isSecretKind(kind);
   const keepsSecret = field !== null && secret && field.kind === kind;
+  const qrId = useId();
+  const qrHintId = useId();
+  const [reading, setReading] = useState(false);
+
+  /** Puts the text of the QR code into the key input (never into state); the file input is cleared. */
+  const readImage = async (input: HTMLInputElement) => {
+    const file = input.files?.[0];
+    if (!file) return;
+    setReading(true);
+    setError(null);
+    try {
+      const text = await readQrCode(file);
+      if (text === null) return setError("No QR code was found in this image. Paste the key instead.");
+      if (secretRef.current) secretRef.current.value = text;
+      setSecretFilled(true);
+    } catch {
+      setError("This image could not be read. Paste the key instead.");
+    } finally {
+      input.value = "";
+      setReading(false);
+    }
+  };
 
   useEffect(() => {
     onDirty(kind !== initialKind || label !== (field?.label ?? "") || value !== (field?.value ?? "") || secretFilled);
@@ -291,6 +335,7 @@ function FieldForm({
       <TextField label="Label" value={label} onChange={setLabel} maxLength={LIMITS.label} autoFocus={field !== null} />
       {kind === "text" ? <TextField label="Value" value={value} onChange={setValue} maxLength={LIMITS.text} multiline /> : null}
       {kind === "date" ? <TextField label="Date" value={value} onChange={setValue} maxLength={10} required placeholder="YYYY-MM-DD" hint="YYYY-MM-DD, YYYY-MM or MM/YY" /> : null}
+      {kind === "totp" && firstTotp && field?.kind !== "totp" ? <SameVaultNotice /> : null}
       {secret ? (
         <>
           <PassphraseInput
@@ -302,6 +347,30 @@ function FieldForm({
             onInput={() => setSecretFilled((secretRef.current?.value ?? "") !== "")}
           />
           {keepsSecret ? <p className="field-hint">Leave it empty to keep the current value.</p> : null}
+          {kind === "totp" ? (
+            <p className="field-hint">
+              The base32 key the website shows (“enter this code manually”), or the otpauth://totp/ address of its QR code.
+            </p>
+          ) : null}
+          {kind === "totp" && canReadQrCodes() ? (
+            <div className="field">
+              <label htmlFor={qrId}>
+                Or read the QR code from an image<span className="optional"> optional</span>
+              </label>
+              <input
+                id={qrId}
+                className="input file-input"
+                type="file"
+                accept="image/*"
+                disabled={busy || reading}
+                aria-describedby={qrHintId}
+                onChange={(e) => void readImage(e.currentTarget)}
+              />
+              <p id={qrHintId} className="field-hint">
+                A screenshot of the QR code. It is read in this page and not kept.
+              </p>
+            </div>
+          ) : null}
         </>
       ) : null}
       <FormError message={error} />

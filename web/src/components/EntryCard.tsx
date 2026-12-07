@@ -7,6 +7,7 @@ import type { EntryField } from "../api/types";
 import { cardHint, detailsOf, fieldLabel, formatDateValue, kindLabel } from "../lib/entryModel";
 import { useReveal } from "../lib/useReveal";
 import { KindIcon } from "./KindIcon";
+import { OneTimeCode } from "./OneTimeCode";
 import { useReadOnlyControl, writeTitle } from "./ReadOnly";
 import {
   ChevronIcon,
@@ -264,7 +265,8 @@ export function EntryCard({ entry, expanded, onToggle, onAction }: EntryCardProp
               ) : null}
               {details.fields.map((f) => (
                 <FieldDetail
-                  key={f.id}
+                  key={`${f.id}:${details.rev}`}
+                  entryId={entry.id}
                   field={f}
                   title={entry.site}
                   shown={shown(`f:${f.id}`)}
@@ -416,6 +418,7 @@ function WebsiteLink({ url, className = "" }: { url: string; className?: string 
  * an explicit Show (hidden again after 10 s) or Copy (cleared from the clipboard after 20 s).
  */
 function FieldDetail({
+  entryId,
   field,
   title,
   shown,
@@ -424,6 +427,7 @@ function FieldDetail({
   onCopySecret,
   onCopyText,
 }: {
+  entryId: string;
   field: EntryField;
   title: string;
   shown: string | null;
@@ -477,7 +481,7 @@ function FieldDetail({
       <div className="detail">
         <dt>{label}</dt>
         <dd>
-          <span className="detail-value masked">••• •••</span>
+          <OneTimeCode entryId={entryId} fieldId={field.id} label={label} title={title} />
         </dd>
       </div>
     );

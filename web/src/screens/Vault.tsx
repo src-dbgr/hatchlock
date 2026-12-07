@@ -332,7 +332,7 @@ export function Vault({ notice = null }: { notice?: ReactNode }) {
           <EditEntryDialog entry={dialog.entry} onClose={closeDialog} onSaved={saved("Entry saved.")} />
         )
       ) : null}
-      {dialog?.kind === "fields" ? <FieldsDialog entry={dialog.entry} onClose={closeDialog} onChanged={(d) => upsert(withDetails(dialog.entry, d))} /> : null}
+      {dialog?.kind === "fields" ? <FieldsDialog entry={dialog.entry} firstTotp={!(entries ?? []).some((e) => e.details?.fields.some((f) => f.kind === "totp"))} onClose={closeDialog} onChanged={(d) => upsert(withDetails(dialog.entry, d))} /> : null}
       {dialog?.kind === "rotate" ? (
         <RotateDialog
           entry={dialog.entry}
