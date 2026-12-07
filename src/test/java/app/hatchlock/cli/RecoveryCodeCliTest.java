@@ -4,6 +4,7 @@ import app.hatchlock.FastTestKdf;
 import app.hatchlock.crypto.Secret;
 import app.hatchlock.vault.NewerFormats;
 import app.hatchlock.vault.SqliteVault;
+import app.hatchlock.vault.TestVaults;
 import app.hatchlock.vault.VaultDirectory;
 import app.hatchlock.vault.VaultService;
 import org.junit.jupiter.api.Test;
@@ -141,8 +142,7 @@ class RecoveryCodeCliTest {
         ok(false, "add github.com", MASTER);
         ScriptedTerminal before = ok(false, "get github --show", MASTER);
 
-        char[] typo = code.toCharArray();
-        typo[12] = typo[12] == 'X' ? 'Y' : 'X'; // in group 2
+        char[] typo = TestVaults.locatableTypo(code, 12); // in group 2
         ScriptedTerminal recover = ok(true, "recover", new String(typo), code, NEW_MASTER, NEW_MASTER, GROUP, GROUP);
         assertTrue(recover.errors.getFirst().startsWith("This recovery code has a typo."), recover.errors.toString());
         assertTrue(recover.errors.getFirst().contains("Check group 2."), recover.errors.toString());

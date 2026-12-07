@@ -297,8 +297,7 @@ class RecoveryCodeApiTest {
                 "{\"site\":\"a.example\",\"policy\":{\"length\":20,\"classes\":\"l\"}}".getBytes(UTF_8)).statusCode());
         assertEquals(204, postEmpty("/api/lock").statusCode());
 
-        char[] typo = code.toCharArray();
-        typo[30] = typo[30] == 'X' ? 'Y' : 'X';
+        char[] typo = app.hatchlock.vault.TestVaults.locatableTypo(code, 30);
         HttpResponse<String> typoResponse = post("/api/recover/start", frame(new String(typo)));
         assertReason(typoResponse, 400, "RECOVERY_CODE_TYPO");
         assertEquals(5, json(typoResponse).get("group").asInt());
