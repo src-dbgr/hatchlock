@@ -335,6 +335,18 @@ class EntryV2CodecTest {
     }
 
     @Test
+    void aTokenNotInItsExactTextFormIsRefused() {
+        // TokenCodec.decode forgives what a user types; a stored token is exactly its text form (section 17)
+        refused("\"token\":\"" + TOKEN + "\"", "\"token\":\"" + TOKEN.substring(0, 50) + " " + TOKEN.substring(50) + "\"");
+        refused("\"token\":\"" + TOKEN + "\"", "\"token\":\"" + TOKEN + "\\n\"");
+        refused("\"token\":\"" + TOKEN + "\"", "\"token\":\"" + TOKEN + "=\"");
+        String alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        char last = TOKEN.charAt(TOKEN.length() - 1);
+        refused("\"token\":\"" + TOKEN + "\"", "\"token\":\"" + TOKEN.substring(0, TOKEN.length() - 1)
+                + alphabet.charAt(alphabet.indexOf(last) ^ 1) + "\""); // an unused bit set
+    }
+
+    @Test
     void extAndCritOfTheWrongFormAreRefused() {
         refused("\"ext\":{},\"crit\":[]}", "\"ext\":{},\"crit\":[\"a\"]}");
         refused("\"ext\":{},\"crit\":[]}", "\"ext\":{\"a\":1},\"crit\":[\"a\",\"a\"]}");
