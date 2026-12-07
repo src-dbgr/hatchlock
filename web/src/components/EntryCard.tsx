@@ -9,6 +9,7 @@ import { useReveal } from "../lib/useReveal";
 import { Attachments } from "./Attachments";
 import { KindIcon } from "./KindIcon";
 import { OneTimeCode } from "./OneTimeCode";
+import { useReprompt } from "./Reprompt";
 import { useReadOnlyControl, writeTitle } from "./ReadOnly";
 import {
   ChevronIcon,
@@ -20,6 +21,7 @@ import {
   HistoryIcon,
   KeyIcon,
   ListIcon,
+  LockIcon,
   RotateIcon,
   TrashIcon,
   UserIcon,
@@ -44,6 +46,7 @@ const keyFor = (history?: number): PasswordKey => (history === undefined ? "curr
 export function EntryCard({ entry, expanded, onToggle, onAction }: EntryCardProps) {
   const { info, clipboard, notify, handleError } = useApp();
   const { revealed, show, hide } = useReveal();
+  const confirm = useReprompt();
   // A read-only vault: reading and copying stay, every change is disabled up front.
   const readOnly = info.readOnly !== null;
   const readOnlyTitle = writeTitle(info);
@@ -73,7 +76,7 @@ export function EntryCard({ entry, expanded, onToggle, onAction }: EntryCardProp
 
   const copySecret = async (key: SecretKey, what: string) => {
     setPending(key);
-    const secret = fetchSecret(key);
+    const secret = confirm(() => fetchSecret(key));
     secret.catch(() => undefined); // handled below
     try {
       await clipboard.copySecret(secret);
@@ -96,7 +99,7 @@ export function EntryCard({ entry, expanded, onToggle, onAction }: EntryCardProp
     if (revealed?.key === `${version}#${key}`) return hide();
     setPending(key);
     try {
-      const value = await fetchSecret(key);
+      const value = await confirm(() => fetchSecret(key));
       if (versionRef.current === version) show(`${version}#${key}`, value);
     } catch (err) {
       handleError(err);
@@ -128,7 +131,7 @@ export function EntryCard({ entry, expanded, onToggle, onAction }: EntryCardProp
     if (movedNotes !== null) return setMovedNotes(null);
     setNotesPending(true);
     try {
-      setMovedNotes(await api.movedNotes(entry.id));
+      setMovedNotes(await confirm(() => api.movedNotes(entry.id)));
     } catch (err) {
       handleError(err);
     } finally {
@@ -146,6 +149,12 @@ export function EntryCard({ entry, expanded, onToggle, onAction }: EntryCardProp
           <span className="entry-site">{entry.site}</span>
           <span className="entry-meta">
             {isLogin ? null : <span className="kind-label">{kindLabel(details.kind)}</span>}
+            {details.reprompt ? (
+              <span className="reprompt-mark" title="Asks for the master passphrase before showing secrets">
+                <LockIcon className="icon-inline" />
+                <span className="sr-only">Asks for the master passphrase</span>
+              </span>
+            ) : null}
             {entry.username ? <span className="entry-user">{entry.username}</span> : null}
             {hint !== null ? (
               <span className="card-hint" aria-label={`Card number ending in ${hint}`}>
@@ -438,6 +447,7 @@ function FieldDetail({
   onCopySecret: () => void;
   onCopyText: (value: string) => void;
 }) {
+  const confirm = useReprompt();
   const label = fieldLabel(field);
   if (!field.known) {
     return (
@@ -483,7 +493,7 @@ function FieldDetail({
       <div className="detail">
         <dt>{label}</dt>
         <dd>
-          <OneTimeCode entryId={entryId} fieldId={field.id} label={label} title={title} />
+          <OneTimeCode entryId={entryId} fieldId={field.id} label={label} title={title} confirm={confirm} />
         </dd>
       </div>
     );

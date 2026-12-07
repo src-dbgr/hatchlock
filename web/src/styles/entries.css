@@ -199,3 +199,22 @@ fieldset.websites legend {
 .attachment-upload {
   margin-top: 6px;
 }
+
+/* Re-prompt */
+.reprompt-mark {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-muted);
+}
+
+.check-label {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-weight: 550;
+}
+
+.check-label input {
+  margin-top: 3px;
+  flex: none;
+}

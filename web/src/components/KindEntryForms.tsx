@@ -9,6 +9,7 @@ import { TextField } from "./Field";
 import { ArrowUpIcon, CloseIcon, PlusIcon } from "./Icons";
 import { PassphraseInput } from "./PassphraseInput";
 import type { CopyField } from "./ReadOnly";
+import { useReprompt } from "./Reprompt";
 
 /** The websites of an entry; the first is the main one. Always at least one (possibly empty) row. */
 export function WebsitesInput({ value, onChange, disabled = false }: { value: string[]; onChange: (urls: string[]) => void; disabled?: boolean }) {
@@ -102,7 +103,8 @@ export function dateProblem(label: string, typed: string): string | null {
 export function EditContentDialog({ entry, onClose, onSaved }: { entry: Entry; onClose: () => void; onSaved: (d: EntryDetails) => void }) {
   const d = detailsOf(entry);
   const isLogin = d.kind === "login";
-  const initial = { kind: d.kind, title: d.title, username: d.username, urls: d.urls.length === 0 ? [""] : d.urls, notes: d.notes };
+  const confirm = useReprompt();
+  const initial = { kind: d.kind, title: d.title, username: d.username, urls: d.urls.length === 0 ? [""] : d.urls, notes: d.notes, reprompt: d.reprompt };
   const [form, setForm] = useState(initial);
   const [touched, setTouched] = useState(false);
   const kindId = useId();
@@ -116,9 +118,10 @@ export function EditContentDialog({ entry, onClose, onSaved }: { entry: Entry; o
     tags: d.tags,
     favorite: d.favorite,
     expires: d.expires,
-    reprompt: null,
+    // only a change is sent: clearing the flag asks for the master passphrase (re-prompt)
+    reprompt: form.reprompt === d.reprompt ? null : form.reprompt,
   });
-  const { busy, error, setError, refused, submit } = useSubmit(() => api.editContent(entry.id, content()), onSaved);
+  const { busy, error, setError, refused, submit } = useSubmit(() => confirm(() => api.editContent(entry.id, content())), onSaved);
   const dirty = JSON.stringify(form) !== JSON.stringify(initial);
 
   const onSubmit = (e: FormEvent) => {
@@ -163,10 +166,30 @@ export function EditContentDialog({ entry, onClose, onSaved }: { entry: Entry; o
         {isLogin ? <TextField label="Username" value={form.username} onChange={set("username")} maxLength={200} /> : null}
         <WebsitesInput value={form.urls} onChange={set("urls")} disabled={busy} />
         <TextField label="Notes" value={form.notes} onChange={set("notes")} maxLength={LIMITS.notes} multiline counter />
+        <RepromptCheckbox checked={form.reprompt} onChange={set("reprompt")} disabled={busy} clearing={d.reprompt && !form.reprompt} />
         <SubmitProblem error={error} refused={refused} copies={copies} />
         <FormActions busy={busy} label="Save" busyLabel="Saving…" onCancel={onClose} />
       </form>
     </Dialog>
+  );
+}
+
+/** The per-entry re-prompt flag (concept 4.2), with what it does and does not do. */
+export function RepromptCheckbox({ checked, onChange, disabled, clearing = false }: { checked: boolean; onChange: (v: boolean) => void; disabled: boolean; clearing?: boolean }) {
+  const id = useId();
+  const hintId = useId();
+  return (
+    <div className="field check-field">
+      <label htmlFor={id} className="check-label">
+        <input id={id} type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} aria-describedby={hintId} />
+        Ask for the master passphrase before showing secrets
+      </label>
+      <p id={hintId} className="field-hint">
+        {clearing
+          ? "Turning this off asks for the master passphrase once more."
+          : "Its passwords, hidden values and one-time codes are shown or copied only after the master passphrase; one confirmation opens such entries for two minutes. This guards an unattended session; it is not extra encryption."}
+      </p>
+    </div>
   );
 }
 
@@ -198,6 +221,7 @@ export function NewKindEntryForm({
   const [notes, setNotes] = useState("");
   const [values, setValues] = useState<Record<string, string>>({});
   const [hiddenFilled, setHiddenFilled] = useState(false);
+  const [reprompt, setReprompt] = useState(false);
   const [touched, setTouched] = useState(false);
   const hiddenRefs = useMemo(
     () => Object.fromEntries(builtIns.filter((f) => f.kind === "hidden").map((f) => [f.role, createRef<HTMLInputElement>()])) as Record<string, RefObject<HTMLInputElement | null>>,
@@ -219,7 +243,7 @@ export function NewKindEntryForm({
         fields.push({ spec, secret: null });
       }
     }
-    return { kind, title: title.trim(), urls: cleanUrls(urls), notes, tags: [], favorite: false, expires: null, reprompt: false, fields };
+    return { kind, title: title.trim(), urls: cleanUrls(urls), notes, tags: [], favorite: false, expires: null, reprompt, fields };
   };
 
   const { busy, error, setError, refused, submit } = useSubmit(
@@ -230,7 +254,7 @@ export function NewKindEntryForm({
     },
   );
 
-  const dirty = title !== "" || cleanUrls(urls).length > 0 || notes !== "" || Object.values(values).some((v) => v !== "") || hiddenFilled;
+  const dirty = title !== "" || cleanUrls(urls).length > 0 || notes !== "" || Object.values(values).some((v) => v !== "") || hiddenFilled || reprompt;
   const description = DESCRIPTIONS[kind];
   useEffect(() => onState({ busy, dirty, description }), [busy, dirty, description, onState]);
 
@@ -281,6 +305,7 @@ export function NewKindEntryForm({
       )}
       <WebsitesInput value={urls} onChange={setUrls} disabled={busy} />
       <TextField label="Notes" value={notes} onChange={setNotes} maxLength={LIMITS.notes} multiline counter />
+      <RepromptCheckbox checked={reprompt} onChange={setReprompt} disabled={busy} />
       <SubmitProblem error={error} refused={refused} copies={copies} />
       <FormActions busy={busy} label="Create entry" busyLabel="Saving…" onCancel={onCancel} />
     </form>

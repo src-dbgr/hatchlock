@@ -10,6 +10,7 @@ import { canReadQrCodes, readQrCode } from "../lib/qr";
 import { AlertIcon, ArrowDownIcon, ArrowUpIcon, EditIcon, PlusIcon, TrashIcon } from "./Icons";
 import { PassphraseInput } from "./PassphraseInput";
 import { useReadOnlyControl, writeTitle } from "./ReadOnly";
+import { useReprompt } from "./Reprompt";
 
 type View = { kind: "list" } | { kind: "add" } | { kind: "edit"; field: EntryField } | { kind: "remove"; field: EntryField };
 
@@ -22,6 +23,7 @@ const KNOWN_ROLES = /^(note\.body|card\.(holder|number|expiry|cvv|pin|brand)|id\
  */
 export function FieldsDialog({ entry, firstTotp, onClose, onChanged }: { entry: Entry; firstTotp: boolean; onClose: () => void; onChanged: (d: EntryDetails) => void }) {
   const { info, handleError, refreshInfo } = useApp();
+  const confirm = useReprompt();
   const ro = useReadOnlyControl();
   const readOnly = info.readOnly !== null;
   const [details, setDetails] = useState<EntryDetails>(() => detailsOf(entry));
@@ -43,7 +45,7 @@ export function FieldsDialog({ entry, firstTotp, onClose, onChanged }: { entry: 
     setBusy(true);
     setError(null);
     try {
-      const next = await run();
+      const next = await confirm(run); // a hidden value that becomes text asks first (re-prompt)
       setDetails(next);
       onChanged(next);
       return true;

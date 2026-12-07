@@ -7,6 +7,7 @@ import { ToastRegion, useToasts } from "./components/Toasts";
 import { AppContext, type AppServices } from "./context";
 import { browserClipboardEnv, createSecretClipboard } from "./lib/clipboard";
 import { AWAY_NOTICE, lockedMessage } from "./lib/format";
+import { RepromptCancelled } from "./lib/reprompt";
 import { TOKEN_KEY, bootstrapToken, browserTokenEnv, tokenFromHash } from "./lib/token";
 import { CreateVault } from "./screens/CreateVault";
 import { LoadingScreen, MessageScreen } from "./screens/MessageScreen";
@@ -66,6 +67,7 @@ export function App() {
 
   const handleError = useCallback(
     (err: unknown) => {
+      if (err instanceof RepromptCancelled) return; // the user closed the re-entry: nothing happened
       if (!(err instanceof ApiError)) {
         notify("Something went wrong.", "error");
         return;

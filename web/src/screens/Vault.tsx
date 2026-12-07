@@ -13,6 +13,7 @@ import { EditContentDialog } from "../components/KindEntryForms";
 import { withDetails } from "../lib/entryModel";
 import { ImportIcon, KeyIcon, LockIcon, PlusIcon, PowerIcon, SearchIcon, ShieldIcon, TrashIcon } from "../components/Icons";
 import { TrashView } from "../components/TrashView";
+import { RepromptProvider } from "../components/Reprompt";
 import { MenuButton } from "../components/MenuButton";
 import { READ_ONLY_HINT, ReadOnlyBanner, UpdateFormatDialog, useReadOnlyControl, writeTitle } from "../components/ReadOnly";
 import { SecurityDialog } from "../components/SecurityDialog";
@@ -168,207 +169,209 @@ export function Vault({ notice = null }: { notice?: ReactNode }) {
   const total = entries?.length ?? 0;
 
   return (
-    <div className="vault-page">
-      <header className="topbar">
-        <div className="topbar-inner">
-          <Brand open />
-          <div className="topbar-actions">
-            <VaultSwitcher unlocked />
-            <button type="button" className="button button-ghost" onClick={() => setDialog({ kind: "security" })}>
-              <ShieldIcon /> <span>Security</span>
-            </button>
-            <button type="button" className="button button-ghost" onClick={() => void lock("manual")}>
-              <LockIcon /> <span>Lock</span>
-            </button>
-            <button type="button" className="button button-ghost" onClick={() => setDialog({ kind: "quit" })}>
-              <PowerIcon /> <span>Quit</span>
-            </button>
-          </div>
-        </div>
-      </header>
-
-      <main className="vault" aria-busy={entries === null}>
-        {notice}
-        <ReadOnlyBanner
-          readOnly={info.readOnly}
-          onUpdate={() => setDialog({ kind: "updateFormat" })}
-          noRecoveryCode={info.format >= 6 && !info.slots.recovery}
-        />
-        {showTrash ? (
-          <TrashView onBack={closeTrash} onRestored={upsert} />
-        ) : (
-          <>
-            <div className="vault-head">
-              <h1 ref={headingRef} tabIndex={-1}>
-                Passwords {entries !== null ? <span className="count">{total}</span> : null}
-              </h1>
-              <div className="vault-head-actions">
-                {ro.reason}
-                {info.format >= 7 ? (
-                  <button ref={trashButtonRef} type="button" className="button button-ghost" onClick={() => setShowTrash(true)}>
-                    <TrashIcon /> Trash
-                  </button>
-                ) : null}
-                <MenuButton
-                  name="Import and export"
-                  label={
-                    <>
-                      <ImportIcon /> Import / Export
-                    </>
-                  }
-                  items={[
-                    { label: "Import from CSV…", onSelect: () => setDialog({ kind: "csv" }), disabled: readOnly, ...(readOnlyTitle ? { title: readOnlyTitle } : {}), ...menuReason },
-                    { label: "Import token…", onSelect: () => setDialog({ kind: "import" }), disabled: readOnly, ...(readOnlyTitle ? { title: readOnlyTitle } : {}), ...menuReason },
-                    { label: "Export…", onSelect: () => setDialog({ kind: "export" }) },
-                  ]}
-                />
-                <button type="button" className="button button-primary" onClick={() => setDialog({ kind: "add" })} disabled={readOnly} title={readOnlyTitle} {...ro.a11y}>
-                  <PlusIcon /> New entry
-                </button>
-              </div>
+    <RepromptProvider>
+      <div className="vault-page">
+        <header className="topbar">
+          <div className="topbar-inner">
+            <Brand open />
+            <div className="topbar-actions">
+              <VaultSwitcher unlocked />
+              <button type="button" className="button button-ghost" onClick={() => setDialog({ kind: "security" })}>
+                <ShieldIcon /> <span>Security</span>
+              </button>
+              <button type="button" className="button button-ghost" onClick={() => void lock("manual")}>
+                <LockIcon /> <span>Lock</span>
+              </button>
+              <button type="button" className="button button-ghost" onClick={() => setDialog({ kind: "quit" })}>
+                <PowerIcon /> <span>Quit</span>
+              </button>
             </div>
+          </div>
+        </header>
 
-            {total > 0 ? (
-              <div className="search">
-                <SearchIcon className="search-icon" />
-                <label htmlFor="search" className="sr-only">
-                  Search entries
-                </label>
-                <input
-                  ref={searchRef}
-                  id="search"
-                  className="input search-input"
-                  type="search"
-                  placeholder="Search entries"
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Escape") setQuery("");
-                  }}
-                  autoComplete="off"
-                  spellCheck={false}
-                />
-                <kbd className="search-kbd" aria-hidden="true">
-                  /
-                </kbd>
+        <main className="vault" aria-busy={entries === null}>
+          {notice}
+          <ReadOnlyBanner
+            readOnly={info.readOnly}
+            onUpdate={() => setDialog({ kind: "updateFormat" })}
+            noRecoveryCode={info.format >= 6 && !info.slots.recovery}
+          />
+          {showTrash ? (
+            <TrashView onBack={closeTrash} onRestored={upsert} />
+          ) : (
+            <>
+              <div className="vault-head">
+                <h1 ref={headingRef} tabIndex={-1}>
+                  Passwords {entries !== null ? <span className="count">{total}</span> : null}
+                </h1>
+                <div className="vault-head-actions">
+                  {ro.reason}
+                  {info.format >= 7 ? (
+                    <button ref={trashButtonRef} type="button" className="button button-ghost" onClick={() => setShowTrash(true)}>
+                      <TrashIcon /> Trash
+                    </button>
+                  ) : null}
+                  <MenuButton
+                    name="Import and export"
+                    label={
+                      <>
+                        <ImportIcon /> Import / Export
+                      </>
+                    }
+                    items={[
+                      { label: "Import from CSV…", onSelect: () => setDialog({ kind: "csv" }), disabled: readOnly, ...(readOnlyTitle ? { title: readOnlyTitle } : {}), ...menuReason },
+                      { label: "Import token…", onSelect: () => setDialog({ kind: "import" }), disabled: readOnly, ...(readOnlyTitle ? { title: readOnlyTitle } : {}), ...menuReason },
+                      { label: "Export…", onSelect: () => setDialog({ kind: "export" }) },
+                    ]}
+                  />
+                  <button type="button" className="button button-primary" onClick={() => setDialog({ kind: "add" })} disabled={readOnly} title={readOnlyTitle} {...ro.a11y}>
+                    <PlusIcon /> New entry
+                  </button>
+                </div>
               </div>
-            ) : null}
 
-            {entries === null ? (
-              <ul className="entries" aria-label="Loading entries">
-                {[0, 1, 2].map((i) => (
-                  <li key={i} className="entry skeleton" aria-hidden="true" />
-                ))}
-              </ul>
-            ) : total === 0 ? (
-              <EmptyState
-                readOnly={readOnly}
-                a11y={ro.a11y}
-                onAdd={() => setDialog({ kind: "add" })}
-                onImportCsv={() => setDialog({ kind: "csv" })}
-                onImport={() => setDialog({ kind: "import" })}
-              />
-            ) : visible.length === 0 ? (
-              <p className="no-results" role="status">
-                No entries match “{query.trim()}”.
-              </p>
-            ) : (
-              <>
-                {query.trim() !== "" ? (
-                  <p className="sr-only" role="status">
-                    {visible.length} of {total} entries shown
-                  </p>
-                ) : null}
-                <ul className="entries">
-                  {visible.map((entry) => (
-                    <EntryCard
-                      key={entry.id}
-                      entry={entry}
-                      expanded={expandedId === entry.id}
-                      onToggle={() => setExpandedId((id) => (id === entry.id ? null : entry.id))}
-                      onAction={onAction}
-                    />
+              {total > 0 ? (
+                <div className="search">
+                  <SearchIcon className="search-icon" />
+                  <label htmlFor="search" className="sr-only">
+                    Search entries
+                  </label>
+                  <input
+                    ref={searchRef}
+                    id="search"
+                    className="input search-input"
+                    type="search"
+                    placeholder="Search entries"
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape") setQuery("");
+                    }}
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                  <kbd className="search-kbd" aria-hidden="true">
+                    /
+                  </kbd>
+                </div>
+              ) : null}
+
+              {entries === null ? (
+                <ul className="entries" aria-label="Loading entries">
+                  {[0, 1, 2].map((i) => (
+                    <li key={i} className="entry skeleton" aria-hidden="true" />
                   ))}
                 </ul>
-              </>
-            )}
-          </>
-        )}
-      </main>
-
-      <footer className="vault-footer muted small">
-        <p>
-          Locks after {formatDuration(info.idleLockSeconds)} without activity · Copied passwords are cleared from the
-          clipboard after 20 s
-        </p>
-        <p className="vault-footer-version">
-          <AppVersion version={info.version} />
-        </p>
-      </footer>
-
-      {dialog?.kind === "add" ? <AddEntryDialog entries={entries ?? []} kinds={info.format >= 7} onClose={closeDialog} onSaved={saved("Entry created.")} /> : null}
-      {dialog?.kind === "import" ? <ImportDialog onClose={closeDialog} onSaved={saved("Token imported.")} /> : null}
-      {dialog?.kind === "csv" ? (
-        <CsvImportDialog
-          onClose={closeDialog}
-          onImported={() => {
-            setDialog(null);
-            reloadEntries();
-          }}
-        />
-      ) : null}
-      {dialog?.kind === "export" ? <ExportDialog onClose={closeDialog} /> : null}
-      {dialog?.kind === "changePassword" ? (
-        <ChangePasswordDialog
-          entry={dialog.entry}
-          onClose={closeDialog}
-          onSaved={saved("Saved password changed. The old one is now Previous password 1.")}
-        />
-      ) : null}
-      {dialog?.kind === "edit" ? (
-        dialog.entry.details !== null ? (
-          <EditContentDialog entry={dialog.entry} onClose={closeDialog} onSaved={(d) => saved("Entry saved.")(withDetails(dialog.entry, d))} />
-        ) : (
-          <EditEntryDialog entry={dialog.entry} onClose={closeDialog} onSaved={saved("Entry saved.")} />
-        )
-      ) : null}
-      {dialog?.kind === "fields" ? <FieldsDialog entry={dialog.entry} firstTotp={!(entries ?? []).some((e) => e.details?.fields.some((f) => f.kind === "totp"))} onClose={closeDialog} onChanged={(d) => upsert(withDetails(dialog.entry, d))} /> : null}
-      {dialog?.kind === "rotate" ? (
-        <RotateDialog
-          entry={dialog.entry}
-          onClose={closeDialog}
-          onSaved={saved(
-            dialog.entry.kind === "STORED"
-              ? "The entry now has a generated password. The saved one is now Previous password 1."
-              : "New password created. The old one is now Previous password 1.",
+              ) : total === 0 ? (
+                <EmptyState
+                  readOnly={readOnly}
+                  a11y={ro.a11y}
+                  onAdd={() => setDialog({ kind: "add" })}
+                  onImportCsv={() => setDialog({ kind: "csv" })}
+                  onImport={() => setDialog({ kind: "import" })}
+                />
+              ) : visible.length === 0 ? (
+                <p className="no-results" role="status">
+                  No entries match “{query.trim()}”.
+                </p>
+              ) : (
+                <>
+                  {query.trim() !== "" ? (
+                    <p className="sr-only" role="status">
+                      {visible.length} of {total} entries shown
+                    </p>
+                  ) : null}
+                  <ul className="entries">
+                    {visible.map((entry) => (
+                      <EntryCard
+                        key={entry.id}
+                        entry={entry}
+                        expanded={expandedId === entry.id}
+                        onToggle={() => setExpandedId((id) => (id === entry.id ? null : entry.id))}
+                        onAction={onAction}
+                      />
+                    ))}
+                  </ul>
+                </>
+              )}
+            </>
           )}
-        />
-      ) : null}
-      {dialog?.kind === "delete" ? (
-        <ConfirmDialog title={`Delete ${dialog.entry.site}?`} confirmLabel="Delete" tone="danger" onClose={closeDialog} onConfirm={() => remove(dialog.entry)}>
-          {dialog.entry.kind === "STORED" ? (
-            <p>
-              The entry and its saved password
-              {dialog.entry.historyCount > 0 ? " (and its previous passwords)" : ""} are removed from the vault. This cannot be
-              undone.
-            </p>
+        </main>
+
+        <footer className="vault-footer muted small">
+          <p>
+            Locks after {formatDuration(info.idleLockSeconds)} without activity · Copied passwords are cleared from the
+            clipboard after 20 s
+          </p>
+          <p className="vault-footer-version">
+            <AppVersion version={info.version} />
+          </p>
+        </footer>
+
+        {dialog?.kind === "add" ? <AddEntryDialog entries={entries ?? []} kinds={info.format >= 7} onClose={closeDialog} onSaved={saved("Entry created.")} /> : null}
+        {dialog?.kind === "import" ? <ImportDialog onClose={closeDialog} onSaved={saved("Token imported.")} /> : null}
+        {dialog?.kind === "csv" ? (
+          <CsvImportDialog
+            onClose={closeDialog}
+            onImported={() => {
+              setDialog(null);
+              reloadEntries();
+            }}
+          />
+        ) : null}
+        {dialog?.kind === "export" ? <ExportDialog onClose={closeDialog} /> : null}
+        {dialog?.kind === "changePassword" ? (
+          <ChangePasswordDialog
+            entry={dialog.entry}
+            onClose={closeDialog}
+            onSaved={saved("Saved password changed. The old one is now Previous password 1.")}
+          />
+        ) : null}
+        {dialog?.kind === "edit" ? (
+          dialog.entry.details !== null ? (
+            <EditContentDialog entry={dialog.entry} onClose={closeDialog} onSaved={(d) => saved("Entry saved.")(withDetails(dialog.entry, d))} />
           ) : (
-            <p>
-              The entry and its token{dialog.entry.historyCount > 0 ? " (and its previous passwords)" : ""} are removed from
-              the vault. Without the token the password cannot be created again, so copy the token first if you might still
-              need it.
-            </p>
-          )}
-        </ConfirmDialog>
-      ) : null}
-      {dialog?.kind === "security" ? <SecurityDialog onClose={closeDialog} /> : null}
-      {dialog?.kind === "updateFormat" ? <UpdateFormatDialog onClose={closeDialog} /> : null}
-      {dialog?.kind === "quit" ? (
-        <ConfirmDialog title="Quit the app?" confirmLabel="Quit" onClose={closeDialog} onConfirm={quit}>
-          <p>The app stops and locks the vault. To use it again, start the app again.</p>
-        </ConfirmDialog>
-      ) : null}
-    </div>
+            <EditEntryDialog entry={dialog.entry} onClose={closeDialog} onSaved={saved("Entry saved.")} />
+          )
+        ) : null}
+        {dialog?.kind === "fields" ? <FieldsDialog entry={dialog.entry} firstTotp={!(entries ?? []).some((e) => e.details?.fields.some((f) => f.kind === "totp"))} onClose={closeDialog} onChanged={(d) => upsert(withDetails(dialog.entry, d))} /> : null}
+        {dialog?.kind === "rotate" ? (
+          <RotateDialog
+            entry={dialog.entry}
+            onClose={closeDialog}
+            onSaved={saved(
+              dialog.entry.kind === "STORED"
+                ? "The entry now has a generated password. The saved one is now Previous password 1."
+                : "New password created. The old one is now Previous password 1.",
+            )}
+          />
+        ) : null}
+        {dialog?.kind === "delete" ? (
+          <ConfirmDialog title={`Delete ${dialog.entry.site}?`} confirmLabel="Delete" tone="danger" onClose={closeDialog} onConfirm={() => remove(dialog.entry)}>
+            {dialog.entry.kind === "STORED" ? (
+              <p>
+                The entry and its saved password
+                {dialog.entry.historyCount > 0 ? " (and its previous passwords)" : ""} are removed from the vault. This cannot be
+                undone.
+              </p>
+            ) : (
+              <p>
+                The entry and its token{dialog.entry.historyCount > 0 ? " (and its previous passwords)" : ""} are removed from
+                the vault. Without the token the password cannot be created again, so copy the token first if you might still
+                need it.
+              </p>
+            )}
+          </ConfirmDialog>
+        ) : null}
+        {dialog?.kind === "security" ? <SecurityDialog onClose={closeDialog} /> : null}
+        {dialog?.kind === "updateFormat" ? <UpdateFormatDialog onClose={closeDialog} /> : null}
+        {dialog?.kind === "quit" ? (
+          <ConfirmDialog title="Quit the app?" confirmLabel="Quit" onClose={closeDialog} onConfirm={quit}>
+            <p>The app stops and locks the vault. To use it again, start the app again.</p>
+          </ConfirmDialog>
+        ) : null}
+      </div>
+    </RepromptProvider>
   );
 }
 
