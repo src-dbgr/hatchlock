@@ -82,10 +82,12 @@ describe("lock on wake, tab visible all along", () => {
     await screen.findByText("github.com"); // the list request is activity: done before the clock moves
     for (let i = 0; i < 3; i++) {
       now += 25_000;
+      // Wait for this focus's own request, not just any: the start-up may ask for the state more than once.
+      const before = mock.callsTo("GET", "/api/state").length;
       act(() => {
         window.dispatchEvent(new Event("focus"));
       });
-      await waitFor(() => expect(mock.callsTo("GET", "/api/state").length).toBeGreaterThan(i + 1));
+      await waitFor(() => expect(mock.callsTo("GET", "/api/state").length).toBeGreaterThan(before));
     }
     expect(mock.server.dir.current.info().state).toBe("LOCKED"); // 75 s without activity
   });

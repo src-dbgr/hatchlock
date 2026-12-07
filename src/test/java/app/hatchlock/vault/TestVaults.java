@@ -52,4 +52,30 @@ public final class TestVaults {
                 .replace("\"fields\":[]", "\"fields\":" + fields).getBytes(java.nio.charset.StandardCharsets.UTF_8),
                 secrets);
     }
+
+    /**
+     * The code with one character at {@code position} of its text replaced so that the reader
+     * names the group of the typo. Not every single substitution can be located: if another
+     * single substitution in another group also passes the checksum, the reader names no group
+     * (docs/vault-format-6.md, 4.4.1). Tests that expect a group therefore try the replacements in
+     * alphabet order and take the first one the reader locates.
+     */
+    public static char[] locatableTypo(String code, int position) {
+        for (int i = 0; i < RecoveryCode.ALPHABET.length(); i++) {
+            char replacement = RecoveryCode.ALPHABET.charAt(i);
+            if (replacement == code.charAt(position)) {
+                continue;
+            }
+            char[] typo = code.toCharArray();
+            typo[position] = replacement;
+            try {
+                RecoveryCode.parse(typo.clone()).close();
+            } catch (InvalidRecoveryCodeException e) {
+                if (e.group().isPresent()) {
+                    return typo;
+                }
+            }
+        }
+        throw new IllegalStateException("No locatable typo at position " + position);
+    }
 }
