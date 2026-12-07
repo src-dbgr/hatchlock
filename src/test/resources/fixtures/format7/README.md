@@ -45,5 +45,9 @@ unlock, adds the other entries through the vault's own API (the entry of a later
 the test hook that writes raw entry JSON), and then writes `expected.json` from what the app
 shows. Afterwards update the recovery code in the table above.
 
-Not yet covered here: the update run in a separate process that is killed at every step of the
-transaction (section 21); the test simulates one failure inside the transaction.
+The update run in a separate process that is killed at every step (section 21) is
+`Format7UpdateKillTest`: it uses a format 6 vault of the same shape (a token with a previous token
+and a previous stored password, a stored password, notes that move, an unknown state key) written
+with the fast test KDF instead of this fixture, so that it can run the update a dozen times in CI;
+after every kill the file opens as the byte-identical format 6 vault or the verified format 7 vault,
+every password unchanged.

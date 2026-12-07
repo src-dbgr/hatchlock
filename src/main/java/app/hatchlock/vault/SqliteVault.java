@@ -3863,6 +3863,11 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         repository.beforeUpdateTransactionForTest(hook);
     }
 
+    /** Test hook: called with each named step of the update to format 7 ({@link VaultRepository#UPDATE_STEPS}). */
+    synchronized void updateStepsForTest(java.util.function.Consumer<String> hook) {
+        repository.updateStepsForTest(hook);
+    }
+
     /** Test hook: the update to format 7 writes the record of this entry damaged (sealed with another aad). */
     synchronized void damageEntryOnUpdateForTest(UUID id) {
         damageOnUpdate = id;
