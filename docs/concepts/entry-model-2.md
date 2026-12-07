@@ -1,6 +1,7 @@
 # Concept: entry model 2 (vault format 7)
 
-*Status: draft, December 2026 (revision 1: owner decisions of section 14 applied; the findings
+*Status: draft, December 2026 (revision 2: details settled by the format specification
+[docs/vault-format-7.md](../vault-format-7.md); revision 1: owner decisions of section 14 applied; the findings
 of one independent adversarial review folded in, section 12). Nothing here is implemented.
 Section numbers of the form "DESIGN 9.1" refer to [DESIGN.md](../../DESIGN.md), "F6 §8" to
 [docs/vault-format-6.md](../vault-format-6.md), and "UR 15.7" to the concept
@@ -165,7 +166,7 @@ matching rules arrive later in `ext` (8.1).
   space, escaping as F6 §8, numbers in `ext` as their original literal (8.1).
 * **Byte limit.** The canonical form of the entry with `token` and `secret` set to `null` and
   `history` set to `[]` takes at most **14 000 bytes**. With the real password references and a
-  full history (at most about 750 bytes) the entry stays within one record plaintext (16 320
+  full history (at most 780 bytes) the entry stays within one record plaintext (16 320
   bytes). A writer refuses a larger entry and says which part is largest ("shorten the notes or
   remove fields"). The update from format 6 is the one exception (section 10).
 * **Counts:** 50 fields, 20 websites, 20 tags, 10 attachments per entry.
@@ -176,7 +177,7 @@ matching rules arrive later in `ext` (8.1).
 A tag is 1 to 50 code units after trimming, without control characters, format characters
 (Unicode category Cf) and `,`. **Writer rules only**, never checked by a reader: tags are written
 in NFC; an entry holds each tag once, compared after `toLowerCase(Locale.ROOT)` of the NFC form
-(the Rust core uses the same simple lowercase mapping). This keeps readers independent of the
+(the full lowercase mapping, the same as Rust's `str::to_lowercase`). This keeps readers independent of the
 Unicode version of their platform.
 
 ### 3.7 Dates
@@ -331,7 +332,8 @@ In the one read transaction of F6 §5, after the manifest:
 
 * every id is canonical; every entry, tombstone, attachment header and slot meta opens and decodes;
 * **references:** every secret is referenced exactly once, by a password, a history slot or a
-  field (`secret`, `secrets`) of the entry named in its associated data; every attachment header is
+  field (`secret`, `secrets`); secret records are not opened on unlock (as in format 6), so that
+  the referring entry matches the secret's associated data is checked whenever a secret is opened; every attachment header is
   referenced exactly once, by the `attachments` of the entry named in its associated data; no entry
   refers to a missing secret or attachment;
 * **chunks:** for each header, the chunk ids are exactly `0 … chunks − 1`, `chunks =
@@ -376,7 +378,8 @@ An attachment is immutable: a changed file is a new attachment with a new id.
   {"name":"passport.pdf","size":183402,"chunks":12,"digest":"<128 hex>","created":"…","ext":{}}
   ```
 
-  `digest` is `SHA-512` over the concatenation of the sealed chunk records in order. `name`: 1 to
+  `digest` is the `SHA-512` of the file's plaintext; it is inside the sealed header, and it stays
+  the same when a re-key seals the chunks anew. `name`: 1 to
   255 code units after trimming; not `.` or `..`; no control or format characters (categories Cc
   and Cf, which includes bidirectional overrides); none of `/ \ : " * ? < > |`. There is no media
   type: the app never interprets the content.
@@ -389,9 +392,9 @@ An attachment is immutable: a changed file is a new attachment with a new id.
 ### 7.3 Verification without reading the content
 
 The manifest covers headers by hash, chunks by id. Unlock reads chunk ids, never chunk contents.
-On download, the reader first hashes the sealed chunk records in order and compares the result with
-the header's `digest` (constant time); then it opens each chunk (tag, associated data with id,
-position and count) and checks that the lengths add up to `size`. Only then does anything leave.
+On download, the reader opens each chunk in order (tag, associated data with id, position and
+count), checks that the lengths add up to `size`, and compares the SHA-512 of the plaintext with
+the header's `digest` (constant time). Only then does anything leave.
 
 What this gives:
 
@@ -435,6 +438,9 @@ tombstones. It is a JSON object; keys `[a-z][a-zA-Z0-9]{0,39}`; values any JSON 
 of at most 32 and number literals of at most 100 characters. Numbers are kept **as their original
 literal** (an implementation stores the literal text, never a re-formatted value). `crit` (on the
 entry, fields and URL objects) lists distinct keys of the `ext` of the *same object*.
+
+Attachment headers and tombstones have `ext` but no `crit`: they are never edited, only written
+once and re-sealed; a critical property of an attachment goes into the `crit` of its entry.
 
 Rules for a reader that writes:
 
@@ -554,8 +560,8 @@ A vault that is read-only because of a slot of an unknown kind is not updated.
    labelled "Notes" (a new secret record, at most 4 000 code units, within the 4 096 of a hidden
    field) and `notes = ""`. That always fits: without the notes, the format 6 reader limits leave at
    most 2 400 code units of text, at most 6 bytes each when escaped (14 400), plus the password
-   references and a full history (about 750), the field (about 200) and the keys (about 300):
-   15 650 bytes. A vector pins the worst case. The user is told which entries were changed this way.
+   references and a full history (780), the field and the keys: at most 15 672 bytes (15 700 for
+   a trashed entry), exact figures in the specification. A vector pins the worst case. The user is told which entries were changed this way.
 4. Secrets, slots and the keyring stay as they are. The state record keeps `migratedFrom` and
    `migratedAt` of an earlier update unchanged, gets the backup in `preUpdateBackups`, and records
    the update in the new key `formatUpdates`: an array of `{"from": 6, "to": 7, "at": instant}`
@@ -626,7 +632,7 @@ or the text before it was accepted. All are resolved in revision 1:
 | A2 | The update could not always fit: the format 6 byte limit counted only the field values, and entries of formats 2–5 had only the record limit; a failed update would repeat at every unlock. | high | The writer limit does not apply to the update; notes move into a hidden field when needed, with a bound that always fits and a vector (10). |
 | A3 | Anticipated extensions broke the format's own reader rules (unknown roles, password keys on unknown kinds, `value`/`secret` on unknown field kinds, the passkey example's `crit`), so older readers would refuse the whole vault. | high | Reader rules stated separately and permissively for unknown kinds, field kinds and roles (3.1, 3.3); example corrected (8.5). |
 | A4 | `ext` could not hold references: a later feature that pointed at a secret from `ext` would be refused as an orphan. | high | `ext` never refers to records; `secrets` on fields carries several references for later field kinds (3.3, 8.1 rule 6). |
-| A5 | Chunk contents were bound to nothing the manifest covers; immutability was assumed, not enforced. | medium | Header `digest` over the sealed chunks, checked before serving (7.2, 7.3); importers assign new ids (8.2). |
+| A5 | Chunk contents were bound to nothing the manifest covers; immutability was assumed, not enforced. | medium | Header `digest`: SHA-512 of the plaintext, checked before serving (7.2, 7.3); importers assign new ids (8.2). |
 | A6 | Unlock did not check that the chunks of an attachment are complete; "the last one shorter" was wrong for exact multiples. | medium | Exact chunk set and `chunks = ceil(size / 16 000)` on unlock; last chunk 1 to 16 000 bytes (6.2, 7.2). |
 | A7 | The download path did not match the app (token header, so `fetch` and Blob); `mediaType` contradicted the allow-list; names allowed `"` and bidirectional overrides. | medium | Blob always `application/octet-stream`, `<a download>`, no `blob:` navigation; no media type stored; strict name rules (7.2, 7.4). |
 | A8 | Attachment limits were Java writer limits only; the native apps could write files the Java app cannot carry. | medium | Format limits for every writer and reader; larger files need a new format (7.1, 8.6). |
@@ -634,7 +640,7 @@ or the text before it was accepted. All are resolved in revision 1:
 | A10 | Re-prompt cost one Argon2id run per reveal; TOTP polling counted as activity and kept the vault unlocked. | medium | Two-minute grace window; TOTP requests once per period and not counted as activity (4.1, 4.2). |
 | A11 | Import threats were incomplete: attacker-chosen KDF parameters in KDBX or encrypted exports, archive sizes, imported `ext`/`crit`, kept ids. | medium | Bounded KDF parameters on the shared pool, archive caps, heap check before preview, no `ext`/`crit`, new ids (8.2, 11). |
 | A12 | `ext`/`crit` had gaps: no `crit` on fields and URLs, deleting an object with `ext`, a URL rule surviving a URL edit, re-key blocked by one entry, restore not covered. | medium | `crit` on fields and URLs; removal rule; dependent properties are critical or record what they belong to; re-sealing always allowed; restore listed (8.1). |
-| A13 | Implementations could diverge: duplicate keys accepted by the entry codec, unbounded `ext` depth and numbers, Unicode case folding and NFC as reader checks. | medium | Strict duplicate detection everywhere (2); depth and literal limits, literals kept (8.1); tag rules are writer rules with a pinned simple lowercase (3.6). |
+| A13 | Implementations could diverge: duplicate keys accepted by the entry codec, unbounded `ext` depth and numbers, Unicode case folding and NFC as reader checks. | medium | Strict duplicate detection everywhere (2); depth and literal limits, literals kept (8.1); tag rules are writer rules using the full lowercase mapping (3.6). |
 | A14 | Re-prompt could be bypassed by clearing the flag, changing a hidden field to text or the kind, or asking for a TOTP code. | medium | Re-entry needed for all of these (4.2). |
 | A15 | Tombstones dropped on the wall clock could let a stale copy resurrect entries; the purge ran on non-interactive unlocks and on two synced computers. | low | Tombstones are never dropped in format 7; purge only on interactive unlocks; double purge left to the sync concept (5, 9.1). |
 | A16 | Update details: backup name, `migratedFrom` range, the format 5 helper that marks the recovery code as due, lost update history, unknown slots. | low | Name by target format; new `formatUpdates` key, `recoveryCode` untouched; no update while a slot is unknown (10). |
@@ -645,8 +651,12 @@ The reviewer's list of ambiguities (required versus optional keys, `hint` on TOT
 the exact byte count, date validity, trashed attachments in the vault limit, duplicates in `crit`,
 the memory estimate) is resolved in sections 2, 3.1–3.8, 5, 6.1 and 7.1.
 
-No high or medium finding is open. A second round of review is due on the format specification
-(`docs/vault-format-7.md`) before it is implemented.
+No high or medium finding is open.
+
+### 12.3 Review of the specification
+
+A second independent review of the format specification (`docs/vault-format-7.md`) found 16 points
+(no high, six medium), all resolved there (section 23.1).
 
 ## 13. Implementation plan (short)
 
