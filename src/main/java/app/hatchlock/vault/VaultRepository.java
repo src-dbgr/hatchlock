@@ -352,10 +352,11 @@ final class VaultRepository {
     }
 
     /**
-     * Format 7: the slots of the file, after their bounds were checked in SQL (docs/vault-format-7.md,
-     * 18.2 step 0), for the unlock to choose its slot.
+     * Format 7: the slots of the file, after the bounds of the slot rows and of the vault row were
+     * checked in SQL (docs/vault-format-7.md, 18.2 step 0), for the unlock to choose its slot. The
+     * transaction that verifies the vault reads the slots again and uses only those.
      *
-     * @throws VaultCorruptedException if a slot row is out of bounds
+     * @throws VaultCorruptedException if a slot row or a value of the vault row is out of bounds
      */
     List<Slot> loadSlots7() {
         requireKnownFormat();
@@ -366,6 +367,7 @@ final class VaultRepository {
                     throw new VaultStorageException("The vault " + file + " changed while it was read");
                 }
                 requireVaultSchema(connection, SCHEMA_VERSION);
+                requireBound(connection, VAULT_ROW_OUT_OF_BOUNDS, "a value of the vault table is out of bounds");
                 requireSlotBounds(connection);
                 return slots(connection);
             } finally {
@@ -612,10 +614,7 @@ final class VaultRepository {
         }
         Manifest.Counts counts = openManifest.apply(manifest);
         // then, before any other value is read: storage classes, lengths, distinct ids and counts
-        requireBound(connection, "SELECT COUNT(*) FROM vault WHERE typeof(token_salt) != 'blob' OR length(token_salt) != "
-                + Token.SALT_LENGTH + " OR typeof(kdf_memory_kib) != 'integer' OR typeof(kdf_iterations) != 'integer'"
-                + " OR typeof(kdf_parallelism) != 'integer' OR " + badRecord("keyring_record", MAX_RECORD) + " OR "
-                + badRecord("state_record", MAX_RECORD), "a value of the vault table is out of bounds");
+        requireBound(connection, VAULT_ROW_OUT_OF_BOUNDS, "a value of the vault table is out of bounds");
         requireSlotBounds(connection);
         long[] expected = {counts.entries(), counts.secrets(), counts.tombstones(), counts.attachments(), counts.chunks()};
         for (int i = 0; i < RECORD_TABLES.size(); i++) {
@@ -685,12 +684,25 @@ final class VaultRepository {
         requireBound(connection, SLOTS_OUT_OF_BOUNDS, "a slot is out of bounds");
     }
 
-    /** The number of slot rows out of the bounds of step 0. */
+    /**
+     * The number of slot rows out of the bounds of step 0: the parameters of a defined kind with version
+     * byte 1 have the lengths of F6 4.2, all others (an unknown kind, another version) at most 16 320 bytes.
+     */
     private static final String SLOTS_OUT_OF_BOUNDS = "SELECT COUNT(*) FROM slots WHERE typeof(id) != 'blob' OR length(id) != "
             + Slot.ID_LENGTH + " OR typeof(kind) != 'integer' OR typeof(params) != 'blob' OR " + badRecord("wrapped", MAX_RECORD)
-            + " OR " + badRecord("meta", MAX_RECORD) + " OR (kind BETWEEN 1 AND 4 AND substr(params, 1, 1) = x'01'"
-            + " AND NOT CASE kind WHEN 1 THEN length(params) IN (40, 48) WHEN 2 THEN length(params) BETWEEN 36 AND 1058"
-            + " WHEN 3 THEN length(params) = 43 ELSE length(params) = 2 END)";
+            + " OR " + badRecord("meta", MAX_RECORD) + " OR CASE WHEN kind BETWEEN 1 AND 4 AND substr(params, 1, 1) = x'01'"
+            + " THEN NOT CASE kind WHEN 1 THEN length(params) IN (40, 48) WHEN 2 THEN length(params) BETWEEN 36 AND 1058"
+            + " WHEN 3 THEN length(params) = 43 ELSE length(params) = 2 END"
+            + " ELSE length(params) > " + RecordCipher.MAX_PLAINTEXT_LENGTH + " END";
+
+    /** Not 0 if the vault table has not exactly one row, or a value of it is out of the bounds of step 0 (3, 18.2). */
+    private static final String VAULT_ROW_OUT_OF_BOUNDS = "SELECT COUNT(*) != 1 OR COALESCE(SUM(NOT (typeof(id) = 'integer'"
+            + " AND id = 1 AND typeof(manifest_record) = 'blob' AND length(manifest_record) = "
+            + (RECORD_OVERHEAD + Manifest.LENGTH_7) + " AND typeof(token_salt) = 'blob' AND length(token_salt) = "
+            + Token.SALT_LENGTH + " AND typeof(kdf_memory_kib) = 'integer' AND typeof(kdf_iterations) = 'integer'"
+            + " AND typeof(kdf_parallelism) = 'integer' AND NOT " + badRecord("keyring_record", MAX_RECORD) + " AND NOT "
+            + badRecord("state_record", MAX_RECORD) + " AND typeof(created) = 'text' AND length(created) <= 64)), 0)"
+            + " FROM vault";
 
     /** Runs a query of one number; anything but 0 refuses the vault. */
     private void requireBound(Connection connection, String sql, String what) throws SQLException {
@@ -1325,18 +1337,25 @@ final class VaultRepository {
             for (String table : expected) {
                 Set<String> columns = new java.util.HashSet<>();
                 int count = 0;
-                try (PreparedStatement select = connection.prepareStatement("SELECT name FROM pragma_table_info(?)")) {
+                boolean primaryKey = true; // id is the primary key (pk = 1), no other column is part of one
+                try (PreparedStatement select = connection.prepareStatement("SELECT name, pk FROM pragma_table_info(?)")) {
                     select.setString(1, table);
                     try (ResultSet rows = select.executeQuery()) {
                         while (rows.next()) {
-                            columns.add(rows.getString(1));
+                            String name = rows.getString(1);
+                            columns.add(name);
                             count++;
+                            primaryKey &= rows.getInt(2) == ("id".equals(name) ? 1 : 0);
                         }
                     }
                 }
                 if (count != columns.size() || !columns.equals(COLUMNS_7.get(table))) {
                     throw new VaultCorruptedException("The table " + table + " of the vault file " + file
                             + " does not have the columns of format " + version, null);
+                }
+                if (!primaryKey) {
+                    throw new VaultCorruptedException("The table " + table + " of the vault file " + file
+                            + " does not have the primary key of format " + version, null);
                 }
             }
         }

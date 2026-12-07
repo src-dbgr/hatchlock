@@ -226,7 +226,8 @@ class Format7TamperTest {
             "UPDATE slots SET id = hex(id) WHERE kind = 3",
             "UPDATE vault SET kdf_memory_kib = 1048576.5",
             "UPDATE vault SET token_salt = hex(token_salt)",
-            "UPDATE vault SET keyring_record = CAST(keyring_record AS TEXT)"})
+            "UPDATE vault SET keyring_record = CAST(keyring_record AS TEXT)",
+            "UPDATE vault SET created = CAST(created AS BLOB)"})
     void aValueOfTheWrongStorageClassIsRefusedBeforeReading(String tamper) throws Exception {
         vault();
         script(tamper);
@@ -237,11 +238,23 @@ class Format7TamperTest {
     @ValueSource(strings = {"entries", "tombstones", "chunks"})
     void aDuplicateIdIsRefusedBeforeReading(String table) throws Exception {
         vault();
-        // without its primary key (SQLite then makes no automatic index, which the schema allows) a table can hold an id twice
+        // only a table without its primary key can hold an id twice: refused for the missing key already (section 3)
         script("ALTER TABLE " + table + " RENAME TO old_rows", "CREATE TABLE " + table + " (id TEXT, record BLOB NOT NULL)",
                 "INSERT INTO " + table + " SELECT * FROM old_rows", "INSERT INTO " + table + " SELECT * FROM old_rows LIMIT 1",
                 "DROP TABLE old_rows");
-        assertTrue(assertRefused().contains("have the same id"));
+        String message = assertRefused();
+        assertTrue(message.contains("primary key"), message);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"vault", "slots", "entries", "secrets", "tombstones", "attachments", "chunks"})
+    void aTableWithoutItsPrimaryKeyIsRefused(String table) throws Exception {
+        vault();
+        // the same columns and rows, but no primary key (CREATE TABLE ... AS copies no constraint)
+        script("ALTER TABLE " + table + " RENAME TO old_rows", "CREATE TABLE " + table + " AS SELECT * FROM old_rows",
+                "DROP TABLE old_rows");
+        String message = assertRefused();
+        assertTrue(message.contains("primary key"), table + ": " + message);
     }
 
     @ParameterizedTest
@@ -256,7 +269,9 @@ class Format7TamperTest {
             "UPDATE vault SET state_record = zeroblob(16418)",
             "UPDATE vault SET token_salt = token_salt || x'00'",
             "UPDATE slots SET params = params || x'00' WHERE kind = 1",
-            "UPDATE slots SET meta = zeroblob(20000) WHERE kind = 3"})
+            "UPDATE slots SET meta = zeroblob(20000) WHERE kind = 3",
+            "UPDATE slots SET kind = 9, params = zeroblob(16321) WHERE kind = 3",
+            "UPDATE slots SET params = x'02' || zeroblob(16320) WHERE kind = 3"})
     void anOversizedOrMisshapenRowIsRefusedBeforeAnyRecordIsRead(String tamper) throws Exception {
         vault();
         script(tamper);

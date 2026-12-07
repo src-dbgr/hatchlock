@@ -659,6 +659,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             }
             Snapshot read = loadSnapshot7(rk);
             Loaded loaded = verify7(rk, read);
+            requireSlotRead(loaded.slots(), masterSlot);
             this.stored = read.metadata();
             this.metadata = read.metadata();
             install(dk, rk, loaded);
@@ -674,7 +675,17 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         }
     }
 
-    /** Format 7: the slots as the file has them now, read after their bounds were checked in SQL. */
+    /**
+     * Format 7: the slot that opened the data key is one of the slots the verifying transaction read
+     * (and uses from then on); else the file changed in between (another writer), and the unlock fails.
+     */
+    private static void requireSlotRead(List<Slot> verified, Slot opened) {
+        if (!verified.contains(opened)) {
+            throw new VaultStorageException("The vault changed while it was being unlocked; try again.");
+        }
+    }
+
+    /** Format 7: the slots as the file has them now, read after their bounds (and the vault row's) were checked in SQL. */
     private List<Slot> currentSlots() {
         return repository.loadSlots7();
     }
@@ -2022,6 +2033,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             if (current) {
                 Snapshot read = loadSnapshot7(rk);
                 Loaded loaded = verify7(rk, read);
+                requireSlotRead(loaded.slots(), slot);
                 this.stored = read.metadata();
                 this.metadata = read.metadata();
                 install(dk, rk, loaded);
