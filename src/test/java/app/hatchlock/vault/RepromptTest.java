@@ -44,6 +44,7 @@ class RepromptTest {
     private UUID plain;
     private UUID plainNumber;
     private UUID login;
+    private UUID scan;
 
     @BeforeEach
     void create() {
@@ -60,6 +61,7 @@ class RepromptTest {
         card = created.id();
         number = created.fields().getFirst().id();
         code = created.fields().get(1).id();
+        scan = vault.attach(card, "scan.txt", "a scan".getBytes(java.nio.charset.StandardCharsets.UTF_8)).id(); // needs no re-entry
         EntryDetails other = vault.createEntry(EntryContent.titled("card", "Plain"), List.of(
                 FieldDraft.hidden("Number", "card.number", "5555555555554444".toCharArray())));
         plain = other.id();
@@ -95,7 +97,8 @@ class RepromptTest {
                 () -> vault.exportOf(card).close(),
                 () -> reveal(vault.password(login)),
                 () -> reveal(vault.previousPassword(login, 0)),
-                () -> vault.exportOf(login).close());
+                () -> vault.exportOf(login).close(),
+                () -> java.util.Arrays.fill(vault.attachment(card, scan), (byte) 0));
     }
 
     private void assertAllRefused(String when) {

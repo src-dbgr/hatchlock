@@ -43,7 +43,7 @@ export interface Entry {
   updated: string;
   movedNotes: boolean;
   entryKind: string;
-  details: EntryDetails;
+  details: Omit<EntryDetails, "id" | "title" | "username" | "notes" | "created" | "updated">;
 }
 
 /** A field as the API shows it: never a hidden or TOTP value. */
@@ -753,12 +753,17 @@ export class MockVault {
       updated: e.updated,
       movedNotes: e.movedNotes !== undefined,
       entryKind: e.kind,
-      details: this.details(e),
+      details: this.listDetails(e),
     };
     const c = e.current;
     return c !== null && c.kind === "GENERATED"
       ? { ...base, kind: "GENERATED", token: c.token, policy: { ...c.policy }, entropyBits: entropyBits(c.policy.length, c.policy.classes) }
       : { ...base, kind: "STORED", token: null, policy: null, entropyBits: null };
+  }
+
+  private listDetails(e: StoredEntry): Entry["details"] {
+    const { id: _id, title: _title, username: _username, notes: _notes, created: _created, updated: _updated, ...rest } = this.details(e);
+    return rest;
   }
 
   private details(e: StoredEntry): EntryDetails {
@@ -1027,8 +1032,10 @@ export class MockVault {
   /** POST /api/entries/{id}/attachments/{attachment}/content */
   attachmentContent(id: string, attachmentId: string): { name: string; bytes: Buffer } {
     this.requireUnlocked();
-    const a = this.get(id).attachments.find((x) => x.id === attachmentId);
+    const e = this.get(id);
+    const a = e.attachments.find((x) => x.id === attachmentId);
     if (!a) throw new HttpError(404, "No such attachment");
+    this.requireReprompt(e, "an attachment of it is saved");
     return { name: a.name, bytes: Buffer.from(a.bytes) };
   }
 

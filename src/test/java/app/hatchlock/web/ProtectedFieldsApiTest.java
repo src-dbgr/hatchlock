@@ -60,6 +60,7 @@ class ProtectedFieldsApiTest {
     private UUID code;
     private UUID trashed;
     private UUID trashedCode;
+    private UUID scan;
     private UUID later;
     private UUID laterCode;
     private UUID laterField;
@@ -80,6 +81,7 @@ class ProtectedFieldsApiTest {
             card = created.id();
             number = created.fields().getFirst().id();
             code = created.fields().get(1).id();
+            scan = vault.attach(card, "scan.txt", "scan 4111".getBytes(UTF_8)).id();
             login = vault.add(new app.hatchlock.vault.EntryDraft("bank.example", "jane", "", ""),
                     app.hatchlock.password.PasswordPolicy.DEFAULT).id();
             vault.rotate(login, app.hatchlock.password.PasswordPolicy.DEFAULT);
@@ -179,6 +181,7 @@ class ProtectedFieldsApiTest {
         assertReEntryRequired(send("POST", "/api/entries/" + login + "/password?history=0", null, null));
         assertReEntryRequired(content(card, "{\"kind\":\"card\",\"title\":\"Visa\",\"reprompt\":false}"));
         assertReEntryRequired(content(card, "{\"kind\":\"other\",\"title\":\"Visa\"}"));
+        assertReEntryRequired(send("POST", "/api/entries/" + card + "/attachments/" + scan + "/content", null, null));
         HttpResponse<String> renamed = content(card, "{\"kind\":\"card\",\"title\":\"Visa gold\"}");
         assertEquals(200, renamed.statusCode(), renamed.body());
         assertTrue(read(renamed).get("reprompt").asBoolean(), "absent: kept");
@@ -194,6 +197,7 @@ class ProtectedFieldsApiTest {
                 vaults.repromptOpenUntil().orElseThrow().getEpochSecond());
         assertEquals("4111111111114242", value(card, number).body());
         assertEquals(200, code(card, code).statusCode());
+        assertEquals("scan 4111", send("POST", "/api/entries/" + card + "/attachments/" + scan + "/content", null, null).body());
         assertEquals(32, send("POST", "/api/entries/" + login + "/password", null, null).body().length());
         assertEquals(200, send("POST", "/api/entries/" + login + "/password?history=0", null, null).statusCode());
         HttpResponse<String> cleared = content(card, "{\"kind\":\"card\",\"title\":\"Visa\",\"reprompt\":false}");
@@ -254,6 +258,9 @@ class ProtectedFieldsApiTest {
         // but nothing of the entry is changed
         assertEquals(409, content(later, "{\"kind\":\"other\",\"title\":\"x\"}").statusCode());
         assertEquals(409, send("DELETE", "/api/entries/" + later + "/fields/" + laterField, null, null).statusCode());
+        assertEquals(409, send("POST", "/api/entries/" + later + "/trash", null, null).statusCode(), "nor moved to the trash");
+        assertEquals(409, send("POST", "/api/entries/" + later + "/restore", null, null).statusCode());
+        assertEquals(409, send("POST", "/api/entries/" + trashed + "/trash", null, null).statusCode(), "in the trash already");
     }
 
     @Test

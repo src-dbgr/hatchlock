@@ -177,7 +177,7 @@ export interface Entry {
   /** login, note, card, identity, other (or a kind of a later version). */
   entryKind: string;
   /** Kind, websites, fields, tags and flags; null for a vault without kinds (its entries are logins). */
-  details: EntryDetails | null;
+  details: ListDetails | null;
 }
 
 /** The kinds of entry of vault format 7; another value is a kind of a later version (read-only here). */
@@ -227,6 +227,9 @@ export interface EntryDetails {
   created: string;
   updated: string;
 }
+
+/** The details of an entry of the list: what the entry does not carry already (title = site, username, notes, dates). */
+export type ListDetails = Omit<EntryDetails, "id" | "title" | "username" | "notes" | "created" | "updated">;
 
 /** A field in a request: `value` for text and date only; hidden and TOTP values travel in a secret frame. */
 export interface FieldSpec {

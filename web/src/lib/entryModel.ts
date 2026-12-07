@@ -1,4 +1,4 @@
-import type { Entry, EntryContent, EntryDetails, EntryField, FieldKind, KindName } from "../api/types";
+import type { Entry, EntryContent, EntryDetails, EntryField, FieldKind, KindName, ListDetails } from "../api/types";
 
 // Entries of vault format 7 (docs/concepts/entry-model-2.md 3): kinds, built-in fields, dates,
 // search. Pure functions; the list keeps the server's order otherwise.
@@ -67,7 +67,7 @@ export const LIMITS = { title: 200, url: 2000, urls: 20, notes: 4000, tags: 20, 
  * from the login fields.
  */
 export function detailsOf(entry: Entry): EntryDetails {
-  if (entry.details) return entry.details;
+  if (entry.details) return { ...entry.details, id: entry.id, title: entry.site, username: entry.username, notes: entry.notes, created: entry.created, updated: entry.updated };
   return {
     id: entry.id,
     kind: "login",
@@ -89,6 +89,12 @@ export function detailsOf(entry: Entry): EntryDetails {
   };
 }
 
+/** The details as the list carries them (GET /api/entries): without what the entry has already. */
+export function listDetails(d: EntryDetails): ListDetails {
+  const { id: _id, title: _title, username: _username, notes: _notes, created: _created, updated: _updated, ...rest } = d;
+  return rest;
+}
+
 /** A new entry of the list from the details the server answered (an entry without a password). */
 export function entryFromDetails(d: EntryDetails): Entry {
   return {
@@ -106,13 +112,13 @@ export function entryFromDetails(d: EntryDetails): Entry {
     updated: d.updated,
     movedNotes: false,
     entryKind: d.kind,
-    details: d,
+    details: listDetails(d),
   };
 }
 
 /** The entry of the list with changed details (content or fields); password and history stay. */
 export function withDetails(entry: Entry, d: EntryDetails): Entry {
-  return { ...entry, site: d.title, url: d.urls[0] ?? "", username: d.username, notes: d.notes, updated: d.updated, entryKind: d.kind, details: d };
+  return { ...entry, site: d.title, url: d.urls[0] ?? "", username: d.username, notes: d.notes, updated: d.updated, entryKind: d.kind, details: listDetails(d) };
 }
 
 /** "4242" for a card whose number has a hint (the setting is on), else null. */

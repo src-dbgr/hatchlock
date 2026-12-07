@@ -204,12 +204,18 @@ Responses that the JDK HTTP server generates by itself, before our code runs
   "movedNotes": false,                   // true: the update to format 7 moved the notes into a hidden
                                          // field; read them with POST /api/entries/{id}/notes
   "entryKind": "login",                  // login, note, card, identity, other, or a kind of a later version
-  "details": { … }                       // EntryDetails (see "Entry kinds and fields"): kind, websites, fields
-                                         // (text and date values and the card number hint, never a hidden
-                                         // value), tags and flags, so that the list is searched and filtered
-                                         // without a request per entry; null for a vault without kinds
+  "details": {                           // null for a vault without kinds (its entries are logins)
+    "kind": "card", "urls": ["…"], "fields": [Field, …], "tags": [], "favorite": false,
+    "expires": null, "reprompt": false, "hasPassword": false, "readOnly": false, "trashed": null, "rev": 3
+  }
 }
 ```
+
+`details` is what the list needs to search and filter without a request per entry: the parts of
+`EntryDetails` (see "Entry kinds and fields") that the entry does not carry already (title = `site`,
+`username`, the main website = `url`, `notes`, the dates). Fields as in `EntryDetails`: text and date
+values and the card number hint only, never a hidden or TOTP value or a secret id. Before the list is
+built the heap check of "Attachments" runs on 4 KiB per entry (`409 MEMORY_LOW`).
 
 Field limits: `site` 1–200 characters (required); `url` ≤ 2000; `username` ≤ 200;
 `notes` ≤ 4000. `length` 8–128.
@@ -852,7 +858,8 @@ secret it names), unless the entry is read-only.
 **Re-prompt** (`"reprompt": true`, docs/concepts/entry-model-2.md 4.2): the entry asks for the master
 passphrase again before its current or a previous password is shown or copied
 (`POST /api/entries/{id}/password`), a hidden or TOTP value is shown or copied (`POST …/value`), a one-time code is
-computed (`GET …/code`), its password and hidden values are exported, the flag is cleared, a hidden or TOTP field
+computed (`GET …/code`), an attachment is downloaded (`POST …/attachments/{attachment}/content`), its password
+and hidden values are exported, the flag is cleared, a hidden or TOTP field
 becomes a text or date field, or the kind changes. Without an open re-prompt window these answer
 `400 RE_ENTRY_REQUIRED` and change nothing; the frontend asks for the master, sends
 `POST /api/reprompt` and repeats the request. Setting the flag needs no re-entry. It guards against
@@ -957,6 +964,7 @@ the headers
   has `_` for everything but printable ASCII, `"` and `\`),
 - `X-Content-Type-Options: nosniff` and `Cache-Control: no-store` like every response.
 
+`400 RE_ENTRY_REQUIRED` the entry has `reprompt` and is not open (as for a hidden value) ·
 `404` no such attachment of this entry · `409 MEMORY_LOW` · `422 ATTACHMENT_DAMAGED`. `GET` is
 `405`. The frontend fetches the bytes with the session token, always builds
 `new Blob([bytes], {type: "application/octet-stream"})` and saves it through an `<a download>` with

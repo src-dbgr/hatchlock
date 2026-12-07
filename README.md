@@ -442,7 +442,7 @@ hatch passphrase                            # suggest a master passphrase (6 ran
 Every command asks for the master passphrase once and locks the vault when it
 is done. An entry with re-prompt (`hatch reprompt <entry> on`) asks for it once
 more before its passwords, hidden values or one-time codes are shown, copied or
-exported, and before re-prompt is turned off; in the browser one such confirmation
+exported, before an attachment of it is saved, and before re-prompt is turned off; in the browser one such confirmation
 opens every re-prompt entry for two minutes, until the vault locks. Re-prompt guards
 against someone at an unattended session; it is not encryption: the vault is open.
 `hatch --help` lists all commands, including key files (`hatch keyfile`),

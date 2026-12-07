@@ -262,7 +262,8 @@ paragraph.
 `reprompt` asks for the master passphrase again (a re-entry as for the export, DESIGN 9.10: one
 Argon2id run) before any password (current or previous), hidden or TOTP value of that entry is
 shown, copied or exported, and before the flag is cleared, a hidden field of the entry is turned into text, or its kind is
-changed. One re-entry opens the re-prompt entries of the vault for **two minutes** (wall clock,
+changed. An attachment of such an entry is saved (downloaded) only after the same re-entry (owner
+decision: an attachment is as sensitive as a hidden value). One re-entry opens the re-prompt entries of the vault for **two minutes** (wall clock,
 ended by any lock), so that copying a card number and its CVV costs one Argon2id run, not two.
 It is not encryption: the vault is open; the flag protects against someone at an unattended
 session, and the help says exactly that (Bitwarden's documentation says the same of its

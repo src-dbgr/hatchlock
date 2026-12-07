@@ -21,7 +21,7 @@ import { VaultSwitcher } from "../components/VaultSwitcher";
 import { useApp } from "../context";
 import { formatDuration } from "../lib/format";
 import { compareEntries, filterEntries } from "../lib/search";
-import { allTags, compareExpiry, compareFavoritesFirst, contentOf, expiryState, hasTag, isFavorite } from "../lib/entryModel";
+import { allTags, compareExpiry, compareFavoritesFirst, contentOf, detailsOf, expiryState, hasTag, isFavorite } from "../lib/entryModel";
 import { useIdleTimeout } from "../lib/useIdleTimeout";
 import { useKeepAlive } from "../lib/useKeepAlive";
 
@@ -120,7 +120,8 @@ export function Vault({ notice = null }: { notice?: ReactNode }) {
   }, [entries, query, filterKey]);
 
   const toggleFavorite = async (entry: Entry) => {
-    const d = entry.details;
+    if (entry.details === null) return;
+    const d = detailsOf(entry);
     if (d === null) return;
     try {
       upsert(withDetails(entry, await api.editContent(entry.id, { ...contentOf(d), favorite: !d.favorite })));

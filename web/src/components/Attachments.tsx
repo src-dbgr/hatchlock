@@ -8,6 +8,7 @@ import { formatDate } from "../lib/format";
 import { ConfirmDialog } from "./Dialog";
 import { DownloadIcon, PaperclipIcon, TrashIcon } from "./Icons";
 import { useReadOnlyControl, writeTitle } from "./ReadOnly";
+import { useReprompt } from "./Reprompt";
 
 /** At most 1 MiB per file and 10 per entry (docs/API.md "Attachments"). */
 export const MAX_ATTACHMENT_BYTES = 1024 * 1024;
@@ -21,6 +22,7 @@ export const MAX_ATTACHMENTS = 10;
  */
 export function Attachments({ entryId, title, writable }: { entryId: string; title: string; writable: boolean }) {
   const { info, notify, handleError, refreshInfo } = useApp();
+  const reprompt = useReprompt();
   const ro = useReadOnlyControl();
   const [list, setList] = useState<Attachment[] | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -79,10 +81,11 @@ export function Attachments({ entryId, title, writable }: { entryId: string; tit
   };
 
   const download = async (attachment: Attachment) => {
+    if (busy !== null) return; // stays enabled (aria-disabled) so that it keeps the focus through a re-prompt
     setBusy(attachment.id);
     let bytes: Uint8Array<ArrayBuffer> | null = null;
     try {
-      bytes = await api.downloadAttachment(entryId, attachment.id);
+      bytes = await reprompt(() => api.downloadAttachment(entryId, attachment.id)); // an entry with re-prompt asks first
       downloadBytes(attachment.name, bytes, "application/octet-stream");
     } catch (err) {
       failed(err);
@@ -125,7 +128,7 @@ export function Attachments({ entryId, title, writable }: { entryId: string; tit
                 {formatSize(a.size)} · {formatDate(a.created)}
               </span>
               <span className="detail-actions">
-                <button type="button" className="button button-sm" onClick={() => void download(a)} disabled={busy === a.id} aria-label={`Download ${a.name}`}>
+                <button type="button" className="button button-sm" onClick={() => void download(a)} aria-disabled={busy === a.id || undefined} aria-label={`Download ${a.name}`}>
                   {busy === a.id ? <span className="spinner" aria-hidden="true" /> : <DownloadIcon />} Download
                 </button>
                 <button

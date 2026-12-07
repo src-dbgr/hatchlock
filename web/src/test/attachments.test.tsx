@@ -3,7 +3,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { parseSecretFrame } from "../lib/secretFrame";
-import { installMock, renderApp, text, toasts, waitForVault } from "./harness";
+import { installMock, renderApp, SAMPLE_MASTER, text, toasts, waitForVault } from "./harness";
 
 async function openEntry(title: string) {
   const user = userEvent.setup();
@@ -60,6 +60,27 @@ describe("attachments", () => {
     expect(open).not.toHaveBeenCalled();
     expect(document.body.textContent).not.toContain("%PDF");
     expect(mock.callsTo("POST", `/api/entries/${id}/attachments/${mock.server.dir.current.attachments(id)[0]!.id}/content`)).toHaveLength(1);
+  });
+
+  it("asks for the master passphrase before saving an attachment of a re-prompt entry", async () => {
+    const mock = installMock();
+    const vault = mock.server.dir.current;
+    const id = vault.idOf("Jane Doe");
+    vault.attach(id, "passport.pdf", new TextEncoder().encode("scan"));
+    const clicks: string[] = [];
+    vi.spyOn(URL, "createObjectURL").mockImplementation(() => "blob:test");
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+      clicks.push(this.download);
+    });
+    const { user, section } = await openEntry("Jane Doe");
+    const download = await within(section).findByRole("button", { name: "Download passport.pdf" });
+    await user.click(download);
+    const dialog = await screen.findByRole("dialog", { name: "Master passphrase needed" });
+    expect(clicks).toEqual([]);
+    await user.type(within(dialog).getByLabelText("Master passphrase"), SAMPLE_MASTER);
+    await user.click(within(dialog).getByRole("button", { name: "Confirm" }));
+    await waitFor(() => expect(clicks).toEqual(["passport.pdf"]));
+    await waitFor(() => expect(document.activeElement).toBe(download));
   });
 
   it("deletes after a confirmation", async () => {

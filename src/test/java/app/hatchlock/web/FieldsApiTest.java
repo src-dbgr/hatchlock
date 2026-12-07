@@ -313,6 +313,45 @@ class FieldsApiTest {
         assertEquals("4242", field(details, "Number").get("hint").asText());
         assertTrue(field(details, "Number").get("value").isNull());
         assertEquals("Jane", field(details, "Holder").get("value").asText());
+        for (String duplicate : java.util.List.of("id", "title", "username", "notes", "created", "updated")) {
+            assertFalse(details.has(duplicate), "the entry of the list has " + duplicate + " already");
+        }
+        assertEquals("Visa", listed.get("site").asText());
+    }
+
+    @Test
+    void theListNeverCarriesATotpKeyANoteBodyOrASecretId() throws Exception {
+        HttpResponse<String> created = framed("POST", "/api/entries/kinds",
+                "{\"kind\":\"note\",\"title\":\"Diary\",\"urls\":[],\"notes\":\"\",\"tags\":[],\"favorite\":false,"
+                        + "\"expires\":null,\"fields\":[{\"kind\":\"hidden\",\"label\":\"Body\",\"role\":\"note.body\"},"
+                        + "{\"kind\":\"totp\",\"label\":\"2FA\",\"role\":\"\"}]}",
+                "dear diary, the secret body", KEY);
+        assertEquals(201, created.statusCode(), created.body());
+        String list = get("/api/entries").body();
+        assertFalse(list.contains("dear diary"), list);
+        assertFalse(list.contains(KEY), list);
+        assertFalse(list.contains("\"secret"), "no secret ids: " + list);
+        JsonNode details = read(get("/api/entries")).get(0).get("details");
+        for (JsonNode field : details.get("fields")) {
+            assertTrue(field.get("value").isNull(), field.toString());
+            java.util.Set<String> names = new java.util.HashSet<>();
+            field.fieldNames().forEachRemaining(names::add);
+            assertEquals(java.util.Set.of("id", "kind", "label", "role", "value", "hint", "known"), names, field.toString());
+        }
+    }
+
+    @Test
+    void theListIsRefusedBeforeItIsBuiltWhenTheHeapIsShort() throws Exception {
+        createCard();
+        app.hatchlock.vault.HeapCheck.setForTest(() -> 80, () -> 100);
+        try {
+            HttpResponse<String> list = get("/api/entries");
+            assertEquals(409, list.statusCode());
+            assertEquals("MEMORY_LOW", read(list).get("reason").asText());
+        } finally {
+            app.hatchlock.vault.HeapCheck.resetForTest();
+        }
+        assertEquals(200, get("/api/entries").statusCode());
     }
 
     @Test

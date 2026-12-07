@@ -1151,7 +1151,8 @@ public final class VaultCli {
         unlock();
         Entry entry = select(search);
         AttachmentInfo info = pickAttachment(vault.attachments(entry.id()), which);
-        byte[] content = vault.attachment(entry.id(), info.id()); // verified completely before it is returned
+        // verified completely before it is returned; an entry with re-prompt asks for the master first
+        byte[] content = withReprompt(() -> vault.attachment(entry.id(), info.id()));
         try {
             writeNewPrivateFile(target, content);
         } finally {

@@ -262,7 +262,7 @@ final class ApiHandler implements HttpHandler {
      */
     record EntryDto(String id, String site, String url, String username, String notes, String kind, String token,
                     PolicyDto policy, Double entropyBits, int historyCount, String created, String updated,
-                    boolean movedNotes, String entryKind, EntryDetailsDto details) {
+                    boolean movedNotes, String entryKind, ListDetailsDto details) {
 
         static EntryDto of(Entry entry, boolean movedNotes, EntryDetails details) {
             EntryDraft draft = entry.draft();
@@ -273,7 +273,22 @@ final class ApiHandler implements HttpHandler {
                     policy == null ? null : PolicyDto.of(policy), policy == null ? null : round(policy.entropyBits()),
                     entry.history().size(), entry.created().toString(), entry.updated().toString(), movedNotes,
                     token != null || details == null ? EntryContent.LOGIN : details.kind(),
-                    details == null ? null : EntryDetailsDto.of(details));
+                    details == null ? null : ListDetailsDto.of(details));
+        }
+    }
+
+    /**
+     * The details of an entry as the list needs them, without what the entry of the list has already (title,
+     * username, main website, notes, dates): websites, fields (text and date values and the card hint, never a
+     * hidden or TOTP value or a secret id), tags and flags.
+     */
+    record ListDetailsDto(String kind, List<String> urls, List<FieldDto> fields, List<String> tags, boolean favorite,
+                          String expires, boolean reprompt, boolean hasPassword, boolean readOnly, String trashed,
+                          long rev) {
+        static ListDetailsDto of(EntryDetails d) {
+            return new ListDetailsDto(d.kind(), d.urls(), d.fields().stream().map(FieldDto::of).toList(), d.tags(),
+                    d.favorite(), d.expires(), d.reprompt(), d.hasPassword(), d.readOnly(),
+                    d.trashed() == null ? null : d.trashed().toString(), d.rev());
         }
     }
 
@@ -1092,8 +1107,15 @@ final class ApiHandler implements HttpHandler {
 
     private List<EntryDto> entries() {
         requireUnlocked();
-        return vault.entries().stream().map(this::dto).toList();
+        List<Entry> all = vault.entries();
+        // the list with its details is the largest JSON answer: refuse it before it is built if the heap is short
+        // (about 4 KiB of JSON per entry is generous; most take well under one)
+        HeapCheck.require((long) all.size() * LIST_BYTES_PER_ENTRY);
+        return all.stream().map(this::dto).toList();
     }
+
+    /** What the heap check of GET /api/entries counts per entry. */
+    static final int LIST_BYTES_PER_ENTRY = 4096;
 
     private void createEntry(HttpExchange exchange) throws IOException {
         requireUnlocked();
