@@ -71,15 +71,15 @@ public final class ImportFile {
      * Decrypts an encrypted file (age or a password-protected Bitwarden export).
      *
      * @return the content (CSV or JSON); the caller wipes it
-     * @throws AgeException                            for an age file that does not open
+     * @throws AgeException                            for an age file that does not open, or a file that is not
+     *                                                 encrypted at all ({@code NOT_AN_AGE_FILE})
      * @throws BitwardenEncrypted.WrongPasswordException for a wrong password of a Bitwarden export
-     * @throws IllegalArgumentException                for a file that is not encrypted, damaged or out of bounds
+     * @throws IllegalArgumentException                for a Bitwarden export that is damaged or out of bounds
      */
     public static byte[] decrypt(byte[] file, Secret passphrase) throws AgeException {
         return switch (typeOf(file)) {
-            case AGE -> AgeFile.decrypt(file, passphrase, CsvReader.MAX_INPUT_BYTES);
             case BITWARDEN_ENCRYPTED -> BitwardenEncrypted.decrypt(file, passphrase);
-            default -> throw new IllegalArgumentException("The file is not encrypted");
+            default -> AgeFile.decrypt(file, passphrase, CsvReader.MAX_INPUT_BYTES); // an age file, or AgeException NOT_AN_AGE_FILE
         };
     }
 

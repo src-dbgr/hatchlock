@@ -149,28 +149,46 @@ public final class Commands {
                     hatch rm <search> [--yes]
                       Deletes an entry with all its passwords.
                       --yes   do not ask for confirmation"""),
-            vaultCommand("import", new Needs("a site and a token", 2), Set.of("--user", "--url", "--notes"), """
+            vaultCommand("import", new Needs("a file to import, or a site and a token", 1),
+                    Set.of("--user", "--url", "--notes", "--dry-run", "--duplicates", "--yes"), """
+                    hatch import <file> [--dry-run] [--duplicates skip|add] [--yes]
+                      Imports an export, recognised by its content: Hatchlock's complete export
+                      (every kind of entry, fields, tags, previous passwords), a Bitwarden JSON
+                      export (also a password-protected one: it asks for its password), or a CSV
+                      export of Bitwarden, 1Password, Chrome/Edge/Brave, Firefox or a spreadsheet.
+                      Encrypted exports (hatch export, or age -p) ask for their passphrase.
+                      Attachments are never part of an export file.
+                      --dry-run              only show what would be imported
+                      --duplicates skip|add  entries for the same account as an existing entry:
+                                             same title and username, or same username at
+                                             the same web address (default: skip)
+                      --yes                  do not ask for confirmation
                     hatch import <site> <token> [--user <name>] [--url <url>] [--notes <text>]
                       New entry for an existing spm1: token, e.g. one from hatch token."""),
             vaultCommand("import-csv", new Needs("the CSV file", 1), Set.of("--dry-run", "--duplicates", "--yes"), """
                     hatch import-csv <file> [--dry-run] [--duplicates skip|add] [--yes]
-                      Imports a CSV export of another password manager (Bitwarden, 1Password,
-                      Chrome/Edge/Brave, Firefox, or a spreadsheet with name/url, username and
-                      password columns) as entries with saved passwords, all in one step.
-                      Also takes an encrypted export (hatch export, or a CSV file encrypted
-                      with age -p) and asks for its passphrase.
+                      The same as hatch import <file>: imports a CSV export of another password
+                      manager (Bitwarden, 1Password, Chrome/Edge/Brave, Firefox, or a spreadsheet
+                      with name/url, username and password columns) as entries with saved
+                      passwords, all in one step; also JSON exports (Bitwarden, Hatchlock) and
+                      encrypted exports, whose passphrase it asks for.
                       --dry-run              only show what would be imported
                       --duplicates skip|add  logins for the same account as an existing entry:
                                              same site and username, or same username at
                                              the same web address (default: skip)
                       --yes                  do not ask for confirmation"""),
-            vaultCommand("export", new Needs("the file to write", 1), Set.of("--plain", "--yes"), """
-                    hatch export <file> [--plain] [--yes]
-                      Writes ALL entries with their current passwords as a Bitwarden CSV file,
-                      encrypted with a passphrase you choose (age format: open it with
-                      hatch import-csv or age -d). Readable only by you, never overwrites a file.
-                      --plain   in plain text instead (asks you to type the vault name)
-                      --yes     with --plain: do not ask for the vault name"""),
+            vaultCommand("export", new Needs("the file to write", 1), Set.of("--plain", "--yes", "--format"), """
+                    hatch export <file> [--format json|csv] [--plain] [--yes]
+                      Writes ALL entries with their current passwords, encrypted with a
+                      passphrase you choose (age format: open it with hatch import or age -d).
+                      Readable only by you, never overwrites a file.
+                      --format json  complete (default): every kind of entry with its fields,
+                                     tags, previous passwords and tokens, as Bitwarden JSON;
+                                     Bitwarden and hatch import read it. No attachments.
+                      --format csv   Bitwarden CSV: logins and notes, for other managers
+                                     (the default for a file named .csv or .csv.age)
+                      --plain        in plain text instead (asks you to type the vault name)
+                      --yes          with --plain: do not ask for the vault name"""),
             vaultCommand("export-csv", new Needs("the file to write", 1), Set.of("--yes"), """
                     hatch export-csv <file> [--yes]
                       The same as hatch export <file> --plain: ALL entries with their passwords

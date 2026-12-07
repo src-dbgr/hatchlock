@@ -30,7 +30,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * password: it is checked for its structure and for the refusal of a wrong password. Malicious files are refused
  * before the KDF runs.
  */
-class BitwardenEncryptedTest {
+public class BitwardenEncryptedTest {
 
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -95,14 +95,14 @@ class BitwardenEncryptedTest {
         return file;
     }
 
-    static ObjectNode pbkdf2Export(String password, int iterations) throws Exception {
+    public static ObjectNode pbkdf2Export(String password, int iterations) throws Exception {
         String salt = Base64.getEncoder().encodeToString(new byte[]{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16});
         ObjectNode file = export(pbkdf2(password, salt, iterations), salt, PLAIN.getBytes(UTF_8));
         file.put("kdfIterations", iterations);
         return file;
     }
 
-    static byte[] bytes(ObjectNode file) throws Exception {
+    public static byte[] bytes(ObjectNode file) throws Exception {
         return JSON.writerWithDefaultPrettyPrinter().writeValueAsBytes(file);
     }
 

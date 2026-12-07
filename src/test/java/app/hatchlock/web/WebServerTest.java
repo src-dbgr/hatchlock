@@ -674,7 +674,8 @@ class WebServerTest {
         assertEquals("https://github.com", p.get("items").get(0).get("url").asText());
         assertTrue(p.get("items").get(0).get("duplicate").asBoolean());
         assertFalse(p.get("items").get(1).get("duplicate").asBoolean());
-        assertEquals(4, p.get("items").get(0).size(), "site, username, url, duplicate - nothing else");
+        assertEquals(5, p.get("items").get(0).size(), "site, username, url, duplicate, kind - nothing else");
+        assertEquals("login", p.get("items").get(0).get("kind").asText());
         assertNoSecret(preview, "csv-secret", "JBSWY3DP", "line 1");
         assertEquals(1, json(get("/api/entries", true)).size(), "a preview stores nothing");
 

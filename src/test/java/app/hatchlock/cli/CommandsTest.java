@@ -41,7 +41,7 @@ class CommandsTest {
             String message = error(command);
             assertTrue(message.startsWith("hatch " + command + " needs a search term, e.g. github."), message);
         }
-        assertTrue(error("import github.com").startsWith("hatch import needs a site and a token."));
+        assertTrue(error("import").startsWith("hatch import needs a file to import, or a site and a token."));
         assertTrue(error("import-csv").startsWith("hatch import-csv needs the CSV file."));
         assertTrue(error("export-csv --yes").startsWith("hatch export-csv needs the file to write."));
         assertDoesNotThrow(() -> check("get github"));
