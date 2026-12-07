@@ -218,3 +218,68 @@ fieldset.websites legend {
   margin-top: 3px;
   flex: none;
 }
+
+/* Tags, favourites and the filters of the list */
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: -4px 0 14px;
+}
+
+.filter-chip,
+.tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  line-height: 20px;
+  cursor: pointer;
+}
+
+.filter-chip:hover,
+button.tag:hover {
+  border-color: var(--border-strong);
+}
+
+.filter-chip[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-soft-text);
+  font-weight: 600;
+}
+
+.filter-count {
+  font-size: 12px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+span.tag {
+  cursor: auto;
+}
+
+.tag-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex: 1 1 200px;
+}
+
+.favorite-toggle .icon {
+  color: var(--text-faint);
+}
+
+.favorite-toggle.is-favorite .icon {
+  color: var(--warning);
+  fill: currentColor;
+}

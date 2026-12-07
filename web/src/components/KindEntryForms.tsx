@@ -1,7 +1,7 @@
 import { createRef, useEffect, useId, useMemo, useRef, useState, type FormEvent, type RefObject } from "react";
 import { api } from "../api/client";
 import type { Entry, EntryContent, EntryDetails, FieldSpec, NewKindEntry } from "../api/types";
-import { BUILT_IN, detailsOf, isKnownKind, KINDS, kindLabel, LIMITS, parseDateInput, type FreeKind } from "../lib/entryModel";
+import { BUILT_IN, detailsOf, isKnownKind, KINDS, kindLabel, LIMITS, parseDateInput, parseTags, type FreeKind } from "../lib/entryModel";
 import { safeHttpUrl } from "../lib/format";
 import { Dialog } from "./Dialog";
 import { FormActions, SubmitProblem, useSubmit, type FormState } from "./EntryDialogs";
@@ -104,7 +104,16 @@ export function EditContentDialog({ entry, onClose, onSaved }: { entry: Entry; o
   const d = detailsOf(entry);
   const isLogin = d.kind === "login";
   const confirm = useReprompt();
-  const initial = { kind: d.kind, title: d.title, username: d.username, urls: d.urls.length === 0 ? [""] : d.urls, notes: d.notes, reprompt: d.reprompt };
+  const initial = {
+    kind: d.kind,
+    title: d.title,
+    username: d.username,
+    urls: d.urls.length === 0 ? [""] : d.urls,
+    notes: d.notes,
+    tags: d.tags.join(", "),
+    favorite: d.favorite,
+    reprompt: d.reprompt,
+  };
   const [form, setForm] = useState(initial);
   const [touched, setTouched] = useState(false);
   const kindId = useId();
@@ -115,8 +124,8 @@ export function EditContentDialog({ entry, onClose, onSaved }: { entry: Entry; o
     username: isLogin ? form.username.trim() : "",
     urls: cleanUrls(form.urls),
     notes: form.notes,
-    tags: d.tags,
-    favorite: d.favorite,
+    tags: parseTags(form.tags).tags,
+    favorite: form.favorite,
     expires: d.expires,
     // only a change is sent: clearing the flag asks for the master passphrase (re-prompt)
     reprompt: form.reprompt === d.reprompt ? null : form.reprompt,
@@ -128,6 +137,8 @@ export function EditContentDialog({ entry, onClose, onSaved }: { entry: Entry; o
     e.preventDefault();
     setTouched(true);
     if (form.title.trim() === "") return setError(isLogin ? "Enter a site name." : "Enter a title.");
+    const tagProblem = parseTags(form.tags).problem;
+    if (tagProblem) return setError(tagProblem);
     void submit();
   };
   const copies = (): CopyField[] =>
@@ -136,6 +147,7 @@ export function EditContentDialog({ entry, onClose, onSaved }: { entry: Entry; o
       { label: "Username", value: () => form.username },
       { label: "Websites", value: () => cleanUrls(form.urls).join("\n") },
       { label: "Notes", value: () => form.notes },
+      { label: "Tags", value: () => form.tags },
     ].filter((c) => c.value() !== "");
 
   return (
@@ -166,11 +178,39 @@ export function EditContentDialog({ entry, onClose, onSaved }: { entry: Entry; o
         {isLogin ? <TextField label="Username" value={form.username} onChange={set("username")} maxLength={200} /> : null}
         <WebsitesInput value={form.urls} onChange={set("urls")} disabled={busy} />
         <TextField label="Notes" value={form.notes} onChange={set("notes")} maxLength={LIMITS.notes} multiline counter />
+        <TagsInput value={form.tags} onChange={set("tags")} />
+        <FavoriteCheckbox checked={form.favorite} onChange={set("favorite")} disabled={busy} />
         <RepromptCheckbox checked={form.reprompt} onChange={set("reprompt")} disabled={busy} clearing={d.reprompt && !form.reprompt} />
         <SubmitProblem error={error} refused={refused} copies={copies} />
         <FormActions busy={busy} label="Save" busyLabel="Saving…" onCancel={onClose} />
       </form>
     </Dialog>
+  );
+}
+
+/** Tags, separated by commas; a tag filter in the list replaces folders. */
+export function TagsInput({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  return (
+    <TextField
+      label="Tags"
+      value={value}
+      onChange={onChange}
+      maxLength={LIMITS.tags * (LIMITS.tag + 2)}
+      placeholder="work, bank"
+      hint="Separate tags with commas. Filter the list by a tag instead of using folders."
+    />
+  );
+}
+
+export function FavoriteCheckbox({ checked, onChange, disabled }: { checked: boolean; onChange: (v: boolean) => void; disabled: boolean }) {
+  const id = useId();
+  return (
+    <div className="field check-field">
+      <label htmlFor={id} className="check-label">
+        <input id={id} type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
+        Favourite: list it first
+      </label>
+    </div>
   );
 }
 
@@ -222,6 +262,8 @@ export function NewKindEntryForm({
   const [values, setValues] = useState<Record<string, string>>({});
   const [hiddenFilled, setHiddenFilled] = useState(false);
   const [reprompt, setReprompt] = useState(false);
+  const [tags, setTags] = useState("");
+  const [favorite, setFavorite] = useState(false);
   const [touched, setTouched] = useState(false);
   const hiddenRefs = useMemo(
     () => Object.fromEntries(builtIns.filter((f) => f.kind === "hidden").map((f) => [f.role, createRef<HTMLInputElement>()])) as Record<string, RefObject<HTMLInputElement | null>>,
@@ -243,7 +285,7 @@ export function NewKindEntryForm({
         fields.push({ spec, secret: null });
       }
     }
-    return { kind, title: title.trim(), urls: cleanUrls(urls), notes, tags: [], favorite: false, expires: null, reprompt, fields };
+    return { kind, title: title.trim(), urls: cleanUrls(urls), notes, tags: parseTags(tags).tags, favorite, expires: null, reprompt, fields };
   };
 
   const { busy, error, setError, refused, submit } = useSubmit(
@@ -254,7 +296,7 @@ export function NewKindEntryForm({
     },
   );
 
-  const dirty = title !== "" || cleanUrls(urls).length > 0 || notes !== "" || Object.values(values).some((v) => v !== "") || hiddenFilled || reprompt;
+  const dirty = title !== "" || cleanUrls(urls).length > 0 || notes !== "" || Object.values(values).some((v) => v !== "") || hiddenFilled || reprompt || tags !== "" || favorite;
   const description = DESCRIPTIONS[kind];
   useEffect(() => onState({ busy, dirty, description }), [busy, dirty, description, onState]);
 
@@ -262,6 +304,8 @@ export function NewKindEntryForm({
     e.preventDefault();
     setTouched(true);
     if (title.trim() === "") return setError("Enter a title.");
+    const tagProblem = parseTags(tags).problem;
+    if (tagProblem) return setError(tagProblem);
     for (const f of builtIns) {
       if (f.kind !== "date") continue;
       const problem = dateProblem(f.label, values[f.role] ?? "");
@@ -305,6 +349,8 @@ export function NewKindEntryForm({
       )}
       <WebsitesInput value={urls} onChange={setUrls} disabled={busy} />
       <TextField label="Notes" value={notes} onChange={setNotes} maxLength={LIMITS.notes} multiline counter />
+      <TagsInput value={tags} onChange={setTags} />
+      <FavoriteCheckbox checked={favorite} onChange={setFavorite} disabled={busy} />
       <RepromptCheckbox checked={reprompt} onChange={setReprompt} disabled={busy} />
       <SubmitProblem error={error} refused={refused} copies={copies} />
       <FormActions busy={busy} label="Create entry" busyLabel="Saving…" onCancel={onCancel} />

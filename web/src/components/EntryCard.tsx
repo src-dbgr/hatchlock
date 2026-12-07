@@ -23,6 +23,8 @@ import {
   ListIcon,
   LockIcon,
   RotateIcon,
+  StarIcon,
+  TagIcon,
   TrashIcon,
   UserIcon,
 } from "./Icons";
@@ -34,6 +36,10 @@ interface EntryCardProps {
   expanded: boolean;
   onToggle: () => void;
   onAction: (action: EntryAction, entry: Entry) => void;
+  /** Marks the entry as favourite or not (format 7). */
+  onToggleFavorite?: () => void;
+  /** Shows only the entries with this tag. */
+  onFilterTag?: (tag: string) => void;
 }
 
 /** "current" or "h0", "h1", … for previous passwords. */
@@ -43,7 +49,7 @@ type SecretKey = string;
 
 const keyFor = (history?: number): PasswordKey => (history === undefined ? "current" : `h${history}`);
 
-export function EntryCard({ entry, expanded, onToggle, onAction }: EntryCardProps) {
+export function EntryCard({ entry, expanded, onToggle, onAction, onToggleFavorite, onFilterTag }: EntryCardProps) {
   const { info, clipboard, notify, handleError } = useApp();
   const { revealed, show, hide } = useReveal();
   const confirm = useReprompt();
@@ -184,6 +190,19 @@ export function EntryCard({ entry, expanded, onToggle, onAction }: EntryCardProp
               {pending === "current" ? <span className="spinner" aria-hidden="true" /> : <KeyIcon />}
             </button>
           ) : null}
+          {entry.details !== null && onToggleFavorite ? (
+            <button
+              type="button"
+              className={`icon-button favorite-toggle${details.favorite ? " is-favorite" : ""}`}
+              onClick={onToggleFavorite}
+              aria-pressed={details.favorite}
+              disabled={readOnly || details.readOnly}
+              aria-label={`Favourite: ${entry.site}`}
+              title={writeTitle(info, details.favorite ? "Remove from favourites" : "Add to favourites")}
+            >
+              <StarIcon />
+            </button>
+          ) : null}
           {entry.username ? (
             <button
               type="button"
@@ -286,6 +305,26 @@ export function EntryCard({ entry, expanded, onToggle, onAction }: EntryCardProp
                   onCopyText={(value) => void copyPlain(value, fieldLabel(f))}
                 />
               ))}
+              {details.tags.length > 0 ? (
+                <div className="detail">
+                  <dt>Tags</dt>
+                  <dd>
+                    <ul className="tag-list">
+                      {details.tags.map((tag) => (
+                        <li key={tag}>
+                          {onFilterTag ? (
+                            <button type="button" className="tag" onClick={() => onFilterTag(tag)} aria-label={`Show entries tagged ${tag}`}>
+                              <TagIcon className="icon-inline" /> {tag}
+                            </button>
+                          ) : (
+                            <span className="tag">{tag}</span>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  </dd>
+                </div>
+              ) : null}
               {entry.notes ? (
                 <div className="detail">
                   <dt>Notes</dt>

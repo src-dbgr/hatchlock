@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Entry, EntryDetails } from "../api/types";
-import { cardHint, compareExpiry, detailsOf, expiryState, formatSize, parseDateInput, searchText, validDate } from "./entryModel";
+import { allTags, cardHint, compareExpiry, compareFavoritesFirst, detailsOf, expiryState, formatSize, parseDateInput, parseTags, searchText, validDate } from "./entryModel";
 
 const details = (over: Partial<EntryDetails> = {}): EntryDetails => ({
   id: "1",
@@ -97,6 +97,22 @@ describe("entries", () => {
     expect(haystack).toContain("bank");
     expect(haystack).toContain("bank.example");
     expect(haystack).not.toContain("2029");
+  });
+
+  it("parses tags: trimmed, NFC, each once ignoring case, within the limits", () => {
+    expect(parseTags(" Bank, bank ,, café ")).toEqual({ tags: ["Bank", "café"], problem: null });
+    expect(parseTags("x".repeat(51)).problem).toBe("A tag can have at most 50 characters.");
+    expect(parseTags(Array.from({ length: 21 }, (_, i) => `t${i}`).join(",")).problem).toBe("An entry can have at most 20 tags.");
+  });
+
+  it("counts tags across entries and puts favourites first", () => {
+    const a = entry(details({ id: "a", title: "B", tags: ["Bank", "work"], favorite: false }));
+    const b = { ...entry(details({ id: "b", tags: ["bank"], favorite: true })), id: "b", site: "Z" };
+    expect(allTags([a, b])).toEqual([
+      { tag: "Bank", count: 2 },
+      { tag: "work", count: 1 },
+    ]);
+    expect([a, b].sort(compareFavoritesFirst).map((e) => e.id)).toEqual(["b", "1"]);
   });
 
   it("formats sizes in binary units", () => {

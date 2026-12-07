@@ -1,4 +1,4 @@
-import type { Entry, EntryDetails, EntryField, FieldKind, KindName } from "../api/types";
+import type { Entry, EntryContent, EntryDetails, EntryField, FieldKind, KindName } from "../api/types";
 
 // Entries of vault format 7 (docs/concepts/entry-model-2.md 3): kinds, built-in fields, dates,
 // search. Pure functions; the list keeps the server's order otherwise.
@@ -208,6 +208,53 @@ export function searchText(entry: Entry): string {
   const d = detailsOf(entry);
   const texts = d.fields.filter((f) => f.kind === "text" && f.value).map((f) => f.value);
   return [d.title, d.username, ...d.urls, ...d.tags, d.notes, ...texts].join("\n").toLocaleLowerCase();
+}
+
+/**
+ * Tags as typed, separated by commas (a tag has none): trimmed, NFC, each once (case-insensitive),
+ * empty ones left out. `problem` names the first rule broken (concept 3.6).
+ */
+export function parseTags(text: string): { tags: string[]; problem: string | null } {
+  const tags: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of text.split(",")) {
+    const tag = raw.trim().normalize("NFC");
+    if (tag === "" || seen.has(tag.toLowerCase())) continue;
+    seen.add(tag.toLowerCase());
+    tags.push(tag);
+  }
+  if (tags.some((t) => t.length > LIMITS.tag)) return { tags, problem: `A tag can have at most ${LIMITS.tag} characters.` };
+  if (tags.some((t) => /[\p{Cc}\p{Cf}]/u.test(t))) return { tags, problem: "A tag cannot contain control characters." };
+  if (tags.length > LIMITS.tags) return { tags, problem: `An entry can have at most ${LIMITS.tags} tags.` };
+  return { tags, problem: null };
+}
+
+/** Every tag of the entries with the number of entries that have it, by name. */
+export function allTags(entries: readonly Entry[]): { tag: string; count: number }[] {
+  const counts = new Map<string, { tag: string; count: number }>();
+  for (const e of entries) {
+    for (const tag of e.details?.tags ?? []) {
+      const key = tag.toLowerCase();
+      const item = counts.get(key) ?? { tag, count: 0 };
+      item.count++;
+      counts.set(key, item);
+    }
+  }
+  return [...counts.values()].sort((a, b) => a.tag.localeCompare(b.tag, undefined, { sensitivity: "base" }));
+}
+
+export const hasTag = (entry: Entry, tag: string): boolean => (entry.details?.tags ?? []).some((t) => t.toLowerCase() === tag.toLowerCase());
+
+export const isFavorite = (entry: Entry): boolean => entry.details?.favorite === true;
+
+/** Favourites first, then by title and username. */
+export function compareFavoritesFirst(a: Entry, b: Entry): number {
+  return Number(isFavorite(b)) - Number(isFavorite(a)) || a.site.localeCompare(b.site) || a.username.localeCompare(b.username);
+}
+
+/** The content of an entry as PUT …/content takes it, keeping the re-prompt flag. */
+export function contentOf(d: EntryDetails): EntryContent {
+  return { kind: d.kind, title: d.title, username: d.username, urls: d.urls, notes: d.notes, tags: d.tags, favorite: d.favorite, expires: d.expires, reprompt: null };
 }
 
 /** The fields shown as values: every field but those of a later kind still shows its label. */

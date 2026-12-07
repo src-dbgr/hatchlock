@@ -11,7 +11,7 @@ import { ExportDialog } from "../components/ExportDialog";
 import { FieldsDialog } from "../components/FieldsDialog";
 import { EditContentDialog } from "../components/KindEntryForms";
 import { withDetails } from "../lib/entryModel";
-import { ImportIcon, KeyIcon, LockIcon, PlusIcon, PowerIcon, SearchIcon, ShieldIcon, TrashIcon } from "../components/Icons";
+import { ImportIcon, KeyIcon, LockIcon, PlusIcon, PowerIcon, SearchIcon, ShieldIcon, StarIcon, TagIcon, TrashIcon } from "../components/Icons";
 import { TrashView } from "../components/TrashView";
 import { RepromptProvider } from "../components/Reprompt";
 import { MenuButton } from "../components/MenuButton";
@@ -21,6 +21,7 @@ import { VaultSwitcher } from "../components/VaultSwitcher";
 import { useApp } from "../context";
 import { formatDuration } from "../lib/format";
 import { compareEntries, filterEntries } from "../lib/search";
+import { allTags, compareFavoritesFirst, contentOf, hasTag, isFavorite } from "../lib/entryModel";
 import { useIdleTimeout } from "../lib/useIdleTimeout";
 import { useKeepAlive } from "../lib/useKeepAlive";
 
@@ -99,7 +100,32 @@ export function Vault({ notice = null }: { notice?: ReactNode }) {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  const visible = useMemo(() => (entries ? filterEntries(entries, query) : []), [entries, query]);
+  // A tag filter is what a folder is elsewhere (concept, non-goals). It is kept while the vault is
+  // open, in memory only: tag names never go into the browser's storage.
+  const [filter, setFilter] = useState<Filter>({ kind: "all" });
+  const tags = useMemo(() => allTags(entries ?? []), [entries]);
+  const favoriteCount = useMemo(() => (entries ?? []).filter(isFavorite).length, [entries]);
+  const activeFilter: Filter =
+    (filter.kind === "tag" && !tags.some((t) => t.tag.toLowerCase() === filter.tag.toLowerCase())) || (filter.kind === "favorites" && favoriteCount === 0)
+      ? { kind: "all" }
+      : filter;
+  const filterKey = activeFilter.kind === "tag" ? `tag:${activeFilter.tag}` : activeFilter.kind;
+  const visible = useMemo(() => {
+    const base = (entries ?? []).filter((e) => matchesFilter(e, activeFilter));
+    return filterEntries(base, query).sort(compareFavoritesFirst);
+    // activeFilter is the same while filterKey is
+  }, [entries, query, filterKey]);
+
+  const toggleFavorite = async (entry: Entry) => {
+    const d = entry.details;
+    if (d === null) return;
+    try {
+      upsert(withDetails(entry, await api.editContent(entry.id, { ...contentOf(d), favorite: !d.favorite })));
+    } catch (err) {
+      handleError(err);
+      if (isReadOnlyRefusal(err)) void refreshInfo();
+    }
+  };
 
   const upsert = (entry: Entry) => {
     setEntries((list) => [...(list ?? []).filter((e) => e.id !== entry.id), entry].sort(compareEntries));
@@ -255,6 +281,7 @@ export function Vault({ notice = null }: { notice?: ReactNode }) {
                   </kbd>
                 </div>
               ) : null}
+              {total > 0 ? <FilterBar filter={activeFilter} total={total} favorites={favoriteCount} tags={tags} onChange={setFilter} /> : null}
 
               {entries === null ? (
                 <ul className="entries" aria-label="Loading entries">
@@ -272,11 +299,11 @@ export function Vault({ notice = null }: { notice?: ReactNode }) {
                 />
               ) : visible.length === 0 ? (
                 <p className="no-results" role="status">
-                  No entries match “{query.trim()}”.
+                  {query.trim() !== "" ? `No ${filterLabel(activeFilter)} match “${query.trim()}”.` : `No ${filterLabel(activeFilter)}.`}
                 </p>
               ) : (
                 <>
-                  {query.trim() !== "" ? (
+                  {query.trim() !== "" || activeFilter.kind !== "all" ? (
                     <p className="sr-only" role="status">
                       {visible.length} of {total} entries shown
                     </p>
@@ -289,6 +316,8 @@ export function Vault({ notice = null }: { notice?: ReactNode }) {
                         expanded={expandedId === entry.id}
                         onToggle={() => setExpandedId((id) => (id === entry.id ? null : entry.id))}
                         onAction={onAction}
+                        onToggleFavorite={() => void toggleFavorite(entry)}
+                        onFilterTag={(tag) => setFilter({ kind: "tag", tag })}
                       />
                     ))}
                   </ul>
@@ -372,6 +401,74 @@ export function Vault({ notice = null }: { notice?: ReactNode }) {
         ) : null}
       </div>
     </RepromptProvider>
+  );
+}
+
+/** What the list shows besides the search: everything, the favourites, or the entries with a tag. */
+type Filter = { kind: "all" } | { kind: "favorites" } | { kind: "tag"; tag: string };
+
+function matchesFilter(entry: Entry, filter: Filter): boolean {
+  switch (filter.kind) {
+    case "all":
+      return true;
+    case "favorites":
+      return isFavorite(entry);
+    case "tag":
+      return hasTag(entry, filter.tag);
+  }
+}
+
+const filterLabel = (filter: Filter): string =>
+  filter.kind === "favorites" ? "favourites" : filter.kind === "tag" ? `entries tagged ${filter.tag}` : "entries";
+
+/** The filters of the list: all entries, favourites, and every tag (a saved tag filter replaces folders). */
+function FilterBar({
+  filter,
+  total,
+  favorites,
+  tags,
+  onChange,
+}: {
+  filter: Filter;
+  total: number;
+  favorites: number;
+  tags: { tag: string; count: number }[];
+  onChange: (filter: Filter) => void;
+}) {
+  if (favorites === 0 && tags.length === 0) return null;
+  const chip = (key: string, pressed: boolean, next: Filter, label: ReactNode, count: number, name: string) => (
+    <button key={key} type="button" className="filter-chip" aria-pressed={pressed} onClick={() => onChange(next)} aria-label={`${name}, ${count}`}>
+      {label} <span className="filter-count">{count}</span>
+    </button>
+  );
+  return (
+    <nav className="filters" aria-label="Filter entries">
+      {chip("all", filter.kind === "all", { kind: "all" }, "All", total, "All entries")}
+      {favorites > 0
+        ? chip(
+            "favorites",
+            filter.kind === "favorites",
+            { kind: "favorites" },
+            <>
+              <StarIcon className="icon-inline" /> Favourites
+            </>,
+            favorites,
+            "Favourites",
+          )
+        : null}
+      {tags.map((t) =>
+        chip(
+          `tag:${t.tag}`,
+          filter.kind === "tag" && filter.tag.toLowerCase() === t.tag.toLowerCase(),
+          { kind: "tag", tag: t.tag },
+          <>
+            <TagIcon className="icon-inline" /> {t.tag}
+          </>,
+          t.count,
+          `Tag ${t.tag}`,
+        ),
+      )}
+    </nav>
   );
 }
 
