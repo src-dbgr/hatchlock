@@ -23,6 +23,7 @@ import java.util.Map;
 import java.util.UUID;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -256,7 +257,9 @@ class Format7UpdateTest {
         }
         Format6Vaults.write(file, kdf, MASTER, content, RANDOM);
         if (reason.equals("folder not writable")) {
+            assumeTrue(file.getFileSystem().supportedFileAttributeViews().contains("posix"), "POSIX permissions");
             Files.setPosixFilePermissions(file.getParent(), PosixFilePermissions.fromString("r-x------"));
+            assumeTrue(!Files.isWritable(file.getParent()), "not running as root");
         }
         String hash = NewerFormats.sha256(file);
         try (SqliteVault vault = SqliteVault.open(file, kdf, RANDOM, interactive)) {
