@@ -46,6 +46,7 @@ describe("filterEntries", () => {
     historyCount: 0,
     created: "",
     updated: "",
+    movedNotes: false,
   });
   const list = [e("GitHub", "octocat"), e("Bank", "jane", "https://bank.example"), e("Mail", "", "", "recovery codes in safe")];
 

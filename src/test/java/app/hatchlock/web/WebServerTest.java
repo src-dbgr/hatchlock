@@ -150,6 +150,8 @@ class WebServerTest {
         assertEquals("lud", entry.get("policy").get("classes").asText());
         assertTrue(entry.get("token").asText().startsWith("spm1:"));
         assertFalse(created.body().contains("password\""), "an entry never contains a password");
+        assertFalse(entry.get("movedNotes").asBoolean());
+        assertEquals(404, postRaw("/api/entries/" + id + "/notes", "").statusCode(), "no notes moved by an update");
 
         HttpResponse<String> password = postRaw("/api/entries/" + id + "/password", "");
         assertEquals(200, password.statusCode());

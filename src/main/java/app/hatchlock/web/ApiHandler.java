@@ -66,6 +66,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.NoSuchElementException;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -80,7 +81,7 @@ import java.util.regex.Pattern;
  */
 final class ApiHandler implements HttpHandler {
 
-    private static final Pattern ENTRY_PATH = Pattern.compile("/api/entries/([0-9a-fA-F-]{36})(/rotate|/password)?");
+    private static final Pattern ENTRY_PATH = Pattern.compile("/api/entries/([0-9a-fA-F-]{36})(/rotate|/password|/notes)?");
     private static final Pattern HISTORY_QUERY = Pattern.compile("history=(\\d{1,2})");
     private static final Pattern WORDS_QUERY = Pattern.compile("words=([1-9]\\d?)");
 
@@ -210,19 +211,28 @@ final class ApiHandler implements HttpHandler {
     record StrengthDto(double entropyBits, double groverBits, boolean recommended) {
     }
 
-    /** An entry, never with a password; token, policy and entropyBits are null for a STORED entry. */
+    /**
+     * An entry, never with a password; token, policy and entropyBits are null for a STORED entry.
+     * {@code movedNotes}: the update to format 7 moved the entry's notes into a hidden field; they are
+     * read with {@code POST /api/entries/{id}/notes} when the user opens the entry.
+     */
     record EntryDto(String id, String site, String url, String username, String notes, String kind, String token,
-                    PolicyDto policy, Double entropyBits, int historyCount, String created, String updated) {
+                    PolicyDto policy, Double entropyBits, int historyCount, String created, String updated,
+                    boolean movedNotes) {
 
-        static EntryDto of(Entry entry) {
+        static EntryDto of(Entry entry, boolean movedNotes) {
             EntryDraft draft = entry.draft();
             Token token = entry.token();
             PasswordPolicy policy = token == null ? null : token.policy();
             return new EntryDto(entry.id().toString(), draft.site(), draft.url(), draft.username(), draft.notes(),
                     entry.kind().name(), token == null ? null : TokenCodec.encode(token),
                     policy == null ? null : PolicyDto.of(policy), policy == null ? null : round(policy.entropyBits()),
-                    entry.history().size(), entry.created().toString(), entry.updated().toString());
+                    entry.history().size(), entry.created().toString(), entry.updated().toString(), movedNotes);
         }
+    }
+
+    private EntryDto dto(Entry entry) {
+        return EntryDto.of(entry, vault.hasMovedNotes(entry.id()));
     }
 
     record RenameVaultRequest(String from, String to) {
@@ -478,6 +488,7 @@ final class ApiHandler implements HttpHandler {
             }
             case "POST /rotate" -> rotate(exchange, id);
             case "POST /password" -> password(exchange, id);
+            case "POST /notes" -> movedNotes(exchange, id);
             case "PUT /password" -> setStoredPassword(exchange, id);
             default -> Http.sendError(exchange, 405, "Method not allowed");
         }
@@ -915,7 +926,7 @@ final class ApiHandler implements HttpHandler {
 
     private List<EntryDto> entries() {
         requireUnlocked();
-        return vault.entries().stream().map(EntryDto::of).toList();
+        return vault.entries().stream().map(this::dto).toList();
     }
 
     private void createEntry(HttpExchange exchange) throws IOException {
@@ -923,7 +934,7 @@ final class ApiHandler implements HttpHandler {
         CreateEntryRequest request = Http.readJson(exchange, CreateEntryRequest.class);
         PasswordPolicy policy = requirePolicy(request.policy());
         Entry entry = vault.add(new EntryDraft(request.site(), request.url(), request.username(), request.notes()), policy);
-        Http.sendJson(exchange, 201, EntryDto.of(entry));
+        Http.sendJson(exchange, 201, dto(entry));
     }
 
     private void importEntry(HttpExchange exchange) throws IOException, InvalidTokenException {
@@ -931,7 +942,7 @@ final class ApiHandler implements HttpHandler {
         ImportEntryRequest request = Http.readJson(exchange, ImportEntryRequest.class);
         Token token = TokenCodec.decode(request.token());
         Entry entry = vault.importToken(new EntryDraft(request.site(), request.url(), request.username(), request.notes()), token);
-        Http.sendJson(exchange, 201, EntryDto.of(entry));
+        Http.sendJson(exchange, 201, dto(entry));
     }
 
     /** Frame: (1) JSON as for POST /api/entries/import, then a re-entry with the master (three fields). */
@@ -943,7 +954,7 @@ final class ApiHandler implements HttpHandler {
             Token token = TokenCodec.decode(request.token());
             EntryDraft draft = new EntryDraft(request.site(), request.url(), request.username(), request.notes());
             try (ReEntryFields reEntry = ReEntryFields.read(frame, 1, preloadedKeyFile)) {
-                Http.sendJson(exchange, 201, EntryDto.of(vault.importToken(draft, token, reEntry.master())));
+                Http.sendJson(exchange, 201, dto(vault.importToken(draft, token, reEntry.master())));
             }
         }
     }
@@ -962,7 +973,7 @@ final class ApiHandler implements HttpHandler {
                 Arrays.fill(password, '\0');
             }
         }
-        Http.sendJson(exchange, 201, EntryDto.of(entry));
+        Http.sendJson(exchange, 201, dto(entry));
     }
 
     /** Body: the new password as raw UTF-8. */
@@ -981,7 +992,7 @@ final class ApiHandler implements HttpHandler {
                 Arrays.fill(password, '\0');
             }
         }
-        Http.sendJson(exchange, 200, EntryDto.of(entry));
+        Http.sendJson(exchange, 200, dto(entry));
     }
 
     /**
@@ -1141,13 +1152,13 @@ final class ApiHandler implements HttpHandler {
         requireUnlocked();
         UpdateEntryRequest request = Http.readJson(exchange, UpdateEntryRequest.class);
         Entry entry = vault.update(id, new EntryDraft(request.site(), request.url(), request.username(), request.notes()));
-        Http.sendJson(exchange, 200, EntryDto.of(entry));
+        Http.sendJson(exchange, 200, dto(entry));
     }
 
     private void rotate(HttpExchange exchange, UUID id) throws IOException {
         requireUnlocked();
         RotateRequest request = Http.readJson(exchange, RotateRequest.class);
-        Http.sendJson(exchange, 200, EntryDto.of(vault.rotate(id, requirePolicy(request.policy()))));
+        Http.sendJson(exchange, 200, dto(vault.rotate(id, requirePolicy(request.policy()))));
     }
 
     private void password(HttpExchange exchange, UUID id) throws IOException {
@@ -1156,6 +1167,22 @@ final class ApiHandler implements HttpHandler {
         try (Password password = historyIndex == null ? vault.password(id) : vault.previousPassword(id, historyIndex)) {
             // raw bytes straight from the char[]; Http.send wipes the byte[] afterwards
             Http.send(exchange, 200, "text/plain; charset=utf-8", Secret.encodeUtf8(password.characters()));
+        }
+    }
+
+    /**
+     * The notes the update to format 7 moved into a hidden field, read like a password: only on an
+     * explicit request when the user opens the entry, raw UTF-8, never in the entry list. {@code 404} if
+     * the entry has none.
+     */
+    private void movedNotes(HttpExchange exchange, UUID id) throws IOException {
+        requireUnlocked();
+        Optional<Password> notes = vault.movedNotes(id);
+        if (notes.isEmpty()) {
+            throw new NotFoundException();
+        }
+        try (Password text = notes.get()) {
+            Http.send(exchange, 200, "text/plain; charset=utf-8", Secret.encodeUtf8(text.characters()));
         }
     }
 

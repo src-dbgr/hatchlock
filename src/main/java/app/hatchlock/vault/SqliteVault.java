@@ -1037,7 +1037,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                     } finally {
                         wipe(utf8);
                     }
-                    EntryV2.Field notes = EntryV2.Field.hidden(UUID.randomUUID(), "Notes", "", secretId, "");
+                    EntryV2.Field notes = EntryV2.Field.hidden(UUID.randomUUID(), MOVED_NOTES_LABEL, "", secretId, "");
                     v2 = new EntryV2(v2.kind(), v2.title(), v2.username(), v2.urls(), v2.token(), v2.secret(),
                             v2.history(), "", List.of(notes), v2.attachments(), v2.tags(), v2.favorite(), v2.expires(),
                             v2.reprompt(), v2.trashed(), v2.rev(), v2.created(), v2.updated(), v2.ext(), v2.crit());
@@ -2553,6 +2553,109 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         Objects.checkIndex(index, history.size());
         Token token = history.get(index).token();
         return token != null ? derive(token) : openSecret(id, entry.previousSecrets().get(index));
+    }
+
+    @Override
+    public synchronized boolean hasMovedNotes(UUID id) {
+        requireUnlocked();
+        return movedNotesField(existing(id)) != null;
+    }
+
+    @Override
+    public synchronized Optional<Password> movedNotes(UUID id) {
+        requireUnlocked();
+        StoredEntry entry = existing(id);
+        EntryV2.Field field = movedNotesField(entry);
+        return field == null ? Optional.empty() : Optional.of(openText(id, field.secret()));
+    }
+
+    @Override
+    public synchronized EntryExport exportOf(UUID id) {
+        requireUnlocked();
+        StoredEntry entry = existing(id);
+        EntryV2 v2 = entry.v2();
+        if (v2 == null) {
+            return EntryExport.login();
+        }
+        EntryV2.Field moved = movedNotesField(entry);
+        List<Password> opened = new ArrayList<>();
+        boolean done = false;
+        try {
+            Password notes = moved == null ? null : openText(id, moved.secret());
+            if (notes != null) {
+                opened.add(notes);
+            }
+            List<EntryExport.Field> fields = new ArrayList<>();
+            for (EntryV2.Field field : v2.fields()) {
+                if (field == moved) {
+                    continue;
+                }
+                List<Password> values = new ArrayList<>();
+                if (field.value() != null) {
+                    values.add(new Password(field.value().toCharArray()));
+                }
+                if (field.secret() != null) {
+                    values.add(openText(id, field.secret()));
+                }
+                if (field.secrets() != null) { // a field of a later kind
+                    for (UUID secret : field.secrets()) {
+                        values.add(openText(id, secret));
+                    }
+                }
+                opened.addAll(values);
+                values.forEach(value -> fields.add(new EntryExport.Field(field.label(), field.kind(), value)));
+            }
+            EntryExport export = new EntryExport(v2.kind(), entry.hasPassword(), notes, fields);
+            done = true;
+            return export;
+        } finally {
+            if (!done) {
+                opened.forEach(Password::close);
+            }
+        }
+    }
+
+    /**
+     * The hidden field "Notes" into which the update to format 7 moved the notes of this entry
+     * (docs/vault-format-7.md, section 20, step 3); null if none. A vault that was updated from format 6
+     * (its state records the update) and a field exactly as step 3 writes it: kind hidden, label "Notes",
+     * no role and no hint, with nothing in {@code ext} and {@code crit}. Cheap for the many entries
+     * without fields; the state is only looked at for an entry that has such a field.
+     */
+    private EntryV2.Field movedNotesField(StoredEntry entry) {
+        EntryV2 v2 = entry.v2();
+        if (v2 == null || v2.fields().isEmpty()) {
+            return null;
+        }
+        for (EntryV2.Field field : v2.fields()) {
+            if (field.kind().equals(EntryV2.Field.HIDDEN) && field.label().equals(MOVED_NOTES_LABEL) && field.role().isEmpty()
+                    && "".equals(field.hint()) && field.secret() != null && field.ext().equals(JsonValue.Obj.EMPTY)
+                    && field.crit().isEmpty()) {
+                boolean updated = state != null && state.formatUpdates().stream()
+                        .anyMatch(change -> change.from() == VaultRepository.FORMAT_6 && change.to() == VaultRepository.SCHEMA_VERSION);
+                return updated ? field : null;
+            }
+        }
+        return null;
+    }
+
+    /** The label of the hidden field into which the update to format 7 moves notes (section 20, step 3). */
+    static final String MOVED_NOTES_LABEL = "Notes";
+
+    /** Opens a secret record that holds text (a hidden value, moved notes) straight into a char[]. */
+    private Password openText(UUID entryId, UUID secretId) {
+        byte[] record = secretRecords.get(secretId);
+        if (record == null) {
+            throw new VaultCorruptedException("A secret of entry " + entryId + " is missing");
+        }
+        byte[] utf8 = openRecord(recordKey, secretAad(entryId, secretId), record, "A secret of entry " + entryId);
+        try {
+            return new Password(Utf8.decode(utf8));
+        } catch (Utf8.InvalidUtf8Exception e) {
+            throw new VaultCorruptedException("A secret of entry " + entryId + " is not valid UTF-8", e);
+        } finally {
+            wipe(utf8);
+        }
     }
 
     private Password derive(Token token) {

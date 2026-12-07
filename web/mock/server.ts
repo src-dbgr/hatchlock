@@ -323,7 +323,7 @@ export class MockServer {
       return json(200, vault.csv(body, mode, duplicates));
     }
 
-    const m = /^\/api\/entries\/([^/]+)(\/rotate|\/password)?$/.exec(path);
+    const m = /^\/api\/entries\/([^/]+)(\/rotate|\/password|\/notes)?$/.exec(path);
     if (m) {
       const id = decodeURIComponent(m[1]!);
       const sub = m[2] ?? "";
@@ -334,6 +334,7 @@ export class MockServer {
       }
       if (method === "POST" && sub === "/rotate") return json(200, roundEntry(vault.rotate(id, parseJson(body))));
       if (method === "PUT" && sub === "/password") return json(200, roundEntry(vault.changePassword(id, utf8(body))));
+      if (method === "POST" && sub === "/notes") return text(200, vault.movedNotes(id));
       if (method === "POST" && sub === "/password") {
         return text(200, vault.password(id, url.searchParams.get("history")));
       }

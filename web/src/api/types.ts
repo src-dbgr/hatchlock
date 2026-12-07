@@ -172,6 +172,8 @@ export interface Entry {
   historyCount: number;
   created: string;
   updated: string;
+  /** The update to format 7 moved the notes into a hidden field: read them with api.movedNotes when the entry is opened. */
+  movedNotes: boolean;
 }
 
 export interface EntryFields {

@@ -25,6 +25,7 @@ export interface Entry {
   historyCount: number;
   created: string;
   updated: string;
+  movedNotes: boolean;
 }
 
 type Secret = { kind: "GENERATED"; token: string; policy: Policy } | { kind: "STORED"; password: string };
@@ -42,6 +43,8 @@ interface StoredEntry extends Fields {
   updated: string;
   current: Secret;
   history: Secret[]; // most recent first
+  /** notes the update to format 7 moved into a hidden field (read with POST /api/entries/{id}/notes) */
+  movedNotes?: string;
 }
 
 /** Fixed key file for MOCK_KEYFILE=required|preloaded (dev only, not a secret). */
@@ -248,6 +251,9 @@ export class MockVault {
     add("github.com", "https://github.com/login", "octocat", "", { length: 32, classes: "luds" }, 2);
     add("Bank", "https://bank.example", "jane.doe", "Customer number on the card.", { length: 20, classes: "lud" });
     add("router admin", "http://192.168.1.1", "admin", "", { length: 16, classes: "ld" });
+    // an entry whose long notes the update to format 7 moved into a hidden field
+    const router = [...this.entries.values()].find((e) => e.site === "router admin")!;
+    router.movedNotes = "Factory reset: hold the button for 30 s.\nSerial number on the back.";
     add("mail.example.org", "", "jane@example.org", "", { length: 64, classes: "luds" }, 1);
     add("Wi-Fi", "javascript:alert(1)", "", "URL is not http(s), so it is not shown as a link.", {
       length: 24,
@@ -612,7 +618,7 @@ export class MockVault {
   }
 
   private view(e: StoredEntry): Entry {
-    const base = { id: e.id, site: e.site, url: e.url, username: e.username, notes: e.notes, historyCount: e.history.length, created: e.created, updated: e.updated };
+    const base = { id: e.id, site: e.site, url: e.url, username: e.username, notes: e.notes, historyCount: e.history.length, created: e.created, updated: e.updated, movedNotes: e.movedNotes !== undefined };
     const c = e.current;
     return c.kind === "GENERATED"
       ? { ...base, kind: "GENERATED", token: c.token, policy: { ...c.policy }, entropyBits: entropyBits(c.policy.length, c.policy.classes) }
@@ -718,6 +724,14 @@ export class MockVault {
     this.requireWritable();
     this.get(id);
     this.entries.delete(id);
+  }
+
+  /** The notes the update to format 7 moved into a hidden field; 404 if the entry has none. */
+  movedNotes(id: string): string {
+    this.requireUnlocked();
+    const notes = this.get(id).movedNotes;
+    if (notes === undefined) throw new HttpError(404, "the entry has no moved notes");
+    return notes;
   }
 
   password(id: string, historyParam: string | null): string {

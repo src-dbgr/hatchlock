@@ -138,6 +138,9 @@ export function FormatUpdateNotice({ update, onDismiss }: { update: FormatUpdate
         Vault updated to format 6. A copy of the previous version was saved in <span className="mono">{update.backup}</span>.
         If you use this vault on another computer, update Hatchlock there too: older versions cannot open the updated
         vault.
+        {update.movedNotes && update.movedNotes.length > 0
+          ? ` The notes of these entries were too long to leave room for later changes and were moved into a hidden field; open the entry to see them: ${update.movedNotes.join(", ")}.`
+          : null}
       </p>
       <button type="button" className="icon-button" onClick={onDismiss} aria-label="Dismiss" title="Dismiss">
         <CloseIcon />

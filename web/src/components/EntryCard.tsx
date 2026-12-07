@@ -105,6 +105,24 @@ export function EntryCard({ entry, expanded, onToggle, onAction }: EntryCardProp
 
   const shown = (key: PasswordKey) => (revealed?.key === `${version}#${key}` ? revealed.value : null);
 
+  // Notes moved by the update to format 7: a secret record, fetched on request, dropped when the card closes.
+  const [movedNotes, setMovedNotes] = useState<string | null>(null);
+  const [notesPending, setNotesPending] = useState(false);
+  useEffect(() => {
+    if (!expanded) setMovedNotes(null);
+  }, [expanded]);
+  const toggleMovedNotes = async () => {
+    if (movedNotes !== null) return setMovedNotes(null);
+    setNotesPending(true);
+    try {
+      setMovedNotes(await api.movedNotes(entry.id));
+    } catch (err) {
+      handleError(err);
+    } finally {
+      setNotesPending(false);
+    }
+  };
+
   return (
     <li id={`entry-${entry.id}`} className={`entry${expanded ? " is-expanded" : ""}`}>
       <div className="entry-row">
@@ -218,6 +236,31 @@ export function EntryCard({ entry, expanded, onToggle, onAction }: EntryCardProp
                   <dt>Notes</dt>
                   <dd>
                     <span className="detail-value notes">{entry.notes}</span>
+                  </dd>
+                </div>
+              ) : null}
+              {entry.movedNotes ? (
+                <div className="detail">
+                  <dt>{entry.notes ? "Earlier notes" : "Notes"}</dt>
+                  <dd>
+                    {movedNotes === null ? (
+                      <span className="detail-value muted">
+                        Moved into a hidden field by the update to format 7. They are not shown in the list or searched.
+                      </span>
+                    ) : (
+                      <span className="detail-value notes">{movedNotes}</span>
+                    )}
+                    <div className="detail-actions">
+                      <button
+                        type="button"
+                        className="button button-sm"
+                        onClick={() => void toggleMovedNotes()}
+                        disabled={notesPending}
+                        aria-label={movedNotes === null ? `Show notes of ${entry.site}` : `Hide notes of ${entry.site}`}
+                      >
+                        {movedNotes === null ? <EyeIcon /> : <EyeOffIcon />} {movedNotes === null ? "Show" : "Hide"}
+                      </button>
+                    </div>
                   </dd>
                 </div>
               ) : null}

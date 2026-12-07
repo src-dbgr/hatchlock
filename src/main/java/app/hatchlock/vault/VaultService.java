@@ -414,4 +414,27 @@ public interface VaultService {
 
     /** The {@code index}-th previous password (0 = most recent previous). The caller closes it. */
     Password previousPassword(UUID id, int index);
+
+    /**
+     * Whether the update to format 7 moved the notes of this entry into a hidden field "Notes"
+     * (docs/vault-format-7.md, section 20, step 3). Such notes are a secret record: they are not part of
+     * {@link Entry} (the notes there are empty or what was typed since) and are read with
+     * {@link #movedNotes} only when the user opens the entry.
+     */
+    default boolean hasMovedNotes(UUID id) {
+        return false;
+    }
+
+    /** The notes the update to format 7 moved into a hidden field (see {@link #hasMovedNotes}); empty if none. The caller closes them. */
+    default Optional<Password> movedNotes(UUID id) {
+        return Optional.empty();
+    }
+
+    /**
+     * What an export writes of an entry beyond {@link Entry}: its kind, whether it has a password, its moved
+     * notes and its other fields with their values (hidden values opened). The caller closes it.
+     */
+    default EntryExport exportOf(UUID id) {
+        return EntryExport.login();
+    }
 }

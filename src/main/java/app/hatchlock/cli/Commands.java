@@ -72,6 +72,10 @@ public final class Commands {
                       --copy          copy it to the clipboard instead; cleared after 20 s if it
                                       still holds the password
                       --previous <n>  a previous password, 1 = the most recent one"""),
+            vaultCommand("notes", SEARCH, Set.of(), """
+                    hatch notes <search>
+                      Shows the notes of an entry, also those that the update to format 7 moved
+                      into a hidden field because the entry was too large."""),
             vaultCommand("add", Set.of("--user", "--url", "--notes", "--length", "--classes", "--stored", "--show", "--yes"), """
                     hatch add <site> [--user <name>] [--url <url>] [--notes <text>]
                                  [--length <n>] [--classes <luds>] [--show] [--yes]
