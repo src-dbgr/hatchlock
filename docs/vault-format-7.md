@@ -28,7 +28,7 @@ construction (section 21).*
   is, it is both.
 * An implementation that finds anything this document calls invalid refuses the vault as damaged
   (it does not try to repair it), unless a rule says that a value is to be kept as it is or that
-  only one operation fails (sections 11.4, 12, 14.4, 16, 19).
+  only one operation fails (sections 10, 11.1, 12, 14.4, 16, 19).
 * **Ids.** A *canonical UUID* is 36 ASCII characters
   `[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}` (any version and variant bits;
   writers use random version 4 UUIDs). Any other spelling, upper-case digits included, is invalid.
@@ -57,23 +57,25 @@ Neither is used for anything but the computation of a code.
 
 A vault is a SQLite 3 database file (https://sqlite.org/fileformat.html).
 
-* `PRAGMA user_version` (bytes 60–63 of the header) is `7`. A reader of format 7 refuses to write
-  a file with a larger `user_version` (it is too new, DESIGN.md 9.11) and reads a file with
-  `user_version = 6` only to update it (section 20).
+* `PRAGMA user_version` (bytes 60–63 of the header) is `7`. A reader of format 7 also reads a file
+  with `user_version = 6` (F6 entirely): it updates it (section 20) or, where section 20 does not
+  apply, opens it read-only in format 6. A file with a larger `user_version` is too new
+  (DESIGN.md 9.11): it is neither unlocked nor written.
 * The journal mode is `DELETE`, never write-ahead logging: header bytes 18 and 19 are `1`. A reader
   refuses a file in WAL mode.
 * Writers use `PRAGMA secure_delete = ON` and keep the file readable by the owner only (mode `600`
   where the system has it).
 * The schema contains exactly the seven tables below and the automatic indexes SQLite creates for
   their primary keys (an index whose name begins with `sqlite_autoindex_` and whose table is one of
-  the seven: `slots`, `entries`, `secrets`, `tombstones`, `attachments`, `chunks`); no other table,
+  the seven: `vault`, `slots`, `entries`, `secrets`, `tombstones`, `attachments`, `chunks`); no other table,
   index, view or trigger. The statistics tables `sqlite_stat1` and `sqlite_stat4` that `ANALYZE`
   adds are allowed (data only). All seven tables must exist. A reader runs with
   `PRAGMA trusted_schema = OFF` and depends only on the table and column names below, not on the
   text of the schema (a vault updated from format 6 and a new vault have different `CREATE`
   texts). A reader checks `sqlite_master` on every unlock, in the same read transaction as the
   records; a writer checks it before every update of the format and in every write transaction.
-  Anything not listed here refuses the vault.
+  Each table has exactly the columns below (as `pragma_table_info` reports them): an extra column
+  in any table refuses the vault. Anything not listed here refuses the vault.
 
 ```sql
 CREATE TABLE vault (
@@ -99,7 +101,25 @@ CREATE TABLE attachments (id TEXT PRIMARY KEY, record BLOB NOT NULL);   -- secti
 CREATE TABLE chunks      (id TEXT PRIMARY KEY, record BLOB NOT NULL);   -- section 14.3 (new)
 ```
 
-The `vault` table has exactly one row (`id = 1`). Every value is written through bound parameters.
+**Rows and storage classes** (reader rules, checked in SQL before any record is read, section 18.2
+step 0):
+
+* `vault` has exactly one row, and its `id` is `1`.
+* In every table the ids are distinct: `COUNT(*) = COUNT(DISTINCT id)`. The counts of the manifest
+  (18.1) are `COUNT(*)` of each table.
+* Every value has the storage class of its column, as `typeof()` reports it:
+
+  | `typeof` | Columns |
+  |---|---|
+  | `'text'` | `id` of `entries`, `secrets`, `tombstones`, `attachments`, `chunks` |
+  | `'blob'` | every record column (`record` of those five tables, `vault.keyring_record`, `vault.state_record`, `vault.manifest_record`); `slots.id`, `slots.params`, `slots.wrapped`, `slots.meta`; `vault.token_salt` |
+  | `'integer'` | `slots.kind`, `vault.kdf_memory_kib`, `vault.kdf_iterations`, `vault.kdf_parallelism`, `vault.id` |
+
+  A `TEXT PRIMARY KEY` column of SQLite still accepts `NULL` and BLOB values; these rules exclude
+  them.
+
+Writer rule: every value is written through bound parameters, ids bound as TEXT and records as
+BLOB.
 
 ## 4. Key slots *(unchanged)*
 
@@ -108,13 +128,20 @@ parameter encodings (4.2), the associated data of a wrap (4.3), the slot keys `S
 `SK_R`, `SK_D`, the key file and the recovery code (4.4, 4.4.1), the slot meta (4.5) and the
 allowed slot sets (4.6). No slot changes in the update from format 6.
 
+The slot meta is JSON of section 8.1. It keeps the F6 rules for its keys: keys a reader does not
+know are ignored (their values follow the depth and number rules of 8.1), and **`created`** keeps
+the F6 rule: a reader tolerates there any instant that Java's `Instant.parse` accepts (slot metas
+are written once and never rewritten, so values of older writers stay); writers write the
+*instant* grammar of 8.2.
+
 ## 5. Unlock *(changed: step 3)*
 
 1. Read the master slot and decode its parameters, as F6 §5 step 1.
 2. Derive `KEK` and `SK_M`, open `wrapped`: `DK`; a failed tag is a wrong master passphrase (or a
    wrong key file), as F6 §5 step 2.
-3. Derive `RK` and verify everything of section 18.2 in **one read transaction**: the manifest must
-   describe exactly the rows of the file, and every record that section names must open and decode.
+3. Derive `RK` and verify everything of section 18.2 in **one read transaction**, starting with the
+   bounds checked in SQL (18.2 step 0): the manifest must describe exactly the rows of the file,
+   and every record that section names must open and decode.
    Any failure: the unlock fails and every key is wiped.
 4. After a successful verification, an **interactive** unlock of a writable vault purges the trash
    (section 13.2). A non-interactive unlock never writes.
@@ -131,7 +158,10 @@ As F6 §6: `RK = HKDF-Expand(DK, "seed-perm-pw-mgr/v1/vault/record-key", 64)`.
 `seal` and `open` are exactly F6 §7: version byte `0x01`, 32-byte nonce, keystream from
 `HKDF-Expand`, HMAC-SHA-512 tag over `0x01 || uint16 |aad| || aad || nonce || ciphertext`, record
 `0x01 || nonce || ciphertext || tag`; `open` checks length (at least 97 bytes), version and tag in
-constant time before it decrypts; the plaintext has at most **16 320 bytes** (the *record limit*).
+constant time before it decrypts; the plaintext has at most **16 320 bytes** (the *record limit*),
+so a record has at most 97 + 16 320 = **16 417 bytes**. A reader checks `length()` of the column in
+SQL before it fetches a record (section 18.2 step 0, 14.4): `open` refuses a record longer than
+16 417 bytes before it is read.
 
 ### 7.1 The records of format 7
 
@@ -162,17 +192,28 @@ state record — follows these rules.
   anything else after the object (trailing data) is invalid. Comments, `NaN`, `Infinity`, single
   quotes, unquoted keys and invalid UTF-8 are invalid.
 * **Strict duplicate detection:** a key that occurs twice in the same object, at any depth
-  (inside `ext` included), is invalid.
+  (inside `ext` included), is invalid. Keys are compared as sequences of code points after
+  unescaping: `{"a":1,"\u0061":2}` has a duplicate key.
 * **Strings** must decode to valid UTF-16: an unpaired surrogate, raw or as a `\u` escape, is
   invalid. Any valid JSON escaping is accepted.
 * Readers accept the keys of an object in any order.
+* **Undefined values.** A JSON value this specification does not define — `ext` (8.3), the value
+  of a state key a reader does not know and of an unknown key in an item of `preUpdateBackups` or
+  `formatUpdates` (16), the value of a slot-meta key a reader does not know (section 4) — follows
+  two rules:
+  * **Depth:** the undefined value counts as depth 1 (for `ext`, the `ext` object itself); an
+    array or object directly inside it as depth 2, and so on. No array or object may be at a depth
+    greater than 32.
+  * **Numbers** anywhere inside it are RFC 8259 number literals of at most 100 characters. An
+    implementation keeps the **literal text** of every number (`1e2`, `1.50`, a 30-digit integer
+    stay exactly as written) and never re-formats it when it rewrites the value.
 
 ### 8.2 Values used in format 7
 
 | Name | Form (reader rule) |
 |---|---|
 | *id* | a JSON string holding a canonical UUID (section 1) |
-| *instant* | a JSON string `YYYY-MM-DDTHH:MM:SS[.F]Z`: year `0001`–`9999`, a valid date of the proleptic Gregorian calendar, hour `00`–`23`, minute and second `00`–`59`, `F` 1 to 9 digits, upper-case `T` and `Z`, UTC. Writers write 0, 3, 6 or 9 fraction digits (Java `Instant.toString()`: none if the nanoseconds are zero, else the shortest of 3, 6, 9 that is exact) |
+| *instant* | a JSON string `YYYY-MM-DDTHH:MM:SS[.F]Z`: year `0001`–`9999`, a valid date of the proleptic Gregorian calendar, hour `00`–`23`, minute and second `00`–`59`, `F` 1 to 9 digits, upper-case `T` and `Z`, UTC. Writers write 0, 3, 6 or 9 fraction digits (Java `Instant.toString()`: none if the nanoseconds are zero, else the shortest of 3, 6, 9 that is exact). The `created` of a slot meta keeps the F6 rule (section 4) |
 | *date* | a JSON string `YYYY-MM-DD` (a valid day of the proleptic Gregorian calendar) or `YYYY-MM` (month `01`–`12`), year `0001`–`9999`. No time and no time zone. A year is a leap year if it is divisible by 4 and not by 100, or divisible by 400 |
 | *integer* | a JSON number written `0` or `[1-9][0-9]*` (no sign, fraction or exponent), within the bounds the rule states; `1.0`, `1e0` and `-0` are invalid |
 | *boolean* | `true` or `false` |
@@ -181,14 +222,13 @@ state record — follows these rules.
 
 * `ext` is a JSON object. Its keys match `[a-z][a-zA-Z0-9]{0,39}`; its values are any JSON values.
   Keys of objects nested inside the values are any JSON strings (duplicates still invalid).
-* **Depth:** the `ext` object counts as depth 1; an array or object directly inside it as depth 2,
-  and so on. No array or object may be at a depth greater than 32.
-* **Numbers** anywhere inside `ext` are RFC 8259 number literals of at most 100 characters. An
-  implementation keeps the **literal text** of every number (`1e2`, `1.50`, a 30-digit integer stay
-  exactly as written) and never re-formats it.
+* **Depth and numbers:** `ext` is an undefined value (8.1): the `ext` object counts as depth 1,
+  nothing is deeper than 32, every number literal has at most 100 characters and keeps its literal
+  text.
 * `crit` is a JSON array of distinct strings, each of which is a key of the `ext` object **of the
   same JSON object**. A `crit` that names a key not present in that `ext`, or names one twice, is
-  invalid.
+  invalid. `crit` strings are compared with each other and with the keys of `ext` as sequences of
+  code points after unescaping.
 * This specification defines **no key of `ext`**: a reader of format 7 understands none. Their
   meaning and the rules for keeping them are in section 12.
 
@@ -200,9 +240,11 @@ The *canonical form* of a JSON value is what the reference writes:
 * objects of this specification with their keys in the order of their tables (sections 9.1, 9.3,
   9.4, 9.5, 13.3, 14.2); an optional key that is absent or (only where a rule says so) empty is
   omitted;
-* objects and arrays inside `ext` with their members in the order in which they were read (an
-  implementation needs an order-preserving JSON value type);
-* numbers inside `ext` as their original literal; integers of this specification as in 8.2;
+* objects and arrays inside `ext` and inside every other undefined value (8.1) with their members
+  in the order in which they were read (an implementation needs an order-preserving JSON value
+  type);
+* numbers inside undefined values (8.1) as their original literal; integers of this specification
+  as in 8.2;
 * strings escaped exactly as F6 §8: `"` and `\` as `\"` and `\\`; U+0008, U+000C, U+000A,
   U+000D, U+0009 as `\b`, `\f`, `\n`, `\r`, `\t`; every other code point below U+0020 as `\u00XX`
   with upper-case hex digits; a code point outside the Basic Multilingual Plane as two `\uXXXX`
@@ -291,7 +333,7 @@ Keys in canonical order, and for which field kinds they are present:
 | `id` | yes | yes | yes | yes | required | an id, distinct among the fields of the entry; writers keep it across edits |
 | `kind` | yes | yes | yes | yes | required | `[a-z][a-z0-9]{0,19}`; `text`, `hidden`, `totp`, `date` are known |
 | `label` | yes | yes | yes | yes | required | string, 0 to 100 code units; writers trim it |
-| `role` | yes | yes | yes | yes | required | `""` or matches `[a-z]{1,15}\.[a-z]{1,24}` (9.6) |
+| `role` | yes | yes | yes | yes | required | `""` or matches `[a-z]{1,15}\.[a-z]{1,24}` (lower-case ASCII letters, no digits; 9.6) |
 | `value` | yes | — | — | yes | optional | `text`: string of 0 to 1 000 code units, kept as typed; `date`: a *date*; unknown kind: string of 0 to 4 000 code units |
 | `secret` | — | yes | yes | — | optional | an id: a reference to a secret record (section 10) |
 | `secrets` | — | — | — | — | optional | array of 0 to 8 ids, each a reference; reserved for later field kinds |
@@ -305,10 +347,15 @@ and no other key is; `secret` and `secrets`, when present, are never `null`. An 
 kind is *kept* (section 12.3). Hidden and TOTP values are not in the entry: they are secret
 records.
 
+**Later field kinds and roles** (rule for later versions, section 19 rule 4). A field kind added
+without a new format uses only the keys of the unknown-kind column, with their types: `value` a
+string of at most 4 000 code units, `secret` an id, `secrets` an array of at most 8 ids. Anything
+else needs format 8 (section 19 rule 5). A later role must fit the grammar of `role` above.
+
 #### 9.3.1 The card number hint
 
 `hint` holds what lists show of a hidden value ("•••• 4242"). Writer rules: it is `""` unless the
-field's role is `card.number` and the vault setting `cardNumberHint` (section 16) is not `false`;
+field is a `hidden` field with role `card.number` and the vault setting `cardNumberHint` (section 16) is not `false`;
 then it is the last four ASCII digits (`0`–`9`) of the value, taken in order from the digits of
 the value (other characters skipped), or `""` if the value has fewer than four digits. A reader
 checks only the length (0 to 4 code units) and does not check the content or the role.
@@ -366,7 +413,10 @@ fields* (ordinary fields with a role) it offers. Known roles:
   `toLowerCase(Locale.ROOT)` of the NFC form (the locale-independent full lower-case mapping of
   Unicode, with the final-sigma rule; the Rust core uses `str::to_lowercase`, which applies the
   same mappings). Readers never check normalisation, Cf or uniqueness, so that no reader depends
-  on the Unicode version of its platform.
+  on the Unicode version of its platform. The lower-case mapping, and so the equality of two
+  tags, is the same in two implementations only for the same Unicode version; as uniqueness is a
+  writer rule only, a difference is harmless: at worst one writer keeps two tags that another
+  would have taken as one, and the vault stays valid.
 
 ### 9.8 Revision
 
@@ -385,21 +435,25 @@ fields* (ordinary fields with a role) it offers. Known roles:
 * **Counts** (reader rules): 50 fields, 20 URLs, 20 tags, 10 attachments, 5 history items per
   entry; the text limits of 9.1–9.7; the record limit (16 320 bytes of plaintext).
 * **Byte count.** The byte count of an entry is the number of bytes of the canonical form
-  (8.4) of its JSON after replacing the values of `token` and `secret` with `null` and the value of
-  `history` with `[]`; everything else, `ext` and `crit` at every level and `trashed` included,
-  is counted as it is.
-* **Byte limit (writer rule):** a writer refuses a write after which the byte count is greater than
-  **14 000**, if that write changes any of `title`, `username`, `urls`, `notes`, `fields`,
-  `attachments`, `tags`, `expires`, or an `ext` or `crit` at any level. The refusal says which part
-  is largest. Writes that change only `kind`, `token`, `secret`, `history`, `favorite`,
+  (8.4) of its JSON after replacing the values of the **top-level** keys `token` and `secret` of
+  the entry object with `null` and the value of the top-level `history` with `[]`; everything
+  else — the `secret` and `secrets` of fields, `ext` and `crit` at every level and `trashed`
+  included — is counted as it is.
+* **Byte limit (writer rule):** a writer refuses a write that changes any of `title`, `username`,
+  `urls`, `notes`, `fields`, `attachments`, `tags`, `expires`, or an `ext` or `crit` at any level,
+  if after it the byte count is greater than **14 000** and greater than before the write (a write
+  that shrinks an entry above the limit, or leaves its count unchanged, is allowed). The refusal
+  says which part is largest. Writes that change only `kind`, `token`, `secret`, `history`, `favorite`,
   `reprompt` or `trashed` (and with them `rev` and `updated`) are not refused for the byte limit,
   so that an entry above it (from the update, section 20) can still be trashed, restored or get a
   new password. Every writer checks the record limit on every write.
 * A reader **does not** check the byte limit.
 * Why it fits: the password references and a full history add at most 780 bytes to the byte count
-  (a token reference costs 134 bytes in the history, the current one 106 more than `null`), so an
-  entry within the byte limit takes at most 14 000 + 780 + 26 (a `trashed` instant instead of
-  `null`) + 15 (a 16-digit `rev`) < 16 320 bytes.
+  (a token reference costs 134 bytes in the history, the current one 106 more than `null`), and
+  the writes that are not refused for the byte limit add at most 28 (a `trashed` instant of 9
+  fraction digits instead of `null`), 15 (a 16-digit `rev`), 10 (an `updated` of 9 fraction
+  digits instead of none) and 4 (`kind` `identity` instead of `note`), so an entry within the byte
+  limit takes at most 14 000 + 780 + 28 + 15 + 10 + 4 = **14 837** < 16 320 bytes.
 
 ## 10. Secret records *(changed: more references)*
 
@@ -465,15 +519,18 @@ whole URI has at most 2 048 bytes. All five parameters are written in this order
 or imported, and normalises it:
 
 1. The scheme `otpauth` and the type `totp` are compared without regard to ASCII case. The type
-   `hotp`, any other type, and vendor schemes (`steam://`, or `otpauth` with an `encoder` such as
-   `steam`) are refused with a message.
-2. The label is the text between `otpauth://totp/` and `?` (or the end), percent-decoded
-   (`+` stays `+`); it must decode to valid UTF-8 without control characters. A writer that has
-   only a key (no URI) uses an empty label.
+   `hotp`, any other type, and vendor schemes (`steam://`, or `otpauth` with an `encoder`
+   parameter, whatever its value) are refused with a message. A `#` anywhere refuses the URI (a
+   fragment is never cut off and dropped).
+2. The label is the text between `otpauth://totp/` and `?` (or the end), percent-decoded: `+`
+   stays `+` (it is not a space), and a `%` not followed by two hex digits refuses the URI. It
+   must decode to valid UTF-8 without control characters. A writer that has only a key (no URI)
+   uses an empty label.
 3. The query is split at `&` into `name=value` pairs; names are compared exactly (lower case).
    `secret`, `issuer`, `algorithm`, `digits` and `period` may each occur at most once, otherwise
-   the URI is refused; every other parameter (`image`, `counter`, …) is dropped and never fetched.
-   Values are percent-decoded.
+   the URI is refused; any `encoder` parameter refuses it (step 1); every other parameter
+   (`image`, `counter`, …) is dropped and never fetched. Values are percent-decoded as the label:
+   `+` stays `+`, and a `%` not followed by two hex digits refuses the URI.
 4. `secret` is required. U+0020 and trailing `=` are removed, `a`–`z` are upper-cased; the result
    must satisfy 11.2.
 5. `algorithm`, compared without regard to ASCII case, is `SHA1`, `SHA256` or `SHA512`
@@ -589,7 +646,7 @@ secrets and attachments.
 * **Move to trash:** `trashed` = the current instant, `rev` + 1, `updated` = that instant. A trashed
   entry keeps its secrets, attachments and history; it is not shown in the list or search and is
   never offered for autofill.
-* **Restore:** `trashed = null`, `rev` + 1.
+* **Restore:** `trashed = null`, `rev` + 1, `updated` = the current instant.
 * A trashed entry still counts everywhere: references, the attachment limits of the vault, the
   manifest.
 
@@ -600,9 +657,12 @@ secrets and attachments.
   wall-clock time is purged; all such entries in one transaction. (b) *Delete for good* of one
   trashed entry and *Empty trash* purge at once, after a confirmation.
 * Entries that are read-only for the writer (12, rule 3) are never purged by it.
+* An entry whose purge is refused (read-only, or `rev` at its maximum, 9.8) is skipped and stays in
+  the trash; the purge of the other entries proceeds.
 * **What**, in **one transaction** per purge operation: delete the entry row; delete every secret
   row it references (10.1); delete every attachment header it references and every chunk of those
-  attachments; insert a tombstone (13.3) with the same id; write the manifest (generation + 1).
+  attachments; insert a tombstone (13.3) with the same id; update the keyring (section 15): drop
+  the keys no remaining token needs any more; write the manifest (generation + 1).
 
 ### 13.3 Tombstones
 
@@ -685,9 +745,10 @@ re-keys (for the sync).
 
 Chunk records are **not read on unlock**. Before an attachment's content is handed out, the reader:
 
-1. reads and opens the chunk records `0 … chunks − 1` in order, each with its aad; checks that
-   every chunk but the last has 16 000 bytes and the last 1 to 16 000, and that the lengths add up
-   to `size`;
+1. reads and opens the chunk records `0 … chunks − 1` in order, each with its aad, after checking
+   in SQL that its `length(record)` is at most 16 097 bytes (97 + 16 000) before it is fetched;
+   checks that every chunk but the last has 16 000 bytes and the last 1 to 16 000, and that the
+   lengths add up to `size`;
 2. compares `SHA-512` of the concatenated plaintext with the header's `digest`, in constant time.
 
 Any failure refuses **that download** ("this attachment is damaged"); nothing is handed out, the
@@ -723,13 +784,23 @@ its entries and slots. Keys of format 7, all optional:
 * Duplicate keys and trailing data are invalid; a known key with a value of the wrong type is
   invalid. Inside the items of `preUpdateBackups` and `formatUpdates`, the listed keys are required
   with their types; other keys in an item are kept unchanged.
+* The values of keys a reader does not know, and of unknown keys in items, are undefined values
+  (8.1): depth at most 32, number literals of at most 100 characters.
 * **Keys a reader does not know are kept unchanged** when it rewrites the record, with their
-  position and their number literals (F6 §11).
+  position and the literal text of their numbers (8.1). F6 §11 kept only their values; keeping the
+  literal text is new in format 7. The update (section 20) therefore keeps the literals of unknown
+  keys of a format 6 state record as they were read.
+* A format 6 state record that already has a key named `formatUpdates` or `cardNumberHint` (unknown
+  to format 6) whose value has another type than this table gives refuses the update: the vault
+  opens read-only in format 6 (section 20).
 * The record must fit into one record plaintext (16 320 bytes).
 * **Changing `cardNumberHint`** (writer rule): setting it to `false` sets `hint = ""` on every
-  hidden field with a non-empty hint, in the same transaction (`rev` + 1 for each changed entry);
-  setting it to `true` (or removing it) writes the hint of every `card.number` field from its
-  secret, in the same transaction. Read-only entries (12, rule 3) are left as they are.
+  field with a non-empty hint; setting it to `true` (or removing it) writes the hint of every
+  `hidden` field with role `card.number` from its secret (9.3.1). Both happen in the same
+  transaction as the setting, `rev` + 1 for each changed entry. An entry for which the change is
+  refused — by the byte limit (9.9), `rev` at its maximum (9.8), a damaged secret (10) or because
+  it is read-only (12, rule 3) — is skipped and left as it is; the user is told which entries were
+  skipped (by title).
 
 ## 17. Tokens and passwords *(unchanged)*
 
@@ -751,6 +822,8 @@ The manifest plaintext is exactly **96 bytes**:
 | 24 | 4 | number of rows in `attachments` |
 | 28 | 4 | number of rows in `chunks` |
 | 32 | 64 | digest |
+
+The counts are `COUNT(*)` of each table.
 
 ```
 digest = SHA-512( "seed-perm-pw-mgr/v1/vault/manifest-7"                       36 bytes, no terminator
@@ -779,9 +852,25 @@ digest = SHA-512( "seed-perm-pw-mgr/v1/vault/manifest-7"                       3
 
 ### 18.2 Verification on unlock
 
-In one read transaction (section 5): read the `vault` row, every row of `slots`, `entries`,
-`secrets`, `tombstones` and `attachments`, and **only the ids** of `chunks`. Then, in this order
-or any order with the same result:
+In one read transaction (section 5), first step 0 (after the schema of step 1, which reads only
+`sqlite_master`, `pragma_table_info` and the header):
+
+0. **Bounds, before any other value is read.** Check in SQL that `vault` has one row with `id = 1`
+   and that `length(manifest_record)` is 193 (97 + 96); read and open the manifest record. Then,
+   before any other value is read, check in SQL:
+   * the storage classes and distinct ids of section 3;
+   * `COUNT(*)` of each table equals its count in the manifest;
+   * `length()` of every record column is 97 to 16 417 bytes (97 + 16 320), that of
+     `chunks.record` 97 to 16 097 (97 + 16 000); `length(slots.wrapped)` and `length(slots.meta)`
+     included;
+   * `length(slots.params)` is within F6 §4.2 for a slot of a defined kind (1 to 4) whose first
+     byte of `params` is `01`: 40 or 48 (master), 36 to 1 058 (passkey), 43 (recovery), 2 (device);
+   * every id has its exact length: 36 bytes in `entries`, `secrets`, `tombstones`,
+     `attachments`; 41 in `chunks`; 16 in `slots`; and `length(vault.token_salt)` is 32.
+
+Then read the `vault` row, every row of `slots`, `entries`, `secrets`, `tombstones` and
+`attachments`, and **only the ids** of `chunks`, and check, in this order or any order with the
+same result:
 
 1. **Schema** (section 3) and `user_version = 7`.
 2. **Ids:** entry, secret, tombstone and attachment ids are canonical UUIDs; chunk ids match 14.3.
@@ -813,6 +902,11 @@ consistent copy.
 
 * **One transaction per operation.** Every write replaces the changed rows and the manifest
   (generation + 1) in one SQLite transaction; a crash leaves the previous state.
+* **Concurrent writers** (writer rule). Every write transaction begins with `BEGIN IMMEDIATE`,
+  re-reads `vault.manifest_record` and aborts, writing nothing, unless it is byte-identical to the
+  manifest record this writer last verified or wrote. This check is the format's guard against
+  concurrent writers. The `<name>.db.lock` file of the reference (DESIGN.md 9.4) is an application
+  convention, not part of the format.
 * **Slots are never rewritten** (F6 §14). A new master slot follows F6 §14.
 * **New vaults** are created with all seven tables, `user_version = 7`, a master and a recovery
   slot (F6 §4.6), an empty keyring, the state record `{}` and the manifest with generation 0.
@@ -822,9 +916,11 @@ consistent copy.
   the record it named in the same transaction (a removed field, a password moved out of the
   history, a removed attachment with all its chunks). Nothing is ever orphaned, even for a moment
   between transactions.
-* **Re-key** (a new `DK`) re-seals every record under the new `RK`: entries and tombstones with the
-  same JSON (`rev` and `updated` unchanged), secrets with the same bytes, chunks with the same
-  bytes and headers with the same JSON (the `digest` is over the plaintext). Read-only entries are re-sealed too.
+* **Re-key** (a new `DK`) is not defined by format 7: it is a later phase of the concept
+  [unlock-and-recovery](concepts/unlock-and-recovery.md) (section 9). This rule fixes only what
+  re-sealing must keep: entries and tombstones with the same JSON (`rev` and `updated` unchanged),
+  secrets and chunks with the same bytes, headers with the same JSON (the `digest` is over the
+  plaintext); read-only entries too.
 * A vault that is read-only for a reader (a slot it does not understand, F6 §14 rule 2) is not
   written at all: no purge, no setting, no update.
 
@@ -834,15 +930,22 @@ Rules for later format changes:
    reads, keeps and verifies what later versions of format 7 write in those places.
 2. **A slot a reader does not understand** makes the vault read-only for that reader (F6 §14 rule
    2).
-3. **State keys a reader does not know** are kept unchanged (section 16).
+3. **State keys a reader does not know** are kept unchanged (section 16), and so is every other
+   undefined value (8.1: unknown keys in items of `preUpdateBackups` and `formatUpdates`, `ext`),
+   with the literal text of its numbers; depth and number literals are bounded as in 8.1.
 4. **Without a new format**, a later version may add: entry kinds and field kinds (matching the
-   grammar of 9.1 and 9.3), roles (matching the grammar of 9.3), keys of `ext` on any object, with
-   `crit` where a reader must understand them (section 12), state keys, and parameters of the TOTP
-   URI that a reader may ignore. Field kinds that need several secrets use `secrets`.
+   grammar of 9.1 and 9.3), roles (matching the grammar `[a-z]{1,15}\.[a-z]{1,24}` of 9.3: no
+   digits), keys of `ext` on any object, with `crit` where a reader must understand them
+   (section 12), state keys, and parameters of the TOTP URI that a reader may ignore. A later field
+   kind uses only the keys of the unknown-kind column of 9.3, with their types (`value` a string of
+   at most 4 000 code units, `secret` an id, `secrets` an array of at most 8 ids); field kinds that
+   need several secrets use `secrets`.
 5. **A new `user_version`** (format 8) is needed for anything a reader of format 7 could damage or
    refuses: a new table or record type; a change of `seal`/`open`, of any aad, of the manifest, of
-   a slot, of the keyring or of tokens; a new key outside `ext` in the entry, in a field of a known
-   kind, in a URL object, in an attachment reference, a header or a tombstone; a change of a reader
+   a slot, of the keyring or of tokens; a new key outside `ext` in the entry, in a history item, in
+   a field of a known kind, in a URL object, in an attachment reference, a header or a tombstone;
+   in a field of an unknown kind any key or type beyond the unknown-kind column of 9.3; a role
+   outside the grammar of 9.3; a change of a reader
    rule (a bound, a count, a grammar, the attachment limits or the chunk size); a change of what
    counts as a reference. As in F6 §14 rule 4: a verified backup before the update and a new row in
    `VaultFormat.FIRST_VERSION`.
@@ -855,7 +958,8 @@ such a vault is opened read-only in format 6). First the format 6 vault is verif
 (F6 §5, §13.2), then a verified backup is written (`<name>-before-format-7-g<generation>-<first 8
 hex digits of SHA-256(manifest record)>.db`, as for format 6, DESIGN.md 9.9). If any step fails,
 nothing is written and the vault is opened read-only in format 6; the next unlock tries again. Then,
-in **one transaction**, after checking the schema of format 6 inside it:
+in **one transaction** (`BEGIN IMMEDIATE`, section 19), after checking inside it the schema of
+format 6 and that `manifest_record` and the row counts of every table are equal to those verified:
 
 1. Create the tables `tombstones`, `attachments` and `chunks` with the columns of section 3.
 2. **Rewrite every entry** (same id, same aad, a new nonce, the same `RK`), from the values a
@@ -876,24 +980,37 @@ in **one transaction**, after checking the schema of format 6 inside it:
    | `created`, `updated` | unchanged (the same instant, written as in 8.2) |
    | `ext`, `crit` | `{}`, `[]` |
 
-3. **The byte limit of 9.9 does not apply** to the update; only the record limit does. If the
-   canonical form of the rewritten entry (with its real password references and history) has more
-   than 16 320 bytes, its notes move into a hidden field: a new secret record (random id, aad
-   `entry id || "/secret/" || secret id`, plaintext the UTF-8 of `notes` unchanged) and one field
-   `{"id": <random id>, "kind": "hidden", "label": "Notes", "role": "", "secret": <that id>,
-   "hint": "", "ext": {}, "crit": []}`; `notes = ""`. No other entry is changed this way. This
-   always fits: without its notes, the text of a format 6 entry is at most 2 400 code units
-   (200 + 2 000 + 200) of at most 6 bytes each (14 400 bytes); with the keys, two instants of 9
-   fraction digits, a full history of tokens and the field, the worst case is **15 672 bytes**
-   (15 700 once it is trashed). The notes (at most 4 000 code units) fit a hidden value (4 096). A
-   vector pins the worst case; the user is told which entries were changed this way.
+3. **The byte limit of 9.9 does not apply** to the update; the record limit does, with slack. If
+   the canonical form of the rewritten entry, counted with the largest password references it can
+   ever get (a token as the current password and a full history of five tokens), has more than
+   **16 195** bytes (16 320 − 125), its notes move into a hidden field: a new secret
+   record (random id, aad `entry id || "/secret/" || secret id`, plaintext the UTF-8 of `notes`
+   unchanged) and one field `{"id": <random id>, "kind": "hidden", "label": "Notes", "role": "",
+   "secret": <that id>, "hint": "", "ext": {}, "crit": []}`; `notes = ""`. No other entry is
+   changed this way. The 125 bytes are what the writes that are not refused for the byte limit
+   (9.9) can add: 28 (a `trashed` instant of 9 fraction digits instead of `null`), 15 (a 16-digit
+   `rev`), 10 (an `updated` of 9 fraction digits instead of none) and 72 (a token, 110 bytes with
+   its quotes, instead of a secret id, 38, as the current password). Counting a full history of tokens
+   covers every later change of the password as well. The move
+   always fits with that slack: without its notes, the text of a format 6 entry is at most 2 400
+   code units (200 + 2 000 + 200) of at most 6 bytes each (14 400 bytes); with the keys, two
+   instants of 9 fraction digits, a token as current password, a full history of tokens and the
+   field, the worst moved case is **15 672 bytes** (15 700 once it is trashed), and
+   15 672 ≤ 16 195, so 15 672 + 125 = 15 797 ≤ 16 320. The notes (at most 4 000 code units) fit a
+   hidden value (4 096). Vectors pin the worst case and both sides of the threshold; the user is
+   told which entries were changed this way.
 4. Secret records, slots, the keyring and the `vault` columns stay as they are.
 5. **State record:** every key is kept, `migratedFrom`, `migratedAt` and `recoveryCode` unchanged
-   (the update neither sets nor removes `recoveryCode`). Appended: the backup to
-   `preUpdateBackups` (`fromFormat` 6), and `{"from": 6, "to": 7, "at": <instant of the update>}`
-   to `formatUpdates` (created if absent).
+   (the update neither sets nor removes `recoveryCode`); keys unknown to format 6 keep the literal
+   text of their numbers (16). Appended: the backup to `preUpdateBackups` (`fromFormat` 6), and
+   `{"from": 6, "to": 7, "at": <instant of the update>}` to `formatUpdates` (created if absent). A
+   key `formatUpdates` or `cardNumberHint` of another type than section 16 gives refuses the update.
 6. Write the manifest of format 7 with the generation of the format 6 manifest + 1, and set
    `user_version = 7`.
+7. **Check before commit.** Every rewritten entry is checked against the reader rules of section 9,
+   and every record written against section 18.2. If one fails, the transaction is rolled back:
+   nothing is written, the vault opens read-only in format 6, and the user is told which entry
+   failed (by its title).
 
 **Older versions.** Hatchlock 2.x before the release that writes format 7 sees `user_version = 7`
 as too new (DESIGN.md 9.11): it writes nothing and names the backup. The row `7 → <that release>`
@@ -907,27 +1024,36 @@ updated to 6 (F6 §15), each step in a transaction of its own.
   * **entry JSON v2**: one entry of every known kind, every known field kind, an unknown kind, an
     unknown field kind with `secret` and `secrets`, an unknown role; `ext` with the number literals
     `1e2`, `1.50` and a 30-digit integer that must survive a rewrite byte for byte; `crit` on the
-    entry, on a field and on a URL object (each making the entry read-only); invalid inputs that
-    must be refused: duplicate keys (top level, in a field, inside `ext`), an unknown top-level
-    key, a `crit` naming an absent key, `ext` deeper than 32, a number literal of 101 characters,
-    an unpaired surrogate escape;
+    entry, on a field and on a URL object (each making the entry read-only); the example entry of
+    9.1 (with full ids and token), and the same entry with a non-empty `crit`; invalid inputs that
+    must be refused: duplicate keys (top level, in a field, inside `ext` as `{"a":1,"a":2}`, and
+    as `{"a":1,"\u0061":2}`), an unknown top-level key, a `crit` naming an absent key, `ext`
+    deeper than 32, a number literal of 101 characters, an unpaired surrogate escape;
   * **canonical form and byte count**: an entry at exactly 14 000 bytes and one at 14 001, with
     their canonical bytes and counts, including characters of every escaping cost of 8.4;
   * **secret records** of every reference type (password, hidden value, `note.body`, TOTP URI, a
     field of an unknown kind), with aad and sealed record for a fixed nonce;
   * a **tombstone** (JSON, aad, sealed record);
+  * **state records**: `formatUpdates` with one and with two items; a state record with
+    `formatUpdates` and an unknown key holding the number literals `1e2` and `1.50`, which must
+    survive a rewrite (and the update, 20) byte for byte; invalid: a `formatUpdates` item with
+    `from` not less than `to`;
   * **attachment headers** with `digest` and their chunks for files of 0 bytes, 1 chunk, exactly
-    16 000 bytes, 16 001 bytes and 1 048 576 bytes (aad of every chunk, `digest`; the 1 MiB file
-    generated from a stated seed rather than listed);
+    16 000 bytes, 16 001 bytes and 1 048 576 bytes (aad of every chunk, `digest`). The content of
+    the 1 MiB file is generated, not listed: SHA-512 in counter mode, block `i` =
+    `SHA-512(seed || uint32 i)` for `i` = 0, 1, …, concatenated and truncated to the size
+    (16 384 blocks for 1 048 576 bytes), with seed the ASCII bytes
+    `seed-perm-pw-mgr/v1/test/attachment-1mib`;
   * the **manifest of format 7** of a vault with every record type, a slot of a known, a device and
     an unknown kind, and chunks of two attachments (ordering);
   * **TOTP**: the test vectors of RFC 6238 appendix B (SHA-1, SHA-256, SHA-512, 8 digits) and
     codes for base32 keys of every remainder `n mod 8`, each with valid and with invalid trailing
     bits; normalisation of input URIs (case, padding, spaces, dropped parameters, duplicates,
-    `hotp`, Steam) to their stored form or their refusal;
-  * **migrated entries** from format 6: an ordinary one, one at the format 6 limits, and one that
-    fits only with its notes moved (the worst case of 20, step 3), each with the format 6 JSON and
-    the expected format 7 JSON.
+    `hotp`, Steam, `+` in the label and in values, a `%` without two hex digits, an `encoder`
+    parameter, a `#` fragment) to their stored form or their refusal;
+  * **migrated entries** from format 6: an ordinary one, one at the format 6 limits, one whose
+    canonical form has exactly 16 195 bytes (notes kept) and one with 16 196 (notes moved), and the
+    worst moved case of 20, step 3, each with the format 6 JSON and the expected format 7 JSON.
 * `src/test/resources/fixtures/format7/` (`Format7FixtureTest`; README there): a format 7 vault
   with published secrets that holds every kind, every field kind, a trashed entry, a tombstone and
   an attachment; and a format 6 vault before and after the update (the update run against the
@@ -941,7 +1067,10 @@ Details the concept leaves open or ambiguous, and the rule chosen here:
    00–59); writers write 0, 3, 6 or 9 (8.2).
 2. **Integers** of this specification (`rev`, `size`, `chunks`, state integers) must be plain
    integer literals; `1.0` or `1e0` are invalid (8.2).
-3. **`ext` depth:** the `ext` object itself is depth 1; nothing deeper than 32 (8.3).
+3. **Depth and number literals** of every undefined value (`ext`, unknown state keys, unknown
+   slot-meta keys, unknown item keys of `preUpdateBackups`/`formatUpdates`): the value itself (the
+   `ext` object) is depth 1, nothing deeper than 32; literals of at most 100 characters, kept
+   verbatim (8.1).
 4. **`ext` keys** grammar applies to the top-level keys of `ext` only; nested keys are any strings.
    Strings in `ext` are kept by content and re-escaped canonically; only numbers keep their literal.
    Member order of `ext` objects is kept as read (8.3, 8.4).
@@ -960,17 +1089,20 @@ Details the concept leaves open or ambiguous, and the rule chosen here:
     trim or check trimming; the format 6 → 7 update uses the values as the format 6 reader strips
     them (1, 20).
 14. **Tags:** readers check count, 1–50 code units, no Cc, no `,`; NFC, Cf and uniqueness are writer
-    rules; the comparison is Java `toLowerCase(Locale.ROOT)` / Rust `str::to_lowercase` (9.7).
+    rules; the comparison is Java `toLowerCase(Locale.ROOT)` / Rust `str::to_lowercase`, equal only
+    for the same Unicode version, which is harmless for a writer rule (9.7).
 15. **Attachment names:** Cf is a writer rule only (Unicode-version dependent); readers check
     length, `.`/`..`, Cc and the nine ASCII characters (14.2).
-16. **Card hint:** reader checks length only; writer derives it from the ASCII digits of the value;
-    the setting is the state key **`cardNumberHint`** (boolean, absent = `true`); turning it off
-    clears every hint, turning it on fills them, in one transaction, read-only entries excepted
-    (9.3.1, 16).
+16. **Card hint:** reader checks length only; writer derives it from the ASCII digits of the value,
+    for `hidden` fields with role `card.number` only; the setting is the state key
+    **`cardNumberHint`** (boolean, absent = `true`); turning it off clears every hint, turning it
+    on fills them, in one transaction; entries for which the change is refused (byte limit, `rev`
+    maximum, damaged secret, read-only) are skipped and named (9.3.1, 16).
 17. **Byte limit scope:** the writer refuses only writes that change `title`, `username`, `urls`,
     `notes`, `fields`, `attachments`, `tags`, `expires`, `ext` or `crit` and end above 14 000
-    bytes; kind, password, flag and trash changes are not refused for it (9.9). Otherwise an entry
-    above the limit after the update could not even be trashed.
+    bytes and above the count before the write; kind, password, flag and trash changes are not
+    refused for it (9.9). Otherwise an entry above the limit after the update could not even be
+    trashed, nor shrunk.
 18. **`rev` at its maximum:** further changes and the purge are refused (9.8); tombstone `rev` is
     reader-checked as 1 to 2^53 − 1 (13.3).
 19. **`updated`** changes with `rev`; re-sealing and the notes move of the update change neither
@@ -987,14 +1119,18 @@ Details the concept leaves open or ambiguous, and the rule chosen here:
 24. **Base32 lengths** with `n mod 8` = 1, 3, 6 are accepted if their trailing bits are zero, as the
     concept's rule implies (11.2).
 25. **Purge:** all due entries of one unlock in one transaction; 30 days = 2 592 000 seconds;
-    read-only entries are never purged (13.2).
+    read-only entries are never purged; entries whose purge is refused are skipped, the rest
+    proceeds; the keyring drops keys no token needs any more (13.2).
 26. **Tombstones** have no `crit` (13.3); **headers** have no `crit` (14.2).
-27. **Re-key** re-seals headers with the same JSON; `digest` is over the plaintext (14.2, 19).
+27. **Attachment `digest`** is the SHA-512 of the plaintext, so re-sealing (a later re-key) keeps
+    the header JSON unchanged (14.2, 19).
 28. **`formatUpdates` items:** `from`/`to` integers 2 to 2^31 − 1 with `from < to`; extra keys in
     items of `formatUpdates` and `preUpdateBackups` are kept (16).
-29. **The update** keeps `created` and `updated`; the moved-notes field has label `"Notes"` and role
-    `""`; the backup name follows the format 6 pattern with `7` (20).
-30. **Schema:** any `sqlite_autoindex_*` index of one of the seven tables is accepted (3).
+29. **The update** keeps `created` and `updated`; notes move above 16 195 bytes (125 bytes of
+    slack below the record limit); the moved-notes field has label `"Notes"` and role `""`; the
+    backup name follows the format 6 pattern with `7` (20).
+30. **Schema:** any `sqlite_autoindex_*` index of one of the seven tables (`vault` included) is
+    accepted; an extra column in any table refuses the vault (3).
 31. **The update's generation** is that of the format 6 manifest + 1 (20).
 
 ## 23. Problems found, and how they were resolved
@@ -1021,15 +1157,16 @@ the concept are marked **Resolved**.
    (`1e2` reads back as `1E+2` with `BigDecimal`); `ext` needs a raw-literal value type in Java as
    in Rust. Not a format problem, but the first vector will fail without it. **Resolved:** an
    implementation requirement of the reference.
-5. **Re-key and "same id, same content".** Re-sealing chunks changes the header's `digest`, so the
-   header record of an attachment changes although its id and file do not (choice 27). The sync
-   concept relies on "secrets and attachments are immutable"; it must compare by plaintext, not by
-   sealed record, across a re-key. **Resolved:** `digest` is now the SHA-512 of the plaintext, so a
-   re-key leaves the header JSON unchanged (14.2).
+5. **Re-sealing and "same id, same content".** A `digest` over the sealed chunks would change
+   whenever the chunks are re-sealed (a later re-key), so the header of an attachment would change
+   although its id and file do not, against the sync concept's "secrets and attachments are
+   immutable". **Resolved** by the plaintext digest: `digest` is the SHA-512 of the plaintext, so
+   re-sealing leaves the header JSON unchanged (14.2, choice 27).
 6. **Instants in the format 6 reference.** F6 §8 says 0, 3, 6 or 9 fraction digits with `Z`, but
    the Java reader uses `Instant.parse`, which also accepts other forms (any 0–9 digits and, in
    recent JDKs, offsets other than `Z`). Format 7 pins the grammar (choice 1); the reference must be
-   made to check it. **Resolved:** the format 7 reference checks the grammar of 1.
+   made to check it. **Resolved:** the format 7 reference checks the grammar of 1, except for the
+   `created` of slot metas, which keeps the F6 rule (section 4).
 7. **F6 §3 names only `sqlite_autoindex_slots_1`**, but `entries` and `secrets` (`id TEXT PRIMARY
    KEY`) also get automatic indexes, which the Java code accepts. Format 7 states it generally
    (choice 30); F6 §3 should be corrected. **Resolved:** corrected in the same change.
@@ -1042,7 +1179,7 @@ the concept are marked **Resolved**.
    concept (8.1).
 10. **Card hint and read-only entries.** Turning the hint setting off cannot clear hints in entries
     that are read-only for the writer (12 rule 3), so four digits may stay in such entries; the UI
-    should say so. **Resolved:** the UI says so.
+    should say so. **Resolved:** such entries are skipped and named to the user (16).
 11. **Purge vs. read-only entries.** A trashed entry that is read-only for this reader (written by
     a newer version) is never purged by it; on a computer that runs only the older version it stays
     in the trash indefinitely. **Resolved:** accepted; updating that computer purges it.
@@ -1054,3 +1191,27 @@ the concept are marked **Resolved**.
 13. **`rev` equality after independent updates** (concept 3.2) remains: two copies updated from
     format 6 separately both have `rev = 1` with possibly different content; the sync concept must
     compare content. **Resolved:** a task of the sync concept.
+
+### 23.1 Second review
+
+A second independent review of this specification found 16 points (no high, six medium). All are
+resolved in this text:
+
+| # | Finding | Resolution |
+|---|---|---|
+| F1 | Storage classes, row count of `vault` and distinct ids were not reader rules. | `typeof` of every column, one `vault` row with `id = 1`, distinct ids, counts as `COUNT(*)`; writers bind ids as TEXT and records as BLOB (3, 18.2). |
+| F2 | Oversized rows were read before anything bounded them. | Step 0: manifest first, then counts, record, params and id lengths checked in SQL before any other value is read; `open` refuses records over 16 417 bytes; chunk length checked before fetching (7, 14.4, 18.2). |
+| F3 | Concurrent writers were guarded only by the reference's lock file. | `BEGIN IMMEDIATE` and a byte-identical manifest re-read in every write transaction and in the update; the lock file is an application convention (19, 20). |
+| F4 | A migrated entry just below the record limit could not be trashed or get a token. | Notes move above 16 195 bytes (125 bytes of slack); the worst moved case, 15 672 bytes, fits; vectors on both sides (20, 21). |
+| F5 | The byte count's replacements could be read as applying to fields. | Only the top-level `token`, `secret` and `history` are replaced (9.9). |
+| F6 | The re-key rule implied a defined re-key and slots re-sealed in place. | Re-key is not defined by format 7; the rule fixes only what re-sealing keeps (19). |
+| F7 | Depth and literal rules covered only `ext`; literal keeping was attributed to F6. | The rules cover every undefined value; keeping literals is new in format 7, also in the update; vector added (8.1, 16, 19 rule 3, 21). |
+| F8 | Key and `crit` comparison was not defined for escaped strings. | Compared as code points after unescaping; duplicate-key vectors in `ext` (8.1, 8.3, 21). |
+| F9 | The byte limit blocked shrinking an entry above it. | Refused only if the count ends above 14 000 and above its value before (9.9). |
+| F10 | The "why it fits" sum missed `updated` and `kind` and undercounted `trashed`. | 14 000 + 780 + 28 + 15 + 10 + 4 = 14 837 < 16 320 (9.9). |
+| F11 | Changing `cardNumberHint` could fail on one entry; hints were not limited to hidden fields. | Refused entries are skipped and named; hints only on `hidden` fields with role `card.number` (9.3.1, 16). |
+| F12 | One refused purge stopped all; the keyring was not updated. | Refused entries are skipped; the purge drops keys no token needs (13.2). |
+| F13 | A rewritten entry was not checked before the update committed. | Every rewritten entry and record is checked before commit; on failure nothing is written, read-only in format 6, the entry named (20). |
+| F14 | Reading format 6 and files newer than 7 were underspecified. | Format 6 is read entirely, read-only when 20 does not apply; `user_version` > 7 is neither unlocked nor written (3). |
+| F15 | Percent-decoding, `+`, `encoder` and fragments in TOTP URIs were open. | `+` stays `+`; a bad `%`, any `encoder`, a `#` refuse the URI; vectors (11.1, 21). |
+| F16 | What later field kinds and roles may add without format 8 was open. | Only the unknown-kind keys with their types; roles fit the grammar without digits; history items and unknown field kinds listed in rule 5 (9.3, 19). |
