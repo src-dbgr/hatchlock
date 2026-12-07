@@ -233,7 +233,7 @@ class Format7UpdateTest {
     /** How an update may not or cannot happen; each leaves the file as it was. */
     @ParameterizedTest
     @ValueSource(strings = {"not interactive", "backup copy", "folder not writable", "newer slot", "bad entry",
-            "bad state", "crash"})
+            "bad state", "bad formatUpdates", "crash"})
     void aVaultThatIsNotUpdatedStaysByteIdenticalAndReadOnlyInFormat6(String reason) throws Exception {
         Format6Vaults.Builder content = ordinary();
         Path file = file();
@@ -250,6 +250,7 @@ class Format7UpdateTest {
             case "bad entry" -> content.entry(Format6Vaults.json("bad.example", "", "", "", TokenCodec.encode(content.ownToken()),
                     null, List.of(), Instant.parse("+10000-01-01T00:00:00Z"), CREATED)); // format 6 reads it, 7 refuses it
             case "bad state" -> content.state = "{\"cardNumberHint\":\"yes\"}"; // a key of format 7 with another type
+            case "bad formatUpdates" -> content.state = "{\"formatUpdates\":{\"from\":6,\"to\":7}}"; // an object, not an array
             default -> {
             }
         }
@@ -280,7 +281,7 @@ class Format7UpdateTest {
             if (reason.equals("bad entry")) {
                 assertTrue(readOnly.message().contains("\"bad.example\""), readOnly.message());
             }
-            if (reason.equals("bad state")) {
+            if (reason.equals("bad state") || reason.equals("bad formatUpdates")) {
                 assertTrue(readOnly.message().contains("state record"), readOnly.message());
             }
             assertTrue(vault.formatUpdate().isEmpty());
@@ -419,6 +420,64 @@ class Format7UpdateTest {
         try (SqliteVault vault = SqliteVault.open(file(), kdf, RANDOM, true);
              RecoveryCodeOffer offer = vault.startRecovery(newCode.toCharArray())) { // the new code opens it
             assertEquals(VaultService.State.RECOVERING, vault.state());
+        }
+    }
+
+    /** Another writer changes the verified format 6 file before the transaction of the update begins. */
+    @ParameterizedTest
+    @ValueSource(strings = {"manifest", "entries", "secrets", "slots"})
+    void aFileChangedBetweenVerificationAndTheTransactionIsNotUpdated(String changed) throws Exception {
+        Format6Vaults.write(file(), kdf, MASTER, ordinary(), RANDOM);
+        try (SqliteVault vault = SqliteVault.open(file(), kdf, RANDOM, true)) {
+            vault.beforeUpdateTransactionForTest(() -> {
+                try (java.sql.Connection connection = java.sql.DriverManager.getConnection("jdbc:sqlite:" + file());
+                     java.sql.Statement statement = connection.createStatement()) {
+                    statement.executeUpdate(switch (changed) {
+                        case "manifest" -> "UPDATE vault SET manifest_record = zeroblob(length(manifest_record))";
+                        case "entries" -> "INSERT INTO entries VALUES ('" + UUID.randomUUID() + "', zeroblob(100))";
+                        case "secrets" -> "DELETE FROM secrets WHERE rowid = (SELECT MIN(rowid) FROM secrets)";
+                        default -> "INSERT INTO slots VALUES (randomblob(16), 9, x'01', zeroblob(100), zeroblob(100))";
+                    });
+                } catch (java.sql.SQLException e) {
+                    throw new AssertionError(e);
+                }
+            });
+            try (Secret master = master()) {
+                vault.unlockVault(master);
+            }
+            assertEquals(6, vault.format(), changed);
+            ReadOnly readOnly = vault.readOnly().orElseThrow();
+            assertEquals(ReadOnly.Reason.UPDATE_FAILED, readOnly.reason(), readOnly.message());
+            assertTrue(readOnly.message().contains("changed during the"), readOnly.message());
+        }
+        assertEquals(6, NewerFormats.format(file()), "nothing of the update was written");
+        try (java.sql.Connection connection = java.sql.DriverManager.getConnection("jdbc:sqlite:" + file());
+             java.sql.Statement statement = connection.createStatement();
+             java.sql.ResultSet row = statement.executeQuery("SELECT COUNT(*) FROM sqlite_master WHERE name = 'tombstones'")) {
+            assertEquals(0, row.getInt(1));
+        }
+    }
+
+    @Test
+    void aFailureOfTheCheckBeforeCommitNamesTheEntryAndWritesNothing() throws Exception {
+        Format6Vaults.Builder content = ordinary();
+        UUID damaged = content.entry(Format6Vaults.json("damaged.example", "", "", "", TokenCodec.encode(content.ownToken()),
+                null, List.of(), CREATED, CREATED));
+        Format6Vaults.write(file(), kdf, MASTER, content, RANDOM);
+        String hash = NewerFormats.sha256(file());
+        try (SqliteVault vault = SqliteVault.open(file(), kdf, RANDOM, true)) {
+            vault.damageEntryOnUpdateForTest(damaged); // the record does not open: step 7 finds it in the transaction
+            try (Secret master = master()) {
+                vault.unlockVault(master);
+            }
+            assertEquals(6, vault.format());
+            ReadOnly readOnly = vault.readOnly().orElseThrow();
+            assertEquals(ReadOnly.Reason.UPDATE_FAILED, readOnly.reason());
+            assertTrue(readOnly.message().contains("\"damaged.example\""), readOnly.message());
+        }
+        assertEquals(hash, NewerFormats.sha256(file()), "rolled back");
+        try (SqliteVault vault = unlocked(file(), true)) { // without the damage the next unlock updates it
+            assertEquals(7, vault.format());
         }
     }
 }

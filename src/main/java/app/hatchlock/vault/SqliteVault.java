@@ -1050,6 +1050,10 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             }
             entryRows.put(entry.id().toString(), sealEntry(rk, new StoredEntry(entry.entry(), entry.secret(),
                     entry.previousSecrets(), v2)));
+            if (entry.id().equals(damageOnUpdate)) { // test hook: a record that does not open with its aad
+                entryRows.put(entry.id().toString(), RecordCipher.seal(rk, aad(UUID.randomUUID()), EntryV2Codec.encode(v2),
+                        random));
+            }
         }
         byte[] stateJson = openRecord(rk, VaultState.AAD, six.stateRecord(), "The vault state");
         VaultState state;
@@ -1075,10 +1079,29 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 movedSecrets, stateRecord, sealManifest(rk, manifest7),
                 record -> Manifest.counts7(openRecord(rk, Manifest.AAD, record, "The vault manifest")),
                 snapshot -> {
-                    verified[0] = verify7(rk, snapshot);
+                    try {
+                        verified[0] = verify7(rk, snapshot);
+                    } catch (VaultCorruptedException e) {
+                        throw namingTheEntry(e, six.entries().values());
+                    }
                     written[0] = snapshot.metadata();
                 });
         return new Updated7(written[0], verified[0], moved);
+    }
+
+    /**
+     * Step 7 of the update: a failure of the check before commit that concerns an entry names it by its
+     * title, so that the user knows which one (section 20); other failures as they are.
+     */
+    private static RuntimeException namingTheEntry(VaultCorruptedException failure, java.util.Collection<StoredEntry> entries) {
+        String message = failure.getMessage() == null ? "" : failure.getMessage();
+        for (StoredEntry entry : entries) {
+            if (message.contains(entry.id().toString())) {
+                return new IllegalArgumentException("The entry \"" + entry.entry().draft().site() + "\" cannot be written"
+                        + " in format " + VaultRepository.SCHEMA_VERSION + " (" + message + ").", failure);
+            }
+        }
+        return failure;
     }
 
     /** The backup before an update: verified, next to the vault (or where the user chose). */
@@ -3114,6 +3137,19 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     synchronized void beforeMigrationCommitForTest(java.util.function.IntConsumer hook) {
         repository.beforeMigrationCommitForTest(hook);
     }
+
+    /** Test hook: runs in the update to format 7 after the format 6 vault was verified, before its transaction. */
+    synchronized void beforeUpdateTransactionForTest(Runnable hook) {
+        repository.beforeUpdateTransactionForTest(hook);
+    }
+
+    /** Test hook: the update to format 7 writes the record of this entry damaged (sealed with another aad). */
+    synchronized void damageEntryOnUpdateForTest(UUID id) {
+        damageOnUpdate = id;
+    }
+
+    /** test hook ({@link #damageEntryOnUpdateForTest}); null: none */
+    private UUID damageOnUpdate;
 
     /** Test hook: the verified state record's content while unlocked (format 6). */
     synchronized VaultState stateForTest() {

@@ -182,7 +182,9 @@ class FormatUpdateTest {
             assertTrue(state.recoveryCodeRequiredSince().isPresent(), "the recovery code is due from the update on");
             assertEquals(List.of(update.backup().toString()), state.preUpdateBackups().stream().map(VaultState.Backup::file)
                     .toList(), "the backup of the format 5 file is the one of the whole update");
-            assertEquals(List.of(6), state.formatUpdates().stream().map(VaultState.FormatChange::from).toList());
+            assertEquals(List.of(6), state.formatUpdates().stream().map(VaultState.FormatChange::from).toList(),
+                    "the step 6 to 7 is recorded; formatUpdates counts from format 6 on");
+            assertEquals(List.of(7), state.formatUpdates().stream().map(VaultState.FormatChange::to).toList());
             assertEquals(List.of(SlotKind.MASTER.code()), vault.slotsForTest().stream().map(Slot::kind).toList());
             vault.add(new EntryDraft("new.example", "", "", ""), PasswordPolicy.DEFAULT); // writable
         }

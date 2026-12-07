@@ -260,6 +260,8 @@ final class VaultRepository {
     private final boolean readOnly;
     /** tests: runs inside {@link #migrate} (with 5) and {@link #migrateToSlots} (with 6) right before the commit */
     private java.util.function.IntConsumer beforeMigrationCommit;
+    /** test hook: runs in {@link #updateTo7} before its transaction begins (another writer changing the file); null: none */
+    private Runnable beforeUpdateTransaction;
 
     VaultRepository(Path file) {
         this(file, false);
@@ -287,6 +289,11 @@ final class VaultRepository {
     /** Test hook: fault injection inside the migration transactions, right before their commit. */
     void beforeMigrationCommitForTest(java.util.function.IntConsumer hook) {
         this.beforeMigrationCommit = hook;
+    }
+
+    /** Test hook: runs in {@link #updateTo7} after the verification and before {@code BEGIN IMMEDIATE}. */
+    void beforeUpdateTransactionForTest(Runnable hook) {
+        this.beforeUpdateTransaction = hook;
     }
 
     boolean isReadOnly() {
@@ -1011,6 +1018,9 @@ final class VaultRepository {
                    Map<String, byte[]> newSecrets, byte[] state, byte[] manifest,
                    Function<byte[], Manifest.Counts> openManifest, java.util.function.Consumer<Snapshot> verifier) {
         requireWritable();
+        if (beforeUpdateTransaction != null) {
+            beforeUpdateTransaction.run();
+        }
         try (Connection connection = connectForWrite()) {
             connection.setAutoCommit(false); // BEGIN IMMEDIATE
             try {
