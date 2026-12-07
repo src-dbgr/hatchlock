@@ -1149,7 +1149,10 @@ Details the concept leaves open or ambiguous, and the rule chosen here:
     If the step 6 → 7 fails, the vault opens read-only in format 6 and the next interactive unlock
     tries again.
 33. **The recover flow on a format 6 vault** first updates it (interactive only, section 20), then
-    recovers; a vault that cannot be updated is not recovered by this version.
+    recovers. If the update cannot run or fails, the recovery still completes in format 6: it
+    writes the new master and recovery slots as F6 §14 does, the one case in which a format 7
+    reader writes format 6, because locking a user out of a vault is worse than postponing the
+    update. The update is tried again at the next interactive unlock.
 34. **`recoveryCode`** keeps the F6 rule: `requiredSince` is optional inside the object, other keys
     inside it are kept and ignored.
 
