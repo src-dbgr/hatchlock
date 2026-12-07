@@ -1,12 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ToastTone } from "../context";
+import type { ToastAction, ToastTone } from "../context";
 import { AlertIcon, CloseIcon, ShieldIcon } from "./Icons";
 
 interface Toast {
   id: number;
   text: string;
   tone: ToastTone;
+  action: ToastAction | null;
 }
+
+/** How long a toast stays: errors and toasts with an action (Undo) longer. */
+const durationOf = (tone: ToastTone, action: ToastAction | null): number => (tone === "error" || action !== null ? 8000 : 4000);
 
 export function useToasts() {
   const [toasts, setToasts] = useState<Toast[]>([]);
@@ -21,10 +25,10 @@ export function useToasts() {
   }, []);
 
   const notify = useCallback(
-    (text: string, tone: ToastTone = "info") => {
+    (text: string, tone: ToastTone = "info", action: ToastAction | null = null) => {
       const id = nextId.current++;
-      setToasts((list) => [...list.filter((x) => x.text !== text), { id, text, tone }].slice(-3));
-      timers.current.set(id, window.setTimeout(() => dismiss(id), tone === "error" ? 8000 : 4000));
+      setToasts((list) => [...list.filter((x) => x.text !== text), { id, text, tone, action }].slice(-3));
+      timers.current.set(id, window.setTimeout(() => dismiss(id), durationOf(tone, action)));
     },
     [dismiss],
   );
@@ -61,6 +65,18 @@ function ToastView({ toast, dismiss }: { toast: Toast; dismiss: (id: number) => 
     <div className={`toast toast-${toast.tone}`}>
       {toast.tone === "error" ? <AlertIcon /> : <ShieldIcon />}
       <span className="toast-text">{toast.text}</span>
+      {toast.action !== null ? (
+        <button
+          type="button"
+          className="button button-sm toast-action"
+          onClick={() => {
+            dismiss(toast.id);
+            toast.action?.onSelect();
+          }}
+        >
+          {toast.action.label}
+        </button>
+      ) : null}
       <button type="button" className="icon-button icon-button-sm" onClick={() => dismiss(toast.id)} aria-label="Dismiss">
         <CloseIcon />
       </button>

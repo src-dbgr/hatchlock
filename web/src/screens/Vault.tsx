@@ -11,7 +11,8 @@ import { ExportDialog } from "../components/ExportDialog";
 import { FieldsDialog } from "../components/FieldsDialog";
 import { EditContentDialog } from "../components/KindEntryForms";
 import { withDetails } from "../lib/entryModel";
-import { ImportIcon, KeyIcon, LockIcon, PlusIcon, PowerIcon, SearchIcon, ShieldIcon } from "../components/Icons";
+import { ImportIcon, KeyIcon, LockIcon, PlusIcon, PowerIcon, SearchIcon, ShieldIcon, TrashIcon } from "../components/Icons";
+import { TrashView } from "../components/TrashView";
 import { MenuButton } from "../components/MenuButton";
 import { READ_ONLY_HINT, ReadOnlyBanner, UpdateFormatDialog, useReadOnlyControl, writeTitle } from "../components/ReadOnly";
 import { SecurityDialog } from "../components/SecurityDialog";
@@ -130,6 +131,40 @@ export function Vault({ notice = null }: { notice?: ReactNode }) {
     }
   };
 
+  // Format 7: Delete moves the entry to the trash at once, with Undo in the toast.
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const restore = async (entry: Entry) => {
+    try {
+      upsert(await api.restoreEntry(entry.id));
+      notify(`${entry.site} restored.`, "success");
+    } catch (err) {
+      handleError(err);
+      if (isReadOnlyRefusal(err)) void refreshInfo();
+    }
+  };
+  const moveToTrash = async (entry: Entry) => {
+    try {
+      await api.trashEntry(entry.id);
+      setEntries((list) => (list ?? []).filter((e) => e.id !== entry.id));
+      headingRef.current?.focus(); // its card, which had the focus, is gone
+      notify(`${entry.site} moved to the trash.`, "success", { label: "Undo", onSelect: () => void restore(entry) });
+    } catch (err) {
+      handleError(err);
+      if (isReadOnlyRefusal(err)) void refreshInfo();
+    }
+  };
+  const onAction = (kind: EntryAction, entry: Entry) => {
+    if (kind === "delete" && entry.details !== null) void moveToTrash(entry);
+    else setDialog({ kind, entry });
+  };
+
+  const [showTrash, setShowTrash] = useState(false);
+  const trashButtonRef = useRef<HTMLButtonElement>(null);
+  const closeTrash = () => {
+    setShowTrash(false);
+    window.setTimeout(() => trashButtonRef.current?.focus(), 0);
+  };
+
   const total = entries?.length ?? 0;
 
   return (
@@ -159,93 +194,104 @@ export function Vault({ notice = null }: { notice?: ReactNode }) {
           onUpdate={() => setDialog({ kind: "updateFormat" })}
           noRecoveryCode={info.format >= 6 && !info.slots.recovery}
         />
-        <div className="vault-head">
-          <h1>
-            Passwords {entries !== null ? <span className="count">{total}</span> : null}
-          </h1>
-          <div className="vault-head-actions">
-            {ro.reason}
-            <MenuButton
-              name="Import and export"
-              label={
-                <>
-                  <ImportIcon /> Import / Export
-                </>
-              }
-              items={[
-                { label: "Import from CSV…", onSelect: () => setDialog({ kind: "csv" }), disabled: readOnly, ...(readOnlyTitle ? { title: readOnlyTitle } : {}), ...menuReason },
-                { label: "Import token…", onSelect: () => setDialog({ kind: "import" }), disabled: readOnly, ...(readOnlyTitle ? { title: readOnlyTitle } : {}), ...menuReason },
-                { label: "Export…", onSelect: () => setDialog({ kind: "export" }) },
-              ]}
-            />
-            <button type="button" className="button button-primary" onClick={() => setDialog({ kind: "add" })} disabled={readOnly} title={readOnlyTitle} {...ro.a11y}>
-              <PlusIcon /> New entry
-            </button>
-          </div>
-        </div>
-
-        {total > 0 ? (
-          <div className="search">
-            <SearchIcon className="search-icon" />
-            <label htmlFor="search" className="sr-only">
-              Search entries
-            </label>
-            <input
-              ref={searchRef}
-              id="search"
-              className="input search-input"
-              type="search"
-              placeholder="Search entries"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Escape") setQuery("");
-              }}
-              autoComplete="off"
-              spellCheck={false}
-            />
-            <kbd className="search-kbd" aria-hidden="true">
-              /
-            </kbd>
-          </div>
-        ) : null}
-
-        {entries === null ? (
-          <ul className="entries" aria-label="Loading entries">
-            {[0, 1, 2].map((i) => (
-              <li key={i} className="entry skeleton" aria-hidden="true" />
-            ))}
-          </ul>
-        ) : total === 0 ? (
-          <EmptyState
-            readOnly={readOnly}
-            a11y={ro.a11y}
-            onAdd={() => setDialog({ kind: "add" })}
-            onImportCsv={() => setDialog({ kind: "csv" })}
-            onImport={() => setDialog({ kind: "import" })}
-          />
-        ) : visible.length === 0 ? (
-          <p className="no-results" role="status">
-            No entries match “{query.trim()}”.
-          </p>
+        {showTrash ? (
+          <TrashView onBack={closeTrash} onRestored={upsert} />
         ) : (
           <>
-            {query.trim() !== "" ? (
-              <p className="sr-only" role="status">
-                {visible.length} of {total} entries shown
-              </p>
-            ) : null}
-            <ul className="entries">
-              {visible.map((entry) => (
-                <EntryCard
-                  key={entry.id}
-                  entry={entry}
-                  expanded={expandedId === entry.id}
-                  onToggle={() => setExpandedId((id) => (id === entry.id ? null : entry.id))}
-                  onAction={(kind, e) => setDialog({ kind, entry: e })}
+            <div className="vault-head">
+              <h1 ref={headingRef} tabIndex={-1}>
+                Passwords {entries !== null ? <span className="count">{total}</span> : null}
+              </h1>
+              <div className="vault-head-actions">
+                {ro.reason}
+                {info.format >= 7 ? (
+                  <button ref={trashButtonRef} type="button" className="button button-ghost" onClick={() => setShowTrash(true)}>
+                    <TrashIcon /> Trash
+                  </button>
+                ) : null}
+                <MenuButton
+                  name="Import and export"
+                  label={
+                    <>
+                      <ImportIcon /> Import / Export
+                    </>
+                  }
+                  items={[
+                    { label: "Import from CSV…", onSelect: () => setDialog({ kind: "csv" }), disabled: readOnly, ...(readOnlyTitle ? { title: readOnlyTitle } : {}), ...menuReason },
+                    { label: "Import token…", onSelect: () => setDialog({ kind: "import" }), disabled: readOnly, ...(readOnlyTitle ? { title: readOnlyTitle } : {}), ...menuReason },
+                    { label: "Export…", onSelect: () => setDialog({ kind: "export" }) },
+                  ]}
                 />
-              ))}
-            </ul>
+                <button type="button" className="button button-primary" onClick={() => setDialog({ kind: "add" })} disabled={readOnly} title={readOnlyTitle} {...ro.a11y}>
+                  <PlusIcon /> New entry
+                </button>
+              </div>
+            </div>
+
+            {total > 0 ? (
+              <div className="search">
+                <SearchIcon className="search-icon" />
+                <label htmlFor="search" className="sr-only">
+                  Search entries
+                </label>
+                <input
+                  ref={searchRef}
+                  id="search"
+                  className="input search-input"
+                  type="search"
+                  placeholder="Search entries"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") setQuery("");
+                  }}
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+                <kbd className="search-kbd" aria-hidden="true">
+                  /
+                </kbd>
+              </div>
+            ) : null}
+
+            {entries === null ? (
+              <ul className="entries" aria-label="Loading entries">
+                {[0, 1, 2].map((i) => (
+                  <li key={i} className="entry skeleton" aria-hidden="true" />
+                ))}
+              </ul>
+            ) : total === 0 ? (
+              <EmptyState
+                readOnly={readOnly}
+                a11y={ro.a11y}
+                onAdd={() => setDialog({ kind: "add" })}
+                onImportCsv={() => setDialog({ kind: "csv" })}
+                onImport={() => setDialog({ kind: "import" })}
+              />
+            ) : visible.length === 0 ? (
+              <p className="no-results" role="status">
+                No entries match “{query.trim()}”.
+              </p>
+            ) : (
+              <>
+                {query.trim() !== "" ? (
+                  <p className="sr-only" role="status">
+                    {visible.length} of {total} entries shown
+                  </p>
+                ) : null}
+                <ul className="entries">
+                  {visible.map((entry) => (
+                    <EntryCard
+                      key={entry.id}
+                      entry={entry}
+                      expanded={expandedId === entry.id}
+                      onToggle={() => setExpandedId((id) => (id === entry.id ? null : entry.id))}
+                      onAction={onAction}
+                    />
+                  ))}
+                </ul>
+              </>
+            )}
           </>
         )}
       </main>

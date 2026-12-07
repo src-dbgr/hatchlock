@@ -126,3 +126,17 @@ fieldset.websites legend {
   flex: none;
   gap: 2px;
 }
+
+/* Trash */
+.trash-note {
+  margin: -6px 0 16px;
+  max-width: 640px;
+}
+
+.trash-main {
+  cursor: auto;
+}
+
+.toast-action {
+  flex: none;
+}
