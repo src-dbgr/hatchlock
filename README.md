@@ -417,6 +417,11 @@ hatch list git jane                         # list entries matching "git" and "j
 hatch get github                            # show the password (masked; --show for plain text)
 hatch get github --copy                     # copy it; the clipboard is cleared after 20 s
 hatch notes github                          # the notes, also those the update to format 7 moved
+hatch new --kind card Visa                  # an entry without password: note, card, identity or other
+hatch field add Visa --label Number --kind hidden --role card.number   # asks for the value, not echoed
+hatch fields Visa                           # its fields; hidden values masked (--show for plain text)
+hatch field add github --label 2FA --kind totp   # a one-time code: paste the otpauth:// URI or its key
+hatch totp github                           # the current code (--copy: clipboard, cleared after 20 s)
 hatch rotate github                         # new password; the old one: hatch get github --previous 1
 hatch import-csv export.csv --dry-run       # preview an import from another manager
 hatch export backup.csv.age                 # all entries, encrypted with a passphrase you choose
@@ -434,6 +439,11 @@ An option a command does not use is an error, not ignored.
 
 - **Same account twice:** if the vault already has an entry with the same site
   and username, `hatch add` warns and asks; `--yes` adds it without asking.
+- **Fields** (`hatch field add|set|rm`) are text, hidden, one-time codes (`totp`) or dates.
+  Hidden values and one-time code keys are always asked for without echo, never taken from the
+  command line. A one-time code in the same vault as its password turns two factors into one for
+  anyone who opens the vault; to keep them apart, keep the codes in a second vault with its own
+  master passphrase (`hatch init --vault codes`, then `--vault codes` on every command).
 - **Previous passwords** are numbered as in the browser: `--previous 1` is the
   most recent one.
 - **`--copy`** uses the system's clipboard tool (`pbcopy` on macOS, `clip.exe`

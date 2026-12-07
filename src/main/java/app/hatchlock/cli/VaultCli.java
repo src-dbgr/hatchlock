@@ -12,13 +12,18 @@ import app.hatchlock.importer.CsvReader;
 import app.hatchlock.importer.ImportPlan;
 import app.hatchlock.importer.ImportReport;
 import app.hatchlock.importer.ImportedLogin;
+import app.hatchlock.otp.Totp;
 import app.hatchlock.password.CharacterClass;
 import app.hatchlock.password.Password;
 import app.hatchlock.password.PasswordPolicy;
 import app.hatchlock.token.InvalidTokenException;
 import app.hatchlock.token.TokenCodec;
 import app.hatchlock.vault.Entry;
+import app.hatchlock.vault.EntryContent;
+import app.hatchlock.vault.EntryDetails;
 import app.hatchlock.vault.EntryDraft;
+import app.hatchlock.vault.EntryField;
+import app.hatchlock.vault.FieldDraft;
 import app.hatchlock.vault.DuplicateMode;
 import app.hatchlock.vault.KeyFileRequiredException;
 import app.hatchlock.vault.MasterRequiredException;
@@ -73,6 +78,10 @@ import java.util.function.Supplier;
  *   hatch list [search]              list entries
  *   hatch get &lt;search&gt;               show a password (masked unless --show; --copy: clipboard)
  *   hatch notes &lt;search&gt;             show the notes of an entry (also those moved by the update to format 7)
+ *   hatch fields &lt;search&gt;            show the fields of an entry (hidden values masked unless --show)
+ *   hatch field add|set|rm ...       add, change or remove a field (hidden values asked without echo)
+ *   hatch totp &lt;search&gt;              show the current one-time code (--copy: clipboard)
+ *   hatch new --kind &lt;kind&gt; &lt;title&gt;  new note, card, identity or other entry
  *   hatch add &lt;site&gt; [options]       new entry with a generated password (--stored: a saved one you type)
  *   hatch set-password &lt;search&gt;      replace a saved password
  *   hatch rotate &lt;search&gt; [options]  new password, the old one goes into the history
@@ -116,7 +125,7 @@ public final class VaultCli {
 
     /** Commands that write the vault; on a read-only vault they are refused before anything is asked. */
     private static final Set<String> WRITING = Set.of("init", "add", "rotate", "rm", "import", "set-password", "import-csv",
-            "master", "keyfile", "recover", "recovery-code");
+            "master", "keyfile", "recover", "recovery-code", "field", "new");
 
     /** What the recovery code is for and how to keep it (concept 5.4); shown before every new code. */
     static final List<String> RECOVERY_CODE_EXPLANATION = List.of(
@@ -245,6 +254,10 @@ public final class VaultCli {
                 case "list" -> list(args.rest());
                 case "get" -> get(args);
                 case "notes" -> notes(args);
+                case "fields" -> fields(args);
+                case "field" -> field(args);
+                case "totp" -> totp(args);
+                case "new" -> newEntry(args);
                 case "add" -> add(args);
                 case "rotate" -> rotate(args);
                 case "rm" -> remove(args);
@@ -665,9 +678,11 @@ public final class VaultCli {
         terminal.info(String.format(format, "SITE", "USERNAME", "KIND", "PASSWORD", "UPDATED"));
         for (Entry entry : entries) {
             boolean stored = entry.kind() == Entry.Kind.STORED;
+            String kind = kindOf(entry);
+            boolean login = kind.equals(EntryContent.LOGIN);
             terminal.info(String.format(format, Printable.of(entry.draft().site()), Printable.of(entry.draft().username()),
-                    stored ? "saved" : "generated", stored ? "-" : summary(entry.token().policy()),
-                    DATE.format(entry.updated())));
+                    !login ? Printable.of(kind) : stored ? "saved" : "generated",
+                    !login || stored ? "-" : summary(entry.token().policy()), DATE.format(entry.updated())));
         }
     }
 
@@ -736,6 +751,307 @@ public final class VaultCli {
                 terminal.info("Notes moved by the update to format 7 (read-only here):");
                 terminal.info(Printable.keepingLineBreaks(new String(text.characters())));
             }
+        }
+    }
+
+    // ---- kinds and fields (vault format 7) ----
+
+    /** The fields of an entry: text and dates as they are, hidden values masked (--show: plain), codes as codes. */
+    private void fields(Arguments args) throws WrongMasterException, WrongKeyFileException {
+        String search = requireSearch(args);
+        boolean show = args.flag("--show");
+        unlock();
+        Entry entry = select(search);
+        EntryDetails details = vault.details(entry.id());
+        terminal.info(siteAndUser(entry.draft().site(), entry.draft().username())
+                + (details.kind().equals(EntryContent.LOGIN) ? "" : "  (" + Printable.of(details.kind()) + ")"));
+        if (details.fields().isEmpty()) {
+            terminal.info("This entry has no fields. Add one with: hatch field add " + Printable.of(entry.draft().site())
+                    + " --label <label>");
+            return;
+        }
+        for (int i = 0; i < details.fields().size(); i++) {
+            EntryField field = details.fields().get(i);
+            String label = String.format("%2d  %s", i + 1, Printable.of(labelOf(field)));
+            switch (field.known() ? field.kind() : "") {
+                case FieldDraft.TEXT, FieldDraft.DATE -> terminal.info(label + ": " + Printable.keepingLineBreaks(field.value()));
+                case FieldDraft.HIDDEN -> {
+                    String hint = field.hint() == null || field.hint().isEmpty() ? "" : " (•••• " + field.hint() + ")";
+                    try (Password value = vault.fieldValue(entry.id(), field.id())) {
+                        terminal.secret(label + hint + ":", value.characters(), !show);
+                    }
+                }
+                case FieldDraft.TOTP -> {
+                    try {
+                        Totp.Code code = vault.oneTimeCode(entry.id(), field.id());
+                        terminal.info(label + ": " + code.code() + "   (" + code.remaining() + " s left)");
+                    } catch (IllegalStateException e) {
+                        terminal.warning(label + ": " + e.getMessage());
+                    }
+                }
+                default -> terminal.info(label + ": (a field of a newer Hatchlock, shown there)");
+            }
+        }
+    }
+
+    /** {@code hatch field add|set|rm <search> ...}. */
+    private void field(Arguments args) throws WrongMasterException, WrongKeyFileException {
+        List<String> positional = args.positional();
+        String action = positional.isEmpty() ? "" : positional.getFirst();
+        String search = String.join(" ", positional.subList(Math.min(1, positional.size()), positional.size()));
+        if (!Set.of("add", "set", "rm").contains(action) || search.isBlank()) {
+            throw new UsageException("Usage: hatch field add|set|rm <search> ... - see hatch field --help");
+        }
+        Optional<String> kind = args.value("--kind");
+        if (kind.isPresent() && !FieldDraft.KINDS.contains(kind.get())) {
+            throw new IllegalArgumentException("--kind is text, hidden, totp or date.");
+        }
+        if (kind.map(VaultCli::secretKind).orElse(false) && args.value("--value").isPresent()) {
+            throw new IllegalArgumentException(neverOnTheCommandLine(kind.get()));
+        }
+        switch (action) {
+            case "add" -> addField(search, args);
+            case "set" -> setField(search, args);
+            default -> removeField(search, args);
+        }
+    }
+
+    private void addField(String search, Arguments args) throws WrongMasterException, WrongKeyFileException {
+        String label = args.value("--label").orElseThrow(() -> new IllegalArgumentException(
+                "hatch field add needs --label <label>, e.g. --label PIN"));
+        if (args.value("--field").isPresent()) {
+            throw new IllegalArgumentException("--field selects a field for set and rm; add takes --label.");
+        }
+        String kind = args.value("--kind").orElse(FieldDraft.TEXT);
+        String role = args.value("--role").orElse("");
+        unlock();
+        Entry entry = select(search);
+        char[] secret = null;
+        try {
+            FieldDraft draft;
+            if (secretKind(kind)) {
+                secret = readFieldSecret(kind, label);
+                draft = FieldDraft.of(kind, label, role, null, secret);
+            } else {
+                draft = FieldDraft.of(kind, label, role, args.value("--value").orElseGet(() -> terminal.readLine(label + ":")),
+                        null);
+            }
+            vault.addField(entry.id(), draft);
+        } finally {
+            wipe(secret);
+        }
+        terminal.info("Added the field " + Printable.of(label) + " to " + Printable.of(entry.draft().site()) + ".");
+        if (kind.equals(FieldDraft.TOTP)) {
+            oneTimeCodeNotice(entry);
+        }
+    }
+
+    private void setField(String search, Arguments args) throws WrongMasterException, WrongKeyFileException {
+        String which = requireFieldOption(args, "set");
+        unlock();
+        Entry entry = select(search);
+        EntryField field = pickField(vault.details(entry.id()), which);
+        if (!field.known()) {
+            throw new IllegalArgumentException("The field " + Printable.of(labelOf(field)) + " was written by a newer"
+                    + " Hatchlock and cannot be changed here.");
+        }
+        String kind = args.value("--kind").orElse(field.kind());
+        String label = args.value("--label").orElse(field.label());
+        String role = args.value("--role").orElse(field.role());
+        if (secretKind(kind) && args.value("--value").isPresent()) {
+            throw new IllegalArgumentException(neverOnTheCommandLine(kind));
+        }
+        boolean onlyLabelOrRole = kind.equals(field.kind()) && args.value("--value").isEmpty()
+                && (args.value("--label").isPresent() || args.value("--role").isPresent());
+        char[] secret = null;
+        try {
+            FieldDraft draft;
+            if (secretKind(kind)) {
+                secret = onlyLabelOrRole ? null : readFieldSecret(kind, label);
+                draft = FieldDraft.of(kind, label, role, null, secret);
+            } else {
+                String value = args.value("--value").orElseGet(() -> onlyLabelOrRole ? field.value()
+                        : terminal.readLine(label + ":"));
+                draft = FieldDraft.of(kind, label, role, value, null);
+            }
+            vault.updateField(entry.id(), field.id(), draft);
+        } finally {
+            wipe(secret);
+        }
+        terminal.info("Changed the field " + Printable.of(label) + " of " + Printable.of(entry.draft().site()) + ".");
+        if (kind.equals(FieldDraft.TOTP) && !field.kind().equals(FieldDraft.TOTP)) {
+            oneTimeCodeNotice(entry);
+        }
+    }
+
+    private void removeField(String search, Arguments args) throws WrongMasterException, WrongKeyFileException {
+        String which = requireFieldOption(args, "rm");
+        unlock();
+        Entry entry = select(search);
+        EntryField field = pickField(vault.details(entry.id()), which);
+        if (!confirmed(args, "Remove the field " + Printable.of(labelOf(field)) + " of " + Printable.of(entry.draft().site())
+                + " permanently? [y/N]:")) {
+            terminal.info("Nothing changed.");
+            return;
+        }
+        vault.removeField(entry.id(), field.id());
+        terminal.info("Removed the field " + Printable.of(labelOf(field)) + ".");
+    }
+
+    /** The current one-time code of an entry; --copy puts it on the clipboard and clears it after 20 s. */
+    private void totp(Arguments args) throws WrongMasterException, WrongKeyFileException {
+        String search = requireSearch(args);
+        boolean copy = args.flag("--copy");
+        Clipboard target = copy ? clipboard.get() : null; // no clipboard tool: fail before the master is asked for
+        unlock();
+        Entry entry = select(search);
+        EntryDetails details = vault.details(entry.id());
+        EntryField field;
+        if (args.value("--field").isPresent()) {
+            field = pickField(details, args.value("--field").get());
+            if (!field.kind().equals(FieldDraft.TOTP)) {
+                throw new IllegalArgumentException("The field " + Printable.of(labelOf(field)) + " is not a one-time code.");
+            }
+        } else {
+            List<EntryField> codes = details.fields().stream().filter(f -> f.kind().equals(FieldDraft.TOTP)).toList();
+            if (codes.isEmpty()) {
+                throw new IllegalArgumentException(Printable.of(entry.draft().site()) + " has no one-time code. Add one"
+                        + " with: hatch field add " + Printable.of(entry.draft().site()) + " --label \"One-time code\""
+                        + " --kind totp");
+            }
+            if (codes.size() > 1) {
+                throw new IllegalArgumentException(Printable.of(entry.draft().site()) + " has " + codes.size()
+                        + " one-time codes; choose one with --field <label or number> (see hatch fields).");
+            }
+            field = codes.getFirst();
+        }
+        Totp.Code code = vault.oneTimeCode(entry.id(), field.id());
+        terminal.info(siteAndUser(entry.draft().site(), entry.draft().username()));
+        if (!copy) {
+            terminal.info(Printable.of(labelOf(field)) + ": " + code.code() + "   (" + code.remaining() + " s left)");
+            return;
+        }
+        char[] chars = code.code().toCharArray();
+        ClipboardCopy copied;
+        try {
+            copied = ClipboardCopy.of(target, chars);
+        } finally {
+            Arrays.fill(chars, '\0');
+        }
+        vault.lockVault(); // nothing else is needed while waiting
+        terminal.info("One-time code copied to the clipboard; it is valid for " + code.remaining() + " s more. It is"
+                + " cleared in " + clipboardClearAfter.toSeconds() + " s if it still holds it - keep this running until then.");
+        terminal.info(switch (copied.clearAfter(clipboardClearAfter)) {
+            case CLEARED -> "Clipboard cleared.";
+            case CHANGED -> "The clipboard has changed meanwhile - left as it is.";
+            case CLEARED_UNVERIFIED -> "Clipboard cleared without checking it first: it could not be read back, so"
+                    + " something you copied meanwhile is gone as well.";
+        });
+    }
+
+    /** A new entry without a password: a note, a card, an identity or another kind. */
+    private void newEntry(Arguments args) throws WrongMasterException, WrongKeyFileException {
+        String kind = args.value("--kind").orElseThrow(() -> new IllegalArgumentException(
+                "hatch new needs --kind note, card, identity or other."));
+        if (kind.equals(EntryContent.LOGIN)) {
+            throw new IllegalArgumentException("A login is added with its password: hatch add <site>");
+        }
+        if (!Set.of(EntryContent.NOTE, EntryContent.CARD, EntryContent.IDENTITY, EntryContent.OTHER).contains(kind)) {
+            throw new IllegalArgumentException("--kind is note, card, identity or other.");
+        }
+        String title = args.positional().isEmpty() ? terminal.readLine("Title:") : args.rest();
+        EntryContent content = new EntryContent(kind, title, "", args.value("--url").map(List::of).orElse(List.of()),
+                args.value("--notes").orElse(""), List.of(), false, null);
+        unlock();
+        EntryDetails created = vault.createEntry(content, List.of());
+        String name = Printable.of(created.title());
+        terminal.info("Added the " + kind + " " + name + ".");
+        terminal.info(switch (kind) {
+            case EntryContent.CARD -> "Add its fields, e.g.: hatch field add " + name + " --label Number --kind hidden"
+                    + " --role card.number (also card.holder, card.expiry --kind date, card.cvv --kind hidden)";
+            case EntryContent.IDENTITY -> "Add its fields, e.g.: hatch field add " + name + " --label E-mail --role id.email"
+                    + " (also id.name, id.phone, id.address, id.birthdate --kind date, id.document --kind hidden)";
+            default -> "Add fields with: hatch field add " + name + " --label <label> [--kind hidden]";
+        });
+    }
+
+    /** What adding a one-time code costs (concept 4.1): said whenever one is added. */
+    private void oneTimeCodeNotice(Entry entry) {
+        terminal.note("A one-time code in the same vault as the password of " + Printable.of(entry.draft().site())
+                + " turns two factors into one for anyone who opens the vault. To keep them apart, put the codes in a"
+                + " second vault with its own master passphrase (hatch init --vault codes).");
+    }
+
+    private static boolean secretKind(String kind) {
+        return kind.equals(FieldDraft.HIDDEN) || kind.equals(FieldDraft.TOTP);
+    }
+
+    private static String neverOnTheCommandLine(String kind) {
+        return (kind.equals(FieldDraft.TOTP) ? "A one-time code key" : "A hidden value") + " is never taken from the"
+                + " command line, where other programs and the shell history can see it: leave out --value, hatch asks"
+                + " for it.";
+    }
+
+    /** A hidden value (typed twice) or a one-time code key or URI (once), read without echo; the caller wipes it. */
+    private char[] readFieldSecret(String kind, String label) {
+        if (kind.equals(FieldDraft.TOTP)) {
+            return terminal.readSecret("Key or otpauth:// URI of " + Printable.of(label) + " (not shown):");
+        }
+        char[] first = terminal.readSecret("Value of " + Printable.of(label) + " (not shown):");
+        char[] second = null;
+        boolean done = false;
+        try {
+            second = terminal.readSecret("Repeat the value:");
+            if (!Prompts.sameChars(first, second)) {
+                throw new IllegalArgumentException("The values do not match.");
+            }
+            done = true;
+            return first;
+        } finally {
+            if (!done) {
+                Arrays.fill(first, '\0');
+            }
+            if (second != null) {
+                Arrays.fill(second, '\0');
+            }
+        }
+    }
+
+    private static String requireFieldOption(Arguments args, String action) {
+        return args.value("--field").orElseThrow(() -> new IllegalArgumentException("hatch field " + action
+                + " needs --field <label or number> (see hatch fields)."));
+    }
+
+    /** A field by its number in {@code hatch fields} (from 1) or its label (ignoring case). */
+    private static EntryField pickField(EntryDetails details, String which) {
+        List<EntryField> fields = details.fields();
+        if (which.matches("[0-9]{1,3}")) {
+            int number = Integer.parseInt(which);
+            if (number < 1 || number > fields.size()) {
+                throw new IllegalArgumentException(fields.isEmpty() ? "This entry has no fields."
+                        : "This entry has " + fields.size() + " field(s): --field 1 to " + fields.size() + ".");
+            }
+            return fields.get(number - 1);
+        }
+        List<EntryField> named = fields.stream().filter(f -> labelOf(f).equalsIgnoreCase(which.strip())).toList();
+        if (named.isEmpty()) {
+            throw new NoSuchElementException("This entry has no field \"" + Printable.of(which) + "\" (see hatch fields).");
+        }
+        if (named.size() > 1) {
+            throw new IllegalArgumentException("Several fields are called \"" + Printable.of(which) + "\": give its number"
+                    + " (see hatch fields).");
+        }
+        return named.getFirst();
+    }
+
+    /** The label of a field, or its role or kind if it has none. */
+    private static String labelOf(EntryField field) {
+        return !field.label().isEmpty() ? field.label() : !field.role().isEmpty() ? field.role() : field.kind();
+    }
+
+    private static void wipe(char[] chars) {
+        if (chars != null) {
+            Arrays.fill(chars, '\0');
         }
     }
 
@@ -1295,6 +1611,18 @@ public final class VaultCli {
             return candidates.get(Integer.parseInt(answer) - 1);
         } catch (NumberFormatException | IndexOutOfBoundsException e) {
             throw new IllegalArgumentException("Please choose a number between 1 and " + candidates.size() + ".", e);
+        }
+    }
+
+    /** The kind of an entry of format 7 ({@code login} for older formats). */
+    private String kindOf(Entry entry) {
+        if (entry.token() != null) {
+            return EntryContent.LOGIN; // only logins have generated passwords
+        }
+        try {
+            return vault.details(entry.id()).kind();
+        } catch (UnsupportedOperationException e) {
+            return EntryContent.LOGIN;
         }
     }
 
