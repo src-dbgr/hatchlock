@@ -2,20 +2,27 @@
 
 export type ExportFormat = "encrypted" | "plain";
 
+/**
+ * What the export holds: "json" is the complete export (every kind of entry, fields, tags, previous
+ * passwords, as Bitwarden JSON; recommended), "csv" the Bitwarden CSV of logins and notes for other managers.
+ */
+export type ExportContent = "json" | "csv";
+
 /** Shortest export passphrase, as the server requires (docs/API.md, POST /api/export/age). */
 export const MIN_EXPORT_PASSPHRASE = 12;
 
-/** "hatchlock-<vault>-<YYYY-MM-DD>.csv.age" (encrypted) or ".csv" (plain), with the local date. */
-export function exportFileName(vault: string, date: Date, format: ExportFormat): string {
+/** "hatchlock-<vault>-<YYYY-MM-DD>.json.age" (encrypted) or ".json" (plain), ".csv…" for CSV, with the local date. */
+export function exportFileName(vault: string, date: Date, format: ExportFormat, content: ExportContent = "csv"): string {
   const day = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-  return `hatchlock-${vault}-${day}${format === "encrypted" ? ".csv.age" : ".csv"}`;
+  return `hatchlock-${vault}-${day}.${content}${format === "encrypted" ? ".age" : ""}`;
 }
 
 const pad = (n: number): string => String(n).padStart(2, "0");
 
 /** Media type of the download. */
-export function exportMediaType(format: ExportFormat): string {
-  return format === "encrypted" ? "application/octet-stream" : "text/csv";
+export function exportMediaType(format: ExportFormat, content: ExportContent = "csv"): string {
+  if (format === "encrypted") return "application/octet-stream";
+  return content === "json" ? "application/json" : "text/csv";
 }
 
 /** Toast after the download. */

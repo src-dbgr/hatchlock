@@ -32,7 +32,8 @@ describe("the export of a vault with entry kinds", () => {
     await user.click(screen.getByRole("button", { name: "Import / Export" }));
     await user.click(await screen.findByRole("menuitem", { name: "Export…" }));
     const dialog = await screen.findByRole("dialog", { name: "Export entries" });
-    await user.click(within(dialog).getByLabelText(/Unencrypted CSV/));
+    await user.click(within(dialog).getByLabelText(/Logins and notes \(CSV\)/));
+    await user.click(within(dialog).getByLabelText(/Unencrypted/));
     await user.type(within(dialog).getByLabelText(/Type the vault name/), "vault");
     await user.type(within(dialog).getByLabelText("Master passphrase"), SAMPLE_MASTER);
     await user.click(within(dialog).getByRole("button", { name: "Export CSV in plain text" }));
@@ -50,7 +51,8 @@ describe("the export of a vault with entry kinds", () => {
     await user.click(screen.getByRole("button", { name: "Import / Export" }));
     await user.click(await screen.findByRole("menuitem", { name: "Export…" }));
     const dialog = await screen.findByRole("dialog", { name: "Export entries" });
-    await user.click(within(dialog).getByLabelText(/Unencrypted CSV/));
+    await user.click(within(dialog).getByLabelText(/Logins and notes \(CSV\)/));
+    await user.click(within(dialog).getByLabelText(/Unencrypted/));
     await user.type(within(dialog).getByLabelText(/Type the vault name/), "vault");
     await user.type(within(dialog).getByLabelText("Master passphrase"), SAMPLE_MASTER);
     await user.click(within(dialog).getByRole("button", { name: "Export CSV in plain text" }));

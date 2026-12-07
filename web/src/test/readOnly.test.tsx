@@ -26,7 +26,7 @@ describe("read-only vault", () => {
     expect(newEntry.title).toBe(READ_ONLY_HINT);
 
     await user.click(screen.getByRole("button", { name: "Import / Export" }));
-    expect(disabled(await screen.findByRole("menuitem", { name: "Import from CSV…" }))).toBe(true);
+    expect(disabled(await screen.findByRole("menuitem", { name: "Import from a file…" }))).toBe(true);
     expect(disabled(screen.getByRole("menuitem", { name: "Import token…" }))).toBe(true);
     const exportItem = screen.getByRole("menuitem", { name: "Export…" });
     expect(disabled(exportItem)).toBe(false);
@@ -101,7 +101,7 @@ describe("read-only vault", () => {
     renderApp();
     await waitForVault();
     const empty = await screen.findByRole("region", { name: "No entries yet" });
-    for (const name of [/New entry/, /Import from CSV/, /Import token/]) expect(disabled(within(empty).getByRole("button", { name }))).toBe(true);
+    for (const name of [/New entry/, /Import from a file/, /Import token/]) expect(disabled(within(empty).getByRole("button", { name }))).toBe(true);
   });
 
   it("shows the reason on the lock screen too", async () => {

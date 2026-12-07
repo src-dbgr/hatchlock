@@ -417,25 +417,28 @@ export const api = {
     json<CsvImportResult>(await request("POST", `/api/import/csv?mode=import&duplicates=${duplicates}`, { kind: "bytes", value: csv })),
 
   /**
-   * Import of an encrypted export (age file). Secret frame: export passphrase, file. The
-   * frame is zeroed after sending; `file` is NOT (preview and import send it), the caller wipes it.
+   * Import of an encrypted file: an age file (Hatchlock's encrypted export) or a password-protected
+   * Bitwarden export. Secret frame: passphrase, file. The frame is zeroed after sending; `file` is NOT
+   * (preview and import send it), the caller wipes it.
    */
   previewAge: async (file: Uint8Array<ArrayBuffer>, passphrase: string, duplicates: DuplicateMode): Promise<CsvPreview> =>
-    json<CsvPreview>(await sendSecret("POST", `/api/import/age?mode=preview&duplicates=${duplicates}`, buildSecretFrame([passphrase, file]))),
+    json<CsvPreview>(await sendSecret("POST", `/api/import/encrypted?mode=preview&duplicates=${duplicates}`, buildSecretFrame([passphrase, file]))),
 
   importAge: async (file: Uint8Array<ArrayBuffer>, passphrase: string, duplicates: DuplicateMode): Promise<CsvImportResult> =>
-    json<CsvImportResult>(await sendSecret("POST", `/api/import/age?mode=import&duplicates=${duplicates}`, buildSecretFrame([passphrase, file]))),
+    json<CsvImportResult>(await sendSecret("POST", `/api/import/encrypted?mode=import&duplicates=${duplicates}`, buildSecretFrame([passphrase, file]))),
 
   /**
    * Encrypted export (age file with the export passphrase). Secret frame: re-entry (checked
    * first, 401 WRONG_MASTER / WRONG_KEY_FILE), export passphrase. The caller zeroes the returned bytes.
    */
-  exportEncrypted: async (reEntry: ReEntry, passphrase: string): Promise<ExportFile> =>
-    exportFile(await sendSecret("POST", "/api/export/age", buildSecretFrame([...reEntryFields(reEntry), passphrase]))),
+  exportEncrypted: async (reEntry: ReEntry, passphrase: string, content: "json" | "csv" = "csv"): Promise<ExportFile> =>
+    exportFile(
+      await sendSecret("POST", content === "json" ? "/api/export/json-age" : "/api/export/age", buildSecretFrame([...reEntryFields(reEntry), passphrase])),
+    ),
 
-  /** Unencrypted export (Bitwarden CSV in plain text). Secret frame: re-entry. */
-  exportPlain: async (reEntry: ReEntry): Promise<ExportFile> =>
-    exportFile(await sendSecret("POST", "/api/export/csv", buildSecretFrame(reEntryFields(reEntry)))),
+  /** Unencrypted export (the complete Bitwarden JSON, or Bitwarden CSV, in plain text). Secret frame: re-entry. */
+  exportPlain: async (reEntry: ReEntry, content: "json" | "csv" = "csv"): Promise<ExportFile> =>
+    exportFile(await sendSecret("POST", content === "json" ? "/api/export/json" : "/api/export/csv", buildSecretFrame(reEntryFields(reEntry)))),
 
   /**
    * Copies of the open vault that still open with an earlier master passphrase and key file

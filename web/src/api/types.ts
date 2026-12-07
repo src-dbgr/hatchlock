@@ -316,6 +316,8 @@ export interface CsvPreviewItem {
   username: string;
   url: string;
   duplicate: boolean;
+  /** "login", "note", "card", "identity" or "other" (a CSV file has logins only). */
+  kind?: string;
 }
 
 /** POST /api/import/csv?mode=preview – never contains passwords. */

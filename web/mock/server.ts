@@ -10,6 +10,8 @@ export const BODY_LIMIT = 64 * 1024;
 export const CSV_LIMIT = 5 * 1024 * 1024;
 /** An encrypted export of up to 5 MiB of CSV, plus its passphrase, in a secret frame. */
 export const AGE_IMPORT_LIMIT = CSV_LIMIT + 128 * 1024;
+/** An age file or a password-protected Bitwarden export (base64: four thirds of the content) of 5 MiB. */
+export const ENCRYPTED_IMPORT_LIMIT = Math.floor((CSV_LIMIT + 16) / 3) * 4 + 64 * 1024 + 4096;
 /** An attachment of up to 1 MiB with its name, in a secret frame. */
 export const UPLOAD_LIMIT = 1024 * 1024 + 4096;
 export const SAMPLE_MASTER = "correct horse battery staple";
@@ -111,7 +113,7 @@ export class MockServer {
   }
 
   bodyLimit(method: string, pathname: string): number {
-    if (method === "POST" && pathname === "/api/import/age") return AGE_IMPORT_LIMIT;
+    if (method === "POST" && (pathname === "/api/import/age" || pathname === "/api/import/encrypted")) return ENCRYPTED_IMPORT_LIMIT;
     if (method === "POST" && /^\/api\/entries\/[^/]+\/attachments$/.test(pathname)) return UPLOAD_LIMIT;
     return method === "POST" && pathname === "/api/import/csv" ? CSV_LIMIT : BODY_LIMIT;
   }
@@ -302,6 +304,27 @@ export class MockServer {
       const csv = vault.exportCsv();
       return exportResponse("application/octet-stream", ".csv.age", dir.info().vault.name, vault.size(), mockAge(csv, pass), vault.lastExportSkipped);
     }
+    if (route === "POST /api/export/json-age") {
+      vault.requireUnlocked();
+      const fields = frameFields(body, RE_ENTRY_FIELDS + 1);
+      const reEntry = readReEntry(fields, 0);
+      const pass = utf8(fields[RE_ENTRY_FIELDS]!);
+      if (pass === "") throw new HttpError(400, "The export passphrase is required");
+      if ([...pass].length < 12) throw new HttpError(400, "The export passphrase needs at least 12 characters");
+      await this.delay(1500);
+      vault.verifyReEntry(reEntry.keyFile, reEntry.master);
+      await this.delay(1500);
+      const content = vault.exportJson();
+      return exportResponse("application/octet-stream", ".json.age", dir.info().vault.name, vault.size(), mockAge(content, pass), vault.lastExportSkipped);
+    }
+    if (route === "POST /api/export/json") {
+      vault.requireUnlocked();
+      const reEntry = readReEntry(frameFields(body, RE_ENTRY_FIELDS), 0);
+      await this.delay(1500);
+      vault.verifyReEntry(reEntry.keyFile, reEntry.master);
+      const content = vault.exportJson();
+      return exportResponse("application/json; charset=utf-8", ".json", dir.info().vault.name, vault.size(), content, vault.lastExportSkipped);
+    }
     if (route === "POST /api/export/csv") {
       vault.requireUnlocked();
       const reEntry = readReEntry(frameFields(body, RE_ENTRY_FIELDS), 0);
@@ -310,7 +333,7 @@ export class MockServer {
       const csv = vault.exportCsv();
       return exportResponse("text/csv; charset=utf-8", ".csv", dir.info().vault.name, vault.size(), csv, vault.lastExportSkipped);
     }
-    if (route === "POST /api/import/age") {
+    if (route === "POST /api/import/age" || route === "POST /api/import/encrypted") {
       vault.requireUnlocked();
       const mode = url.searchParams.get("mode");
       const duplicates = url.searchParams.get("duplicates") ?? "skip";
@@ -319,7 +342,8 @@ export class MockServer {
       const [passphrase, file] = frameFields(body, 2);
       if (passphrase!.length === 0) throw new HttpError(400, "The export passphrase is required");
       await this.delay(1500); // scrypt
-      const csv = openMockAge(utf8(file!), utf8(passphrase!));
+      const content = utf8(file!);
+      const csv = content.trimStart().startsWith("{") ? openMockBitwarden(content, utf8(passphrase!)) : openMockAge(content, utf8(passphrase!));
       return json(200, vault.csv(csv, mode, duplicates));
     }
     if (route === "POST /api/import/csv") {
@@ -556,6 +580,23 @@ function openMockAge(file: string, passphrase: string): Uint8Array {
   return new Uint8Array(Buffer.from(lines[4]!, "base64"));
 }
 
+/**
+ * The mock's stand-in for a password-protected Bitwarden export: {"encrypted":true,"passwordProtected":true,
+ * "salt":<the password>,"data":<base64 of the JSON>}. NOT encryption – dev and tests only; the real server
+ * opens Bitwarden's files (PBKDF2 or Argon2id, AES-CBC with HMAC, docs/API.md).
+ */
+function openMockBitwarden(file: string, password: string): Uint8Array {
+  let doc: { encrypted?: boolean; passwordProtected?: boolean; salt?: string; data?: string };
+  try {
+    doc = JSON.parse(file) as typeof doc;
+  } catch {
+    throw new HttpError(400, "The file is not valid JSON");
+  }
+  if (doc.encrypted !== true || doc.passwordProtected !== true) throw new HttpError(400, "This is not an age file.", "NOT_AN_AGE_FILE");
+  if (doc.salt !== password) throw new HttpError(401, "Wrong password for this Bitwarden export", "WRONG_EXPORT_PASSPHRASE");
+  return new Uint8Array(Buffer.from(doc.data ?? "", "base64"));
+}
+
 function exportResponse(type: string, extension: string, vaultName: string, count: number, body: string, skipped: string[] = []): MockResponse {
   const date = new Date().toISOString().slice(0, 10);
   return {
@@ -584,7 +625,10 @@ const OCTET_ROUTES = new Set([
   "POST /api/entries/import-with-master",
   "POST /api/import/csv",
   "POST /api/import/age",
+  "POST /api/import/encrypted",
   "POST /api/export/age",
+  "POST /api/export/json-age",
+  "POST /api/export/json",
   "POST /api/export/csv",
   "POST /api/reprompt",
   "POST /api/entries/kinds",

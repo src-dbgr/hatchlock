@@ -14,10 +14,10 @@ describe("CSV import", () => {
     renderApp();
     await waitForVault();
     await user.click(screen.getByRole("button", { name: /Import/ }));
-    await user.click(await screen.findByRole("menuitem", { name: "Import from CSV…" }));
-    const dialog = await screen.findByRole("dialog", { name: "Import from CSV" });
+    await user.click(await screen.findByRole("menuitem", { name: "Import from a file…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Import from a file" });
     const csv = "name,url,username,password\nforum,https://forum.example,me,pw1\ngithub.com,https://github.com,octocat,pw2\n";
-    await user.upload(within(dialog).getByLabelText("CSV file"), new File([csv], "export.csv", { type: "text/csv" }));
+    await user.upload(within(dialog).getByLabelText("File to import"), new File([csv], "export.csv", { type: "text/csv" }));
 
     await within(dialog).findByText("Chrome");
     expect(within(dialog).getByText(/2 entries found · 1 already in the vault/)).toBeTruthy();
