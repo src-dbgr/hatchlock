@@ -100,9 +100,9 @@ class KeyFileVaultTest {
         try (Secret kek = new FastTestKdf().deriveKey(master(), params.kekSalt(), params.kdf())) {
             assertThrows(RecordCipher.InvalidRecordException.class, () -> RecordCipher.open(kek, slot.aad(), slot.wrapped()),
                     "the master slot is no oracle without the key file");
-            VaultRepository.Snapshot snapshot = new VaultRepository(file()).loadSnapshot();
+            byte[] manifestRecord = new VaultRepository(file()).manifestRecord().orElseThrow();
             assertThrows(RecordCipher.InvalidRecordException.class,
-                    () -> RecordCipher.open(kek, Manifest.AAD, snapshot.manifest()));
+                    () -> RecordCipher.open(kek, Manifest.AAD, manifestRecord));
         }
     }
 
@@ -211,7 +211,7 @@ class KeyFileVaultTest {
         SlotParams.Master params = (SlotParams.Master) slot.decodedParams().orElseThrow();
         byte[] withoutKeyFile = new SlotParams.Master(params.kekSalt(), params.kdf(), null).encode();
         try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + file());
-             PreparedStatement update = connection.prepareStatement("UPDATE slots SET params = ?")) {
+             PreparedStatement update = connection.prepareStatement("UPDATE slots SET params = ? WHERE kind = 1")) {
             update.setBytes(1, withoutKeyFile);
             update.executeUpdate();
         }

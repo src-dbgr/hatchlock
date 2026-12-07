@@ -1133,6 +1133,11 @@ public final class VaultCli {
                     + Printable.of(update.backup().toString()));
             terminal.warning("If you use this vault on another computer, update Hatchlock there too: older versions"
                     + " cannot open the updated vault.");
+            if (!update.movedNotes().isEmpty()) {
+                terminal.warning("The notes of these entries were too long to leave room for later changes and were moved"
+                        + " into a hidden field \"Notes\": " + update.movedNotes().stream().map(Printable::of)
+                        .collect(java.util.stream.Collectors.joining(", ")));
+            }
         });
         requireRecoveryCode();
         Optional<ReadOnly> readOnly = vault.readOnly();

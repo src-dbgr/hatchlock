@@ -176,7 +176,7 @@ class ReviewFindingsTest {
             assertThrows(IllegalArgumentException.class, () -> vault.updateFormat(master, null, dir.resolve(".").resolve("x").resolve("..")));
             assertEquals(5, vault.format());
             vault.updateFormat(master, null, dir.resolve("elsewhere"));
-            assertEquals(6, vault.format());
+            assertEquals(7, vault.format());
         }
     }
 

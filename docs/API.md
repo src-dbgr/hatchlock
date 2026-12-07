@@ -328,10 +328,12 @@ vectors: `src/test/resources/app/hatchlock/web/challenge-v2-vectors.txt`.
   slots, a recovery slot, and slots of a kind only a newer version knows. This version
   unlocks with the master only; the recovery slot opens the recover flow ("Forgot your master
   passphrase?", shown only when `recovery` is true and the vault is not read-only).
-- `formatUpdate`: `null`, or `{ "fromFormat": 5, "backup": "/…/backups/vault-before-format-6-g12-0a1b2c3d.db" }`
-  after the unlock that updated the vault to format 6, until it is locked: the frontend tells
-  the user once where the copy of the previous version is, and that other computers that use
-  the vault need the new version too.
+- `formatUpdate`: `null`, or `{ "fromFormat": 6, "backup": "/…/backups/vault-before-format-7-g12-0a1b2c3d.db",
+  "movedNotes": [] }` after the unlock that updated the vault to the current format (7), until it is
+  locked: the frontend tells the user once where the copy of the previous version is, and that
+  other computers that use the vault need the new version too. `movedNotes` lists the titles of
+  the entries whose notes the update moved into a hidden field "Notes" (very long notes with
+  many special characters; docs/vault-format-7.md, section 20); usually empty.
 - `TOO_NEW`: the open vault was created or updated by a newer Hatchlock (its
   format is higher than this version reads; DESIGN.md 9.11). Nothing was
   written to it, and nothing can be: creating, unlocking and every entry or key

@@ -193,8 +193,11 @@ final class ApiHandler implements HttpHandler {
     record TrashedFilesDto(List<String> trashed) {
     }
 
-    /** The update of the format by the last unlock, told once: the old format and where its copy is. */
-    record FormatUpdateDto(int fromFormat, String backup) {
+    /**
+     * The update of the format by the last unlock, told once: the old format, where its copy is, and
+     * the entries whose notes the update moved into a hidden field.
+     */
+    record FormatUpdateDto(int fromFormat, String backup, List<String> movedNotes) {
     }
 
     /** A possible sync conflict copy: its file name in the vault folder, and the vault it may be a copy of (or null). */
@@ -508,7 +511,8 @@ final class ApiHandler implements HttpHandler {
                 new KeyFileDto(vault.requiresKeyFile(), preloadedKeyFile != null),
                 new VaultNameDto(currentVaultName()), Version.current().orElse(null), tooNew(), vault.format(),
                 vault.readOnly().map(ReadOnlyDto::of).orElse(null), SlotsDto.of(vault.slots()),
-                vault.formatUpdate().map(update -> new FormatUpdateDto(update.fromFormat(), update.backup().toString()))
+                vault.formatUpdate().map(update -> new FormatUpdateDto(update.fromFormat(), update.backup().toString(),
+                                update.movedNotes()))
                         .orElse(null), recoveryCodeDto(due));
     }
 

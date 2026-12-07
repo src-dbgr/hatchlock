@@ -30,18 +30,24 @@ import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Properties;
 import java.util.Set;
+import java.util.function.Function;
 
 /**
  * JDBC access to the SQLite vault file. Stores only opaque, encrypted records plus the
  * public vault metadata; knows nothing about keys or entries. Every value goes through a
  * {@link PreparedStatement}.
  * <pre>
- *   format 6 (docs/vault-format-6.md):
+ *   format 7 (docs/vault-format-7.md):
  *   vault(id = 1, token_salt, kdf_memory_kib, kdf_iterations, kdf_parallelism, keyring_record, state_record,
  *         manifest_record, created)
  *   slots(id BLOB PRIMARY KEY, kind INTEGER, params BLOB, wrapped BLOB, meta BLOB)   one row per key slot
  *   entries(id TEXT PRIMARY KEY, record BLOB)          one sealed record per entry
- *   secrets(id TEXT PRIMARY KEY, record BLOB)          one sealed record per stored password
+ *   secrets(id TEXT PRIMARY KEY, record BLOB)          one sealed record per secret value
+ *   tombstones(id TEXT PRIMARY KEY, record BLOB)       one sealed record per purged entry
+ *   attachments(id TEXT PRIMARY KEY, record BLOB)      one sealed header per attachment
+ *   chunks(id TEXT PRIMARY KEY, record BLOB)           the sealed pieces of the attachments
+ *
+ *   format 6 (docs/vault-format-6.md, read, and updated to 7): the first four tables of 7
  *
  *   formats 4 and 5 (read, and migrated to 6):
  *   vault(id = 1, kek_salt, kdf_memory_kib, kdf_iterations, kdf_parallelism, wrapped_dk, token_salt,
@@ -52,7 +58,11 @@ import java.util.Set;
  * the migration needs the master passphrase. Version 4 has the table layout of 5, but its
  * data key may have been derived from the old master (see DESIGN.md, section 9.9); it is
  * re-keyed to 5 by {@link #migrate} on the next unlock. Version 5 becomes 6 through
- * {@link #migrateToSlots}. Only format 6 is written otherwise ({@link #create}, {@link #apply}).
+ * {@link #migrateToSlots}, and 6 becomes 7 through {@link #updateTo7}. Only format 7 is written otherwise
+ * ({@link #create}, {@link #apply}). Format 7 is read with {@link #loadSnapshot7}: the bounds of every
+ * row are checked in SQL before any record is read (docs/vault-format-7.md, 18.2 step 0), and every
+ * write transaction begins with {@code BEGIN IMMEDIATE} and compares the manifest record with the
+ * one the writer last verified or wrote (section 19).
  * <p>
  * The file and the directories created for it are readable by the owner only (POSIX).
  * Every connection uses {@code journal_mode=DELETE} (no WAL file lingering next to the
@@ -62,8 +72,10 @@ import java.util.Set;
  */
 final class VaultRepository {
 
-    /** 6: key slots and the state record. */
-    static final int SCHEMA_VERSION = 6;
+    /** 7: entry JSON version 2, tombstones and attachments (docs/vault-format-7.md). */
+    static final int SCHEMA_VERSION = 7;
+    /** Format 6: key slots and the state record. Read and updated to 7. */
+    static final int FORMAT_6 = 6;
     /** Format 5: random data key, keyring, stored passwords, one wrapped data key. Read and migrated to 6. */
     static final int FORMAT_5 = 5;
     /** The first version with data key, keyring and secrets; re-keyed to {@link #FORMAT_5}. */
@@ -72,7 +84,7 @@ final class VaultRepository {
     static final Set<PosixFilePermission> DIRECTORY_PERMISSIONS = PosixFilePermissions.fromString("rwx------");
     static final Set<PosixFilePermission> FILE_PERMISSIONS = PosixFilePermissions.fromString("rw-------");
 
-    /** The {@code vault} table of format 6 under the given name (the migration creates it under another name first). */
+    /** The {@code vault} table of formats 6 and 7 under the given name (the migration creates it under another name first). */
     private static String vaultTable6(String name) {
         return "CREATE TABLE " + name + """
                  (
@@ -99,14 +111,14 @@ final class VaultRepository {
      * Public vault metadata, stored in plain text.
      *
      * @param version            schema version: 2 and 3 are legacy formats awaiting migration, 4 awaits re-keying,
-     *                           5 awaits the update to 6
+     *                           5 awaits the update to 6, 6 the update to 7
      * @param kekSalt            formats 2 to 5: Argon2id salt of the key encryption key (legacy: the vault salt); null in 6
      * @param kdf                vault Argon2id parameters: those of the vault's tokens and the default for new slots
      * @param wrappedDataKey     formats 4 and 5: the data key sealed under the unlock key; null otherwise
      * @param tokenSalt          salt of the tokens the vault generates; null for legacy vaults
      * @param keyFileId          formats 3 to 5: identifier of the key file, null without key file; null in 6
      * @param legacyCheckRecord  the check record of a legacy vault; null otherwise
-     * @param slots              format 6: the key slots as read (untrusted until the manifest verified); null otherwise
+     * @param slots              formats 6 and 7: the key slots as read (untrusted until the manifest verified); null otherwise
      */
     record Metadata(int version, byte[] kekSalt, KdfParameters kdf, byte[] wrappedDataKey, byte[] tokenSalt,
                     byte[] keyFileId, Instant created, byte[] legacyCheckRecord, List<Slot> slots) {
@@ -114,7 +126,7 @@ final class VaultRepository {
             if (kdf == null || created == null) {
                 throw new IllegalArgumentException("Vault metadata is incomplete");
             }
-            if (version == SCHEMA_VERSION) {
+            if (version == FORMAT_6 || version == SCHEMA_VERSION) {
                 if (tokenSalt == null || tokenSalt.length != Token.SALT_LENGTH || slots == null || kekSalt != null
                         || wrappedDataKey != null || keyFileId != null || legacyCheckRecord != null) {
                     throw new IllegalArgumentException("Vault metadata is incomplete");
@@ -150,8 +162,13 @@ final class VaultRepository {
             return new Metadata(FORMAT_5, kekSalt, kdf, wrappedDataKey, tokenSalt, keyFileId, created, null, null);
         }
 
-        /** Format 6 metadata. */
+        /** Format 6 metadata (written by the update from format 5, read until the update to 7). */
         static Metadata format6(byte[] tokenSalt, KdfParameters kdf, Instant created, List<Slot> slots) {
+            return new Metadata(FORMAT_6, null, kdf, null, tokenSalt, null, created, null, slots);
+        }
+
+        /** Format 7 metadata. */
+        static Metadata format7(byte[] tokenSalt, KdfParameters kdf, Instant created, List<Slot> slots) {
             return new Metadata(SCHEMA_VERSION, null, kdf, null, tokenSalt, null, created, null, slots);
         }
 
@@ -165,14 +182,19 @@ final class VaultRepository {
             return version == DATA_KEY_VERSION;
         }
 
-        /** Format 6: key slots instead of one wrapped data key. */
+        /** Formats 6 and 7: key slots instead of one wrapped data key. */
         boolean hasSlots() {
-            return version == SCHEMA_VERSION;
+            return version >= FORMAT_6;
         }
 
-        /** The same format 6 vault with other slots. */
+        /** The same vault of format 6 or 7 with other slots. */
         Metadata withSlots(List<Slot> newSlots) {
-            return format6(tokenSalt, kdf, created, newSlots);
+            return new Metadata(version, null, kdf, null, tokenSalt, null, created, null, newSlots);
+        }
+
+        /** The same vault in format 7 (after the update from 6). */
+        Metadata asFormat7() {
+            return format7(tokenSalt, kdf, created, slots);
         }
 
         /**
@@ -201,7 +223,7 @@ final class VaultRepository {
             return digest.digest();
         }
 
-        /** Format 6: SHA-512 of the token salt and the vault parameters (see {@link Manifest}). */
+        /** Formats 6 and 7: SHA-512 of the token salt and the vault parameters (see {@link Manifest}). */
         byte[] tokenHeaderDigest() {
             return Manifest.tokenHeaderDigest(tokenSalt, kdf);
         }
@@ -272,6 +294,9 @@ final class VaultRepository {
 
     /**
      * @return the metadata, or empty if no vault has been created in the file yet. Writes nothing.
+     *         Format 7: if a slot row is out of the bounds of step 0 (docs/vault-format-7.md, 18.2), the
+     *         metadata has no slots (nothing of them is read); the unlock then refuses the vault
+     *         ({@link #loadSlots7}).
      * @throws VaultTooNewException if the file has a newer format than this build reads; then
      *         the file has only been read, through a read-only connection without any pragma
      */
@@ -285,8 +310,16 @@ final class VaultRepository {
             if (version == 0) {
                 return Optional.empty();
             }
-            if (version == SCHEMA_VERSION) {
-                return readMetadata6(connection);
+            if (version == SCHEMA_VERSION) { // no slot is read before its bounds are checked
+                boolean bounded;
+                try (PreparedStatement select = connection.prepareStatement(SLOTS_OUT_OF_BOUNDS);
+                     ResultSet row = select.executeQuery()) {
+                    bounded = row.next() && row.getLong(1) == 0;
+                }
+                return readMetadata6(connection, version, bounded);
+            }
+            if (version == FORMAT_6) {
+                return readMetadata6(connection, version, true);
             }
             String sql = switch (version) {
                 case 2 -> "SELECT salt, kdf_memory_kib, kdf_iterations, kdf_parallelism, created, NULL, check_record "
@@ -318,16 +351,54 @@ final class VaultRepository {
         }
     }
 
-    /** The vault row and the slots of a format 6 file, in the caller's (read) transaction. */
-    private static Optional<Metadata> readMetadata6(Connection connection) throws SQLException {
-        try (PreparedStatement select = connection.prepareStatement(
-                "SELECT token_salt, kdf_memory_kib, kdf_iterations, kdf_parallelism, created FROM vault WHERE id = 1");
+    /**
+     * Format 7: the slots of the file, after their bounds were checked in SQL (docs/vault-format-7.md,
+     * 18.2 step 0), for the unlock to choose its slot.
+     *
+     * @throws VaultCorruptedException if a slot row is out of bounds
+     */
+    List<Slot> loadSlots7() {
+        requireKnownFormat();
+        try (Connection connection = connect()) {
+            connection.setAutoCommit(false);
+            try {
+                if (schemaVersion(connection) != SCHEMA_VERSION) {
+                    throw new VaultStorageException("The vault " + file + " changed while it was read");
+                }
+                requireVaultSchema(connection, SCHEMA_VERSION);
+                requireSlotBounds(connection);
+                return slots(connection);
+            } finally {
+                connection.rollback();
+            }
+        } catch (SQLException e) {
+            throw new VaultStorageException("Cannot read the vault " + file, e);
+        } catch (IllegalArgumentException e) {
+            throw new VaultCorruptedException("The slots of " + file + " are invalid", e);
+        }
+    }
+
+    /**
+     * The vault row and the slots of a format 6 or 7 file, in the caller's (read) transaction. The
+     * token salt is read only if it has its length, and at most 64 bytes of {@code created}
+     * (informational): nothing unbounded is read.
+     *
+     * @param withSlots false: no slot is read (the metadata has none)
+     */
+    private static Optional<Metadata> readMetadata6(Connection connection, int version, boolean withSlots)
+            throws SQLException {
+        try (PreparedStatement select = connection.prepareStatement("SELECT CASE WHEN length(token_salt) = "
+                + Token.SALT_LENGTH + " THEN token_salt END, kdf_memory_kib, kdf_iterations, kdf_parallelism,"
+                + " substr(created, 1, 64) FROM vault WHERE id = 1");
              ResultSet row = select.executeQuery()) {
             if (!row.next()) {
                 return Optional.empty();
             }
             KdfParameters kdf = new KdfParameters(row.getInt(2), row.getInt(3), row.getInt(4));
-            return Optional.of(Metadata.format6(row.getBytes(1), kdf, Instant.parse(row.getString(5)), slots(connection)));
+            List<Slot> slots = withSlots ? slots(connection) : List.of();
+            Instant created = Instant.parse(row.getString(5));
+            return Optional.of(version == SCHEMA_VERSION ? Metadata.format7(row.getBytes(1), kdf, created, slots)
+                    : Metadata.format6(row.getBytes(1), kdf, created, slots));
         }
     }
 
@@ -347,18 +418,18 @@ final class VaultRepository {
     }
 
     /**
-     * Creates the file (owner-only permissions), the format 6 schema, the metadata row and the
+     * Creates the file (owner-only permissions), the format 7 schema, the metadata row and the
      * slots in one transaction.
      *
      * @throws IllegalStateException if the file already contains a vault
      */
     void create(Metadata metadata, byte[] keyring, byte[] state, byte[] manifest) {
-        if (!metadata.hasSlots()) {
+        if (metadata.version() != SCHEMA_VERSION) {
             throw new IllegalArgumentException("New vaults have format " + SCHEMA_VERSION);
         }
         requireWritable();
         createFile();
-        try (Connection connection = connect()) {
+        try (Connection connection = connectForWrite()) {
             connection.setAutoCommit(false);
             try {
                 if (schemaVersion(connection) == 0) {
@@ -367,6 +438,7 @@ final class VaultRepository {
                         ddl.executeUpdate(SLOTS_TABLE);
                         ddl.executeUpdate("CREATE TABLE entries (id TEXT PRIMARY KEY, record BLOB NOT NULL)");
                         ddl.executeUpdate("CREATE TABLE secrets (id TEXT PRIMARY KEY, record BLOB NOT NULL)");
+                        createRecordTables7(ddl);
                         ddl.executeUpdate("PRAGMA user_version = " + SCHEMA_VERSION); // constant, not a value
                     }
                 } else if (schemaVersion(connection) != SCHEMA_VERSION) {
@@ -423,21 +495,33 @@ final class VaultRepository {
     /**
      * The manifest, keyring and all entry and secret records, read in one transaction (a
      * consistent snapshot). For a legacy vault the keyring is null and there are no secrets.
-     * For format 6 also the state record, the slots and the vault row ({@code metadata}); all
-     * three are null for older formats.
+     * For formats 6 and 7 also the state record, the slots and the vault row ({@code metadata}); all
+     * three are null for older formats. For format 7 the tombstones, the attachment headers and the
+     * ids of the chunks (never their records); null for older formats.
      */
     record Snapshot(byte[] manifest, byte[] keyring, Map<String, byte[]> entries, Map<String, byte[]> secrets,
-                    byte[] state, List<Slot> slots, Metadata metadata) {
+                    byte[] state, List<Slot> slots, Metadata metadata, Map<String, byte[]> tombstones,
+                    Map<String, byte[]> attachments, List<String> chunkIds) {
+
+        Snapshot(byte[] manifest, byte[] keyring, Map<String, byte[]> entries, Map<String, byte[]> secrets,
+                 byte[] state, List<Slot> slots, Metadata metadata) {
+            this(manifest, keyring, entries, secrets, state, slots, metadata, null, null, null);
+        }
     }
 
+    /** Formats 2 to 6; format 7 is read with {@link #loadSnapshot7}. */
     Snapshot loadSnapshot() {
         try (Connection connection = connect()) {
             connection.setAutoCommit(false);
             try {
                 int version = schemaVersion(connection);
+                if (version == SCHEMA_VERSION) {
+                    throw new VaultStorageException("The vault " + file + " has format " + SCHEMA_VERSION
+                            + " and is read with its bounds checked");
+                }
                 requireVaultSchema(connection, version);
                 boolean legacy = version < DATA_KEY_VERSION;
-                boolean slots = version == SCHEMA_VERSION;
+                boolean slots = version == FORMAT_6;
                 byte[] manifest;
                 byte[] keyring;
                 byte[] state;
@@ -458,7 +542,7 @@ final class VaultRepository {
                 }
                 Map<String, byte[]> entries = rows(connection, "SELECT id, record FROM entries");
                 Map<String, byte[]> secrets = legacy ? Map.of() : rows(connection, "SELECT id, record FROM secrets");
-                Metadata metadata = slots ? readMetadata6(connection).orElseThrow(
+                Metadata metadata = slots ? readMetadata6(connection, version, true).orElseThrow(
                         () -> new VaultCorruptedException("The vault metadata of " + file + " is missing")) : null;
                 return new Snapshot(manifest, keyring, entries, secrets, state, slots ? metadata.slots() : null, metadata);
             } finally {
@@ -469,6 +553,157 @@ final class VaultRepository {
         } catch (IllegalArgumentException | DateTimeParseException e) {
             throw new VaultCorruptedException("The vault metadata of " + file + " is invalid", e);
         }
+    }
+
+    /**
+     * Format 7: everything of {@link Snapshot} in one read transaction, in the order of
+     * docs/vault-format-7.md, 18.2: the schema, then step 0 (the vault row and the length of the
+     * manifest record; the manifest record is read and given to {@code openManifest}, which opens it
+     * with the record key; then, before any other value is read, the storage classes, distinct ids,
+     * counts against the manifest and the lengths of every record, id and slot parameter in SQL),
+     * then the rows (of {@code chunks} only the ids).
+     *
+     * @param openManifest opens the manifest record and returns its counts; throws if it does not open
+     * @throws VaultCorruptedException if the schema or a bound is broken
+     */
+    Snapshot loadSnapshot7(Function<byte[], Manifest.Counts> openManifest) {
+        try (Connection connection = connect()) {
+            connection.setAutoCommit(false);
+            try {
+                return readSnapshot7(connection, openManifest);
+            } finally {
+                connection.rollback(); // read-only
+            }
+        } catch (SQLException e) {
+            throw new VaultStorageException("Cannot read the entries of " + file, e);
+        } catch (IllegalArgumentException | DateTimeParseException e) {
+            throw new VaultCorruptedException("The vault metadata of " + file + " is invalid", e);
+        }
+    }
+
+    /** A record column: a BLOB of 97 to {@code max} bytes; the SQL is true if the row breaks it. */
+    private static String badRecord(String column, int max) {
+        return "(typeof(" + column + ") != 'blob' OR length(" + column + ") < " + RECORD_OVERHEAD + " OR length("
+                + column + ") > " + max + ")";
+    }
+
+    private static final int RECORD_OVERHEAD = 1 + RecordCipher.NONCE_LENGTH + RecordCipher.TAG_LENGTH;
+    private static final int MAX_RECORD = RECORD_OVERHEAD + RecordCipher.MAX_PLAINTEXT_LENGTH;
+    private static final int MAX_CHUNK_RECORD = RECORD_OVERHEAD + AttachmentHeader.CHUNK_SIZE;
+    /** The tables of format 7 whose rows are (id TEXT, record BLOB), with the length of their ids and records. */
+    private static final List<String> RECORD_TABLES = List.of("entries", "secrets", "tombstones", "attachments", "chunks");
+
+    private Snapshot readSnapshot7(Connection connection, Function<byte[], Manifest.Counts> openManifest)
+            throws SQLException {
+        if (schemaVersion(connection) != SCHEMA_VERSION) {
+            throw new VaultStorageException("The vault " + file + " changed while it was read");
+        }
+        requireVaultSchema(connection, SCHEMA_VERSION);
+        // step 0: the vault row and the manifest record first
+        requireBound(connection, "SELECT COUNT(*) != 1 FROM vault", "the vault table must have one row");
+        requireBound(connection, "SELECT NOT (typeof(id) = 'integer' AND id = 1 AND typeof(manifest_record) = 'blob'"
+                + " AND length(manifest_record) = " + (RECORD_OVERHEAD + Manifest.LENGTH_7) + ") FROM vault",
+                "the manifest record has the wrong length");
+        byte[] manifest;
+        try (PreparedStatement select = connection.prepareStatement("SELECT manifest_record FROM vault");
+             ResultSet row = select.executeQuery()) {
+            row.next();
+            manifest = row.getBytes(1);
+        }
+        Manifest.Counts counts = openManifest.apply(manifest);
+        // then, before any other value is read: storage classes, lengths, distinct ids and counts
+        requireBound(connection, "SELECT COUNT(*) FROM vault WHERE typeof(token_salt) != 'blob' OR length(token_salt) != "
+                + Token.SALT_LENGTH + " OR typeof(kdf_memory_kib) != 'integer' OR typeof(kdf_iterations) != 'integer'"
+                + " OR typeof(kdf_parallelism) != 'integer' OR " + badRecord("keyring_record", MAX_RECORD) + " OR "
+                + badRecord("state_record", MAX_RECORD), "a value of the vault table is out of bounds");
+        requireSlotBounds(connection);
+        long[] expected = {counts.entries(), counts.secrets(), counts.tombstones(), counts.attachments(), counts.chunks()};
+        for (int i = 0; i < RECORD_TABLES.size(); i++) {
+            String table = RECORD_TABLES.get(i);
+            boolean chunks = table.equals("chunks");
+            int idLength = chunks ? 41 : 36;
+            String sql = "SELECT COUNT(*), COUNT(DISTINCT id), COALESCE(SUM(typeof(id) != 'text'"
+                    + " OR length(CAST(id AS BLOB)) != " + idLength + " OR "
+                    + badRecord("record", chunks ? MAX_CHUNK_RECORD : MAX_RECORD) + "), 0) FROM " + table;
+            try (PreparedStatement select = connection.prepareStatement(sql); ResultSet row = select.executeQuery()) {
+                row.next();
+                if (row.getLong(1) != row.getLong(2)) {
+                    throw outOfBounds("two rows of " + table + " have the same id");
+                }
+                if (row.getLong(3) != 0) {
+                    throw outOfBounds("a row of " + table + " is out of bounds");
+                }
+                if (row.getLong(1) != expected[i]) {
+                    throw new VaultCorruptedException(
+                            "The vault does not match its manifest: records were added, removed or rolled back");
+                }
+            }
+        }
+        try (PreparedStatement select = connection.prepareStatement("SELECT COUNT(*), COUNT(DISTINCT id) FROM slots");
+             ResultSet row = select.executeQuery()) {
+            row.next();
+            if (row.getLong(1) != row.getLong(2)) {
+                throw outOfBounds("two slots have the same id");
+            }
+            if (row.getLong(1) != counts.slots()) {
+                throw new VaultCorruptedException(
+                        "The vault does not match its manifest: records were added, removed or rolled back");
+            }
+        }
+        // the rows, now that they are bounded
+        byte[] keyring;
+        byte[] state;
+        try (PreparedStatement select = connection.prepareStatement("SELECT keyring_record, state_record FROM vault");
+             ResultSet row = select.executeQuery()) {
+            row.next();
+            keyring = row.getBytes(1);
+            state = row.getBytes(2);
+        }
+        Metadata metadata = readMetadata6(connection, SCHEMA_VERSION, true).orElseThrow(
+                () -> new VaultCorruptedException("The vault metadata of " + file + " is missing"));
+        Map<String, byte[]> entries = rows(connection, "SELECT id, record FROM entries");
+        Map<String, byte[]> secrets = rows(connection, "SELECT id, record FROM secrets");
+        Map<String, byte[]> tombstones = rows(connection, "SELECT id, record FROM tombstones");
+        Map<String, byte[]> attachments = rows(connection, "SELECT id, record FROM attachments");
+        List<String> chunkIds = new ArrayList<>();
+        try (PreparedStatement select = connection.prepareStatement("SELECT id FROM chunks");
+             ResultSet rows = select.executeQuery()) {
+            while (rows.next()) {
+                chunkIds.add(rows.getString(1));
+            }
+        }
+        return new Snapshot(manifest, keyring, entries, secrets, state, metadata.slots(), metadata, tombstones,
+                attachments, chunkIds);
+    }
+
+    /**
+     * Format 7: the storage classes and lengths of the slot rows, checked in SQL before a slot is
+     * read: id 16 bytes, kind an integer, the records 97 to 16 417 bytes, and the parameters of a
+     * defined kind (1 to 4) with version byte 1 of the lengths of F6 4.2.
+     */
+    private void requireSlotBounds(Connection connection) throws SQLException {
+        requireBound(connection, SLOTS_OUT_OF_BOUNDS, "a slot is out of bounds");
+    }
+
+    /** The number of slot rows out of the bounds of step 0. */
+    private static final String SLOTS_OUT_OF_BOUNDS = "SELECT COUNT(*) FROM slots WHERE typeof(id) != 'blob' OR length(id) != "
+            + Slot.ID_LENGTH + " OR typeof(kind) != 'integer' OR typeof(params) != 'blob' OR " + badRecord("wrapped", MAX_RECORD)
+            + " OR " + badRecord("meta", MAX_RECORD) + " OR (kind BETWEEN 1 AND 4 AND substr(params, 1, 1) = x'01'"
+            + " AND NOT CASE kind WHEN 1 THEN length(params) IN (40, 48) WHEN 2 THEN length(params) BETWEEN 36 AND 1058"
+            + " WHEN 3 THEN length(params) = 43 ELSE length(params) = 2 END)";
+
+    /** Runs a query of one number; anything but 0 refuses the vault. */
+    private void requireBound(Connection connection, String sql, String what) throws SQLException {
+        try (PreparedStatement select = connection.prepareStatement(sql); ResultSet row = select.executeQuery()) {
+            if (!row.next() || row.getLong(1) != 0) {
+                throw outOfBounds(what);
+            }
+        }
+    }
+
+    private VaultCorruptedException outOfBounds(String what) {
+        return new VaultCorruptedException("The vault file " + file + " is damaged (checked before reading): " + what,
+                null);
     }
 
     private static Map<String, byte[]> rows(Connection connection, String sql) throws SQLException {
@@ -483,7 +718,7 @@ final class VaultRepository {
     }
 
     /**
-     * The rows one vault operation changes (format 6); {@link #apply} writes them together with
+     * The rows one vault operation changes (format 7); {@link #apply} writes them together with
      * the new manifest in one transaction. Fields left null stay unchanged.
      */
     static final class Write {
@@ -494,24 +729,39 @@ final class VaultRepository {
         final Set<String> deletedSecrets = new LinkedHashSet<>();
         final List<Slot> insertedSlots = new ArrayList<>();
         final List<byte[]> deletedSlots = new ArrayList<>();
+        final Map<String, byte[]> insertedTombstones = new LinkedHashMap<>();
+        final Map<String, byte[]> insertedAttachments = new LinkedHashMap<>();
+        final Set<String> deletedAttachments = new LinkedHashSet<>();
+        final Map<String, byte[]> insertedChunks = new LinkedHashMap<>();
+        final Set<String> deletedChunks = new LinkedHashSet<>();
         byte[] keyring;
         byte[] state;
         byte[] manifest;
+        /** the manifest record the writer last verified or wrote: the file must still have it (section 19) */
+        byte[] expectedManifest;
     }
 
-    /** Writes all changes and the manifest in one transaction: all or nothing. Format 6 only. */
+    /**
+     * Writes all changes and the manifest in one transaction: all or nothing. Format 7 only. The
+     * transaction begins with {@code BEGIN IMMEDIATE} and is aborted, with nothing written, unless the
+     * file's manifest record is byte-identical to {@link Write#expectedManifest} (another writer
+     * changed the vault since; docs/vault-format-7.md, section 19).
+     */
     void apply(Write write) {
-        if (write.manifest == null) {
-            throw new IllegalArgumentException("Every write replaces the manifest");
+        if (write.manifest == null || write.expectedManifest == null) {
+            throw new IllegalArgumentException("Every write replaces the manifest it read");
         }
         requireWritable();
-        try (Connection connection = connect()) {
-            connection.setAutoCommit(false);
+        try (Connection connection = connectForWrite()) {
+            connection.setAutoCommit(false); // BEGIN IMMEDIATE
             try {
                 if (schemaVersion(connection) != SCHEMA_VERSION) {
                     throw new VaultStorageException("The vault " + file + " has not been updated to format " + SCHEMA_VERSION);
                 }
                 requireVaultSchema(connection, SCHEMA_VERSION); // also a trigger planted while the vault was open
+                requireManifest(connection, write.expectedManifest,
+                        "The vault " + file + " was changed by another program since it was unlocked; nothing was"
+                                + " written. Lock it and unlock it again.");
                 if (!write.deletedSlots.isEmpty()) {
                     try (PreparedStatement delete = connection.prepareStatement("DELETE FROM slots WHERE id = ?")) {
                         for (byte[] id : write.deletedSlots) {
@@ -526,6 +776,11 @@ final class VaultRepository {
                 writeAll(connection, "INSERT INTO entries (record, id) VALUES (?, ?)", write.insertedEntries);
                 writeAll(connection, "UPDATE entries SET record = ? WHERE id = ?", write.updatedEntries);
                 writeAll(connection, "INSERT INTO secrets (record, id) VALUES (?, ?)", write.insertedSecrets);
+                deleteAll(connection, "DELETE FROM chunks WHERE id = ?", write.deletedChunks);
+                deleteAll(connection, "DELETE FROM attachments WHERE id = ?", write.deletedAttachments);
+                writeAll(connection, "INSERT INTO attachments (record, id) VALUES (?, ?)", write.insertedAttachments);
+                writeAll(connection, "INSERT INTO chunks (record, id) VALUES (?, ?)", write.insertedChunks);
+                writeAll(connection, "INSERT INTO tombstones (record, id) VALUES (?, ?)", write.insertedTombstones);
                 if (write.keyring != null) {
                     try (PreparedStatement update = connection.prepareStatement(
                             "UPDATE vault SET keyring_record = ? WHERE id = 1")) {
@@ -552,6 +807,16 @@ final class VaultRepository {
             }
         } catch (SQLException e) {
             throw new VaultStorageException("Cannot write to the vault " + file, e);
+        }
+    }
+
+    /** The manifest record of the file is byte-identical to {@code expected}; else {@link VaultStorageException}. */
+    private void requireManifest(Connection connection, byte[] expected, String message) throws SQLException {
+        try (PreparedStatement select = connection.prepareStatement("SELECT manifest_record FROM vault WHERE id = 1");
+             ResultSet row = select.executeQuery()) {
+            if (!row.next() || !MessageDigest.isEqual(row.getBytes(1), expected)) {
+                throw new VaultStorageException(message);
+            }
         }
     }
 
@@ -593,7 +858,7 @@ final class VaultRepository {
     void migrate(int fromVersion, Metadata migrated, byte[] keyring, Map<String, byte[]> entries,
                  Map<String, byte[]> secrets, byte[] manifest) {
         requireWritable();
-        try (Connection connection = connect()) {
+        try (Connection connection = connectForWrite()) {
             connection.setAutoCommit(false);
             try {
                 if (schemaVersion(connection) != fromVersion || fromVersion >= FORMAT_5) {
@@ -661,7 +926,7 @@ final class VaultRepository {
                         byte[] state, byte[] manifest) {
         Slot master = verified.slots().getFirst();
         requireWritable();
-        try (Connection connection = connect()) {
+        try (Connection connection = connectForWrite()) {
             connection.setAutoCommit(false);
             try {
                 if (schemaVersion(connection) != FORMAT_5) {
@@ -702,8 +967,63 @@ final class VaultRepository {
                             + "wrapped_dk = zeroblob(length(wrapped_dk)), key_file_id = NULL");
                     ddl.executeUpdate("DROP TABLE vault");
                     ddl.executeUpdate("ALTER TABLE vault_format_6 RENAME TO vault");
-                    ddl.executeUpdate("PRAGMA user_version = " + SCHEMA_VERSION); // constant, not a value
+                    ddl.executeUpdate("PRAGMA user_version = " + FORMAT_6); // constant, not a value
                 }
+                if (beforeMigrationCommit != null) {
+                    beforeMigrationCommit.accept(FORMAT_6);
+                }
+                connection.commit();
+            } catch (SQLException | RuntimeException | Error e) {
+                connection.rollback();
+                throw e;
+            }
+        } catch (SQLException e) {
+            throw new VaultStorageException("Cannot update the vault " + file + " to format " + FORMAT_6, e);
+        }
+    }
+
+    /**
+     * Turns a format 6 vault into format 7 in one transaction (docs/vault-format-7.md, section 20):
+     * {@code BEGIN IMMEDIATE}; the schema of format 6, the manifest record and the row counts must be
+     * those the caller verified; the three new tables; every entry record replaced, the secret records
+     * of moved notes inserted, the state and manifest records written, {@code user_version = 7}. Before
+     * the commit everything is read back as an unlock of format 7 reads it and given to
+     * {@code verifier} (with {@code openManifest} for step 0), which throws if anything breaks a
+     * reader rule: then nothing is written. A crash leaves the format 6 file.
+     *
+     * @param entries    every entry record, rewritten (the same ids)
+     * @param newSecrets the secret records of moved notes
+     */
+    void updateTo7(byte[] expectedManifest, int entryCount, int secretCount, int slotCount, Map<String, byte[]> entries,
+                   Map<String, byte[]> newSecrets, byte[] state, byte[] manifest,
+                   Function<byte[], Manifest.Counts> openManifest, java.util.function.Consumer<Snapshot> verifier) {
+        requireWritable();
+        try (Connection connection = connectForWrite()) {
+            connection.setAutoCommit(false); // BEGIN IMMEDIATE
+            try {
+                if (schemaVersion(connection) != FORMAT_6) {
+                    throw new VaultStorageException("The vault " + file + " changed during the update");
+                }
+                requireVaultSchema(connection, FORMAT_6);
+                requireManifest(connection, expectedManifest, "The vault " + file + " changed during the update");
+                requireRowCount(connection, "SELECT COUNT(*) FROM entries", entryCount);
+                requireRowCount(connection, "SELECT COUNT(*) FROM secrets", secretCount);
+                requireRowCount(connection, "SELECT COUNT(*) FROM slots", slotCount);
+                try (Statement ddl = connection.createStatement()) {
+                    createRecordTables7(ddl);
+                }
+                writeAll(connection, "UPDATE entries SET record = ? WHERE id = ?", entries);
+                writeAll(connection, "INSERT INTO secrets (record, id) VALUES (?, ?)", newSecrets);
+                try (PreparedStatement update = connection.prepareStatement(
+                        "UPDATE vault SET state_record = ?, manifest_record = ? WHERE id = 1")) {
+                    update.setBytes(1, state);
+                    update.setBytes(2, manifest);
+                    expectOneRow(update.executeUpdate());
+                }
+                try (Statement pragma = connection.createStatement()) {
+                    pragma.executeUpdate("PRAGMA user_version = " + SCHEMA_VERSION); // constant, not a value
+                }
+                verifier.accept(readSnapshot7(connection, openManifest)); // section 20, step 7
                 if (beforeMigrationCommit != null) {
                     beforeMigrationCommit.accept(SCHEMA_VERSION);
                 }
@@ -715,6 +1035,12 @@ final class VaultRepository {
         } catch (SQLException e) {
             throw new VaultStorageException("Cannot update the vault " + file + " to format " + SCHEMA_VERSION, e);
         }
+    }
+
+    private static void createRecordTables7(Statement ddl) throws SQLException {
+        ddl.executeUpdate("CREATE TABLE tombstones (id TEXT PRIMARY KEY, record BLOB NOT NULL)");
+        ddl.executeUpdate("CREATE TABLE attachments (id TEXT PRIMARY KEY, record BLOB NOT NULL)");
+        ddl.executeUpdate("CREATE TABLE chunks (id TEXT PRIMARY KEY, record BLOB NOT NULL)");
     }
 
     private void requireRowCount(Connection connection, String sql, int expected) throws SQLException {
@@ -896,13 +1222,36 @@ final class VaultRepository {
         return header(file).map(header -> OptionalInt.of(header.version())).orElse(OptionalInt.empty());
     }
 
-    /** A format of a vault file this version reads: 2 to 6 (0 is an empty database). */
+    /** A format of a vault file this version reads: 2 to 7 (0 is an empty database). */
     static boolean isVaultVersion(int version) {
         return version >= 2 && version <= SCHEMA_VERSION;
     }
 
-    /** Tables a vault file may have (formats 2 to 6); {@code secrets} from format 4 on, {@code slots} in 6. */
-    private static final Set<String> VAULT_TABLES = Set.of("vault", "entries", "secrets", "slots");
+    /** The columns of every table of format 7 (and of the four tables of format 6), as {@code pragma_table_info} names them. */
+    private static final Map<String, Set<String>> COLUMNS_7 = Map.of(
+            "vault", Set.of("id", "token_salt", "kdf_memory_kib", "kdf_iterations", "kdf_parallelism", "keyring_record",
+                    "state_record", "manifest_record", "created"),
+            "slots", Set.of("id", "kind", "params", "wrapped", "meta"),
+            "entries", Set.of("id", "record"),
+            "secrets", Set.of("id", "record"),
+            "tombstones", Set.of("id", "record"),
+            "attachments", Set.of("id", "record"),
+            "chunks", Set.of("id", "record"));
+
+    /** Tables a vault file of {@code version} has: {@code secrets} from format 4 on, {@code slots} from 6, three more in 7. */
+    private static Set<String> tablesOf(int version) {
+        Set<String> tables = new java.util.HashSet<>(Set.of("vault", "entries"));
+        if (version >= DATA_KEY_VERSION) {
+            tables.add("secrets");
+        }
+        if (version >= FORMAT_6) {
+            tables.add("slots");
+        }
+        if (version >= SCHEMA_VERSION) {
+            tables.addAll(Set.of("tombstones", "attachments", "chunks"));
+        }
+        return tables;
+    }
 
     /**
      * Checks a copy before it is used: {@code PRAGMA integrity_check} is {@code ok}, its format
@@ -944,6 +1293,7 @@ final class VaultRepository {
      * @throws VaultCorruptedException if not
      */
     private void requireVaultSchema(Connection connection, int version) throws SQLException {
+        Set<String> expected = tablesOf(version);
         Set<String> tables = new java.util.HashSet<>();
         try (Statement statement = connection.createStatement();
              ResultSet rows = statement.executeQuery("SELECT type, name, tbl_name FROM sqlite_master")) {
@@ -951,14 +1301,14 @@ final class VaultRepository {
                 String type = rows.getString(1);
                 String name = rows.getString(2);
                 String table = rows.getString(3);
-                boolean vaultTable = "table".equals(type) && VAULT_TABLES.contains(name);
+                boolean vaultTable = "table".equals(type) && expected.contains(name);
                 // statistics tables of ANALYZE or PRAGMA optimize (outside tools): data only, no code
                 boolean statistics = "table".equals(type) && ("sqlite_stat1".equals(name) || "sqlite_stat4".equals(name));
                 if (statistics) {
                     continue;
                 }
                 boolean primaryKeyIndex = "index".equals(type) && name != null
-                        && name.startsWith("sqlite_autoindex_") && VAULT_TABLES.contains(table);
+                        && name.startsWith("sqlite_autoindex_") && expected.contains(table);
                 if (!vaultTable && !primaryKeyIndex) {
                     throw new VaultCorruptedException("The vault file " + file + " has a " + type + " \"" + name
                             + "\" that no vault has", null);
@@ -968,9 +1318,27 @@ final class VaultRepository {
                 }
             }
         }
-        if (!tables.contains("vault") || !tables.contains("entries") || (version == SCHEMA_VERSION) != tables.contains("slots")
-                || (version >= DATA_KEY_VERSION) != tables.contains("secrets")) {
+        if (!tables.equals(expected)) {
             throw new VaultCorruptedException("The vault file " + file + " does not have the tables of format " + version, null);
+        }
+        if (version == SCHEMA_VERSION) { // exactly the columns of section 3: an extra one refuses the vault
+            for (String table : expected) {
+                Set<String> columns = new java.util.HashSet<>();
+                int count = 0;
+                try (PreparedStatement select = connection.prepareStatement("SELECT name FROM pragma_table_info(?)")) {
+                    select.setString(1, table);
+                    try (ResultSet rows = select.executeQuery()) {
+                        while (rows.next()) {
+                            columns.add(rows.getString(1));
+                            count++;
+                        }
+                    }
+                }
+                if (count != columns.size() || !columns.equals(COLUMNS_7.get(table))) {
+                    throw new VaultCorruptedException("The table " + table + " of the vault file " + file
+                            + " does not have the columns of format " + version, null);
+                }
+            }
         }
     }
 
@@ -985,6 +1353,26 @@ final class VaultRepository {
         } catch (SQLException e) {
             return Optional.empty();
         }
+    }
+
+    /**
+     * A connection for a write transaction: {@code setAutoCommit(false)} begins it with
+     * {@code BEGIN IMMEDIATE}, so that the write lock is taken before the manifest is compared.
+     */
+    private Connection connectForWrite() throws SQLException {
+        SQLiteConfig config = new SQLiteConfig();
+        config.setTransactionMode(SQLiteConfig.TransactionMode.IMMEDIATE);
+        Connection connection = new JDBC().connect(url, config.toProperties());
+        try (Statement pragmas = connection.createStatement()) {
+            pragmas.execute("PRAGMA trusted_schema = OFF"); // functions in the schema never run
+            pragmas.execute("PRAGMA journal_mode = DELETE");
+            pragmas.execute("PRAGMA secure_delete = ON");
+            pragmas.execute("PRAGMA foreign_keys = ON");
+        } catch (SQLException e) {
+            connection.close();
+            throw e;
+        }
+        return connection;
     }
 
     private Connection connect() throws SQLException {

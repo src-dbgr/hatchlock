@@ -62,11 +62,13 @@ export interface SlotSummary {
   unknown: number;
 }
 
-/** The unlock that updated the vault to format 6, told until the vault is locked. */
+/** The unlock that updated the vault to the current format, told until the vault is locked. */
 export interface FormatUpdate {
   fromFormat: number;
   /** Path of the copy of the previous version. */
   backup: string;
+  /** Titles of the entries whose notes the update to format 7 moved into a hidden field "Notes". */
+  movedNotes?: string[];
 }
 
 export interface StateInfo {

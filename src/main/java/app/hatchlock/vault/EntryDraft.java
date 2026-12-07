@@ -12,10 +12,11 @@ import java.util.Objects;
  * limit exists because an entry is one encrypted record of at most
  * {@code RecordCipher.MAX_PLAINTEXT_LENGTH} bytes, and characters cost 1 to 6 bytes there
  * (a control character 6, an emoji - two UTF-16 characters, written as two six-byte
- * escapes - 12). The budget leaves room for the largest possible rest
- * of the record (tokens of a full history, ids, times), so a draft that passes this
- * validation can always be stored, whatever the entry's history. Fields must be valid UTF-16
- * (no unpaired surrogates).
+ * escapes - 12). The budget is that of the byte limit of format 7 (14 000 bytes for everything of
+ * an entry but its password references, docs/vault-format-7.md 9.9) less the rest of a login as
+ * this API writes it (keys, quotes, a URL object, the largest revision and times, a trash time:
+ * at most 371 bytes), so a draft that passes this validation can always be stored as a login,
+ * whatever the entry's history. Fields must be valid UTF-16 (no unpaired surrogates).
  */
 public final class EntryDraft {
 
@@ -24,10 +25,11 @@ public final class EntryDraft {
     public static final int MAX_USERNAME_LENGTH = 200;
     public static final int MAX_NOTES_LENGTH = 4000;
     /**
-     * Bytes the four fields may take together in the stored record (JSON-escaped UTF-8).
-     * Plain ASCII text never reaches it: the character limits add up to 6400.
+     * Bytes the four fields may take together in the stored record (JSON-escaped UTF-8, without
+     * quotes). Plain ASCII text never reaches it: the character limits add up to 6400. (Format 6
+     * allowed 14 000; entries of that size from format 6 stay readable and can be shortened.)
      */
-    public static final int MAX_ENCODED_LENGTH = 14_000;
+    public static final int MAX_ENCODED_LENGTH = 13_600;
 
     private final String site;
     private final String url;

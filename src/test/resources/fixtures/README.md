@@ -7,12 +7,14 @@ on purpose. Never put a real vault into this folder.
 ## `format6/`: vaults of format 6, made by this version
 
 `vault.db` and `keyed.db` (with `keyed.key`) hold the same entries as the released fixtures
-below, made by the jar of this checkout with `format6/make-format6-fixture.sh` (input piped in,
+below, made by the jar of 2.0 with `format6/make-format6-fixture.sh` (input piped in,
 `user.home` a fresh folder, every vault given with `--vault`), so they are written in vault
 format 6 (docs/vault-format-6.md): one master slot (with the key file in `keyed.db`) and the
 state record of a vault created as format 6. Master passphrase: `fixture master passphrase`.
 `expected.tsv` as below. `Format6FixtureTest` opens both with real Argon2id and compares every
-value; a second implementation of format 6 must do the same. Together with the known-answer
+value; a second implementation of format 6 must do the same. From format 7 on it opens them
+read-only without a terminal (nothing written), then updates them to format 7 with an interactive
+unlock and compares every value again. Together with the known-answer
 vectors in `../vectors/` (`format6-vectors.json`) they pin the format.
 
 ```sh
@@ -22,11 +24,13 @@ src/test/resources/fixtures/format6/make-format6-fixture.sh /tmp/hatchlock-fixtu
 
 ## `newer/`: stand-ins for vaults of a newer format
 
-`format7.db` and `format8.db` stand in for vaults written by a newer Hatchlock. Formats 7 and 8
+`format8.db` and `format9.db` stand in for vaults written by a newer Hatchlock. Formats 8 and 9
 do not exist: these are not real vaults, but the table layout of format 6 with fixed
-pseudo-random bytes in every record and `PRAGMA user_version` 7 and 8. That is all this version
+pseudo-random bytes in every record and `PRAGMA user_version` 8 and 9. That is all this version
 can see of a newer vault: it reads the version, shows the state `TOO_NEW` and writes nothing
-(DESIGN.md, section 9.11). (Before format 6 existed, they were `format6.db` and `format7.db`.)
+(DESIGN.md, section 9.11). (Before format 6 existed, they were `format6.db` and `format7.db`;
+before format 7 existed, `format7.db` and `format8.db`. The results of the downgrade check below
+are from that time.)
 
 Made by `python3 newer/make-newer-fixtures.py` (Python's own `sqlite3` module, no other
 input). Tests: `TooNewVaultTest`, `TooNewCliTest`, `WebServerTest`, all of which assert
@@ -34,7 +38,7 @@ that the file stays byte-identical.
 
 **Downgrade check with the released jars.** `newer/check-old-versions.sh` runs released
 jars (and, given its path, the jar of this checkout) against copies of the real format 6
-fixture (`format6/vault.db`) and of `format7.db` and `format8.db`: `list`, `get`, `add`,
+fixture (`format6/vault.db`) and of `format8.db` and `format9.db`: `list`, `get`, `add`,
 `init`, `master`, `keyfile`, `export` with the master passphrase piped in, and the web start
 (`--no-browser`, stopped after 10 seconds), each in a fresh home folder, and compares the file
 before and after:
@@ -93,13 +97,14 @@ vaults. The entries and `expected.tsv` are the same as for 1.x.
 | `expected.tsv` | what the jar itself showed afterwards (`hatch get --show`, `--previous 1`, the tokens printed by `hatch add`): vault, site, `password` / `previous1` / `token`, base64 of the UTF-8 value |
 | `vault.recovery`, `keyed.recovery` | 2.0 and later only: the recovery code of each vault, as `hatch init --print-recovery-code` printed it |
 
-The releases 1.x write vault format 5, 2.0 and later format 6. `ReleasedFixturesTest` opens
-the vaults with the current code (real Argon2id, the 1 GiB the vaults were made with) and
-compares every value. Format 5 vaults are updated to format 6 after a verified backup; those of
-the newest 1.x release (1.5.0) also get their recovery code in the mandatory step and are opened
-again after the update. Format 6 vaults open without an update, must have their master and
-recovery slot and no recovery code due, and the stored recovery code must open the recover flow
-(which the test then abandons, so nothing is written). In every build the test opens those of 1.0.0, the last release of each minor version and the
+The releases 1.x write vault format 5, 2.0 format 6, and 2.1 and later format 7. `ReleasedFixturesTest`
+opens the vaults with the current code (real Argon2id, the 1 GiB the vaults were made with) and
+compares every value. Format 5 vaults are updated to format 7 (through 6) after a verified backup;
+those of the newest 1.x release (1.5.0) also get their recovery code in the mandatory step and are
+opened again after the update. Format 6 vaults open read-only without a terminal (nothing written),
+and an interactive unlock updates them to format 7 after a verified backup; they must have their
+master and recovery slot and no recovery code due, and the stored recovery code must open the
+recover flow (which the test then abandons). In every build the test opens those of 1.0.0, the last release of each minor version and the
 newest one; with `-Dhatchlock.allFixtures=true` those of every release. It also fails if
 the newest release in `CHANGELOG.md` before the current version has no folder here. A new release gets its folder by running the script for its version and adding the
 version to `ReleasedFixturesTest.RELEASES`.
