@@ -399,7 +399,7 @@ symbols). The app shows the resulting strength and warns below 128 bits.
 | **New password** | A new generated password; a saved password becomes a generated one. The last five previous passwords stay available. |
 | **Change password** | For saved entries: type in a new existing password. |
 | **Edit / Delete** | Changes site, username, URL and notes, or removes the entry. |
-| **Import / Export** | Import a CSV export of another password manager, an encrypted Hatchlock export (`.age`) or an `spm1:` token. *Export…* downloads all entries with their passwords, encrypted with a passphrase (recommended) or as plain CSV; it asks for the master passphrase again. |
+| **Import / Export** | Import a CSV export of another password manager, an encrypted Hatchlock export (`.age`) or an `spm1:` token. *Export…* downloads all entries with their passwords, encrypted with a passphrase (recommended) or as plain CSV; it asks for the master passphrase again. A damaged value never stops an export: it is left out and named. |
 | **Security** | Change the master passphrase; add, replace or remove the key file; create a new recovery code (each asks for the master passphrase). Shows whether the vault has a recovery code and when it was created. No password changes. |
 | **Vault ▾** | Switch vaults or create a new one. *Manage vaults…* renames, backs up or deletes (moves to the trash) a vault. |
 | **Lock / Quit** | Lock wipes all keys from memory. Quit also stops the app. |

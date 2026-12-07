@@ -730,6 +730,11 @@ Response: `200` with the file as the body and the headers
 - `Content-Disposition: attachment; filename="hatchlock-<vault>-<YYYY-MM-DD>.csv.age"`
   (or `.csv`; the frontend names its download the same way with the local date),
 - `X-Export-Entries: <n>` – the number of entries,
+- `X-Export-Skipped` – only if values were left out: a password, hidden or TOTP value whose secret
+  record cannot be opened (missing, damaged, not text) never fails the whole export; it is left out
+  (an empty `login_password`, the field missing) and named here as a JSON array of
+  `"<title>: <label>"` (`"<title>: password"`), percent-encoded UTF-8: read it with
+  `JSON.parse(decodeURIComponent(value))` and show it to the user,
 - `Cache-Control: no-store` like every response.
 
 The frontend makes the download itself (`Blob` + `<a download>`) and zeroes

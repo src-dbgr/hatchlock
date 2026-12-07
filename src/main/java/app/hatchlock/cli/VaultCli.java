@@ -1551,16 +1551,23 @@ public final class VaultCli {
         }
         unlock();
         List<Entry> entries = vault.entries();
+        List<String> skipped = new java.util.ArrayList<>();
         byte[] content;
         if (plain) {
-            content = withReprompt(() -> CsvExport.build(vault, entries));
+            content = withReprompt(() -> {
+                skipped.clear();
+                return CsvExport.build(vault, entries, skipped);
+            });
         } else {
             terminal.info("Choose a passphrase for the export (at least " + AgeFile.MIN_PASSPHRASE_CHARACTERS
                     + " characters). Several random words are best; for a suggestion: hatch passphrase");
             terminal.info("Better not your master passphrase: you may need to tell it to someone or keep it with the file.");
             try (Secret passphrase = newExportPassphrase()) {
                 terminal.info("Encrypting (scrypt, " + (Scrypt.memoryBytes(exportLogN) >> 20) + " MiB) ...");
-                byte[] csv = withReprompt(() -> CsvExport.build(vault, entries));
+                byte[] csv = withReprompt(() -> {
+                    skipped.clear();
+                    return CsvExport.build(vault, entries, skipped);
+                });
                 try {
                     content = AgeFile.encrypt(csv, passphrase, exportLogN, random);
                 } finally {
@@ -1583,6 +1590,10 @@ public final class VaultCli {
             terminal.info("Exported " + count + " to " + file + " (Bitwarden CSV encrypted with age, readable only by you)."
                     + " Previous passwords are not exported.");
             terminal.info("Import it with: hatch import-csv " + file + "   Or decrypt it with the age tool: age -d -o export.csv " + file);
+        }
+        if (!skipped.isEmpty()) {
+            terminal.note("Left out of the export, because the vault could not open them (damaged): "
+                    + skipped.stream().map(Printable::of).collect(java.util.stream.Collectors.joining(", ")) + ".");
         }
     }
 

@@ -276,6 +276,27 @@ class FieldsCliTest {
         assertEquals(1, hatch("get github", MASTER).prompts.size());
     }
 
+    /** A damaged value is left out of the export and named on standard error; the export is written. */
+    @Test
+    void anExportLeavesOutADamagedValueAndSaysWhich() throws Exception {
+        hatch("new --kind note Diary", MASTER);
+        hatch("field add Diary --label PIN --kind hidden", MASTER, "2468", "2468");
+        try (app.hatchlock.crypto.Secret master = app.hatchlock.crypto.Secret.fromPassphrase(MASTER.toCharArray())) {
+            vault.unlockVault(master);
+        }
+        java.util.UUID secret = java.util.UUID.randomUUID();
+        app.hatchlock.vault.TestVaults.insertRawEntry(vault, "other", "Damaged", "[{\"id\":\"" + java.util.UUID.randomUUID()
+                + "\",\"kind\":\"totp\",\"label\":\"Code\",\"role\":\"\",\"secret\":\"" + secret
+                + "\",\"ext\":{},\"crit\":[]}]", java.util.Map.of(secret, new byte[]{(byte) 0xff}));
+        vault.lockVault();
+        Path export = dir.resolve("export.csv");
+        ScriptedTerminal exported = hatch("export-csv " + export + " --yes", MASTER);
+        assertTrue(exported.output.getLast().equals("Left out of the export, because the vault could not open them"
+                + " (damaged): Damaged: Code."), exported.output.toString());
+        String csv = java.nio.file.Files.readString(export);
+        assertTrue(csv.contains("2468") && csv.contains("Damaged"), csv);
+    }
+
     @Test
     void newNeedsAKindWithoutPassword() {
         assertEquals("hatch new needs --kind note, card, identity or other.", hatch("new Title").errors.getFirst());

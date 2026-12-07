@@ -211,12 +211,17 @@ class ProtectedFieldsApiTest {
     }
 
     @Test
-    void anExportChecksItsReEntryFirstAndExportsTheFlaggedEntries() throws Exception {
-        assertEquals(204, send("DELETE", "/api/entries/" + damaged, null, null).statusCode()); // not part of this test
+    void anExportOpensTheFlaggedEntriesAndLeavesOutOnlyADamagedValue() throws Exception {
         HttpResponse<String> export = send("POST", "/api/export/csv", "application/octet-stream",
                 SecretFrameTest.frame(new byte[]{1}, new byte[0], MASTER.getBytes(UTF_8)));
         assertEquals(200, export.statusCode(), export.body());
         assertTrue(export.body().contains("4111111111114242"), "the export's re-entry opens them");
+        // the damaged TOTP value that is no text is left out and named; everything else is exported
+        String skipped = export.headers().firstValue("X-Export-Skipped").orElseThrow();
+        assertEquals(List.of("Damaged: Bytes"), List.of(JSON.readValue(java.net.URLDecoder.decode(skipped, UTF_8),
+                String[].class)));
+        assertTrue(export.body().contains("digits=10"), "the other values of the damaged entry");
+        assertEquals("4", export.headers().firstValue("X-Export-Entries").orElseThrow());
     }
 
     @Test

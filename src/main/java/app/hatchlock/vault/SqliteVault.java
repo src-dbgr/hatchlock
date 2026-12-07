@@ -2641,9 +2641,10 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             requireReprompt(entry, "its password and hidden values are exported");
         }
         List<Password> opened = new ArrayList<>();
+        List<String> skipped = new ArrayList<>();
         boolean done = false;
         try {
-            Password notes = moved == null ? null : openText(id, moved.secret());
+            Password notes = moved == null ? null : openForExport(id, moved.secret(), MOVED_NOTES_LABEL, skipped);
             if (notes != null) {
                 opened.add(notes);
             }
@@ -2657,17 +2658,23 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                     values.add(new Password(field.value().toCharArray()));
                 }
                 if (field.secret() != null) {
-                    values.add(openText(id, field.secret()));
+                    Password value = openForExport(id, field.secret(), field.label(), skipped);
+                    if (value != null) {
+                        values.add(value);
+                    }
                 }
                 if (field.secrets() != null) { // a field of a later kind
                     for (UUID secret : field.secrets()) {
-                        values.add(openText(id, secret));
+                        Password value = openForExport(id, secret, field.label(), skipped);
+                        if (value != null) {
+                            values.add(value);
+                        }
                     }
                 }
                 opened.addAll(values);
                 values.forEach(value -> fields.add(new EntryExport.Field(field.label(), field.kind(), value)));
             }
-            EntryExport export = new EntryExport(v2.kind(), entry.hasPassword(), notes, fields);
+            EntryExport export = new EntryExport(v2.kind(), entry.hasPassword(), notes, fields, skipped);
             done = true;
             return export;
         } finally {
@@ -2699,6 +2706,19 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             }
         }
         return null;
+    }
+
+    /**
+     * A secret record as text for an export; null, with {@code label} added to {@code skipped}, if it cannot be
+     * opened (missing, its tag fails, not UTF-8): one damaged value never fails the whole export.
+     */
+    private Password openForExport(UUID entryId, UUID secretId, String label, List<String> skipped) {
+        try {
+            return openText(entryId, secretId);
+        } catch (VaultCorruptedException e) {
+            skipped.add(label);
+            return null;
+        }
     }
 
     /** The label of the hidden field into which the update to format 7 moves notes (section 20, step 3). */

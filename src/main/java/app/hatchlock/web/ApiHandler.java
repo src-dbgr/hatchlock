@@ -1220,6 +1220,7 @@ final class ApiHandler implements HttpHandler {
         requireUnlocked();
         byte[] file;
         int count;
+        List<String> skipped = new ArrayList<>();
         int last = ReEntryFields.MASTER_FIELDS;
         try (SecretFrame frame = readFrame(exchange, last + 1);
              ReEntryFields reEntry = ReEntryFields.read(frame, 0, preloadedKeyFile)) {
@@ -1231,7 +1232,7 @@ final class ApiHandler implements HttpHandler {
                 vault.verifyReEntry(reEntry.reEntry());
                 List<Entry> entries = vault.entries();
                 count = entries.size();
-                byte[] csv = CsvExport.build(vault, entries);
+                byte[] csv = CsvExport.build(vault, entries, skipped);
                 try {
                     file = AgeFile.encrypt(csv, passphrase, exportLogN, random);
                 } finally {
@@ -1239,7 +1240,7 @@ final class ApiHandler implements HttpHandler {
                 }
             }
         }
-        sendExport(exchange, "application/octet-stream", ".csv.age", count, file);
+        sendExport(exchange, "application/octet-stream", ".csv.age", count, skipped, file);
     }
 
     /**
@@ -1250,14 +1251,15 @@ final class ApiHandler implements HttpHandler {
         requireUnlocked();
         byte[] csv;
         int count;
+        List<String> skipped = new ArrayList<>();
         try (SecretFrame frame = readFrame(exchange, ReEntryFields.MASTER_FIELDS);
              ReEntryFields reEntry = ReEntryFields.read(frame, 0, preloadedKeyFile)) {
             vault.verifyReEntry(reEntry.reEntry());
             List<Entry> entries = vault.entries();
             count = entries.size();
-            csv = CsvExport.build(vault, entries);
+            csv = CsvExport.build(vault, entries, skipped);
         }
-        sendExport(exchange, "text/csv; charset=utf-8", ".csv", count, csv); // wiped after sending
+        sendExport(exchange, "text/csv; charset=utf-8", ".csv", count, skipped, csv); // wiped after sending
     }
 
     /**
@@ -1278,11 +1280,19 @@ final class ApiHandler implements HttpHandler {
     record RepromptDto(String openUntil) {
     }
 
-    private void sendExport(HttpExchange exchange, String contentType, String extension, int count, byte[] body)
-            throws IOException {
+    /**
+     * Sends an export. Values that could not be opened (damaged secret records) were left out: {@code
+     * X-Export-Skipped} lists them as a JSON array of {@code "<title>: <label>"}, percent-encoded as UTF-8
+     * (decodeURIComponent, then JSON.parse); absent if none.
+     */
+    private void sendExport(HttpExchange exchange, String contentType, String extension, int count, List<String> skipped,
+                            byte[] body) throws IOException {
         exchange.getResponseHeaders().set("Content-Disposition", "attachment; filename=\"hatchlock-"
                 + currentVaultName() + "-" + LocalDate.now() + extension + "\"");
         exchange.getResponseHeaders().set("X-Export-Entries", Integer.toString(count));
+        if (!skipped.isEmpty()) {
+            exchange.getResponseHeaders().set("X-Export-Skipped", percentEncoded(Http.JSON.writeValueAsString(skipped)));
+        }
         Http.send(exchange, 200, contentType, body);
     }
 
@@ -1437,6 +1447,21 @@ final class ApiHandler implements HttpHandler {
         byte[] content = vault.attachment(id, attachmentId);
         exchange.getResponseHeaders().set("Content-Disposition", contentDisposition(info.suggestedFileName()));
         Http.send(exchange, 200, "application/octet-stream", content);
+    }
+
+    /** Every byte of the UTF-8 but A-Z, a-z, 0-9 and {@code -._~} as {@code %XX}: safe in a header, decodeURIComponent reads it. */
+    static String percentEncoded(String text) {
+        StringBuilder encoded = new StringBuilder(text.length() * 3);
+        for (byte b : text.getBytes(java.nio.charset.StandardCharsets.UTF_8)) {
+            int c = b & 0xff;
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || "-._~".indexOf(c) >= 0) {
+                encoded.append((char) c);
+            } else {
+                encoded.append('%').append(Character.toUpperCase(Character.forDigit(c >> 4, 16)))
+                        .append(Character.toUpperCase(Character.forDigit(c & 0xf, 16)));
+            }
+        }
+        return encoded.toString();
     }
 
     /**

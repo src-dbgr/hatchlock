@@ -238,4 +238,6 @@ export interface CsvImportResult {
 export interface ExportFile {
   bytes: Uint8Array<ArrayBuffer>;
   entries: number;
+  /** Values left out because they could not be opened (damaged), as "<title>: <label>"; empty if none. */
+  skipped: string[];
 }
