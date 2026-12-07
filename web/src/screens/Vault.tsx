@@ -236,8 +236,8 @@ export function Vault({ notice = null }: { notice?: ReactNode }) {
                 <div className="vault-head-actions">
                   {ro.reason}
                   {info.format >= 7 ? (
-                    <button ref={trashButtonRef} type="button" className="button button-ghost" onClick={() => setShowTrash(true)}>
-                      <TrashIcon /> Trash
+                    <button ref={trashButtonRef} type="button" className="button button-ghost trash-button" title="Trash" onClick={() => setShowTrash(true)}>
+                      <TrashIcon /> <span className="trash-label">Trash</span>
                     </button>
                   ) : null}
                   <MenuButton

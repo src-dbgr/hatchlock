@@ -74,7 +74,9 @@ export function OneTimeCode({ entryId, fieldId, label, title, confirm = direct }
   );
 
   useEffect(() => {
-    void load(direct);
+    // Started from a timer that the cleanup cancels: a mount that is undone at once (StrictMode)
+    // sends no request.
+    next.current = window.setTimeout(() => void load(direct), 0);
     const onVisibility = () => {
       if (tabHidden()) {
         stop();

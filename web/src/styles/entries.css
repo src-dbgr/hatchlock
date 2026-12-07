@@ -319,3 +319,28 @@ span.tag {
 .expires-input .field {
   width: 100%;
 }
+
+@media (max-width: 480px) {
+  .vault-head-actions {
+    flex-wrap: wrap;
+  }
+
+  .vault-head-actions .trash-button {
+    flex: none;
+    padding: 0 10px;
+  }
+
+  /* visually hidden, still the accessible name */
+  .trash-button .trash-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .entry-footer-actions .button {
+    flex: 1 1 auto;
+  }
+}
