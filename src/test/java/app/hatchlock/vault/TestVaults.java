@@ -43,6 +43,17 @@ public final class TestVaults {
     }
 
     /**
+     * Writes an entry as a later version would (any kind, fields of later kinds, {@code ext} and {@code crit}) with
+     * its secret records, for tests outside this package; {@code fields} is the JSON array of its fields.
+     */
+    public static java.util.UUID insertRawEntry(SqliteVault vault, String kind, String title, String fields,
+                                                java.util.Map<java.util.UUID, byte[]> secrets) {
+        return vault.insertRawEntryForTest(Format7VaultTest.entryJson(kind, title, null, ",\"ext\":{},\"crit\":[]")
+                .replace("\"fields\":[]", "\"fields\":" + fields).getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                secrets);
+    }
+
+    /**
      * The code with one character at {@code position} of its text replaced so that the reader
      * names the group of the typo. Not every single substitution can be located: if another
      * single substitution in another group also passes the checksum, the reader names no group

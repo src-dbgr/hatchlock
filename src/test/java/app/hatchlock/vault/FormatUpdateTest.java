@@ -138,7 +138,7 @@ class FormatUpdateTest {
             return List.of();
         }
         try (Stream<Path> files = Files.list(folder)) {
-            return files.filter(f -> f.getFileName().toString().contains("-before-format-6-")).sorted().toList();
+            return files.filter(f -> f.getFileName().toString().contains("-before-format-7-")).sorted().toList();
         }
     }
 
@@ -163,13 +163,13 @@ class FormatUpdateTest {
             try (Secret master = master()) {
                 vault.unlockVault(master);
             }
-            assertEquals(6, vault.format());
+            assertEquals(7, vault.format());
             assertTrue(vault.readOnly().isEmpty());
             assertEquals(expected, passwords(vault), "no password changes");
             FormatUpdate update = vault.formatUpdate().orElseThrow();
             assertEquals(5, update.fromFormat());
             assertEquals(dir.resolve("backups"), update.backup().getParent());
-            assertTrue(update.backup().getFileName().toString().matches("vault-before-format-6-g7-[0-9a-f]{8}\\.db"),
+            assertTrue(update.backup().getFileName().toString().matches("vault-before-format-7-g7-[0-9a-f]{8}\\.db"),
                     update.backup().toString());
             assertEquals(5, NewerFormats.format(update.backup()));
             assertArrayEquals(manifestBefore, column(update.backup(), "SELECT manifest_record FROM vault"),
@@ -180,7 +180,11 @@ class FormatUpdateTest {
             VaultState state = vault.stateForTest();
             assertEquals(java.util.Optional.of(5), state.migratedFrom());
             assertTrue(state.recoveryCodeRequiredSince().isPresent(), "the recovery code is due from the update on");
-            assertEquals(update.backup().toString(), state.preUpdateBackups().getFirst().file());
+            assertEquals(List.of(update.backup().toString()), state.preUpdateBackups().stream().map(VaultState.Backup::file)
+                    .toList(), "the backup of the format 5 file is the one of the whole update");
+            assertEquals(List.of(6), state.formatUpdates().stream().map(VaultState.FormatChange::from).toList(),
+                    "the step 6 to 7 is recorded; formatUpdates counts from format 6 on");
+            assertEquals(List.of(7), state.formatUpdates().stream().map(VaultState.FormatChange::to).toList());
             assertEquals(List.of(SlotKind.MASTER.code()), vault.slotsForTest().stream().map(Slot::kind).toList());
             vault.add(new EntryDraft("new.example", "", "", ""), PasswordPolicy.DEFAULT); // writable
         }
@@ -196,7 +200,7 @@ class FormatUpdateTest {
             assertEquals(List.of("id", "token_salt", "kdf_memory_kib", "kdf_iterations", "kdf_parallelism", "keyring_record",
                     "state_record", "manifest_record", "created"), names, "kek_salt, wrapped_dk, key_file_id dropped");
         }
-        new VaultRepository(file()).requireIntact(6);
+        new VaultRepository(file()).requireIntact(7);
         try (SqliteVault reopened = open(file(), false); Secret master = master()) {
             reopened.unlockVault(master);
             assertTrue(reopened.formatUpdate().isEmpty(), "told once");
@@ -214,7 +218,7 @@ class FormatUpdateTest {
             try (SqliteVault vault = open(file(), true); Secret master = master()) {
                 assertThrows(KeyFileRequiredException.class, () -> vault.unlockVault(master, null));
                 vault.unlockVault(master, keyFile);
-                assertEquals(6, vault.format());
+                assertEquals(7, vault.format());
                 assertTrue(vault.requiresKeyFile());
                 assertEquals(expected, passwords(vault));
             }
@@ -334,7 +338,7 @@ class FormatUpdateTest {
             }
             assertEquals(VaultService.State.UNLOCKED, vault.state(), "a typo changes nothing");
             vault.updateFormat(master, null, chosen);
-            assertEquals(6, vault.format());
+            assertEquals(7, vault.format());
             assertTrue(vault.readOnly().isEmpty());
             assertEquals(chosen, vault.formatUpdate().orElseThrow().backup().getParent());
             assertArrayEquals(manifestBefore, column(vault.formatUpdate().orElseThrow().backup(),
@@ -366,7 +370,7 @@ class FormatUpdateTest {
         PreUpdateBackup.afterCopyForTest = null;
         try (SqliteVault vault = open(file(), true); Secret master = master()) {
             vault.unlockVault(master);
-            assertEquals(6, vault.format(), "the next unlock updates it");
+            assertEquals(7, vault.format(), "the next unlock updates it");
         }
     }
 
@@ -412,9 +416,9 @@ class FormatUpdateTest {
     }
 
     @ParameterizedTest
-    @ValueSource(ints = {5, 6})
+    @ValueSource(ints = {5, 6, 7})
     void aCrashInsideATransactionLeavesAValidOlderFileThatTheNextUnlockUpdates(int failing) throws Exception {
-        // format 4: two transactions (re-key to 5, then 5 to 6); a crash in either leaves a valid file
+        // format 4: three transactions (re-key to 5, then 5 to 6, then 6 to 7); a crash in any leaves a valid file
         Map<UUID, List<String>> expected = format5(file(), null);
         try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + file());
              Statement statement = connection.createStatement()) {
@@ -430,15 +434,15 @@ class FormatUpdateTest {
             assertEquals(ReadOnly.Reason.UPDATE_FAILED, vault.readOnly().orElseThrow().reason());
             assertEquals(expected, passwords(vault));
         }
-        assertEquals(failing == 5 ? 4 : 5, NewerFormats.format(file()));
-        new VaultRepository(file()).requireIntact(failing == 5 ? 4 : 5);
+        assertEquals(failing == 5 ? 4 : failing - 1, NewerFormats.format(file()));
+        new VaultRepository(file()).requireIntact(failing == 5 ? 4 : failing - 1);
         assertFalse(Files.exists(dir.resolve("vault.db-journal")), "rolled back");
         try (SqliteVault vault = open(file(), true); Secret master = master()) {
             vault.unlockVault(master);
-            assertEquals(6, vault.format());
+            assertEquals(7, vault.format());
             assertEquals(expected, passwords(vault));
         }
-        // one backup before both transactions; after a crash in the second, the retry backs up the format 5 file it left
+        // one backup before all transactions; after a crash in a later one, the retry backs up the file it left
         assertEquals(failing == 5 ? 1 : 2, backups(dir.resolve("backups")).size());
     }
 
@@ -459,7 +463,7 @@ class FormatUpdateTest {
         assertTrue(VaultDirectory.isHotJournal(dir.resolve("vault.db-journal")), "the test needs a hot journal");
         try (SqliteVault vault = open(file(), true); Secret master = master()) {
             vault.unlockVault(master);
-            assertEquals(6, vault.format());
+            assertEquals(7, vault.format());
             assertEquals(expected, passwords(vault));
             Path backup = vault.formatUpdate().orElseThrow().backup();
             new VaultRepository(backup).requireIntact(5);
@@ -510,7 +514,8 @@ class FormatUpdateTest {
         }
         try (SqliteVault vault = new SqliteVault(file(), kdf, RANDOM); Secret master = master()) {
             vault.unlockVault(master);
-            assertEquals("{\"list\":[1,2.5,\"x\"]}", vault.stateForTest().get("zFuture").toString());
+            assertEquals("{\"list\":[1,2.5,\"x\"]}", new String(vault.stateForTest().get("zFuture").canonical(),
+                    java.nio.charset.StandardCharsets.UTF_8));
             assertEquals(Instant.parse("2027-01-01T00:00:00Z"), vault.stateForTest().recoveryCodeRequiredSince().orElseThrow());
         }
     }

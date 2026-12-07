@@ -62,7 +62,8 @@ class EntryDraftTest {
         StoredEntry stored = new StoredEntry(new Entry(id, old, null, List.of(), now, now), UUID.randomUUID(), List.of());
         byte[] json = EntryCodec.encode(stored);
         assertEquals(old, EntryCodec.decode(id, json).entry().draft());
-        assertThrows(IllegalArgumentException.class, () -> new EntryDraft(old.site(), old.url(), old.username(), old.notes()),
-                "new drafts must fit");
+        // a draft is not refused for its size: the vault decides with the byte limit of format 7 (9.9)
+        assertEquals(old, new EntryDraft(old.site(), old.url(), old.username(), old.notes()));
+        assertThrows(IllegalArgumentException.class, () -> new EntryDraft("ab", "", "", "lone \uD800 surrogate"));
     }
 }

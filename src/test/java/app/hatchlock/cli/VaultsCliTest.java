@@ -249,7 +249,7 @@ class VaultsCliTest {
 
     @Test
     void restoreRefusesAVaultOfANewerFormatWithItsExitCode() throws Exception {
-        Path newer = app.hatchlock.vault.NewerFormats.copy(7, dir.resolve("elsewhere").resolve("new.db"));
+        Path newer = app.hatchlock.vault.NewerFormats.copy(8, dir.resolve("elsewhere").resolve("new.db"));
         ScriptedTerminal terminal = new ScriptedTerminal();
         assertEquals(VaultCli.TOO_NEW, new VaultsCli(terminal, new VaultDirectory(dir), false)
                 .run(Arguments.parse(new String[]{"vaults", "restore", newer.toString(), "new"})));

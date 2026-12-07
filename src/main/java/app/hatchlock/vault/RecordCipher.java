@@ -62,7 +62,7 @@ final class RecordCipher {
     static final byte[] RECORD_LABEL = "seed-perm-pw-mgr/v1/vault/record\0".getBytes(US_ASCII);
     static final byte[] KEYSTREAM_LABEL = "seed-perm-pw-mgr/v1/vault/keystream".getBytes(US_ASCII);
 
-    private static final int OVERHEAD = 1 + NONCE_LENGTH + TAG_LENGTH;
+    static final int OVERHEAD = 1 + NONCE_LENGTH + TAG_LENGTH;
 
     private RecordCipher() {
     }
@@ -84,17 +84,32 @@ final class RecordCipher {
         return seal(key, aad, plaintext, nonce);
     }
 
+    /**
+     * Seals {@code length} bytes of {@code plaintext} from {@code offset} (a chunk of an attachment) without
+     * copying them first.
+     */
+    static byte[] seal(Secret key, byte[] aad, byte[] plaintext, int offset, int length, SecureRandom random) {
+        byte[] nonce = new byte[NONCE_LENGTH];
+        random.nextBytes(nonce);
+        return seal(key, aad, plaintext, offset, length, nonce);
+    }
+
     /** Sealing with a given nonce, only for tests. */
     static byte[] seal(Secret key, byte[] aad, byte[] plaintext, byte[] nonce) {
+        return seal(key, aad, plaintext, 0, plaintext.length, nonce);
+    }
+
+    private static byte[] seal(Secret key, byte[] aad, byte[] plaintext, int offset, int length, byte[] nonce) {
         checkAad(aad);
-        if (plaintext.length > MAX_PLAINTEXT_LENGTH) {
-            throw new IllegalArgumentException("Record too large: " + plaintext.length + " bytes, at most "
+        java.util.Objects.checkFromIndexSize(offset, length, plaintext.length);
+        if (length > MAX_PLAINTEXT_LENGTH) {
+            throw new IllegalArgumentException("Record too large: " + length + " bytes, at most "
                     + MAX_PLAINTEXT_LENGTH + " allowed");
         }
         if (nonce.length != NONCE_LENGTH) {
             throw new IllegalArgumentException("Nonce must have " + NONCE_LENGTH + " bytes");
         }
-        byte[] record = new byte[OVERHEAD + plaintext.length];
+        byte[] record = new byte[OVERHEAD + length];
         record[0] = VERSION;
         System.arraycopy(nonce, 0, record, 1, NONCE_LENGTH);
         int ciphertextOffset = 1 + NONCE_LENGTH;
@@ -104,13 +119,13 @@ final class RecordCipher {
         try {
             deriveSubkeys(key, nonce, encKey, macKey);
             try (Hkdf.ExpandStream keystream = Hkdf.sha512().expandStream(encKey, KEYSTREAM_LABEL)) {
-                for (int i = 0; i < plaintext.length; i++) {
-                    record[ciphertextOffset + i] = (byte) (plaintext[i] ^ keystream.nextByte());
+                for (int i = 0; i < length; i++) {
+                    record[ciphertextOffset + i] = (byte) (plaintext[offset + i] ^ keystream.nextByte());
                 }
             }
             try (Hmac hmac = new Hmac(new SHA512Digest(), macKey)) {
-                byte[] tag = tag(hmac, aad, nonce, record, ciphertextOffset, plaintext.length);
-                System.arraycopy(tag, 0, record, ciphertextOffset + plaintext.length, TAG_LENGTH);
+                byte[] tag = tag(hmac, aad, nonce, record, ciphertextOffset, length);
+                System.arraycopy(tag, 0, record, ciphertextOffset + length, TAG_LENGTH);
             }
             return record;
         } finally {
@@ -127,6 +142,28 @@ final class RecordCipher {
      *                                {@code key} and {@code aad}
      */
     static byte[] open(Secret key, byte[] aad, byte[] record) throws InvalidRecordException {
+        return open(key, aad, record, null, 0);
+    }
+
+    /**
+     * Verifies a record and decrypts it into {@code target} from {@code targetOffset} (a chunk of an
+     * attachment) instead of a new array; the tag is checked before anything is written there.
+     *
+     * @return the number of plaintext bytes written
+     * @throws InvalidRecordException if the record is malformed, does not verify, or does not fit in {@code target}
+     */
+    static int openInto(Secret key, byte[] aad, byte[] record, byte[] target, int targetOffset)
+            throws InvalidRecordException {
+        java.util.Objects.requireNonNull(target, "target");
+        if (record == null || record.length < OVERHEAD || record.length - OVERHEAD > target.length - targetOffset) {
+            throw new InvalidRecordException("Record does not fit");
+        }
+        open(key, aad, record, target, targetOffset);
+        return record.length - OVERHEAD;
+    }
+
+    private static byte[] open(Secret key, byte[] aad, byte[] record, byte[] target, int targetOffset)
+            throws InvalidRecordException {
         checkAad(aad);
         if (record == null || record.length < OVERHEAD) {
             throw new InvalidRecordException("Record is truncated");
@@ -153,10 +190,11 @@ final class RecordCipher {
             if (!MessageDigest.isEqual(expectedTag, storedTag)) {
                 throw new InvalidRecordException("Record authentication failed");
             }
-            byte[] plaintext = new byte[ciphertextLength];
+            byte[] plaintext = target != null ? target : new byte[ciphertextLength];
+            int plaintextOffset = target != null ? targetOffset : 0;
             try (Hkdf.ExpandStream keystream = Hkdf.sha512().expandStream(encKey, KEYSTREAM_LABEL)) {
                 for (int i = 0; i < ciphertextLength; i++) {
-                    plaintext[i] = (byte) (record[ciphertextOffset + i] ^ keystream.nextByte());
+                    plaintext[plaintextOffset + i] = (byte) (record[ciphertextOffset + i] ^ keystream.nextByte());
                 }
             }
             return plaintext;

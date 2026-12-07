@@ -1,4 +1,10 @@
 import type {
+  Attachment,
+  EntryContent,
+  EntryDetails,
+  FieldSpec,
+  NewKindEntry,
+  OneTimeCode,
   CsvImportResult,
   CsvPreview,
   DuplicateMode,
@@ -232,7 +238,18 @@ async function sendSecret(method: string, path: string, bytes: Uint8Array<ArrayB
 async function exportFile(res: Response): Promise<ExportFile> {
   const bytes = new Uint8Array(await res.arrayBuffer());
   const entries = Number(res.headers.get("X-Export-Entries") ?? "0");
-  return { bytes, entries: Number.isFinite(entries) ? entries : 0 };
+  return { bytes, entries: Number.isFinite(entries) ? entries : 0, skipped: skippedValues(res.headers.get("X-Export-Skipped")) };
+}
+
+/** X-Export-Skipped: a percent-encoded JSON array of strings (docs/API.md, "Export"); anything else counts as none. */
+export function skippedValues(header: string | null): string[] {
+  if (!header) return [];
+  try {
+    const parsed: unknown = JSON.parse(decodeURIComponent(header));
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string") : [];
+  } catch {
+    return [];
+  }
 }
 
 /** Sends the unlock frame (docs/API.md "Unlock body"). The caller zeroes `keyFile`. */
@@ -453,6 +470,15 @@ export const api = {
   },
 
   /**
+   * The notes the update to format 7 moved into a hidden field (entry.movedNotes), fetched only when
+   * the user asks to see them; like a password, they are never part of the entry list.
+   */
+  movedNotes: async (id: string): Promise<string> => {
+    const res = await request("POST", `${entryPath(id)}/notes`);
+    return res.text();
+  },
+
+  /**
    * Fetches a password. `history` = index of a previous password (0 = most recent).
    * The caller must not keep the result longer than needed.
    */
@@ -479,4 +505,73 @@ export const api = {
 
   policyStrength: async (policy: Policy): Promise<PolicyStrength> =>
     json<PolicyStrength>(await request("POST", "/api/policy", { kind: "json", value: policy })),
+
+  // ---- vault format 7: kinds, fields, codes, re-prompt, attachments, trash ----
+
+  entryDetails: async (id: string): Promise<EntryDetails> => json<EntryDetails>(await request("GET", entryPath(id))),
+
+  /** A note, card, identity or other entry. Secret frame: the JSON, then the value of each hidden or TOTP field in order. */
+  createKindEntry: async (entry: NewKindEntry): Promise<EntryDetails> => {
+    const { fields, ...content } = entry;
+    const body = { ...content, fields: fields.map((f) => f.spec) };
+    const secrets = fields.filter((f) => f.spec.kind === "hidden" || f.spec.kind === "totp").map((f) => f.secret ?? "");
+    return json<EntryDetails>(await sendSecret("POST", "/api/entries/kinds", buildSecretFrame([jsonBytes(body), ...secrets])));
+  },
+
+  /** Kind, title, username (logins), websites, notes, tags, favourite, expiry and re-prompt; fields and passwords stay. */
+  editContent: async (id: string, content: EntryContent): Promise<EntryDetails> =>
+    json<EntryDetails>(await request("PUT", `${entryPath(id)}/content`, { kind: "json", value: content })),
+
+  /** Secret frame: the field as JSON, then the hidden or TOTP value ("" for text and date). */
+  addField: async (id: string, spec: FieldSpec, secret: string): Promise<EntryDetails> =>
+    json<EntryDetails>(await sendSecret("POST", `${entryPath(id)}/fields`, buildSecretFrame([jsonBytes(spec), secret]))),
+
+  /** As addField; an empty secret keeps the current hidden or TOTP value (same kind only). */
+  updateField: async (id: string, fieldId: string, spec: FieldSpec, secret: string): Promise<EntryDetails> =>
+    json<EntryDetails>(await sendSecret("PUT", `${entryPath(id)}/fields/${encodeURIComponent(fieldId)}`, buildSecretFrame([jsonBytes(spec), secret]))),
+
+  reorderFields: async (id: string, order: string[]): Promise<EntryDetails> =>
+    json<EntryDetails>(await request("PUT", `${entryPath(id)}/fields`, { kind: "json", value: { order } })),
+
+  removeField: async (id: string, fieldId: string): Promise<EntryDetails> =>
+    json<EntryDetails>(await request("DELETE", `${entryPath(id)}/fields/${encodeURIComponent(fieldId)}`)),
+
+  /** A hidden value, or the otpauth:// URI of a TOTP field: only on an explicit click; drop it right after use. */
+  fieldValue: async (id: string, fieldId: string): Promise<string> =>
+    (await request("POST", `${entryPath(id)}/fields/${encodeURIComponent(fieldId)}/value`)).text(),
+
+  /** The current one-time code; does not count as activity (ask at most once per period while it is shown). */
+  oneTimeCode: async (id: string, fieldId: string): Promise<OneTimeCode> =>
+    json<OneTimeCode>(await request("GET", `${entryPath(id)}/fields/${encodeURIComponent(fieldId)}/code`)),
+
+  /** A re-entry opens the entries with re-prompt for two minutes. */
+  openReprompt: async (reEntry: ReEntry): Promise<void> => {
+    await sendSecret("POST", "/api/reprompt", buildSecretFrame(reEntryFields(reEntry)));
+  },
+
+  attachments: async (id: string): Promise<Attachment[]> => json<Attachment[]>(await request("GET", `${entryPath(id)}/attachments`)),
+
+  /** Secret frame: the file name, the content. `content` is NOT zeroed here; the caller wipes it. */
+  uploadAttachment: async (id: string, name: string, content: Uint8Array): Promise<Attachment> =>
+    json<Attachment>(await sendSecret("POST", `${entryPath(id)}/attachments`, buildSecretFrame([name, content]))),
+
+  /** The content as bytes; the caller saves it (download.ts) and zeroes it. */
+  downloadAttachment: async (id: string, attachmentId: string): Promise<Uint8Array<ArrayBuffer>> =>
+    new Uint8Array(await (await request("POST", `${entryPath(id)}/attachments/${encodeURIComponent(attachmentId)}/content`)).arrayBuffer()),
+
+  deleteAttachment: async (id: string, attachmentId: string): Promise<void> => {
+    await request("DELETE", `${entryPath(id)}/attachments/${encodeURIComponent(attachmentId)}`);
+  },
+
+  /** Moves an entry to the trash (restorable for 30 days). */
+  trashEntry: async (id: string): Promise<Entry> => json<Entry>(await request("POST", `${entryPath(id)}/trash`)),
+
+  restoreEntry: async (id: string): Promise<Entry> => json<Entry>(await request("POST", `${entryPath(id)}/restore`)),
+
+  listTrash: async (): Promise<Entry[]> => json<Entry[]>(await request("GET", "/api/trash")),
 };
+
+/** 400 RE_ENTRY_REQUIRED: the entry asks for the master passphrase first (POST /api/reprompt, then repeat). */
+export function needsReprompt(err: unknown): err is ApiError {
+  return err instanceof ApiError && err.reason === "RE_ENTRY_REQUIRED";
+}

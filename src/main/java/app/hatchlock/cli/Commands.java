@@ -72,6 +72,59 @@ public final class Commands {
                       --copy          copy it to the clipboard instead; cleared after 20 s if it
                                       still holds the password
                       --previous <n>  a previous password, 1 = the most recent one"""),
+            vaultCommand("notes", SEARCH, Set.of(), """
+                    hatch notes <search>
+                      Shows the notes of an entry, also those that the update to format 7 moved
+                      into a hidden field because the entry was too large."""),
+            vaultCommand("fields", SEARCH, Set.of("--show"), """
+                    hatch fields <search> [--show]
+                      Shows the fields of an entry, numbered. Hidden values stay closed (••••, with the
+                      last four digits of a card number); one-time codes are not computed.
+                      --show   open them: hidden values in plain text, one-time codes as the current code"""),
+            vaultCommand("field", new Needs("add, set or rm and a search term", 2),
+                    Set.of("--field", "--label", "--kind", "--role", "--value", "--yes"), """
+                    hatch field add <search> --label <label> [--kind text|hidden|totp|date] [--role <role>]
+                                    [--value <text>]
+                    hatch field set <search> --field <label or number> [--label <label>] [--kind <kind>]
+                                    [--role <role>] [--value <text>]
+                    hatch field rm <search> --field <label or number> [--yes]
+                      Adds, changes or removes a field of an entry (see hatch fields for the numbers).
+                      Hidden values and one-time code keys are asked for without echo, never taken
+                      from the command line. A one-time code is an otpauth://totp/ URI or its key.
+                      set asks for a new value unless only --label or --role is given.
+                      --kind   text (default), hidden, totp (one-time code) or date (YYYY-MM-DD or YYYY-MM)
+                      --role   a built-in field, e.g. card.number, card.cvv, card.expiry, id.email
+                      --yes    rm: do not ask for confirmation"""),
+            vaultCommand("totp", SEARCH, Set.of("--copy", "--field"), """
+                    hatch totp <search> [--copy] [--field <label or number>]
+                      Shows the current one-time code of an entry and how long it stays valid.
+                      --copy    copy it to the clipboard instead; cleared after 20 s if it still holds it
+                      --field   which one, if the entry has several"""),
+            vaultCommand("reprompt", new Needs("a search term and on or off", 2), Set.of(), """
+                    hatch reprompt <search> on|off
+                      on: the entry asks for the master passphrase again before its passwords, hidden
+                      values or one-time codes are shown, copied or exported; once opens every such
+                      entry for two minutes. It guards against someone at an unattended session; it is not encryption.
+                      off asks for the master passphrase first."""),
+            vaultCommand("new", Set.of("--kind", "--url", "--notes"), """
+                    hatch new --kind note|card|identity|other <title> [--url <url>] [--notes <text>]
+                      New entry without a password: a note, a payment card, an identity or anything
+                      else. Add its fields with hatch field add (logins: hatch add)."""),
+            vaultCommand("attach", new Needs("a search term and a file", 2), Set.of(), """
+                    hatch attach <search> <file>
+                      Adds a file of at most 1 MiB to an entry, under its file name. An entry has at most
+                      10 files, a vault at most 32 MiB of them (the trash included)."""),
+            vaultCommand("attachments", SEARCH, Set.of(), """
+                    hatch attachments <search>
+                      Lists the files attached to an entry, numbered."""),
+            vaultCommand("save", new Needs("a search term, the name of an attachment and a path", 3), Set.of(), """
+                    hatch save <search> <name or number> <path>
+                      Saves an attached file to exactly that path, readable only by you. It never
+                      overwrites a file, and nothing is written if the attachment is damaged."""),
+            vaultCommand("detach", new Needs("a search term and the name of an attachment", 2), Set.of("--yes"), """
+                    hatch detach <search> <name or number> [--yes]
+                      Removes an attached file for good.
+                      --yes   do not ask for confirmation"""),
             vaultCommand("add", Set.of("--user", "--url", "--notes", "--length", "--classes", "--stored", "--show", "--yes"), """
                     hatch add <site> [--user <name>] [--url <url>] [--notes <text>]
                                  [--length <n>] [--classes <luds>] [--show] [--yes]

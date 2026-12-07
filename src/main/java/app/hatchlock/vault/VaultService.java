@@ -159,7 +159,8 @@ public interface VaultService {
      * opens the recovery slot, the vault is verified as on an unlock and enters {@link State#RECOVERING},
      * in which nothing but {@link #finishRecovery} and {@link #lockVault} is possible. Answers the new
      * recovery code that will replace this one. Nothing is written: abandoning the flow leaves the vault
-     * and its recovery code as they were.
+     * and its recovery code as they were. (A vault of an older format is first updated, as by an unlock;
+     * if that update fails, the flow goes on in the older format, so that recovery stays possible.)
      *
      * @param code the code as typed; not modified (the caller wipes it)
      * @throws InvalidRecoveryCodeException if it is not a well-formed code (checked before any key derivation)
@@ -269,13 +270,31 @@ public interface VaultService {
     /**
      * Checks a re-entry for a sensitive operation (an export): the vault re-derives the slot key,
      * opens the slot and compares its data key with the one held, in constant time. Changes
-     * nothing; nothing is kept.
+     * nothing in the file; nothing derived from it is kept. A successful re-entry opens the entries
+     * with the re-prompt flag for {@link #REPROMPT_WINDOW} ({@link #repromptOpenUntil}).
      *
      * @throws WrongMasterException     if it does not open the master slot to this vault's data key
      * @throws KeyFileRequiredException if the vault needs a key file and the re-entry has none
      * @throws WrongKeyFileException    if the key file does not belong to this vault
      */
     void verifyReEntry(ReEntry reEntry) throws WrongMasterException, WrongKeyFileException;
+
+    /**
+     * How long one re-entry opens the entries with the re-prompt flag (concept entry-model-2 4.2): on the
+     * wall clock, ended by any lock, so that copying a card number and its CVV costs one Argon2id run.
+     */
+    java.time.Duration REPROMPT_WINDOW = java.time.Duration.ofMinutes(2);
+
+    /**
+     * Until when a re-entry ({@link #verifyReEntry}) opens the entries with the re-prompt flag; empty if
+     * no re-entry since the unlock, if the window has passed, or while locked. Until then, showing, copying
+     * or exporting a password (current or previous), hidden or TOTP value of such an entry, computing its one-time code, clearing the flag,
+     * turning a hidden field into text and changing the kind throw {@link ReEntryRequiredException}.
+     * Setting the flag needs no re-entry. The flag is a rule of the app, not encryption.
+     */
+    default Optional<java.time.Instant> repromptOpenUntil() {
+        return Optional.empty();
+    }
 
     /**
      * Updates a vault that is open read-only because its update failed, with the backup in a
@@ -290,7 +309,7 @@ public interface VaultService {
     /** Wipes all keys and decrypted data from memory. Idempotent. */
     void lockVault();
 
-    /** All entries, sorted by site (case-insensitive), then username. */
+    /** All entries but those in the trash, sorted by site (case-insensitive), then username. */
     List<Entry> entries();
 
     /** Creates an entry with a newly generated token (vault salt and KDF parameters). */
@@ -377,12 +396,247 @@ public interface VaultService {
      */
     Entry setStoredPassword(UUID id, char[] password);
 
-    /** Deletes the entry with all its stored passwords. */
+    /**
+     * Deletes the entry for good with all its stored passwords, at once (also from the trash: <i>delete
+     * for good</i>, docs/vault-format-7.md 13.2 b).
+     */
     void delete(UUID id);
 
-    /** The current password of an entry: derived from its token or decrypted. The caller closes it. */
+    /**
+     * Moves an entry to the trash (docs/vault-format-7.md 13.1): it keeps everything, but is no longer
+     * listed ({@link #entries()}), searched or offered as a duplicate; an interactive unlock purges it
+     * 30 days later. Until then {@link #restore} brings it back.
+     *
+     * @throws IllegalStateException if the entry is in the trash already, or the vault has no trash
+     */
+    default Entry moveToTrash(UUID id) {
+        throw new IllegalStateException("This vault has no trash");
+    }
+
+    /**
+     * Takes an entry out of the trash.
+     *
+     * @throws IllegalStateException if the entry is not in the trash, or the vault has no trash
+     */
+    default Entry restore(UUID id) {
+        throw new IllegalStateException("This vault has no trash");
+    }
+
+    /** The entries in the trash, ordered like {@link #entries()}. */
+    default List<Entry> trash() {
+        return List.of();
+    }
+
+    /**
+     * The current password of an entry: derived from its token or decrypted. The caller closes it.
+     *
+     * @throws ReEntryRequiredException if the entry has the re-prompt flag and no re-entry opened it
+     */
     Password password(UUID id);
 
-    /** The {@code index}-th previous password (0 = most recent previous). The caller closes it. */
+    /**
+     * The {@code index}-th previous password (0 = most recent previous). The caller closes it.
+     *
+     * @throws ReEntryRequiredException if the entry has the re-prompt flag and no re-entry opened it
+     */
     Password previousPassword(UUID id, int index);
+
+    /**
+     * Whether the update to format 7 moved the notes of this entry into a hidden field "Notes"
+     * (docs/vault-format-7.md, section 20, step 3). Such notes are a secret record: they are not part of
+     * {@link Entry} (the notes there are empty or what was typed since) and are read with
+     * {@link #movedNotes} only when the user opens the entry.
+     */
+    default boolean hasMovedNotes(UUID id) {
+        return false;
+    }
+
+    /**
+     * The notes the update to format 7 moved into a hidden field (see {@link #hasMovedNotes}); empty if none.
+     * The caller closes them.
+     *
+     * @throws ReEntryRequiredException if the entry has the re-prompt flag and no re-entry opened it
+     */
+    default Optional<Password> movedNotes(UUID id) {
+        return Optional.empty();
+    }
+
+    /**
+     * What an export writes of an entry beyond {@link Entry}: its kind, whether it has a password, its moved
+     * notes and its other fields with their values (hidden values opened). The caller closes it.
+     *
+     * @throws ReEntryRequiredException if the entry has the re-prompt flag and a password or hidden values, and no
+     *                                  re-entry opened it (an export checks a re-entry first, which opens it)
+     */
+    default EntryExport exportOf(UUID id) {
+        return EntryExport.login();
+    }
+
+    // ---- entries of format 7: kinds and fields (docs/vault-format-7.md, sections 9 to 11) ----
+
+    /**
+     * Everything a client shows of an entry (also in the trash): kind, websites, fields with their
+     * labels and card number hints, tags, flags; never a password, hidden value or TOTP key.
+     *
+     * @throws java.util.NoSuchElementException if there is no such entry
+     */
+    default EntryDetails details(UUID id) {
+        throw new UnsupportedOperationException("This vault has no entry kinds");
+    }
+
+    /**
+     * Creates an entry of the kind {@code note}, {@code card}, {@code identity} or {@code other}
+     * with its fields, in one transaction (a login is created with its password: {@link #add},
+     * {@link #addStored}). Hidden and TOTP values become secret records; the card number hint is
+     * written if the vault setting allows it.
+     *
+     * @throws IllegalArgumentException if a rule of the format refuses it (the message says which)
+     * @throws VaultReadOnlyException   if the vault is read-only
+     */
+    default EntryDetails createEntry(EntryContent content, List<FieldDraft> fields) {
+        throw new UnsupportedOperationException("This vault has no entry kinds");
+    }
+
+    /**
+     * Changes kind, title, username, websites, notes, tags, favourite, expiry and the re-prompt flag of an
+     * entry; its fields and passwords stay. The kind changes only among note, card, identity and other.
+     *
+     * @throws EntryReadOnlyException   if the entry was written by a newer version (section 12, rule 3)
+     * @throws IllegalStateException    if it is in the trash
+     * @throws ReEntryRequiredException if the change clears the re-prompt flag or changes the kind of an entry
+     *                                  with the flag, and no re-entry opened it ({@link #repromptOpenUntil})
+     */
+    default EntryDetails editEntry(UUID id, EntryContent content) {
+        throw new UnsupportedOperationException("This vault has no entry kinds");
+    }
+
+    /** Adds a field at the end of the entry's fields. A hidden or TOTP value becomes a new secret record. */
+    default EntryDetails addField(UUID id, FieldDraft field) {
+        throw new UnsupportedOperationException("This vault has no fields");
+    }
+
+    /**
+     * Changes a field; its id stays. A new hidden or TOTP value is a new secret record and the old one
+     * is deleted in the same transaction (secrets are immutable, section 10); a null value keeps it.
+     *
+     * @throws java.util.NoSuchElementException if the entry has no such field
+     * @throws ReEntryRequiredException          if a hidden or TOTP field of an entry with the re-prompt flag
+     *                                           becomes text or a date, and no re-entry opened it
+     */
+    default EntryDetails updateField(UUID id, UUID fieldId, FieldDraft field) {
+        throw new UnsupportedOperationException("This vault has no fields");
+    }
+
+    /**
+     * Removes a field and deletes its secret records in the same transaction; also a field of a later kind
+     * (section 12, rule 4), with every secret it names.
+     */
+    default EntryDetails removeField(UUID id, UUID fieldId) {
+        throw new UnsupportedOperationException("This vault has no fields");
+    }
+
+    /**
+     * Puts the fields in the given order.
+     *
+     * @param order every field id of the entry, each once
+     */
+    default EntryDetails reorderFields(UUID id, List<UUID> order) {
+        throw new UnsupportedOperationException("This vault has no fields");
+    }
+
+    /**
+     * The value of a hidden field, or the stored {@code otpauth://totp/} URI of a TOTP field ("show
+     * secret"), opened on request only. The caller closes it.
+     *
+     * @throws IllegalArgumentException if the field is neither hidden nor TOTP
+     * @throws ReEntryRequiredException if the entry has the re-prompt flag and no re-entry opened it
+     *                                  ({@link #repromptOpenUntil})
+     */
+    default Password fieldValue(UUID id, UUID fieldId) {
+        throw new UnsupportedOperationException("This vault has no fields");
+    }
+
+    /** The current code of a TOTP field ({@link #oneTimeCode(UUID, UUID, java.time.Instant)} now). */
+    default app.hatchlock.otp.Totp.Code oneTimeCode(UUID id, UUID fieldId) {
+        return oneTimeCode(id, fieldId, java.time.Instant.now());
+    }
+
+    /**
+     * The code of a TOTP field at {@code at} (RFC 6238, computed here; the key never leaves the vault).
+     *
+     * @throws IllegalStateException    if the stored value breaks the reader rules of 11.1: an error for
+     *                                  this field only, never for the vault
+     * @throws ReEntryRequiredException if the entry has the re-prompt flag and no re-entry opened it
+     */
+    default app.hatchlock.otp.Totp.Code oneTimeCode(UUID id, UUID fieldId, java.time.Instant at) {
+        throw new UnsupportedOperationException("This vault has no fields");
+    }
+
+    /** The vault setting for the card number hint (section 16): on unless turned off. */
+    default boolean cardNumberHint() {
+        return true;
+    }
+
+    /**
+     * Turns the card number hint on or off and rewrites the hint of every card number in the same
+     * transaction; entries for which the change is refused are skipped and named.
+     */
+    default CardNumberHintChange setCardNumberHint(boolean enabled) {
+        throw new UnsupportedOperationException("This vault has no card number hint");
+    }
+
+    // ---- attachments of format 7 (docs/vault-format-7.md, section 14) ----
+
+    /**
+     * The attachments of an entry (also in the trash), in their order: the data of their headers, never
+     * their content.
+     *
+     * @throws java.util.NoSuchElementException if there is no such entry
+     */
+    default List<AttachmentInfo> attachments(UUID id) {
+        return List.of();
+    }
+
+    /**
+     * Adds a file to an entry, in one transaction: a header, the chunks and the reference ({@code rev + 1}).
+     * The name is trimmed; the limits of the format apply: 1 MiB per file, 10 files per entry, 32 MiB per
+     * vault with the trash. The caller keeps and wipes {@code content}.
+     *
+     * @throws IllegalArgumentException if a limit or a rule of the name refuses it (the message says which)
+     * @throws HeapCheck.Refused         if the app has too little memory for the file right now
+     * @throws EntryReadOnlyException    if the entry was written by a newer version (section 12, rule 3)
+     * @throws IllegalStateException     if it is in the trash
+     * @throws VaultReadOnlyException    if the vault is read-only
+     */
+    default AttachmentInfo attach(UUID id, String name, byte[] content) {
+        throw new UnsupportedOperationException("This vault has no attachments");
+    }
+
+    /**
+     * The checks of {@link #attach} that need no content, for a file of at least {@code minSize} bytes: so
+     * that a server can refuse an upload before it reads the body (entry missing, in the trash or read-only,
+     * 10 attachments already, or no room left in the 32 MiB of the vault). The name is checked by {@link #attach}.
+     *
+     * @throws IllegalArgumentException as {@link #attach}
+     */
+    default void checkAttach(UUID id, long minSize) {
+    }
+
+    /**
+     * The content of an attachment, handed out only after every chunk opened with its associated data,
+     * the lengths add up to its size and the SHA-512 matches its digest (14.4). The caller wipes it.
+     *
+     * @throws java.util.NoSuchElementException if the entry has no such attachment
+     * @throws AttachmentDamagedException        if a check fails; nothing is handed out
+     * @throws HeapCheck.Refused                 if the app has too little memory for the file right now
+     * @throws ReEntryRequiredException          if the entry has the re-prompt flag and no re-entry opened it
+     */
+    default byte[] attachment(UUID id, UUID attachmentId) {
+        throw new UnsupportedOperationException("This vault has no attachments");
+    }
+
+    /** Removes an attachment: its header and chunks go in the same transaction as the reference ({@code rev + 1}). */
+    default void detach(UUID id, UUID attachmentId) {
+        throw new UnsupportedOperationException("This vault has no attachments");
+    }
 }

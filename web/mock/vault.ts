@@ -2,6 +2,22 @@ import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { parseCsv } from "./csv.ts";
 import { entropyBits } from "./entropy.ts";
 import { HttpError } from "./errors.ts";
+import {
+  attachmentName,
+  expiresOf,
+  fieldRequestOf,
+  hiddenValue,
+  LIMITS,
+  normaliseTotp,
+  ROLES,
+  string,
+  tagsOf,
+  totpCode,
+  urlsOf,
+  WRITABLE_KINDS,
+  type FieldKind,
+  type FieldRequest,
+} from "./format7.ts";
 
 export { HttpError };
 
@@ -25,6 +41,58 @@ export interface Entry {
   historyCount: number;
   created: string;
   updated: string;
+  movedNotes: boolean;
+  entryKind: string;
+  details: Omit<EntryDetails, "id" | "title" | "username" | "notes" | "created" | "updated">;
+}
+
+/** A field as the API shows it: never a hidden or TOTP value. */
+export interface FieldView {
+  id: string;
+  kind: string;
+  label: string;
+  role: string;
+  value: string | null;
+  hint: string | null;
+  known: boolean;
+}
+
+export interface EntryDetails {
+  id: string;
+  kind: string;
+  title: string;
+  username: string;
+  urls: string[];
+  notes: string;
+  fields: FieldView[];
+  tags: string[];
+  favorite: boolean;
+  expires: string | null;
+  reprompt: boolean;
+  hasPassword: boolean;
+  readOnly: boolean;
+  trashed: string | null;
+  rev: number;
+  created: string;
+  updated: string;
+}
+
+interface StoredField {
+  id: string;
+  kind: FieldKind;
+  label: string;
+  role: string;
+  /** text and date */
+  value: string | null;
+  /** hidden and TOTP (the normalised otpauth URI) */
+  secret: string | null;
+}
+
+interface StoredAttachment {
+  id: string;
+  name: string;
+  created: string;
+  bytes: Buffer;
 }
 
 type Secret = { kind: "GENERATED"; token: string; policy: Policy } | { kind: "STORED"; password: string };
@@ -40,8 +108,24 @@ interface StoredEntry extends Fields {
   id: string;
   created: string;
   updated: string;
-  current: Secret;
+  /** null: an entry without a password (every kind but login) */
+  current: Secret | null;
   history: Secret[]; // most recent first
+  /** notes the update to format 7 moved into a hidden field (read with POST /api/entries/{id}/notes) */
+  movedNotes?: string;
+  // format 7; `site` is the title, `url` the first website
+  kind: string;
+  urls: string[];
+  tags: string[];
+  favorite: boolean;
+  expires: string | null;
+  reprompt: boolean;
+  fields: StoredField[];
+  attachments: StoredAttachment[];
+  trashed: string | null;
+  rev: number;
+  /** written by a newer version (tests): shown, not changed */
+  readOnly?: boolean;
 }
 
 /** Fixed key file for MOCK_KEYFILE=required|preloaded (dev only, not a secret). */
@@ -116,7 +200,7 @@ function tooNewMessage(format: number): string {
 }
 
 /** The vault format this version writes. */
-export const CURRENT_FORMAT = 6;
+export const CURRENT_FORMAT = 7;
 
 export type ReadOnlyReason =
   | "NOT_INTERACTIVE"
@@ -230,7 +314,7 @@ export class MockVault {
   /** Why nothing can be written (GET /api/state "readOnly"); null: writable. */
   readOnly: ReadOnlyState | null = null;
   /** The unlock that updated the format, told until the vault is locked. */
-  formatUpdate: { fromFormat: number; backup: string } | null = null;
+  formatUpdate: { fromFormat: number; backup: string; movedNotes?: string[] } | null = null;
 
   constructor(
     readonly idleLockSeconds: number,
@@ -248,6 +332,9 @@ export class MockVault {
     add("github.com", "https://github.com/login", "octocat", "", { length: 32, classes: "luds" }, 2);
     add("Bank", "https://bank.example", "jane.doe", "Customer number on the card.", { length: 20, classes: "lud" });
     add("router admin", "http://192.168.1.1", "admin", "", { length: 16, classes: "ld" });
+    // an entry whose long notes the update to format 7 moved into a hidden field
+    const router = [...this.entries.values()].find((e) => e.site === "router admin")!;
+    router.movedNotes = "Factory reset: hold the button for 30 s.\nSerial number on the back.";
     add("mail.example.org", "", "jane@example.org", "", { length: 64, classes: "luds" }, 1);
     add("Wi-Fi", "javascript:alert(1)", "", "URL is not http(s), so it is not shown as a link.", {
       length: 24,
@@ -256,7 +343,50 @@ export class MockVault {
     const library = this.createStored({ site: "City library", url: "https://library.example", username: "1234-5678", notes: "PIN only digits." }, "4711");
     this.changePassword(library.id, "0815");
     this.createStored({ site: "netflix.com", url: "https://www.netflix.com/login", username: "jane@example.org", notes: "" }, "Summer2019!");
+    this.seedFormat7();
     this.state = unlocked ? "UNLOCKED" : "LOCKED";
+  }
+
+  /** Entries of format 7: kinds, fields, tags, a favourite, expiry dates, re-prompt and the trash. */
+  private seedFormat7(): void {
+    const github = this.entries.get(this.idOf("github.com"))!;
+    Object.assign(github, { tags: ["work", "dev"], favorite: true, urls: [github.url, "https://gist.github.com"] });
+    github.fields.push({ id: randomUUID(), kind: "totp", label: "One-time code", role: "", value: null, secret: normaliseTotp("JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP") });
+    github.fields.push({ id: randomUUID(), kind: "text", label: "Recovery e-mail", role: "", value: "octo@backup.example", secret: null });
+    this.entries.get(this.idOf("Bank"))!.tags = ["finance"];
+    const today = new Date();
+    const soon = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}`; // this month: expires within 30 days
+    const field = (kind: FieldKind, label: string, role: string, value: string) => ({ kind, label, role, value });
+    const create = (body: Record<string, unknown>, fields: { kind: FieldKind; label: string; role: string; value: string }[]) =>
+      this.createKind(
+        {
+          urls: [],
+          notes: "",
+          tags: [],
+          favorite: false,
+          expires: null,
+          ...body,
+          fields: fields.map((f) => ({ ...f, value: f.kind === "text" || f.kind === "date" ? f.value : null })),
+        },
+        fields.filter((f) => f.kind === "hidden" || f.kind === "totp").map((f) => f.value),
+      );
+    create({ kind: "card", title: "Visa", tags: ["finance"], expires: soon, urls: ["https://bank.example/cards"] }, [
+      field("text", "Holder", "card.holder", "Jane Doe"),
+      field("hidden", "Number", "card.number", "4242 4242 4242 4242"),
+      field("date", "Expiry", "card.expiry", soon),
+      field("hidden", "CVV", "card.cvv", "123"),
+      field("text", "Brand", "card.brand", "Visa"),
+    ]);
+    create({ kind: "identity", title: "Jane Doe", reprompt: true, tags: ["personal"] }, [
+      field("text", "Name", "id.name", "Jane Doe"),
+      field("text", "E-mail", "id.email", "jane@example.org"),
+      field("date", "Birth date", "id.birthdate", "1990-04-01"),
+      field("hidden", "Passport", "id.document", "X1234567"),
+    ]);
+    create({ kind: "note", title: "Wi-Fi guest network", notes: "Network: guest\nAsk at the desk for the password." }, []);
+    create({ kind: "other", title: "Gym locker", expires: "2026-01-31" }, [field("text", "Locker", "", "117"), field("hidden", "Combination", "", "4-19-27")]);
+    const old = create({ kind: "note", title: "Old forum recovery codes", notes: "No longer needed." }, []);
+    this.entries.get(old.id)!.trashed = new Date(Date.now() - 3 * 86_400_000).toISOString();
   }
 
   /** The vault's current recovery code (tests and dev; the server never tells it). */
@@ -398,7 +528,7 @@ export class MockVault {
   }
 
   /** Like an unlock that updated the vault to format 6 (tests and dev); cleared by lock(). */
-  setFormatUpdate(update: { fromFormat: number; backup: string } | null): void {
+  setFormatUpdate(update: { fromFormat: number; backup: string; movedNotes?: string[] } | null): void {
     this.formatUpdate = update;
   }
 
@@ -538,6 +668,7 @@ export class MockVault {
   verifyReEntry(keyFile: string, master: string): void {
     this.requireUnlocked();
     this.checkCredentials(master, keyFile);
+    this.repromptUntil = Date.now() + 120_000; // every successful re-entry opens the re-prompt entries (docs/API.md)
   }
 
   /**
@@ -593,6 +724,7 @@ export class MockVault {
 
   lock(): void {
     if (this.state === "UNLOCKED" || this.state === "RECOVERING") this.state = "LOCKED"; // RECOVERING: abandoned
+    this.repromptUntil = 0;
     this.formatUpdate = null;
     this.pending = null;
     if (this.readOnly?.reason === "RECOVERY_CODE_NOT_SAVED") this.readOnly = null;
@@ -612,18 +744,346 @@ export class MockVault {
   }
 
   private view(e: StoredEntry): Entry {
-    const base = { id: e.id, site: e.site, url: e.url, username: e.username, notes: e.notes, historyCount: e.history.length, created: e.created, updated: e.updated };
+    const base = {
+      id: e.id,
+      site: e.site,
+      url: e.url,
+      username: e.username,
+      notes: e.notes,
+      historyCount: e.history.length,
+      created: e.created,
+      updated: e.updated,
+      movedNotes: e.movedNotes !== undefined,
+      entryKind: e.kind,
+      details: this.listDetails(e),
+    };
     const c = e.current;
-    return c.kind === "GENERATED"
+    return c !== null && c.kind === "GENERATED"
       ? { ...base, kind: "GENERATED", token: c.token, policy: { ...c.policy }, entropyBits: entropyBits(c.policy.length, c.policy.classes) }
       : { ...base, kind: "STORED", token: null, policy: null, entropyBits: null };
   }
 
+  private listDetails(e: StoredEntry): Entry["details"] {
+    const { id: _id, title: _title, username: _username, notes: _notes, created: _created, updated: _updated, ...rest } = this.details(e);
+    return rest;
+  }
+
+  private details(e: StoredEntry): EntryDetails {
+    return {
+      id: e.id,
+      kind: e.kind,
+      title: e.site,
+      username: e.kind === "login" ? e.username : "",
+      urls: [...e.urls],
+      notes: e.notes,
+      fields: e.fields.map((f) => ({
+        id: f.id,
+        kind: f.kind,
+        label: f.label,
+        role: f.role,
+        value: f.kind === "text" || f.kind === "date" ? f.value : null,
+        hint: f.kind !== "hidden" ? null : f.role === "card.number" && this.cardNumberHint ? (f.secret ?? "").replace(/\D/g, "").slice(-4) : "",
+        known: true,
+      })),
+      tags: [...e.tags],
+      favorite: e.favorite,
+      expires: e.expires,
+      reprompt: e.reprompt,
+      hasPassword: e.current !== null,
+      readOnly: e.readOnly === true,
+      trashed: e.trashed,
+      rev: e.rev,
+      created: e.created,
+      updated: e.updated,
+    };
+  }
+
+  private sorted(list: StoredEntry[]): Entry[] {
+    return list.map((e) => this.view(e)).sort((a, b) => a.site.localeCompare(b.site) || a.username.localeCompare(b.username));
+  }
+
   list(): Entry[] {
     this.requireUnlocked();
-    return [...this.entries.values()]
-      .map((e) => this.view(e))
-      .sort((a, b) => a.site.localeCompare(b.site) || a.username.localeCompare(b.username));
+    return this.sorted([...this.entries.values()].filter((e) => e.trashed === null));
+  }
+
+  /** GET /api/trash */
+  trash(): Entry[] {
+    this.requireUnlocked();
+    return this.sorted([...this.entries.values()].filter((e) => e.trashed !== null));
+  }
+
+  /** The card number hint setting (GET /api/settings). */
+  cardNumberHint = true;
+
+  /** Until when (Date.now()) entries with re-prompt are open; 0: closed. Every lock closes it. */
+  private repromptUntil = 0;
+
+  /** POST /api/reprompt: a re-entry opens the entries with re-prompt for two minutes. */
+  openReprompt(keyFile: string, master: string): string {
+    this.requireUnlocked();
+    this.checkCredentials(master, keyFile);
+    this.repromptUntil = Date.now() + 120_000;
+    return new Date(this.repromptUntil).toISOString();
+  }
+
+  private requireReprompt(e: StoredEntry, what: string): void {
+    if (e.reprompt && Date.now() >= this.repromptUntil) {
+      throw new HttpError(400, `This entry asks for the master passphrase before ${what}.`, "RE_ENTRY_REQUIRED");
+    }
+  }
+
+  /** An entry that may be changed: not in the trash. */
+  private writable(id: string): StoredEntry {
+    this.requireUnlocked();
+    this.requireWritable();
+    const e = this.get(id);
+    if (e.trashed !== null) throw new HttpError(409, "The entry is in the trash: restore it first.");
+    if (e.readOnly === true) throw new HttpError(409, `The entry "${e.site}" was written by a newer Hatchlock; it can be read but not changed here.`);
+    return e;
+  }
+
+  private touch(e: StoredEntry): void {
+    e.rev++;
+    e.updated = new Date().toISOString();
+  }
+
+  /** GET /api/entries/{id} */
+  getDetails(id: string): EntryDetails {
+    this.requireUnlocked();
+    return this.details(this.get(id));
+  }
+
+  /** POST /api/entries/kinds: JSON and one secret per hidden or TOTP field, in order. */
+  createKind(body: unknown, secrets: string[]): EntryDetails {
+    this.requireUnlocked();
+    this.requireWritable();
+    const b = (body ?? {}) as Record<string, unknown>;
+    const kind = b.kind;
+    if (kind === "login") throw new HttpError(400, "A login is created with its password (POST /api/entries)");
+    if (typeof kind !== "string" || !(WRITABLE_KINDS as readonly string[]).includes(kind)) throw new HttpError(400, "The kind is note, card, identity or other");
+    if (!Array.isArray(b.fields)) throw new HttpError(400, "fields must be an array");
+    const requests = b.fields.map(fieldRequestOf);
+    const needed = requests.filter((f) => f.kind === "hidden" || f.kind === "totp").length;
+    if (needed !== secrets.length) throw new HttpError(400, "Malformed request");
+    let next = 0;
+    const fields = requests.map((f) => this.storedField(f, f.kind === "hidden" || f.kind === "totp" ? secrets[next++]! : ""));
+    this.checkFields(fields);
+    const now = new Date().toISOString();
+    const urls = urlsOf(b.urls);
+    const e: StoredEntry = {
+      id: randomUUID(),
+      site: string(b.title, "The title", LIMITS.title, true).trim(),
+      url: urls[0] ?? "",
+      username: "",
+      notes: string(b.notes, "The notes", LIMITS.notes),
+      created: now,
+      updated: now,
+      current: null,
+      history: [],
+      kind,
+      urls,
+      tags: tagsOf(b.tags),
+      favorite: b.favorite === true,
+      expires: expiresOf(b.expires),
+      reprompt: b.reprompt === true,
+      fields,
+      attachments: [],
+      trashed: null,
+      rev: 1,
+    };
+    this.entries.set(e.id, e);
+    return this.details(e);
+  }
+
+  private storedField(f: FieldRequest, secret: string, id: string = randomUUID()): StoredField {
+    const value = f.kind === "hidden" ? hiddenValue(secret, f.role) : f.kind === "totp" ? normaliseTotp(secret) : null;
+    return { id, kind: f.kind, label: f.label, role: f.role, value: f.value, secret: value };
+  }
+
+  private checkFields(fields: StoredField[]): void {
+    if (fields.length > LIMITS.fields) throw new HttpError(400, `An entry has at most ${LIMITS.fields} fields`);
+    const roles = new Set<string>();
+    for (const f of fields) {
+      if (f.role in ROLES) {
+        if (roles.has(f.role)) throw new HttpError(400, `The role ${f.role} is there twice`);
+        roles.add(f.role);
+      }
+    }
+  }
+
+  /** PUT /api/entries/{id}/content */
+  editContent(id: string, body: unknown): EntryDetails {
+    const e = this.writable(id);
+    const b = (body ?? {}) as Record<string, unknown>;
+    const kind = b.kind;
+    if (typeof kind !== "string") throw new HttpError(400, "The kind is required");
+    if (e.kind === "login" && kind !== "login") throw new HttpError(400, "A login stays a login");
+    if (e.kind !== "login" && !(WRITABLE_KINDS as readonly string[]).includes(kind)) throw new HttpError(400, "The kind is note, card, identity or other");
+    const reprompt = b.reprompt === undefined || b.reprompt === null ? e.reprompt : b.reprompt === true;
+    if (e.reprompt && !reprompt) this.requireReprompt(e, "re-prompt is turned off");
+    if (e.reprompt && kind !== e.kind) this.requireReprompt(e, "its kind changes");
+    const urls = urlsOf(b.urls);
+    const next = {
+      site: string(b.title, "The title", LIMITS.title, true).trim(),
+      username: kind === "login" ? string(b.username, "The username", 200).trim() : "",
+      notes: string(b.notes, "The notes", LIMITS.notes),
+      tags: tagsOf(b.tags),
+      expires: expiresOf(b.expires),
+    };
+    Object.assign(e, next, { kind, urls, url: urls[0] ?? "", favorite: b.favorite === true, reprompt });
+    this.touch(e);
+    return this.details(e);
+  }
+
+  private field(e: StoredEntry, fieldId: string): StoredField {
+    const f = e.fields.find((x) => x.id === fieldId);
+    if (!f) throw new HttpError(404, "No such field");
+    return f;
+  }
+
+  /** POST /api/entries/{id}/fields */
+  addField(id: string, body: unknown, secret: string): EntryDetails {
+    const e = this.writable(id);
+    const fields = [...e.fields, this.storedField(fieldRequestOf(body), secret)];
+    this.checkFields(fields);
+    e.fields = fields;
+    this.touch(e);
+    return this.details(e);
+  }
+
+  /** PUT /api/entries/{id}/fields/{field}: an empty secret keeps the value of a hidden or TOTP field of the same kind. */
+  updateField(id: string, fieldId: string, body: unknown, secret: string): EntryDetails {
+    const e = this.writable(id);
+    const old = this.field(e, fieldId);
+    const request = fieldRequestOf(body);
+    const wasSecret = old.kind === "hidden" || old.kind === "totp";
+    const isSecret = request.kind === "hidden" || request.kind === "totp";
+    if (wasSecret && !isSecret) this.requireReprompt(e, "a hidden value becomes visible");
+    const keep = isSecret && secret === "" && old.kind === request.kind;
+    const next: StoredField = keep ? { ...old, label: request.label, role: request.role } : this.storedField(request, secret, old.id);
+    const fields = e.fields.map((f) => (f.id === fieldId ? next : f));
+    this.checkFields(fields);
+    e.fields = fields;
+    this.touch(e);
+    return this.details(e);
+  }
+
+  /** PUT /api/entries/{id}/fields */
+  reorderFields(id: string, body: unknown): EntryDetails {
+    const e = this.writable(id);
+    const order = (body as Record<string, unknown> | null)?.order;
+    if (!Array.isArray(order) || order.length !== e.fields.length || new Set(order).size !== order.length) {
+      throw new HttpError(400, "The order names every field once");
+    }
+    e.fields = order.map((fid) => this.field(e, String(fid)));
+    this.touch(e);
+    return this.details(e);
+  }
+
+  /** DELETE /api/entries/{id}/fields/{field} */
+  removeField(id: string, fieldId: string): EntryDetails {
+    const e = this.writable(id);
+    this.field(e, fieldId);
+    e.fields = e.fields.filter((f) => f.id !== fieldId);
+    this.touch(e);
+    return this.details(e);
+  }
+
+  /** POST /api/entries/{id}/fields/{field}/value */
+  fieldValue(id: string, fieldId: string): string {
+    this.requireUnlocked();
+    const e = this.get(id);
+    const f = this.field(e, fieldId);
+    if (f.secret === null) throw new HttpError(400, "This field has no hidden value");
+    if (this.damaged.has(f.id)) throw new HttpError(409, "The value of this field cannot be opened: it is damaged.");
+    this.requireReprompt(e, "its hidden values are shown or copied");
+    return f.secret;
+  }
+
+  /** GET /api/entries/{id}/fields/{field}/code */
+  fieldCode(id: string, fieldId: string, nowMs: number): { code: string; remaining: number } {
+    this.requireUnlocked();
+    const e = this.get(id);
+    const f = this.field(e, fieldId);
+    if (f.kind !== "totp" || f.secret === null) throw new HttpError(400, "This field is no one-time code");
+    this.requireReprompt(e, "its one-time codes are shown");
+    return totpCode(f.secret, nowMs);
+  }
+
+  /** GET /api/entries/{id}/attachments */
+  attachments(id: string): { id: string; name: string; size: number; created: string }[] {
+    this.requireUnlocked();
+    return this.get(id).attachments.map((a) => ({ id: a.id, name: a.name, size: a.bytes.length, created: a.created }));
+  }
+
+  /** POST /api/entries/{id}/attachments */
+  attach(id: string, name: string, bytes: Uint8Array) {
+    const e = this.writable(id);
+    if (e.attachments.length >= LIMITS.attachments) throw new HttpError(400, `An entry has at most ${LIMITS.attachments} attachments`);
+    if (bytes.length > LIMITS.attachment) throw new HttpError(400, "An attachment is at most 1 MiB");
+    const total = [...this.entries.values()].reduce((sum, x) => sum + x.attachments.reduce((n, a) => n + a.bytes.length, 0), 0);
+    if (total + bytes.length > LIMITS.vaultAttachments) throw new HttpError(400, "The vault holds at most 32 MiB of attachments");
+    const clean = attachmentName(name);
+    if (e.attachments.some((a) => a.name === clean)) throw new HttpError(400, `The entry has an attachment named ${clean} already`);
+    const attachment = { id: randomUUID(), name: clean, created: new Date().toISOString(), bytes: Buffer.from(bytes) };
+    e.attachments.push(attachment);
+    this.touch(e);
+    return { id: attachment.id, name: attachment.name, size: attachment.bytes.length, created: attachment.created };
+  }
+
+  /** POST /api/entries/{id}/attachments/{attachment}/content */
+  attachmentContent(id: string, attachmentId: string): { name: string; bytes: Buffer } {
+    this.requireUnlocked();
+    const e = this.get(id);
+    const a = e.attachments.find((x) => x.id === attachmentId);
+    if (!a) throw new HttpError(404, "No such attachment");
+    this.requireReprompt(e, "an attachment of it is saved");
+    return { name: a.name, bytes: Buffer.from(a.bytes) };
+  }
+
+  /** DELETE /api/entries/{id}/attachments/{attachment} */
+  detach(id: string, attachmentId: string): void {
+    const e = this.writable(id);
+    if (!e.attachments.some((a) => a.id === attachmentId)) throw new HttpError(404, "No such attachment");
+    e.attachments = e.attachments.filter((a) => a.id !== attachmentId);
+    this.touch(e);
+  }
+
+  /** POST /api/entries/{id}/trash */
+  moveToTrash(id: string): Entry {
+    const e = this.writable(id);
+    e.trashed = new Date().toISOString();
+    e.rev++;
+    return this.view(e);
+  }
+
+  /** POST /api/entries/{id}/restore */
+  restore(id: string): Entry {
+    this.requireUnlocked();
+    this.requireWritable();
+    const e = this.get(id);
+    if (e.trashed === null) throw new HttpError(409, "The entry is not in the trash");
+    e.trashed = null;
+    e.rev++;
+    return this.view(e);
+  }
+
+  /** Tests and dev: an entry as if a newer Hatchlock wrote it (shown, refused with 409 when changed). */
+  makeEntryReadOnly(title: string): void {
+    this.get(this.idOf(title)).readOnly = true;
+  }
+
+  /** Tests and dev: the id of the entry with this title. */
+  idOf(title: string): string {
+    const e = [...this.entries.values()].find((x) => x.site === title);
+    if (!e) throw new Error(`no entry ${title}`);
+    return e.id;
+  }
+
+  /** Tests: removes every TOTP field (a vault without one-time codes yet). */
+  removeTotpFields(): void {
+    for (const e of this.entries.values()) e.fields = e.fields.filter((f) => f.kind !== "totp");
   }
 
   create(body: unknown): Entry {
@@ -672,7 +1132,24 @@ export class MockVault {
 
   private store(f: Fields, secret: Secret): Entry {
     const now = new Date().toISOString();
-    const stored: StoredEntry = { id: randomUUID(), ...f, created: now, updated: now, current: secret, history: [] };
+    const stored: StoredEntry = {
+      id: randomUUID(),
+      ...f,
+      created: now,
+      updated: now,
+      current: secret,
+      history: [],
+      kind: "login",
+      urls: f.url === "" ? [] : [f.url],
+      tags: [],
+      favorite: false,
+      expires: null,
+      reprompt: false,
+      fields: [],
+      attachments: [],
+      trashed: null,
+      rev: 1,
+    };
     this.entries.set(stored.id, stored);
     return this.view(stored);
   }
@@ -680,12 +1157,15 @@ export class MockVault {
   update(id: string, body: unknown): Entry {
     this.requireUnlocked();
     this.requireWritable();
-    const e = this.get(id);
-    Object.assign(e, fields(body), { updated: new Date().toISOString() });
+    const e = this.writable(id);
+    const f = fields(body);
+    Object.assign(e, f, { urls: f.url === "" ? e.urls.slice(1) : [f.url, ...e.urls.slice(1)] });
+    this.touch(e);
     return this.view(e);
   }
 
   private replaceSecret(e: StoredEntry, next: Secret): void {
+    if (e.current === null) throw new HttpError(409, "This entry has no password");
     e.history.unshift(e.current);
     e.history.length = Math.min(e.history.length, MAX_HISTORY);
     e.current = next;
@@ -696,7 +1176,7 @@ export class MockVault {
   rotate(id: string, body: unknown): Entry {
     this.requireUnlocked();
     this.requireWritable();
-    const e = this.get(id);
+    const e = this.writable(id);
     const policy = validatePolicy((body as Record<string, unknown> | null)?.policy);
     const token = newToken();
     this.knownTokens.add(token);
@@ -707,8 +1187,8 @@ export class MockVault {
   changePassword(id: string, password: string): Entry {
     this.requireUnlocked();
     this.requireWritable();
-    const e = this.get(id);
-    if (e.current.kind !== "STORED") throw new HttpError(409, "this entry has a generated password – use rotate");
+    const e = this.writable(id);
+    if (e.current?.kind !== "STORED") throw new HttpError(409, "this entry has a generated password – use rotate");
     this.replaceSecret(e, { kind: "STORED", password: storedPassword(password) });
     return this.view(e);
   }
@@ -720,9 +1200,21 @@ export class MockVault {
     this.entries.delete(id);
   }
 
+  /** The notes the update to format 7 moved into a hidden field; 404 if the entry has none. */
+  movedNotes(id: string): string {
+    this.requireUnlocked();
+    const e = this.get(id);
+    const notes = e.movedNotes;
+    if (notes === undefined) throw new HttpError(404, "the entry has no moved notes");
+    this.requireReprompt(e, "its notes are shown");
+    return notes;
+  }
+
   password(id: string, historyParam: string | null): string {
     this.requireUnlocked();
     const e = this.get(id);
+    if (e.current === null) throw new HttpError(409, "This entry has no password");
+    this.requireReprompt(e, "its password is shown or copied");
     let source = e.current;
     if (historyParam !== null) {
       const n = Number(historyParam);
@@ -737,12 +1229,31 @@ export class MockVault {
     this.requireUnlocked();
     const quote = (v: string) => `"${v.replaceAll('"', '""')}"`;
     const header = "folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp";
+    const skipped: string[] = [];
     const rows = [...this.entries.values()].map((e) => {
-      const password = e.current.kind === "STORED" ? e.current.password : derive(this.seedSecret, e.current.token, e.current.policy);
-      const fields = e.current.kind === "GENERATED" ? `hatchlock-token: ${e.current.token}` : "";
-      return ["", "", "login", e.site, e.notes, fields, "0", e.url, e.username, password, ""].map(quote).join(",");
+      const c = e.current;
+      const password = c === null ? "" : c.kind === "STORED" ? c.password : derive(this.seedSecret, c.token, c.policy);
+      const lines = c?.kind === "GENERATED" ? [`hatchlock-token: ${c.token}`] : [];
+      for (const f of e.fields) {
+        if (this.damaged.has(f.id)) skipped.push(`${e.site}: ${f.label}`);
+        else lines.push(`${f.label}: ${f.secret ?? f.value ?? ""}`);
+      }
+      const type = e.kind === "note" ? "note" : "login";
+      return ["", e.favorite ? "1" : "", type, e.site, e.notes, lines.join("\n"), e.reprompt ? "1" : "0", e.url, e.username, password, ""].map(quote).join(",");
     });
+    this.lastExportSkipped = skipped;
     return [header, ...rows].map((line) => `${line}\r\n`).join("");
+  }
+
+  /** Values the last export left out because they are damaged, as "<title>: <label>" (X-Export-Skipped). */
+  lastExportSkipped: string[] = [];
+
+  /** Fields whose secret record is damaged (tests): shown as such, left out of an export. */
+  private damaged = new Set<string>();
+
+  damageField(title: string, label: string): void {
+    const e = this.get(this.idOf(title));
+    this.damaged.add(e.fields.find((f) => f.label === label)!.id);
   }
 
   /** Number of entries (for X-Export-Entries). */
@@ -754,7 +1265,7 @@ export class MockVault {
   csv(bytes: Uint8Array, mode: "preview" | "import", duplicates: DuplicateMode) {
     this.requireUnlocked();
     const parsed = parseCsv(bytes);
-    const seen = new Set([...this.entries.values()].map((e) => duplicateKey(e.site, e.username)));
+    const seen = new Set([...this.entries.values()].filter((e) => e.kind === "login" && e.trashed === null).map((e) => duplicateKey(e.site, e.username)));
     const rows = parsed.rows.map((row) => {
       const key = duplicateKey(row.site, row.username);
       const duplicate = seen.has(key);

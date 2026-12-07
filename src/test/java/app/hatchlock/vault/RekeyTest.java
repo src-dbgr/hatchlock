@@ -134,7 +134,7 @@ class RekeyTest {
             try (Secret master = master(current)) {
                 vault.unlockVault(master, keyFile);
             }
-            assertEquals(6, userVersion(), "re-keyed to 5, then updated to 6");
+            assertEquals(7, userVersion(), "re-keyed to 5, then updated to 6 and 7");
             assertEquals(fixture.expected(), passwords(vault), "same session");
             Entry added = vault.add(new EntryDraft("new.example", "", "", ""), PasswordPolicy.DEFAULT);
             assertFalse(java.util.Arrays.equals(fixture.salt(), added.token().salt()), "new tokens get the new salt");
@@ -229,7 +229,7 @@ class RekeyTest {
         try (Secret master = master(OLD)) {
             retried.unlockVault(master);
         }
-        assertEquals(6, userVersion());
+        assertEquals(7, userVersion());
         assertTrue(retried.readOnly().isEmpty());
         assertEquals(fixture.expected(), passwords(retried));
     }
@@ -252,7 +252,7 @@ class RekeyTest {
         try (Secret master = master(OLD)) {
             vault.unlockVault(master);
         }
-        assertEquals(6, userVersion());
+        assertEquals(7, userVersion());
         assertEquals(password, text(vault.password(entry.id())));
         assertFalse(java.util.Arrays.equals(own.salt(), new VaultRepository(file()).loadMetadata()
                 .orElseThrow().tokenSalt()));

@@ -98,9 +98,9 @@ class RestoreAndConflictCopiesTest {
         Path text = Files.writeString(dir.resolve("text.db"), "this is not a database at all, just some text in a file");
         assertThrows(IllegalArgumentException.class, () -> directory.restore(text, "x"));
         assertThrows(IllegalArgumentException.class, () -> directory.restore(dir.resolve("missing.db"), "x"));
-        Path newer = NewerFormats.copy(7, dir.resolve("newer.db"));
+        Path newer = NewerFormats.copy(8, dir.resolve("newer.db"));
         String before = NewerFormats.sha256(newer);
-        assertEquals(7, assertThrows(VaultTooNewException.class, () -> directory.restore(newer, "x")).format());
+        assertEquals(8, assertThrows(VaultTooNewException.class, () -> directory.restore(newer, "x")).format());
         assertEquals(before, NewerFormats.sha256(newer));
         Path otherDatabase = dir.resolve("other.db");
         try (var connection = java.sql.DriverManager.getConnection("jdbc:sqlite:" + otherDatabase);

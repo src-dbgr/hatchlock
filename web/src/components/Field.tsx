@@ -8,8 +8,8 @@ interface TextFieldProps {
   required?: boolean;
   multiline?: boolean;
   mono?: boolean;
-  hint?: ReactNode;
-  placeholder?: string;
+  hint?: ReactNode | undefined;
+  placeholder?: string | undefined;
   inputMode?: "text" | "url";
   autoFocus?: boolean;
   invalid?: boolean;

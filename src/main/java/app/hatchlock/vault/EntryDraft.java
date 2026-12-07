@@ -7,15 +7,14 @@ import java.util.Objects;
  * required), url (login address), username and notes (all optional, "" if absent).
  * <p>
  * <b>Limits.</b> Each field has a limit in UTF-16 characters ({@link #MAX_SITE_LENGTH} and
- * so on), and together the four fields must fit into {@link #MAX_ENCODED_LENGTH} bytes as
- * they are stored: JSON-escaped UTF-8, see {@link #encodedLength(CharSequence)}. The second
- * limit exists because an entry is one encrypted record of at most
- * {@code RecordCipher.MAX_PLAINTEXT_LENGTH} bytes, and characters cost 1 to 6 bytes there
- * (a control character 6, an emoji - two UTF-16 characters, written as two six-byte
- * escapes - 12). The budget leaves room for the largest possible rest
- * of the record (tokens of a full history, ids, times), so a draft that passes this
- * validation can always be stored, whatever the entry's history. Fields must be valid UTF-16
- * (no unpaired surrogates).
+ * so on) and must be valid UTF-16 (no unpaired surrogates); both are checked here. How many
+ * bytes the fields take together is decided by the vault when it writes the entry, with the byte
+ * limit of format 7 (docs/vault-format-7.md 9.9): a write that changes these values is refused if
+ * the entry then counts more than 14 000 bytes <em>and</em> more than before, so that an entry
+ * above the limit (from format 6) can still be changed as long as it does not grow. Characters
+ * cost 1 to 6 bytes there (a control character 6, an emoji - two UTF-16 characters, written as two
+ * six-byte escapes - 12), see {@link #encodedLength(CharSequence)}.
+ * {@link #MAX_ENCODED_LENGTH} is the budget within which four fields always fit a new login.
  */
 public final class EntryDraft {
 
@@ -24,10 +23,13 @@ public final class EntryDraft {
     public static final int MAX_USERNAME_LENGTH = 200;
     public static final int MAX_NOTES_LENGTH = 4000;
     /**
-     * Bytes the four fields may take together in the stored record (JSON-escaped UTF-8).
-     * Plain ASCII text never reaches it: the character limits add up to 6400.
+     * Bytes the four fields can always take together in a new login (JSON-escaped UTF-8, without
+     * quotes): the byte limit of format 7 (14 000) less the rest of a login as this API writes it (at
+     * most 371 bytes). Plain ASCII text never reaches it: the character limits add up to 6400. Not
+     * checked here: the vault applies the byte limit itself (see the class comment); importers use
+     * this budget to shorten what they read.
      */
-    public static final int MAX_ENCODED_LENGTH = 14_000;
+    public static final int MAX_ENCODED_LENGTH = 13_600;
 
     private final String site;
     private final String url;
@@ -35,15 +37,10 @@ public final class EntryDraft {
     private final String notes;
 
     /**
-     * @throws IllegalArgumentException if the site is empty, a field is too long, the fields
-     *                                  together exceed {@link #MAX_ENCODED_LENGTH} bytes or
-     *                                  contain an unpaired surrogate
+     * @throws IllegalArgumentException if the site is empty, a field is too long or contains an
+     *                                  unpaired surrogate
      */
     public EntryDraft(String site, String url, String username, String notes) {
-        this(site, url, username, notes, true);
-    }
-
-    private EntryDraft(String site, String url, String username, String notes, boolean checkBudget) {
         this.site = normalize(site);
         this.url = normalize(url);
         this.username = normalize(username);
@@ -55,22 +52,18 @@ public final class EntryDraft {
         requireMax("URL", this.url, MAX_URL_LENGTH);
         requireMax("Username", this.username, MAX_USERNAME_LENGTH);
         requireMax("Notes", this.notes, MAX_NOTES_LENGTH);
-        if (checkBudget) {
-            int encoded = encodedLength(this.site, this.url, this.username, this.notes);
-            if (encoded > MAX_ENCODED_LENGTH) {
-                throw new IllegalArgumentException("The entry is too large to be stored (" + encoded + " bytes, at most "
-                        + MAX_ENCODED_LENGTH + "; emoji take 12 bytes, other special characters up to 6); shorten the notes");
-            }
-        }
+        encodedLength(this.site); // valid UTF-16 only
+        encodedLength(this.url);
+        encodedLength(this.username);
+        encodedLength(this.notes);
     }
 
     /**
-     * A draft read back from the vault: the character limits apply, the byte budget does not,
-     * so that an entry written by an earlier version, which only had the record limit, can
-     * always be read.
+     * A draft read back from the vault, whatever its size (an entry written by an earlier version
+     * only had the record limit).
      */
     static EntryDraft stored(String site, String url, String username, String notes) {
-        return new EntryDraft(site, url, username, notes, false);
+        return new EntryDraft(site, url, username, notes);
     }
 
     public String site() {

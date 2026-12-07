@@ -116,7 +116,7 @@ export function Unlock({
         ) : (
           <p className="muted">Enter your master passphrase to continue.</p>
         )}
-        <ReadOnlyBanner readOnly={info.readOnly} noRecoveryCode={info.format === 6 && !info.slots.recovery} />
+        <ReadOnlyBanner readOnly={info.readOnly} noRecoveryCode={info.format >= 6 && !info.slots.recovery} />
         <form onSubmit={submit} noValidate aria-busy={busy}>
           <PassphraseInput
             label="Master passphrase"

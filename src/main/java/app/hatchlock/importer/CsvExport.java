@@ -5,6 +5,8 @@ import app.hatchlock.password.Password;
 import app.hatchlock.token.Token;
 import app.hatchlock.token.TokenCodec;
 import app.hatchlock.vault.Entry;
+import app.hatchlock.vault.EntryExport;
+import app.hatchlock.vault.VaultCorruptedException;
 import app.hatchlock.vault.VaultService;
 
 import java.io.IOException;
@@ -26,22 +28,31 @@ import static java.nio.charset.StandardCharsets.UTF_8;
  * <pre>
  * folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp
  * </pre>
- * Every row is a {@code login}; {@code name} is the site, {@code login_uri} the URL.
- * {@code folder}, {@code favorite} and {@code login_totp} stay empty, {@code reprompt} is 0.
- * {@code login_password} is the current password, derived for a generated entry.
+ * {@code type} is {@code note} for an entry of the kind note and {@code login} for every other entry
+ * (Bitwarden's CSV knows no other types); {@code name} is the site (the title), {@code login_uri} the
+ * URL. {@code folder}, {@code favorite} and {@code login_totp} stay empty, {@code reprompt} is 0.
+ * {@code login_password} is the current password, derived for a generated entry, and empty for an entry
+ * without a password (a note, a card, ...): such an entry never fails the export.
  * <p>
- * For a generated entry, {@code fields} holds one Bitwarden custom field,
- * {@code hatchlock-token: spm1:...} ({@link #TOKEN_FIELD}), the entry's token. Tokens are not
- * secret (DESIGN.md, section 1). Bitwarden imports it as a text field, other managers ignore the
- * column; this app's import uses it to recreate the entry as a generated one, but only if the
- * vault derives exactly the exported password from it (the same vault, or a token whose key the
- * vault has; see {@code VaultService.importAll}). Otherwise the password is imported as a saved
- * one. Previous passwords are not exported: Bitwarden's CSV format has no column for them. Every field is quoted
+ * {@code notes} holds the notes; notes that the update to format 7 moved into a hidden field
+ * ({@code VaultService.movedNotes}) are written there too, after a blank line if the entry has notes of
+ * its own as well. {@code fields} holds Bitwarden custom fields, one {@code name: value} per line: for a
+ * generated entry {@code hatchlock-token: spm1:...} ({@link #TOKEN_FIELD}), the entry's token, then every
+ * field of the entry (text, hidden - with its value, like the password -, date, one-time code, and fields of
+ * later kinds) as label and value. A field that this line format cannot carry intact (a line break in its
+ * label or value, or {@code ": "} in its value, where Bitwarden splits a line) is appended to the notes
+ * instead, as its label, a colon and a line break, then the value, so nothing is lost.
+ * <p>
+ * Tokens are not secret (DESIGN.md, section 1). Bitwarden imports the token as a text field, other
+ * managers ignore the column; this app's import uses it to recreate the entry as a generated one, but only
+ * if the vault derives exactly the exported password from it (the same vault, or a token whose key the
+ * vault has; see {@code VaultService.importAll}). Otherwise the password is imported as a saved one.
+ * Previous passwords are not exported: Bitwarden's CSV format has no column for them. Every field is quoted
  * (RFC 4180, quotes doubled), lines end with CRLF, the encoding is UTF-8 without byte
  * order mark. Values are written as they are; the file is meant for import into a password
  * manager, not for a spreadsheet (which might interpret values starting with {@code =}).
  * <p>
- * Passwords never become {@link String}s: the CSV is built in a {@code byte[]} that is
+ * Passwords and hidden values never become {@link String}s: the CSV is built in a {@code byte[]} that is
  * wiped after writing, and every intermediate buffer is wiped as well.
  */
 public final class CsvExport {
@@ -56,37 +67,110 @@ public final class CsvExport {
     }
 
     /**
-     * Builds the CSV for {@code entries} of an unlocked vault. The caller wipes the result.
+     * Builds the CSV for {@code entries} of an unlocked vault. The caller wipes the result. A value that cannot be
+     * opened (a damaged secret record) is left out and the export goes on; {@code skipped} gets
+     * {@code "<title>: <label>"} for each, {@code "<title>: password"} for a password.
      */
-    public static byte[] build(VaultService vault, List<Entry> entries) {
+    public static byte[] build(VaultService vault, List<Entry> entries, List<String> skipped) {
         try (WipingBuffer out = new WipingBuffer()) {
             out.append(HEADER.getBytes(UTF_8));
             out.append(CRLF);
             for (Entry entry : entries) {
-                out.field("", true);                        // folder
-                out.field("", true);                        // favorite
-                out.field("login", true);                   // type
-                out.field(entry.draft().site(), true);      // name
-                out.field(entry.draft().notes(), true);     // notes
-                Token token = entry.token();                // fields
-                out.field(token == null ? "" : TOKEN_FIELD + ": " + TokenCodec.encode(token), true);
-                out.field("0", true);                       // reprompt
-                out.field(entry.draft().url(), true);       // login_uri
-                out.field(entry.draft().username(), true);  // login_username
-                try (Password password = vault.password(entry.id())) {
-                    byte[] utf8 = Secret.encodeUtf8(password.characters());
-                    try {
-                        out.quoted(utf8);                   // login_password
-                    } finally {
-                        Arrays.fill(utf8, (byte) 0);
-                    }
+                try (EntryExport export = vault.exportOf(entry.id())) {
+                    export.skipped().forEach(label -> skipped.add(entry.draft().site() + ": " + label));
+                    row(out, vault, entry, export, skipped);
                 }
-                out.append(COMMA);
-                out.field("", false);                       // login_totp
-                out.append(CRLF);
             }
             return out.toByteArray();
         }
+    }
+
+    /** The current password, or null (and the entry named in {@code skipped}) if it cannot be opened or derived. */
+    private static Password passwordOrSkip(VaultService vault, Entry entry, List<String> skipped) {
+        try {
+            return vault.password(entry.id());
+        } catch (VaultCorruptedException e) {
+            skipped.add(entry.draft().site() + ": password");
+            return null;
+        } catch (IllegalStateException e) {
+            if (vault.state() != VaultService.State.UNLOCKED) {
+                throw e; // locked meanwhile: the export fails rather than leave out every password
+            }
+            skipped.add(entry.draft().site() + ": password"); // no key for its token
+            return null;
+        }
+    }
+
+    private static void row(WipingBuffer out, VaultService vault, Entry entry, EntryExport export, List<String> skipped) {
+        out.field("", true);                                                    // folder
+        out.field("", true);                                                    // favorite
+        out.field(NOTE_KIND.equals(export.kind()) ? "note" : "login", true);   // type
+        out.field(entry.draft().site(), true);                                  // name
+        try (WipingBuffer notes = new WipingBuffer(); WipingBuffer fields = new WipingBuffer()) {
+            notes.append(entry.draft().notes().getBytes(UTF_8));
+            if (export.movedNotes() != null) {
+                notes.paragraph();
+                notes.chars(export.movedNotes().characters());
+            }
+            Token token = entry.token();
+            if (token != null) {
+                fields.append((TOKEN_FIELD + ": " + TokenCodec.encode(token)).getBytes(UTF_8));
+            }
+            for (EntryExport.Field field : export.fields()) {
+                char[] value = field.value().characters();
+                if (fitsOneLine(field.label(), value)) {
+                    if (fields.length > 0) {
+                        fields.append(LF);
+                    }
+                    fields.append((field.label() + ": ").getBytes(UTF_8));
+                    fields.chars(value);
+                } else { // kept whole in the notes
+                    notes.paragraph();
+                    notes.append((field.label() + ":").getBytes(UTF_8));
+                    notes.append(LF);
+                    notes.chars(value);
+                }
+            }
+            out.quoted(notes.bytes, notes.length);                              // notes
+            out.append(COMMA);
+            out.quoted(fields.bytes, fields.length);                            // fields
+            out.append(COMMA);
+        }
+        out.field("0", true);                                                   // reprompt
+        out.field(entry.draft().url(), true);                                   // login_uri
+        out.field(entry.draft().username(), true);                              // login_username
+        Password password = export.hasPassword() ? passwordOrSkip(vault, entry, skipped) : null;
+        if (password != null) {
+            try (password) {
+                out.chars(password.characters(), true);                         // login_password
+            }
+        } else {
+            out.quoted(new byte[0], 0);                                         // login_password: none
+        }
+        out.append(COMMA);
+        out.field("", false);                                                   // login_totp
+        out.append(CRLF);
+    }
+
+    /** The entry kind written as Bitwarden's type {@code note}. */
+    private static final String NOTE_KIND = "note";
+
+    /**
+     * Whether {@code label: value} survives as one line of Bitwarden's {@code fields} column: no line break
+     * anywhere, and no {@code ": "} in the value (Bitwarden splits the line at the last one).
+     */
+    private static boolean fitsOneLine(String label, char[] value) {
+        if (label.indexOf('\n') >= 0 || label.indexOf('\r') >= 0) {
+            return false;
+        }
+        for (int i = 0; i < value.length; i++) {
+            char c = value[i];
+            if (c == '\n' || c == '\r' || c == '\u2028' || c == '\u2029' || c == '\u0085'
+                    || (c == ':' && i + 1 < value.length && value[i + 1] == ' ')) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -114,6 +198,7 @@ public final class CsvExport {
     }
 
     private static final byte[] CRLF = {'\r', '\n'};
+    private static final byte[] LF = {'\n'};
     private static final byte[] COMMA = {','};
 
     /** A growing byte buffer that wipes every array it discards, and itself on close. */
@@ -147,14 +232,52 @@ public final class CsvExport {
 
         /** {@code "value"} with every quote doubled. */
         void quoted(byte[] value) {
+            quoted(value, value.length);
+        }
+
+        /** The first {@code count} bytes of {@code value}, quoted. */
+        void quoted(byte[] value, int count) {
             append((byte) '"');
-            for (byte b : value) {
+            for (int i = 0; i < count; i++) {
+                byte b = value[i];
                 if (b == '"') {
                     append((byte) '"');
                 }
                 append(b);
             }
             append((byte) '"');
+        }
+
+        /** The UTF-8 of {@code value} (a password or a hidden value), every intermediate buffer wiped. */
+        void chars(char[] value) {
+            byte[] utf8 = Secret.encodeUtf8(value);
+            try {
+                append(utf8);
+            } finally {
+                Arrays.fill(utf8, (byte) 0);
+            }
+        }
+
+        /** {@link #chars(char[])}, quoted. */
+        void chars(char[] value, boolean quote) {
+            byte[] utf8 = Secret.encodeUtf8(value);
+            try {
+                if (quote) {
+                    quoted(utf8);
+                } else {
+                    append(utf8);
+                }
+            } finally {
+                Arrays.fill(utf8, (byte) 0);
+            }
+        }
+
+        /** A blank line before what follows, unless nothing is there yet. */
+        void paragraph() {
+            if (length > 0) {
+                append(LF);
+                append(LF);
+            }
         }
 
         private void ensure(int extra) {

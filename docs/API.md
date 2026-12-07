@@ -31,7 +31,9 @@ frontend (static files) and this JSON API under `/api`.
   `413`. Only the CSV import accepts up to 5 MiB, and the import of an
   encrypted export 5 MiB + 128 KiB for the age header and tags, plus the
   frame (`POST /api/import/age`); a file within that limit whose content is
-  larger than 5 MiB gets `400 AGE_TOO_LARGE`. Whenever the server answers
+  larger than 5 MiB gets `400 AGE_TOO_LARGE`. The upload of an attachment
+  (`POST /api/entries/{id}/attachments`) accepts 1 MiB + 4 KiB (the file and its
+  frame). Whenever the server answers
   without reading the whole request body (`413`, `415`, early `4xx`), it sends
   `Connection: close` and closes the connection, so a keep-alive client never
   sends its next request into the unread rest of the old body. For a request
@@ -59,7 +61,8 @@ frontend (static files) and this JSON API under `/api`.
   HTML, `eval` or external resources (no CDN, no web fonts from elsewhere).
 - **Auto-lock.** After `idleLockSeconds` (default 300) without API requests the
   vault locks itself. Entry endpoints then answer `423`. Every authenticated
-  request except `GET /api/state` counts as activity, including
+  request except `GET /api/state` and `GET /api/entries/{id}/fields/{field}/code` (a one-time code,
+  which an open code view asks for once per period) counts as activity, including
   `POST /api/ping`, which the frontend sends (at most once a minute) while the
   user turns the wheel, types, touches or moves the mouse in the tab. (The frontend asks for the
   state when the tab comes back; that must not restart the idle time.) Idle
@@ -133,6 +136,7 @@ of the message.
 | 405 | method not allowed for this path |
 | 409 | vault already exists / does not exist yet (also for entry endpoints before the vault is created) / has a newer format (`VAULT_TOO_NEW`) / is read-only (`VAULT_READ_ONLY`); see the reasons below |
 | 413 | body too large |
+| 422 | an attachment is damaged (`ATTACHMENT_DAMAGED`): nothing of it was sent; the rest of the vault is usable |
 | 415 | wrong `Content-Type` |
 | 423 | vault is locked; or, with a reason, in a restricted state: `RECOVERY_CODE_REQUIRED` (the mandatory recovery code comes first) or `RECOVERING` (the recover flow refuses everything else) |
 | 429 | too many requests without a valid token (no body, see "Requests without a valid token") |
@@ -142,7 +146,8 @@ of the message.
 Reasons: `KEY_FILE_REQUIRED` (400), `MASTER_REQUIRED` (400), `SAME_MASTER`
 (400, see `POST /api/vault/master`), `WRONG_MASTER` (401), `WRONG_KEY_FILE` (401), `NO_SUCH_VAULT` (404), `VAULT_EXISTS`,
 `VAULT_IN_USE`, `CURRENT_VAULT`, `NO_KEY_FILE`, `UNFINISHED_TRANSACTION`, `VAULT_TOO_NEW`, `VAULT_READ_ONLY`,
-`SLOT_POLICY`, `NO_MASTER` (409).
+`SLOT_POLICY`, `NO_MASTER`, `MEMORY_LOW` (409: the heap check refused moving an attachment, see
+"Attachments"), `ATTACHMENT_DAMAGED` (422).
 
 Recovery code (see "Recovery code" below): `RECOVERY_CODE_TYPO` (400: not a well-formed code,
 found before any key derivation; the body has `"group": n` (1 to 11) when the typo can be
@@ -151,7 +156,8 @@ offered; the message names the group, or both, by number; it stays offered), `WR
 has none yet), `RECOVERY_CODE_EXPIRED` (409: no code is offered any more, e.g. the vault was
 locked meanwhile; nothing was written; the sheet written from it opens nothing),
 `RE_ENTRY_REQUIRED` (400: a new code needs a re-entry with the master, also the mandatory one
-more than 5 minutes after the unlock), `RECOVERY_CODE_REQUIRED` and `RECOVERING` (423),
+more than 5 minutes after the unlock; or an entry with `reprompt` is not open, see
+`POST /api/reprompt`), `RECOVERY_CODE_REQUIRED` and `RECOVERING` (423),
 `RECOVERY_CODE_NOT_SAVED` (500: the commit failed; the code shown was never stored and opens
 nothing; after the mandatory step the vault is then read-only with `readOnly.reason`
 `RECOVERY_CODE_NOT_SAVED`).
@@ -194,9 +200,22 @@ Responses that the JDK HTTP server generates by itself, before our code runs
   "entropyBits": 207.7,                  // null for STORED
   "historyCount": 1,                     // number of previous passwords (0..5), stored or generated
   "created": "2026-11-30T21:00:00Z",
-  "updated": "2026-11-30T21:00:00Z"
+  "updated": "2026-11-30T21:00:00Z",
+  "movedNotes": false,                   // true: the update to format 7 moved the notes into a hidden
+                                         // field; read them with POST /api/entries/{id}/notes
+  "entryKind": "login",                  // login, note, card, identity, other, or a kind of a later version
+  "details": {                           // null for a vault without kinds (its entries are logins)
+    "kind": "card", "urls": ["…"], "fields": [Field, …], "tags": [], "favorite": false,
+    "expires": null, "reprompt": false, "hasPassword": false, "readOnly": false, "trashed": null, "rev": 3
+  }
 }
 ```
+
+`details` is what the list needs to search and filter without a request per entry: the parts of
+`EntryDetails` (see "Entry kinds and fields") that the entry does not carry already (title = `site`,
+`username`, the main website = `url`, `notes`, the dates). Fields as in `EntryDetails`: text and date
+values and the card number hint only, never a hidden or TOTP value or a secret id. Before the list is
+built the heap check of "Attachments" runs on 4 KiB per entry (`409 MEMORY_LOW`).
 
 Field limits: `site` 1–200 characters (required); `url` ≤ 2000; `username` ≤ 200;
 `notes` ≤ 4000. `length` 8–128.
@@ -216,7 +235,9 @@ its older 2-byte prefix for the key file.
 
 Sensitive operations (exports, a change of the master or of the key file, the import of a
 token that needs the master) carry a **re-entry**: proof, in the request itself, that whoever
-asks holds a slot secret of the vault. There is no "re-authenticated for a while" state. A
+asks holds a slot secret of the vault. There is no "re-authenticated for a while" state, with
+one exception that grants nothing but showing values: every successful re-entry opens the
+entries with `reprompt` for two minutes (`POST /api/reprompt`). A
 re-entry is a group of frame fields: first its kind, exactly one byte, then the kind's fields.
 
 | Kind | Fields after the kind byte |
@@ -328,10 +349,12 @@ vectors: `src/test/resources/app/hatchlock/web/challenge-v2-vectors.txt`.
   slots, a recovery slot, and slots of a kind only a newer version knows. This version
   unlocks with the master only; the recovery slot opens the recover flow ("Forgot your master
   passphrase?", shown only when `recovery` is true and the vault is not read-only).
-- `formatUpdate`: `null`, or `{ "fromFormat": 5, "backup": "/…/backups/vault-before-format-6-g12-0a1b2c3d.db" }`
-  after the unlock that updated the vault to format 6, until it is locked: the frontend tells
-  the user once where the copy of the previous version is, and that other computers that use
-  the vault need the new version too.
+- `formatUpdate`: `null`, or `{ "fromFormat": 6, "backup": "/…/backups/vault-before-format-7-g12-0a1b2c3d.db",
+  "movedNotes": [] }` after the unlock that updated the vault to the current format (7), until it is
+  locked: the frontend tells the user once where the copy of the previous version is, and that
+  other computers that use the vault need the new version too. `movedNotes` lists the titles of
+  the entries whose notes the update moved into a hidden field "Notes" (very long notes with
+  many special characters; docs/vault-format-7.md, section 20); usually empty.
 - `TOO_NEW`: the open vault was created or updated by a newer Hatchlock (its
   format is higher than this version reads; DESIGN.md 9.11). Nothing was
   written to it, and nothing can be: creating, unlocking and every entry or key
@@ -703,8 +726,12 @@ import; it drops both when the dialog closes.
 Both exports write every entry with its current password (generated ones
 derived) as a CSV file in Bitwarden's format (`folder,favorite,type,name,notes,
 fields,reprompt,login_uri,login_username,login_password,login_totp`; every
-field quoted, CRLF, UTF-8 without BOM). For a `GENERATED` entry `fields` holds
-`hatchlock-token: <token>`. Previous passwords are not exported. The vault
+field quoted, CRLF, UTF-8 without BOM). `type` is `note` for an entry of the kind note,
+else `login`; an entry without a password has an empty `login_password`. `fields` holds, one
+per line, `hatchlock-token: <token>` for a `GENERATED` entry and every field of the entry as
+`<label>: <value>`, hidden values included; a field that cannot be written on one
+line (a line break, or `": "` in the value) goes into `notes` instead, as do the notes that the
+update to format 7 moved into a hidden field. Previous passwords are not exported. The vault
 must be unlocked (also a read-only one), and the request carries a re-entry with the master
 passphrase, checked first (one Argon2id run): someone at an unlocked, unattended vault must
 not get every password.
@@ -713,6 +740,11 @@ Response: `200` with the file as the body and the headers
 - `Content-Disposition: attachment; filename="hatchlock-<vault>-<YYYY-MM-DD>.csv.age"`
   (or `.csv`; the frontend names its download the same way with the local date),
 - `X-Export-Entries: <n>` – the number of entries,
+- `X-Export-Skipped` – only if values were left out: a password, hidden or TOTP value whose secret
+  record cannot be opened (missing, damaged, not text) never fails the whole export; it is left out
+  (an empty `login_password`, the field missing) and named here as a JSON array of
+  `"<title>: <label>"` (`"<title>: password"`), percent-encoded UTF-8: read it with
+  `JSON.parse(decodeURIComponent(value))` and show it to the user,
 - `Cache-Control: no-store` like every response.
 
 The frontend makes the download itself (`Blob` + `<a download>`) and zeroes
@@ -754,15 +786,199 @@ Body: `{ "policy": Policy }` → `200 Entry`. The previous password (token or
 stored password) moves into the history. A `STORED` entry becomes `GENERATED`.
 
 ### `DELETE /api/entries/{id}` → `204`
+Deletes the entry for good, also from the trash (*delete for good*): its passwords, secrets and
+attachments are gone. The frontend asks first; its *Delete* moves an entry to the trash instead.
+
+### Trash (vault format 7)
+A deleted entry stays in the trash for 30 days (docs/concepts/entry-model-2.md 5): it is not listed
+or searched, keeps its secrets and attachments, and the first interactive unlock after 30 days purges
+it.
+- `POST /api/entries/{id}/trash` → `200 Entry` (`details.trashed` set) · `409` in the trash already,
+  read-only, or a vault without a trash.
+- `POST /api/entries/{id}/restore` → `200 Entry` · `409` not in the trash.
+- `GET /api/trash` → `200 [Entry, …]`, the entries in the trash, ordered like `GET /api/entries`.
 
 ### `POST /api/entries/{id}/password` – reveal a password
 Optional query `?history=<n>` (0 = most recent previous password).
-→ `200`, `Content-Type: text/plain; charset=utf-8`, body = the password, nothing else.
+→ `200`, `Content-Type: text/plain; charset=utf-8`, body = the password, nothing else ·
+`400 RE_ENTRY_REQUIRED` the entry has `reprompt` and is not open (see "Re-prompt" below).
 POST (not GET) so that nothing caches or prefetches it. The frontend should
 request it only on an explicit click ("Copy" / "Show"), copy it with
 `navigator.clipboard.writeText`, and drop every reference right away.
 Hide a shown password again after 10 s. Clear the clipboard after 20 s, but only
 if it still holds that password.
+
+### `POST /api/entries/{id}/notes` – notes moved by the update to format 7
+For an entry with `"movedNotes": true`: the notes that the update to format 7 moved into a hidden
+field "Notes" because the entry was too large to leave room for later changes. They are a secret
+record and never part of the entry list; the frontend requests them only when the user opens the
+entry. → `200`, `Content-Type: text/plain; charset=utf-8`, body = the notes · `404` the entry has
+none. Read-only here: editing the entry's notes does not change them.
+
+### Entry kinds and fields (vault format 7)
+
+Besides logins, an entry is a `note`, `card`, `identity` or `other` (docs/vault-format-7.md, 9.6),
+and every entry has fields of the kinds `text`, `hidden`, `totp` (one-time code) and `date`. Hidden
+and TOTP values are secret records: they are never part of a JSON response, they arrive in a secret
+frame and leave only on an explicit `POST` as raw UTF-8 (like passwords). Entries written by a newer
+Hatchlock (`"readOnly": true`) and fields of a later kind (`"known": false`) are shown but refused
+with `409`; an entry in the trash is refused with `409` until it is restored.
+
+```jsonc
+// EntryDetails (never contains a password, hidden value or TOTP key)
+{
+  "id": "…", "kind": "card", "title": "Visa", "username": "",   // username: logins only
+  "urls": ["https://bank.example"],                            // the first is the main website
+  "notes": "", "tags": ["bank"], "favorite": false,
+  "expires": "2029-03",                                        // YYYY-MM-DD, YYYY-MM or null
+  "reprompt": false, "hasPassword": false, "readOnly": false,
+  "trashed": null, "rev": 3, "created": "…", "updated": "…",
+  "fields": [
+    { "id": "…", "kind": "text",   "label": "Holder", "role": "card.holder", "value": "Jane", "hint": null, "known": true },
+    { "id": "…", "kind": "hidden", "label": "Number", "role": "card.number", "value": null, "hint": "4242", "known": true },
+    { "id": "…", "kind": "totp",   "label": "2FA",    "role": "",            "value": null, "hint": null, "known": true }
+  ]
+}
+// Field in a request: "value" for text (≤ 1000 characters) and date fields only
+{ "kind": "hidden", "label": "PIN", "role": "card.pin", "value": null }
+```
+
+Roles (`card.number`, `id.email`, …) are those of docs/vault-format-7.md 9.6: a known role only
+with its field kind and once per entry. `hint`: the last four digits of a hidden `card.number`
+while the setting `cardNumberHint` is on (the default), else `""`. A TOTP value is an
+`otpauth://totp/` URI or a bare base32 key; it is normalised (11.1) and refused with `400` and a
+message for `otpauth://hotp/`, vendor schemes (`steam://`, `encoder=`), `#`, duplicate or
+malformed parameters, and keys that break 11.2. Every change raises `rev` by one; a changed hidden
+or TOTP value is a new secret record, and the old one is deleted in the same transaction.
+
+`known: false` (a field of a later kind): shown with its label, `value` and `hint` `null`; it cannot
+be changed or opened (`400` for `/value` and `/code`), but it can be removed (`DELETE`, with every
+secret it names), unless the entry is read-only.
+
+**Re-prompt** (`"reprompt": true`, docs/concepts/entry-model-2.md 4.2): the entry asks for the master
+passphrase again before its current or a previous password is shown or copied
+(`POST /api/entries/{id}/password`), a hidden or TOTP value is shown or copied (`POST …/value`), a one-time code is
+computed (`GET …/code`), an attachment is downloaded (`POST …/attachments/{attachment}/content`), its password
+and hidden values are exported, the flag is cleared, a hidden or TOTP field
+becomes a text or date field, or the kind changes. Without an open re-prompt window these answer
+`400 RE_ENTRY_REQUIRED` and change nothing; the frontend asks for the master, sends
+`POST /api/reprompt` and repeats the request. Setting the flag needs no re-entry. It guards against
+someone at an unattended session; it is not encryption.
+
+#### `POST /api/reprompt` – open the entries with re-prompt for two minutes
+Body: secret frame of three fields, a re-entry (see "Re-entry"): one Argon2id run, about 1.5 s. →
+`200 { "openUntil": "2026-12-07T10:02:00Z" }`: until then (wall clock) the operations above are
+allowed on every entry with `reprompt`, so that a card number and its CVV cost one re-entry. Every
+lock ends the window. Every other successful re-entry (an export, for example) opens it as well. ·
+`401 WRONG_MASTER` / `WRONG_KEY_FILE` · `400 KEY_FILE_REQUIRED` · `423` locked.
+
+#### `GET /api/entries/{id}` → `200 EntryDetails` · `404`
+
+#### `POST /api/entries/kinds` – new note, card, identity or other entry
+Body: secret frame: (1) JSON `{ "kind", "title", "urls", "notes", "tags", "favorite", "expires",
+"reprompt", "fields": [Field, …] }` (`reprompt` optional, default `false`), then one field per `hidden` or `totp` field, in the order of `fields`,
+with its value as UTF-8 (nothing for text and date fields). → `201 EntryDetails` · `400` a rule
+of the format (the message says which), a missing or surplus frame field, or a login (use
+`POST /api/entries`).
+
+#### `PUT /api/entries/{id}/content` – edit kind, title, websites, notes, tags, flags
+Body: `{ "kind", "title", "username", "urls", "notes", "tags", "favorite", "expires", "reprompt" }` →
+`200 EntryDetails`. Fields and passwords stay. The kind changes only among note, card, identity and
+other; a login stays a login and is the only kind with a username. `reprompt`: absent or `null` keeps
+the flag, `true` sets it, `false` clears it. `400 RE_ENTRY_REQUIRED`: clearing the flag or changing the
+kind of an entry with `reprompt` while it is not open.
+
+#### `POST /api/entries/{id}/fields` – add a field
+Body: secret frame: (1) JSON Field, (2) the hidden or TOTP value as UTF-8 (empty for text and
+date). → `201 EntryDetails`.
+
+#### `PUT /api/entries/{id}/fields/{field}` – change a field
+Body as for adding; the field keeps its id. An empty field (2) keeps the current hidden or TOTP
+value (only if the kind stays the same). → `200 EntryDetails` · `404` no such field ·
+`400 RE_ENTRY_REQUIRED` a hidden or TOTP field of an entry with `reprompt` becomes text or a date
+while it is not open.
+
+#### `PUT /api/entries/{id}/fields` – reorder
+Body: `{ "order": ["<field id>", …] }`, every field once. → `200 EntryDetails`.
+
+#### `DELETE /api/entries/{id}/fields/{field}` → `200 EntryDetails`
+Its secret records are deleted in the same transaction, also those of a field of a later kind.
+
+#### `POST /api/entries/{id}/fields/{field}/value` – reveal a hidden value
+→ `200`, `Content-Type: text/plain; charset=utf-8`, body = the value. For a TOTP field the stored,
+normalised `otpauth://totp/` URI ("show secret"). As for passwords: only on an explicit click,
+never cached. Also for entries in the trash and entries of a newer version (they are shown and
+copied, not changed). `400` for text and date fields and fields of a later kind ·
+`400 RE_ENTRY_REQUIRED` the entry has `reprompt` and is not open · `409` a stored TOTP value that
+breaks the rules of sections 10 and 11.1 (not text, or of an invalid length).
+
+#### `GET /api/entries/{id}/fields/{field}/code` – the current one-time code
+→ `200 { "code": "123456", "remaining": 17 }` (nothing else), computed in the backend (RFC 6238);
+the key never leaves it. **Does not count as activity** (like `GET /api/state`): the frontend asks
+at most once per period while the code is visible, and an open code view must not keep the vault
+unlocked. `400` the field is no TOTP field · `400 RE_ENTRY_REQUIRED` the entry has `reprompt` and is
+not open · `409` the stored value breaks the reader rules of 11.1 or the length of section 10 (an
+error for this field only; the rest of the vault stays usable).
+
+### Attachments (vault format 7)
+
+Small files on an entry (docs/vault-format-7.md, section 14): at most 1 MiB each, 10 per entry and
+32 MiB per vault, entries in the trash included. The content is opaque: it is never interpreted,
+never part of a JSON response, and leaves only on an explicit `POST`. An attachment is immutable: a
+changed file is a new upload. Changing the attachments of an entry raises its `rev` by one; an entry
+written by a newer Hatchlock or in the trash is refused with `409`, as for fields.
+
+```jsonc
+// Attachment (never the content or its digest)
+{ "id": "…", "name": "passport.pdf", "size": 183402, "created": "2026-12-06T10:00:00Z" }
+```
+
+**Heap check.** Before an upload (on its declared length, before the body is read) and before a
+download the server estimates the cost as four times the bytes and answers `409 MEMORY_LOW` if
+the used heap plus that cost would pass 80 % of the maximum heap (below the 85 % at which the
+server stops, `503`). Nothing is read or written; the user restarts the app.
+
+#### `GET /api/entries/{id}/attachments` → `200 [Attachment, …]`
+In the order of the entry. `404` no such entry.
+
+#### `POST /api/entries/{id}/attachments` – upload
+Body (`application/octet-stream`, at most 1 MiB + 4 KiB): secret frame with two fields: (1) the
+file name as UTF-8, (2) the content. → `201 Attachment`. `400`: the name breaks a rule (empty after
+trimming, more than 255 characters, `.` or `..`, a control or format character such as a
+bidirectional override, or one of `/ \ : " * ? < > |`), the entry has an attachment of that name
+already, or a limit is reached (the message says which: 1 MiB per file, 10 per entry, 32 MiB per
+vault); `404` no such entry; `409` the entry is in the trash or read-only, or `MEMORY_LOW`; `413` body
+too large. The general limit of 64 KiB stays for every other endpoint. Everything that needs no
+content is checked before the body is read, on the declared `Content-Length` (less 4 KiB for the
+name and the framing): a missing, trashed or read-only entry, 10 attachments already, no room left in
+the 32 MiB; the server then answers without reading the body (`Connection: close`). The name rules and
+a duplicate name are checked after it.
+
+#### `POST /api/entries/{id}/attachments/{attachment}/content` – download
+No body. → `200` with the content as the body, sent only after every chunk opened with its
+associated data, the lengths added up to the size and the SHA-512 matched the digest (14.4), and
+the headers
+- `Content-Type: application/octet-stream`,
+- `Content-Disposition: attachment; filename="<ASCII fallback>"; filename*=UTF-8''<name>` (RFC 6266
+  and 8187; in the name every control and format character is replaced by `_`, and the fallback
+  has `_` for everything but printable ASCII, `"` and `\`),
+- `X-Content-Type-Options: nosniff` and `Cache-Control: no-store` like every response.
+
+`400 RE_ENTRY_REQUIRED` the entry has `reprompt` and is not open (as for a hidden value) ·
+`404` no such attachment of this entry · `409 MEMORY_LOW` · `422 ATTACHMENT_DAMAGED`. `GET` is
+`405`. The frontend fetches the bytes with the session token, always builds
+`new Blob([bytes], {type: "application/octet-stream"})` and saves it through an `<a download>` with
+the name; it never navigates to a `blob:` URL and never shows the content in the page.
+
+#### `DELETE /api/entries/{id}/attachments/{attachment}` → `204`
+The header and every chunk are deleted in the same transaction as the reference.
+
+#### `GET /api/settings` → `200 { "cardNumberHint": true }`
+
+#### `PUT /api/settings/card-number-hint` – turn the card number hint on or off
+Body: `{ "enabled": false }` → `200 { "cardNumberHint": false, "changed": 2, "skipped": ["Old card"] }`.
+Rewrites the hint of every card number in the same transaction; entries for which the change is
+refused (byte limit, largest revision, a damaged secret, read-only) are skipped and named by title.
 
 ### `POST /api/policy` – strength of a policy (for live display)
 Body: `Policy` → `200 { "entropyBits": 207.7, "groverBits": 103.9, "recommended": true }` · `400` invalid policy

@@ -82,11 +82,11 @@ class ReadOnlyCliTest {
         NewerFormats.format5(file, new FastTestKdf(), MASTER);
         ScriptedTerminal terminal = new ScriptedTerminal(MASTER, "y", ScriptedTerminal.GROUP, ScriptedTerminal.GROUP); // the mandatory recovery code
         assertEquals(VaultCli.OK, run(file, true, terminal, "add", "new.example"));
-        assertTrue(terminal.output.stream().anyMatch(line -> line.startsWith("Vault updated to format 6; backup: "
-                + dir.toAbsolutePath().normalize().resolve("backups").resolve("vault-before-format-6-g7-"))), terminal.output.toString());
-        assertEquals(6, NewerFormats.format(file));
+        assertTrue(terminal.output.stream().anyMatch(line -> line.startsWith("Vault updated to format 7; backup: "
+                + dir.toAbsolutePath().normalize().resolve("backups").resolve("vault-before-format-7-g7-"))), terminal.output.toString());
+        assertEquals(7, NewerFormats.format(file));
         ScriptedTerminal again = new ScriptedTerminal(MASTER);
-        assertEquals(VaultCli.OK, run(file, false, again, "add", "other.example"), "format 6 needs no terminal to write");
+        assertEquals(VaultCli.OK, run(file, false, again, "add", "other.example"), "format 7 needs no terminal to write");
         assertTrue(again.output.stream().noneMatch(line -> line.startsWith("Vault updated")), again.output.toString());
     }
 

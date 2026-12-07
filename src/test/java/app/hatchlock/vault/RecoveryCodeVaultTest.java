@@ -352,7 +352,7 @@ class RecoveryCodeVaultTest {
         NewerFormats.format5(file(), kdf, MASTER);
         try (SqliteVault vault = SqliteVault.open(file(), kdf, new SecureRandom(), true); Secret master = secret(MASTER)) {
             vault.unlockVault(master);
-            assertEquals(6, vault.format());
+            assertEquals(7, vault.format());
             assertFalse(vault.slots().recovery());
             return vault.recoveryCodeDue().orElseThrow();
         }

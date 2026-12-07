@@ -173,7 +173,7 @@ class MigrationTest {
             try (Secret master = master(MASTER)) {
                 vault.unlockVault(master, keyFile);
             }
-            assertEquals(6, userVersion(), "migrated to 5, then updated to 6");
+            assertEquals(7, userVersion(), "migrated to 5, then updated to 6 and 7");
             assertEquals(fixture.expected(), passwords(vault), "every password, current and previous, is unchanged");
             assertEquals(2, vault.secretsForTest().size(), "no master copy, no KEK");
             assertFalse(columns().contains("check_record"), "the old check record is gone");

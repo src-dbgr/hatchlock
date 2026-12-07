@@ -212,7 +212,7 @@ class RecoveryCodeApiTest {
         assertEquals("RECOVERY_CODE_REQUIRED", state.get("state").asText());
         assertFalse(state.get("recoveryCode").get("exists").asBoolean());
         assertFalse(state.get("recoveryCode").get("requiredSince").isNull());
-        assertEquals(6, state.get("format").asInt());
+        assertEquals(7, state.get("format").asInt());
         for (String[] endpoint : ENDPOINTS) {
             String route = endpoint[0] + " " + endpoint[1].split("\\?")[0];
             if (ALWAYS.contains(route) || route.startsWith("POST /api/slots/recovery")) {
