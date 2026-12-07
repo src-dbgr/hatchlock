@@ -166,7 +166,7 @@ class ProtectedFieldsApiTest {
     private static void assertReEntryRequired(HttpResponse<String> response) throws IOException {
         assertEquals(400, response.statusCode(), response.body());
         assertEquals("RE_ENTRY_REQUIRED", read(response).get("reason").asText());
-        assertFalse(response.body().contains("4111"), response.body());
+        assertFalse(response.body().contains("4111111111114242"), response.body());
     }
 
     @Test

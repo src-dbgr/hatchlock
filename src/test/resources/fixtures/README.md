@@ -22,6 +22,17 @@ mvn -DskipTests package
 src/test/resources/fixtures/format6/make-format6-fixture.sh /tmp/hatchlock-fixtures target/hatchlock.jar
 ```
 
+## `format7/`: vaults of format 7, made by this version
+
+`vault.db` is a vault of format 7 (docs/vault-format-7.md) with every entry kind and field kind,
+a trashed entry, a tombstone, an attachment, notes moved by the update and an entry of a later
+version; `format6.db` is the format 6 vault it was updated from. Master passphrase:
+`fixture master passphrase`; the recovery code, also published, is in `format7/README.md`.
+`expected.json` holds every value the app shows of both, and of `format6.db` after the update.
+`Format7FixtureTest` opens both with real Argon2id, compares every value and updates
+`format6.db`; it also made them (`-Dhatchlock.writeFixtures=<folder>`, see `format7/README.md`).
+Together with `../vectors/format7-vectors.json` they pin format 7.
+
 ## `newer/`: stand-ins for vaults of a newer format
 
 `format8.db` and `format9.db` stand in for vaults written by a newer Hatchlock. Formats 8 and 9

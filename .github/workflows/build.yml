@@ -43,6 +43,10 @@ jobs:
         # the Java side (Format6VectorsTest) runs in the step above; this is the second implementation
         if: runner.os == 'Linux'
         run: python3 -I src/test/resources/vectors/check_format6_vectors.py
+      - name: Recompute the vault format 7 vectors independently (Python)
+        # the Java side (Format7VectorsTest) runs in the build step; this is the second implementation
+        if: runner.os == 'Linux'
+        run: python3 -I src/test/resources/vectors/check_format7_vectors.py
       - name: Package the app image and start it
         # the same jpackage step as a release (module check against jdeps included), so a
         # packaging problem shows up here and not only when a release tag is pushed

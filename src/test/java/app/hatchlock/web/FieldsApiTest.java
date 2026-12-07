@@ -132,16 +132,17 @@ class FieldsApiTest {
         assertEquals("4242", field(card, "Number").get("hint").asText());
         assertTrue(field(card, "Number").get("value").isNull());
         assertEquals("Jane", field(card, "Holder").get("value").asText());
-        assertFalse(card.toString().contains("4111"), card.toString());
-        assertFalse(card.toString().contains("321"), card.toString());
+        // Quoted, as JSON strings: bare digits could also turn up by chance in an id or a time.
+        assertFalse(card.toString().contains("\"" + CARD_NUMBER + "\""), card.toString());
+        assertFalse(card.toString().contains("\"321\""), card.toString());
 
         HttpResponse<String> list = get("/api/entries");
         assertEquals(200, list.statusCode());
         assertEquals("card", read(list).get(0).get("entryKind").asText());
-        assertFalse(list.body().contains("4111") || list.body().contains("321"), "never a hidden value in the list");
+        assertFalse(list.body().contains("\"" + CARD_NUMBER + "\"") || list.body().contains("\"321\""), "never a hidden value in the list");
         HttpResponse<String> details = get("/api/entries/" + id);
         assertEquals(200, details.statusCode());
-        assertFalse(details.body().contains("4111"), details.body());
+        assertFalse(details.body().contains("4111 1111"), details.body());
         assertEquals(1, read(details).get("rev").asLong());
 
         String number = field(card, "Number").get("id").asText();

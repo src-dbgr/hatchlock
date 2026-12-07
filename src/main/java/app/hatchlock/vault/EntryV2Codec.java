@@ -458,10 +458,16 @@ final class EntryV2Codec {
         }
     }
 
-    /** A token in its text form (section 17): prefix, checksum, version, parameters, length, classes. */
+    /**
+     * A token in its text form (section 17): prefix, checksum, version, parameters, length, classes,
+     * and exactly the text form, {@code "spm1:"} and base64url without padding. {@link TokenCodec#decode}
+     * is lenient for what a user types (white space, padding, unused bits); a stored token is not.
+     */
     private static void token(String text) {
         try {
-            TokenCodec.decode(text);
+            if (!TokenCodec.encode(TokenCodec.decode(text)).equals(text)) {
+                throw new IllegalArgumentException("a token is not in its text form");
+            }
         } catch (InvalidTokenException e) {
             throw new IllegalArgumentException("invalid token: " + e.getMessage(), e);
         }
