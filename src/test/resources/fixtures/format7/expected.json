@@ -87,9 +87,10 @@
         "kind" : "wpa",
         "label" : "Network",
         "role" : "wifi.ssid",
-        "value" : "home",
+        "value" : null,
         "hint" : null,
-        "known" : false
+        "known" : false,
+        "storedValue" : "home"
       } ],
       "attachments" : [ ],
       "movedNotes" : false

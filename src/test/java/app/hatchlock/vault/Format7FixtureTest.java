@@ -246,6 +246,10 @@ class Format7FixtureTest {
             } else if (field.kind().equals(EntryV2.Field.TOTP)) {
                 f.put("uri", reveal(vault.fieldValue(id, field.id())));
                 f.put("code", vault.oneTimeCode(id, field.id(), TOTP_TIME).code());
+            } else if (!field.known()) { // shown without a value (section 12), but kept in the file unchanged
+                EntryV2.Field stored = vault.entryV2ForTest(id).fields().stream()
+                        .filter(candidate -> candidate.id().equals(field.id())).findFirst().orElseThrow();
+                f.put("storedValue", stored.value());
             }
         }
         ArrayNode attachments = e.putArray("attachments");
