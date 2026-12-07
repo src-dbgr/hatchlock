@@ -220,8 +220,8 @@ class AttachmentsApiTest {
         String entry = note();
         String id = read(upload(entry, "a.bin", content(40_000))).get("id").asText();
         try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + dir.resolve("vault.db"));
-             Statement select = connection.createStatement();
-             ResultSet row = select.executeQuery("SELECT record FROM chunks WHERE id = '" + id + ":0002'");
+             PreparedStatement select = connection.prepareStatement("SELECT record FROM chunks WHERE id = ?");
+             ResultSet row = query(select, id + ":0002");
              PreparedStatement update = connection.prepareStatement("UPDATE chunks SET record = ? WHERE id = ?")) {
             assertTrue(row.next());
             byte[] record = row.getBytes(1);
@@ -274,5 +274,10 @@ class AttachmentsApiTest {
         assertEquals("attachment; filename=\"a_b.txt\"; filename*=UTF-8''a_b.txt", ApiHandler.contentDisposition("a_b.txt"));
         assertEquals("attachment; filename=\"__x;'\"; filename*=UTF-8''%22%5Cx%3B%27", ApiHandler.contentDisposition("\"\\x;'"));
         assertEquals("attachment; filename=\"_.txt\"; filename*=UTF-8''%F0%9F%98%80.txt", ApiHandler.contentDisposition("😀.txt"));
+    }
+
+    private static ResultSet query(PreparedStatement statement, String id) throws java.sql.SQLException {
+        statement.setString(1, id);
+        return statement.executeQuery();
     }
 }
