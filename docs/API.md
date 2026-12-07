@@ -28,10 +28,10 @@ frontend (static files) and this JSON API under `/api`.
   Other requests get `403`.
 - **No CORS.** The server never sends CORS headers. `OPTIONS` returns `403`.
 - **Body limit.** Request bodies are limited to 64 KiB; larger bodies get
-  `413`. Only the CSV import accepts up to 5 MiB, and the import of an
-  encrypted export 5 MiB + 128 KiB for the age header and tags, plus the
-  frame (`POST /api/import/age`); a file within that limit whose content is
-  larger than 5 MiB gets `400 AGE_TOO_LARGE`. The upload of an attachment
+  `413`. Only the import of a file accepts up to 5 MiB (`POST /api/import/csv`), and the import of an
+  encrypted file (`POST /api/import/encrypted`, alias `/api/import/age`) the larger of 5 MiB + 128 KiB
+  (an age file) and 5 MiB in base64 plus 64 KiB (a password-protected Bitwarden export), plus 4 KiB for
+  the frame; an age file within that limit whose content is larger than 5 MiB gets `400 AGE_TOO_LARGE`. The upload of an attachment
   (`POST /api/entries/{id}/attachments`) accepts 1 MiB + 4 KiB (the file and its
   frame). Whenever the server answers
   without reading the whole request body (`413`, `415`, early `4xx`), it sends
@@ -166,9 +166,9 @@ nothing; after the mandatory step the vault is then read-only with `readOnly.rea
 operation that writes it answers this, with the reason in `error`. Nothing was written.
 `SLOT_POLICY`: a change would leave a set of key slots the design does not allow.
 `NO_MASTER`: the vault has no master slot (it is opened with a passkey, from a later version on).
-Import of an encrypted export (`POST /api/import/age`): `WRONG_EXPORT_PASSPHRASE`
-(401), `NOT_AN_AGE_FILE`, `AGE_UNSUPPORTED`, `AGE_WORK_FACTOR_TOO_HIGH`,
-`AGE_DAMAGED`, `AGE_TOO_LARGE` (400); see there.
+Import of an encrypted export (`POST /api/import/encrypted`, alias `/api/import/age`):
+`WRONG_EXPORT_PASSPHRASE` (401, also for a password-protected Bitwarden export), `NOT_AN_AGE_FILE`,
+`AGE_UNSUPPORTED`, `AGE_WORK_FACTOR_TOO_HIGH`, `AGE_DAMAGED`, `AGE_TOO_LARGE` (400); see there.
 
 `UNFINISHED_TRANSACTION`: a vault cannot be renamed or deleted because a
 transaction on it was interrupted (a non-empty `-journal` file lies next to it); the
@@ -651,10 +651,13 @@ Only for `STORED` entries. Body: the new password as raw UTF-8 bytes
 → `200 Entry` · `400` empty, longer than 4096 characters or not valid UTF-8 ·
 `404` · `409` the entry is `GENERATED` (use rotate).
 
-### CSV import
+### Import
 
 #### `POST /api/import/csv?mode=preview` and `?mode=import`
-Body: the CSV file as raw bytes (`application/octet-stream`, at most 5 MiB).
+Body: the file as raw bytes (`application/octet-stream`, at most 5 MiB): a CSV export, or a JSON export
+(Bitwarden's unencrypted JSON, or this app's complete export, `POST /api/export/json`), recognised by the
+content (a JSON file starts with `{`). JSON: see "JSON import" below; the rest of this section describes
+CSV, and the query, the duplicate rule, the responses and the one transaction are the same for both.
 Optional query `duplicates=skip` (default) or `duplicates=add`. A login is a
 duplicate (`"duplicate": true` in the preview) if the vault already has an
 entry
@@ -674,7 +677,8 @@ also with a warning. A semicolon-separated file is always reported as
 counts rows that are not logins or have no password; `imported` =
 `count − duplicatesSkipped`.
 - `preview` → `200 { "format": "Bitwarden", "count": 42, "duplicates": 3,
-  "skipped": 1, "warnings": ["line 7: …"], "items": [ { "site", "username", "url", "duplicate": false } ] }`.
+  "skipped": 1, "warnings": ["line 7: …"], "items": [ { "site", "username", "url", "duplicate": false,
+  "kind": "login" } ] }` (`kind`: always `login` for CSV; the entry kind for JSON).
   Contains no passwords. Nothing is stored.
 - `import` → `200 { "imported": 39, "duplicatesSkipped": 3, "skipped": 1, "warnings": [...], "generated": 0 }`.
   All in one transaction. `generated`: of the imported entries, those restored
@@ -688,19 +692,55 @@ row's password; otherwise the row's password is saved (`STORED`) as for any
 other row. An unreadable token is a warning, never an error. In practice this
 restores generated entries when an export goes back into the same vault.
 → `400` unreadable CSV or unknown format (message with line number, never
-with secrets) · `413` too large · `423` locked.
+with secrets) · `409 MEMORY_LOW` the heap check before parsing refused · `413` too large · `423` locked.
 
-#### `POST /api/import/age?mode=preview` and `?mode=import` – encrypted export
-Imports a file written by `POST /api/export/age` or `hatch export`, or any CSV
-file encrypted with a passphrase by the `age` tool (`age -p`). Body: secret
-frame with two fields:
-1. the export passphrase (UTF-8, taken exactly as typed: not normalised,
-   not trimmed, as age does),
-2. the age file (binary, at most 5 MiB of content).
+#### JSON import
+A Bitwarden JSON export (`format` `"Bitwarden JSON"`) or this app's complete export (`"Hatchlock (complete
+export)"`). Every item becomes an entry of a kind of format 7 with new ids, never with `ext` or `crit`:
+- type 1 login → `login` (username, every `login.uris[].uri`, password, `passwordHistory` as previous
+  passwords, the newest five; `login.totp`, an `otpauth://totp/` URI or a bare base32 key, as a one-time
+  code field). A login without a password becomes `other` (format 7 has no login without one).
+- type 2 secure note → `note`; type 3 card → `card` (holder, number, expiry `YYYY-MM` from `expMonth` and
+  `expYear`, security code, brand, with their roles); type 4 identity → `identity` (name, e-mail, phone,
+  address, company, passport number with roles; social security and licence number hidden; username as
+  text); type 5 SSH key → `other` (private key hidden, public key and fingerprint as text).
+- custom fields: text and hidden as such, boolean and linked as text. Values longer than a field may hold
+  are split into several hidden fields, notes longer than 4 000 characters go into hidden fields (or the
+  secret body of a note): nothing is cut.
+- the folder and the collections → tags; `favorite`; `reprompt` 1 → re-prompt.
+- this app's custom fields `hatchlock-token` (the rule above), `hatchlock-tags`, `hatchlock-expires`,
+  `hatchlock-kind`, `hatchlock-urls` and `hatchlock-fields` (order, kinds, labels and roles of the fields)
+  give back the entry exactly as exported.
+
+Skipped, with a warning in the preview (never a value): items in the Bitwarden trash, item types this
+version does not know, invalid one-time codes (the field), attachments and passkeys (named), and an item
+that would break a rule of the vault (e.g. the byte limit of an entry), so that the import never fails after
+the preview. An account-restricted encrypted Bitwarden export (`"encrypted": true` without
+`"passwordProtected"`) → `400` with a message to export again password-protected or unencrypted; a
+password-protected one sent here → `400` (use `/api/import/encrypted`). Malformed JSON, nesting deeper than
+8 levels, a key twice in one object → `400`.
+
+#### `POST /api/import/encrypted?mode=preview` and `?mode=import` – encrypted export
+(`POST /api/import/age` is the same.) Imports a file written by `POST /api/export/json-age`,
+`POST /api/export/age` or `hatch export`, any CSV or JSON file encrypted with a passphrase by the `age` tool
+(`age -p`), or a password-protected Bitwarden export. Body: secret frame with two fields:
+1. the export passphrase or password (UTF-8, taken exactly as typed: not normalised,
+   not trimmed, as age and Bitwarden do),
+2. the file (at most 5 MiB of content).
 
 Query, preview, response and the import itself are those of
-`POST /api/import/csv`: the server decrypts the file (scrypt, about 1.4 s),
-then treats the content as a CSV file. Nothing decrypted is kept; preview and
+`POST /api/import/csv`: the server decrypts the file (scrypt, about 1.4 s; or Bitwarden's KDF),
+then treats the content as a CSV or JSON file.
+
+A **password-protected Bitwarden export** (`"encrypted": true, "passwordProtected": true`) is opened as
+Bitwarden's clients write it: PBKDF2-HMAC-SHA-256 of the password with the UTF-8 of the `salt` string
+(`kdfType` 0), or Argon2id with the SHA-256 of it (`kdfType` 1, `kdfMemory` in MiB); HKDF-Expand to an
+encryption and a MAC key; `data` and `encKeyValidation_DO_NOT_EDIT` as EncStrings of type 2 (AES-256-CBC,
+HMAC-SHA-256 over IV and ciphertext). Before the KDF runs, the server checks the structure and bounds every
+parameter: PBKDF2 5 000 to 2 000 000 iterations; Argon2id 16 to 1 024 MiB (from the KDF memory pool shared
+with the vault's Argon2id and scrypt), 2 to 10 iterations, parallelism 1 to 16 (`400` naming the parameter
+otherwise). The MACs are compared in constant time before anything is decrypted: a wrong password is
+`401 WRONG_EXPORT_PASSPHRASE`, a modified file `400`. Nothing decrypted is kept; preview and
 import each decrypt again. Errors (`error` says what to do, never with
 content):
 - `401 WRONG_EXPORT_PASSPHRASE` – the passphrase does not open the file,
@@ -717,13 +757,27 @@ content):
 - `400` an empty passphrase, a malformed frame or an unreadable CSV inside,
   `413` body too large, `423` locked.
 
-The frontend recognises the file by its first bytes (`age-encryption.org/`),
-asks for the passphrase and sends the same file and passphrase again for the
+The frontend recognises the file by its first bytes (`age-encryption.org/`, or a JSON object with
+`"passwordProtected": true` in its first 4 KiB, compared on the bytes), asks for the passphrase and sends the same file and passphrase again for the
 import; it drops both when the dialog closes.
 
 ### Export
 
-Both exports write every entry with its current password (generated ones
+Two contents, each encrypted (age) or plain:
+- **complete** (recommended): every entry of every kind as Bitwarden's unencrypted JSON export
+  (`{"encrypted": false, "folders": [...], "items": [...]}`), which Bitwarden and `POST /api/import/csv` read
+  back without loss: kinds (login 1, note 2, card 3, identity 4, other as a secure note 2), all fields (text
+  and dates as text fields, hidden values and further one-time codes as hidden fields, the first one-time
+  code of a login in `login.totp`, card and identity values in Bitwarden's own fields where they fit
+  exactly), every website, notes, favourite, `reprompt`, previous passwords (`passwordHistory`), the first
+  tag as the folder, and the custom fields `hatchlock-token` (as in the CSV), `hatchlock-tags` (all tags,
+  comma separated), `hatchlock-expires`, `hatchlock-kind`, `hatchlock-urls` (websites of an entry that is
+  not a login) and `hatchlock-fields` (a JSON array: kind, label, role and source of every field in order).
+  `POST /api/export/json-age`, `POST /api/export/json`.
+- **CSV**: logins and notes for other managers, `POST /api/export/age`, `POST /api/export/csv`, below.
+
+Neither holds attachments (only a vault backup does) or entries in the trash. The CSV exports write every
+entry with its current password (generated ones
 derived) as a CSV file in Bitwarden's format (`folder,favorite,type,name,notes,
 fields,reprompt,login_uri,login_username,login_password,login_totp`; every
 field quoted, CRLF, UTF-8 without BOM). `type` is `note` for an entry of the kind note,
@@ -738,7 +792,7 @@ not get every password.
 
 Response: `200` with the file as the body and the headers
 - `Content-Disposition: attachment; filename="hatchlock-<vault>-<YYYY-MM-DD>.csv.age"`
-  (or `.csv`; the frontend names its download the same way with the local date),
+  (or `.csv`, `.json.age`, `.json`; the frontend names its download the same way with the local date),
 - `X-Export-Entries: <n>` – the number of entries,
 - `X-Export-Skipped` – only if values were left out: a password, hidden or TOTP value whose secret
   record cannot be opened (missing, damaged, not text) never fails the whole export; it is left out
@@ -760,6 +814,12 @@ the master) · `401 WRONG_MASTER` · `423` locked. Takes about 3 s (Argon2id,
 then scrypt). The frontend asks for the export passphrase twice and applies the
 strength rule of a new master passphrase (DESIGN.md §6.2), and recommends a
 passphrase other than the master; the server enforces only the length.
+
+#### `POST /api/export/json-age` – complete, encrypted (recommended)
+As `POST /api/export/age` (same frame, checks and errors), with the complete JSON inside the age file.
+
+#### `POST /api/export/json` – complete, plain text
+As `POST /api/export/csv`, with the complete JSON: `application/json; charset=utf-8`.
 
 #### `POST /api/export/csv` – plain text
 Body: secret frame with three fields, a re-entry. → `200`,

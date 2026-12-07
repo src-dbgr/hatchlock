@@ -329,6 +329,8 @@ garbage collector.** What remains is listed at the end of this section.
 | export passphrase (9.10) | `char[]` from the console or the request's frame → `Secret` (UTF-8 as typed, not normalised) | input array immediately, `Secret` after scrypt |
 | scrypt memory (1 GiB at `logN = 20`) | the same pooled blocks as Argon2id (`crypto/KdfMemory`, 9.10) | after every run |
 | export: wrap key, file key, payload key, CSV | `byte[]`, Bouncy Castle `KeyParameter` (its own array, wiped through `getKey()`) | after the file is written / read |
+| complete export (JSON), JSON import: passwords, hidden values, one-time code keys (9.10) | the export in a wiping `byte[]` buffer; the import's string values as owned `char[]` of the parsed tree, then of the import items | after the file is written / after the import |
+| password-protected Bitwarden export: key, enc and MAC keys, plaintext (9.10) | `byte[]`, `KeyParameter` (wiped through `getKey()`), the AES key schedule overwritten by a second init | right after decryption |
 | legacy password, PIN, plaintext | `char[]` / `byte[]` | after reading |
 
 ### 7.2 Measures
@@ -1251,14 +1253,20 @@ not. Whoever needs a clean break replaces those passwords by rotating them.
 
 ### 9.10 Export and import
 
-Two exports, both of every entry that is not in the trash, with its **current** password
-(generated ones derived) and its fields, in Bitwarden's CSV format (`folder,favorite,type,name,notes,
-fields,reprompt,login_uri,login_username,login_password,login_totp`), so that
-Bitwarden, 1Password, Proton Pass and this app's own import read them:
+Every export holds every entry that is not in the trash, with its **current** password
+(generated ones derived) and its fields, in one of two contents:
 
-* **Encrypted (default):** that CSV encrypted with an export passphrase in the
-  **age v1 file format** (`.csv.age`).
-* **Plain:** the CSV itself, for leaving Hatchlock.
+* **Complete (recommended, the default of `hatch export` and the dialog):** Bitwarden's unencrypted
+  JSON export (`importer/BitwardenJsonExport`), described below under "The complete export".
+* **CSV:** Bitwarden's CSV format (`folder,favorite,type,name,notes,
+  fields,reprompt,login_uri,login_username,login_password,login_totp`), so that
+  1Password, Proton Pass and others read it; described under "What the CSV holds".
+
+Each is written in one of two forms:
+
+* **Encrypted (default):** encrypted with an export passphrase in the
+  **age v1 file format** (`.json.age`, `.csv.age`).
+* **Plain:** the file itself, for leaving Hatchlock.
 
 Both need the master passphrase again: the browser sends it with the request as a
 re-entry (`POST /api/export/…`; with the key file if the vault has one; checked with one
@@ -1283,6 +1291,60 @@ only its JSON export has a password history), further websites, tags, flags, att
 entries in the trash. Re-prompt entries need no second confirmation: the export's re-entry opens
 them (9.13).
 
+**The complete export.** `{"encrypted": false, "folders": [...], "items": [...]}` as Bitwarden writes
+it: login → type 1 (username, every website in `login.uris`, the password, the previous passwords in
+`passwordHistory`, the first one-time code in `login.totp`), note → 2, card → 3 and identity → 4 with the
+values of their roles in Bitwarden's card and identity fields where these keep them exactly (a card expiry
+`YYYY-MM`, a name that splits at its first space), other and kinds of later versions → 2 (secure note).
+Every other field is a custom field: text and dates as text (type 0), hidden values and further one-time
+codes as hidden (type 1). The first tag is the folder. Custom fields named `hatchlock-…` carry what
+Bitwarden has no place for: `hatchlock-token` (as in the CSV), `hatchlock-tags`, `hatchlock-expires`,
+`hatchlock-kind`, `hatchlock-urls` (websites of a non-login) and `hatchlock-fields`, a JSON array of the
+kind, label, role and source of every field in its order. With it the import gives back the same entry:
+kinds, fields (order, labels, kinds, roles, values), websites, notes, tags, favourite, expiry, re-prompt,
+previous passwords (as saved ones) and, in the same vault, the token (tested for every kind and field
+kind). Moved notes (9.9) are a hidden field "Notes". The JSON is built in a wiping byte buffer with its own
+escaping, so no password or hidden value becomes a `String`. Not in it: attachments, entries in the trash,
+values that cannot be opened (named, as in the CSV).
+
+**Import of a JSON export** (`importer/BitwardenJson`, entry point `importer/ImportFile`, which
+recognises CSV, JSON, age and password-protected Bitwarden files by their content). Every Bitwarden item
+type becomes a kind of format 7 (login; secure note; card and identity with roles; SSH key → other with
+the private key hidden; a login without a password → other), custom fields keep their kind (boolean and
+linked become text), `login.totp` is normalised as a one-time code field (an invalid one is left out with
+a warning), folders and collections become tags, `passwordHistory` the previous passwords (the newest
+five), `favorite` and `reprompt` are kept, and the `hatchlock-…` fields above are read. Values longer than
+a field may hold are split into several hidden fields and long notes go into hidden fields (or the secret
+body of a note), so nothing is cut. Every item is checked against the writer rules of format 7 as the vault
+would write it (`ImportItem.check`: counts, lengths, roles, tags, the byte limit of an entry) and left out
+with a warning if it breaks one, so that the one transaction of `importAll` never fails after the preview;
+attachments, passkeys, items in the Bitwarden trash and unknown item types are named in the warnings. The
+JSON is read by Jackson's streaming parser into a tree whose string values are owned `char[]` (wiped
+after the import; Jackson's own buffers remain, like the HTTP server's, 7.3), with at most 8 levels of
+nesting (refused by Jackson before it reads deeper), one million values, no duplicate keys, 5 MiB, after
+the heap check (10).
+
+**Password-protected Bitwarden exports** (`importer/BitwardenEncrypted`) are opened as Bitwarden's
+open-source clients write them (`BaseVaultExportService.buildPasswordExport`,
+`DefaultKeyGenerationService.deriveVaultExportKey`): the key is PBKDF2-HMAC-SHA-256 of the password with the
+UTF-8 of the `salt` string (`kdfType` 0) or Argon2id with the SHA-256 of it (`kdfType` 1, `kdfMemory` in
+MiB), stretched with HKDF-Expand-SHA-256 into an encryption key (`"enc"`) and a MAC key (`"mac"`);
+`encKeyValidation_DO_NOT_EDIT` and `data` are EncStrings of type 2 (`2.iv|ciphertext|mac`, AES-256-CBC
+with PKCS#7, HMAC-SHA-256 over IV and ciphertext). A malicious file must not make the app run an unbounded
+KDF (concept entry-model-2, 11), so the order is: file size, structure (both EncStrings well-formed, IV 16
+and MAC 32 bytes, whole blocks, at most 5 MiB of ciphertext), every KDF parameter bounded (PBKDF2 5 000 to
+2 000 000 iterations; Argon2id 16 MiB to 1 GiB, 2 to 10 iterations, parallelism 1 to 16), the heap check,
+then the KDF (`crypto/ForeignKdf`: PBKDF2 on keyed SHA-256 states, two compressions per iteration;
+Argon2id without associated data on the blocks of the shared pool, `KdfMemory`, under its lock and its
+80 % heap check), then the MAC of the validation string (constant time; a mismatch is a wrong password),
+the MAC of the data (constant time), and only then the decryption. An account-restricted export (encrypted
+with the Bitwarden account's key) is refused with the advice to export again. Tests: files built in the
+test by an independent implementation (JCE PBKDF2, `javax.crypto` AES/CBC and HMAC, Bouncy Castle's
+Argon2id used directly), a fixed vector of PBKDF2 and the stretched keys computed with Python's `hashlib`
+and `hmac`, and Bitwarden's own fixture from its clients repository
+(`src/test/resources/bitwarden/SOURCE.txt`), whose password is not published: it is checked for its
+structure and for the refusal of a wrong password by the MAC.
+
 **Import of the token.** A row's token is used only if this vault has its key
 (its own token salt, or a key in the keyring, 9.5) **and** the token derives
 exactly the password in the row (constant-time comparison); the entry is then
@@ -1292,12 +1354,12 @@ token can at most produce a generated entry with the same password. In
 practice this restores generated entries in the *same* vault (after deleting
 entries, or from an older export); another vault has another random `DK`
 (9.1), so there they become saved passwords. All of it happens in the one
-transaction of `importAll` (9.6). The import makes logins only: rows of another type and rows
+transaction of `importAll` (9.6). The CSV import makes logins only: rows of another type and rows
 without a password are skipped with a warning, custom fields other than the token are not read,
-one-time code secrets are reported and not imported, and an import never takes `ext` or `crit`
-from a file and always gives new ids. So an export of format 7 is a way out of Hatchlock and a
-copy of the logins, not a backup of the vault: notes, cards, identities, fields and attachments
-come back only from a vault backup (9.4).
+one-time code secrets are reported and not imported. No import ever takes `ext` or `crit`
+from a file, and every import gives new ids. The complete export brings back every entry with its
+fields; attachments come back only from a vault backup (9.4), so an export is still no substitute
+for one.
 
 **Why age.** A documented, versioned format with independent implementations
 (the reference `age` in Go, `rage` in Rust, and others), so an export opens
@@ -1420,9 +1482,9 @@ the same margin as AES-128, which NIST rates as its lowest post-quantum
 category. The weaker link is the export passphrase. Keep exports short-lived
 or in a safe place, like backups.
 
-**Import.** The import dialog and `hatch import-csv` recognise an age file by
+**Import.** The import dialog and `hatch import` (and `hatch import-csv`) recognise an age file by
 its first line, ask for its passphrase, decrypt it in the backend and then run
-the ordinary CSV import (preview, duplicates, one transaction). The browser
+the ordinary import of its content, CSV or JSON (preview, duplicates, one transaction). The browser
 sends the passphrase and the file in one secret frame; preview and import
 decrypt again (no decrypted CSV is kept between the two requests). A file has
 at most 5 MiB of CSV, as for the CSV import, plus the age overhead.
