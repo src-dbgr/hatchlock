@@ -104,7 +104,11 @@ CREATE TABLE chunks      (id TEXT PRIMARY KEY, record BLOB NOT NULL);   -- secti
 **Rows and storage classes** (reader rules, checked in SQL before any record is read, section 18.2
 step 0):
 
-* `vault` has exactly one row, and its `id` is `1`.
+* `vault` has exactly one row, and its `id` is `1`; `typeof(vault.created)` is `'text'` and
+  `length(vault.created)` at most 64 (it is informational and not covered by the manifest).
+* Every table has its primary key exactly as in the schema above (`pragma_table_info` reports
+  `pk = 1` for `id`); a table rebuilt without it refuses the vault, even though the distinct-id
+  rule below would also catch duplicates.
 * In every table the ids are distinct: `COUNT(*) = COUNT(DISTINCT id)`. The counts of the manifest
   (18.1) are `COUNT(*)` of each table.
 * Every value has the storage class of its column, as `typeof()` reports it:
@@ -136,7 +140,11 @@ are written once and never rewritten, so values of older writers stay); writers 
 
 ## 5. Unlock *(changed: step 3)*
 
-1. Read the master slot and decode its parameters, as F6 §5 step 1.
+1. Before reading any slot, check in SQL the slot bounds of 18.2 step 0 (storage classes,
+   distinct ids, the lengths of `id`, `params`, `wrapped` and `meta`) and the `vault` row bounds of
+   section 3; a failure refuses the vault as damaged. Then read the master slot and decode its
+   parameters, as F6 §5 step 1. Everything read here is untrusted until step 3, which reads the
+   slots again inside its verifying transaction and uses only what it read there.
 2. Derive `KEK` and `SK_M`, open `wrapped`: `DK`; a failed tag is a wrong master passphrase (or a
    wrong key file), as F6 §5 step 2.
 3. Derive `RK` and verify everything of section 18.2 in **one read transaction**, starting with the
@@ -865,6 +873,8 @@ In one read transaction (section 5), first step 0 (after the schema of step 1, w
      included;
    * `length(slots.params)` is within F6 §4.2 for a slot of a defined kind (1 to 4) whose first
      byte of `params` is `01`: 40 or 48 (master), 36 to 1 058 (passkey), 43 (recovery), 2 (device);
+     for any other slot (an unknown kind or version) at most 16 320 bytes, so that no row is read
+     unbounded;
    * every id has its exact length: 36 bytes in `entries`, `secrets`, `tombstones`,
      `attachments`; 41 in `chunks`; 16 in `slots`; and `length(vault.token_salt)` is 32.
 
@@ -1132,6 +1142,19 @@ Details the concept leaves open or ambiguous, and the rule chosen here:
 30. **Schema:** any `sqlite_autoindex_*` index of one of the seven tables (`vault` included) is
     accepted; an extra column in any table refuses the vault (3).
 31. **The update's generation** is that of the format 6 manifest + 1 (20).
+
+32. **Updates from formats 2 to 5** run as a chain (5 → 6 → 7), each step in its own transaction,
+    with one verified backup of the original file, which is the one recorded in
+    `preUpdateBackups` (with its original `fromFormat`); `formatUpdates` gets an item for 6 → 7.
+    If the step 6 → 7 fails, the vault opens read-only in format 6 and the next interactive unlock
+    tries again.
+33. **The recover flow on a format 6 vault** first updates it (interactive only, section 20), then
+    recovers. If the update cannot run or fails, the recovery still completes in format 6: it
+    writes the new master and recovery slots as F6 §14 does, the one case in which a format 7
+    reader writes format 6, because locking a user out of a vault is worse than postponing the
+    update. The update is tried again at the next interactive unlock.
+34. **`recoveryCode`** keeps the F6 rule: `requiredSince` is optional inside the object, other keys
+    inside it are kept and ignored.
 
 ## 23. Problems found, and how they were resolved
 
