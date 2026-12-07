@@ -568,7 +568,7 @@ nothing and names the backup. The row `7 → <the release>` goes into `VaultForm
 the same release. Users of a synced folder update every computer (UR 15.5), as with format 6.
 
 **Version number.** Not breaking for a user on one computer (the app updates the file and keeps a
-backup), breaking for older installations reading the same file. Proposed: a minor release with a
+backup), breaking for older installations reading the same file. Decided: a minor release with a
 clear note in the release notes (section 14).
 
 ## 11. Threat model additions
@@ -668,12 +668,9 @@ Decided (December 2026):
 * This concept comes before the folder-sync concept, which merges format 7 entries; the native
   core reads formats 6 and 7.
 * TOTP in the same vault is allowed, with a notice and a documented second-vault setup.
-
-Open:
-
-* Release number of format 7: a minor release (proposed) or 3.0.
-* The card hint on by default (proposed) or off.
-* The re-prompt grace window of two minutes (proposed).
+* Format 7 ships in a minor release, with a clear note in the release notes.
+* The card hint is on by default; a vault setting turns it off.
+* The re-prompt grace window is two minutes.
 
 ## 15. Later or rejected
 
