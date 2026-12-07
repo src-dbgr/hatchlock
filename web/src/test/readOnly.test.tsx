@@ -247,7 +247,7 @@ describe("save the backup to another folder", () => {
 
 describe("format update notice", () => {
   const NOTICE =
-    "Vault updated to format 6. A copy of the previous version was saved in /home/dev/.hatchlock/vault-format5.db. " +
+    "Vault updated to the format of this Hatchlock version. A copy of the previous version was saved in /home/dev/.hatchlock/vault-format5.db. " +
     "If you use this vault on another computer, update Hatchlock there too: older versions cannot open the updated vault.";
 
   it("is shown once after the unlock that updated the vault, until dismissed", async () => {

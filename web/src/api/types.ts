@@ -88,7 +88,7 @@ export interface StateInfo {
   /** Null, or why nothing can be written to the vault. */
   readOnly: ReadOnlyInfo | null;
   slots: SlotSummary;
-  /** Set after the unlock that updated the vault to format 6, until it is locked. */
+  /** Set after the unlock that updated the vault to the current format, until it is locked. */
   formatUpdate: FormatUpdate | null;
   /** While unlocked (or RECOVERY_CODE_REQUIRED): the vault's recovery code, never the code itself; null otherwise. */
   recoveryCode: RecoveryCodeInfo | null;

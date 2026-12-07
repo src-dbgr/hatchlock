@@ -128,14 +128,14 @@ export function ReadOnlyRefusal({ message, fields }: { message: string; fields: 
 }
 
 /**
- * The unlock that updated the vault to format 6 (state.formatUpdate): told once, until dismissed.
+ * The unlock that updated the vault to the current format (state.formatUpdate): told once, until dismissed.
  */
 export function FormatUpdateNotice({ update, onDismiss }: { update: FormatUpdate; onDismiss: () => void }) {
   return (
     <section className="notice format-update-notice" role="status" aria-label="Vault updated">
       <CheckIcon className="icon-inline" />
       <p>
-        Vault updated to format 6. A copy of the previous version was saved in <span className="mono">{update.backup}</span>.
+        Vault updated to the format of this Hatchlock version. A copy of the previous version was saved in <span className="mono">{update.backup}</span>.
         If you use this vault on another computer, update Hatchlock there too: older versions cannot open the updated
         vault.
         {update.movedNotes && update.movedNotes.length > 0
