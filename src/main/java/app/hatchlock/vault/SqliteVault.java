@@ -2901,6 +2901,44 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         return id;
     }
 
+    /** A row of {@code tombstones}, {@code attachments} or {@code chunks} for {@link #insertRawRowsForTest}. */
+    record RawRow(String table, String id, byte[] aad, byte[] plaintext) {
+    }
+
+    /**
+     * Test hook: seals rows as given (no rule checked) into the tables of format 7, the manifest
+     * included, in one transaction: what a buggy or hostile writer with the keys could leave behind.
+     */
+    synchronized void insertRawRowsForTest(List<RawRow> rows) {
+        requireUnlocked();
+        Change change = new Change();
+        for (RawRow row : rows) {
+            byte[] record = RecordCipher.seal(recordKey, row.aad(), row.plaintext(), random);
+            switch (row.table()) {
+                case "tombstones" -> {
+                    change.write.insertedTombstones.put(row.id(), record);
+                    change.next = change.next.withTombstone(row.id(), record);
+                }
+                case "attachments" -> {
+                    change.write.insertedAttachments.put(row.id(), record);
+                    change.next = change.next.withAttachment(row.id(), record);
+                }
+                case "chunks" -> {
+                    change.write.insertedChunks.put(row.id(), record);
+                    change.next = change.next.withChunk(row.id());
+                }
+                default -> throw new IllegalArgumentException(row.table());
+            }
+        }
+        change.commit();
+    }
+
+    /** Test hook: the plaintext of a secret record, opened with the aad of its entry. */
+    synchronized byte[] openSecretForTest(UUID entryId, UUID secretId) {
+        requireUnlocked();
+        return openRecord(recordKey, secretAad(entryId, secretId), secretRecords.get(secretId), "A secret");
+    }
+
     /** Test hook: the entry JSON version 2 of an entry while unlocked (format 7). */
     synchronized EntryV2 entryV2ForTest(UUID id) {
         return existing(id).v2();
