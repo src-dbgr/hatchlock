@@ -111,6 +111,17 @@ class AttachmentsCliTest {
     }
 
     @Test
+    void saveAsksForTheMasterOnceMoreForAnEntryWithRePrompt() throws Exception {
+        hatch("attach github " + file("codes.txt", "recovery codes".getBytes()), MASTER);
+        hatch("reprompt github on", MASTER);
+        Path target = dir.resolve("codes-copy.txt");
+        ScriptedTerminal saved = hatch("save github codes.txt " + target, MASTER, MASTER);
+        assertTrue(saved.output.stream().anyMatch(line -> line.contains("asks for the master passphrase")), saved.output.toString());
+        assertEquals(2, saved.prompts.size(), saved.prompts.toString()); // the unlock and the re-entry
+        assertArrayEquals("recovery codes".getBytes(), Files.readAllBytes(target));
+    }
+
+    @Test
     void saveNeverOverwritesAFile() throws Exception {
         hatch("attach github " + file("a.txt", "secret".getBytes()), MASTER);
         Path existing = file("existing.txt", "mine".getBytes());

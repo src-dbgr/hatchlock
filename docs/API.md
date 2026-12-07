@@ -203,9 +203,19 @@ Responses that the JDK HTTP server generates by itself, before our code runs
   "updated": "2026-11-30T21:00:00Z",
   "movedNotes": false,                   // true: the update to format 7 moved the notes into a hidden
                                          // field; read them with POST /api/entries/{id}/notes
-  "entryKind": "login"                   // login, note, card, identity, other, or a kind of a later version
+  "entryKind": "login",                  // login, note, card, identity, other, or a kind of a later version
+  "details": {                           // null for a vault without kinds (its entries are logins)
+    "kind": "card", "urls": ["…"], "fields": [Field, …], "tags": [], "favorite": false,
+    "expires": null, "reprompt": false, "hasPassword": false, "readOnly": false, "trashed": null, "rev": 3
+  }
 }
 ```
+
+`details` is what the list needs to search and filter without a request per entry: the parts of
+`EntryDetails` (see "Entry kinds and fields") that the entry does not carry already (title = `site`,
+`username`, the main website = `url`, `notes`, the dates). Fields as in `EntryDetails`: text and date
+values and the card number hint only, never a hidden or TOTP value or a secret id. Before the list is
+built the heap check of "Attachments" runs on 4 KiB per entry (`409 MEMORY_LOW`).
 
 Field limits: `site` 1–200 characters (required); `url` ≤ 2000; `username` ≤ 200;
 `notes` ≤ 4000. `length` 8–128.
@@ -776,6 +786,17 @@ Body: `{ "policy": Policy }` → `200 Entry`. The previous password (token or
 stored password) moves into the history. A `STORED` entry becomes `GENERATED`.
 
 ### `DELETE /api/entries/{id}` → `204`
+Deletes the entry for good, also from the trash (*delete for good*): its passwords, secrets and
+attachments are gone. The frontend asks first; its *Delete* moves an entry to the trash instead.
+
+### Trash (vault format 7)
+A deleted entry stays in the trash for 30 days (docs/concepts/entry-model-2.md 5): it is not listed
+or searched, keeps its secrets and attachments, and the first interactive unlock after 30 days purges
+it.
+- `POST /api/entries/{id}/trash` → `200 Entry` (`details.trashed` set) · `409` in the trash already,
+  read-only, or a vault without a trash.
+- `POST /api/entries/{id}/restore` → `200 Entry` · `409` not in the trash.
+- `GET /api/trash` → `200 [Entry, …]`, the entries in the trash, ordered like `GET /api/entries`.
 
 ### `POST /api/entries/{id}/password` – reveal a password
 Optional query `?history=<n>` (0 = most recent previous password).
@@ -837,7 +858,8 @@ secret it names), unless the entry is read-only.
 **Re-prompt** (`"reprompt": true`, docs/concepts/entry-model-2.md 4.2): the entry asks for the master
 passphrase again before its current or a previous password is shown or copied
 (`POST /api/entries/{id}/password`), a hidden or TOTP value is shown or copied (`POST …/value`), a one-time code is
-computed (`GET …/code`), its password and hidden values are exported, the flag is cleared, a hidden or TOTP field
+computed (`GET …/code`), an attachment is downloaded (`POST …/attachments/{attachment}/content`), its password
+and hidden values are exported, the flag is cleared, a hidden or TOTP field
 becomes a text or date field, or the kind changes. Without an open re-prompt window these answer
 `400 RE_ENTRY_REQUIRED` and change nothing; the frontend asks for the master, sends
 `POST /api/reprompt` and repeats the request. Setting the flag needs no re-entry. It guards against
@@ -942,6 +964,7 @@ the headers
   has `_` for everything but printable ASCII, `"` and `\`),
 - `X-Content-Type-Options: nosniff` and `Cache-Control: no-store` like every response.
 
+`400 RE_ENTRY_REQUIRED` the entry has `reprompt` and is not open (as for a hidden value) ·
 `404` no such attachment of this entry · `409 MEMORY_LOW` · `422 ATTACHMENT_DAMAGED`. `GET` is
 `405`. The frontend fetches the bytes with the session token, always builds
 `new Blob([bytes], {type: "application/octet-stream"})` and saves it through an `<a download>` with

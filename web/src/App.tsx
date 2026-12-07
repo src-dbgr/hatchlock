@@ -7,6 +7,7 @@ import { ToastRegion, useToasts } from "./components/Toasts";
 import { AppContext, type AppServices } from "./context";
 import { browserClipboardEnv, createSecretClipboard } from "./lib/clipboard";
 import { AWAY_NOTICE, lockedMessage } from "./lib/format";
+import { RepromptCancelled } from "./lib/reprompt";
 import { TOKEN_KEY, bootstrapToken, browserTokenEnv, tokenFromHash } from "./lib/token";
 import { CreateVault } from "./screens/CreateVault";
 import { LoadingScreen, MessageScreen } from "./screens/MessageScreen";
@@ -57,7 +58,7 @@ export function App() {
   const [token] = useState(adoptToken);
   const [screen, setScreen] = useState<Screen>(token === null ? { kind: "noToken" } : { kind: "loading" });
   const [info, setInfo] = useState<StateInfo | null>(null);
-  const { toasts, notify, dismiss } = useToasts();
+  const { toasts, notify, dismiss, pause, resume } = useToasts();
   const clipboard = useMemo(() => createSecretClipboard(browserClipboardEnv()), []);
   const infoRef = useRef<StateInfo | null>(null);
   infoRef.current = info;
@@ -66,6 +67,7 @@ export function App() {
 
   const handleError = useCallback(
     (err: unknown) => {
+      if (err instanceof RepromptCancelled) return; // the user closed the re-entry: nothing happened
       if (!(err instanceof ApiError)) {
         notify("Something went wrong.", "error");
         return;
@@ -244,7 +246,7 @@ export function App() {
   return (
     <>
       {renderScreen()}
-      <ToastRegion toasts={toasts} dismiss={dismiss} />
+      <ToastRegion toasts={toasts} dismiss={dismiss} pause={pause} resume={resume} />
     </>
   );
 

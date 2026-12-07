@@ -470,6 +470,8 @@ class WebServerTest {
                 postJson("/api/entries", "{\"site\":\"x\",\"policy\":{\"length\":20,\"classes\":\"l\"}}"),
                 postRaw("/api/entries/stored", frame(FIELDS, "pw")),
                 send("DELETE", "/api/entries/" + id, ""),
+                postRaw("/api/entries/" + id + "/trash", ""),
+                postRaw("/api/entries/" + id + "/restore", ""),
                 postJson("/api/entries/" + id + "/rotate", "{\"policy\":{\"length\":20,\"classes\":\"l\"}}"),
                 putMaster("", MASTER, NONE, "", "a brand new master passphrase"))) {
             assertEquals(409, refused.statusCode(), refused.body());

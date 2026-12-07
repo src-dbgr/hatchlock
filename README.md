@@ -394,11 +394,14 @@ symbols). The app shows the resulting strength and warns below 128 bits.
 
 | Action | What happens |
 |---|---|
-| **New entry** | Site, username, URL and notes. Either a generated password (length and character classes adjustable) or an existing one. |
+| **New entry** | A login: site, username, URL and notes, with a generated password (length and character classes adjustable) or an existing one. Or a secure note, payment card, identity or other entry with the built-in fields of its kind. |
 | **Copy / Show** | Shown passwords hide again after 10 s, and the clipboard is cleared after 20 s. |
 | **New password** | A new generated password; a saved password becomes a generated one. The last five previous passwords stay available. |
 | **Change password** | For saved entries: type in a new existing password. |
-| **Edit / Delete** | Changes site, username, URL and notes, or removes the entry. |
+| **Edit / Delete** | Changes title, username, websites (the first is the main one), notes, tags, favourite, expiry date and re-prompt. *Delete* moves the entry to the trash (*Undo* in the message); *Trash* restores it or deletes it for good, and an unlock deletes it 30 days later. |
+| **Fields** | Your own text, hidden, date and one-time code (TOTP) fields: add, change, reorder, remove. Hidden values show only on *Show* (hidden again after 10 s) or *Copy*; a card shows only the last four digits of its number. A one-time code shows while the entry is open, with the seconds left; add one by pasting its key or `otpauth://` address, or, in browsers that can read QR codes themselves (no library, nothing leaves the page), from a screenshot of the QR code. |
+| **Attachments** | Small files on an entry (at most 1 MiB each, 10 per entry), kept encrypted in the vault; downloaded as a file, never opened in the page. |
+| **Tags, favourites, expiry** | Filter the list by a tag (instead of folders), by favourites (always listed first) or by what has expired or expires within 30 days. |
 | **Import / Export** | Import a CSV export of another password manager, an encrypted Hatchlock export (`.age`) or an `spm1:` token. *Export…* downloads all entries with their passwords, encrypted with a passphrase (recommended) or as plain CSV; it asks for the master passphrase again. A damaged value never stops an export: it is left out and named. |
 | **Security** | Change the master passphrase; add, replace or remove the key file; create a new recovery code (each asks for the master passphrase). Shows whether the vault has a recovery code and when it was created. No password changes. |
 | **Vault ▾** | Switch vaults or create a new one. *Manage vaults…* renames, backs up or deletes (moves to the trash) a vault. |
@@ -439,7 +442,7 @@ hatch passphrase                            # suggest a master passphrase (6 ran
 Every command asks for the master passphrase once and locks the vault when it
 is done. An entry with re-prompt (`hatch reprompt <entry> on`) asks for it once
 more before its passwords, hidden values or one-time codes are shown, copied or
-exported, and before re-prompt is turned off; in the browser one such confirmation
+exported, before an attachment of it is saved, and before re-prompt is turned off; in the browser one such confirmation
 opens every re-prompt entry for two minutes, until the vault locks. Re-prompt guards
 against someone at an unattended session; it is not encryption: the vault is open.
 `hatch --help` lists all commands, including key files (`hatch keyfile`),

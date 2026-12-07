@@ -42,7 +42,7 @@ export function findDuplicate(entries: readonly Entry[], fields: Pick<EntryField
   const site = fields.site.trim().toLowerCase();
   const username = fields.username.trim().toLowerCase();
   if (site === "") return null;
-  return entries.find((e) => e.id !== exceptId && e.site.toLowerCase() === site && e.username.toLowerCase() === username) ?? null;
+  return entries.find((e) => e.id !== exceptId && (e.entryKind ?? "login") === "login" && e.site.toLowerCase() === site && e.username.toLowerCase() === username) ?? null;
 }
 
 /** Key of the site/username pair that findDuplicate compares. */

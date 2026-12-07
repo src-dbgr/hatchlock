@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 export const REVEAL_MS = 10_000;
+/**
+ * Long text (a secret note, the notes the update to format 7 moved) needs longer to read than a
+ * password: it hides again after a minute.
+ */
+export const REVEAL_TEXT_MS = 60_000;
 
 export interface Revealed {
   key: string;
@@ -8,9 +13,9 @@ export interface Revealed {
 }
 
 /**
- * Holds at most one shown password, for at most REVEAL_MS. It is also dropped when the
- * tab is hidden and when the component unmounts (lock, quit, entry deleted); a password
- * that arrives after unmount is ignored, so no timer is left behind.
+ * Holds at most one shown secret, for at most REVEAL_MS (or the time given to `show`). It is also
+ * dropped when the tab is hidden and when the component unmounts (lock, quit, entry deleted); a
+ * value that arrives after unmount is ignored, so no timer is left behind.
  */
 export function useReveal() {
   const [revealed, setRevealed] = useState<Revealed | null>(null);
@@ -24,11 +29,11 @@ export function useReveal() {
   }, []);
 
   const show = useCallback(
-    (key: string, value: string) => {
+    (key: string, value: string, ms: number = REVEAL_MS) => {
       if (!mounted.current) return;
       window.clearTimeout(timer.current);
       setRevealed({ key, value });
-      timer.current = window.setTimeout(hide, REVEAL_MS);
+      timer.current = window.setTimeout(hide, ms);
     },
     [hide],
   );

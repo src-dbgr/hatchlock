@@ -629,6 +629,7 @@ public interface VaultService {
      * @throws java.util.NoSuchElementException if the entry has no such attachment
      * @throws AttachmentDamagedException        if a check fails; nothing is handed out
      * @throws HeapCheck.Refused                 if the app has too little memory for the file right now
+     * @throws ReEntryRequiredException          if the entry has the re-prompt flag and no re-entry opened it
      */
     default byte[] attachment(UUID id, UUID attachmentId) {
         throw new UnsupportedOperationException("This vault has no attachments");

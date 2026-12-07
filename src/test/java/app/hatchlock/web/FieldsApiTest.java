@@ -300,4 +300,83 @@ class FieldsApiTest {
         assertTrue(read(on).get("cardNumberHint").asBoolean());
         assertEquals(400, json("PUT", "/api/settings/card-number-hint", "{}").statusCode());
     }
+
+    @Test
+    void theListCarriesTheDetailsWithoutAHiddenValue() throws Exception {
+        createCard();
+        JsonNode listed = read(get("/api/entries")).get(0);
+        JsonNode details = listed.get("details");
+        assertEquals("card", details.get("kind").asText());
+        assertEquals("bank", details.get("tags").get(0).asText());
+        assertTrue(details.get("favorite").asBoolean());
+        assertEquals("2029-03", details.get("expires").asText());
+        assertEquals("4242", field(details, "Number").get("hint").asText());
+        assertTrue(field(details, "Number").get("value").isNull());
+        assertEquals("Jane", field(details, "Holder").get("value").asText());
+        for (String duplicate : java.util.List.of("id", "title", "username", "notes", "created", "updated")) {
+            assertFalse(details.has(duplicate), "the entry of the list has " + duplicate + " already");
+        }
+        assertEquals("Visa", listed.get("site").asText());
+    }
+
+    @Test
+    void theListNeverCarriesATotpKeyANoteBodyOrASecretId() throws Exception {
+        HttpResponse<String> created = framed("POST", "/api/entries/kinds",
+                "{\"kind\":\"note\",\"title\":\"Diary\",\"urls\":[],\"notes\":\"\",\"tags\":[],\"favorite\":false,"
+                        + "\"expires\":null,\"fields\":[{\"kind\":\"hidden\",\"label\":\"Body\",\"role\":\"note.body\"},"
+                        + "{\"kind\":\"totp\",\"label\":\"2FA\",\"role\":\"\"}]}",
+                "dear diary, the secret body", KEY);
+        assertEquals(201, created.statusCode(), created.body());
+        String list = get("/api/entries").body();
+        assertFalse(list.contains("dear diary"), list);
+        assertFalse(list.contains(KEY), list);
+        assertFalse(list.contains("\"secret"), "no secret ids: " + list);
+        JsonNode details = read(get("/api/entries")).get(0).get("details");
+        for (JsonNode field : details.get("fields")) {
+            assertTrue(field.get("value").isNull(), field.toString());
+            java.util.Set<String> names = new java.util.HashSet<>();
+            field.fieldNames().forEachRemaining(names::add);
+            assertEquals(java.util.Set.of("id", "kind", "label", "role", "value", "hint", "known"), names, field.toString());
+        }
+    }
+
+    @Test
+    void theListIsRefusedBeforeItIsBuiltWhenTheHeapIsShort() throws Exception {
+        createCard();
+        app.hatchlock.vault.HeapCheck.setForTest(() -> 80, () -> 100);
+        try {
+            HttpResponse<String> list = get("/api/entries");
+            assertEquals(409, list.statusCode());
+            assertEquals("MEMORY_LOW", read(list).get("reason").asText());
+        } finally {
+            app.hatchlock.vault.HeapCheck.resetForTest();
+        }
+        assertEquals(200, get("/api/entries").statusCode());
+    }
+
+    @Test
+    void anEntryMovesToTheTrashIsListedThereAndComesBackOrIsDeletedForGood() throws Exception {
+        String id = createCard().get("id").asText();
+        HttpResponse<String> trashed = send("POST", "/api/entries/" + id + "/trash", null, null);
+        assertEquals(200, trashed.statusCode(), trashed.body());
+        assertFalse(read(trashed).get("details").get("trashed").isNull());
+        assertEquals(0, read(get("/api/entries")).size());
+        JsonNode trash = read(get("/api/trash"));
+        assertEquals(1, trash.size());
+        assertEquals(id, trash.get(0).get("id").asText());
+        assertEquals(409, send("POST", "/api/entries/" + id + "/trash", null, null).statusCode(), "in the trash already");
+
+        HttpResponse<String> restored = send("POST", "/api/entries/" + id + "/restore", null, null);
+        assertEquals(200, restored.statusCode(), restored.body());
+        assertTrue(read(restored).get("details").get("trashed").isNull());
+        assertEquals(1, read(get("/api/entries")).size());
+        assertEquals(0, read(get("/api/trash")).size());
+        assertEquals(409, send("POST", "/api/entries/" + id + "/restore", null, null).statusCode(), "not in the trash");
+
+        assertEquals(200, send("POST", "/api/entries/" + id + "/trash", null, null).statusCode());
+        assertEquals(204, send("DELETE", "/api/entries/" + id, null, null).statusCode());
+        assertEquals(0, read(get("/api/trash")).size());
+        assertEquals(404, send("POST", "/api/entries/" + id + "/restore", null, null).statusCode());
+        assertEquals(405, send("GET", "/api/entries/" + id + "/trash", null, null).statusCode());
+    }
 }

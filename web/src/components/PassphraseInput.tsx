@@ -13,6 +13,8 @@ interface PassphraseInputProps {
   /** Shown in plain text, if the parent controls it (e.g. a suggested passphrase); else the input's own toggle. */
   visible?: boolean | undefined;
   onVisibleChange?: ((visible: boolean) => void) | undefined;
+  /** Marks the label "optional" (a hidden field that may stay empty). */
+  optional?: boolean;
 }
 
 /**
@@ -30,6 +32,7 @@ export function PassphraseInput({
   maxLength,
   visible: controlledVisible,
   onVisibleChange,
+  optional = false,
 }: PassphraseInputProps) {
   const id = useId();
   const [ownVisible, setOwnVisible] = useState(false);
@@ -40,7 +43,10 @@ export function PassphraseInput({
   };
   return (
     <div className="field">
-      <label htmlFor={id}>{label}</label>
+      <label htmlFor={id}>
+        {label}
+        {optional ? <span className="optional"> optional</span> : null}
+      </label>
       <div className="input-with-button">
         <input
           ref={inputRef}
@@ -58,7 +64,7 @@ export function PassphraseInput({
           aria-invalid={invalid || undefined}
           onInput={onInput}
           maxLength={maxLength}
-          required
+          required={!optional}
         />
         <button
           type="button"

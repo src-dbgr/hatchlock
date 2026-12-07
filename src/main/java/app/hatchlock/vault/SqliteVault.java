@@ -3130,6 +3130,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         requireUnlocked();
         StoredEntry entry = existing(id);
         String key = attachmentOf(entry, attachmentId);
+        requireReprompt(entry, "an attachment of it is saved"); // owner decision: attachments as hidden values
         AttachmentHeader header = attachmentHeaders.get(key);
         HeapCheck.require(header.size());
         byte[] content = new byte[(int) header.size()];

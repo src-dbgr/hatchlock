@@ -91,7 +91,7 @@ import java.util.regex.Pattern;
 final class ApiHandler implements HttpHandler {
 
     private static final Pattern ENTRY_PATH = Pattern.compile(
-            "/api/entries/([0-9a-fA-F-]{36})(/rotate|/password|/notes|/content)?");
+            "/api/entries/([0-9a-fA-F-]{36})(/rotate|/password|/notes|/content|/trash|/restore)?");
     private static final Pattern FIELD_PATH = Pattern.compile(
             "/api/entries/([0-9a-fA-F-]{36})/fields(?:/([0-9a-fA-F-]{36})(/value|/code)?)?");
     private static final Pattern ATTACHMENT_PATH = Pattern.compile(
@@ -255,11 +255,16 @@ final class ApiHandler implements HttpHandler {
      * {@code movedNotes}: the update to format 7 moved the entry's notes into a hidden field; they are
      * read with {@code POST /api/entries/{id}/notes} when the user opens the entry.
      */
+    /**
+     * An entry of the list. {@code details}: the same entry with its kind, websites, fields (text and date values
+     * and the card number hint only, never a hidden value), tags and flags, so that a client lists, searches and
+     * filters without a request per entry; null for a vault without kinds.
+     */
     record EntryDto(String id, String site, String url, String username, String notes, String kind, String token,
                     PolicyDto policy, Double entropyBits, int historyCount, String created, String updated,
-                    boolean movedNotes, String entryKind) {
+                    boolean movedNotes, String entryKind, ListDetailsDto details) {
 
-        static EntryDto of(Entry entry, boolean movedNotes, String entryKind) {
+        static EntryDto of(Entry entry, boolean movedNotes, EntryDetails details) {
             EntryDraft draft = entry.draft();
             Token token = entry.token();
             PasswordPolicy policy = token == null ? null : token.policy();
@@ -267,23 +272,36 @@ final class ApiHandler implements HttpHandler {
                     entry.kind().name(), token == null ? null : TokenCodec.encode(token),
                     policy == null ? null : PolicyDto.of(policy), policy == null ? null : round(policy.entropyBits()),
                     entry.history().size(), entry.created().toString(), entry.updated().toString(), movedNotes,
-                    entryKind);
+                    token != null || details == null ? EntryContent.LOGIN : details.kind(),
+                    details == null ? null : ListDetailsDto.of(details));
+        }
+    }
+
+    /**
+     * The details of an entry as the list needs them, without what the entry of the list has already (title,
+     * username, main website, notes, dates): websites, fields (text and date values and the card hint, never a
+     * hidden or TOTP value or a secret id), tags and flags.
+     */
+    record ListDetailsDto(String kind, List<String> urls, List<FieldDto> fields, List<String> tags, boolean favorite,
+                          String expires, boolean reprompt, boolean hasPassword, boolean readOnly, String trashed,
+                          long rev) {
+        static ListDetailsDto of(EntryDetails d) {
+            return new ListDetailsDto(d.kind(), d.urls(), d.fields().stream().map(FieldDto::of).toList(), d.tags(),
+                    d.favorite(), d.expires(), d.reprompt(), d.hasPassword(), d.readOnly(),
+                    d.trashed() == null ? null : d.trashed().toString(), d.rev());
         }
     }
 
     private EntryDto dto(Entry entry) {
-        return EntryDto.of(entry, vault.hasMovedNotes(entry.id()), entryKindOf(entry));
+        return EntryDto.of(entry, vault.hasMovedNotes(entry.id()), detailsOf(entry));
     }
 
-    /** The kind of format 7 ({@code login} for logins and for vaults without kinds). */
-    private String entryKindOf(Entry entry) {
-        if (entry.token() != null) {
-            return EntryContent.LOGIN;
-        }
+    /** The entry with its kind and fields; null for a vault without kinds (its entries are logins). */
+    private EntryDetails detailsOf(Entry entry) {
         try {
-            return vault.details(entry.id()).kind();
+            return vault.details(entry.id());
         } catch (UnsupportedOperationException e) {
-            return EntryContent.LOGIN;
+            return null;
         }
     }
 
@@ -573,6 +591,10 @@ final class ApiHandler implements HttpHandler {
                 onQuit.run();
             }
             case "GET /api/entries" -> Http.sendJson(exchange, 200, entries());
+            case "GET /api/trash" -> {
+                requireUnlocked();
+                Http.sendJson(exchange, 200, vault.trash().stream().map(this::dto).toList());
+            }
             case "POST /api/entries/kinds" -> createKind(exchange);
             case "GET /api/settings" -> {
                 requireUnlocked();
@@ -636,6 +658,14 @@ final class ApiHandler implements HttpHandler {
                 requireUnlocked();
                 vault.delete(id);
                 Http.sendNoContent(exchange);
+            }
+            case "POST /trash" -> {
+                requireUnlocked();
+                Http.sendJson(exchange, 200, dto(vault.moveToTrash(id)));
+            }
+            case "POST /restore" -> {
+                requireUnlocked();
+                Http.sendJson(exchange, 200, dto(vault.restore(id)));
             }
             case "POST /rotate" -> rotate(exchange, id);
             case "POST /password" -> password(exchange, id);
@@ -1077,8 +1107,15 @@ final class ApiHandler implements HttpHandler {
 
     private List<EntryDto> entries() {
         requireUnlocked();
-        return vault.entries().stream().map(this::dto).toList();
+        List<Entry> all = vault.entries();
+        // the list with its details is the largest JSON answer: refuse it before it is built if the heap is short
+        // (about 4 KiB of JSON per entry is generous; most take well under one)
+        HeapCheck.require((long) all.size() * LIST_BYTES_PER_ENTRY);
+        return all.stream().map(this::dto).toList();
     }
+
+    /** What the heap check of GET /api/entries counts per entry. */
+    static final int LIST_BYTES_PER_ENTRY = 4096;
 
     private void createEntry(HttpExchange exchange) throws IOException {
         requireUnlocked();

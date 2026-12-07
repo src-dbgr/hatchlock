@@ -79,6 +79,7 @@ describe("lock on wake, tab visible all along", () => {
     const mock = installMock({ now: () => now, idleLockSeconds: 60 });
     renderApp();
     await waitForVault();
+    await screen.findByText("github.com"); // the list request is activity: done before the clock moves
     for (let i = 0; i < 3; i++) {
       now += 25_000;
       act(() => {
@@ -97,6 +98,7 @@ describe("keep-alive", () => {
     vi.spyOn(Date, "now").mockImplementation(() => now);
     renderApp();
     await waitForVault();
+    await screen.findByText("github.com"); // settled: the list was loaded before the clock moves
 
     fireEvent.mouseMove(window);
     expect(mock.server.pings).toBe(0); // the unlock/list requests count as activity already
