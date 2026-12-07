@@ -85,6 +85,14 @@ final class LoginView {
         return revised(old, next, now);
     }
 
+    /** {@code old} moved to the trash at {@code trashed}, or restored from it (null); everything else kept (13.1). */
+    static EntryV2 withTrashed(EntryV2 old, Instant trashed, Instant now) {
+        EntryV2 next = new EntryV2(old.kind(), old.title(), old.username(), old.urls(), old.token(), old.secret(),
+                old.history(), old.notes(), old.fields(), old.attachments(), old.tags(), old.favorite(), old.expires(),
+                old.reprompt(), trashed, old.rev(), old.created(), old.updated(), old.ext(), old.crit());
+        return revised(old, next, now);
+    }
+
     /** {@code old} with other attachments (tests: attachments are not offered yet). */
     static EntryV2 withAttachments(EntryV2 old, List<UUID> attachments, Instant now) {
         EntryV2 next = new EntryV2(old.kind(), old.title(), old.username(), old.urls(), old.token(), old.secret(),

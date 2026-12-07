@@ -336,6 +336,21 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     }
 
     @Override
+    public synchronized Entry moveToTrash(UUID id) {
+        return current.moveToTrash(id);
+    }
+
+    @Override
+    public synchronized Entry restore(UUID id) {
+        return current.restore(id);
+    }
+
+    @Override
+    public synchronized List<Entry> trash() {
+        return current.trash();
+    }
+
+    @Override
     public synchronized Password password(UUID id) {
         return current.password(id);
     }

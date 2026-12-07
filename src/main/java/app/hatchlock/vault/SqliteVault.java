@@ -79,8 +79,10 @@ import static java.nio.charset.StandardCharsets.US_ASCII;
  * (further URLs, fields, tags, {@code ext}, {@code crit}, ...); {@code rev} and {@code updated} change
  * exactly when the content does. Entries this version must not change (an unknown kind, a non-empty
  * {@code crit}, and for now every kind but {@code login}) are listed, but changing them throws
- * {@link EntryReadOnlyException}. Deleting an entry purges it: its secrets and attachments go, and
- * a tombstone takes its id (docs/vault-format-7.md, 13.2).
+ * {@link EntryReadOnlyException}. Deleting an entry purges it at once (<i>delete for good</i>): its
+ * secrets and attachments go, and a tombstone takes its id (docs/vault-format-7.md, 13.2).
+ * {@link #moveToTrash} keeps an entry but hides it from the list, search and duplicate checks; an
+ * interactive unlock purges the entries trashed more than 30 days before, in one transaction.
  * <p>
  * <b>Older formats.</b> Vaults of formats 2 to 6 are updated to 7 by an unlock that may do so
  * (interactive, a file that is neither a copy under {@code backups/} or {@code .trash/} nor on a
@@ -667,6 +669,9 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             unlockReadOnly = slots.stream().allMatch(SqliteVault::understood) ? null : newerSlot();
             if (readOnly().isEmpty()) {
                 repository.settleJournal(); // no unfinished transaction is left behind (rename, delete)
+                if (interactive) {
+                    purgeTrash(Instant.now()); // never on a non-interactive unlock (docs/vault-format-7.md, section 5)
+                }
             }
         } finally {
             if (!done) {
@@ -2120,9 +2125,95 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     public synchronized List<Entry> entries() {
         requireUnlocked();
         List<Entry> sorted = new ArrayList<>(entries.size());
-        entries.values().forEach(entry -> sorted.add(entry.entry()));
+        entries.values().forEach(entry -> {
+            if (!inTrash(entry)) { // a trashed entry is not listed, searched or offered (docs/vault-format-7.md 13.1)
+                sorted.add(entry.entry());
+            }
+        });
         sorted.sort(ORDER);
         return List.copyOf(sorted);
+    }
+
+    /** Whether the entry is in the trash (format 7: {@code trashed} is set). */
+    private static boolean inTrash(StoredEntry entry) {
+        return entry.v2() != null && entry.v2().trashed() != null;
+    }
+
+    @Override
+    public synchronized List<Entry> trash() {
+        requireUnlocked();
+        List<Entry> sorted = new ArrayList<>();
+        entries.values().forEach(entry -> {
+            if (inTrash(entry)) {
+                sorted.add(entry.entry());
+            }
+        });
+        sorted.sort(ORDER);
+        return List.copyOf(sorted);
+    }
+
+    @Override
+    public synchronized Entry moveToTrash(UUID id) {
+        requireUnlocked();
+        requireWritable();
+        StoredEntry old = trashable(id);
+        if (inTrash(old)) {
+            throw new IllegalStateException("The entry is in the trash already");
+        }
+        Change change = new Change();
+        Instant now = Instant.now();
+        StoredEntry trashed = LoginView.view(id, LoginView.withTrashed(old.v2(), now, now));
+        change.updateEntry(trashed);
+        change.commit();
+        return trashed.entry();
+    }
+
+    @Override
+    public synchronized Entry restore(UUID id) {
+        requireUnlocked();
+        requireWritable();
+        StoredEntry old = trashable(id);
+        if (!inTrash(old)) {
+            throw new IllegalStateException("The entry is not in the trash");
+        }
+        Change change = new Change();
+        StoredEntry restored = LoginView.view(id, LoginView.withTrashed(old.v2(), null, Instant.now()));
+        change.updateEntry(restored);
+        change.commit();
+        return restored.entry();
+    }
+
+    /** How long an entry stays in the trash before an interactive unlock purges it (docs/vault-format-7.md 13.2). */
+    static final java.time.Duration PURGE_AFTER = java.time.Duration.ofSeconds(2_592_000);
+
+    /**
+     * The purge of an interactive unlock (docs/vault-format-7.md 13.2 a): every entry trashed more than
+     * {@link #PURGE_AFTER} before {@code now} (wall clock), all in one transaction; entries that are
+     * read-only for this version or at the largest revision are skipped and stay in the trash. A
+     * failure changes nothing and never fails the unlock: the next interactive unlock tries again.
+     *
+     * @return the number of entries purged
+     */
+    private int purgeTrash(Instant now) {
+        Instant limit = now.minus(PURGE_AFTER);
+        List<StoredEntry> due = new ArrayList<>();
+        for (StoredEntry entry : entries.values()) {
+            EntryV2 v2 = entry.v2();
+            if (inTrash(entry) && v2.trashed().isBefore(limit) && !v2.readOnly() && v2.rev() < EntryV2Codec.MAX_REV) {
+                due.add(entry);
+            }
+        }
+        if (due.isEmpty()) {
+            return 0;
+        }
+        try {
+            Change change = new Change();
+            due.forEach(change::deleteEntry);
+            change.commit();
+            return due.size();
+        } catch (RuntimeException e) {
+            return 0; // nothing was written (one transaction); housekeeping never keeps a vault from opening
+        }
     }
 
     @Override
@@ -2155,7 +2246,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         AccountKey account = AccountKey.of(site, username);
         List<Entry> duplicates = new ArrayList<>();
         entries.values().forEach(entry -> {
-            if (AccountKey.of(entry.entry().draft()).equals(account)) {
+            if (!inTrash(entry) && AccountKey.of(entry.entry().draft()).equals(account)) {
                 duplicates.add(entry.entry());
             }
         });
@@ -2177,7 +2268,8 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 throw itemFailed(i, item, e);
             }
         }
-        ImportDuplicates existing = ImportDuplicates.of(entries.values().stream().map(entry -> entry.entry().draft()).toList());
+        ImportDuplicates existing = ImportDuplicates.of(entries.values().stream().filter(entry -> !inTrash(entry))
+                .map(entry -> entry.entry().draft()).toList());
         Change change = new Change();
         List<Entry> imported = new ArrayList<>(items.size());
         int skipped = 0;
@@ -2356,7 +2448,8 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     public synchronized void delete(UUID id) {
         requireUnlocked();
         requireWritable();
-        StoredEntry old = editable(id);
+        StoredEntry existing = existing(id);
+        StoredEntry old = inTrash(existing) ? trashable(id) : changeable(id); // delete for good
         Change change = new Change();
         change.deleteEntry(old);
         change.commit();
@@ -2779,16 +2872,39 @@ public final class SqliteVault implements VaultService, AutoCloseable {
      * @throws EntryReadOnlyException otherwise
      */
     private StoredEntry editable(UUID id) {
+        StoredEntry entry = changeable(id);
+        if (inTrash(entry)) {
+            throw new IllegalStateException("The entry \"" + entry.entry().draft().site() + "\" is in the trash: restore"
+                    + " it to change it.");
+        }
+        return entry;
+    }
+
+    /** {@link #editable}, also in the trash (delete for good). */
+    private StoredEntry changeable(UUID id) {
+        StoredEntry entry = trashable(id);
+        EntryV2 v2 = entry.v2();
+        if (v2 != null && !v2.kind().equals(EntryV2.LOGIN)) {
+            throw new EntryReadOnlyException("The entry \"" + entry.entry().draft().site() + "\" is of the kind \""
+                    + v2.kind() + "\", which this version of Hatchlock shows but cannot change yet.");
+        }
+        return entry;
+    }
+
+    /**
+     * The entry, if this version may move it to the trash, restore it or purge it from there: any entry
+     * of format 7 that is not read-only (section 12, rule 3).
+     *
+     * @throws EntryReadOnlyException otherwise
+     * @throws IllegalStateException  for a vault of an older format (it has no trash)
+     */
+    private StoredEntry trashable(UUID id) {
         StoredEntry entry = existing(id);
         EntryV2 v2 = entry.v2();
         if (v2 != null && v2.readOnly()) {
             throw new EntryReadOnlyException("The entry \"" + entry.entry().draft().site() + "\" was written by a newer"
                     + " Hatchlock with properties this version does not know, so it can be read but not changed here."
                     + " Install the latest Hatchlock to change it.");
-        }
-        if (v2 != null && !v2.kind().equals(EntryV2.LOGIN)) {
-            throw new EntryReadOnlyException("The entry \"" + entry.entry().draft().site() + "\" is of the kind \""
-                    + v2.kind() + "\", which this version of Hatchlock shows but cannot change yet.");
         }
         return entry;
     }
@@ -2959,6 +3075,17 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     /** Test hook: the ids of the tombstones while unlocked (format 7). */
     synchronized Set<String> tombstonesForTest() {
         return Set.copyOf(tombstoneRecords.keySet());
+    }
+
+    /** Test hook: a tombstone while unlocked (format 7); null if there is none with this id. */
+    synchronized Tombstone tombstoneForTest(String id) {
+        byte[] record = tombstoneRecords.get(id);
+        return record == null ? null : Tombstone.parse(openRecord(recordKey, Tombstone.aad(id), record, "A tombstone"));
+    }
+
+    /** Test hook: the number of keys in the keyring while unlocked. */
+    synchronized int keyringSizeForTest() {
+        return keyringIds.size();
     }
 
     /** Test hook: the verified slots while unlocked. */
