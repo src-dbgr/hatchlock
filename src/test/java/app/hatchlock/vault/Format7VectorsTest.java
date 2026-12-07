@@ -771,13 +771,13 @@ class Format7VectorsTest {
                 replace(base, "\"ext\":{\"a\":1}", "\"ext\":{\"a\":1,\"\\u0061\":2}"));
         cases.put("duplicate key deep inside ext", replace(base, "\"ext\":{\"a\":1}", "\"ext\":{\"a\":[{\"k\":1,\"k\":1}]}"));
         cases.put("an unknown top-level key", replace(base, "\"kind\":\"other\",", "\"kind\":\"other\",\"color\":\"red\","));
-        cases.put("a top-level key missing (crit)", replace(base, ",\"crit\":[]}", "}"));
-        cases.put("crit names a key not in ext", replace(base, "\"crit\":[]}", "\"crit\":[\"b\"]}"));
-        cases.put("crit names a key twice", replace(base, "\"crit\":[]}", "\"crit\":[\"a\",\"a\"]}"));
+        cases.put("a top-level key missing (crit)", replace(base, "\"ext\":{\"a\":1},\"crit\":[]}", "\"ext\":{\"a\":1}}"));
+        cases.put("crit names a key not in ext", replace(base, "{\"a\":1},\"crit\":[]}", "{\"a\":1},\"crit\":[\"b\"]}"));
+        cases.put("crit names a key twice", replace(base, "{\"a\":1},\"crit\":[]}", "{\"a\":1},\"crit\":[\"a\",\"a\"]}"));
         cases.put("crit names a key of another object's ext (the entry's, on a field)",
                 replace(base, "\"value\":\"value\",\"ext\":{},\"crit\":[]", "\"value\":\"value\",\"ext\":{},\"crit\":[\"a\"]"));
-        cases.put("crit is not an array", replace(base, "\"crit\":[]}", "\"crit\":\"a\"}"));
-        cases.put("an item of crit is not a string", replace(base, "\"crit\":[]}", "\"crit\":[1]}"));
+        cases.put("crit is not an array", replace(base, "{\"a\":1},\"crit\":[]}", "{\"a\":1},\"crit\":\"a\"}"));
+        cases.put("an item of crit is not a string", replace(base, "{\"a\":1},\"crit\":[]}", "{\"a\":1},\"crit\":[1]}"));
         cases.put("ext deeper than 32", replace(base, "\"ext\":{\"a\":1}", "\"ext\":{\"a\":" + "[".repeat(32) + "]".repeat(32) + "}"));
         cases.put("a number literal of 101 characters in ext", replace(base, "\"ext\":{\"a\":1}", "\"ext\":{\"a\":1" + "0".repeat(100) + "}"));
         cases.put("ext is not an object", replace(base, "\"ext\":{\"a\":1}", "\"ext\":[]"));
@@ -809,8 +809,9 @@ class Format7VectorsTest {
         cases.put("a login with token and secret", replace(login, "\"secret\":null,\"history\"",
                 "\"secret\":\"" + uuid("secret both") + "\",\"history\""));
         cases.put("a login with neither token nor secret", replace(login, "\"token\":\"" + token("invalid base") + "\"", "\"token\":null"));
-        cases.put("a token with a wrong checksum", replace(login, token("invalid base"), token("invalid base").substring(0, 107)
-                + (token("invalid base").charAt(107) == 'A' ? "B" : "A")));
+        cases.put("a token with a wrong checksum (one character changed)", replace(login, token("invalid base"),
+                token("invalid base").substring(0, 50) + (token("invalid base").charAt(50) == 'A' ? "B" : "A")
+                        + token("invalid base").substring(51)));
         cases.put("other with a password", replace(base, "\"token\":null", "\"token\":\"" + token("invalid base") + "\""));
         cases.put("6 history items", replace(login, "\"history\":[]", "\"history\":["
                 + String.join(",", List.of(0, 1, 2, 3, 4, 5).stream().map(i -> "{\"token\":null,\"secret\":\"" + uuid("h" + i)
@@ -907,9 +908,11 @@ class Format7VectorsTest {
         return String.join(",", fields);
     }
 
+    /** {@code text} with its only occurrence of {@code from} replaced. */
     private static String replace(String text, String from, String to) {
-        assertTrue(text.contains(from), "\"" + from + "\" in " + text);
-        return text.replace(from, to);
+        int at = text.indexOf(from);
+        assertTrue(at >= 0 && text.indexOf(from, at + 1) < 0, "\"" + from + "\" once in " + text);
+        return text.substring(0, at) + to + text.substring(at + from.length());
     }
 
     private static void writeByteLimit(ObjectNode root) {
