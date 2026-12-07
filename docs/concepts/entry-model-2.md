@@ -2,7 +2,7 @@
 
 *Status: draft, December 2026 (revision 2: details settled by the format specification
 [docs/vault-format-7.md](../vault-format-7.md); revision 1: owner decisions of section 14 applied; the findings
-of one independent adversarial review folded in, section 12). Nothing here is implemented.
+of one independent adversarial review folded in, section 12). Implemented in Hatchlock 2.1; DESIGN.md section 9 describes it as built.
 Section numbers of the form "DESIGN 9.1" refer to [DESIGN.md](../../DESIGN.md), "F6 §8" to
 [docs/vault-format-6.md](../vault-format-6.md), and "UR 15.7" to the concept
 [unlock-and-recovery.md](unlock-and-recovery.md).*

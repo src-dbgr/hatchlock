@@ -25,7 +25,9 @@
 
 Hatchlock keeps your logins in an encrypted **vault** on your computer. You
 use it in the browser or on the command line, and nothing is ever sent
-anywhere. An entry holds its password in one of two ways:
+anywhere. Besides logins it keeps notes, cards, identities and other entries with their
+fields, one-time codes (TOTP) and small attachments. A login holds its password in one of two
+ways:
 
 - **Generated:** the password is not stored at all. It is **derived** when you
   need it from the vault's key and a random, non-secret **token** (such as
@@ -297,6 +299,17 @@ which is used as long as there is no folder `~/.hatchlock/`; to switch, quit
 the app and rename the folder to `.hatchlock`. Once both exist, `hatch vaults`
 tells you where the old one is.
 
+**The vault format of version 2.1.** Version 2.1 stores vaults in format 7 (entries with kinds,
+fields, one-time codes, a trash and attachments). A vault of format 6 (or older) is updated the
+same way as above: at the first unlock in the browser app or with `hatch` in a terminal, after a
+checked copy in `backups/<vault>-before-format-7-….db`, in one step that either completes or
+leaves the old file as it was; no password changes, and in the same cases as above the vault
+stays read-only in its old format instead. Notes too long to leave room for later changes are
+moved into a hidden field "Notes" (the app names the entries; `hatch notes` shows them). Versions
+2.0 and older cannot open an updated vault (2.0 and 1.5 say that a newer version is needed,
+older ones do not start on it), so again **update Hatchlock on every computer that uses the
+vault**.
+
 ## How to use it
 
 **1. Choose a strong master passphrase.** Everything depends on it. Take six
@@ -402,7 +415,7 @@ symbols). The app shows the resulting strength and warns below 128 bits.
 | **Fields** | Your own text, hidden, date and one-time code (TOTP) fields: add, change, reorder, remove. Hidden values show only on *Show* (hidden again after 10 s) or *Copy*; a card shows only the last four digits of its number. A one-time code shows while the entry is open, with the seconds left; add one by pasting its key or `otpauth://` address, or, in browsers that can read QR codes themselves (no library, nothing leaves the page), from a screenshot of the QR code. |
 | **Attachments** | Small files on an entry (at most 1 MiB each, 10 per entry), kept encrypted in the vault; downloaded as a file, never opened in the page. |
 | **Tags, favourites, expiry** | Filter the list by a tag (instead of folders), by favourites (always listed first) or by what has expired or expires within 30 days. |
-| **Import / Export** | Import a CSV export of another password manager, an encrypted Hatchlock export (`.age`) or an `spm1:` token. *Export…* downloads all entries with their passwords, encrypted with a passphrase (recommended) or as plain CSV; it asks for the master passphrase again. A damaged value never stops an export: it is left out and named. |
+| **Import / Export** | Import a CSV export of another password manager (logins), an encrypted Hatchlock export (`.age`) or an `spm1:` token. *Export…* downloads all entries (not those in the trash) with their passwords and fields, encrypted with a passphrase (recommended) or as plain CSV; it asks for the master passphrase again. A damaged value never stops an export: it is left out and named. |
 | **Security** | Change the master passphrase; add, replace or remove the key file; create a new recovery code (each asks for the master passphrase). Shows whether the vault has a recovery code and when it was created. No password changes. |
 | **Vault ▾** | Switch vaults or create a new one. *Manage vaults…* renames, backs up or deletes (moves to the trash) a vault. |
 | **Lock / Quit** | Lock wipes all keys from memory. Quit also stops the app. |
@@ -586,8 +599,11 @@ file `<name>.db` in `~/.hatchlock/`; the first one is called `vault`.
   main one** and copy it only while the app is closed. Changes made on two
   computers cannot be merged; the copy you write last wins.
 - **Export:** *Import / Export → Export…* in the browser, or `hatch export <file>`,
-  writes all entries with their current passwords (generated ones included) as a
-  CSV file in Bitwarden's format. It asks for the master passphrase again.
+  writes all entries with their current passwords (generated ones included) and their
+  fields (hidden values and one-time code keys included) as a CSV file in Bitwarden's
+  format; entries in the trash and attachments are not exported. The import reads
+  logins only (with their passwords, not their fields), so an export is no substitute
+  for a backup of the vault file. It asks for the master passphrase again.
   - **Encrypted (default, recommended):** the CSV is encrypted with an export
     passphrase you choose (at least 12 characters; the browser applies the same
     strength check as for the master passphrase), in the open
@@ -649,11 +665,11 @@ project (password + PIN) for migration.
 - That key only **unwraps** a random 512-bit data key (from a "key slot"; the vault keeps
   nothing derived from the passphrase once it is open). Changing the master passphrase or the
   key file writes a new slot for the same data key, so no password changes. The file format is
-  specified in [docs/vault-format-6.md](docs/vault-format-6.md).
+  specified in [docs/vault-format-7.md](docs/vault-format-7.md).
 - **HKDF-SHA-512** derives an independent password per token. Knowing one
   password reveals nothing about the others. **Rejection sampling** makes
   every generated password exactly uniformly random.
-- Entries and saved passwords are encrypted and authenticated
+- Entries, saved passwords, hidden values and attachments are encrypted and authenticated
   (encrypt-then-MAC with HMAC-SHA-512). A manifest detects modified,
   rolled-back or deleted records.
 

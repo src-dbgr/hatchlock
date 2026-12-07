@@ -262,6 +262,15 @@ final class VaultRepository {
     private java.util.function.IntConsumer beforeMigrationCommit;
     /** test hook: runs in {@link #updateTo7} before its transaction begins (another writer changing the file); null: none */
     private Runnable beforeUpdateTransaction;
+    /** test hook: called with the name of each step of {@link #updateTo7} as it is reached ({@link #UPDATE_STEPS}); null: none */
+    private java.util.function.Consumer<String> updateStep;
+
+    /**
+     * The named steps of {@link #updateTo7}, in order, at which {@link #updateStepsForTest} is called:
+     * inside the transaction after each part of it is written, then right after the commit.
+     */
+    static final List<String> UPDATE_STEPS = List.of("begun", "tables created", "entries written", "secrets written",
+            "state and manifest written", "version set", "verified", "committed");
 
     VaultRepository(Path file) {
         this(file, false);
@@ -294,6 +303,17 @@ final class VaultRepository {
     /** Test hook: runs in {@link #updateTo7} after the verification and before {@code BEGIN IMMEDIATE}. */
     void beforeUpdateTransactionForTest(Runnable hook) {
         this.beforeUpdateTransaction = hook;
+    }
+
+    /** Test hook: called in {@link #updateTo7} with each name of {@link #UPDATE_STEPS} as the step is reached. */
+    void updateStepsForTest(java.util.function.Consumer<String> hook) {
+        this.updateStep = hook;
+    }
+
+    private void updateStep(String name) {
+        if (updateStep != null) {
+            updateStep.accept(name);
+        }
     }
 
     boolean isReadOnly() {
@@ -1078,25 +1098,33 @@ final class VaultRepository {
                 requireRowCount(connection, "SELECT COUNT(*) FROM entries", entryCount);
                 requireRowCount(connection, "SELECT COUNT(*) FROM secrets", secretCount);
                 requireRowCount(connection, "SELECT COUNT(*) FROM slots", slotCount);
+                updateStep("begun");
                 try (Statement ddl = connection.createStatement()) {
                     createRecordTables7(ddl);
                 }
+                updateStep("tables created");
                 writeAll(connection, "UPDATE entries SET record = ? WHERE id = ?", entries);
+                updateStep("entries written");
                 writeAll(connection, "INSERT INTO secrets (record, id) VALUES (?, ?)", newSecrets);
+                updateStep("secrets written");
                 try (PreparedStatement update = connection.prepareStatement(
                         "UPDATE vault SET state_record = ?, manifest_record = ? WHERE id = 1")) {
                     update.setBytes(1, state);
                     update.setBytes(2, manifest);
                     expectOneRow(update.executeUpdate());
                 }
+                updateStep("state and manifest written");
                 try (Statement pragma = connection.createStatement()) {
                     pragma.executeUpdate("PRAGMA user_version = " + SCHEMA_VERSION); // constant, not a value
                 }
+                updateStep("version set");
                 verifier.accept(readSnapshot7(connection, openManifest)); // section 20, step 7
+                updateStep("verified");
                 if (beforeMigrationCommit != null) {
                     beforeMigrationCommit.accept(SCHEMA_VERSION);
                 }
                 connection.commit();
+                updateStep("committed");
             } catch (SQLException | RuntimeException | Error e) {
                 connection.rollback();
                 throw e;
