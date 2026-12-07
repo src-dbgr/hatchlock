@@ -5,6 +5,8 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.List;
+
 import static java.nio.charset.StandardCharsets.US_ASCII;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
@@ -132,6 +134,29 @@ class OtpUriTest {
     void normalisingTwiceChangesNothing() {
         String once = normalise("otpauth://totp/A%20b:c?secret=jbsw y3dp ehpk 3pxp&issuer=I+J&digits=7&period=45");
         assertEquals(once, normalise(once));
+    }
+
+    /** Edge cases of the query: an empty pair, a % at the very end, the parameter name in upper case. */
+    @Test
+    void anEmptyPairAPercentAtTheEndAndAnUpperCaseNameAreRefused() {
+        refused("otpauth://totp/a?secret=" + KEY + "&&issuer=x", "name=value");
+        refused("otpauth://totp/a?secret=" + KEY + "&", "name=value");
+        refused("otpauth://totp/a?&secret=" + KEY, "name=value");
+        refused("otpauth://totp/a?secret=" + KEY + "&issuer=x%", "% that is not followed by two hex digits");
+        refused("otpauth://totp/a?secret=" + KEY + "&issuer=x%4", "% that is not followed by two hex digits");
+        refused("otpauth://totp/a%?secret=" + KEY, "label of the URI has a %");
+        refused("otpauth://totp/a?secret=" + KEY + "%", "secret of the URI has a %");
+        refused("otpauth://totp/a?SECRET=" + KEY, "no secret"); // names are compared exactly; SECRET is another one
+        assertEquals("otpauth://totp/a?secret=" + KEY + "&algorithm=SHA1&digits=6&period=30",
+                normalise("otpauth://totp/a?SECRET=x&secret=" + KEY), "an unknown parameter beside it is dropped");
+
+        for (String value : List.of("otpauth://totp/a?SECRET=" + KEY, "otpauth://totp/a?secret=" + KEY + "%",
+                "otpauth://totp/a?secret=" + KEY + "&", "otpauth://totp/a?secret=" + KEY + "&&")) {
+            assertThrows(InvalidOtpException.class, () -> OtpUri.read(value.getBytes(US_ASCII)).close(), value);
+        }
+        try (OtpUri.Parameters p = OtpUri.read(("otpauth://totp/a%?secret=" + KEY + "&issuer=x%").getBytes(US_ASCII))) {
+            assertEquals(10, p.key().length, "the reader does not decode label and issuer: it never shows them");
+        }
     }
 
     // ---- reader rules ----

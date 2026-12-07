@@ -123,6 +123,31 @@ class AttachmentsCliTest {
     }
 
     @Test
+    void saveNeverWritesThroughASymbolicLink() throws Exception {
+        hatch("attach github " + file("a.txt", "secret".getBytes()), MASTER);
+        Path existing = file("existing.txt", "mine".getBytes());
+        Path link = dir.resolve("link.txt");
+        Path dangling = dir.resolve("dangling.txt");
+        Path nowhere = dir.resolve("nowhere.txt");
+        try {
+            Files.createSymbolicLink(link, existing);
+            Files.createSymbolicLink(dangling, nowhere);
+        } catch (UnsupportedOperationException | java.io.IOException e) {
+            org.junit.jupiter.api.Assumptions.abort("no symbolic links here: " + e);
+        }
+        ScriptedTerminal onLink = hatch("save github a.txt " + link); // refused before the master is asked for
+        assertTrue(onLink.errors.getFirst().contains("never overwrites"), onLink.errors.toString());
+        assertTrue(onLink.prompts.isEmpty(), onLink.prompts.toString());
+        assertArrayEquals("mine".getBytes(), Files.readAllBytes(existing), "the file behind the link is untouched");
+        assertTrue(Files.isSymbolicLink(link));
+
+        ScriptedTerminal onDangling = hatch("save github a.txt " + dangling);
+        assertTrue(onDangling.errors.getFirst().contains("never overwrites"), onDangling.errors.toString());
+        assertFalse(Files.exists(nowhere, java.nio.file.LinkOption.NOFOLLOW_LINKS), "nothing written where it points");
+        assertTrue(Files.isSymbolicLink(dangling));
+    }
+
+    @Test
     void aDamagedAttachmentIsNotSaved() throws Exception {
         hatch("attach github " + file("a.bin", content(20_000)), MASTER);
         try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + dir.resolve("vault.db"));
