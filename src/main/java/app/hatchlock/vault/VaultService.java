@@ -270,13 +270,31 @@ public interface VaultService {
     /**
      * Checks a re-entry for a sensitive operation (an export): the vault re-derives the slot key,
      * opens the slot and compares its data key with the one held, in constant time. Changes
-     * nothing; nothing is kept.
+     * nothing in the file; nothing derived from it is kept. A successful re-entry opens the entries
+     * with the re-prompt flag for {@link #REPROMPT_WINDOW} ({@link #repromptOpenUntil}).
      *
      * @throws WrongMasterException     if it does not open the master slot to this vault's data key
      * @throws KeyFileRequiredException if the vault needs a key file and the re-entry has none
      * @throws WrongKeyFileException    if the key file does not belong to this vault
      */
     void verifyReEntry(ReEntry reEntry) throws WrongMasterException, WrongKeyFileException;
+
+    /**
+     * How long one re-entry opens the entries with the re-prompt flag (concept entry-model-2 4.2): on the
+     * wall clock, ended by any lock, so that copying a card number and its CVV costs one Argon2id run.
+     */
+    java.time.Duration REPROMPT_WINDOW = java.time.Duration.ofMinutes(2);
+
+    /**
+     * Until when a re-entry ({@link #verifyReEntry}) opens the entries with the re-prompt flag; empty if
+     * no re-entry since the unlock, if the window has passed, or while locked. Until then, showing, copying
+     * or exporting a hidden or TOTP value of such an entry, computing its one-time code, clearing the flag,
+     * turning a hidden field into text and changing the kind throw {@link ReEntryRequiredException}.
+     * Setting the flag needs no re-entry. The flag is a rule of the app, not encryption.
+     */
+    default Optional<java.time.Instant> repromptOpenUntil() {
+        return Optional.empty();
+    }
 
     /**
      * Updates a vault that is open read-only because its update failed, with the backup in a
@@ -425,7 +443,12 @@ public interface VaultService {
         return false;
     }
 
-    /** The notes the update to format 7 moved into a hidden field (see {@link #hasMovedNotes}); empty if none. The caller closes them. */
+    /**
+     * The notes the update to format 7 moved into a hidden field (see {@link #hasMovedNotes}); empty if none.
+     * The caller closes them.
+     *
+     * @throws ReEntryRequiredException if the entry has the re-prompt flag and no re-entry opened it
+     */
     default Optional<Password> movedNotes(UUID id) {
         return Optional.empty();
     }
@@ -433,6 +456,9 @@ public interface VaultService {
     /**
      * What an export writes of an entry beyond {@link Entry}: its kind, whether it has a password, its moved
      * notes and its other fields with their values (hidden values opened). The caller closes it.
+     *
+     * @throws ReEntryRequiredException if the entry has the re-prompt flag and hidden values, and no re-entry
+     *                                  opened it (an export checks a re-entry first, which opens it)
      */
     default EntryExport exportOf(UUID id) {
         return EntryExport.login();
@@ -464,11 +490,13 @@ public interface VaultService {
     }
 
     /**
-     * Changes kind, title, username, websites, notes, tags, favourite and expiry of an entry; its
-     * fields and passwords stay. The kind changes only among note, card, identity and other.
+     * Changes kind, title, username, websites, notes, tags, favourite, expiry and the re-prompt flag of an
+     * entry; its fields and passwords stay. The kind changes only among note, card, identity and other.
      *
-     * @throws EntryReadOnlyException if the entry was written by a newer version (section 12, rule 3)
-     * @throws IllegalStateException  if it is in the trash
+     * @throws EntryReadOnlyException   if the entry was written by a newer version (section 12, rule 3)
+     * @throws IllegalStateException    if it is in the trash
+     * @throws ReEntryRequiredException if the change clears the re-prompt flag or changes the kind of an entry
+     *                                  with the flag, and no re-entry opened it ({@link #repromptOpenUntil})
      */
     default EntryDetails editEntry(UUID id, EntryContent content) {
         throw new UnsupportedOperationException("This vault has no entry kinds");
@@ -513,6 +541,8 @@ public interface VaultService {
      * secret"), opened on request only. The caller closes it.
      *
      * @throws IllegalArgumentException if the field is neither hidden nor TOTP
+     * @throws ReEntryRequiredException if the entry has the re-prompt flag and no re-entry opened it
+     *                                  ({@link #repromptOpenUntil})
      */
     default Password fieldValue(UUID id, UUID fieldId) {
         throw new UnsupportedOperationException("This vault has no fields");
@@ -526,8 +556,9 @@ public interface VaultService {
     /**
      * The code of a TOTP field at {@code at} (RFC 6238, computed here; the key never leaves the vault).
      *
-     * @throws IllegalStateException if the stored value breaks the reader rules of 11.1: an error for
-     *                               this field only, never for the vault
+     * @throws IllegalStateException    if the stored value breaks the reader rules of 11.1: an error for
+     *                                  this field only, never for the vault
+     * @throws ReEntryRequiredException if the entry has the re-prompt flag and no re-entry opened it
      */
     default app.hatchlock.otp.Totp.Code oneTimeCode(UUID id, UUID fieldId, java.time.Instant at) {
         throw new UnsupportedOperationException("This vault has no fields");

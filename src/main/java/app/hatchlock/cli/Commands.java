@@ -78,9 +78,9 @@ public final class Commands {
                       into a hidden field because the entry was too large."""),
             vaultCommand("fields", SEARCH, Set.of("--show"), """
                     hatch fields <search> [--show]
-                      Shows the fields of an entry, numbered. Hidden values are masked: select them to
-                      see them; one-time codes show the current code.
-                      --show   print hidden values in plain text"""),
+                      Shows the fields of an entry, numbered. Hidden values stay closed (••••, with the
+                      last four digits of a card number); one-time codes are not computed.
+                      --show   open them: hidden values in plain text, one-time codes as the current code"""),
             vaultCommand("field", new Needs("add, set or rm and a search term", 2),
                     Set.of("--field", "--label", "--kind", "--role", "--value", "--yes"), """
                     hatch field add <search> --label <label> [--kind text|hidden|totp|date] [--role <role>]
@@ -100,6 +100,12 @@ public final class Commands {
                       Shows the current one-time code of an entry and how long it stays valid.
                       --copy    copy it to the clipboard instead; cleared after 20 s if it still holds it
                       --field   which one, if the entry has several"""),
+            vaultCommand("reprompt", new Needs("a search term and on or off", 2), Set.of(), """
+                    hatch reprompt <search> on|off
+                      on: the entry asks for the master passphrase again before its hidden values or
+                      one-time codes are shown, copied or exported; once opens every such entry for two
+                      minutes. It guards against someone at an unattended session; it is not encryption.
+                      off asks for the master passphrase first."""),
             vaultCommand("new", Set.of("--kind", "--url", "--notes"), """
                     hatch new --kind note|card|identity|other <title> [--url <url>] [--notes <text>]
                       New entry without a password: a note, a payment card, an identity or anything

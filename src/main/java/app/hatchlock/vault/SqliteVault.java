@@ -201,6 +201,10 @@ public final class SqliteVault implements VaultService, AutoCloseable {
      * the master was just typed; later someone at an unattended session could create a code they keep.
      */
     static final java.time.Duration MANDATORY_WITHOUT_REENTRY = java.time.Duration.ofMinutes(5);
+    /** The wall clock of the re-prompt window ({@link #REPROMPT_WINDOW}); replaceable in tests. */
+    private java.time.InstantSource wallClock = java.time.InstantSource.system();
+    /** When the last re-entry opened the entries with the re-prompt flag; null: closed (also after every lock). */
+    private Instant repromptOpened;
 
     /** What an offered recovery code is for. */
     private enum Purpose {
@@ -1189,6 +1193,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         recovering = false; // an unfinished recover flow is abandoned: nothing was written
         recoveryUpdateFailure = null;
         unlockedAt = null;
+        repromptOpened = null; // any lock ends the re-prompt window
         discardPendingCode();
     }
 
@@ -1751,6 +1756,30 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         requireUnlocked();
         switch (Objects.requireNonNull(reEntry, "reEntry")) {
             case ReEntry.Master master -> verifyMaster(master.passphrase(), master.keyFile());
+        }
+        repromptOpened = wallClock.instant(); // one re-entry opens every re-prompt entry (concept 4.2)
+    }
+
+    @Override
+    public synchronized Optional<Instant> repromptOpenUntil() {
+        if (repromptOpened == null || dataKey == null) {
+            return Optional.empty();
+        }
+        Instant now = wallClock.instant();
+        Instant until = repromptOpened.plus(REPROMPT_WINDOW);
+        // a clock set back before the re-entry closes the window rather than stretching it
+        return now.isBefore(repromptOpened) || !now.isBefore(until) ? Optional.empty() : Optional.of(until);
+    }
+
+    /**
+     * Refuses an operation on an entry with the re-prompt flag unless a re-entry opened it
+     * (concept entry-model-2 4.2); entries without the flag pass at once.
+     */
+    private void requireReprompt(StoredEntry entry, String what) {
+        EntryV2 v2 = entry.v2();
+        if (v2 != null && v2.reprompt() && repromptOpenUntil().isEmpty()) {
+            throw new ReEntryRequiredException("\"" + entry.entry().draft().site() + "\" asks for the master passphrase"
+                    + " again before " + what + ".");
         }
     }
 
@@ -2590,7 +2619,11 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         requireUnlocked();
         StoredEntry entry = existing(id);
         EntryV2.Field field = movedNotesField(entry);
-        return field == null ? Optional.empty() : Optional.of(openText(id, field.secret()));
+        if (field == null) {
+            return Optional.empty();
+        }
+        requireReprompt(entry, "its notes are shown");
+        return Optional.of(openText(id, field.secret()));
     }
 
     @Override
@@ -2602,6 +2635,9 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             return EntryExport.login();
         }
         EntryV2.Field moved = movedNotesField(entry);
+        if (v2.fields().stream().anyMatch(field -> field.secret() != null || field.secrets() != null)) {
+            requireReprompt(entry, "its hidden values are exported");
+        }
         List<Password> opened = new ArrayList<>();
         boolean done = false;
         try {
@@ -2772,7 +2808,8 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         }
         EntryV2 v2 = new EntryV2(content.kind(), content.title(), content.username(), urls(List.of(), content.urls()),
                 null, null, List.of(), content.notes(), written, List.of(), content.tags(), content.favorite(),
-                content.expires(), false, null, 1, now, now, JsonValue.Obj.EMPTY, List.of());
+                content.expires(), Boolean.TRUE.equals(content.reprompt()), null, 1, now, now, JsonValue.Obj.EMPTY,
+                List.of());
         StoredEntry entry = LoginView.view(id, v2);
         change.insertEntry(entry);
         change.commit();
@@ -2787,9 +2824,16 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         StoredEntry old = fieldEditable(id);
         requireWritableKind(content);
         EntryV2 b = old.v2();
+        boolean reprompt = content.reprompt() == null ? b.reprompt() : content.reprompt();
+        if (b.reprompt() && !reprompt) {
+            requireReprompt(old, "its re-prompt is turned off");
+        }
+        if (b.reprompt() && !content.kind().equals(b.kind())) {
+            requireReprompt(old, "its kind is changed");
+        }
         EntryV2 next = new EntryV2(content.kind(), content.title(), content.username(), urls(b.urls(), content.urls()),
                 b.token(), b.secret(), b.history(), content.notes(), b.fields(), b.attachments(), content.tags(),
-                content.favorite(), content.expires(), b.reprompt(), b.trashed(), b.rev(), b.created(), b.updated(),
+                content.favorite(), content.expires(), reprompt, b.trashed(), b.rev(), b.created(), b.updated(),
                 b.ext(), b.crit());
         return commitEntry(new Change(), old, next);
     }
@@ -2816,6 +2860,9 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         int index = indexOfField(old.v2(), fieldId);
         EntryV2.Field previous = fields.get(index);
         requireKnownField(previous);
+        if (previous.secret() != null && !field.secretKind()) {
+            requireReprompt(old, "a hidden value of it is turned into text");
+        }
         Change change = new Change();
         fields.set(index, change.writeField(id, field, previous));
         return commitEntry(change, old, withFields(old.v2(), fields));
@@ -2869,9 +2916,11 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             throw new NoSuchElementException("The entry has no such field");
         }
         if (field.kind().equals(EntryV2.Field.HIDDEN)) {
+            requireReprompt(entry, "a hidden value of it is shown or copied");
             return new Password(openHidden(id, field));
         }
         if (field.kind().equals(EntryV2.Field.TOTP)) {
+            requireReprompt(entry, "the key of its one-time code is shown");
             byte[] uri = openTotp(id, field);
             try {
                 return new Password(Utf8.decode(uri));
@@ -2897,6 +2946,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         if (!field.kind().equals(EntryV2.Field.TOTP)) {
             throw new IllegalArgumentException("The field \"" + field.label() + "\" is not a one-time code");
         }
+        requireReprompt(entry, "its one-time code is shown or copied");
         byte[] uri = openTotp(id, field);
         try (app.hatchlock.otp.OtpUri.Parameters parameters = app.hatchlock.otp.OtpUri.read(uri)) {
             return app.hatchlock.otp.Totp.at(parameters, at.getEpochSecond());
@@ -3851,6 +3901,11 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     }
 
     /** Test hook: pretends the last unlock happened at {@code when}. */
+    /** Test hook: another wall clock for the re-prompt window. */
+    synchronized void wallClockForTest(java.time.InstantSource clock) {
+        wallClock = Objects.requireNonNull(clock, "clock");
+    }
+
     synchronized void unlockedAtForTest(Instant when) {
         requireUnlocked();
         unlockedAt = when;

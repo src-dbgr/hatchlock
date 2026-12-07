@@ -134,7 +134,7 @@ public final class VaultCli {
 
     /** Commands that write the vault; on a read-only vault they are refused before anything is asked. */
     private static final Set<String> WRITING = Set.of("init", "add", "rotate", "rm", "import", "set-password", "import-csv",
-            "master", "keyfile", "recover", "recovery-code", "field", "new", "attach", "detach");
+            "master", "keyfile", "recover", "recovery-code", "field", "new", "attach", "detach", "reprompt");
 
     /** What the recovery code is for and how to keep it (concept 5.4); shown before every new code. */
     static final List<String> RECOVERY_CODE_EXPLANATION = List.of(
@@ -266,6 +266,7 @@ public final class VaultCli {
                 case "fields" -> fields(args);
                 case "field" -> field(args);
                 case "totp" -> totp(args);
+                case "reprompt" -> reprompt(args);
                 case "new" -> newEntry(args);
                 case "attach" -> attach(args);
                 case "attachments" -> attachments(args);
@@ -751,7 +752,7 @@ public final class VaultCli {
         unlock();
         Entry entry = select(search);
         terminal.info(siteAndUser(entry.draft().site(), entry.draft().username()));
-        Optional<Password> moved = vault.movedNotes(entry.id());
+        Optional<Password> moved = withReprompt(() -> vault.movedNotes(entry.id()));
         if (entry.draft().notes().isEmpty() && moved.isEmpty()) {
             terminal.info("This entry has no notes.");
             return;
@@ -770,7 +771,11 @@ public final class VaultCli {
 
     // ---- kinds and fields (vault format 7) ----
 
-    /** The fields of an entry: text and dates as they are, hidden values masked (--show: plain), codes as codes. */
+    /**
+     * The fields of an entry: text and dates as they are; hidden values and one-time codes stay closed (never
+     * opened, so nothing is printed even where the terminal cannot mask) unless --show opens them as
+     * {@code get --show} does.
+     */
     private void fields(Arguments args) throws WrongMasterException, WrongKeyFileException {
         String search = requireSearch(args);
         boolean show = args.flag("--show");
@@ -784,20 +789,31 @@ public final class VaultCli {
                     + " --label <label>");
             return;
         }
+        boolean closed = false;
         for (int i = 0; i < details.fields().size(); i++) {
             EntryField field = details.fields().get(i);
             String label = String.format("%2d  %s", i + 1, Printable.of(labelOf(field)));
             switch (field.known() ? field.kind() : "") {
                 case FieldDraft.TEXT, FieldDraft.DATE -> terminal.info(label + ": " + Printable.keepingLineBreaks(field.value()));
                 case FieldDraft.HIDDEN -> {
-                    String hint = field.hint() == null || field.hint().isEmpty() ? "" : " (•••• " + field.hint() + ")";
-                    try (Password value = vault.fieldValue(entry.id(), field.id())) {
-                        terminal.secret(label + hint + ":", value.characters(), !show);
+                    String hint = field.hint() == null || field.hint().isEmpty() ? "" : " " + Printable.of(field.hint());
+                    if (!show) {
+                        terminal.info(label + ": ••••" + hint);
+                        closed = true;
+                        continue;
+                    }
+                    try (Password value = withReprompt(() -> vault.fieldValue(entry.id(), field.id()))) {
+                        terminal.secret(label + ":", value.characters(), false);
                     }
                 }
                 case FieldDraft.TOTP -> {
+                    if (!show) {
+                        terminal.info(label + ": (one-time code)");
+                        closed = true;
+                        continue;
+                    }
                     try {
-                        Totp.Code code = vault.oneTimeCode(entry.id(), field.id());
+                        Totp.Code code = withReprompt(() -> vault.oneTimeCode(entry.id(), field.id()));
                         terminal.info(label + ": " + code.code() + "   (" + code.remaining() + " s left)");
                     } catch (IllegalStateException e) {
                         terminal.warning(label + ": " + e.getMessage());
@@ -806,6 +822,56 @@ public final class VaultCli {
                 default -> terminal.info(label + ": (a field of a newer Hatchlock, shown there)");
             }
         }
+        if (closed) {
+            terminal.note("Open hidden values and one-time codes with: hatch fields " + Printable.of(entry.draft().site())
+                    + " --show (or hatch totp for a code)");
+        }
+    }
+
+    /**
+     * Runs an operation on an entry; if the entry asks for the master passphrase again (re-prompt, concept
+     * entry-model-2 4.2), asks for it once, checks it (one Argon2id run, which opens every such entry for two
+     * minutes) and runs the operation again.
+     */
+    private <T> T withReprompt(RepromptOperation<T> operation) throws WrongMasterException, WrongKeyFileException {
+        try {
+            return operation.run();
+        } catch (ReEntryRequiredException e) {
+            terminal.info(e.getMessage());
+            try (Secret master = Prompts.master(terminal);
+                 KeyFile keyFile = vault.requiresKeyFile() ? KeyFile.read(keyFilePath) : null) {
+                vault.verifyReEntry(new ReEntry.Master(master, keyFile));
+            }
+            return operation.run();
+        }
+    }
+
+    @FunctionalInterface
+    private interface RepromptOperation<T> {
+        T run();
+    }
+
+    /** {@code hatch reprompt <search> on|off}: sets or clears the re-prompt flag (clearing needs the master again). */
+    private void reprompt(Arguments args) throws WrongMasterException, WrongKeyFileException {
+        List<String> positional = args.positional();
+        String state = positional.isEmpty() ? "" : positional.getLast();
+        if (positional.size() < 2 || !Set.of("on", "off").contains(state)) {
+            throw new UsageException("Usage: hatch reprompt <search> on|off");
+        }
+        String search = String.join(" ", positional.subList(0, positional.size() - 1));
+        boolean on = state.equals("on");
+        unlock();
+        Entry entry = select(search);
+        EntryDetails details = vault.details(entry.id());
+        String name = Printable.of(entry.draft().site());
+        if (details.reprompt() == on) {
+            terminal.info(name + (on ? " asks for the master passphrase again already." : " has no re-prompt."));
+            return;
+        }
+        EntryContent content = EntryContent.of(details).withReprompt(on);
+        withReprompt(() -> vault.editEntry(entry.id(), content));
+        terminal.info(on ? name + " now asks for the master passphrase again before its hidden values and one-time codes"
+                + " are shown, copied or exported." : name + " no longer asks for the master passphrase again.");
     }
 
     /** {@code hatch field add|set|rm <search> ...}. */
@@ -888,7 +954,8 @@ public final class VaultCli {
                         : terminal.readLine(label + ":"));
                 draft = FieldDraft.of(kind, label, role, value, null);
             }
-            vault.updateField(entry.id(), field.id(), draft);
+            FieldDraft change = draft;
+            withReprompt(() -> vault.updateField(entry.id(), field.id(), change));
         } finally {
             wipe(secret);
         }
@@ -939,7 +1006,8 @@ public final class VaultCli {
             }
             field = codes.getFirst();
         }
-        Totp.Code code = vault.oneTimeCode(entry.id(), field.id());
+        EntryField chosen = field;
+        Totp.Code code = withReprompt(() -> vault.oneTimeCode(entry.id(), chosen.id()));
         terminal.info(siteAndUser(entry.draft().site(), entry.draft().username()));
         if (!copy) {
             terminal.info(Printable.of(labelOf(field)) + ": " + code.code() + "   (" + code.remaining() + " s left)");
@@ -1484,14 +1552,14 @@ public final class VaultCli {
         List<Entry> entries = vault.entries();
         byte[] content;
         if (plain) {
-            content = CsvExport.build(vault, entries);
+            content = withReprompt(() -> CsvExport.build(vault, entries));
         } else {
             terminal.info("Choose a passphrase for the export (at least " + AgeFile.MIN_PASSPHRASE_CHARACTERS
                     + " characters). Several random words are best; for a suggestion: hatch passphrase");
             terminal.info("Better not your master passphrase: you may need to tell it to someone or keep it with the file.");
             try (Secret passphrase = newExportPassphrase()) {
                 terminal.info("Encrypting (scrypt, " + (Scrypt.memoryBytes(exportLogN) >> 20) + " MiB) ...");
-                byte[] csv = CsvExport.build(vault, entries);
+                byte[] csv = withReprompt(() -> CsvExport.build(vault, entries));
                 try {
                     content = AgeFile.encrypt(csv, passphrase, exportLogN, random);
                 } finally {

@@ -310,14 +310,18 @@ final class ApiHandler implements HttpHandler {
         }
     }
 
-    /** The values of an entry besides fields and password (PUT /api/entries/{id}/content). */
+    /**
+     * The values of an entry besides fields and password (PUT /api/entries/{id}/content); {@code reprompt} absent or
+     * null keeps the flag, {@code false} clears it (needs the re-prompt window, POST /api/reprompt).
+     */
     record ContentRequest(String kind, String title, String username, List<String> urls, String notes, List<String> tags,
-                          Boolean favorite, String expires) {
+                          Boolean favorite, String expires, Boolean reprompt) {
         EntryContent toContent() {
             if (kind == null) {
                 throw new IllegalArgumentException("The kind is required");
             }
-            return new EntryContent(kind, title, username, urls, notes, tags, Boolean.TRUE.equals(favorite), expires);
+            return new EntryContent(kind, title, username, urls, notes, tags, Boolean.TRUE.equals(favorite), expires,
+                    reprompt);
         }
     }
 
@@ -327,7 +331,7 @@ final class ApiHandler implements HttpHandler {
 
     /** A new entry of another kind than login, with its fields (POST /api/entries/kinds, frame field 1). */
     record CreateKindRequest(String kind, String title, List<String> urls, String notes, List<String> tags,
-                             Boolean favorite, String expires, List<FieldRequest> fields) {
+                             Boolean favorite, String expires, Boolean reprompt, List<FieldRequest> fields) {
     }
 
     record FieldOrderRequest(List<String> order) {
@@ -583,6 +587,7 @@ final class ApiHandler implements HttpHandler {
             case "POST /api/import/age" -> importAge(exchange);
             case "POST /api/export/age" -> exportAge(exchange);
             case "POST /api/export/csv" -> exportCsv(exchange);
+            case "POST /api/reprompt" -> openReprompt(exchange);
             case "PUT /api/vault/master" -> setMaster(exchange);
             case "POST /api/vault/update" -> updateFormat(exchange);
             case "GET /api/vault/backups" -> Http.sendJson(exchange, 200, new BackupsDto(oldCopies().stream().map(Path::toString).toList()));
@@ -1255,6 +1260,24 @@ final class ApiHandler implements HttpHandler {
         sendExport(exchange, "text/csv; charset=utf-8", ".csv", count, csv); // wiped after sending
     }
 
+    /**
+     * Opens the entries with the re-prompt flag for {@link VaultService#REPROMPT_WINDOW} (concept entry-model-2 4.2).
+     * Frame: a re-entry (three fields), as for the export: one Argon2id run. Answers until when.
+     */
+    private void openReprompt(HttpExchange exchange) throws IOException, WrongMasterException, WrongKeyFileException {
+        requireUnlocked();
+        try (SecretFrame frame = readFrame(exchange, ReEntryFields.MASTER_FIELDS);
+             ReEntryFields reEntry = ReEntryFields.read(frame, 0, preloadedKeyFile)) {
+            vault.verifyReEntry(reEntry.reEntry());
+        }
+        Optional<java.time.Instant> until = vault.repromptOpenUntil();
+        Http.sendJson(exchange, 200, new RepromptDto(until.map(java.time.Instant::toString).orElse(null)));
+    }
+
+    /** Until when a re-entry opened the entries with the re-prompt flag (ISO-8601, wall clock of the server). */
+    record RepromptDto(String openUntil) {
+    }
+
     private void sendExport(HttpExchange exchange, String contentType, String extension, int count, byte[] body)
             throws IOException {
         exchange.getResponseHeaders().set("Content-Disposition", "attachment; filename=\"hatchlock-"
@@ -1475,7 +1498,8 @@ final class ApiHandler implements HttpHandler {
                 throw new IllegalArgumentException("Malformed request");
             }
             created = vault.createEntry(new EntryContent(request.kind(), request.title(), "", request.urls(),
-                    request.notes(), request.tags(), Boolean.TRUE.equals(request.favorite()), request.expires()), fields);
+                    request.notes(), request.tags(), Boolean.TRUE.equals(request.favorite()), request.expires(),
+                    Boolean.TRUE.equals(request.reprompt())), fields);
         } finally {
             Arrays.fill(body, (byte) 0);
             secrets.forEach(secret -> Arrays.fill(secret, '\0'));

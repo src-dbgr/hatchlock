@@ -244,6 +244,11 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     }
 
     @Override
+    public synchronized Optional<java.time.Instant> repromptOpenUntil() {
+        return current.repromptOpenUntil();
+    }
+
+    @Override
     public synchronized void updateFormat(Secret master, KeyFile keyFile, Path backupFolder)
             throws WrongMasterException, WrongKeyFileException {
         current.updateFormat(master, keyFile, backupFolder);

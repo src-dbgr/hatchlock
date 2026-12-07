@@ -72,12 +72,14 @@ class FieldsCliTest {
         hatch("field add Visa --label Holder --role card.holder --value Jane", MASTER);
         hatch("field add Visa --label Expiry --kind date --role card.expiry", MASTER, "2029-03");
 
-        ScriptedTerminal masked = hatch("fields Visa", MASTER);
-        assertEquals(List.of("4111 1111 1111 4242"), masked.secrets, "hidden values only through secret(), masked");
-        assertTrue(masked.output.contains(" 2  Holder: Jane"), masked.output.toString());
-        assertTrue(masked.output.contains(" 3  Expiry: 2029-03"), masked.output.toString());
-        assertTrue(masked.output.getFirst().endsWith("(card)"));
-        assertFalse(String.join("\n", masked.output).contains("4111"));
+        ScriptedTerminal closed = hatch("fields Visa", MASTER);
+        assertTrue(closed.secrets.isEmpty(), "without --show no hidden value is opened");
+        assertTrue(closed.output.contains(" 1  Number: •••• 4242"), closed.output.toString());
+        assertTrue(closed.output.contains(" 2  Holder: Jane"), closed.output.toString());
+        assertTrue(closed.output.contains(" 3  Expiry: 2029-03"), closed.output.toString());
+        assertTrue(closed.output.getFirst().endsWith("(card)"));
+        assertFalse(String.join("\n", closed.output).contains("4111 1111"));
+        assertEquals(List.of("4111 1111 1111 4242"), hatch("fields Visa --show", MASTER).secrets, "--show opens it");
 
         EntryDetails card = details("Visa");
         assertEquals("card", card.kind());
@@ -137,7 +139,8 @@ class FieldsCliTest {
         assertTrue(shown.output.getLast().matches("2FA: \\d{6}   \\(\\d{1,2} s left\\)"), shown.output.toString());
         assertTrue(shown.secrets.isEmpty());
         assertFalse(String.join("\n", shown.output).contains(KEY), "never the key");
-        assertTrue(hatch("fields github", MASTER).output.getLast().matches(" 1  2FA: \\d{6}   \\(\\d{1,2} s left\\)"));
+        assertTrue(hatch("fields github", MASTER).output.contains(" 1  2FA: (one-time code)"), "not computed without --show");
+        assertTrue(hatch("fields github --show", MASTER).output.getLast().matches(" 1  2FA: \\d{6}   \\(\\d{1,2} s left\\)"));
 
         String[] copied = new String[1];
         int[] clears = {0};
@@ -173,6 +176,83 @@ class FieldsCliTest {
         assertTrue(hatch("totp github --field Second", MASTER).output.getLast().startsWith("Second: "));
         hatch("new --kind note Plain", MASTER);
         assertTrue(hatch("totp Plain", MASTER).errors.getFirst().startsWith("Plain has no one-time code."));
+    }
+
+    /** Without --show nothing is opened: no ANSI masking to rely on, nothing in plain text where colours are off. */
+    @Test
+    void hiddenValuesAndCodesStayClosedWithoutShowAlsoWhereTheTerminalCannotMask() {
+        hatch("new --kind card Visa", MASTER);
+        hatch("field add Visa --label Number --kind hidden --role card.number", MASTER, "4111 1111 1111 4242",
+                "4111 1111 1111 4242");
+        hatch("field add Visa --label PIN --kind hidden", MASTER, "9876", "9876");
+        hatch("field add Visa --label Code --kind totp", MASTER, KEY);
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        ConsoleTerminal plain = new ConsoleTerminal(null, new java.io.ByteArrayInputStream((MASTER + "\n").getBytes(
+                java.nio.charset.StandardCharsets.UTF_8)), new java.io.PrintStream(out, true, java.nio.charset.StandardCharsets.UTF_8),
+                out, false); // no console, no colours (NO_COLOR, a pipe)
+        assertEquals(VaultCli.OK, new VaultCli(plain, vault, new SecureRandom()).run(Arguments.parse("fields Visa".split(" "))));
+        String printed = out.toString(java.nio.charset.StandardCharsets.UTF_8);
+        assertFalse(printed.contains("4111"), printed);
+        assertFalse(printed.contains("9876"), printed);
+        assertFalse(printed.contains("cannot mask"), "nothing to mask: " + printed);
+        assertTrue(printed.contains(" 1  Number: •••• 4242"), printed);
+        assertTrue(printed.contains(" 2  PIN: ••••\n"), printed);
+        assertTrue(printed.contains(" 3  Code: (one-time code)"), printed);
+        assertFalse(printed.matches("(?s).*\\d{6}   \\(.*"), "no code computed: " + printed);
+
+        ScriptedTerminal shown = hatch("fields Visa --show", MASTER);
+        assertEquals(List.of("4111 1111 1111 4242", "9876"), shown.secrets, "--show opens them as get --show does");
+        assertTrue(shown.output.getLast().matches(" 3  Code: \\d{6}   \\(\\d{1,2} s left\\)"), shown.output.toString());
+    }
+
+    /** Re-prompt (concept entry-model-2 4.2) on the command line: the master once more, once per command. */
+    @Test
+    void anEntryWithRePromptAsksForTheMasterOnceMore() throws Exception {
+        hatch("new --kind card Visa", MASTER);
+        hatch("field add Visa --label Number --kind hidden --role card.number", MASTER, "4111 1111 1111 4242",
+                "4111 1111 1111 4242");
+        hatch("field add Visa --label CVV --kind hidden --role card.cvv", MASTER, "123", "123");
+        hatch("field add Visa --label Code --kind totp", MASTER, KEY);
+        ScriptedTerminal on = hatch("reprompt Visa on", MASTER);
+        assertEquals(List.of("Master passphrase:"), on.prompts, "setting it needs no re-entry");
+        assertTrue(on.output.getLast().contains("now asks for the master passphrase again"), on.output.toString());
+        assertTrue(details("Visa").reprompt());
+        assertTrue(hatch("reprompt Visa on", MASTER).output.getLast().contains("already"));
+
+        assertEquals(1, hatch("fields Visa", MASTER).prompts.size(), "nothing opened, nothing asked");
+        ScriptedTerminal shown = hatch("fields Visa --show", MASTER, MASTER);
+        assertEquals(List.of("Master passphrase:", "Master passphrase:"), shown.prompts, "once for every value");
+        assertEquals(List.of("4111 1111 1111 4242", "123"), shown.secrets);
+        assertTrue(shown.output.stream().anyMatch(line -> line.contains("\"Visa\" asks for the master passphrase again")),
+                shown.output.toString());
+        assertEquals(2, hatch("totp Visa", MASTER, MASTER).prompts.size());
+
+        ScriptedTerminal wrong = new ScriptedTerminal(MASTER, "not the master passphrase");
+        assertEquals(VaultCli.FAILED, new VaultCli(wrong, vault, new SecureRandom())
+                .run(Arguments.parse("fields Visa --show".split(" "))));
+        assertEquals(List.of("Wrong master passphrase."), wrong.errors);
+        assertTrue(wrong.secrets.isEmpty());
+
+        Path export = dir.resolve("export.csv");
+        ScriptedTerminal exported = hatch("export-csv " + export + " --yes", MASTER, MASTER);
+        assertEquals(2, exported.prompts.size(), exported.prompts.toString());
+        assertTrue(java.nio.file.Files.readString(export).contains("4111 1111 1111 4242"));
+
+        assertEquals(1, hatch("field add Visa --label PIN --kind hidden", MASTER, "1234", "1234").prompts.stream()
+                .filter(prompt -> prompt.equals("Master passphrase:")).count(), "adding a value reveals nothing");
+        ScriptedTerminal toText = hatch("field set Visa --field PIN --kind text --value 999", MASTER, MASTER);
+        assertEquals(2, toText.prompts.size(), "a hidden field becomes text: " + toText.output);
+        assertEquals("999", details("Visa").fields().get(3).value());
+
+        ScriptedTerminal off = hatch("reprompt Visa off", MASTER, MASTER);
+        assertEquals(2, off.prompts.size(), "clearing it needs the master again");
+        assertFalse(details("Visa").reprompt());
+        assertEquals(1, hatch("totp Visa", MASTER).prompts.size());
+        assertTrue(hatch("reprompt Visa off", MASTER).output.getLast().contains("has no re-prompt"));
+
+        ScriptedTerminal usage = new ScriptedTerminal();
+        assertEquals(VaultCli.USAGE, new VaultCli(usage, vault, new SecureRandom())
+                .run(Arguments.parse("reprompt Visa maybe".split(" "))));
     }
 
     @Test
