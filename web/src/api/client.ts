@@ -453,6 +453,15 @@ export const api = {
   },
 
   /**
+   * The notes the update to format 7 moved into a hidden field (entry.movedNotes), fetched only when
+   * the user asks to see them; like a password, they are never part of the entry list.
+   */
+  movedNotes: async (id: string): Promise<string> => {
+    const res = await request("POST", `${entryPath(id)}/notes`);
+    return res.text();
+  },
+
+  /**
    * Fetches a password. `history` = index of a previous password (0 = most recent).
    * The caller must not keep the result longer than needed.
    */

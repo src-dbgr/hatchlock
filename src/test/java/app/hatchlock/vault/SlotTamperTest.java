@@ -164,9 +164,10 @@ class SlotTamperTest {
         sql(file(), "UPDATE slots SET id = ? WHERE kind = 1", id);
         assertRefused(WrongMasterException.class);
         sql(file(), "UPDATE slots SET id = ? WHERE kind = 1", master.id());
-        // the master slot's kind changed (a device slot is never opened with the master)
+        // the master slot's kind changed (a device slot is never opened with the master): format 7 refuses its
+        // parameters, too long for a device slot, before any slot is read (docs/vault-format-7.md, 18.2 step 0)
         sql(file(), "UPDATE slots SET kind = 4 WHERE kind = 1");
-        assertRefused(NoMasterException.class);
+        assertRefused(VaultCorruptedException.class);
     }
 
     @Test
@@ -222,7 +223,7 @@ class SlotTamperTest {
 
     @Test
     void anOldWrappedDataKeyPutBackIsNeverUsed() throws Exception {
-        // a format 5 vault, updated to 6, then the master changed
+        // a format 5 vault, updated to 7, then the master changed
         Path format5 = dir.resolve("vault.db");
         try (Secret master = master(); Secret dk = Version4Vaults.writeFormat5(format5, kdf, master, null,
                 new byte[32], KdfParameters.DEFAULT, List.of(), RANDOM)) {
@@ -233,7 +234,7 @@ class SlotTamperTest {
         try (SqliteVault vault = new SqliteVault(file(), kdf, RANDOM); Secret master = master();
              Secret next = Secret.fromPassphrase("the new master passphrase".toCharArray())) {
             vault.unlockVault(master);
-            assertEquals(6, vault.format());
+            assertEquals(7, vault.format());
             vault.changeMaster(master, next, null);
         }
         // someone puts the old columns back, with the old master's wrap
@@ -244,11 +245,11 @@ class SlotTamperTest {
             ddl.executeUpdate("ALTER TABLE vault ADD COLUMN key_file_id BLOB");
         }
         sql(file(), "UPDATE vault SET kek_salt = ?, wrapped_dk = ?", kekSalt, wrapped);
-        assertRefused(WrongMasterException.class); // the old master: format 6 reads the slots only
+        // format 7: a column that no vault has refuses the file before anything is read (section 3)
+        assertRefused(VaultCorruptedException.class);
         try (SqliteVault vault = new SqliteVault(file(), kdf, RANDOM);
              Secret next = Secret.fromPassphrase("the new master passphrase".toCharArray())) {
-            vault.unlockVault(next);
-            assertEquals(6, vault.format());
+            assertThrows(VaultCorruptedException.class, () -> vault.unlockVault(next), "never opened with old columns");
         }
     }
 }

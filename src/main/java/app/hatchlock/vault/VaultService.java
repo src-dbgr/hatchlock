@@ -159,7 +159,8 @@ public interface VaultService {
      * opens the recovery slot, the vault is verified as on an unlock and enters {@link State#RECOVERING},
      * in which nothing but {@link #finishRecovery} and {@link #lockVault} is possible. Answers the new
      * recovery code that will replace this one. Nothing is written: abandoning the flow leaves the vault
-     * and its recovery code as they were.
+     * and its recovery code as they were. (A vault of an older format is first updated, as by an unlock;
+     * if that update fails, the flow goes on in the older format, so that recovery stays possible.)
      *
      * @param code the code as typed; not modified (the caller wipes it)
      * @throws InvalidRecoveryCodeException if it is not a well-formed code (checked before any key derivation)
@@ -290,7 +291,7 @@ public interface VaultService {
     /** Wipes all keys and decrypted data from memory. Idempotent. */
     void lockVault();
 
-    /** All entries, sorted by site (case-insensitive), then username. */
+    /** All entries but those in the trash, sorted by site (case-insensitive), then username. */
     List<Entry> entries();
 
     /** Creates an entry with a newly generated token (vault salt and KDF parameters). */
@@ -377,12 +378,63 @@ public interface VaultService {
      */
     Entry setStoredPassword(UUID id, char[] password);
 
-    /** Deletes the entry with all its stored passwords. */
+    /**
+     * Deletes the entry for good with all its stored passwords, at once (also from the trash: <i>delete
+     * for good</i>, docs/vault-format-7.md 13.2 b).
+     */
     void delete(UUID id);
+
+    /**
+     * Moves an entry to the trash (docs/vault-format-7.md 13.1): it keeps everything, but is no longer
+     * listed ({@link #entries()}), searched or offered as a duplicate; an interactive unlock purges it
+     * 30 days later. Until then {@link #restore} brings it back.
+     *
+     * @throws IllegalStateException if the entry is in the trash already, or the vault has no trash
+     */
+    default Entry moveToTrash(UUID id) {
+        throw new IllegalStateException("This vault has no trash");
+    }
+
+    /**
+     * Takes an entry out of the trash.
+     *
+     * @throws IllegalStateException if the entry is not in the trash, or the vault has no trash
+     */
+    default Entry restore(UUID id) {
+        throw new IllegalStateException("This vault has no trash");
+    }
+
+    /** The entries in the trash, ordered like {@link #entries()}. */
+    default List<Entry> trash() {
+        return List.of();
+    }
 
     /** The current password of an entry: derived from its token or decrypted. The caller closes it. */
     Password password(UUID id);
 
     /** The {@code index}-th previous password (0 = most recent previous). The caller closes it. */
     Password previousPassword(UUID id, int index);
+
+    /**
+     * Whether the update to format 7 moved the notes of this entry into a hidden field "Notes"
+     * (docs/vault-format-7.md, section 20, step 3). Such notes are a secret record: they are not part of
+     * {@link Entry} (the notes there are empty or what was typed since) and are read with
+     * {@link #movedNotes} only when the user opens the entry.
+     */
+    default boolean hasMovedNotes(UUID id) {
+        return false;
+    }
+
+    /** The notes the update to format 7 moved into a hidden field (see {@link #hasMovedNotes}); empty if none. The caller closes them. */
+    default Optional<Password> movedNotes(UUID id) {
+        return Optional.empty();
+    }
+
+    /**
+     * What an export writes of an entry beyond {@link Entry}: its kind, whether it has a password, its moved
+     * notes and its other fields with their values (hidden values opened). The caller closes it.
+     */
+    default EntryExport exportOf(UUID id) {
+        return EntryExport.login();
+    }
 }

@@ -160,6 +160,17 @@ class VaultCliTest {
     }
 
     @Test
+    void notesShowsTheNotesOfAnEntry() {
+        init();
+        hatch("add github.com --notes recovery-codes-in-the-safe", MASTER);
+        ScriptedTerminal shown = hatch("notes github", MASTER);
+        assertTrue(shown.output.contains("recovery-codes-in-the-safe"), shown.output.toString());
+        assertTrue(shown.secrets.isEmpty(), "no password");
+        hatch("add empty.example", MASTER);
+        assertTrue(hatch("notes empty", MASTER).output.contains("This entry has no notes."));
+    }
+
+    @Test
     void removeAsksForConfirmation() {
         init();
         hatch("add github.com", MASTER);

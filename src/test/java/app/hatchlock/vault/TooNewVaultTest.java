@@ -35,7 +35,7 @@ class TooNewVaultTest {
     }
 
     @ParameterizedTest
-    @ValueSource(ints = {7, 8})
+    @ValueSource(ints = {8, 9})
     void opensAsTooNewAndNothingTouchesTheFile(int format) {
         Path file = NewerFormats.copy(format, dir.resolve("vault.db"));
         String before = NewerFormats.sha256(file);
@@ -69,7 +69,7 @@ class TooNewVaultTest {
      */
     @Test
     void aHotJournalOfANewerVersionIsLeftAsItIs() throws Exception {
-        Path source = NewerFormats.copy(7, dir.resolve("source").resolve("vault.db"));
+        Path source = NewerFormats.copy(8, dir.resolve("source").resolve("vault.db"));
         Path folder = Files.createDirectories(dir.resolve("crashed"));
         try (var connection = java.sql.DriverManager.getConnection("jdbc:sqlite:" + source);
              var statement = connection.createStatement()) {
@@ -114,13 +114,13 @@ class TooNewVaultTest {
              var statement = connection.createStatement()) {
             statement.execute("PRAGMA journal_mode = WAL");
             statement.execute("CREATE TABLE vault (id INTEGER PRIMARY KEY)");
-            statement.execute("PRAGMA user_version = 7");
+            statement.execute("PRAGMA user_version = 8");
         }
         assertTrue(VaultRepository.header(file).orElseThrow().wal());
         String before = NewerFormats.sha256(file);
         try (SqliteVault vault = SqliteVault.open(file, new FastTestKdf(), RANDOM)) {
             assertEquals(VaultService.State.TOO_NEW, vault.state());
-            assertEquals(7, vault.tooNewFormat());
+            assertEquals(8, vault.tooNewFormat());
         }
         assertEquals(before, NewerFormats.sha256(file));
         assertEquals(Set.of("vault.db", "vault.db.lock"), files(folder), "no -wal, no -shm");
@@ -157,8 +157,10 @@ class TooNewVaultTest {
         assertTrue(VaultFormat.tooNewMessage(6).contains("vault format 6"));
         assertTrue(VaultFormat.tooNewMessage(6).contains("Install Hatchlock 2.0 or newer"));
         assertTrue(VaultFormat.tooNewMessage(6).contains("Nothing was changed."));
-        assertTrue(VaultFormat.firstVersionFor(7).isEmpty());
-        assertTrue(VaultFormat.tooNewMessage(7).contains("Install the latest Hatchlock"));
+        assertEquals(java.util.Optional.of("2.1"), VaultFormat.firstVersionFor(7));
+        assertTrue(VaultFormat.tooNewMessage(7).contains("Install Hatchlock 2.1 or newer"));
+        assertTrue(VaultFormat.firstVersionFor(8).isEmpty());
+        assertTrue(VaultFormat.tooNewMessage(8).contains("Install the latest Hatchlock"));
         assertEquals(VaultRepository.SCHEMA_VERSION, VaultFormat.CURRENT);
         // the table keeps format 6 (a released build keeps its table) and knows nothing newer than this build
         assertTrue(VaultFormat.FIRST_VERSION.keySet().stream().allMatch(f -> f <= VaultFormat.CURRENT));
@@ -166,8 +168,8 @@ class TooNewVaultTest {
 
     @Test
     void theVersionIsReadWithoutWritingAndOnlyFromDatabases() throws Exception {
-        Path file = NewerFormats.copy(7, dir.resolve("vault.db"));
-        assertEquals(OptionalInt.of(7), VaultRepository.headerVersion(file));
+        Path file = NewerFormats.copy(8, dir.resolve("vault.db"));
+        assertEquals(OptionalInt.of(8), VaultRepository.headerVersion(file));
         Path notADatabase = Files.writeString(dir.resolve("text.db"), "not a database, but long enough to have a header");
         assertEquals(OptionalInt.empty(), VaultRepository.headerVersion(notADatabase));
         assertEquals(OptionalInt.empty(), VaultRepository.headerVersion(dir.resolve("missing.db")));
@@ -176,11 +178,11 @@ class TooNewVaultTest {
 
     @Test
     void aSwitchableVaultStartsOnATooNewVaultAndSwitchesAway() {
-        Path file = NewerFormats.copy(7, dir.resolve("vault.db"));
+        Path file = NewerFormats.copy(8, dir.resolve("vault.db"));
         String before = NewerFormats.sha256(file);
         try (SwitchableVault vaults = new SwitchableVault(new VaultDirectory(dir), "vault", new FastTestKdf(), RANDOM)) {
             assertEquals(VaultService.State.TOO_NEW, vaults.state(), "no exception from the constructor");
-            assertEquals(7, vaults.tooNewFormat());
+            assertEquals(8, vaults.tooNewFormat());
             vaults.openNew("work");
             assertEquals(VaultService.State.UNINITIALIZED, vaults.state());
             assertEquals(0, vaults.tooNewFormat());

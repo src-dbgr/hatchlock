@@ -416,6 +416,7 @@ hatch add bank.example --user jane --stored # new entry with a saved password (o
 hatch list git jane                         # list entries matching "git" and "jane"
 hatch get github                            # show the password (masked; --show for plain text)
 hatch get github --copy                     # copy it; the clipboard is cleared after 20 s
+hatch notes github                          # the notes, also those the update to format 7 moved
 hatch rotate github                         # new password; the old one: hatch get github --previous 1
 hatch import-csv export.csv --dry-run       # preview an import from another manager
 hatch export backup.csv.age                 # all entries, encrypted with a passphrase you choose

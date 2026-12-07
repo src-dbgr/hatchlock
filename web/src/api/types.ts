@@ -62,11 +62,13 @@ export interface SlotSummary {
   unknown: number;
 }
 
-/** The unlock that updated the vault to format 6, told until the vault is locked. */
+/** The unlock that updated the vault to the current format, told until the vault is locked. */
 export interface FormatUpdate {
   fromFormat: number;
   /** Path of the copy of the previous version. */
   backup: string;
+  /** Titles of the entries whose notes the update to format 7 moved into a hidden field "Notes". */
+  movedNotes?: string[];
 }
 
 export interface StateInfo {
@@ -86,7 +88,7 @@ export interface StateInfo {
   /** Null, or why nothing can be written to the vault. */
   readOnly: ReadOnlyInfo | null;
   slots: SlotSummary;
-  /** Set after the unlock that updated the vault to format 6, until it is locked. */
+  /** Set after the unlock that updated the vault to the current format, until it is locked. */
   formatUpdate: FormatUpdate | null;
   /** While unlocked (or RECOVERY_CODE_REQUIRED): the vault's recovery code, never the code itself; null otherwise. */
   recoveryCode: RecoveryCodeInfo | null;
@@ -170,6 +172,8 @@ export interface Entry {
   historyCount: number;
   created: string;
   updated: string;
+  /** The update to format 7 moved the notes into a hidden field: read them with api.movedNotes when the entry is opened. */
+  movedNotes: boolean;
 }
 
 export interface EntryFields {

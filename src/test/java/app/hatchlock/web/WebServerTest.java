@@ -150,6 +150,8 @@ class WebServerTest {
         assertEquals("lud", entry.get("policy").get("classes").asText());
         assertTrue(entry.get("token").asText().startsWith("spm1:"));
         assertFalse(created.body().contains("password\""), "an entry never contains a password");
+        assertFalse(entry.get("movedNotes").asBoolean());
+        assertEquals(404, postRaw("/api/entries/" + id + "/notes", "").statusCode(), "no notes moved by an update");
 
         HttpResponse<String> password = postRaw("/api/entries/" + id + "/password", "");
         assertEquals(200, password.statusCode());
@@ -426,9 +428,9 @@ class WebServerTest {
         assertTrue(locked.get("slots").get("master").asBoolean());
         assertEquals(204, unlock("/api/unlock", null, MASTER).statusCode());
         JsonNode state = json(get("/api/state", true));
-        assertEquals(6, state.get("format").asInt());
+        assertEquals(7, state.get("format").asInt());
         assertEquals(5, state.get("formatUpdate").get("fromFormat").asInt());
-        assertTrue(state.get("formatUpdate").get("backup").asText().contains("vault-before-format-6-g7-"));
+        assertTrue(state.get("formatUpdate").get("backup").asText().contains("vault-before-format-7-g7-"));
         assertEquals(0, state.get("slots").get("passkeys").asInt());
         assertFalse(state.get("slots").get("recovery").asBoolean());
         assertEquals(2, json(get("/api/entries", true)).size());
@@ -501,7 +503,7 @@ class WebServerTest {
         assertEquals(200, updated.statusCode(), updated.body());
         JsonNode state = json(updated);
         assertTrue(state.get("readOnly").isNull());
-        assertEquals(6, state.get("format").asInt());
+        assertEquals(7, state.get("format").asInt());
         assertTrue(state.get("formatUpdate").get("backup").asText().startsWith(dir.resolve("elsewhere").toString()));
         assertEquals("RECOVERY_CODE_REQUIRED", state.get("state").asText(), "updated: the recovery code comes first");
         assertReason(postJson("/api/entries", "{\"site\":\"x\",\"policy\":{\"length\":20,\"classes\":\"l\"}}"), 423,
@@ -534,13 +536,13 @@ class WebServerTest {
 
     @Test
     void aVaultOfANewerFormatIsAStateAndStaysByteIdentical(@org.junit.jupiter.api.io.TempDir Path dir) throws Exception {
-        Path file = app.hatchlock.vault.NewerFormats.copy(7, dir.resolve("vault.db"));
+        Path file = app.hatchlock.vault.NewerFormats.copy(8, dir.resolve("vault.db"));
         String before = app.hatchlock.vault.NewerFormats.sha256(file);
         startRealVault(dir, null); // the server starts: no exception from the vault
 
         JsonNode state = json(get("/api/state", true));
         assertEquals("TOO_NEW", state.get("state").asText());
-        assertEquals(7, state.get("tooNew").get("format").asInt());
+        assertEquals(8, state.get("tooNew").get("format").asInt());
         assertTrue(state.get("tooNew").get("requiredVersion").isNull(), "a format this build does not know");
         assertTrue(state.get("tooNew").get("message").asText().contains("Nothing was changed."));
         assertEquals(0, state.get("tooNew").get("backups").size());
@@ -562,7 +564,7 @@ class WebServerTest {
         assertEquals("TOO_NEW", json(get("/api/state", true)).get("state").asText());
 
         // the file operations of the vault menu move or copy it; its bytes stay the same
-        Path other = app.hatchlock.vault.NewerFormats.copy(8, dir.resolve("other.db"));
+        Path other = app.hatchlock.vault.NewerFormats.copy(9, dir.resolve("other.db"));
         String otherBefore = app.hatchlock.vault.NewerFormats.sha256(other);
         assertEquals(200, postJson("/api/vaults/delete", "{\"name\":\"other\"}").statusCode());
         try (var trash = Files.list(dir.resolve(".trash"))) {
@@ -571,7 +573,7 @@ class WebServerTest {
         }
         HttpResponse<String> backup = postJson("/api/vaults/backup", "{\"name\":\"vault\"}");
         assertEquals(200, backup.statusCode(), backup.body());
-        assertEquals(7, app.hatchlock.vault.NewerFormats.format(Path.of(json(backup).get("file").asText())));
+        assertEquals(8, app.hatchlock.vault.NewerFormats.format(Path.of(json(backup).get("file").asText())));
         assertEquals(204, postJson("/api/vaults/rename", "{\"from\":\"vault\",\"to\":\"newer\"}").statusCode());
         assertEquals("TOO_NEW", json(get("/api/state", true)).get("state").asText());
         assertEquals("newer", json(get("/api/state", true)).get("vault").get("name").asText());

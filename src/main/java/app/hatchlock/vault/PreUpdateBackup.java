@@ -18,7 +18,8 @@ import java.util.function.Consumer;
  * <ul>
  *   <li><b>Where:</b> {@code <folder of the vault file>/backups/}, or a folder the user chose
  *       after a failed attempt;</li>
- *   <li><b>Name:</b> {@code <vault>-before-format-6-g<generation>-<digest>.db}, the manifest
+ *   <li><b>Name:</b> {@code <vault>-before-format-7-g<generation>-<digest>.db} (the format the
+ *       update writes, {@link VaultRepository#SCHEMA_VERSION}), the manifest
  *       generation of the verified vault and the first 8 hex digits of the SHA-256 of its
  *       manifest record (a generation alone is not unique: two computers, an old synced copy or
  *       a re-created vault can share it);</li>
@@ -41,7 +42,7 @@ final class PreUpdateBackup {
     private PreUpdateBackup() {
     }
 
-    /** {@code <vault>-before-format-6-g<generation>-<first 8 hex digits of SHA-256(manifest record)>} (without {@code .db}). */
+    /** {@code <vault>-before-format-7-g<generation>-<first 8 hex digits of SHA-256(manifest record)>} (without {@code .db}). */
     static String baseName(String vaultName, long generation, byte[] manifestRecord) {
         try {
             byte[] digest = MessageDigest.getInstance("SHA-256").digest(manifestRecord);

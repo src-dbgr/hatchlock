@@ -27,11 +27,12 @@ public final class VaultFormat {
     public static final int CURRENT = VaultRepository.SCHEMA_VERSION;
 
     /**
-     * Format → first Hatchlock version that reads it: format 6 (key slots) from 2.0 on. Entries
-     * stay when the format becomes {@link #CURRENT}, since the table only grows; a later format
-     * that a reader of format 6 could damage gets a new row (docs/vault-format-6.md, section 14).
+     * Format → first Hatchlock version that reads it: format 6 (key slots) from 2.0 on, format 7
+     * (entry model 2) from 2.1 on. Entries stay when the format becomes {@link #CURRENT}, since the
+     * table only grows; a later format that a reader of an older format could damage gets a new row
+     * (docs/vault-format-7.md, section 19).
      */
-    static final Map<Integer, String> FIRST_VERSION = Map.of(6, "2.0");
+    static final Map<Integer, String> FIRST_VERSION = Map.of(6, "2.0", 7, "2.1");
 
     /** Prefix of the backups a newer version writes before it updates a vault's format. */
     static final String PRE_UPDATE_BACKUP_INFIX = "-before-format-";

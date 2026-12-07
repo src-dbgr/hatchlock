@@ -8,7 +8,9 @@ import java.security.NoSuchAlgorithmException;
 import java.util.Collection;
 import java.util.Map;
 import java.util.SortedMap;
+import java.util.SortedSet;
 import java.util.TreeMap;
+import java.util.TreeSet;
 
 import static java.nio.charset.StandardCharsets.US_ASCII;
 
@@ -38,7 +40,17 @@ import static java.nio.charset.StandardCharsets.US_ASCII;
  *                       || for each entry, sorted by id:  id (36 ASCII bytes) || SHA-512(entry record)
  *                       || for each secret, sorted by id: id (36 ASCII bytes) || SHA-512(secret record) )
  * </pre>
- * Both are sealed with {@link RecordCipher} under the record key with aad {@code "vault-manifest"}.
+ * <b>Format 7</b> (docs/vault-format-7.md, section 18), 96 bytes:
+ * <pre>
+ *   manifest = generation (uint64) || counts of entries, secrets, slots, tombstones, attachments, chunks (uint32 each)
+ *              || digest (64)
+ *   digest   = SHA-512( "seed-perm-pw-mgr/v1/vault/manifest-7"
+ *                       || the parts of format 6 (token header, keyring, state, slots, entries, secrets)
+ *                       || for each tombstone, sorted by id:  id (36) || SHA-512(tombstone record)
+ *                       || for each attachment, sorted by id: id (36) || SHA-512(header record)
+ *                       || for each chunk, sorted by id:      id (41) )
+ * </pre>
+ * All of them are sealed with {@link RecordCipher} under the record key with aad {@code "vault-manifest"}.
  * The per-record lists are hashed instead of stored so that the manifest has a fixed size and
  * does not limit the number of entries (RecordCipher accepts at most 16 320 bytes); since
  * the verifier recomputes the lists from the database rows, comparing the digests is as strong
@@ -57,13 +69,17 @@ final class Manifest {
     static final int LENGTH = 8 + 4 + 4 + 64;
     /** Length of a format 6 manifest: with the slot count. */
     static final int SLOTS_LENGTH = 8 + 4 + 4 + 4 + 64;
+    /** Length of a format 7 manifest: six counts. */
+    static final int LENGTH_7 = 8 + 6 * 4 + 64;
     static final int LEGACY_LENGTH = 8 + 4 + 64;
     // format identifier from the original name; never change
     private static final byte[] LABEL = "seed-perm-pw-mgr/v1/vault/manifest".getBytes(US_ASCII);
     /** Label of the format 6 digest, whose input differs from format 5; never change. */
     static final byte[] SLOTS_LABEL = "seed-perm-pw-mgr/v1/vault/manifest-slots".getBytes(US_ASCII);
+    /** Label of the format 7 digest; never change. */
+    static final byte[] LABEL_7 = "seed-perm-pw-mgr/v1/vault/manifest-7".getBytes(US_ASCII);
 
-    /** 5 (also for format 4) or 6 */
+    /** 5 (also for format 4), 6 or 7 */
     private final int format;
     private final long generation;
     /** format 5: the header digest; format 6: SHA-512 of token salt and token parameters */
@@ -76,10 +92,22 @@ final class Manifest {
     /** SHA-512 of each record, by id; sorted by id */
     private final SortedMap<String, byte[]> entryHashes;
     private final SortedMap<String, byte[]> secretHashes;
+    /** format 7 only (else empty): SHA-512 of each tombstone and attachment header, by id; the chunk ids */
+    private final SortedMap<String, byte[]> tombstoneHashes;
+    private final SortedMap<String, byte[]> attachmentHashes;
+    private final SortedSet<String> chunkIds;
 
     private Manifest(int format, long generation, byte[] headerDigest, byte[] keyringHash, byte[] stateHash,
                      SortedMap<String, byte[]> slotDigests, SortedMap<String, byte[]> entryHashes,
                      SortedMap<String, byte[]> secretHashes) {
+        this(format, generation, headerDigest, keyringHash, stateHash, slotDigests, entryHashes, secretHashes,
+                new TreeMap<>(), new TreeMap<>(), new TreeSet<>());
+    }
+
+    private Manifest(int format, long generation, byte[] headerDigest, byte[] keyringHash, byte[] stateHash,
+                     SortedMap<String, byte[]> slotDigests, SortedMap<String, byte[]> entryHashes,
+                     SortedMap<String, byte[]> secretHashes, SortedMap<String, byte[]> tombstoneHashes,
+                     SortedMap<String, byte[]> attachmentHashes, SortedSet<String> chunkIds) {
         this.format = format;
         this.generation = generation;
         this.headerDigest = headerDigest;
@@ -88,6 +116,50 @@ final class Manifest {
         this.slotDigests = slotDigests;
         this.entryHashes = entryHashes;
         this.secretHashes = secretHashes;
+        this.tombstoneHashes = tombstoneHashes;
+        this.attachmentHashes = attachmentHashes;
+        this.chunkIds = chunkIds;
+    }
+
+    /**
+     * The generation and the six counts of a format 7 manifest plaintext (18.1), read before
+     * anything else of the vault (18.2, step 0). Counts are unsigned.
+     */
+    record Counts(long generation, long entries, long secrets, long slots, long tombstones, long attachments,
+                  long chunks) {
+    }
+
+    /**
+     * @throws VaultCorruptedException if the plaintext does not have 96 bytes or the generation is negative
+     */
+    static Counts counts7(byte[] plaintext) {
+        if (plaintext.length != LENGTH_7) {
+            throw new VaultCorruptedException("The vault manifest is malformed");
+        }
+        ByteBuffer in = ByteBuffer.wrap(plaintext);
+        long generation = in.getLong();
+        if (generation < 0) {
+            throw new VaultCorruptedException("The vault manifest is malformed");
+        }
+        return new Counts(generation, Integer.toUnsignedLong(in.getInt()), Integer.toUnsignedLong(in.getInt()),
+                Integer.toUnsignedLong(in.getInt()), Integer.toUnsignedLong(in.getInt()),
+                Integer.toUnsignedLong(in.getInt()), Integer.toUnsignedLong(in.getInt()));
+    }
+
+    /**
+     * The format 7 manifest describing the given rows (docs/vault-format-7.md, 18.1).
+     *
+     * @throws VaultCorruptedException if two slots have the same id
+     */
+    static Manifest of7(long generation, byte[] tokenHeaderDigest, byte[] keyringRecord, byte[] stateRecord,
+                        Collection<Slot> slots, Map<String, byte[]> entryRecords, Map<String, byte[]> secretRecords,
+                        Map<String, byte[]> tombstoneRecords, Map<String, byte[]> attachmentRecords,
+                        Collection<String> chunkIds) {
+        Manifest six = ofSlots(generation, tokenHeaderDigest, keyringRecord, stateRecord, slots, entryRecords,
+                secretRecords);
+        return new Manifest(7, generation, six.headerDigest, six.keyringHash, six.stateHash, six.slotDigests,
+                six.entryHashes, six.secretHashes, hashes(tombstoneRecords), hashes(attachmentRecords),
+                new TreeSet<>(chunkIds));
     }
 
     /** The format 5 manifest describing the given rows, with the given generation. */
@@ -137,7 +209,50 @@ final class Manifest {
     private Manifest copy(long newGeneration, byte[] newHeader, byte[] newKeyring, byte[] newState,
                           SortedMap<String, byte[]> slots, SortedMap<String, byte[]> entries,
                           SortedMap<String, byte[]> secrets) {
-        return new Manifest(format, newGeneration, newHeader, newKeyring, newState, slots, entries, secrets);
+        return new Manifest(format, newGeneration, newHeader, newKeyring, newState, slots, entries, secrets,
+                tombstoneHashes, attachmentHashes, chunkIds);
+    }
+
+    private Manifest copy7(SortedMap<String, byte[]> tombstones, SortedMap<String, byte[]> attachments,
+                           SortedSet<String> chunks) {
+        requireFormat(7);
+        return new Manifest(format, generation, headerDigest, keyringHash, stateHash, slotDigests, entryHashes,
+                secretHashes, tombstones, attachments, chunks);
+    }
+
+    /** Format 7 only: a tombstone added. */
+    Manifest withTombstone(String id, byte[] record) {
+        SortedMap<String, byte[]> hashes = new TreeMap<>(tombstoneHashes);
+        hashes.put(id, sha512(record));
+        return copy7(hashes, attachmentHashes, chunkIds);
+    }
+
+    /** Format 7 only: an attachment header added. */
+    Manifest withAttachment(String id, byte[] record) {
+        SortedMap<String, byte[]> hashes = new TreeMap<>(attachmentHashes);
+        hashes.put(id, sha512(record));
+        return copy7(tombstoneHashes, hashes, chunkIds);
+    }
+
+    /** Format 7 only: an attachment header removed. */
+    Manifest withoutAttachment(String id) {
+        SortedMap<String, byte[]> hashes = new TreeMap<>(attachmentHashes);
+        hashes.remove(id);
+        return copy7(tombstoneHashes, hashes, chunkIds);
+    }
+
+    /** Format 7 only: a chunk added (covered by its id only). */
+    Manifest withChunk(String id) {
+        SortedSet<String> ids = new TreeSet<>(chunkIds);
+        ids.add(id);
+        return copy7(tombstoneHashes, attachmentHashes, ids);
+    }
+
+    /** Format 7 only: a chunk removed. */
+    Manifest withoutChunk(String id) {
+        SortedSet<String> ids = new TreeSet<>(chunkIds);
+        ids.remove(id);
+        return copy7(tombstoneHashes, attachmentHashes, ids);
     }
 
     /** The same content with the next generation: once per write. */
@@ -184,26 +299,32 @@ final class Manifest {
         return copy(generation, newHeaderDigest.clone(), keyringHash, stateHash, slotDigests, entryHashes, secretHashes);
     }
 
-    /** Format 6 only: a new state record. */
+    /** Formats 6 and 7: a new state record. */
     Manifest withState(byte[] stateRecord) {
-        requireFormat(6);
+        requireSlots();
         return copy(generation, headerDigest, keyringHash, sha512(stateRecord), slotDigests, entryHashes, secretHashes);
     }
 
-    /** Format 6 only: a slot added (or replaced, same id). */
+    /** Formats 6 and 7: a slot added (or replaced, same id). */
     Manifest withSlot(Slot slot) {
-        requireFormat(6);
+        requireSlots();
         SortedMap<String, byte[]> digests = new TreeMap<>(slotDigests);
         digests.put(slot.idHex(), slotDigest(slot));
         return copy(generation, headerDigest, keyringHash, stateHash, digests, entryHashes, secretHashes);
     }
 
-    /** Format 6 only: a slot removed. */
+    /** Formats 6 and 7: a slot removed. */
     Manifest withoutSlot(String idHex) {
-        requireFormat(6);
+        requireSlots();
         SortedMap<String, byte[]> digests = new TreeMap<>(slotDigests);
         digests.remove(idHex);
         return copy(generation, headerDigest, keyringHash, stateHash, digests, entryHashes, secretHashes);
+    }
+
+    private void requireSlots() {
+        if (format < 6) {
+            throw new IllegalStateException("Not a manifest with slots");
+        }
     }
 
     private void requireFormat(int expected) {
@@ -212,13 +333,24 @@ final class Manifest {
         }
     }
 
+    private int length() {
+        return switch (format) {
+            case 7 -> LENGTH_7;
+            case 6 -> SLOTS_LENGTH;
+            default -> LENGTH;
+        };
+    }
+
     byte[] encode() {
-        ByteBuffer out = ByteBuffer.allocate(format == 6 ? SLOTS_LENGTH : LENGTH)
+        ByteBuffer out = ByteBuffer.allocate(length())
                 .putLong(generation)
                 .putInt(entryHashes.size())
                 .putInt(secretHashes.size());
-        if (format == 6) {
+        if (format >= 6) {
             out.putInt(slotDigests.size());
+        }
+        if (format == 7) {
+            out.putInt(tombstoneHashes.size()).putInt(attachmentHashes.size()).putInt(chunkIds.size());
         }
         return out.put(digest()).array();
     }
@@ -231,19 +363,24 @@ final class Manifest {
      *                                 or the header was changed
      */
     long verify(byte[] storedPlaintext) {
-        if (storedPlaintext.length != (format == 6 ? SLOTS_LENGTH : LENGTH)) {
+        if (storedPlaintext.length != length()) {
             throw new VaultCorruptedException("The vault manifest is malformed");
         }
         ByteBuffer stored = ByteBuffer.wrap(storedPlaintext);
         long storedGeneration = stored.getLong();
         int storedEntries = stored.getInt();
         int storedSecrets = stored.getInt();
-        int storedSlots = format == 6 ? stored.getInt() : 0;
+        int storedSlots = format >= 6 ? stored.getInt() : 0;
+        boolean countsMatch = storedEntries == entryHashes.size() && storedSecrets == secretHashes.size()
+                && (format < 6 || storedSlots == slotDigests.size());
+        if (format == 7) {
+            countsMatch &= stored.getInt() == tombstoneHashes.size();
+            countsMatch &= stored.getInt() == attachmentHashes.size();
+            countsMatch &= stored.getInt() == chunkIds.size();
+        }
         byte[] storedDigest = new byte[64];
         stored.get(storedDigest);
-        if (storedGeneration < 0 || storedEntries != entryHashes.size() || storedSecrets != secretHashes.size()
-                || (format == 6 && storedSlots != slotDigests.size())
-                || !MessageDigest.isEqual(storedDigest, digest())) {
+        if (storedGeneration < 0 || !countsMatch || !MessageDigest.isEqual(storedDigest, digest())) {
             throw new VaultCorruptedException(
                     "The vault does not match its manifest: records were added, removed or rolled back");
         }
@@ -280,22 +417,32 @@ final class Manifest {
 
     private byte[] digest() {
         MessageDigest digest = newSha512();
-        digest.update(format == 6 ? SLOTS_LABEL : LABEL);
+        digest.update(switch (format) {
+            case 7 -> LABEL_7;
+            case 6 -> SLOTS_LABEL;
+            default -> LABEL;
+        });
         digest.update(headerDigest);
         digest.update(keyringHash);
-        if (format == 6) {
+        if (format >= 6) {
             digest.update(stateHash);
             slotDigests.values().forEach(digest::update);
         }
-        entryHashes.forEach((id, hash) -> {
-            digest.update(id.getBytes(US_ASCII));
-            digest.update(hash);
-        });
-        secretHashes.forEach((id, hash) -> {
-            digest.update(id.getBytes(US_ASCII));
-            digest.update(hash);
-        });
+        update(digest, entryHashes);
+        update(digest, secretHashes);
+        if (format == 7) {
+            update(digest, tombstoneHashes);
+            update(digest, attachmentHashes);
+            chunkIds.forEach(id -> digest.update(id.getBytes(US_ASCII)));
+        }
         return digest.digest();
+    }
+
+    private static void update(MessageDigest digest, SortedMap<String, byte[]> hashes) {
+        hashes.forEach((id, hash) -> {
+            digest.update(id.getBytes(US_ASCII));
+            digest.update(hash);
+        });
     }
 
     private static SortedMap<String, byte[]> hashes(Map<String, byte[]> records) {

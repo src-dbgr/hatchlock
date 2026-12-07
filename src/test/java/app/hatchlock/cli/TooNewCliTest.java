@@ -31,12 +31,12 @@ class TooNewCliTest {
     @ParameterizedTest
     @ValueSource(strings = {"list", "init", "get github", "add site", "master", "keyfile", "export out.age"})
     void everyCommandStopsBeforeAskingAnything(String command) {
-        Path file = NewerFormats.copy(7, dir.resolve("vault.db"));
+        Path file = NewerFormats.copy(8, dir.resolve("vault.db"));
         String before = NewerFormats.sha256(file);
         ScriptedTerminal terminal = new ScriptedTerminal("a long master passphrase", "a long master passphrase");
         assertEquals(VaultCli.TOO_NEW, run(file, terminal, command.split(" ")));
         assertEquals(1, terminal.errors.size(), terminal.errors.toString());
-        assertTrue(terminal.errors.getFirst().contains("newer Hatchlock (vault format 7)"));
+        assertTrue(terminal.errors.getFirst().contains("newer Hatchlock (vault format 8)"));
         assertTrue(terminal.errors.getFirst().contains("Install the latest Hatchlock"));
         assertTrue(terminal.errors.getFirst().contains("Nothing was changed."));
         assertEquals(before, NewerFormats.sha256(file));
@@ -54,8 +54,8 @@ class TooNewCliTest {
 
     @Test
     void namesTheBackupsANewerVersionMadeBeforeTheUpdate() throws Exception {
-        Path file = NewerFormats.copy(8, dir.resolve("vault.db"));
-        Path backup = NewerFormats.copy(7, dir.resolve("backups").resolve("vault-before-format-8-g3-0a1b2c3d.db"));
+        Path file = NewerFormats.copy(9, dir.resolve("vault.db"));
+        Path backup = NewerFormats.copy(8, dir.resolve("backups").resolve("vault-before-format-9-g3-0a1b2c3d.db"));
         ScriptedTerminal terminal = new ScriptedTerminal();
         assertEquals(VaultCli.TOO_NEW, run(file, terminal, "list"));
         String message = terminal.errors.getFirst();

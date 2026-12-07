@@ -667,6 +667,7 @@ final class EntryV2Codec {
      */
     static void checkWrite(EntryV2 before, EntryV2 after) {
         Objects.requireNonNull(after, "after");
+        checkByteLimit(before, after); // first: a user's text that is far too large gets the message naming its largest part
         checkReaderRules(after);
         require(after.knownKind(), "An entry of kind \"" + after.kind() + "\" cannot be written by this version");
         if (before != null && !before.kind().equals(after.kind())) {
@@ -689,7 +690,6 @@ final class EntryV2Codec {
             require(before.rev() < MAX_REV, "The entry has been changed too often to be changed again");
             require(after.rev() == before.rev() + 1, "A changed entry has the next revision");
         }
-        checkByteLimit(before, after);
     }
 
     private static boolean trimmed(String text) {

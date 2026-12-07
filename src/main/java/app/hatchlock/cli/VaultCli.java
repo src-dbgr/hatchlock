@@ -72,6 +72,7 @@ import java.util.function.Supplier;
  *   hatch recovery-code [new]        whether the vault has a recovery code; a new one that replaces it
  *   hatch list [search]              list entries
  *   hatch get &lt;search&gt;               show a password (masked unless --show; --copy: clipboard)
+ *   hatch notes &lt;search&gt;             show the notes of an entry (also those moved by the update to format 7)
  *   hatch add &lt;site&gt; [options]       new entry with a generated password (--stored: a saved one you type)
  *   hatch set-password &lt;search&gt;      replace a saved password
  *   hatch rotate &lt;search&gt; [options]  new password, the old one goes into the history
@@ -243,6 +244,7 @@ public final class VaultCli {
                 case "recovery-code" -> recoveryCode(args);
                 case "list" -> list(args.rest());
                 case "get" -> get(args);
+                case "notes" -> notes(args);
                 case "add" -> add(args);
                 case "rotate" -> rotate(args);
                 case "rm" -> remove(args);
@@ -685,6 +687,10 @@ public final class VaultCli {
                     + entry.history().size() + ".");
         }
         terminal.info(siteAndUser(entry.draft().site(), entry.draft().username()));
+        if (vault.hasMovedNotes(entry.id())) {
+            terminal.note("This entry has notes that the update to format 7 moved into a hidden field. Show them with:"
+                    + " hatch notes " + Printable.of(entry.draft().site()));
+        }
         String label = previous == 0 ? "Password" : "Previous password " + previous;
         ClipboardCopy copied = null;
         try (Password password = previous == 0 ? vault.password(entry.id()) : vault.previousPassword(entry.id(), previous - 1)) {
@@ -704,6 +710,32 @@ public final class VaultCli {
                 case CLEARED_UNVERIFIED -> "Clipboard cleared without checking it first: it could not be read back, so"
                         + " something you copied meanwhile is gone as well.";
             });
+        }
+    }
+
+    /**
+     * The notes of an entry, and the notes the update to format 7 moved into a hidden field (a secret
+     * record, read only here, on request).
+     */
+    private void notes(Arguments args) throws WrongMasterException, WrongKeyFileException {
+        String search = requireSearch(args);
+        unlock();
+        Entry entry = select(search);
+        terminal.info(siteAndUser(entry.draft().site(), entry.draft().username()));
+        Optional<Password> moved = vault.movedNotes(entry.id());
+        if (entry.draft().notes().isEmpty() && moved.isEmpty()) {
+            terminal.info("This entry has no notes.");
+            return;
+        }
+        if (!entry.draft().notes().isEmpty()) {
+            terminal.info("Notes:");
+            terminal.info(Printable.keepingLineBreaks(entry.draft().notes()));
+        }
+        if (moved.isPresent()) {
+            try (Password text = moved.get()) {
+                terminal.info("Notes moved by the update to format 7 (read-only here):");
+                terminal.info(Printable.keepingLineBreaks(new String(text.characters())));
+            }
         }
     }
 
@@ -1133,6 +1165,11 @@ public final class VaultCli {
                     + Printable.of(update.backup().toString()));
             terminal.warning("If you use this vault on another computer, update Hatchlock there too: older versions"
                     + " cannot open the updated vault.");
+            if (!update.movedNotes().isEmpty()) {
+                terminal.warning("The notes of these entries were too long to leave room for later changes and were moved"
+                        + " into a hidden field \"Notes\": " + update.movedNotes().stream().map(Printable::of)
+                        .collect(java.util.stream.Collectors.joining(", ")) + ". Show them with: hatch notes <site>");
+            }
         });
         requireRecoveryCode();
         Optional<ReadOnly> readOnly = vault.readOnly();

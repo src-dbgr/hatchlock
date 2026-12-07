@@ -45,7 +45,7 @@ for version in "$@"; do
     gh attestation verify "$jar" --repo src-dbgr/hatchlock \
       --signer-workflow src-dbgr/hatchlock/.github/workflows/release.yml > /dev/null
   fi
-  for format in 6 7 8; do
+  for format in 6 8 9; do
     for command in "${commands[@]}"; do
       run="$work/run-$version-$format"
       rm -rf "$run"

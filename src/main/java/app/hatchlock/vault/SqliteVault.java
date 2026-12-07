@@ -13,6 +13,7 @@ import app.hatchlock.crypto.Utf8;
 import app.hatchlock.password.Password;
 import app.hatchlock.password.PasswordPolicy;
 import app.hatchlock.token.Token;
+import app.hatchlock.token.TokenCodec;
 import app.hatchlock.vault.Keyring.KeyId;
 import app.hatchlock.vault.RecordCipher.InvalidRecordException;
 import app.hatchlock.vault.VaultRepository.Metadata;
@@ -41,14 +42,16 @@ import java.util.function.Consumer;
 import static java.nio.charset.StandardCharsets.US_ASCII;
 
 /**
- * {@link VaultService} backed by a SQLite file in vault format 6 (docs/vault-format-6.md).
+ * {@link VaultService} backed by a SQLite file in vault format 7 (docs/vault-format-7.md).
  * <pre>
  *   DK        = 64 random bytes, created once per vault                 data key
  *   slot      = seal(SK, "vault-slot/…", DK), one per key slot           see {@link Slot}, {@link SlotKeys}
  *   SK_M      = Argon2id(master, kek salt, parameters), with the key file mixed in if the slot has one
  *   RK        = HKDF-Expand(DK, "seed-perm-pw-mgr/v1/vault/record-key", 64)
- *   entry     = RecordCipher.seal(RK, entry id, JSON(site, url, username, notes, token or secret id, history, times))
- *   secret    = RecordCipher.seal(RK, entry id + "/secret/" + secret id, UTF-8(stored password))
+ *   entry     = RecordCipher.seal(RK, entry id, entry JSON version 2)              see {@link EntryV2Codec}, {@link LoginView}
+ *   secret    = RecordCipher.seal(RK, entry id + "/secret/" + secret id, UTF-8(stored password or hidden value))
+ *   tombstone = RecordCipher.seal(RK, "tombstone/" + entry id, JSON)               see {@link Tombstone}
+ *   header    = RecordCipher.seal(RK, "attachment/" + entry id + "/" + id, JSON)  see {@link AttachmentHeader}
  *   keyring   = RecordCipher.seal(RK, "vault-keyring", see {@link Keyring})
  *   state     = RecordCipher.seal(RK, "vault-state", see {@link VaultState})
  *   manifest  = RecordCipher.seal(RK, "vault-manifest", see {@link Manifest})
@@ -70,20 +73,39 @@ import static java.nio.charset.StandardCharsets.US_ASCII;
  * passwords in the history) each live in their own sealed secret record, which is opened
  * only inside {@link #password} and {@link #previousPassword}; they never become a String.
  * <p>
- * <b>Older formats.</b> Vaults of formats 2 to 5 are updated to 6 by an unlock that may do so
+ * <b>Entries.</b> The public API speaks of logins ({@link Entry}, {@link EntryDraft}); in format 7 each
+ * is a view of an entry JSON version 2 ({@link LoginView}): the title is the site, the first URL the url.
+ * A write through this API changes only those values and keeps every other value of the entry
+ * (further URLs, fields, tags, {@code ext}, {@code crit}, ...); {@code rev} and {@code updated} change
+ * exactly when the content does. Entries this version must not change (an unknown kind, a non-empty
+ * {@code crit}, and for now every kind but {@code login}) are listed, but changing them throws
+ * {@link EntryReadOnlyException}. Deleting an entry purges it at once (<i>delete for good</i>): its
+ * secrets and attachments go, and a tombstone takes its id (docs/vault-format-7.md, 13.2).
+ * {@link #moveToTrash} keeps an entry but hides it from the list, search and duplicate checks; an
+ * interactive unlock purges the entries trashed more than 30 days before, in one transaction.
+ * <p>
+ * <b>Older formats.</b> Vaults of formats 2 to 6 are updated to 7 by an unlock that may do so
  * (interactive, a file that is neither a copy under {@code backups/} or {@code .trash/} nor on a
  * read-only medium): first a verified backup ({@link PreUpdateBackup}), then the existing
  * migration of formats 2 and 3 (and the re-key of format 4) to format 5 in one transaction, then
- * 5 to 6 in a second one. Otherwise, or if any step fails, the vault is opened read-only in its
- * old format ({@link #readOnly()}); the next unlock tries again. Formats 2 to 4 are then read
+ * 5 to 6 in a second one, then 6 to 7 (after a verified backup of the format 6 file) in a third
+ * one; a vault of format 6 takes only the last step. Otherwise, or if any step fails, the vault is
+ * opened read-only in the format it has then ({@link #readOnly()}); the next unlock tries again. Formats 2 to 4 are then read
  * through the migrated state in memory, nothing of which is written. Vaults of versions 2 and 3
  * get a <em>new random</em> DK on that migration, and version 4 is re-keyed once, so that no
  * plain-text salt leads to a key that verifies a record (DESIGN.md 9.9).
  * <p>
+ * <b>Recovery of a format 6 vault.</b> The recover flow updates a format 6 vault first, as an unlock
+ * does. If that update fails, the flow still goes on and writes the new master and recovery slots in
+ * format 6, the one exception to "format 6 is never written" (losing access is worse); the vault then
+ * opens read-only in format 6 and the next interactive unlock tries the update again.
+ * <p>
  * <b>Rollback and deletion.</b> Every write replaces the changed records and the
  * {@link Manifest} in one SQLite transaction and increments the generation. The manifest
  * covers every record of the file: slots (id, kind, parameters, wrap, meta), state, keyring,
- * entries, secrets and the plain token parameters. On unlock it must verify and describe
+ * entries, secrets, tombstones, attachment headers, chunk ids and the plain token parameters. Every
+ * write transaction begins with {@code BEGIN IMMEDIATE} and is aborted if the file's manifest record
+ * is not the one this instance last verified or wrote (another writer). On unlock it must verify and describe
  * exactly the rows in the database, so an attacker who edits the file cannot restore an old
  * record, delete or insert a row, or copy a row from another vault without
  * {@link VaultCorruptedException}. Rolling back the <em>whole</em> file to an earlier consistent
@@ -154,12 +176,23 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     private final Set<KeyId> keyringIds = new HashSet<>();
     /** the manifest of the stored records; null while not UNLOCKED */
     private Manifest manifest;
+    /** format 7, while unlocked: the manifest record as last verified or written, which every write expects */
+    private byte[] manifestRecord;
+    /** format 7, while unlocked: sealed tombstones and attachment headers by id, and the chunk count of each attachment */
+    private final Map<String, byte[]> tombstoneRecords = new HashMap<>();
+    private final Map<String, byte[]> attachmentRecords = new HashMap<>();
+    private final Map<String, Integer> attachmentChunks = new HashMap<>();
     /** the update of the format done by the last unlock; null if none */
     private FormatUpdate formatUpdate;
     /** a folder the user chose for the backup before the update ({@link #updateFormat}); null: next to the vault */
     private Path backupFolderOverride;
     /** the recover flow: the data key was opened with the recovery code; only finishRecovery and lock are possible */
     private boolean recovering;
+    /**
+     * the recover flow of a format 6 vault whose update to 7 failed: why (the vault is read-only in format 6
+     * once the flow is finished); null otherwise
+     */
+    private ReadOnly recoveryUpdateFailure;
     /** when the keys were installed by the last unlock (or creation); null while locked */
     private Instant unlockedAt;
     /**
@@ -400,7 +433,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         if (unlockReadOnly != null) {
             return Optional.of(unlockReadOnly);
         }
-        if (stored != null && !stored.hasSlots() && !interactive) {
+        if (stored != null && stored.version() < VaultRepository.SCHEMA_VERSION && !interactive) {
             return Optional.of(notInteractive(stored.version()));
         }
         if (metadata != null && metadata.hasSlots() && metadata.slots().stream().anyMatch(slot -> !understood(slot))) {
@@ -409,7 +442,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         return Optional.empty();
     }
 
-    /** The copies saved before an update of the format that the state record lists (unlocked format 6). */
+    /** The copies saved before an update of the format that the state record lists (unlocked format 6 or 7). */
     @Override
     public synchronized List<Path> recordedBackups() {
         if (state == null) {
@@ -489,11 +522,12 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             VaultState initial = VaultState.empty(); // {M, R}: no recovery code is due
             byte[] sealedState = RecordCipher.seal(rk, VaultState.AAD, initial.encode(), random);
             byte[] keyring = Keyring.seal(rk, new byte[0], random);
-            Metadata created = Metadata.format6(tokenSalt, parameters, now, List.of(masterSlot, recoverySlot));
+            Metadata created = Metadata.format7(tokenSalt, parameters, now, List.of(masterSlot, recoverySlot));
             SlotPolicy.check(created.slots(), false);
-            Manifest initialManifest = Manifest.ofSlots(0, created.tokenHeaderDigest(), keyring, sealedState,
-                    created.slots(), Map.of(), Map.of());
-            repository.create(created, keyring, sealedState, sealManifest(rk, initialManifest));
+            Manifest initialManifest = Manifest.of7(0, created.tokenHeaderDigest(), keyring, sealedState,
+                    created.slots(), Map.of(), Map.of(), Map.of(), Map.of(), List.of());
+            byte[] sealedManifest = sealManifest(rk, initialManifest);
+            repository.create(created, keyring, sealedState, sealedManifest);
             this.stored = created;
             this.metadata = created;
             Map<String, SlotMeta> metas = new HashMap<>();
@@ -501,7 +535,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 metas.put(slot.idHex(), SlotMeta.parse(openRecord(rk, slot.metaAad(), slot.meta(), "The slot meta")));
             }
             install(dk, rk, new Loaded(initialManifest, Map.of(), Map.of(), keyring, Set.of(), created.slots(), metas,
-                    sealedState, initial));
+                    sealedState, initial, Map.of(), Map.of(), Map.of(), sealedManifest));
             done = true;
             discardPendingCode();
         } finally {
@@ -562,7 +596,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     public synchronized void updateFormat(Secret master, KeyFile keyFile, Path backupFolder)
             throws WrongMasterException, WrongKeyFileException {
         requireUnlocked();
-        if (metadata.hasSlots() && stored.hasSlots()) {
+        if (metadata.version() == VaultRepository.SCHEMA_VERSION && stored.version() == VaultRepository.SCHEMA_VERSION) {
             throw new IllegalStateException("The vault has the current format already");
         }
         ReadOnly blocked = updateBlocker();
@@ -611,10 +645,15 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         }
     }
 
-    /** Format 6: opens the master slot, then reads and verifies every record. */
+    /**
+     * Formats 6 and 7: opens the master slot, then reads and verifies every record (format 7: the
+     * bounds in SQL first, docs/vault-format-7.md 18.2). A vault of format 6 is then updated to 7 if
+     * it may be ({@link #updateFrom6}).
+     */
     private void unlockSlots(Secret master, KeyFile keyFile) throws WrongMasterException, WrongKeyFileException {
-        Snapshot snapshot = repository.loadSnapshot();
-        Slot masterSlot = masterSlotOf(snapshot.slots());
+        boolean current = metadata.version() == VaultRepository.SCHEMA_VERSION;
+        Snapshot snapshot = current ? null : repository.loadSnapshot();
+        Slot masterSlot = masterSlotOf(current ? currentSlots() : snapshot.slots());
         SlotParams.Master params = masterParams(masterSlot);
         requireMatchingKeyFile(params, keyFile);
         Secret dk = openMasterSlot(master, keyFile, masterSlot, params);
@@ -622,20 +661,53 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         boolean done = false;
         try {
             rk = recordKeyOf(dk);
-            Loaded loaded = loadSlots(rk, snapshot);
-            this.stored = snapshot.metadata();
-            this.metadata = snapshot.metadata();
+            if (!current) {
+                Loaded loaded = loadSlots(rk, snapshot);
+                this.stored = snapshot.metadata();
+                this.metadata = snapshot.metadata();
+                done = true; // updateFrom6 owns the keys from here on
+                updateFrom6(dk, rk, loaded, snapshot.manifest(), VaultRepository.FORMAT_6, null);
+                return;
+            }
+            Snapshot read = loadSnapshot7(rk);
+            Loaded loaded = verify7(rk, read);
+            requireSlotRead(loaded.slots(), masterSlot);
+            this.stored = read.metadata();
+            this.metadata = read.metadata();
             install(dk, rk, loaded);
             done = true;
             unlockReadOnly = slots.stream().allMatch(SqliteVault::understood) ? null : newerSlot();
             if (readOnly().isEmpty()) {
                 repository.settleJournal(); // no unfinished transaction is left behind (rename, delete)
+                if (interactive) {
+                    purgeTrash(Instant.now()); // never on a non-interactive unlock (docs/vault-format-7.md, section 5)
+                }
             }
         } finally {
             if (!done) {
                 closeAll(dk, rk);
             }
         }
+    }
+
+    /**
+     * Format 7: the slot that opened the data key is one of the slots the verifying transaction read
+     * (and uses from then on); else the file changed in between (another writer), and the unlock fails.
+     */
+    private static void requireSlotRead(List<Slot> verified, Slot opened) {
+        if (!verified.contains(opened)) {
+            throw new VaultStorageException("The vault changed while it was being unlocked; try again.");
+        }
+    }
+
+    /** Format 7: the slots as the file has them now, read after their bounds (and the vault row's) were checked in SQL. */
+    private List<Slot> currentSlots() {
+        return repository.loadSlots7();
+    }
+
+    /** Format 7: every row, read in one transaction after the bounds of step 0 (the manifest opened with {@code rk}). */
+    private Snapshot loadSnapshot7(Secret rk) {
+        return repository.loadSnapshot7(record -> Manifest.counts7(openRecord(rk, Manifest.AAD, record, "The vault manifest")));
     }
 
     /** Opens a master slot with the master and key file; the caller closes the data key. */
@@ -814,6 +886,222 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 closeAll(dk, rk);
             }
         }
+        continueTo7(fromFormat, backup);
+    }
+
+    /**
+     * After the update of an older format to 6 (installed): reads the format 6 file again, verifies it
+     * as an unlock of format 6 would, and updates it to 7 ({@link #updateFrom6}) in a transaction of its
+     * own. The verified backup of the original file, made before the first step, is the backup of the
+     * whole update: the format 6 file in between is made from it by this version and verified, so no
+     * second copy is written (and the state record lists the first one only). The update reported is
+     * the whole one, from {@code fromFormat}.
+     */
+    private void continueTo7(int fromFormat, Path firstBackup) {
+        Secret dk = dataKey;
+        Secret rk = recordKey;
+        dataKey = null; // the installed format 6 state is replaced; the keys go on
+        recordKey = null;
+        clearLoaded();
+        boolean done = false;
+        try {
+            Snapshot snapshot = repository.loadSnapshot();
+            Loaded loaded = loadSlots(rk, snapshot);
+            this.stored = snapshot.metadata();
+            this.metadata = snapshot.metadata();
+            done = true; // updateFrom6 owns the keys from here on
+            updateFrom6(dk, rk, loaded, snapshot.manifest(), fromFormat, firstBackup);
+        } finally {
+            if (!done) {
+                closeAll(dk, rk);
+                formatUpdate = null;
+            }
+        }
+    }
+
+    /**
+     * The update of a verified format 6 vault to format 7 (docs/vault-format-7.md, section 20): only by
+     * an interactive unlock of a writable vault whose slots this version all understands; a verified
+     * backup ({@code <name>-before-format-7-…}; none if {@code firstBackup} is given), then one
+     * transaction ({@link #commitUpdate7}). If it
+     * may not or cannot be done, nothing is written and the vault is installed read-only in format 6;
+     * the next unlock tries again. Takes ownership of {@code dk} and {@code rk}.
+     *
+     * @param fromFormat  the format the vault had before this unlock (6, or older if it was updated to 6 just now)
+     * @param firstBackup the backup of an update to 6 just now (of the original file), else null
+     */
+    private void updateFrom6(Secret dk, Secret rk, Loaded loaded, byte[] manifestRecord6, int fromFormat, Path firstBackup) {
+        boolean done = false;
+        try {
+            ReadOnly blocked = updateBlocker();
+            if (blocked == null && !loaded.slots().stream().allMatch(SqliteVault::understood)) {
+                blocked = newerSlot(); // a newer version's vault: never updated by this one (19)
+            }
+            if (blocked != null) {
+                install(dk, rk, loaded);
+                done = true;
+                unlockReadOnly = locationReadOnly == null ? blocked : null;
+                return;
+            }
+            Updated7 updated;
+            Path backup;
+            try {
+                backup = firstBackup != null ? firstBackup : backupBeforeUpdate(VaultRepository.FORMAT_6,
+                        loaded.manifest().generation(), manifestRecord6, copy -> verifyFormat6Copy(copy, rk));
+                updated = commitUpdate7(rk, loaded, manifestRecord6, firstBackup != null ? null : backup, Instant.now());
+            } catch (RuntimeException e) { // nothing was written: format 6 as it is on disk, read-only
+                install(dk, rk, loaded);
+                done = true;
+                unlockReadOnly = updateFailed(VaultRepository.FORMAT_6, e);
+                return;
+            }
+            this.stored = updated.metadata();
+            this.metadata = updated.metadata();
+            install(dk, rk, updated.loaded());
+            done = true;
+            unlockReadOnly = null;
+            formatUpdate = new FormatUpdate(fromFormat, backup, updated.movedNotes());
+            repository.settleJournal();
+        } finally {
+            if (!done) {
+                closeAll(dk, rk);
+            }
+        }
+    }
+
+    /** The result of {@link #commitUpdate7}: the vault as written and verified, and the entries whose notes moved. */
+    private record Updated7(Metadata metadata, Loaded loaded, List<String> movedNotes) {
+    }
+
+    /**
+     * Above this byte count, counted with the largest password references an entry can ever get, the
+     * update moves the notes into a hidden field: the record limit less 125 bytes for the changes that
+     * the byte limit does not refuse (docs/vault-format-7.md, section 20, step 3).
+     */
+    static final int MAX_UPDATED_LENGTH = RecordCipher.MAX_PLAINTEXT_LENGTH - 125;
+
+    /** The canonical length of an entry with a token as current password and a full history of tokens (20, step 3). */
+    static int worstCaseLength(EntryV2 entry) {
+        List<EntryV2.PasswordRef> history = java.util.Collections.nCopies(EntryV2Codec.MAX_HISTORY,
+                EntryV2.PasswordRef.token(LoginView.SAMPLE_TOKEN));
+        return EntryV2Codec.encode(new EntryV2(entry.kind(), entry.title(), entry.username(), entry.urls(),
+                LoginView.SAMPLE_TOKEN, null, history, entry.notes(), entry.fields(), entry.attachments(), entry.tags(),
+                entry.favorite(), entry.expires(), entry.reprompt(), entry.trashed(), entry.rev(), entry.created(),
+                entry.updated(), entry.ext(), entry.crit())).length;
+    }
+
+    /** An entry of format 6 as format 7 writes it (section 20, step 2), before the notes rule of step 3. */
+    static EntryV2 format7Entry(StoredEntry six) {
+        Entry entry = six.entry();
+        EntryDraft draft = entry.draft();
+        List<EntryV2.PasswordRef> history = new ArrayList<>();
+        for (int i = 0; i < entry.history().size(); i++) {
+            Token token = entry.history().get(i).token();
+            history.add(token != null ? EntryV2.PasswordRef.token(TokenCodec.encode(token))
+                    : EntryV2.PasswordRef.secret(six.previousSecrets().get(i)));
+        }
+        return new EntryV2(EntryV2.LOGIN, draft.site(), draft.username(),
+                draft.url().isEmpty() ? List.of() : List.of(new EntryV2.Url(draft.url())),
+                entry.token() == null ? null : TokenCodec.encode(entry.token()), six.secret(), history, draft.notes(),
+                List.of(), List.of(), List.of(), false, null, false, null, 1, entry.created(), entry.updated(),
+                JsonValue.Obj.EMPTY, List.of());
+    }
+
+    /**
+     * Section 20, steps 1 to 7: rewrites every entry (notes moved where the rule says so), keeps the
+     * state record with the backup and the update appended, and writes the format 7 manifest
+     * (generation + 1), all in one transaction ({@link VaultRepository#updateTo7}), which reads the
+     * result back and verifies it as an unlock of format 7 does before it commits.
+     *
+     * @throws IllegalArgumentException naming the entry by its title if an entry cannot be written in
+     *                                  format 7, or if the state record cannot be kept; nothing was written
+     */
+    private Updated7 commitUpdate7(Secret rk, Loaded six, byte[] manifestRecord6, Path backup, Instant now) {
+        Map<String, byte[]> entryRows = new LinkedHashMap<>();
+        Map<String, byte[]> movedSecrets = new LinkedHashMap<>();
+        List<String> moved = new ArrayList<>();
+        List<StoredEntry> ordered = new ArrayList<>(six.entries().values());
+        ordered.sort(Comparator.comparing(StoredEntry::entry, ORDER));
+        for (StoredEntry entry : ordered) {
+            String title = entry.entry().draft().site();
+            EntryV2 v2;
+            try {
+                v2 = format7Entry(entry);
+                EntryDraft.encodedLength(v2.notes()); // valid UTF-16, also if the notes move
+                if (worstCaseLength(v2) > MAX_UPDATED_LENGTH) {
+                    UUID secretId = UUID.randomUUID();
+                    byte[] utf8 = v2.notes().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                    try {
+                        movedSecrets.put(secretId.toString(), RecordCipher.seal(rk, secretAad(entry.id(), secretId), utf8,
+                                random));
+                    } finally {
+                        wipe(utf8);
+                    }
+                    EntryV2.Field notes = EntryV2.Field.hidden(UUID.randomUUID(), MOVED_NOTES_LABEL, "", secretId, "");
+                    v2 = new EntryV2(v2.kind(), v2.title(), v2.username(), v2.urls(), v2.token(), v2.secret(),
+                            v2.history(), "", List.of(notes), v2.attachments(), v2.tags(), v2.favorite(), v2.expires(),
+                            v2.reprompt(), v2.trashed(), v2.rev(), v2.created(), v2.updated(), v2.ext(), v2.crit());
+                    moved.add(title);
+                }
+                EntryV2Codec.checkReaderRules(v2); // step 7, with the title for the user
+            } catch (IllegalArgumentException e) {
+                throw new IllegalArgumentException("The entry \"" + title + "\" cannot be written in format "
+                        + VaultRepository.SCHEMA_VERSION + " (" + e.getMessage() + ").", e);
+            }
+            entryRows.put(entry.id().toString(), sealEntry(rk, new StoredEntry(entry.entry(), entry.secret(),
+                    entry.previousSecrets(), v2)));
+            if (entry.id().equals(damageOnUpdate)) { // test hook: a record that does not open with its aad
+                entryRows.put(entry.id().toString(), RecordCipher.seal(rk, aad(UUID.randomUUID()), EntryV2Codec.encode(v2),
+                        random));
+            }
+        }
+        byte[] stateJson = openRecord(rk, VaultState.AAD, six.stateRecord(), "The vault state");
+        VaultState state;
+        try {
+            state = VaultState.parse(stateJson); // the literals of unknown keys as they were read
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("The state record of the vault cannot be kept in format "
+                    + VaultRepository.SCHEMA_VERSION + " (" + e.getMessage() + ").", e);
+        } finally {
+            wipe(stateJson);
+        }
+        VaultState next = state.formatUpdated(VaultRepository.FORMAT_6, VaultRepository.SCHEMA_VERSION, now,
+                backup == null ? null : new VaultState.Backup(backup.toString(), VaultRepository.FORMAT_6, now));
+        byte[] stateRecord = RecordCipher.seal(rk, VaultState.AAD, next.encode(), random);
+        Map<String, byte[]> secretRows = rowsOf(six.secrets());
+        secretRows.putAll(movedSecrets);
+        Metadata seven = stored.asFormat7();
+        Manifest manifest7 = Manifest.of7(Math.addExact(six.manifest().generation(), 1), seven.tokenHeaderDigest(),
+                six.keyring(), stateRecord, six.slots(), entryRows, secretRows, Map.of(), Map.of(), List.of());
+        Loaded[] verified = new Loaded[1];
+        Metadata[] written = new Metadata[1];
+        repository.updateTo7(manifestRecord6, six.entries().size(), six.secrets().size(), six.slots().size(), entryRows,
+                movedSecrets, stateRecord, sealManifest(rk, manifest7),
+                record -> Manifest.counts7(openRecord(rk, Manifest.AAD, record, "The vault manifest")),
+                snapshot -> {
+                    try {
+                        verified[0] = verify7(rk, snapshot);
+                    } catch (VaultCorruptedException e) {
+                        throw namingTheEntry(e, six.entries().values());
+                    }
+                    written[0] = snapshot.metadata();
+                });
+        return new Updated7(written[0], verified[0], moved);
+    }
+
+    /**
+     * Step 7 of the update: a failure of the check before commit that concerns an entry names it by its
+     * title, so that the user knows which one (section 20); other failures as they are.
+     */
+    private static RuntimeException namingTheEntry(VaultCorruptedException failure, java.util.Collection<StoredEntry> entries) {
+        String message = failure.getMessage() == null ? "" : failure.getMessage();
+        for (StoredEntry entry : entries) {
+            if (message.contains(entry.id().toString())) {
+                return new IllegalArgumentException("The entry \"" + entry.entry().draft().site() + "\" cannot be written"
+                        + " in format " + VaultRepository.SCHEMA_VERSION + " (" + message + ").", failure);
+            }
+        }
+        return failure;
     }
 
     /** The backup before an update: verified, next to the vault (or where the user chose). */
@@ -843,6 +1131,18 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         Snapshot snapshot = copy.loadSnapshot();
         byte[] plaintext = openRecord(rk, Manifest.AAD, snapshot.manifest(), "The manifest of the backup");
         Manifest.of(0, copied.headerDigest(), snapshot.keyring(), snapshot.entries(), snapshot.secrets()).verify(plaintext);
+    }
+
+    /** A copy of a format 6 vault: its manifest opens with the record key in hand and verifies over its rows. */
+    private static void verifyFormat6Copy(VaultRepository copy, Secret rk) {
+        Metadata copied = copy.loadMetadata().orElseThrow(() -> new VaultCorruptedException("The backup has no vault data"));
+        if (copied.version() != VaultRepository.FORMAT_6) {
+            throw new VaultCorruptedException("The backup has another format");
+        }
+        Snapshot snapshot = copy.loadSnapshot();
+        byte[] plaintext = openRecord(rk, Manifest.AAD, snapshot.manifest(), "The manifest of the backup");
+        Manifest.ofSlots(0, snapshot.metadata().tokenHeaderDigest(), snapshot.keyring(), snapshot.state(), snapshot.slots(),
+                snapshot.entries(), snapshot.secrets()).verify(plaintext);
     }
 
     /** A copy of a format 2 or 3 vault: its check record opens with the old record key and its manifest verifies. */
@@ -881,6 +1181,18 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         closeAll(dataKey, recordKey);
         dataKey = null;
         recordKey = null;
+        clearLoaded();
+        metadata = stored;
+        unlockReadOnly = null;
+        formatUpdate = null;
+        recovering = false; // an unfinished recover flow is abandoned: nothing was written
+        recoveryUpdateFailure = null;
+        unlockedAt = null;
+        discardPendingCode();
+    }
+
+    /** Everything that {@link #install} sets, back to the locked state (the keys are the caller's). */
+    private void clearLoaded() {
         slots.clear();
         slotMetas.clear();
         stateRecord = null;
@@ -890,18 +1202,27 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         keyringRecord = null;
         keyringIds.clear();
         manifest = null;
-        metadata = stored;
-        unlockReadOnly = null;
-        formatUpdate = null;
-        recovering = false; // an unfinished recover flow is abandoned: nothing was written
-        unlockedAt = null;
-        discardPendingCode();
+        manifestRecord = null;
+        tombstoneRecords.clear();
+        attachmentRecords.clear();
+        attachmentChunks.clear();
     }
 
-    /** Everything read and verified on unlock; slots, metas and state only for format 6 (else empty and null). */
+    /**
+     * Everything read and verified on unlock; slots, metas and state only for formats 6 and 7 (else
+     * empty and null); tombstones, attachment headers with their chunk counts and the manifest record
+     * only for format 7 (else empty and null).
+     */
     private record Loaded(Manifest manifest, Map<UUID, StoredEntry> entries, Map<UUID, byte[]> secrets,
                           byte[] keyring, Set<KeyId> keyringIds, List<Slot> slots, Map<String, SlotMeta> metas,
-                          byte[] stateRecord, VaultState state) {
+                          byte[] stateRecord, VaultState state, Map<String, byte[]> tombstones,
+                          Map<String, byte[]> attachments, Map<String, Integer> attachmentChunks, byte[] manifestRecord) {
+
+        Loaded(Manifest manifest, Map<UUID, StoredEntry> entries, Map<UUID, byte[]> secrets, byte[] keyring,
+               Set<KeyId> keyringIds, List<Slot> slots, Map<String, SlotMeta> metas, byte[] stateRecord, VaultState state) {
+            this(manifest, entries, secrets, keyring, keyringIds, slots, metas, stateRecord, state, Map.of(), Map.of(),
+                    Map.of(), null);
+        }
 
         static Loaded format5(Manifest manifest, Map<UUID, StoredEntry> entries, Map<UUID, byte[]> secrets,
                               byte[] keyring, Set<KeyId> keyringIds) {
@@ -922,6 +1243,10 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         this.slotMetas.putAll(loaded.metas());
         this.stateRecord = loaded.stateRecord();
         this.state = loaded.state();
+        this.tombstoneRecords.putAll(loaded.tombstones());
+        this.attachmentRecords.putAll(loaded.attachments());
+        this.attachmentChunks.putAll(loaded.attachmentChunks());
+        this.manifestRecord = loaded.manifestRecord();
     }
 
     /** Format 6: verifies the manifest over every record, then the slots, metas, state and entries. */
@@ -932,10 +1257,30 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         Manifest actual = Manifest.ofSlots(0, snapshot.metadata().tokenHeaderDigest(), snapshot.keyring(), snapshot.state(),
                 snapshot.slots(), snapshot.entries(), snapshot.secrets());
         Manifest verified = actual.withGeneration(actual.verify(plaintext));
+        Map<String, SlotMeta> metas = slotMetas(rk, snapshot.slots(), false);
+        byte[] stateJson = openRecord(rk, VaultState.AAD, snapshot.state(), "The vault state");
+        VaultState vaultState;
+        try {
+            vaultState = VaultState.parseFormat6(stateJson);
+        } catch (IllegalArgumentException e) {
+            throw new VaultCorruptedException("The vault state cannot be read", e);
+        } finally {
+            wipe(stateJson);
+        }
+        Loaded records = loadEntries(rk, snapshot, snapshot.metadata(), verified);
+        return new Loaded(verified, records.entries(), records.secrets(), records.keyring(), records.keyringIds(),
+                snapshot.slots(), metas, snapshot.state(), vaultState);
+    }
+
+    /**
+     * Formats 6 and 7: the parameters of every slot of a defined kind, at most one master and one
+     * recovery slot, and every meta record opened and decoded (format 7: also by the JSON rules of 8.1).
+     */
+    private static Map<String, SlotMeta> slotMetas(Secret rk, List<Slot> list, boolean format7) {
         int masters = 0;
         int recoveries = 0;
         Map<String, SlotMeta> metas = new HashMap<>();
-        for (Slot slot : snapshot.slots()) {
+        for (Slot slot : list) {
             if (slot.knownKind().isPresent()) {
                 try {
                     slot.decodedParams();
@@ -947,6 +1292,9 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             }
             byte[] meta = openRecord(rk, slot.metaAad(), slot.meta(), "The meta record of a slot");
             try {
+                if (format7) {
+                    JsonValue.parse(meta, 1 + EntryV2Codec.MAX_EXT_DEPTH); // 8.1: unknown keys at most 32 deep
+                }
                 metas.put(slot.idHex(), SlotMeta.parse(meta));
             } catch (IllegalArgumentException e) {
                 throw new VaultCorruptedException("The meta record of a slot cannot be read", e);
@@ -957,18 +1305,126 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         if (masters > 1 || recoveries > 1) {
             throw new VaultCorruptedException("The vault has more than one master or recovery slot");
         }
+        return metas;
+    }
+
+    /**
+     * Format 7 (docs/vault-format-7.md, 18.2 steps 1 to 11, step 0 and the schema were checked when
+     * the rows were read): the ids, the manifest over every row, the slots and their metas, the state,
+     * every entry by the reader rules of section 9, the tombstones, the secret and attachment
+     * references (each record named exactly once, headers opened with the aad of their entry), the
+     * chunk ids of every attachment, the attachment limit of the vault and the keyring.
+     */
+    private Loaded verify7(Secret rk, Snapshot snapshot) {
+        requireUuidIds(snapshot.entries().keySet(), "Entry");
+        requireUuidIds(snapshot.secrets().keySet(), "Secret");
+        requireUuidIds(snapshot.tombstones().keySet(), "Tombstone");
+        requireUuidIds(snapshot.attachments().keySet(), "Attachment");
+        for (String id : snapshot.chunkIds()) {
+            if (!AttachmentHeader.CHUNK_ID.matcher(id).matches()) {
+                throw new VaultCorruptedException("Chunk id " + id + " is not canonical");
+            }
+        }
+        byte[] plaintext = openRecord(rk, Manifest.AAD, snapshot.manifest(), "The vault manifest");
+        Manifest actual = Manifest.of7(0, snapshot.metadata().tokenHeaderDigest(), snapshot.keyring(), snapshot.state(),
+                snapshot.slots(), snapshot.entries(), snapshot.secrets(), snapshot.tombstones(), snapshot.attachments(),
+                snapshot.chunkIds());
+        Manifest verified = actual.withGeneration(actual.verify(plaintext));
+        Map<String, SlotMeta> metas = slotMetas(rk, snapshot.slots(), true);
         byte[] stateJson = openRecord(rk, VaultState.AAD, snapshot.state(), "The vault state");
         VaultState vaultState;
         try {
             vaultState = VaultState.parse(stateJson);
         } catch (IllegalArgumentException e) {
-            throw new VaultCorruptedException("The vault state cannot be read", e);
+            throw new VaultCorruptedException("The vault state cannot be read: " + e.getMessage(), e);
         } finally {
             wipe(stateJson);
         }
-        Loaded records = loadEntries(rk, snapshot, snapshot.metadata(), verified);
-        return new Loaded(verified, records.entries(), records.secrets(), records.keyring(), records.keyringIds(),
-                snapshot.slots(), metas, snapshot.state(), vaultState);
+        Map<UUID, StoredEntry> loaded = new HashMap<>();
+        for (Map.Entry<String, byte[]> row : snapshot.entries().entrySet()) {
+            UUID id = UUID.fromString(row.getKey());
+            byte[] json = openRecord(rk, aad(id), row.getValue(), "Entry " + id);
+            try {
+                loaded.put(id, LoginView.view(id, EntryV2Codec.decode(id, json)));
+            } finally {
+                wipe(json);
+            }
+        }
+        for (Map.Entry<String, byte[]> row : snapshot.tombstones().entrySet()) {
+            byte[] json = openRecord(rk, Tombstone.aad(row.getKey()), row.getValue(), "A tombstone");
+            try {
+                Tombstone.parse(json);
+            } catch (IllegalArgumentException e) {
+                throw new VaultCorruptedException("A tombstone cannot be read: " + e.getMessage(), e);
+            }
+            if (loaded.containsKey(UUID.fromString(row.getKey()))) {
+                throw new VaultCorruptedException("Entry " + row.getKey() + " is also a tombstone");
+            }
+        }
+        Map<UUID, byte[]> secrets = new HashMap<>();
+        snapshot.secrets().forEach((id, record) -> secrets.put(UUID.fromString(id), record));
+        Set<UUID> referenced = new HashSet<>();
+        for (StoredEntry entry : loaded.values()) {
+            for (UUID secret : entry.allSecrets()) {
+                if (!secrets.containsKey(secret) || !referenced.add(secret)) {
+                    throw new VaultCorruptedException("Entry " + entry.id() + " refers to a missing or shared secret");
+                }
+            }
+        }
+        if (!referenced.equals(secrets.keySet())) {
+            throw new VaultCorruptedException("The vault contains secrets that belong to no entry");
+        }
+        Map<String, Integer> chunksOf = new HashMap<>();
+        long total = 0;
+        for (StoredEntry entry : loaded.values()) {
+            for (UUID attachment : entry.v2().attachments()) {
+                String id = attachment.toString();
+                byte[] record = snapshot.attachments().get(id);
+                if (record == null || chunksOf.containsKey(id)) {
+                    throw new VaultCorruptedException("Entry " + entry.id() + " refers to a missing or shared attachment");
+                }
+                byte[] json = openRecord(rk, AttachmentHeader.aad(entry.id(), id), record,
+                        "An attachment header of entry " + entry.id());
+                AttachmentHeader header;
+                try {
+                    header = AttachmentHeader.parse(json);
+                } catch (IllegalArgumentException e) {
+                    throw new VaultCorruptedException("An attachment header cannot be read: " + e.getMessage(), e);
+                }
+                chunksOf.put(id, header.chunks());
+                total += header.size();
+            }
+        }
+        if (!chunksOf.keySet().equals(snapshot.attachments().keySet())) {
+            throw new VaultCorruptedException("The vault contains attachments that belong to no entry");
+        }
+        Map<String, Set<Integer>> chunks = new HashMap<>();
+        for (String id : snapshot.chunkIds()) {
+            java.util.regex.Matcher m = AttachmentHeader.CHUNK_ID.matcher(id);
+            m.matches();
+            Integer count = chunksOf.get(m.group(1));
+            int n = Integer.parseInt(m.group(2), 16);
+            if (count == null || n >= count || !chunks.computeIfAbsent(m.group(1), key -> new HashSet<>()).add(n)) {
+                throw new VaultCorruptedException("Chunk " + id + " belongs to no attachment");
+            }
+        }
+        for (Map.Entry<String, Integer> header : chunksOf.entrySet()) {
+            if (chunks.getOrDefault(header.getKey(), Set.of()).size() != header.getValue()) {
+                throw new VaultCorruptedException("Attachment " + header.getKey() + " lacks a chunk");
+            }
+        }
+        if (total > AttachmentHeader.MAX_VAULT_SIZE) {
+            throw new VaultCorruptedException("The attachments of the vault exceed " + AttachmentHeader.MAX_VAULT_SIZE
+                    + " bytes");
+        }
+        Set<KeyId> ids = Keyring.ids(rk, snapshot.keyring());
+        for (StoredEntry entry : loaded.values()) {
+            if (!ids.containsAll(foreignKeys(entry, snapshot.metadata()))) {
+                throw new VaultCorruptedException("The keyring lacks the key of an imported token of entry " + entry.id());
+            }
+        }
+        return new Loaded(verified, loaded, secrets, snapshot.keyring(), ids, snapshot.slots(), metas, snapshot.state(),
+                vaultState, snapshot.tombstones(), snapshot.attachments(), chunksOf, snapshot.manifest());
     }
 
     /** Formats 4 and 5: verifies the manifest against the snapshot, then the entries. */
@@ -1603,8 +2059,9 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         Secret rk = null;
         boolean done = false;
         try (RecoveryCode typed = RecoveryCode.parse(code)) { // the checksum before any Argon2id run
-            Snapshot snapshot = repository.loadSnapshot();
-            Slot slot = recoverySlotOf(snapshot.slots()).orElseThrow(NoRecoveryCodeException::new);
+            boolean current = metadata.version() == VaultRepository.SCHEMA_VERSION;
+            Snapshot snapshot = current ? null : repository.loadSnapshot();
+            Slot slot = recoverySlotOf(current ? currentSlots() : snapshot.slots()).orElseThrow(NoRecoveryCodeException::new);
             SlotParams.Recovery params = recoveryParams(slot); // Argon2id parameters within bounds
             try (Secret sk = SlotKeys.recovery(kdf, typed.secret(), params)) {
                 dk = openDataKey(sk, slot.aad(), slot.wrapped());
@@ -1612,13 +2069,33 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 throw new WrongRecoveryCodeException();
             }
             rk = recordKeyOf(dk);
-            Loaded loaded = loadSlots(rk, snapshot);
-            this.stored = snapshot.metadata();
-            this.metadata = snapshot.metadata();
-            install(dk, rk, loaded);
-            done = true;
+            if (current) {
+                Snapshot read = loadSnapshot7(rk);
+                Loaded loaded = verify7(rk, read);
+                requireSlotRead(loaded.slots(), slot);
+                this.stored = read.metadata();
+                this.metadata = read.metadata();
+                install(dk, rk, loaded);
+                done = true;
+                unlockReadOnly = slots.stream().allMatch(SqliteVault::understood) ? null : newerSlot();
+            } else { // the flow ends with a write: a vault of format 6 is updated first, as by an unlock
+                Loaded loaded = loadSlots(rk, snapshot);
+                this.stored = snapshot.metadata();
+                this.metadata = snapshot.metadata();
+                done = true; // updateFrom6 owns the keys from here on
+                updateFrom6(dk, rk, loaded, snapshot.manifest(), VaultRepository.FORMAT_6, null);
+                if (stored.version() == VaultRepository.FORMAT_6 && unlockReadOnly != null
+                        && unlockReadOnly.reason() == ReadOnly.Reason.UPDATE_FAILED) {
+                    // The update failed (it can fail again and again): recovery must stay possible, so the flow
+                    // goes on in format 6 and writes its slots in format 6 (finishRecovery); the next unlock tries
+                    // the update again. Blocked updates (a copy, a read-only medium, a newer slot, not interactive)
+                    // were refused above: such a vault is not written at all.
+                    recoveryUpdateFailure = unlockReadOnly;
+                    unlockReadOnly = null;
+                    manifestRecord = snapshot.manifest(); // the format 6 record the write expects
+                }
+            }
             recovering = true;
-            unlockReadOnly = slots.stream().allMatch(SqliteVault::understood) ? null : newerSlot();
             if (unlockReadOnly != null) {
                 ReadOnly refused = unlockReadOnly;
                 lockVault();
@@ -1644,21 +2121,77 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         try (Secret kek = kdf.deriveKey(newMaster, salt, parameters)) {
             Slot master = newMasterSlot(kek, salt, parameters, newKeyFile, dataKey, recordKey);
             Slot recovery = newRecoverySlot(code, parameters, pendingSequence, dataKey, recordKey);
-            Change change = new Change();
+            List<Slot> replaced = new ArrayList<>();
             for (Slot slot : slots) {
                 if (slot.kind() == SlotKind.MASTER.code() || slot.kind() == SlotKind.RECOVERY.code()) {
-                    change.removeSlot(slot);
+                    replaced.add(slot);
                 }
             }
-            change.addSlot(master, new SlotMeta("", Instant.now(), null));
-            change.addSlot(recovery, new SlotMeta("", Instant.now(), null));
-            if (state.recoveryCodeRequiredSince().isPresent()) {
-                change.setState(state.recoveryCodeCommitted());
+            VaultState next = state.recoveryCodeRequiredSince().isPresent() ? state.recoveryCodeCommitted() : null;
+            if (recoveryUpdateFailure != null) {
+                commitRecoveryFormat6(replaced, List.of(master, recovery), next);
+            } else {
+                Change change = new Change();
+                replaced.forEach(change::removeSlot);
+                change.addSlot(master, new SlotMeta("", Instant.now(), null));
+                change.addSlot(recovery, new SlotMeta("", Instant.now(), null));
+                if (next != null) {
+                    change.setState(next);
+                }
+                change.commit(); // one transaction; on failure nothing changed and the flow can be retried or abandoned
             }
-            change.commit(); // one transaction; on failure nothing changed and the flow can be retried or abandoned
         }
         recovering = false;
+        if (recoveryUpdateFailure != null) {
+            unlockReadOnly = recoveryUpdateFailure; // format 6: read-only until an unlock updates it
+            recoveryUpdateFailure = null;
+        }
         discardPendingCode();
+    }
+
+    /**
+     * The end of the recover flow of a format 6 vault whose update to format 7 failed: the new master
+     * and recovery slots (and the state, if the recovery code was due) and the format 6 manifest
+     * (generation + 1) in one transaction, as Hatchlock 2.0 wrote them (docs/vault-format-6.md, 14).
+     * This is the one exception to "format 6 is never written": a user who lost the master must never
+     * be locked out because the update keeps failing. The next interactive unlock tries the update again.
+     */
+    private void commitRecoveryFormat6(List<Slot> removed, List<Slot> added, VaultState nextState) {
+        List<Slot> nextSlots = new ArrayList<>(slots);
+        nextSlots.removeAll(removed);
+        nextSlots.addAll(added);
+        SlotPolicy.check(nextSlots, (nextState != null ? nextState : state).recoveryCodeRequiredSince().isPresent());
+        Manifest next = manifest;
+        for (Slot slot : removed) {
+            next = next.withoutSlot(slot.idHex());
+        }
+        for (Slot slot : added) {
+            next = next.withSlot(slot);
+        }
+        byte[] stateRecordNext = null;
+        if (nextState != null) {
+            stateRecordNext = RecordCipher.seal(recordKey, VaultState.AAD, nextState.encode(), random);
+            next = next.withState(stateRecordNext);
+        }
+        Manifest committed = next.next();
+        byte[] sealedManifest = sealManifest(recordKey, committed);
+        repository.recoverFormat6(manifestRecord, removed.stream().map(Slot::id).toList(), added, stateRecordNext,
+                sealedManifest);
+        // committed: the memory state follows
+        removed.forEach(slot -> slotMetas.remove(slot.idHex()));
+        for (Slot slot : added) {
+            slotMetas.put(slot.idHex(), new SlotMeta("", Instant.now(), null));
+        }
+        slots.clear();
+        slots.addAll(nextSlots);
+        stored = stored.withSlots(List.copyOf(nextSlots));
+        metadata = stored;
+        if (nextState != null) {
+            state = nextState;
+            stateRecord = stateRecordNext;
+        }
+        manifest = committed;
+        manifestRecord = sealedManifest;
     }
 
     @Override
@@ -1692,9 +2225,95 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     public synchronized List<Entry> entries() {
         requireUnlocked();
         List<Entry> sorted = new ArrayList<>(entries.size());
-        entries.values().forEach(entry -> sorted.add(entry.entry()));
+        entries.values().forEach(entry -> {
+            if (!inTrash(entry)) { // a trashed entry is not listed, searched or offered (docs/vault-format-7.md 13.1)
+                sorted.add(entry.entry());
+            }
+        });
         sorted.sort(ORDER);
         return List.copyOf(sorted);
+    }
+
+    /** Whether the entry is in the trash (format 7: {@code trashed} is set). */
+    private static boolean inTrash(StoredEntry entry) {
+        return entry.v2() != null && entry.v2().trashed() != null;
+    }
+
+    @Override
+    public synchronized List<Entry> trash() {
+        requireUnlocked();
+        List<Entry> sorted = new ArrayList<>();
+        entries.values().forEach(entry -> {
+            if (inTrash(entry)) {
+                sorted.add(entry.entry());
+            }
+        });
+        sorted.sort(ORDER);
+        return List.copyOf(sorted);
+    }
+
+    @Override
+    public synchronized Entry moveToTrash(UUID id) {
+        requireUnlocked();
+        requireWritable();
+        StoredEntry old = trashable(id);
+        if (inTrash(old)) {
+            throw new IllegalStateException("The entry is in the trash already");
+        }
+        Change change = new Change();
+        Instant now = Instant.now();
+        StoredEntry trashed = LoginView.view(id, LoginView.withTrashed(old.v2(), now, now));
+        change.updateEntry(trashed);
+        change.commit();
+        return trashed.entry();
+    }
+
+    @Override
+    public synchronized Entry restore(UUID id) {
+        requireUnlocked();
+        requireWritable();
+        StoredEntry old = trashable(id);
+        if (!inTrash(old)) {
+            throw new IllegalStateException("The entry is not in the trash");
+        }
+        Change change = new Change();
+        StoredEntry restored = LoginView.view(id, LoginView.withTrashed(old.v2(), null, Instant.now()));
+        change.updateEntry(restored);
+        change.commit();
+        return restored.entry();
+    }
+
+    /** How long an entry stays in the trash before an interactive unlock purges it (docs/vault-format-7.md 13.2). */
+    static final java.time.Duration PURGE_AFTER = java.time.Duration.ofSeconds(2_592_000);
+
+    /**
+     * The purge of an interactive unlock (docs/vault-format-7.md 13.2 a): every entry trashed more than
+     * {@link #PURGE_AFTER} before {@code now} (wall clock), all in one transaction; entries that are
+     * read-only for this version or at the largest revision are skipped and stay in the trash. A
+     * failure changes nothing and never fails the unlock: the next interactive unlock tries again.
+     *
+     * @return the number of entries purged
+     */
+    private int purgeTrash(Instant now) {
+        Instant limit = now.minus(PURGE_AFTER);
+        List<StoredEntry> due = new ArrayList<>();
+        for (StoredEntry entry : entries.values()) {
+            EntryV2 v2 = entry.v2();
+            if (inTrash(entry) && v2.trashed().isBefore(limit) && !v2.readOnly() && v2.rev() < EntryV2Codec.MAX_REV) {
+                due.add(entry);
+            }
+        }
+        if (due.isEmpty()) {
+            return 0;
+        }
+        try {
+            Change change = new Change();
+            due.forEach(change::deleteEntry);
+            change.commit();
+            return due.size();
+        } catch (RuntimeException e) {
+            return 0; // nothing was written (one transaction); housekeeping never keeps a vault from opening
+        }
     }
 
     @Override
@@ -1727,7 +2346,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         AccountKey account = AccountKey.of(site, username);
         List<Entry> duplicates = new ArrayList<>();
         entries.values().forEach(entry -> {
-            if (AccountKey.of(entry.entry().draft()).equals(account)) {
+            if (!inTrash(entry) && AccountKey.of(entry.entry().draft()).equals(account)) {
                 duplicates.add(entry.entry());
             }
         });
@@ -1749,7 +2368,8 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 throw itemFailed(i, item, e);
             }
         }
-        ImportDuplicates existing = ImportDuplicates.of(entries.values().stream().map(entry -> entry.entry().draft()).toList());
+        ImportDuplicates existing = ImportDuplicates.of(entries.values().stream().filter(entry -> !inTrash(entry))
+                .map(entry -> entry.entry().draft()).toList());
         Change change = new Change();
         List<Entry> imported = new ArrayList<>(items.size());
         int skipped = 0;
@@ -1889,11 +2509,9 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         requireUnlocked();
         requireWritable();
         Objects.requireNonNull(draft, "draft");
-        StoredEntry old = existing(id);
-        Entry entry = old.entry();
-        Entry updated = new Entry(id, draft, entry.token(), entry.history(), entry.created(), Instant.now());
+        StoredEntry old = editable(id);
         Change change = new Change();
-        change.updateEntry(new StoredEntry(updated, old.secret(), old.previousSecrets()));
+        Entry updated = change.updateDraft(old, draft);
         change.commit();
         return updated;
     }
@@ -1903,7 +2521,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         requireUnlocked();
         requireWritable();
         Objects.requireNonNull(policy, "policy");
-        StoredEntry old = existing(id);
+        StoredEntry old = editable(id);
         Change change = new Change();
         Entry rotated = change.replacePassword(old, newToken(policy), null);
         change.commit();
@@ -1914,7 +2532,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     public synchronized Entry setStoredPassword(UUID id, char[] password) {
         requireUnlocked();
         requireWritable();
-        StoredEntry old = existing(id);
+        StoredEntry old = editable(id);
         if (old.entry().kind() != Entry.Kind.STORED) {
             throw new IllegalStateException("Only a stored password can be replaced; use rotate for a generated one");
         }
@@ -1930,7 +2548,8 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     public synchronized void delete(UUID id) {
         requireUnlocked();
         requireWritable();
-        StoredEntry old = existing(id);
+        StoredEntry existing = existing(id);
+        StoredEntry old = inTrash(existing) ? trashable(id) : changeable(id); // delete for good
         Change change = new Change();
         change.deleteEntry(old);
         change.commit();
@@ -1943,6 +2562,9 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         requireUnlocked();
         StoredEntry entry = existing(id);
         Token token = entry.entry().token();
+        if (token == null && entry.secret() == null) {
+            throw new IllegalStateException("This entry has no password");
+        }
         return token != null ? derive(token) : openSecret(id, entry.secret());
     }
 
@@ -1954,6 +2576,109 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         Objects.checkIndex(index, history.size());
         Token token = history.get(index).token();
         return token != null ? derive(token) : openSecret(id, entry.previousSecrets().get(index));
+    }
+
+    @Override
+    public synchronized boolean hasMovedNotes(UUID id) {
+        requireUnlocked();
+        return movedNotesField(existing(id)) != null;
+    }
+
+    @Override
+    public synchronized Optional<Password> movedNotes(UUID id) {
+        requireUnlocked();
+        StoredEntry entry = existing(id);
+        EntryV2.Field field = movedNotesField(entry);
+        return field == null ? Optional.empty() : Optional.of(openText(id, field.secret()));
+    }
+
+    @Override
+    public synchronized EntryExport exportOf(UUID id) {
+        requireUnlocked();
+        StoredEntry entry = existing(id);
+        EntryV2 v2 = entry.v2();
+        if (v2 == null) {
+            return EntryExport.login();
+        }
+        EntryV2.Field moved = movedNotesField(entry);
+        List<Password> opened = new ArrayList<>();
+        boolean done = false;
+        try {
+            Password notes = moved == null ? null : openText(id, moved.secret());
+            if (notes != null) {
+                opened.add(notes);
+            }
+            List<EntryExport.Field> fields = new ArrayList<>();
+            for (EntryV2.Field field : v2.fields()) {
+                if (field == moved) {
+                    continue;
+                }
+                List<Password> values = new ArrayList<>();
+                if (field.value() != null) {
+                    values.add(new Password(field.value().toCharArray()));
+                }
+                if (field.secret() != null) {
+                    values.add(openText(id, field.secret()));
+                }
+                if (field.secrets() != null) { // a field of a later kind
+                    for (UUID secret : field.secrets()) {
+                        values.add(openText(id, secret));
+                    }
+                }
+                opened.addAll(values);
+                values.forEach(value -> fields.add(new EntryExport.Field(field.label(), field.kind(), value)));
+            }
+            EntryExport export = new EntryExport(v2.kind(), entry.hasPassword(), notes, fields);
+            done = true;
+            return export;
+        } finally {
+            if (!done) {
+                opened.forEach(Password::close);
+            }
+        }
+    }
+
+    /**
+     * The hidden field "Notes" into which the update to format 7 moved the notes of this entry
+     * (docs/vault-format-7.md, section 20, step 3); null if none. A vault that was updated from format 6
+     * (its state records the update) and a field exactly as step 3 writes it: kind hidden, label "Notes",
+     * no role and no hint, with nothing in {@code ext} and {@code crit}. Cheap for the many entries
+     * without fields; the state is only looked at for an entry that has such a field.
+     */
+    private EntryV2.Field movedNotesField(StoredEntry entry) {
+        EntryV2 v2 = entry.v2();
+        if (v2 == null || v2.fields().isEmpty()) {
+            return null;
+        }
+        for (EntryV2.Field field : v2.fields()) {
+            if (field.kind().equals(EntryV2.Field.HIDDEN) && field.label().equals(MOVED_NOTES_LABEL) && field.role().isEmpty()
+                    && "".equals(field.hint()) && field.secret() != null && field.ext().equals(JsonValue.Obj.EMPTY)
+                    && field.crit().isEmpty()) {
+                boolean updated = state != null && state.formatUpdates().stream()
+                        .anyMatch(change -> change.from() == VaultRepository.FORMAT_6 && change.to() == VaultRepository.SCHEMA_VERSION);
+                return updated ? field : null;
+            }
+        }
+        return null;
+    }
+
+    /** The label of the hidden field into which the update to format 7 moves notes (section 20, step 3). */
+    static final String MOVED_NOTES_LABEL = "Notes";
+
+    /** Opens a secret record that holds text (a hidden value, moved notes) straight into a char[]. */
+    private Password openText(UUID entryId, UUID secretId) {
+        byte[] record = secretRecords.get(secretId);
+        if (record == null) {
+            throw new VaultCorruptedException("A secret of entry " + entryId + " is missing");
+        }
+        byte[] utf8 = openRecord(recordKey, secretAad(entryId, secretId), record, "A secret of entry " + entryId);
+        try {
+            return new Password(Utf8.decode(utf8));
+        } catch (Utf8.InvalidUtf8Exception e) {
+            throw new VaultCorruptedException("A secret of entry " + entryId + " is not valid UTF-8", e);
+        } finally {
+            wipe(utf8);
+        }
     }
 
     private Password derive(Token token) {
@@ -1979,7 +2704,12 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         }
         byte[] utf8 = openRecord(recordKey, secretAad(entryId, secretId), record, "The stored password of entry " + entryId);
         try {
-            return new Password(Utf8.decode(utf8));
+            char[] chars = Utf8.decode(utf8);
+            if (chars.length == 0 || chars.length > MAX_STORED_PASSWORD_LENGTH) { // 1 to 4 096 code units (section 10)
+                Arrays.fill(chars, '\0');
+                throw new VaultCorruptedException("The stored password of entry " + entryId + " has an invalid length");
+            }
+            return new Password(chars);
         } catch (Utf8.InvalidUtf8Exception e) {
             throw new VaultCorruptedException("The stored password of entry " + entryId + " is not valid UTF-8", e);
         } finally {
@@ -2054,6 +2784,10 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         private final Set<UUID> removedEntries = new HashSet<>();
         private final Map<UUID, byte[]> putSecrets = new HashMap<>();
         private final Set<UUID> removedSecrets = new HashSet<>();
+        private final Map<String, byte[]> putTombstones = new HashMap<>();
+        private final Map<String, byte[]> putAttachments = new HashMap<>();
+        private final Map<String, Integer> putAttachmentChunks = new HashMap<>();
+        private final Set<String> removedAttachments = new HashSet<>();
         private byte[] newKeyring;
         private Set<KeyId> newKeyringIds;
         private final List<Slot> addedSlots = new ArrayList<>();
@@ -2065,19 +2799,25 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         private boolean skipPolicy;
 
         Entry insertGenerated(EntryDraft draft, Token token) {
-            Instant now = Instant.now();
-            Entry entry = new Entry(UUID.randomUUID(), draft, token, List.of(), now, now);
-            insertEntry(StoredEntry.generated(entry));
-            return entry;
+            UUID id = UUID.randomUUID();
+            StoredEntry entry = LoginView.view(id, LoginView.newLogin(draft, token, null, Instant.now()));
+            insertEntry(entry);
+            return entry.entry();
         }
 
         Entry insertStored(EntryDraft draft, char[] password) {
-            Instant now = Instant.now();
             UUID id = UUID.randomUUID();
             UUID secret = insertSecret(id, password);
-            Entry entry = new Entry(id, draft, null, List.of(), now, now);
-            insertEntry(new StoredEntry(entry, secret, List.of()));
-            return entry;
+            StoredEntry entry = LoginView.view(id, LoginView.newLogin(draft, null, secret, Instant.now()));
+            insertEntry(entry);
+            return entry.entry();
+        }
+
+        /** The login values of the draft; everything else of the entry kept ({@link LoginView#withDraft}). */
+        Entry updateDraft(StoredEntry old, EntryDraft draft) {
+            StoredEntry updated = LoginView.view(old.id(), LoginView.withDraft(old.v2(), draft, Instant.now()));
+            updateEntry(updated);
+            return updated.entry();
         }
 
         /**
@@ -2086,44 +2826,102 @@ public final class SqliteVault implements VaultService, AutoCloseable {
          * {@link Entry#MAX_HISTORY} are dropped, their secret records deleted.
          */
         Entry replacePassword(StoredEntry old, Token token, UUID secret) {
-            Entry entry = old.entry();
-            List<Entry.Previous> history = new ArrayList<>(Entry.MAX_HISTORY + 1);
-            List<UUID> previousSecrets = new ArrayList<>(Entry.MAX_HISTORY + 1);
-            history.add(entry.token() == null ? Entry.Previous.STORED : Entry.Previous.of(entry.token()));
-            previousSecrets.add(old.secret());
-            history.addAll(entry.history());
-            previousSecrets.addAll(old.previousSecrets());
+            EntryV2 before = old.v2();
+            List<EntryV2.PasswordRef> history = new ArrayList<>(Entry.MAX_HISTORY + 1);
+            history.add(before.token() != null ? EntryV2.PasswordRef.token(before.token())
+                    : EntryV2.PasswordRef.secret(before.secret()));
+            history.addAll(before.history());
             while (history.size() > Entry.MAX_HISTORY) {
-                history.removeLast();
-                UUID dropped = previousSecrets.removeLast();
-                if (dropped != null) {
-                    deleteSecret(dropped);
+                EntryV2.PasswordRef dropped = history.removeLast();
+                if (dropped.secret() != null) {
+                    deleteSecret(dropped.secret());
                 }
             }
-            Entry replaced = new Entry(entry.id(), entry.draft(), token, history, entry.created(), Instant.now());
-            updateEntry(new StoredEntry(replaced, secret, previousSecrets));
-            return replaced;
+            StoredEntry replaced = LoginView.view(old.id(), LoginView.withPasswords(before, token, secret, history,
+                    Instant.now()));
+            updateEntry(replaced);
+            return replaced.entry();
         }
 
+        /** The entry as this change leaves it so far; null if there is none. */
+        private StoredEntry current(UUID id) {
+            return putEntries.containsKey(id) ? putEntries.get(id) : entries.get(id);
+        }
+
+        /** A new entry: the reader and writer rules of section 9 (docs/vault-format-7.md, 19). */
         void insertEntry(StoredEntry entry) {
-            byte[] record = sealEntry(recordKey, entry);
-            write.insertedEntries.put(entry.id().toString(), record);
-            next = next.withEntry(entry.id().toString(), record);
-            putEntries.put(entry.id(), entry);
+            EntryV2Codec.checkWrite(null, entry.v2());
+            putEntry(entry, write.insertedEntries);
         }
 
+        /** A changed entry: the reader and writer rules of section 9 against the entry as it was, 9.8 for rev. */
         void updateEntry(StoredEntry entry) {
+            EntryV2Codec.checkWrite(current(entry.id()).v2(), entry.v2());
+            putEntry(entry, write.updatedEntries);
+        }
+
+        private void putEntry(StoredEntry entry, Map<String, byte[]> rows) {
             byte[] record = sealEntry(recordKey, entry);
-            write.updatedEntries.put(entry.id().toString(), record);
+            rows.put(entry.id().toString(), record);
             next = next.withEntry(entry.id().toString(), record);
             putEntries.put(entry.id(), entry);
         }
 
+        /**
+         * Purges an entry (docs/vault-format-7.md, 13.2): the entry row, every secret it refers to,
+         * every attachment it refers to with its chunks, and a tombstone with its id and {@code rev + 1}.
+         */
         void deleteEntry(StoredEntry entry) {
-            write.deletedEntries.add(entry.id().toString());
-            next = next.withoutEntry(entry.id().toString());
+            EntryV2 v2 = entry.v2();
+            if (v2.rev() >= EntryV2Codec.MAX_REV) {
+                throw new IllegalArgumentException("The entry has been changed too often to be deleted");
+            }
+            String id = entry.id().toString();
+            write.deletedEntries.add(id);
+            next = next.withoutEntry(id);
             removedEntries.add(entry.id());
             entry.allSecrets().forEach(this::deleteSecret);
+            v2.attachments().forEach(attachment -> deleteAttachment(attachment.toString()));
+            byte[] tombstone = RecordCipher.seal(recordKey, Tombstone.aad(id),
+                    new Tombstone(Instant.now(), v2.rev() + 1, JsonValue.Obj.EMPTY).encode(), random);
+            write.insertedTombstones.put(id, tombstone);
+            next = next.withTombstone(id, tombstone);
+            putTombstones.put(id, tombstone);
+        }
+
+        /** An attachment header with its chunks. */
+        private void deleteAttachment(String id) {
+            int chunks = attachmentChunks.get(id);
+            for (int n = 0; n < chunks; n++) {
+                String chunk = AttachmentHeader.chunkId(id, n);
+                write.deletedChunks.add(chunk);
+                next = next.withoutChunk(chunk);
+            }
+            write.deletedAttachments.add(id);
+            next = next.withoutAttachment(id);
+            removedAttachments.add(id);
+        }
+
+        /** A new attachment of {@code entryId} (header and chunks); the caller adds its id to the entry. */
+        String insertAttachment(UUID entryId, String name, byte[] content) {
+            String id = UUID.randomUUID().toString();
+            int chunks = AttachmentHeader.chunksFor(content.length);
+            for (int n = 0; n < chunks; n++) {
+                byte[] piece = Arrays.copyOfRange(content, n * AttachmentHeader.CHUNK_SIZE,
+                        Math.min(content.length, (n + 1) * AttachmentHeader.CHUNK_SIZE));
+                String chunk = AttachmentHeader.chunkId(id, n);
+                write.insertedChunks.put(chunk, RecordCipher.seal(recordKey, AttachmentHeader.chunkAad(id, n, chunks), piece,
+                        random));
+                next = next.withChunk(chunk);
+            }
+            AttachmentHeader header = new AttachmentHeader(name, content.length, chunks,
+                    java.util.HexFormat.of().formatHex(Manifest.sha512(content)), Instant.now(), JsonValue.Obj.EMPTY);
+            byte[] record = RecordCipher.seal(recordKey, AttachmentHeader.aad(entryId, id), header.encode(), random);
+            write.insertedAttachments.put(id, record);
+            next = next.withAttachment(id, record);
+            putAttachments.put(id, record);
+            putAttachmentChunks.put(id, chunks);
+            return id;
         }
 
         UUID insertSecret(UUID entryId, char[] password) {
@@ -2176,6 +2974,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
 
         void commit() {
             requireWritable();
+            write.expectedManifest = manifestRecord;
             pruneKeyring();
             List<Slot> nextSlots = slots;
             if (!addedSlots.isEmpty() || !removedSlots.isEmpty()) {
@@ -2217,7 +3016,15 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 state = newState;
                 stateRecord = newStateRecord;
             }
+            tombstoneRecords.putAll(putTombstones);
+            for (String id : removedAttachments) {
+                attachmentRecords.remove(id);
+                attachmentChunks.remove(id);
+            }
+            attachmentRecords.putAll(putAttachments);
+            attachmentChunks.putAll(putAttachmentChunks);
             manifest = committed;
+            manifestRecord = write.manifest;
         }
 
         /** Removes keys no entry needs any more (deleted entries, tokens dropped from the history). */
@@ -2255,9 +3062,54 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         if (readOnly.isPresent()) {
             throw new VaultReadOnlyException(readOnly.get());
         }
-        if (stored == null || !stored.hasSlots() || !metadata.hasSlots()) {
+        if (stored == null || stored.version() != VaultRepository.SCHEMA_VERSION
+                || metadata.version() != VaultRepository.SCHEMA_VERSION) {
             throw new VaultReadOnlyException(notInteractive(stored == null ? 0 : stored.version()));
         }
+    }
+
+    /**
+     * The entry, if this version may change it: a login that is not read-only (docs/vault-format-7.md,
+     * section 12, rule 3). The other kinds are shown and copied but not changed until the app knows them.
+     *
+     * @throws EntryReadOnlyException otherwise
+     */
+    private StoredEntry editable(UUID id) {
+        StoredEntry entry = changeable(id);
+        if (inTrash(entry)) {
+            throw new IllegalStateException("The entry \"" + entry.entry().draft().site() + "\" is in the trash: restore"
+                    + " it to change it.");
+        }
+        return entry;
+    }
+
+    /** {@link #editable}, also in the trash (delete for good). */
+    private StoredEntry changeable(UUID id) {
+        StoredEntry entry = trashable(id);
+        EntryV2 v2 = entry.v2();
+        if (v2 != null && !v2.kind().equals(EntryV2.LOGIN)) {
+            throw new EntryReadOnlyException("The entry \"" + entry.entry().draft().site() + "\" is of the kind \""
+                    + v2.kind() + "\", which this version of Hatchlock shows but cannot change yet.");
+        }
+        return entry;
+    }
+
+    /**
+     * The entry, if this version may move it to the trash, restore it or purge it from there: any entry
+     * of format 7 that is not read-only (section 12, rule 3).
+     *
+     * @throws EntryReadOnlyException otherwise
+     * @throws IllegalStateException  for a vault of an older format (it has no trash)
+     */
+    private StoredEntry trashable(UUID id) {
+        StoredEntry entry = existing(id);
+        EntryV2 v2 = entry.v2();
+        if (v2 != null && v2.readOnly()) {
+            throw new EntryReadOnlyException("The entry \"" + entry.entry().draft().site() + "\" was written by a newer"
+                    + " Hatchlock with properties this version does not know, so it can be read but not changed here."
+                    + " Install the latest Hatchlock to change it.");
+        }
+        return entry;
     }
 
     // ------------------------------------------------------------------ test hooks
@@ -2285,6 +3137,19 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     synchronized void beforeMigrationCommitForTest(java.util.function.IntConsumer hook) {
         repository.beforeMigrationCommitForTest(hook);
     }
+
+    /** Test hook: runs in the update to format 7 after the format 6 vault was verified, before its transaction. */
+    synchronized void beforeUpdateTransactionForTest(Runnable hook) {
+        repository.beforeUpdateTransactionForTest(hook);
+    }
+
+    /** Test hook: the update to format 7 writes the record of this entry damaged (sealed with another aad). */
+    synchronized void damageEntryOnUpdateForTest(UUID id) {
+        damageOnUpdate = id;
+    }
+
+    /** test hook ({@link #damageEntryOnUpdateForTest}); null: none */
+    private UUID damageOnUpdate;
 
     /** Test hook: the verified state record's content while unlocked (format 6). */
     synchronized VaultState stateForTest() {
@@ -2346,6 +3211,99 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         unlockedAt = when;
     }
 
+    /**
+     * Test hook: inserts an entry with this JSON (docs/vault-format-7.md, section 9; checked by the reader
+     * rules only, so that entries of other kinds, with {@code ext} and {@code crit}, can be written as a
+     * later version would) and the secret records it refers to, through the ordinary write path.
+     */
+    synchronized UUID insertRawEntryForTest(byte[] json, Map<UUID, byte[]> secrets) {
+        requireUnlocked();
+        UUID id = UUID.randomUUID();
+        Change change = new Change();
+        secrets.forEach((secretId, value) -> {
+            byte[] record = RecordCipher.seal(recordKey, secretAad(id, secretId), value, random);
+            change.write.insertedSecrets.put(secretId.toString(), record);
+            change.next = change.next.withSecret(secretId.toString(), record);
+            change.putSecrets.put(secretId, record);
+        });
+        StoredEntry entry = LoginView.view(id, EntryV2Codec.decode(id, json));
+        change.putEntry(entry, change.write.insertedEntries);
+        change.commit();
+        return id;
+    }
+
+    /** Test hook: adds an attachment to an entry (header, chunks, the reference) through the ordinary write path. */
+    synchronized String addAttachmentForTest(UUID entryId, String name, byte[] content) {
+        requireUnlocked();
+        StoredEntry old = existing(entryId);
+        Change change = new Change();
+        String id = change.insertAttachment(entryId, name, content);
+        List<UUID> attachments = new ArrayList<>(old.v2().attachments());
+        attachments.add(UUID.fromString(id));
+        change.updateEntry(LoginView.view(entryId, LoginView.withAttachments(old.v2(), attachments, Instant.now())));
+        change.commit();
+        return id;
+    }
+
+    /** A row of {@code tombstones}, {@code attachments} or {@code chunks} for {@link #insertRawRowsForTest}. */
+    record RawRow(String table, String id, byte[] aad, byte[] plaintext) {
+    }
+
+    /**
+     * Test hook: seals rows as given (no rule checked) into the tables of format 7, the manifest
+     * included, in one transaction: what a buggy or hostile writer with the keys could leave behind.
+     */
+    synchronized void insertRawRowsForTest(List<RawRow> rows) {
+        requireUnlocked();
+        Change change = new Change();
+        for (RawRow row : rows) {
+            byte[] record = RecordCipher.seal(recordKey, row.aad(), row.plaintext(), random);
+            switch (row.table()) {
+                case "tombstones" -> {
+                    change.write.insertedTombstones.put(row.id(), record);
+                    change.next = change.next.withTombstone(row.id(), record);
+                }
+                case "attachments" -> {
+                    change.write.insertedAttachments.put(row.id(), record);
+                    change.next = change.next.withAttachment(row.id(), record);
+                }
+                case "chunks" -> {
+                    change.write.insertedChunks.put(row.id(), record);
+                    change.next = change.next.withChunk(row.id());
+                }
+                default -> throw new IllegalArgumentException(row.table());
+            }
+        }
+        change.commit();
+    }
+
+    /** Test hook: the plaintext of a secret record, opened with the aad of its entry. */
+    synchronized byte[] openSecretForTest(UUID entryId, UUID secretId) {
+        requireUnlocked();
+        return openRecord(recordKey, secretAad(entryId, secretId), secretRecords.get(secretId), "A secret");
+    }
+
+    /** Test hook: the entry JSON version 2 of an entry while unlocked (format 7). */
+    synchronized EntryV2 entryV2ForTest(UUID id) {
+        return existing(id).v2();
+    }
+
+    /** Test hook: the ids of the tombstones while unlocked (format 7). */
+    synchronized Set<String> tombstonesForTest() {
+        return Set.copyOf(tombstoneRecords.keySet());
+    }
+
+    /** Test hook: a tombstone while unlocked (format 7); null if there is none with this id. */
+    synchronized Tombstone tombstoneForTest(String id) {
+        byte[] record = tombstoneRecords.get(id);
+        return record == null ? null : Tombstone.parse(openRecord(recordKey, Tombstone.aad(id), record, "A tombstone"));
+    }
+
+    /** Test hook: the number of keys in the keyring while unlocked. */
+    synchronized int keyringSizeForTest() {
+        return keyringIds.size();
+    }
+
     /** Test hook: the verified slots while unlocked. */
     synchronized List<Slot> slotsForTest() {
         return List.copyOf(slots);
@@ -2357,8 +3315,9 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         return new Token(metadata.kdf(), metadata.tokenSalt(), randomBytes(Token.SEED_LENGTH), policy);
     }
 
+    /** Format 7: the canonical entry JSON version 2; older formats (re-keyed in a migration): the JSON of format 5. */
     private byte[] sealEntry(Secret key, StoredEntry entry) {
-        byte[] json = EntryCodec.encode(entry);
+        byte[] json = entry.v2() != null ? EntryV2Codec.encode(entry.v2()) : EntryCodec.encode(entry);
         try {
             if (json.length > RecordCipher.MAX_PLAINTEXT_LENGTH) {
                 throw new IllegalArgumentException("Entry is too large to be stored (" + json.length + " bytes, at most "
@@ -2386,6 +3345,15 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     /** RK = HKDF-Expand(DK, "seed-perm-pw-mgr/v1/vault/record-key", 64); DK is uniformly random, so no Extract. */
     static Secret recordKeyOf(Secret dataKey) {
         return Secret.wrap(Hkdf.sha512().expand(dataKey.bytes(), RECORD_KEY_LABEL, KeyDerivationFunction.KEY_LENGTH));
+    }
+
+    /** Format 7: canonical UUIDs, lower-case hex only (section 1). */
+    private static void requireUuidIds(Set<String> ids, String what) {
+        for (String text : ids) {
+            if (!Format7Json.canonicalId(text)) {
+                throw new VaultCorruptedException(what + " id " + text + " is not canonical");
+            }
+        }
     }
 
     private static void requireCanonicalIds(Set<String> ids, String what) {

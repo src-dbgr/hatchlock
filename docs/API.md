@@ -194,7 +194,9 @@ Responses that the JDK HTTP server generates by itself, before our code runs
   "entropyBits": 207.7,                  // null for STORED
   "historyCount": 1,                     // number of previous passwords (0..5), stored or generated
   "created": "2026-11-30T21:00:00Z",
-  "updated": "2026-11-30T21:00:00Z"
+  "updated": "2026-11-30T21:00:00Z",
+  "movedNotes": false                    // true: the update to format 7 moved the notes into a hidden
+                                         // field; read them with POST /api/entries/{id}/notes
 }
 ```
 
@@ -328,10 +330,12 @@ vectors: `src/test/resources/app/hatchlock/web/challenge-v2-vectors.txt`.
   slots, a recovery slot, and slots of a kind only a newer version knows. This version
   unlocks with the master only; the recovery slot opens the recover flow ("Forgot your master
   passphrase?", shown only when `recovery` is true and the vault is not read-only).
-- `formatUpdate`: `null`, or `{ "fromFormat": 5, "backup": "/…/backups/vault-before-format-6-g12-0a1b2c3d.db" }`
-  after the unlock that updated the vault to format 6, until it is locked: the frontend tells
-  the user once where the copy of the previous version is, and that other computers that use
-  the vault need the new version too.
+- `formatUpdate`: `null`, or `{ "fromFormat": 6, "backup": "/…/backups/vault-before-format-7-g12-0a1b2c3d.db",
+  "movedNotes": [] }` after the unlock that updated the vault to the current format (7), until it is
+  locked: the frontend tells the user once where the copy of the previous version is, and that
+  other computers that use the vault need the new version too. `movedNotes` lists the titles of
+  the entries whose notes the update moved into a hidden field "Notes" (very long notes with
+  many special characters; docs/vault-format-7.md, section 20); usually empty.
 - `TOO_NEW`: the open vault was created or updated by a newer Hatchlock (its
   format is higher than this version reads; DESIGN.md 9.11). Nothing was
   written to it, and nothing can be: creating, unlocking and every entry or key
@@ -703,8 +707,12 @@ import; it drops both when the dialog closes.
 Both exports write every entry with its current password (generated ones
 derived) as a CSV file in Bitwarden's format (`folder,favorite,type,name,notes,
 fields,reprompt,login_uri,login_username,login_password,login_totp`; every
-field quoted, CRLF, UTF-8 without BOM). For a `GENERATED` entry `fields` holds
-`hatchlock-token: <token>`. Previous passwords are not exported. The vault
+field quoted, CRLF, UTF-8 without BOM). `type` is `note` for an entry of the kind note,
+else `login`; an entry without a password has an empty `login_password`. `fields` holds, one
+per line, `hatchlock-token: <token>` for a `GENERATED` entry and every field of the entry as
+`<label>: <value>`, hidden values included; a field that cannot be written on one
+line (a line break, or `": "` in the value) goes into `notes` instead, as do the notes that the
+update to format 7 moved into a hidden field. Previous passwords are not exported. The vault
 must be unlocked (also a read-only one), and the request carries a re-entry with the master
 passphrase, checked first (one Argon2id run): someone at an unlocked, unattended vault must
 not get every password.
@@ -763,6 +771,13 @@ request it only on an explicit click ("Copy" / "Show"), copy it with
 `navigator.clipboard.writeText`, and drop every reference right away.
 Hide a shown password again after 10 s. Clear the clipboard after 20 s, but only
 if it still holds that password.
+
+### `POST /api/entries/{id}/notes` – notes moved by the update to format 7
+For an entry with `"movedNotes": true`: the notes that the update to format 7 moved into a hidden
+field "Notes" because the entry was too large to leave room for later changes. They are a secret
+record and never part of the entry list; the frontend requests them only when the user opens the
+entry. → `200`, `Content-Type: text/plain; charset=utf-8`, body = the notes · `404` the entry has
+none. Read-only here: editing the entry's notes does not change them.
 
 ### `POST /api/policy` – strength of a policy (for live display)
 Body: `Policy` → `200 { "entropyBits": 207.7, "groverBits": 103.9, "recommended": true }` · `400` invalid policy
