@@ -422,6 +422,9 @@ hatch field add Visa --label Number --kind hidden --role card.number   # asks fo
 hatch fields Visa                           # its fields; hidden values masked (--show for plain text)
 hatch field add github --label 2FA --kind totp   # a one-time code: paste the otpauth:// URI or its key
 hatch totp github                           # the current code (--copy: clipboard, cleared after 20 s)
+hatch attach github recovery-codes.pdf      # attach a file (at most 1 MiB); hatch attachments github lists them
+hatch save github recovery-codes.pdf ~/codes.pdf   # save it to exactly that path (never overwrites; mode 600)
+hatch detach github recovery-codes.pdf      # remove it for good (asks first; --yes does not)
 hatch rotate github                         # new password; the old one: hatch get github --previous 1
 hatch import-csv export.csv --dry-run       # preview an import from another manager
 hatch export backup.csv.age                 # all entries, encrypted with a passphrase you choose
@@ -444,6 +447,10 @@ An option a command does not use is an error, not ignored.
   command line. A one-time code in the same vault as its password turns two factors into one for
   anyone who opens the vault; to keep them apart, keep the codes in a second vault with its own
   master passphrase (`hatch init --vault codes`, then `--vault codes` on every command).
+- **Attachments** are small files kept encrypted in the vault: at most 1 MiB each, 10 per entry and
+  32 MiB per vault, entries in the trash included. A file is checked completely (every piece and its
+  SHA-512) before `hatch save` writes anything; a damaged one is refused on its own and the rest of
+  the vault stays usable.
 - **Previous passwords** are numbered as in the browser: `--previous 1` is the
   most recent one.
 - **`--copy`** uses the system's clipboard tool (`pbcopy` on macOS, `clip.exe`

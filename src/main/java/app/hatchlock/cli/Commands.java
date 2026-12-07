@@ -104,6 +104,21 @@ public final class Commands {
                     hatch new --kind note|card|identity|other <title> [--url <url>] [--notes <text>]
                       New entry without a password: a note, a payment card, an identity or anything
                       else. Add its fields with hatch field add (logins: hatch add)."""),
+            vaultCommand("attach", new Needs("a search term and a file", 2), Set.of(), """
+                    hatch attach <search> <file>
+                      Adds a file of at most 1 MiB to an entry, under its file name. An entry has at most
+                      10 files, a vault at most 32 MiB of them (the trash included)."""),
+            vaultCommand("attachments", SEARCH, Set.of(), """
+                    hatch attachments <search>
+                      Lists the files attached to an entry, numbered."""),
+            vaultCommand("save", new Needs("a search term, the name of an attachment and a path", 3), Set.of(), """
+                    hatch save <search> <name or number> <path>
+                      Saves an attached file to exactly that path, readable only by you. It never
+                      overwrites a file, and nothing is written if the attachment is damaged."""),
+            vaultCommand("detach", new Needs("a search term and the name of an attachment", 2), Set.of("--yes"), """
+                    hatch detach <search> <name or number> [--yes]
+                      Removes an attached file for good.
+                      --yes   do not ask for confirmation"""),
             vaultCommand("add", Set.of("--user", "--url", "--notes", "--length", "--classes", "--stored", "--show", "--yes"), """
                     hatch add <site> [--user <name>] [--url <url>] [--notes <text>]
                                  [--length <n>] [--classes <luds>] [--show] [--yes]

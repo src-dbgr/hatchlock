@@ -18,7 +18,10 @@ import app.hatchlock.password.Password;
 import app.hatchlock.password.PasswordPolicy;
 import app.hatchlock.token.InvalidTokenException;
 import app.hatchlock.token.TokenCodec;
+import app.hatchlock.vault.AttachmentDamagedException;
+import app.hatchlock.vault.AttachmentInfo;
 import app.hatchlock.vault.Entry;
+import app.hatchlock.vault.HeapCheck;
 import app.hatchlock.vault.EntryContent;
 import app.hatchlock.vault.EntryDetails;
 import app.hatchlock.vault.EntryDraft;
@@ -52,9 +55,15 @@ import app.hatchlock.vault.WrongKeyFileException;
 import app.hatchlock.vault.WrongMasterException;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.FileAttribute;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
@@ -125,7 +134,7 @@ public final class VaultCli {
 
     /** Commands that write the vault; on a read-only vault they are refused before anything is asked. */
     private static final Set<String> WRITING = Set.of("init", "add", "rotate", "rm", "import", "set-password", "import-csv",
-            "master", "keyfile", "recover", "recovery-code", "field", "new");
+            "master", "keyfile", "recover", "recovery-code", "field", "new", "attach", "detach");
 
     /** What the recovery code is for and how to keep it (concept 5.4); shown before every new code. */
     static final List<String> RECOVERY_CODE_EXPLANATION = List.of(
@@ -258,6 +267,10 @@ public final class VaultCli {
                 case "field" -> field(args);
                 case "totp" -> totp(args);
                 case "new" -> newEntry(args);
+                case "attach" -> attach(args);
+                case "attachments" -> attachments(args);
+                case "save" -> save(args);
+                case "detach" -> detach(args);
                 case "add" -> add(args);
                 case "rotate" -> rotate(args);
                 case "rm" -> remove(args);
@@ -299,7 +312,8 @@ public final class VaultCli {
             terminal.error(e.getMessage());
         } catch (VaultStorageException e) {
             terminal.error("The vault could not be read or written: " + e.getMessage());
-        } catch (InvalidTokenException | IllegalArgumentException | IllegalStateException | NoSuchElementException e) {
+        } catch (InvalidTokenException | IllegalArgumentException | IllegalStateException | NoSuchElementException
+                 | AttachmentDamagedException | HeapCheck.Refused e) {
             terminal.error(e.getMessage());
         } catch (AgeException e) {
             terminal.error(e.getMessage());
@@ -973,6 +987,178 @@ public final class VaultCli {
                     + " (also id.name, id.phone, id.address, id.birthdate --kind date, id.document --kind hidden)";
             default -> "Add fields with: hatch field add " + name + " --label <label> [--kind hidden]";
         });
+    }
+
+    // ---- attachments (docs/concepts/entry-model-2.md, 7.4)
+
+    /** Most bytes of an attachment (docs/vault-format-7.md, 14.1). */
+    static final int MAX_ATTACHMENT_BYTES = 1_048_576;
+
+    /** {@code hatch attach <search> <file>}: adds the file under its own name. */
+    private void attach(Arguments args) throws WrongMasterException, WrongKeyFileException {
+        List<String> positional = args.positional();
+        if (positional.size() < 2) {
+            throw new UsageException("Usage: hatch attach <search> <file>");
+        }
+        String search = String.join(" ", positional.subList(0, positional.size() - 1));
+        Path file = Path.of(positional.getLast());
+        Path fileName = file.getFileName();
+        if (fileName == null) {
+            throw new IllegalArgumentException("Give the path of a file: " + Printable.of(file.toString()));
+        }
+        byte[] content = readAttachment(file); // before the master is asked for: a file too large fails at once
+        try {
+            unlock();
+            Entry entry = select(search);
+            AttachmentInfo info = vault.attach(entry.id(), fileName.toString(), content);
+            terminal.info("Attached " + Printable.of(info.name()) + " (" + size(info.size()) + ") to "
+                    + Printable.of(entry.draft().site()) + ".");
+        } finally {
+            Arrays.fill(content, (byte) 0);
+        }
+    }
+
+    /** A regular file of at most 1 MiB, refused by its size before it is read; read into one array. */
+    private static byte[] readAttachment(Path file) {
+        try {
+            if (!Files.isRegularFile(file)) {
+                throw new IllegalArgumentException("There is no file " + Printable.of(file.toString()));
+            }
+            long size = Files.size(file);
+            if (size > MAX_ATTACHMENT_BYTES) {
+                throw new IllegalArgumentException("The file has " + size(size) + "; an attachment may have at most 1 MiB ("
+                        + MAX_ATTACHMENT_BYTES + " bytes).");
+            }
+            byte[] content = new byte[(int) size];
+            try (java.io.InputStream in = Files.newInputStream(file)) {
+                int read = in.readNBytes(content, 0, content.length);
+                if (read != content.length || in.read() != -1) {
+                    Arrays.fill(content, (byte) 0);
+                    throw new IllegalArgumentException("The file " + Printable.of(file.toString())
+                            + " changed while it was read; try again.");
+                }
+            }
+            return content;
+        } catch (IOException e) {
+            throw new IllegalArgumentException("Cannot read " + Printable.of(file.toString()) + ": " + e.getMessage(), e);
+        }
+    }
+
+    /** {@code hatch attachments <search>}: the files of an entry, numbered. */
+    private void attachments(Arguments args) throws WrongMasterException, WrongKeyFileException {
+        String search = requireSearch(args);
+        unlock();
+        Entry entry = select(search);
+        List<AttachmentInfo> attachments = vault.attachments(entry.id());
+        terminal.info(siteAndUser(entry.draft().site(), entry.draft().username()));
+        if (attachments.isEmpty()) {
+            terminal.info("This entry has no attachments. Add one with: hatch attach " + Printable.of(entry.draft().site())
+                    + " <file>");
+            return;
+        }
+        for (int i = 0; i < attachments.size(); i++) {
+            AttachmentInfo info = attachments.get(i);
+            terminal.info(String.format("%2d  %s   %s, added %s", i + 1, Printable.of(info.name()), size(info.size()),
+                    DATE.format(info.created())));
+        }
+    }
+
+    /**
+     * {@code hatch save <search> <name> <path>}: writes the content of an attachment to exactly that path,
+     * never over an existing file, readable only by the user.
+     */
+    private void save(Arguments args) throws WrongMasterException, WrongKeyFileException {
+        List<String> positional = args.positional();
+        if (positional.size() < 3) {
+            throw new UsageException("Usage: hatch save <search> <name or number> <path>");
+        }
+        String search = String.join(" ", positional.subList(0, positional.size() - 2));
+        String which = positional.get(positional.size() - 2);
+        Path target = Path.of(positional.getLast());
+        if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IllegalArgumentException("The file " + Printable.of(target.toString()) + " exists already; hatch save"
+                    + " never overwrites a file.");
+        }
+        unlock();
+        Entry entry = select(search);
+        AttachmentInfo info = pickAttachment(vault.attachments(entry.id()), which);
+        byte[] content = vault.attachment(entry.id(), info.id()); // verified completely before it is returned
+        try {
+            writeNewPrivateFile(target, content);
+        } finally {
+            Arrays.fill(content, (byte) 0);
+        }
+        terminal.info("Saved " + Printable.of(info.name()) + " (" + size(info.size()) + ") to "
+                + Printable.of(target.toString()) + " (readable only by you).");
+    }
+
+    /** {@code hatch detach <search> <name>}: removes an attachment for good, after a confirmation. */
+    private void detach(Arguments args) throws WrongMasterException, WrongKeyFileException {
+        List<String> positional = args.positional();
+        if (positional.size() < 2) {
+            throw new UsageException("Usage: hatch detach <search> <name or number> [--yes]");
+        }
+        String search = String.join(" ", positional.subList(0, positional.size() - 1));
+        String which = positional.getLast();
+        unlock();
+        Entry entry = select(search);
+        AttachmentInfo info = pickAttachment(vault.attachments(entry.id()), which);
+        if (!confirmed(args, "Remove the attachment " + Printable.of(info.name()) + " of "
+                + Printable.of(entry.draft().site()) + " permanently? [y/N]:")) {
+            terminal.info("Nothing changed.");
+            return;
+        }
+        vault.detach(entry.id(), info.id());
+        terminal.info("Removed the attachment " + Printable.of(info.name()) + ".");
+    }
+
+    /** An attachment by its exact name, or by its number in {@code hatch attachments} (from 1). */
+    private static AttachmentInfo pickAttachment(List<AttachmentInfo> attachments, String which) {
+        for (AttachmentInfo info : attachments) {
+            if (info.name().equals(which)) {
+                return info;
+            }
+        }
+        if (which.matches("[0-9]{1,2}")) {
+            int number = Integer.parseInt(which);
+            if (number >= 1 && number <= attachments.size()) {
+                return attachments.get(number - 1);
+            }
+        }
+        throw new NoSuchElementException(attachments.isEmpty() ? "This entry has no attachments."
+                : "This entry has no attachment \"" + Printable.of(which) + "\" (see hatch attachments).");
+    }
+
+    /** Creates {@code file}, never over an existing one, with mode 600 where the file system is POSIX. */
+    private static void writeNewPrivateFile(Path file, byte[] content) {
+        boolean posix = file.toAbsolutePath().getFileSystem().supportedFileAttributeViews().contains("posix");
+        FileAttribute<?>[] attributes = posix
+                ? new FileAttribute<?>[]{PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------"))}
+                : new FileAttribute<?>[0];
+        try (FileChannel channel = FileChannel.open(file, Set.of(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE),
+                attributes)) {
+            ByteBuffer buffer = ByteBuffer.wrap(content);
+            while (buffer.hasRemaining()) {
+                channel.write(buffer);
+            }
+            channel.force(true);
+        } catch (FileAlreadyExistsException e) {
+            throw new IllegalArgumentException("The file " + Printable.of(file.toString()) + " exists already; hatch save"
+                    + " never overwrites a file.", e);
+        } catch (IOException e) {
+            throw new IllegalArgumentException("Cannot write " + Printable.of(file.toString()) + ": " + e.getMessage(), e);
+        }
+    }
+
+    /** A size for people: bytes, KiB or MiB. */
+    private static String size(long bytes) {
+        if (bytes < 1024) {
+            return bytes + (bytes == 1 ? " byte" : " bytes");
+        }
+        if (bytes < 1024 * 1024) {
+            return String.format(Locale.ROOT, "%.1f KiB", bytes / 1024.0);
+        }
+        return String.format(Locale.ROOT, "%.2f MiB", bytes / (1024.0 * 1024));
     }
 
     /** What adding a one-time code costs (concept 4.1): said whenever one is added. */
