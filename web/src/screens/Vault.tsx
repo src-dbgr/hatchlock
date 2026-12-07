@@ -8,6 +8,9 @@ import { CsvImportDialog } from "../components/CsvImportDialog";
 import { AddEntryDialog, ChangePasswordDialog, EditEntryDialog, ImportDialog, RotateDialog } from "../components/EntryDialogs";
 import { EntryCard, type EntryAction } from "../components/EntryCard";
 import { ExportDialog } from "../components/ExportDialog";
+import { FieldsDialog } from "../components/FieldsDialog";
+import { EditContentDialog } from "../components/KindEntryForms";
+import { withDetails } from "../lib/entryModel";
 import { ImportIcon, KeyIcon, LockIcon, PlusIcon, PowerIcon, SearchIcon, ShieldIcon } from "../components/Icons";
 import { MenuButton } from "../components/MenuButton";
 import { READ_ONLY_HINT, ReadOnlyBanner, UpdateFormatDialog, useReadOnlyControl, writeTitle } from "../components/ReadOnly";
@@ -276,7 +279,14 @@ export function Vault({ notice = null }: { notice?: ReactNode }) {
           onSaved={saved("Saved password changed. The old one is now Previous password 1.")}
         />
       ) : null}
-      {dialog?.kind === "edit" ? <EditEntryDialog entry={dialog.entry} onClose={closeDialog} onSaved={saved("Entry saved.")} /> : null}
+      {dialog?.kind === "edit" ? (
+        dialog.entry.details !== null ? (
+          <EditContentDialog entry={dialog.entry} onClose={closeDialog} onSaved={(d) => saved("Entry saved.")(withDetails(dialog.entry, d))} />
+        ) : (
+          <EditEntryDialog entry={dialog.entry} onClose={closeDialog} onSaved={saved("Entry saved.")} />
+        )
+      ) : null}
+      {dialog?.kind === "fields" ? <FieldsDialog entry={dialog.entry} onClose={closeDialog} onChanged={(d) => upsert(withDetails(dialog.entry, d))} /> : null}
       {dialog?.kind === "rotate" ? (
         <RotateDialog
           entry={dialog.entry}

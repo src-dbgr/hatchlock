@@ -91,3 +91,38 @@ fieldset.websites legend {
   font-size: 12px;
   color: var(--text-faint);
 }
+
+/* The fields dialog */
+.field-list {
+  list-style: none;
+  margin: 0 0 12px;
+  padding: 0;
+  display: grid;
+  gap: 2px;
+}
+
+.field-list-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 0;
+  border-bottom: 1px dashed var(--border);
+}
+
+.field-list-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.field-list-value {
+  display: block;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.field-list-actions {
+  display: flex;
+  flex: none;
+  gap: 2px;
+}

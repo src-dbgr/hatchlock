@@ -1,0 +1,177 @@
+// @vitest-environment jsdom
+import { act, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import { parseSecretFrame } from "../lib/secretFrame";
+import { REVEAL_MS } from "../lib/useReveal";
+import { installMock, renderApp, text, toasts, waitForVault } from "./harness";
+
+async function openEntry(title: string, user = userEvent.setup()) {
+  renderApp();
+  await waitForVault();
+  await user.click(await screen.findByRole("button", { name: `Show details for ${title}` }));
+  const card = document.getElementById(screen.getByRole("button", { name: `Hide details for ${title}` }).getAttribute("aria-controls")!)!;
+  return { user, card };
+}
+
+const valueCalls = (mock: ReturnType<typeof installMock>) => mock.calls.filter((c) => c.method === "POST" && /\/fields\/[^/]+\/value$/.test(c.url));
+
+describe("entry details", () => {
+  it("shows text, dates, websites and the card number hint; a hidden value only on Show", async () => {
+    const mock = installMock();
+    const { user, card } = await openEntry("Visa");
+    expect(within(card).getByText("Jane Doe")).toBeTruthy();
+    expect(within(card).getByLabelText("Number, hidden, ending in 4242").textContent).toBe("•••• 4242");
+    expect(within(card).getByLabelText("CVV, hidden")).toBeTruthy();
+    expect(within(card).getByRole("link", { name: /bank\.example\/cards/ })).toBeTruthy();
+    expect(within(card).queryByText("Password")).toBeNull();
+    expect(valueCalls(mock)).toHaveLength(0);
+
+    await user.click(within(card).getByRole("button", { name: "Show Number of Visa" }));
+    expect(await within(card).findByText("4242 4242 4242 4242")).toBeTruthy();
+    expect(valueCalls(mock)).toHaveLength(1);
+    await user.click(within(card).getByRole("button", { name: "Hide Number of Visa" }));
+    expect(within(card).queryByText("4242 4242 4242 4242")).toBeNull();
+  });
+
+  it("hides a shown value again after 10 seconds", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      installMock();
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      const { card } = await openEntry("Gym locker", user);
+      await user.click(within(card).getByRole("button", { name: "Show Combination of Gym locker" }));
+      expect(await within(card).findByText("4-19-27")).toBeTruthy();
+      act(() => vi.advanceTimersByTime(REVEAL_MS));
+      expect(within(card).queryByText("4-19-27")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("copies a hidden value like a password (cleared after 20 s) and a text value as it is", async () => {
+    installMock();
+    const { user, card } = await openEntry("Visa");
+    await user.click(within(card).getByRole("button", { name: "Copy CVV of Visa" }));
+    await waitFor(() => expect(toasts()).toContain("CVV copied. The clipboard clears in 20 s."));
+    expect(await navigator.clipboard.readText()).toBe("123");
+    await user.click(within(card).getByRole("button", { name: "Copy Holder of Visa" }));
+    await waitFor(() => expect(toasts()).toContain("Holder copied."));
+    expect(await navigator.clipboard.readText()).toBe("Jane Doe");
+  });
+
+  it("lists several websites with the main one first", async () => {
+    installMock();
+    const { card } = await openEntry("github.com");
+    const items = within(card).getAllByRole("listitem").filter((li) => li.closest(".url-list"));
+    expect(items.map((li) => li.textContent)).toEqual(["https://github.com/login main", "https://gist.github.com "]);
+  });
+});
+
+describe("editing an entry of format 7", () => {
+  it("changes kind, title, websites and notes with PUT …/content; fields and password stay", async () => {
+    const mock = installMock();
+    const { user, card } = await openEntry("Gym locker");
+    await user.click(within(card).getByRole("button", { name: /Edit/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Edit Gym locker" });
+    await user.selectOptions(within(dialog).getByLabelText("Kind"), "note");
+    expect(within(dialog).getByText(/The fields stay as they are/)).toBeTruthy();
+    await user.clear(within(dialog).getByLabelText("Title"));
+    await user.type(within(dialog).getByLabelText("Title"), "Locker 117");
+    await user.type(within(dialog).getByLabelText("Main website"), "https://gym.example");
+    await user.click(within(dialog).getByRole("button", { name: "Add website" }));
+    await user.type(within(dialog).getByLabelText("Website 2"), "https://booking.example");
+    await user.click(within(dialog).getByRole("button", { name: "Make website 2 the main website" }));
+    expect(document.activeElement).toBe(within(dialog).getByLabelText("Main website"));
+    await user.type(within(dialog).getByLabelText(/^Notes/), "Second floor");
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    const [call] = mock.callsTo("PUT", `/api/entries/${mock.server.dir.current.idOf("Locker 117")}/content`);
+    expect(JSON.parse(text(call!.body))).toEqual({
+      kind: "note",
+      title: "Locker 117",
+      username: "",
+      urls: ["https://booking.example", "https://gym.example"],
+      notes: "Second floor",
+      tags: [],
+      favorite: false,
+      expires: "2026-01-31",
+      reprompt: null,
+    });
+    expect(within(card.closest("li")!).getByText("Secure note")).toBeTruthy();
+    expect(within(card).getByText("117")).toBeTruthy();
+  });
+});
+
+describe("fields", () => {
+  it("adds, changes, reorders and removes fields; a hidden value goes in the frame", async () => {
+    const mock = installMock();
+    const { user, card } = await openEntry("Wi-Fi guest network");
+    const id = mock.server.dir.current.idOf("Wi-Fi guest network");
+    await user.click(within(card).getByRole("button", { name: /Fields/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Fields of Wi-Fi guest network" });
+    expect(within(dialog).getByText("No fields yet.")).toBeTruthy();
+
+    // a text field
+    await user.click(within(dialog).getByRole("button", { name: "Add field" }));
+    await user.type(within(dialog).getByLabelText(/^Label/), "Network");
+    await user.type(within(dialog).getByLabelText(/^Value/), "guest");
+    await user.click(within(dialog).getByRole("button", { name: "Add field" }));
+    await within(dialog).findByRole("button", { name: "Move Network up" });
+
+    // a hidden field
+    await user.click(within(dialog).getByRole("button", { name: "Add field" }));
+    await user.selectOptions(within(dialog).getByLabelText("Kind of field"), "hidden");
+    await user.type(within(dialog).getByLabelText(/^Label/), "Password");
+    await user.click(within(dialog).getByRole("button", { name: "Add field" }));
+    expect(within(dialog).getByText("Enter the hidden value.")).toBeTruthy();
+    await user.type(within(dialog).getByLabelText("Hidden value"), "letmein-2026");
+    await user.click(within(dialog).getByRole("button", { name: "Add field" }));
+    await within(dialog).findByRole("button", { name: "Move Password up" });
+    const added = mock.callsTo("POST", `/api/entries/${id}/fields`);
+    expect(added).toHaveLength(2);
+    const [spec, secret] = parseSecretFrame(added[1]!.body, 2).map(text);
+    expect(JSON.parse(spec!)).toEqual({ kind: "hidden", label: "Password", role: "", value: null });
+    expect(secret).toBe("letmein-2026");
+
+    // reorder: the hidden field first; focus stays on its button
+    await user.click(within(dialog).getByRole("button", { name: "Move Password up" }));
+    await waitFor(() => expect(mock.callsTo("PUT", `/api/entries/${id}/fields`)).toHaveLength(1));
+    await waitFor(() => expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "Move Password up" })));
+    expect([...dialog.querySelectorAll(".field-list-name strong")].map((s) => s.textContent)).toEqual(["Password", "Network"]);
+
+    // change the label of the hidden field, keeping its value (empty secret)
+    await user.click(within(dialog).getByRole("button", { name: "Change Password" }));
+    expect(within(dialog).getByText("Leave it empty to keep the current value.")).toBeTruthy();
+    await user.clear(within(dialog).getByLabelText(/^Label/));
+    await user.type(within(dialog).getByLabelText(/^Label/), "Wi-Fi password");
+    await user.click(within(dialog).getByRole("button", { name: "Save field" }));
+    await within(dialog).findByRole("button", { name: "Change Wi-Fi password" });
+    const [changed] = mock.calls.filter((c) => c.method === "PUT" && /\/fields\/[^/]+$/.test(c.url));
+    expect(text(parseSecretFrame(changed!.body, 2)[1]!)).toBe("");
+
+    // remove the text field after a confirmation
+    await user.click(within(dialog).getByRole("button", { name: "Remove Network" }));
+    expect(within(dialog).getByText(/This cannot be undone/)).toBeTruthy();
+    await user.click(within(dialog).getByRole("button", { name: "Remove field" }));
+    await waitFor(() => expect(within(dialog).queryByRole("button", { name: "Remove Network" })).toBeNull());
+    await user.click(within(dialog).getByRole("button", { name: "Done" }));
+
+    // the card shows the hidden field, masked
+    expect(within(card).getByLabelText("Wi-Fi password, hidden")).toBeTruthy();
+    expect(within(card).queryByText("guest", { selector: ".detail-value" })).toBeNull();
+  });
+
+  it("refuses an invalid date inline", async () => {
+    installMock();
+    const { user, card } = await openEntry("Gym locker");
+    await user.click(within(card).getByRole("button", { name: /Fields/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Fields of Gym locker" });
+    await user.click(within(dialog).getByRole("button", { name: "Add field" }));
+    await user.selectOptions(within(dialog).getByLabelText("Kind of field"), "date");
+    await user.type(within(dialog).getByLabelText(/^Date/), "someday");
+    await user.click(within(dialog).getByRole("button", { name: "Add field" }));
+    expect(within(dialog).getByText("Enter the date as YYYY-MM-DD, YYYY-MM or MM/YY.")).toBeTruthy();
+  });
+});

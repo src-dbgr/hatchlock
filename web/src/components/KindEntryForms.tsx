@@ -1,8 +1,9 @@
 import { createRef, useEffect, useId, useMemo, useRef, useState, type FormEvent, type RefObject } from "react";
 import { api } from "../api/client";
-import type { EntryDetails, FieldSpec, NewKindEntry } from "../api/types";
-import { BUILT_IN, kindLabel, LIMITS, parseDateInput, type FreeKind } from "../lib/entryModel";
+import type { Entry, EntryContent, EntryDetails, FieldSpec, NewKindEntry } from "../api/types";
+import { BUILT_IN, detailsOf, isKnownKind, KINDS, kindLabel, LIMITS, parseDateInput, type FreeKind } from "../lib/entryModel";
 import { safeHttpUrl } from "../lib/format";
+import { Dialog } from "./Dialog";
 import { FormActions, SubmitProblem, useSubmit, type FormState } from "./EntryDialogs";
 import { TextField } from "./Field";
 import { ArrowUpIcon, CloseIcon, PlusIcon } from "./Icons";
@@ -92,6 +93,81 @@ export const cleanUrls = (urls: string[]): string[] => urls.map((u) => u.trim())
 export function dateProblem(label: string, typed: string): string | null {
   if (typed.trim() === "") return null;
   return parseDateInput(typed) === null ? `${label}: enter a date as YYYY-MM-DD, YYYY-MM or MM/YY.` : null;
+}
+
+/**
+ * Edits what an entry of format 7 holds besides its fields and password (PUT /api/entries/{id}/content):
+ * kind (among note, card, identity and other), title, username (logins), websites and notes.
+ */
+export function EditContentDialog({ entry, onClose, onSaved }: { entry: Entry; onClose: () => void; onSaved: (d: EntryDetails) => void }) {
+  const d = detailsOf(entry);
+  const isLogin = d.kind === "login";
+  const initial = { kind: d.kind, title: d.title, username: d.username, urls: d.urls.length === 0 ? [""] : d.urls, notes: d.notes };
+  const [form, setForm] = useState(initial);
+  const [touched, setTouched] = useState(false);
+  const kindId = useId();
+  const set = <K extends keyof typeof initial>(key: K) => (value: (typeof initial)[K]) => setForm((f) => ({ ...f, [key]: value }));
+  const content = (): EntryContent => ({
+    kind: form.kind,
+    title: form.title.trim(),
+    username: isLogin ? form.username.trim() : "",
+    urls: cleanUrls(form.urls),
+    notes: form.notes,
+    tags: d.tags,
+    favorite: d.favorite,
+    expires: d.expires,
+    reprompt: null,
+  });
+  const { busy, error, setError, refused, submit } = useSubmit(() => api.editContent(entry.id, content()), onSaved);
+  const dirty = JSON.stringify(form) !== JSON.stringify(initial);
+
+  const onSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    setTouched(true);
+    if (form.title.trim() === "") return setError(isLogin ? "Enter a site name." : "Enter a title.");
+    void submit();
+  };
+  const copies = (): CopyField[] =>
+    [
+      { label: isLogin ? "Site" : "Title", value: () => form.title },
+      { label: "Username", value: () => form.username },
+      { label: "Websites", value: () => cleanUrls(form.urls).join("\n") },
+      { label: "Notes", value: () => form.notes },
+    ].filter((c) => c.value() !== "");
+
+  return (
+    <Dialog title={`Edit ${entry.site}`} onClose={onClose} busy={busy} dirty={dirty} description={isLogin ? "Changing these details does not change the password." : "Fields are changed with Fields."}>
+      <form onSubmit={onSubmit} noValidate className="form">
+        {isLogin || !isKnownKind(d.kind) ? null : (
+          <div className="field">
+            <label htmlFor={kindId}>Kind</label>
+            <select id={kindId} className="input" value={form.kind} disabled={busy} onChange={(e) => set("kind")(e.target.value)}>
+              {KINDS.filter((k) => k.id !== "login").map((k) => (
+                <option key={k.id} value={k.id}>
+                  {k.label}
+                </option>
+              ))}
+            </select>
+            {form.kind !== d.kind ? <p className="field-hint">The fields stay as they are; built-in fields of the old kind show as your own fields.</p> : null}
+          </div>
+        )}
+        <TextField
+          label={isLogin ? "Site" : "Title"}
+          value={form.title}
+          onChange={set("title")}
+          maxLength={LIMITS.title}
+          required
+          autoFocus
+          invalid={touched && form.title.trim() === ""}
+        />
+        {isLogin ? <TextField label="Username" value={form.username} onChange={set("username")} maxLength={200} /> : null}
+        <WebsitesInput value={form.urls} onChange={set("urls")} disabled={busy} />
+        <TextField label="Notes" value={form.notes} onChange={set("notes")} maxLength={LIMITS.notes} multiline counter />
+        <SubmitProblem error={error} refused={refused} copies={copies} />
+        <FormActions busy={busy} label="Save" busyLabel="Saving…" onCancel={onClose} />
+      </form>
+    </Dialog>
+  );
 }
 
 const DESCRIPTIONS: Record<FreeKind, string> = {

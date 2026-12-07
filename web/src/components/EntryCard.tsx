@@ -3,7 +3,8 @@ import { api } from "../api/client";
 import type { Entry } from "../api/types";
 import { useApp } from "../context";
 import { entryPolicySummary, formatDate, KIND_INFO, KIND_TOOLTIP, safeHttpUrl } from "../lib/format";
-import { cardHint, detailsOf, kindLabel } from "../lib/entryModel";
+import type { EntryField } from "../api/types";
+import { cardHint, detailsOf, fieldLabel, formatDateValue, kindLabel } from "../lib/entryModel";
 import { useReveal } from "../lib/useReveal";
 import { KindIcon } from "./KindIcon";
 import { useReadOnlyControl, writeTitle } from "./ReadOnly";
@@ -16,12 +17,13 @@ import {
   EyeOffIcon,
   HistoryIcon,
   KeyIcon,
+  ListIcon,
   RotateIcon,
   TrashIcon,
   UserIcon,
 } from "./Icons";
 
-export type EntryAction = "edit" | "rotate" | "changePassword" | "delete";
+export type EntryAction = "edit" | "fields" | "rotate" | "changePassword" | "delete";
 
 interface EntryCardProps {
   entry: Entry;
@@ -32,6 +34,8 @@ interface EntryCardProps {
 
 /** "current" or "h0", "h1", … for previous passwords. */
 type PasswordKey = string;
+/** A password key, or "f:<field id>" for a hidden value. */
+type SecretKey = string;
 
 const keyFor = (history?: number): PasswordKey => (history === undefined ? "current" : `h${history}`);
 
@@ -55,26 +59,25 @@ export function EntryCard({ entry, expanded, onToggle, onAction }: EntryCardProp
   // A rotation or password change replaces the current password and shifts the history
   // (h0 becomes h1, …): a value shown before belongs to the old state. Hide it, and
   // ignore a reveal that was requested before the change but answers after it.
-  const version = `${entry.updated}|${entry.kind}|${entry.token ?? ""}|${entry.historyCount}`;
+  // The same for a changed field (rev): its hidden value may be another one now.
+  const version = `${entry.updated}|${entry.kind}|${entry.token ?? ""}|${entry.historyCount}|${details.rev}`;
   const versionRef = useRef(version);
   versionRef.current = version;
   useEffect(() => hide(), [version, hide]);
 
-  const copyPassword = async (history?: number) => {
-    const key = keyFor(history);
+  /** A password ("current", "h0", …) or a hidden field value ("f:<id>"), fetched on an explicit click only. */
+  const fetchSecret = (key: SecretKey): Promise<string> =>
+    key.startsWith("f:") ? api.fieldValue(entry.id, key.slice(2)) : api.password(entry.id, key === "current" ? undefined : Number(key.slice(1)));
+
+  const copySecret = async (key: SecretKey, what: string) => {
     setPending(key);
-    const password = api.password(entry.id, history);
-    password.catch(() => undefined); // handled below
+    const secret = fetchSecret(key);
+    secret.catch(() => undefined); // handled below
     try {
-      await clipboard.copySecret(password);
-      notify(
-        history === undefined
-          ? "Password copied. The clipboard clears in 20 s."
-          : `Previous password ${history + 1} copied. The clipboard clears in 20 s.`,
-        "success",
-      );
+      await clipboard.copySecret(secret);
+      notify(`${what} copied. The clipboard clears in 20 s.`, "success");
     } catch {
-      const apiError = await password.then(
+      const apiError = await secret.then(
         () => null,
         (e: unknown) => e,
       );
@@ -85,12 +88,13 @@ export function EntryCard({ entry, expanded, onToggle, onAction }: EntryCardProp
     }
   };
 
-  const togglePassword = async (history?: number) => {
-    const key = keyFor(history);
+  const copyPassword = (history?: number) => copySecret(keyFor(history), history === undefined ? "Password" : `Previous password ${history + 1}`);
+
+  const toggleSecret = async (key: SecretKey) => {
     if (revealed?.key === `${version}#${key}`) return hide();
     setPending(key);
     try {
-      const value = await api.password(entry.id, history);
+      const value = await fetchSecret(key);
       if (versionRef.current === version) show(`${version}#${key}`, value);
     } catch (err) {
       handleError(err);
@@ -98,6 +102,8 @@ export function EntryCard({ entry, expanded, onToggle, onAction }: EntryCardProp
       setPending(null);
     }
   };
+
+  const togglePassword = (history?: number) => toggleSecret(keyFor(history));
 
   const copyPlain = async (text: string, what: string) => {
     try {
@@ -234,20 +240,40 @@ export function EntryCard({ entry, expanded, onToggle, onAction }: EntryCardProp
                   </dd>
                 </div>
               ) : null}
-              {entry.url ? (
+              {details.urls.length === 1 ? (
                 <div className="detail">
-                  <dt>URL</dt>
+                  <dt>{isLogin ? "URL" : "Website"}</dt>
                   <dd>
-                    {url ? (
-                      <a className="detail-value link" href={url} target="_blank" rel="noopener noreferrer">
-                        {entry.url} <ExternalIcon className="icon-inline" />
-                      </a>
-                    ) : (
-                      <span className="detail-value">{entry.url}</span>
-                    )}
+                    <WebsiteLink url={details.urls[0]!} className="detail-value" />
+                  </dd>
+                </div>
+              ) : details.urls.length > 1 ? (
+                <div className="detail">
+                  <dt>Websites</dt>
+                  <dd>
+                    <ul className="url-list">
+                      {details.urls.map((u, i) => (
+                        <li key={i}>
+                          <WebsiteLink url={u} />
+                          {i === 0 ? <span className="url-main">main</span> : null}
+                        </li>
+                      ))}
+                    </ul>
                   </dd>
                 </div>
               ) : null}
+              {details.fields.map((f) => (
+                <FieldDetail
+                  key={f.id}
+                  field={f}
+                  title={entry.site}
+                  shown={shown(`f:${f.id}`)}
+                  busy={pending === `f:${f.id}`}
+                  onToggle={() => void toggleSecret(`f:${f.id}`)}
+                  onCopySecret={() => void copySecret(`f:${f.id}`, fieldLabel(f))}
+                  onCopyText={(value) => void copyPlain(value, fieldLabel(f))}
+                />
+              ))}
               {entry.notes ? (
                 <div className="detail">
                   <dt>Notes</dt>
@@ -340,6 +366,11 @@ export function EntryCard({ entry, expanded, onToggle, onAction }: EntryCardProp
                 <button type="button" className="button button-sm" onClick={() => onAction("edit", entry)} disabled={readOnly} {...ro.a11y} title={readOnlyTitle}>
                   <EditIcon /> Edit
                 </button>
+                {entry.details !== null ? (
+                  <button type="button" className="button button-sm" onClick={() => onAction("fields", entry)} disabled={readOnly} {...ro.a11y} title={readOnlyTitle}>
+                    <ListIcon /> Fields
+                  </button>
+                ) : null}
                 {stored && details.hasPassword ? (
                   <button type="button" className="button button-sm" onClick={() => onAction("changePassword", entry)} disabled={readOnly} {...ro.a11y} title={readOnlyTitle}>
                     <KeyIcon /> Change password
@@ -365,6 +396,107 @@ export function EntryCard({ entry, expanded, onToggle, onAction }: EntryCardProp
         ) : null}
       </div>
     </li>
+  );
+}
+
+/** A website: a link for http(s), plain text otherwise. */
+function WebsiteLink({ url, className = "" }: { url: string; className?: string }) {
+  const href = safeHttpUrl(url);
+  return href ? (
+    <a className={`${className} link`.trim()} href={href} target="_blank" rel="noopener noreferrer">
+      {url} <ExternalIcon className="icon-inline" />
+    </a>
+  ) : (
+    <span className={className}>{url}</span>
+  );
+}
+
+/**
+ * One field of an entry. Text and dates are shown and copied as they are; a hidden value only after
+ * an explicit Show (hidden again after 10 s) or Copy (cleared from the clipboard after 20 s).
+ */
+function FieldDetail({
+  field,
+  title,
+  shown,
+  busy,
+  onToggle,
+  onCopySecret,
+  onCopyText,
+}: {
+  field: EntryField;
+  title: string;
+  shown: string | null;
+  busy: boolean;
+  onToggle: () => void;
+  onCopySecret: () => void;
+  onCopyText: (value: string) => void;
+}) {
+  const label = fieldLabel(field);
+  if (!field.known) {
+    return (
+      <div className="detail">
+        <dt>{label}</dt>
+        <dd>
+          <span className="detail-value muted">A field of a newer Hatchlock version; it cannot be shown here.</span>
+        </dd>
+      </div>
+    );
+  }
+  if (field.kind === "hidden") {
+    return (
+      <div className="detail">
+        <dt>{label}</dt>
+        <dd>
+          {shown === null ? (
+            <span className="detail-value masked" aria-label={field.hint ? `${label}, hidden, ending in ${field.hint}` : `${label}, hidden`}>
+              {field.hint ? `•••• ${field.hint}` : "••••••••"}
+            </span>
+          ) : (
+            <span className="detail-value revealed">
+              <code className="password">{shown}</code>
+              <span className="reveal-timer" aria-hidden="true" />
+              <span className="sr-only">Hides again in 10 seconds.</span>
+            </span>
+          )}
+          <div className="detail-actions">
+            <button type="button" className="button button-sm" onClick={onToggle} disabled={busy} aria-pressed={shown !== null} aria-label={`${shown === null ? "Show" : "Hide"} ${label} of ${title}`}>
+              {busy ? <span className="spinner" aria-hidden="true" /> : shown === null ? <EyeIcon /> : <EyeOffIcon />}
+              {shown === null ? "Show" : "Hide"}
+            </button>
+            <button type="button" className="button button-sm" onClick={onCopySecret} disabled={busy} aria-label={`Copy ${label} of ${title}`}>
+              <CopyIcon /> Copy
+            </button>
+          </div>
+        </dd>
+      </div>
+    );
+  }
+  if (field.kind === "totp") {
+    return (
+      <div className="detail">
+        <dt>{label}</dt>
+        <dd>
+          <span className="detail-value masked">••• •••</span>
+        </dd>
+      </div>
+    );
+  }
+  const value = field.value ?? "";
+  return (
+    <div className="detail">
+      <dt>{label}</dt>
+      <dd>
+        <span className="detail-value notes">{field.kind === "date" ? formatDateValue(value) : value}</span>
+        {value !== "" ? (
+          <div className="detail-actions">
+            <button type="button" className="button button-sm" onClick={() => onCopyText(value)} aria-label={`Copy ${label} of ${title}`}>
+              <CopyIcon /> Copy
+            </button>
+          </div>
+        ) : null}
+      </dd>
+    </div>
   );
 }
 
