@@ -351,4 +351,74 @@ class Format7UpdateTest {
             assertEquals(before, passwords(vault));
         }
     }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"crash", "bad entry"})
+    void theRecoverFlowOfAFormat6VaultWhoseUpdateFailsGoesOnInFormat6(String failure) throws Exception {
+        Format6Vaults.Builder content = ordinary();
+        content.state = "{}";
+        if (failure.equals("bad entry")) { // fails at every unlock: recovery must still be possible
+            content.entry(Format6Vaults.json("bad.example", "", "", "", TokenCodec.encode(content.ownToken()), null,
+                    List.of(), Instant.parse("+10000-01-01T00:00:00Z"), CREATED));
+        }
+        String code;
+        try (RecoveryCode recovery = RecoveryCode.generate(RANDOM)) {
+            content.recovery = recovery;
+            code = new String(recovery.text());
+            Format6Vaults.write(file(), kdf, MASTER, content, RANDOM);
+        }
+        Map<String, List<String>> before;
+        try (SqliteVault vault = unlocked(file(), false)) {
+            before = passwords(vault);
+        }
+        String newCode;
+        try (SqliteVault vault = SqliteVault.open(file(), kdf, RANDOM, true)) {
+            vault.beforeMigrationCommitForTest(format -> {
+                throw new VaultStorageException("simulated crash in the transaction to format " + format);
+            });
+            try (RecoveryCodeOffer offer = vault.startRecovery(code.toCharArray());
+                 Secret next = Secret.fromPassphrase("the new master passphrase".toCharArray())) {
+                assertEquals(VaultService.State.RECOVERING, vault.state());
+                assertEquals(6, vault.format(), "the update failed: the flow goes on in format 6");
+                assertTrue(vault.formatUpdate().isEmpty());
+                newCode = new String(offer.text());
+                vault.finishRecovery(next, null, TestVaults.confirm(offer));
+            }
+            assertEquals(VaultService.State.UNLOCKED, vault.state());
+            assertEquals(6, vault.format());
+            assertEquals(ReadOnly.Reason.UPDATE_FAILED, vault.readOnly().orElseThrow().reason());
+            assertEquals(before, passwords(vault));
+            assertThrows(VaultReadOnlyException.class, () -> vault.add(new EntryDraft("x.example", "", "", ""),
+                    PasswordPolicy.DEFAULT));
+        }
+        assertEquals(6, NewerFormats.format(file()));
+        new VaultRepository(file()).requireIntact(6);
+        // a format 6 reader opens it with the new master (non-interactive: no update), never with the old one
+        try (SqliteVault vault = SqliteVault.open(file(), kdf, RANDOM, false)) {
+            try (Secret old = master()) {
+                assertThrows(WrongMasterException.class, () -> vault.unlockVault(old));
+            }
+            try (Secret next = Secret.fromPassphrase("the new master passphrase".toCharArray())) {
+                vault.unlockVault(next);
+            }
+            assertEquals(6, vault.format());
+            assertEquals(before, passwords(vault));
+            assertEquals(List.of(SlotKind.MASTER.code(), SlotKind.RECOVERY.code()),
+                    vault.slotsForTest().stream().map(Slot::kind).sorted().toList());
+        }
+        try (SqliteVault vault = SqliteVault.open(file(), kdf, RANDOM, true)) {
+            assertThrows(WrongRecoveryCodeException.class, () -> vault.startRecovery(code.toCharArray()), "the old code");
+        }
+        // the next interactive unlock tries the update again
+        try (SqliteVault vault = SqliteVault.open(file(), kdf, RANDOM, true);
+             Secret next = Secret.fromPassphrase("the new master passphrase".toCharArray())) {
+            vault.unlockVault(next);
+            assertEquals(failure.equals("crash") ? 7 : 6, vault.format());
+            assertEquals(before, passwords(vault));
+        }
+        try (SqliteVault vault = SqliteVault.open(file(), kdf, RANDOM, true);
+             RecoveryCodeOffer offer = vault.startRecovery(newCode.toCharArray())) { // the new code opens it
+            assertEquals(VaultService.State.RECOVERING, vault.state());
+        }
+    }
 }

@@ -95,6 +95,11 @@ import static java.nio.charset.StandardCharsets.US_ASCII;
  * get a <em>new random</em> DK on that migration, and version 4 is re-keyed once, so that no
  * plain-text salt leads to a key that verifies a record (DESIGN.md 9.9).
  * <p>
+ * <b>Recovery of a format 6 vault.</b> The recover flow updates a format 6 vault first, as an unlock
+ * does. If that update fails, the flow still goes on and writes the new master and recovery slots in
+ * format 6, the one exception to "format 6 is never written" (losing access is worse); the vault then
+ * opens read-only in format 6 and the next interactive unlock tries the update again.
+ * <p>
  * <b>Rollback and deletion.</b> Every write replaces the changed records and the
  * {@link Manifest} in one SQLite transaction and increments the generation. The manifest
  * covers every record of the file: slots (id, kind, parameters, wrap, meta), state, keyring,
@@ -183,6 +188,11 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     private Path backupFolderOverride;
     /** the recover flow: the data key was opened with the recovery code; only finishRecovery and lock are possible */
     private boolean recovering;
+    /**
+     * the recover flow of a format 6 vault whose update to 7 failed: why (the vault is read-only in format 6
+     * once the flow is finished); null otherwise
+     */
+    private ReadOnly recoveryUpdateFailure;
     /** when the keys were installed by the last unlock (or creation); null while locked */
     private Instant unlockedAt;
     /**
@@ -1153,6 +1163,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         unlockReadOnly = null;
         formatUpdate = null;
         recovering = false; // an unfinished recover flow is abandoned: nothing was written
+        recoveryUpdateFailure = null;
         unlockedAt = null;
         discardPendingCode();
     }
@@ -2050,6 +2061,16 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 this.metadata = snapshot.metadata();
                 done = true; // updateFrom6 owns the keys from here on
                 updateFrom6(dk, rk, loaded, snapshot.manifest(), VaultRepository.FORMAT_6, null);
+                if (stored.version() == VaultRepository.FORMAT_6 && unlockReadOnly != null
+                        && unlockReadOnly.reason() == ReadOnly.Reason.UPDATE_FAILED) {
+                    // The update failed (it can fail again and again): recovery must stay possible, so the flow
+                    // goes on in format 6 and writes its slots in format 6 (finishRecovery); the next unlock tries
+                    // the update again. Blocked updates (a copy, a read-only medium, a newer slot, not interactive)
+                    // were refused above: such a vault is not written at all.
+                    recoveryUpdateFailure = unlockReadOnly;
+                    unlockReadOnly = null;
+                    manifestRecord = snapshot.manifest(); // the format 6 record the write expects
+                }
             }
             recovering = true;
             if (unlockReadOnly != null) {
@@ -2077,21 +2098,77 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         try (Secret kek = kdf.deriveKey(newMaster, salt, parameters)) {
             Slot master = newMasterSlot(kek, salt, parameters, newKeyFile, dataKey, recordKey);
             Slot recovery = newRecoverySlot(code, parameters, pendingSequence, dataKey, recordKey);
-            Change change = new Change();
+            List<Slot> replaced = new ArrayList<>();
             for (Slot slot : slots) {
                 if (slot.kind() == SlotKind.MASTER.code() || slot.kind() == SlotKind.RECOVERY.code()) {
-                    change.removeSlot(slot);
+                    replaced.add(slot);
                 }
             }
-            change.addSlot(master, new SlotMeta("", Instant.now(), null));
-            change.addSlot(recovery, new SlotMeta("", Instant.now(), null));
-            if (state.recoveryCodeRequiredSince().isPresent()) {
-                change.setState(state.recoveryCodeCommitted());
+            VaultState next = state.recoveryCodeRequiredSince().isPresent() ? state.recoveryCodeCommitted() : null;
+            if (recoveryUpdateFailure != null) {
+                commitRecoveryFormat6(replaced, List.of(master, recovery), next);
+            } else {
+                Change change = new Change();
+                replaced.forEach(change::removeSlot);
+                change.addSlot(master, new SlotMeta("", Instant.now(), null));
+                change.addSlot(recovery, new SlotMeta("", Instant.now(), null));
+                if (next != null) {
+                    change.setState(next);
+                }
+                change.commit(); // one transaction; on failure nothing changed and the flow can be retried or abandoned
             }
-            change.commit(); // one transaction; on failure nothing changed and the flow can be retried or abandoned
         }
         recovering = false;
+        if (recoveryUpdateFailure != null) {
+            unlockReadOnly = recoveryUpdateFailure; // format 6: read-only until an unlock updates it
+            recoveryUpdateFailure = null;
+        }
         discardPendingCode();
+    }
+
+    /**
+     * The end of the recover flow of a format 6 vault whose update to format 7 failed: the new master
+     * and recovery slots (and the state, if the recovery code was due) and the format 6 manifest
+     * (generation + 1) in one transaction, as Hatchlock 2.0 wrote them (docs/vault-format-6.md, 14).
+     * This is the one exception to "format 6 is never written": a user who lost the master must never
+     * be locked out because the update keeps failing. The next interactive unlock tries the update again.
+     */
+    private void commitRecoveryFormat6(List<Slot> removed, List<Slot> added, VaultState nextState) {
+        List<Slot> nextSlots = new ArrayList<>(slots);
+        nextSlots.removeAll(removed);
+        nextSlots.addAll(added);
+        SlotPolicy.check(nextSlots, (nextState != null ? nextState : state).recoveryCodeRequiredSince().isPresent());
+        Manifest next = manifest;
+        for (Slot slot : removed) {
+            next = next.withoutSlot(slot.idHex());
+        }
+        for (Slot slot : added) {
+            next = next.withSlot(slot);
+        }
+        byte[] stateRecordNext = null;
+        if (nextState != null) {
+            stateRecordNext = RecordCipher.seal(recordKey, VaultState.AAD, nextState.encode(), random);
+            next = next.withState(stateRecordNext);
+        }
+        Manifest committed = next.next();
+        byte[] sealedManifest = sealManifest(recordKey, committed);
+        repository.recoverFormat6(manifestRecord, removed.stream().map(Slot::id).toList(), added, stateRecordNext,
+                sealedManifest);
+        // committed: the memory state follows
+        removed.forEach(slot -> slotMetas.remove(slot.idHex()));
+        for (Slot slot : added) {
+            slotMetas.put(slot.idHex(), new SlotMeta("", Instant.now(), null));
+        }
+        slots.clear();
+        slots.addAll(nextSlots);
+        stored = stored.withSlots(List.copyOf(nextSlots));
+        metadata = stored;
+        if (nextState != null) {
+            state = nextState;
+            stateRecord = stateRecordNext;
+        }
+        manifest = committed;
+        manifestRecord = sealedManifest;
     }
 
     @Override

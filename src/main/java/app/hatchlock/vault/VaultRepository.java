@@ -59,7 +59,8 @@ import java.util.function.Function;
  * data key may have been derived from the old master (see DESIGN.md, section 9.9); it is
  * re-keyed to 5 by {@link #migrate} on the next unlock. Version 5 becomes 6 through
  * {@link #migrateToSlots}, and 6 becomes 7 through {@link #updateTo7}. Only format 7 is written otherwise
- * ({@link #create}, {@link #apply}). Format 7 is read with {@link #loadSnapshot7}: the bounds of every
+ * ({@link #create}, {@link #apply}), with one exception: the end of the recover flow of a format 6 vault
+ * whose update keeps failing ({@link #recoverFormat6}), so that recovery never becomes impossible. Format 7 is read with {@link #loadSnapshot7}: the bounds of every
  * row are checked in SQL before any record is read (docs/vault-format-7.md, 18.2 step 0), and every
  * write transaction begins with {@code BEGIN IMMEDIATE} and compares the manifest record with the
  * one the writer last verified or wrote (section 19).
@@ -1046,6 +1047,55 @@ final class VaultRepository {
             }
         } catch (SQLException e) {
             throw new VaultStorageException("Cannot update the vault " + file + " to format " + SCHEMA_VERSION, e);
+        }
+    }
+
+    /**
+     * The end of the recover flow of a format 6 vault whose update to format 7 failed, in format 6
+     * (docs/vault-format-6.md, section 14): the old master and recovery slots deleted, the new ones
+     * inserted, the state record (if not null) and the manifest record written, in one transaction that
+     * begins with {@code BEGIN IMMEDIATE} and is aborted unless the file still has the format 6 schema and
+     * the manifest record the caller verified. The only write of format 6: recovery must never become
+     * impossible because the update keeps failing.
+     */
+    void recoverFormat6(byte[] expectedManifest, List<byte[]> deletedSlots, List<Slot> insertedSlots, byte[] state,
+                        byte[] manifest) {
+        requireWritable();
+        try (Connection connection = connectForWrite()) {
+            connection.setAutoCommit(false); // BEGIN IMMEDIATE
+            try {
+                if (schemaVersion(connection) != FORMAT_6) {
+                    throw new VaultStorageException("The vault " + file + " changed during the recovery");
+                }
+                requireVaultSchema(connection, FORMAT_6);
+                requireManifest(connection, expectedManifest, "The vault " + file + " was changed by another program"
+                        + " during the recovery; nothing was written. Start the recovery again.");
+                try (PreparedStatement delete = connection.prepareStatement("DELETE FROM slots WHERE id = ?")) {
+                    for (byte[] id : deletedSlots) {
+                        delete.setBytes(1, id);
+                        expectOneRow(delete.executeUpdate());
+                    }
+                }
+                insertSlots(connection, insertedSlots);
+                if (state != null) {
+                    try (PreparedStatement update = connection.prepareStatement(
+                            "UPDATE vault SET state_record = ? WHERE id = 1")) {
+                        update.setBytes(1, state);
+                        expectOneRow(update.executeUpdate());
+                    }
+                }
+                try (PreparedStatement update = connection.prepareStatement(
+                        "UPDATE vault SET manifest_record = ? WHERE id = 1")) {
+                    update.setBytes(1, manifest);
+                    expectOneRow(update.executeUpdate());
+                }
+                connection.commit();
+            } catch (SQLException | RuntimeException | Error e) {
+                connection.rollback();
+                throw e;
+            }
+        } catch (SQLException e) {
+            throw new VaultStorageException("Cannot write to the vault " + file, e);
         }
     }
 

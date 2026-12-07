@@ -159,7 +159,8 @@ public interface VaultService {
      * opens the recovery slot, the vault is verified as on an unlock and enters {@link State#RECOVERING},
      * in which nothing but {@link #finishRecovery} and {@link #lockVault} is possible. Answers the new
      * recovery code that will replace this one. Nothing is written: abandoning the flow leaves the vault
-     * and its recovery code as they were.
+     * and its recovery code as they were. (A vault of an older format is first updated, as by an unlock;
+     * if that update fails, the flow goes on in the older format, so that recovery stays possible.)
      *
      * @param code the code as typed; not modified (the caller wipes it)
      * @throws InvalidRecoveryCodeException if it is not a well-formed code (checked before any key derivation)
