@@ -51,8 +51,8 @@ A vault is a SQLite 3 database file (https://sqlite.org/fileformat.html).
   format therefore never use WAL.)
 * Writers use `PRAGMA secure_delete = ON` (freed pages are overwritten with zeros) and keep
   the file readable by the owner only (mode `600` where the system has it).
-* The schema contains exactly these four tables and their automatic primary-key index
-  (`sqlite_autoindex_slots_1`); no other table, index, view or trigger (the statistics tables `sqlite_stat1` and `sqlite_stat4` that `ANALYZE` adds are allowed: data only). A reader runs with
+* The schema contains exactly these four tables and their automatic primary-key indexes
+  (`sqlite_autoindex_slots_1`, `sqlite_autoindex_entries_1`, `sqlite_autoindex_secrets_1`); no other table, index, view or trigger (the statistics tables `sqlite_stat1` and `sqlite_stat4` that `ANALYZE` adds are allowed: data only). A reader runs with
   `PRAGMA trusted_schema = OFF` and does not depend on the text of the schema, only on the
   table and column names below (a vault updated from format 5 and a new vault have different
   `CREATE` texts). A reader checks `sqlite_master` on every unlock, in the same read
