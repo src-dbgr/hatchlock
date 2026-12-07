@@ -111,6 +111,7 @@ export function EditContentDialog({ entry, onClose, onSaved }: { entry: Entry; o
     urls: d.urls.length === 0 ? [""] : d.urls,
     notes: d.notes,
     tags: d.tags.join(", "),
+    expires: d.expires ?? "",
     favorite: d.favorite,
     reprompt: d.reprompt,
   };
@@ -126,7 +127,7 @@ export function EditContentDialog({ entry, onClose, onSaved }: { entry: Entry; o
     notes: form.notes,
     tags: parseTags(form.tags).tags,
     favorite: form.favorite,
-    expires: d.expires,
+    expires: form.expires.trim() === "" ? null : parseDateInput(form.expires),
     // only a change is sent: clearing the flag asks for the master passphrase (re-prompt)
     reprompt: form.reprompt === d.reprompt ? null : form.reprompt,
   });
@@ -139,6 +140,8 @@ export function EditContentDialog({ entry, onClose, onSaved }: { entry: Entry; o
     if (form.title.trim() === "") return setError(isLogin ? "Enter a site name." : "Enter a title.");
     const tagProblem = parseTags(form.tags).problem;
     if (tagProblem) return setError(tagProblem);
+    const expiresProblem = dateProblem("Expires", form.expires);
+    if (expiresProblem) return setError(expiresProblem);
     void submit();
   };
   const copies = (): CopyField[] =>
@@ -179,6 +182,7 @@ export function EditContentDialog({ entry, onClose, onSaved }: { entry: Entry; o
         <WebsitesInput value={form.urls} onChange={set("urls")} disabled={busy} />
         <TextField label="Notes" value={form.notes} onChange={set("notes")} maxLength={LIMITS.notes} multiline counter />
         <TagsInput value={form.tags} onChange={set("tags")} />
+        <ExpiresInput value={form.expires} onChange={set("expires")} />
         <FavoriteCheckbox checked={form.favorite} onChange={set("favorite")} disabled={busy} />
         <RepromptCheckbox checked={form.reprompt} onChange={set("reprompt")} disabled={busy} clearing={d.reprompt && !form.reprompt} />
         <SubmitProblem error={error} refused={refused} copies={copies} />
@@ -199,6 +203,27 @@ export function TagsInput({ value, onChange }: { value: string; onChange: (v: st
       placeholder="work, bank"
       hint="Separate tags with commas. Filter the list by a tag instead of using folders."
     />
+  );
+}
+
+/** The expiry date of the entry (a card, a passport, a contract); empty: none. */
+export function ExpiresInput({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  return (
+    <div className="expires-input">
+      <TextField
+        label="Expires"
+        value={value}
+        onChange={onChange}
+        maxLength={10}
+        placeholder="YYYY-MM-DD"
+        hint="YYYY-MM-DD, YYYY-MM or MM/YY. The list marks it 30 days before. Leave it empty for none."
+      />
+      {value !== "" ? (
+        <button type="button" className="button button-sm" onClick={() => onChange("")}>
+          Clear expiry date
+        </button>
+      ) : null}
+    </div>
   );
 }
 
@@ -263,6 +288,7 @@ export function NewKindEntryForm({
   const [hiddenFilled, setHiddenFilled] = useState(false);
   const [reprompt, setReprompt] = useState(false);
   const [tags, setTags] = useState("");
+  const [expires, setExpires] = useState("");
   const [favorite, setFavorite] = useState(false);
   const [touched, setTouched] = useState(false);
   const hiddenRefs = useMemo(
@@ -285,7 +311,7 @@ export function NewKindEntryForm({
         fields.push({ spec, secret: null });
       }
     }
-    return { kind, title: title.trim(), urls: cleanUrls(urls), notes, tags: parseTags(tags).tags, favorite, expires: null, reprompt, fields };
+    return { kind, title: title.trim(), urls: cleanUrls(urls), notes, tags: parseTags(tags).tags, favorite, expires: expires.trim() === "" ? null : parseDateInput(expires), reprompt, fields };
   };
 
   const { busy, error, setError, refused, submit } = useSubmit(
@@ -296,7 +322,7 @@ export function NewKindEntryForm({
     },
   );
 
-  const dirty = title !== "" || cleanUrls(urls).length > 0 || notes !== "" || Object.values(values).some((v) => v !== "") || hiddenFilled || reprompt || tags !== "" || favorite;
+  const dirty = title !== "" || cleanUrls(urls).length > 0 || notes !== "" || Object.values(values).some((v) => v !== "") || hiddenFilled || reprompt || tags !== "" || favorite || expires !== "";
   const description = DESCRIPTIONS[kind];
   useEffect(() => onState({ busy, dirty, description }), [busy, dirty, description, onState]);
 
@@ -306,6 +332,8 @@ export function NewKindEntryForm({
     if (title.trim() === "") return setError("Enter a title.");
     const tagProblem = parseTags(tags).problem;
     if (tagProblem) return setError(tagProblem);
+    const expiresProblem = dateProblem("Expires", expires);
+    if (expiresProblem) return setError(expiresProblem);
     for (const f of builtIns) {
       if (f.kind !== "date") continue;
       const problem = dateProblem(f.label, values[f.role] ?? "");
@@ -350,6 +378,7 @@ export function NewKindEntryForm({
       <WebsitesInput value={urls} onChange={setUrls} disabled={busy} />
       <TextField label="Notes" value={notes} onChange={setNotes} maxLength={LIMITS.notes} multiline counter />
       <TagsInput value={tags} onChange={setTags} />
+      <ExpiresInput value={expires} onChange={setExpires} />
       <FavoriteCheckbox checked={favorite} onChange={setFavorite} disabled={busy} />
       <RepromptCheckbox checked={reprompt} onChange={setReprompt} disabled={busy} />
       <SubmitProblem error={error} refused={refused} copies={copies} />

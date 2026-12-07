@@ -4,7 +4,7 @@ import type { Entry } from "../api/types";
 import { useApp } from "../context";
 import { entryPolicySummary, formatDate, KIND_INFO, KIND_TOOLTIP, safeHttpUrl } from "../lib/format";
 import type { EntryField } from "../api/types";
-import { cardHint, detailsOf, fieldLabel, formatDateValue, kindLabel } from "../lib/entryModel";
+import { cardHint, detailsOf, expiryState, fieldLabel, formatDateValue, kindLabel } from "../lib/entryModel";
 import { useReveal } from "../lib/useReveal";
 import { Attachments } from "./Attachments";
 import { KindIcon } from "./KindIcon";
@@ -13,6 +13,7 @@ import { useReprompt } from "./Reprompt";
 import { useReadOnlyControl, writeTitle } from "./ReadOnly";
 import {
   ChevronIcon,
+  ClockIcon,
   CopyIcon,
   EditIcon,
   ExternalIcon,
@@ -64,6 +65,8 @@ export function EntryCard({ entry, expanded, onToggle, onAction, onToggleFavorit
   const details = detailsOf(entry);
   const isLogin = details.kind === "login";
   const hint = cardHint(details);
+  const expiry = expiryState(details.expires);
+  const expiryText = expiry === "expired" ? "Expired" : expiry === "soon" ? "Expires soon" : null;
   const summary = entryPolicySummary(entry);
   const maskLength = entry.policy?.length ?? 12;
 
@@ -165,6 +168,11 @@ export function EntryCard({ entry, expanded, onToggle, onAction, onToggleFavorit
             {hint !== null ? (
               <span className="card-hint" aria-label={`Card number ending in ${hint}`}>
                 •••• {hint}
+              </span>
+            ) : null}
+            {expiryText !== null && details.expires !== null ? (
+              <span className={`expiry-badge expiry-${expiry}`} title={`Expires ${formatDateValue(details.expires)}`}>
+                <ClockIcon className="icon-inline" /> {expiryText}
               </span>
             ) : null}
             {details.hasPassword ? (
@@ -305,6 +313,17 @@ export function EntryCard({ entry, expanded, onToggle, onAction, onToggleFavorit
                   onCopyText={(value) => void copyPlain(value, fieldLabel(f))}
                 />
               ))}
+              {details.expires !== null ? (
+                <div className="detail">
+                  <dt>Expires</dt>
+                  <dd>
+                    <span className="detail-value">
+                      {formatDateValue(details.expires)}
+                      {expiryText !== null ? <span className={`expiry-badge expiry-${expiry}`}>{expiryText}</span> : null}
+                    </span>
+                  </dd>
+                </div>
+              ) : null}
               {details.tags.length > 0 ? (
                 <div className="detail">
                   <dt>Tags</dt>

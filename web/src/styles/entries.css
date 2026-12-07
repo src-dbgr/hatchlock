@@ -283,3 +283,39 @@ span.tag {
   color: var(--warning);
   fill: currentColor;
 }
+
+/* Expiry */
+.expiry-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 650;
+  line-height: 19.5px;
+}
+
+.detail-value .expiry-badge {
+  margin-left: 8px;
+}
+
+.expiry-soon {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+.expiry-expired {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.expires-input {
+  display: grid;
+  justify-items: start;
+  gap: 4px;
+}
+
+.expires-input .field {
+  width: 100%;
+}

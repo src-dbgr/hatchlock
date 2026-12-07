@@ -42,6 +42,7 @@ describe("tags", () => {
     expect(within(nav).getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual([
       "All entries, 11",
       "Favourites, 1",
+      "Expired or expiring within 30 days, 2",
       "Tag dev, 1",
       "Tag finance, 2",
       "Tag personal, 1",

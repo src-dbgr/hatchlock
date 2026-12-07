@@ -11,7 +11,7 @@ import { ExportDialog } from "../components/ExportDialog";
 import { FieldsDialog } from "../components/FieldsDialog";
 import { EditContentDialog } from "../components/KindEntryForms";
 import { withDetails } from "../lib/entryModel";
-import { ImportIcon, KeyIcon, LockIcon, PlusIcon, PowerIcon, SearchIcon, ShieldIcon, StarIcon, TagIcon, TrashIcon } from "../components/Icons";
+import { ClockIcon, ImportIcon, KeyIcon, LockIcon, PlusIcon, PowerIcon, SearchIcon, ShieldIcon, StarIcon, TagIcon, TrashIcon } from "../components/Icons";
 import { TrashView } from "../components/TrashView";
 import { RepromptProvider } from "../components/Reprompt";
 import { MenuButton } from "../components/MenuButton";
@@ -21,7 +21,7 @@ import { VaultSwitcher } from "../components/VaultSwitcher";
 import { useApp } from "../context";
 import { formatDuration } from "../lib/format";
 import { compareEntries, filterEntries } from "../lib/search";
-import { allTags, compareFavoritesFirst, contentOf, hasTag, isFavorite } from "../lib/entryModel";
+import { allTags, compareExpiry, compareFavoritesFirst, contentOf, expiryState, hasTag, isFavorite } from "../lib/entryModel";
 import { useIdleTimeout } from "../lib/useIdleTimeout";
 import { useKeepAlive } from "../lib/useKeepAlive";
 
@@ -105,14 +105,17 @@ export function Vault({ notice = null }: { notice?: ReactNode }) {
   const [filter, setFilter] = useState<Filter>({ kind: "all" });
   const tags = useMemo(() => allTags(entries ?? []), [entries]);
   const favoriteCount = useMemo(() => (entries ?? []).filter(isFavorite).length, [entries]);
+  const expiringCount = useMemo(() => (entries ?? []).filter(isExpiring).length, [entries]);
   const activeFilter: Filter =
-    (filter.kind === "tag" && !tags.some((t) => t.tag.toLowerCase() === filter.tag.toLowerCase())) || (filter.kind === "favorites" && favoriteCount === 0)
+    (filter.kind === "tag" && !tags.some((t) => t.tag.toLowerCase() === filter.tag.toLowerCase())) || (filter.kind === "favorites" && favoriteCount === 0) || (filter.kind === "expiring" && expiringCount === 0)
       ? { kind: "all" }
       : filter;
   const filterKey = activeFilter.kind === "tag" ? `tag:${activeFilter.tag}` : activeFilter.kind;
   const visible = useMemo(() => {
     const base = (entries ?? []).filter((e) => matchesFilter(e, activeFilter));
-    return filterEntries(base, query).sort(compareFavoritesFirst);
+    const found = filterEntries(base, query);
+    // expiring: the earliest first; otherwise favourites first
+    return activeFilter.kind === "expiring" ? found.sort((a, b) => compareExpiry(a.details?.expires ?? null, b.details?.expires ?? null)) : found.sort(compareFavoritesFirst);
     // activeFilter is the same while filterKey is
   }, [entries, query, filterKey]);
 
@@ -281,7 +284,7 @@ export function Vault({ notice = null }: { notice?: ReactNode }) {
                   </kbd>
                 </div>
               ) : null}
-              {total > 0 ? <FilterBar filter={activeFilter} total={total} favorites={favoriteCount} tags={tags} onChange={setFilter} /> : null}
+              {total > 0 ? <FilterBar filter={activeFilter} total={total} favorites={favoriteCount} expiring={expiringCount} tags={tags} onChange={setFilter} /> : null}
 
               {entries === null ? (
                 <ul className="entries" aria-label="Loading entries">
@@ -405,7 +408,10 @@ export function Vault({ notice = null }: { notice?: ReactNode }) {
 }
 
 /** What the list shows besides the search: everything, the favourites, or the entries with a tag. */
-type Filter = { kind: "all" } | { kind: "favorites" } | { kind: "tag"; tag: string };
+type Filter = { kind: "all" } | { kind: "favorites" } | { kind: "expiring" } | { kind: "tag"; tag: string };
+
+/** Expired, or expiring within 30 days. */
+const isExpiring = (entry: Entry): boolean => expiryState(entry.details?.expires ?? null) !== null;
 
 function matchesFilter(entry: Entry, filter: Filter): boolean {
   switch (filter.kind) {
@@ -413,29 +419,33 @@ function matchesFilter(entry: Entry, filter: Filter): boolean {
       return true;
     case "favorites":
       return isFavorite(entry);
+    case "expiring":
+      return isExpiring(entry);
     case "tag":
       return hasTag(entry, filter.tag);
   }
 }
 
 const filterLabel = (filter: Filter): string =>
-  filter.kind === "favorites" ? "favourites" : filter.kind === "tag" ? `entries tagged ${filter.tag}` : "entries";
+  filter.kind === "favorites" ? "favourites" : filter.kind === "expiring" ? "entries that expire soon" : filter.kind === "tag" ? `entries tagged ${filter.tag}` : "entries";
 
 /** The filters of the list: all entries, favourites, and every tag (a saved tag filter replaces folders). */
 function FilterBar({
   filter,
   total,
   favorites,
+  expiring,
   tags,
   onChange,
 }: {
   filter: Filter;
   total: number;
   favorites: number;
+  expiring: number;
   tags: { tag: string; count: number }[];
   onChange: (filter: Filter) => void;
 }) {
-  if (favorites === 0 && tags.length === 0) return null;
+  if (favorites === 0 && expiring === 0 && tags.length === 0) return null;
   const chip = (key: string, pressed: boolean, next: Filter, label: ReactNode, count: number, name: string) => (
     <button key={key} type="button" className="filter-chip" aria-pressed={pressed} onClick={() => onChange(next)} aria-label={`${name}, ${count}`}>
       {label} <span className="filter-count">{count}</span>
@@ -454,6 +464,18 @@ function FilterBar({
             </>,
             favorites,
             "Favourites",
+          )
+        : null}
+      {expiring > 0
+        ? chip(
+            "expiring",
+            filter.kind === "expiring",
+            { kind: "expiring" },
+            <>
+              <ClockIcon className="icon-inline" /> Expiring
+            </>,
+            expiring,
+            "Expired or expiring within 30 days",
           )
         : null}
       {tags.map((t) =>

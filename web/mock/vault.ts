@@ -352,7 +352,8 @@ export class MockVault {
     github.fields.push({ id: randomUUID(), kind: "totp", label: "One-time code", role: "", value: null, secret: normaliseTotp("JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP") });
     github.fields.push({ id: randomUUID(), kind: "text", label: "Recovery e-mail", role: "", value: "octo@backup.example", secret: null });
     this.entries.get(this.idOf("Bank"))!.tags = ["finance"];
-    const soon = new Date(Date.now() + 10 * 86_400_000).toISOString().slice(0, 7);
+    const today = new Date();
+    const soon = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}`; // this month: expires within 30 days
     const field = (kind: FieldKind, label: string, role: string, value: string) => ({ kind, label, role, value });
     const create = (body: Record<string, unknown>, fields: { kind: FieldKind; label: string; role: string; value: string }[]) =>
       this.createKind(
