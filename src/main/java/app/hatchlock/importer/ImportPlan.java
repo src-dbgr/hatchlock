@@ -24,7 +24,7 @@ import java.util.Objects;
  * is an existing entry's site or URL host). Only existing entries count; two equal rows of the
  * same file are both imported.
  */
-public final class ImportPlan implements AutoCloseable {
+public final class ImportPlan implements ImportPreview {
 
     private final ImportResult result;
     private final DuplicateMode mode;
@@ -92,6 +92,14 @@ public final class ImportPlan implements AutoCloseable {
         return result.logins();
     }
 
+    /** A login of the file as the preview shows it: always of the kind {@code login}. */
+    @Override
+    public Item item(int index) {
+        ImportedLogin login = result.logins().get(index);
+        return new Item("login", login.site(), login.username(), login.url());
+    }
+
+    @Override
     public boolean isDuplicate(int index) {
         return duplicate[index];
     }

@@ -1,0 +1,29 @@
+package app.hatchlock.importer;
+
+import app.hatchlock.vault.ImportItem;
+
+import java.util.List;
+
+/**
+ * Outcome of reading an export with entries of every kind ({@link BitwardenJson}). Use with
+ * try-with-resources: {@link #close()} wipes every password, previous password and hidden value.
+ *
+ * @param format   detected format, e.g. {@code "Bitwarden JSON"}
+ * @param items    importable entries in file order
+ * @param warnings notes naming the item by position and title (skipped items, values left out or changed);
+ *                 never containing a value
+ * @param skipped  number of items that are not imported
+ */
+public record EntryImportResult(String format, List<ImportItem> items, List<String> warnings, int skipped)
+        implements AutoCloseable {
+
+    public EntryImportResult {
+        items = List.copyOf(items);
+        warnings = List.copyOf(warnings);
+    }
+
+    @Override
+    public void close() {
+        items.forEach(ImportItem::close);
+    }
+}

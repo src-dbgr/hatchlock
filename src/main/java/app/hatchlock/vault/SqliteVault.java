@@ -2394,7 +2394,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         for (int i = 0; i < items.size(); i++) { // everything is checked before anything is sealed or written
             ImportItem item = Objects.requireNonNull(items.get(i), "item");
             try {
-                requireValidStoredPassword(item.password());
+                item.check(); // a full item: every rule of format 7, so that a bad item fails before anything is sealed
             } catch (IllegalArgumentException e) {
                 throw itemFailed(i, item, e);
             }
@@ -2411,6 +2411,11 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 continue;
             }
             try {
+                if (item.content() != null) {
+                    boolean generated = item.password() != null && derives(item.token(), item.password());
+                    imported.add(change.insertImported(item, generated));
+                    continue;
+                }
                 imported.add(derives(item.token(), item.password())
                         ? change.insertGenerated(item.draft(), item.token())
                         : change.insertStored(item.draft(), item.password()));
@@ -2672,7 +2677,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                     }
                 }
                 opened.addAll(values);
-                values.forEach(value -> fields.add(new EntryExport.Field(field.label(), field.kind(), value)));
+                values.forEach(value -> fields.add(new EntryExport.Field(field.label(), field.kind(), field.role(), value)));
             }
             EntryExport export = new EntryExport(v2.kind(), entry.hasPassword(), notes, fields, skipped);
             done = true;
@@ -2780,7 +2785,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
      * @throws IllegalArgumentException if the password is empty, longer than
      *                                  {@link #MAX_STORED_PASSWORD_LENGTH} or not valid UTF-16
      */
-    private static void requireValidStoredPassword(char[] password) {
+    static void requireValidStoredPassword(char[] password) {
         Objects.requireNonNull(password, "password");
         if (password.length == 0) {
             throw new IllegalArgumentException("The password must not be empty");
@@ -3244,7 +3249,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     }
 
     /** The kinds a writer writes (9.1); only a login has a username. */
-    private static void requireWritableKind(EntryContent content) {
+    static void requireWritableKind(EntryContent content) {
         if (!EntryV2.KINDS.contains(content.kind())) {
             throw new IllegalArgumentException("An entry is a login, note, card, identity or other, not \""
                     + content.kind() + "\"");
@@ -3356,7 +3361,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
      * A hidden value as section 10 allows it: not empty, valid UTF-16, at most 4 096 code units, or for
      * the body of a secret note at most 16 000 bytes of UTF-8.
      */
-    private static void requireValidHiddenValue(char[] value, String role) {
+    static void requireValidHiddenValue(char[] value, String role) {
         if (value.length == 0) {
             throw new IllegalArgumentException("A hidden value must not be empty");
         }
@@ -3451,6 +3456,42 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             UUID id = UUID.randomUUID();
             UUID secret = insertSecret(id, password);
             StoredEntry entry = LoginView.view(id, LoginView.newLogin(draft, null, secret, Instant.now()));
+            insertEntry(entry);
+            return entry.entry();
+        }
+
+        /**
+         * A full import item ({@link ImportItem#entry}) as a new entry with new ids for the entry, its fields
+         * and its secrets, nothing in {@code ext} or {@code crit}: the password a token ({@code generated}) or a
+         * secret record, every previous password a secret record, fields written as {@link #writeField} writes
+         * a new one (TOTP normalised, card number hint by the vault setting).
+         */
+        Entry insertImported(ImportItem item, boolean generated) {
+            UUID id = UUID.randomUUID();
+            EntryContent content = item.content();
+            String token = null;
+            UUID secret = null;
+            if (item.password() != null) {
+                if (generated) {
+                    token = TokenCodec.encode(item.token());
+                } else {
+                    secret = insertSecret(id, item.password());
+                }
+            }
+            List<EntryV2.PasswordRef> history = new ArrayList<>();
+            for (char[] previous : item.history()) {
+                history.add(EntryV2.PasswordRef.secret(insertSecret(id, previous)));
+            }
+            List<EntryV2.Field> fields = new ArrayList<>();
+            for (FieldDraft field : item.fields()) {
+                fields.add(writeField(id, field, null));
+            }
+            Instant now = Instant.now();
+            EntryV2 v2 = new EntryV2(content.kind(), ImportItem.titleOf(content), content.username(),
+                    urls(List.of(), content.urls()), token, secret, history, content.notes(), fields, List.of(),
+                    content.tags(), content.favorite(), content.expires(), Boolean.TRUE.equals(content.reprompt()), null,
+                    1, now, now, JsonValue.Obj.EMPTY, List.of());
+            StoredEntry entry = LoginView.view(id, v2);
             insertEntry(entry);
             return entry.entry();
         }

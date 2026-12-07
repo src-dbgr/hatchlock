@@ -1,0 +1,1035 @@
+package app.hatchlock.importer;
+
+import app.hatchlock.importer.SecretJson.Arr;
+import app.hatchlock.importer.SecretJson.Bool;
+import app.hatchlock.importer.SecretJson.Node;
+import app.hatchlock.importer.SecretJson.Num;
+import app.hatchlock.importer.SecretJson.Obj;
+import app.hatchlock.importer.SecretJson.Str;
+import app.hatchlock.otp.InvalidOtpException;
+import app.hatchlock.otp.OtpUri;
+import app.hatchlock.token.InvalidTokenException;
+import app.hatchlock.token.Token;
+import app.hatchlock.token.TokenCodec;
+import app.hatchlock.vault.EntryContent;
+import app.hatchlock.vault.FieldDraft;
+import app.hatchlock.vault.HeapCheck;
+import app.hatchlock.vault.Hosts;
+import app.hatchlock.vault.ImportItem;
+import app.hatchlock.crypto.Utf8;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+
+import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Pattern;
+
+/**
+ * Reads a JSON export of Bitwarden (unencrypted, or the decrypted content of a password-protected one,
+ * see {@link BitwardenEncrypted}), and this app's own complete export ({@link BitwardenJsonExport}, the
+ * same format), into full import items ({@link ImportItem#entry}): every item type becomes an entry of
+ * a kind of format 7, with its fields.
+ * <p>
+ * <b>Mapping.</b>
+ * <ul>
+ *   <li>type 1 (login) → {@code login}: username, websites ({@code login.uris}), password, previous passwords
+ *       ({@code passwordHistory}, the newest five), {@code login.totp} as a one-time code field. A login without
+ *       a password becomes {@code other} (format 7 has no login without one), its username a text field.</li>
+ *   <li>type 2 (secure note) → {@code note}; type 3 (card) → {@code card} with the card fields and their roles;
+ *       type 4 (identity) → {@code identity} (name, e-mail, phone, address, company, passport number with
+ *       roles; social security and licence numbers hidden, username as text); type 5 (SSH key) →
+ *       {@code other} with the private key hidden and public key and fingerprint as text.</li>
+ *   <li>custom fields: text (0) → text, hidden (1) → hidden, boolean (2) and linked (3) → text. A text value
+ *       longer than 1000 characters becomes hidden; values longer than a hidden value may be are split into
+ *       several fields ("label (2)"), so nothing is lost. Notes longer than 4000 characters go into hidden
+ *       fields the same way (a secure note: its secret body, {@code note.body}).</li>
+ *   <li>the folder and the collections → tags; {@code favorite}; {@code reprompt} 1 → re-prompt.</li>
+ *   <li>the custom fields of this app's export: {@code hatchlock-token} (the token, used under the rule of
+ *       {@code VaultService.importAll}: only if it derives exactly the password), {@code hatchlock-tags},
+ *       {@code hatchlock-expires}, {@code hatchlock-kind} and {@code hatchlock-fields} (the order, labels,
+ *       kinds and roles of the fields, so that an entry comes back exactly as it was exported).</li>
+ * </ul>
+ * Never imported: ids (every entry gets new ones), {@code ext} and {@code crit} (concept entry-model-2,
+ * 8.2), attachments and passkeys (named in the warnings), items in the trash, item types this version does
+ * not know. An invalid one-time code is left out with a warning; an item that would break a rule of the
+ * vault (e.g. the byte limit of an entry) is left out with a warning naming the rule, so that the import
+ * never fails after the preview. Warnings name the item by its position and title, never a value.
+ */
+public final class BitwardenJson {
+
+    public static final String FORMAT = "Bitwarden JSON";
+    public static final String HATCHLOCK_FORMAT = "Hatchlock (complete export)";
+    static final String TOKEN_FIELD = CsvExport.TOKEN_FIELD;
+    static final String TAGS_FIELD = "hatchlock-tags";
+    static final String EXPIRES_FIELD = "hatchlock-expires";
+    static final String KIND_FIELD = "hatchlock-kind";
+    static final String LAYOUT_FIELD = "hatchlock-fields";
+    /** The custom fields this app writes and reads itself. */
+    static final String URLS_FIELD = "hatchlock-urls";
+    static final Set<String> OWN_FIELDS = Set.of(TOKEN_FIELD, TAGS_FIELD, EXPIRES_FIELD, KIND_FIELD, LAYOUT_FIELD,
+            URLS_FIELD);
+
+    /** Most items of a file. */
+    static final int MAX_ITEMS = 50_000;
+    static final int MAX_TITLE = 200;
+    static final int MAX_USERNAME = 200;
+    static final int MAX_URL = 2000;
+    static final int MAX_URLS = 20;
+    static final int MAX_NOTES = 4000;
+    static final int MAX_FIELDS = 50;
+    static final int MAX_LABEL = 100;
+    static final int MAX_TEXT = 1000;
+    static final int MAX_HIDDEN = 4096;
+    static final int MAX_NOTE_BODY_BYTES = 16_000;
+    static final int MAX_TAGS = 20;
+    static final int MAX_TAG = 50;
+
+    static final String TOTP_LABEL = "One-time code";
+
+    private static final Pattern DATE = Pattern.compile("[0-9]{4}-[0-9]{2}(-[0-9]{2})?");
+    private static final Pattern MONTH = Pattern.compile("[0-9]{1,2}");
+    private static final Pattern YEAR = Pattern.compile("[0-9]{2}|[0-9]{4}");
+    private static final Set<String> KINDS = Set.of(EntryContent.LOGIN, EntryContent.NOTE, EntryContent.CARD,
+            EntryContent.IDENTITY, EntryContent.OTHER);
+    private static final ObjectMapper LAYOUT_JSON = new ObjectMapper();
+
+    private BitwardenJson() {
+    }
+
+    /** What a JSON file is. */
+    public enum Type {
+        /** an unencrypted export */
+        PLAIN,
+        /** encrypted with a password ({@link BitwardenEncrypted}) */
+        PASSWORD_PROTECTED
+    }
+
+    /**
+     * Whether the file is JSON (an object) rather than CSV: its first character other than white space
+     * (after a byte order mark) is <code>{</code>. A CSV file never starts so.
+     */
+    public static boolean looksLikeJson(byte[] file) {
+        int i = 0;
+        if (file.length >= 3 && (file[0] & 0xff) == 0xef && (file[1] & 0xff) == 0xbb && (file[2] & 0xff) == 0xbf) {
+            i = 3;
+        }
+        while (i < file.length && (file[i] == ' ' || file[i] == '\t' || file[i] == '\r' || file[i] == '\n')) {
+            i++;
+        }
+        return i < file.length && file[i] == '{';
+    }
+
+    /**
+     * Which kind of Bitwarden JSON the file is.
+     *
+     * @throws IllegalArgumentException for an account-restricted encrypted export (only Bitwarden itself can
+     *                                  open it), invalid JSON or a file that is no Bitwarden export
+     */
+    public static Type type(byte[] file) {
+        requireSize(file, BitwardenEncrypted.MAX_FILE_BYTES);
+        try (SecretJson.Document document = SecretJson.parse(file)) {
+            return type(document.root());
+        }
+    }
+
+    static Type type(Obj root) {
+        if (root.get("encrypted") instanceof Bool(boolean encrypted) && encrypted) {
+            if (root.get("passwordProtected") instanceof Bool(boolean protectedByPassword) && protectedByPassword) {
+                return Type.PASSWORD_PROTECTED;
+            }
+            throw new IllegalArgumentException("This Bitwarden export is encrypted with the key of your Bitwarden"
+                    + " account (\"account restricted\"): only Bitwarden can open it. Export again in Bitwarden as"
+                    + " \"JSON (Encrypted)\" with the type \"Password protected\", or as \"JSON\".");
+        }
+        if (!(root.get("items") instanceof Arr)) {
+            throw new IllegalArgumentException("This JSON file is not a Bitwarden export (it has no \"items\")");
+        }
+        return Type.PLAIN;
+    }
+
+    private static void requireSize(byte[] file, int max) {
+        if (file.length > max) {
+            throw new IllegalArgumentException("The file is larger than " + max / (1024 * 1024) + " MiB");
+        }
+    }
+
+    /**
+     * Parses an unencrypted export.
+     *
+     * @param json not modified; the caller wipes it
+     * @return the items; the caller closes the result
+     * @throws IllegalArgumentException      for invalid JSON, a broken limit, or an encrypted file
+     * @throws HeapCheck.Refused             if the app has too little memory to read it now
+     */
+    public static EntryImportResult parse(byte[] json) {
+        requireSize(json, CsvReader.MAX_INPUT_BYTES);
+        HeapCheck.require(json.length);
+        try (SecretJson.Document document = SecretJson.parse(json)) {
+            Obj root = document.root();
+            if (type(root) != Type.PLAIN) {
+                throw new IllegalArgumentException("This export is password-protected: give its password");
+            }
+            return new Reader(root).read();
+        }
+    }
+
+    // ------------------------------------------------------------------ reading
+
+    private static final class Reader {
+        private final Obj root;
+        private final Map<String, String> folders = new HashMap<>();
+        private final Map<String, String> collections = new HashMap<>();
+        private final List<String> warnings = new ArrayList<>();
+        private final List<ImportItem> items = new ArrayList<>();
+        private int skipped;
+        private boolean hatchlock;
+
+        Reader(Obj root) {
+            this.root = root;
+        }
+
+        EntryImportResult read() {
+            names(root.get("folders"), folders);
+            names(root.get("collections"), collections);
+            List<Node> list = ((Arr) root.get("items")).items();
+            if (list.size() > MAX_ITEMS) {
+                throw new IllegalArgumentException("The file has more than " + MAX_ITEMS + " items");
+            }
+            boolean done = false;
+            try {
+                for (int i = 0; i < list.size(); i++) {
+                    if (!(list.get(i) instanceof Obj item)) {
+                        warnings.add("Item " + (i + 1) + ": not an object, skipped");
+                        skipped++;
+                        continue;
+                    }
+                    ImportItem imported = new ItemReader(this, item, i + 1).read();
+                    if (imported == null) {
+                        skipped++;
+                        continue;
+                    }
+                    try {
+                        imported.check();
+                        items.add(imported);
+                    } catch (IllegalArgumentException e) {
+                        imported.close();
+                        warnings.add(where(i + 1, imported.draft().site()) + ": not imported, " + lower(e.getMessage()));
+                        skipped++;
+                    }
+                }
+                done = true;
+                return new EntryImportResult(hatchlock ? HATCHLOCK_FORMAT : FORMAT, items, warnings, skipped);
+            } finally {
+                if (!done) {
+                    items.forEach(ImportItem::close);
+                }
+            }
+        }
+
+        private void names(Node node, Map<String, String> into) {
+            if (node instanceof Arr(List<Node> list)) {
+                for (Node element : list) {
+                    if (element instanceof Obj folder && text(folder.get("id")) != null && text(folder.get("name")) != null) {
+                        into.put(text(folder.get("id")), text(folder.get("name")));
+                    }
+                }
+            }
+        }
+    }
+
+    private static String lower(String message) {
+        return message.isEmpty() ? message : Character.toLowerCase(message.charAt(0)) + message.substring(1);
+    }
+
+    static String where(int index, String title) {
+        return "Item " + index + (title == null || title.isEmpty() ? "" : " (" + title + ")");
+    }
+
+    /** One item: builds its full import item, or returns null (and a warning) if it is skipped. */
+    private static final class ItemReader {
+        private final Reader file;
+        private final Obj item;
+        private final int index;
+        private String title = "";
+        /** owned secret arrays of the item in progress; wiped unless the item takes them */
+        private final List<char[]> owned = new ArrayList<>();
+        private final List<FieldDraft> fields = new ArrayList<>();
+        private final List<String> warnings;
+
+        ItemReader(Reader file, Obj item, int index) {
+            this.file = file;
+            this.item = item;
+            this.index = index;
+            this.warnings = file.warnings;
+        }
+
+        private void warn(String what) {
+            warnings.add(where(index, title) + ": " + what);
+        }
+
+        ImportItem read() {
+            ImportItem result = null;
+            try {
+                result = build();
+                return result;
+            } finally {
+                // every copy the item does not own (raw one-time code keys, values turned into text, dropped values)
+                Set<char[]> kept = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+                if (result != null) {
+                    if (result.password() != null) {
+                        kept.add(result.password());
+                    }
+                    kept.addAll(result.history());
+                    result.fields().forEach(field -> {
+                        if (field.secret() != null) {
+                            kept.add(field.secret());
+                        }
+                    });
+                }
+                owned.stream().filter(chars -> !kept.contains(chars)).forEach(chars -> Arrays.fill(chars, '\0'));
+            }
+        }
+
+        private ImportItem build() {
+            title = clip(stripped(text(item.get("name"))), MAX_TITLE, "the title");
+            int type = integer(item.get("type"));
+            if (item.get("deletedDate") instanceof Str) {
+                warn("in the Bitwarden trash, skipped");
+                return null;
+            }
+            if (type < 1 || type > 5) {
+                warn("an item type this version does not know (" + type + "), skipped");
+                return null;
+            }
+            Obj login = object(item.get("login"));
+            List<Custom> custom = customFields();
+            Map<String, String> own = ownFields(custom);
+            if (!own.isEmpty()) {
+                file.hatchlock = true;
+            }
+            if (item.get("attachments") instanceof Arr(List<Node> attachments) && !attachments.isEmpty()) {
+                warn(attachments.size() + " attachment(s) not imported (a JSON export does not contain them)");
+            }
+            if (login != null && login.get("fido2Credentials") instanceof Arr(List<Node> passkeys) && !passkeys.isEmpty()) {
+                warn("passkey not imported (Hatchlock does not keep passkeys yet)");
+            }
+
+            char[] password = type == 1 && login != null ? secret(login.get("password")) : null;
+            if (password != null && password.length == 0) {
+                password = null;
+            }
+            String kind = switch (type) {
+                case 1 -> password != null ? EntryContent.LOGIN : EntryContent.OTHER;
+                case 2 -> EntryContent.NOTE;
+                case 3 -> EntryContent.CARD;
+                case 4 -> EntryContent.IDENTITY;
+                default -> EntryContent.OTHER;
+            };
+            String ownKind = own.get(KIND_FIELD);
+            if (ownKind != null && !ownKind.equals(kind)) {
+                if (KINDS.contains(ownKind) && !ownKind.equals(EntryContent.LOGIN) && !kind.equals(EntryContent.LOGIN)) {
+                    kind = ownKind;
+                } else {
+                    warn("the kind \"" + ownKind + "\" of " + KIND_FIELD + " does not fit, imported as " + kind);
+                }
+            }
+            if (type == 1 && password == null) {
+                warn("a login without a password, imported as an entry of the kind other");
+            }
+            String username = "";
+            String loginName = login == null ? "" : stripped(text(login.get("username")));
+            if (kind.equals(EntryContent.LOGIN)) {
+                username = clip(loginName, MAX_USERNAME, "the username");
+            }
+
+            List<String> urls = urls(login, own.get(URLS_FIELD));
+            if (title.isEmpty() && !urls.isEmpty()) {
+                title = clip(Hosts.siteOf(urls.getFirst()), MAX_TITLE, "the title");
+            }
+
+            // fields: the template of the kind (or the layout of this app's export), then the custom fields
+            Map<String, Native> natives = natives(type, login, kind, loginName);
+            List<Custom> customs = custom.stream().filter(c -> !OWN_FIELDS.contains(c.name)).toList();
+            String layout = own.get(LAYOUT_FIELD);
+            if (layout == null || !layoutFields(layout, natives, customs)) {
+                if (layout != null) {
+                    warn("the field layout of " + LAYOUT_FIELD + " does not fit the item, fields imported in Bitwarden's order");
+                    wipeFields();
+                }
+                defaultFields(natives, customs);
+            }
+
+            String notes = text(item.get("notes"));
+            notes = notes == null ? "" : notes;
+            if (notes.length() > MAX_NOTES) {
+                longNotes(notes, kind);
+                notes = "";
+            }
+
+            List<char[]> history = kind.equals(EntryContent.LOGIN) ? history() : List.of();
+            if (!kind.equals(EntryContent.LOGIN) && item.get("passwordHistory") instanceof Arr(List<Node> old) && !old.isEmpty()) {
+                warn(old.size() + " previous password(s) not imported (only a login keeps them)");
+            }
+
+            Token token = null;
+            String tokenText = own.get(TOKEN_FIELD);
+            if (tokenText != null) {
+                if (!kind.equals(EntryContent.LOGIN)) {
+                    warn(TOKEN_FIELD + " ignored: the entry has no password");
+                } else {
+                    try {
+                        token = TokenCodec.decode(tokenText.strip());
+                    } catch (InvalidTokenException | IllegalArgumentException e) {
+                        warn(TOKEN_FIELD + " is not a valid token, the password is imported as a saved one");
+                    }
+                }
+            }
+            String expires = expires(own.get(EXPIRES_FIELD));
+            List<String> tags = tags(own.get(TAGS_FIELD));
+            boolean favorite = item.get("favorite") instanceof Bool(boolean value) && value;
+            boolean reprompt = integer(item.get("reprompt")) == 1;
+
+            if (fields.size() > MAX_FIELDS) {
+                warn((fields.size() - MAX_FIELDS) + " field(s) beyond the " + MAX_FIELDS + " an entry may have not imported");
+                for (FieldDraft dropped : fields.subList(MAX_FIELDS, fields.size())) {
+                    if (dropped.secret() != null) {
+                        Arrays.fill(dropped.secret(), '\0');
+                    }
+                }
+                fields.subList(MAX_FIELDS, fields.size()).clear();
+            }
+            EntryContent content = new EntryContent(kind, title, username, urls, notes, tags, favorite, expires, reprompt);
+            if (password != null && !kind.equals(EntryContent.LOGIN)) {
+                // a password of a login imported as another kind cannot happen (kind is login if there is one)
+                Arrays.fill(password, '\0');
+                password = null;
+            }
+            return ImportItem.entry(content, password, token, history, fields, index);
+        }
+
+        // ---- values
+
+        /** An owned copy of a string value, wiped with the item unless the item takes it; null if absent. */
+        private char[] secret(Node node) {
+            if (node instanceof Str(char[] chars)) {
+                char[] copy = chars.clone();
+                owned.add(copy);
+                return copy;
+            }
+            return null;
+        }
+
+        private String clip(String value, int max, String what) {
+            if (value.length() <= max) {
+                return value;
+            }
+            warn(what + " shortened to " + max + " characters");
+            return truncate(value, max).strip();
+        }
+
+        private List<String> urls(Obj login, String own) {
+            List<String> candidates = new ArrayList<>();
+            if (login != null && login.get("uris") instanceof Arr(List<Node> list)) {
+                for (Node node : list) {
+                    candidates.add(node instanceof Obj object ? stripped(text(object.get("uri"))) : "");
+                }
+            }
+            if (candidates.isEmpty() && own != null) { // websites of an entry that is not a login
+                candidates.addAll(Arrays.asList(own.split("\n", -1)));
+            }
+            List<String> urls = new ArrayList<>();
+            {
+                for (String candidate : candidates) {
+                    String uri = candidate.strip();
+                    if (uri.isEmpty()) {
+                        continue;
+                    }
+                    if (uri.length() > MAX_URL) {
+                        warn("a website longer than " + MAX_URL + " characters not imported");
+                    } else if (urls.size() == MAX_URLS) {
+                        warn("websites beyond " + MAX_URLS + " not imported");
+                        break;
+                    } else {
+                        urls.add(uri);
+                    }
+                }
+            }
+            return urls;
+        }
+
+        private List<char[]> history() {
+            List<char[]> history = new ArrayList<>();
+            if (item.get("passwordHistory") instanceof Arr(List<Node> list)) {
+                for (Node node : list) {
+                    char[] previous = node instanceof Obj object ? secret(object.get("password")) : null;
+                    if (previous == null || previous.length == 0) {
+                        continue;
+                    }
+                    if (history.size() == app.hatchlock.vault.Entry.MAX_HISTORY) {
+                        warn("previous passwords beyond the newest " + app.hatchlock.vault.Entry.MAX_HISTORY
+                                + " not imported");
+                        break;
+                    }
+                    history.add(previous);
+                }
+            }
+            return history;
+        }
+
+        private String expires(String value) {
+            if (value == null || value.isBlank()) {
+                return null;
+            }
+            String date = value.strip();
+            if (validDate(date)) {
+                return date;
+            }
+            warn(EXPIRES_FIELD + " is not a date (YYYY-MM-DD or YYYY-MM), ignored");
+            return null;
+        }
+
+        private List<String> tags(String own) {
+            List<String> names = new ArrayList<>();
+            if (own != null) {
+                names.addAll(Arrays.asList(own.split(",", -1)));
+            } else {
+                String folder = file.folders.get(text(item.get("folderId")));
+                if (folder != null) {
+                    names.add(folder);
+                }
+                if (item.get("collectionIds") instanceof Arr(List<Node> ids)) {
+                    for (Node id : ids) {
+                        String collection = file.collections.get(text(id));
+                        if (collection != null) {
+                            names.add(collection);
+                        }
+                    }
+                }
+            }
+            Set<String> seen = new java.util.HashSet<>();
+            List<String> tags = new ArrayList<>();
+            for (String name : names) {
+                String tag = tag(name);
+                if (tag.isEmpty() || !seen.add(java.text.Normalizer.normalize(tag, java.text.Normalizer.Form.NFC)
+                        .toLowerCase(Locale.ROOT))) {
+                    continue;
+                }
+                if (tags.size() == MAX_TAGS) {
+                    warn("tags beyond " + MAX_TAGS + " not imported");
+                    break;
+                }
+                tags.add(tag);
+            }
+            return tags;
+        }
+
+        /** A folder or collection name as a tag: no control or format characters, no comma, at most 50 characters. */
+        private String tag(String name) {
+            StringBuilder tag = new StringBuilder();
+            name.codePoints().forEach(c -> {
+                if (c == ',' || Character.isISOControl(c)) {
+                    tag.append(' ');
+                } else if (Character.getType(c) != Character.FORMAT) {
+                    tag.appendCodePoint(c);
+                }
+            });
+            String result = tag.toString().strip().replaceAll(" {2,}", " ");
+            if (!result.equals(name.strip())) {
+                warn("the tag \"" + result + "\" was changed to fit the rules of a tag");
+            }
+            if (result.length() > MAX_TAG) {
+                warn("a tag shortened to " + MAX_TAG + " characters");
+                result = truncate(result, MAX_TAG).strip();
+            }
+            return result;
+        }
+
+        // ---- fields
+
+        /** A custom field of the item. */
+        private record Custom(String name, int type, Node value, int linkedId) {
+        }
+
+        private List<Custom> customFields() {
+            List<Custom> list = new ArrayList<>();
+            if (item.get("fields") instanceof Arr(List<Node> nodes)) {
+                for (Node node : nodes) {
+                    if (node instanceof Obj field) {
+                        String name = text(field.get("name"));
+                        list.add(new Custom(name == null ? "" : name, integer(field.get("type")), field.get("value"),
+                                integer(field.get("linkedId"))));
+                    }
+                }
+            }
+            return list;
+        }
+
+        /** The values of this app's own custom fields ({@code hatchlock-...}), each once. */
+        private Map<String, String> ownFields(List<Custom> custom) {
+            Map<String, String> own = new LinkedHashMap<>();
+            for (Custom field : custom) {
+                if (!OWN_FIELDS.contains(field.name)) {
+                    continue; // any other field, also one named hatchlock-..., is imported as a custom field
+                }
+                if (own.containsKey(field.name)) {
+                    warn("the field " + field.name + " is there twice, the second ignored");
+                } else if (field.value instanceof Str(char[] chars)) {
+                    own.put(field.name, new String(chars));
+                }
+            }
+            return own;
+        }
+
+        /** A value of the item outside its custom fields, with the role and label it gets. */
+        private record Native(String role, String kind, String label, char[] secret, String text) {
+        }
+
+        /** The values of the item's type in the order of the template of the kind (labels of the web app). */
+        private Map<String, Native> natives(int type, Obj login, String kind, String loginName) {
+            Map<String, Native> natives = new LinkedHashMap<>();
+            switch (type) {
+                case 1 -> {
+                    if (!kind.equals(EntryContent.LOGIN) && !loginName.isEmpty()) {
+                        natives.put("username", new Native("", FieldDraft.TEXT, "Username", null, loginName));
+                    }
+                    char[] totp = login == null ? null : secret(login.get("totp"));
+                    if (totp != null && totp.length > 0) {
+                        natives.put("totp", new Native("", FieldDraft.TOTP, TOTP_LABEL, totp, null));
+                    }
+                }
+                case 3 -> {
+                    Obj card = object(item.get("card"));
+                    if (card != null) {
+                        textNative(natives, "card.holder", "Cardholder", text(card.get("cardholderName")));
+                        hiddenNative(natives, "card.number", "Number", card.get("number"));
+                        String month = stripped(text(card.get("expMonth")));
+                        String year = stripped(text(card.get("expYear")));
+                        String expiry = expiry(month, year);
+                        if (expiry != null) {
+                            natives.put("card.expiry", new Native("card.expiry", FieldDraft.DATE, "Expiry", null, expiry));
+                        } else if (!month.isEmpty() || !year.isEmpty()) {
+                            natives.put("card.expiry", new Native("", FieldDraft.TEXT, "Expiry", null,
+                                    (month + "/" + year)));
+                        }
+                        hiddenNative(natives, "card.cvv", "Security code (CVV)", card.get("code"));
+                        textNative(natives, "card.brand", "Brand", text(card.get("brand")));
+                    }
+                }
+                case 4 -> {
+                    Obj identity = object(item.get("identity"));
+                    if (identity != null) {
+                        textNative(natives, "id.name", "Full name", joined(" ", identity, "title", "firstName",
+                                "middleName", "lastName"));
+                        textNative(natives, "id.email", "E-mail", text(identity.get("email")));
+                        textNative(natives, "id.phone", "Phone", text(identity.get("phone")));
+                        String place = joined(" ", identity, "postalCode", "city");
+                        String address = String.join("\n", nonEmpty(text(identity.get("address1")),
+                                text(identity.get("address2")), text(identity.get("address3")), place,
+                                text(identity.get("state")), text(identity.get("country"))));
+                        textNative(natives, "id.address", "Address", address);
+                        textNative(natives, "id.company", "Company", text(identity.get("company")));
+                        hiddenNative(natives, "id.document", "Passport number", identity.get("passportNumber"));
+                        hiddenField(natives, "ssn", "Social security number", identity.get("ssn"));
+                        hiddenField(natives, "licenseNumber", "License number", identity.get("licenseNumber"));
+                        String user = stripped(text(identity.get("username")));
+                        if (!user.isEmpty()) {
+                            natives.put("username", new Native("", FieldDraft.TEXT, "Username", null, user));
+                        }
+                    }
+                }
+                case 5 -> {
+                    Obj ssh = object(item.get("sshKey"));
+                    if (ssh != null) {
+                        hiddenField(natives, "privateKey", "Private key", ssh.get("privateKey"));
+                        String publicKey = text(ssh.get("publicKey"));
+                        if (publicKey != null && !publicKey.isEmpty()) {
+                            natives.put("publicKey", new Native("", FieldDraft.TEXT, "Public key", null, publicKey));
+                        }
+                        String fingerprint = text(ssh.get("keyFingerprint"));
+                        if (fingerprint != null && !fingerprint.isEmpty()) {
+                            natives.put("keyFingerprint", new Native("", FieldDraft.TEXT, "Fingerprint", null, fingerprint));
+                        }
+                    }
+                }
+                default -> {
+                }
+            }
+            return natives;
+        }
+
+        private void textNative(Map<String, Native> natives, String role, String label, String value) {
+            if (value != null && !value.isBlank()) {
+                natives.put(role, new Native(role, FieldDraft.TEXT, label, null, value.strip()));
+            }
+        }
+
+        private void hiddenNative(Map<String, Native> natives, String role, String label, Node value) {
+            char[] secret = secret(value);
+            if (secret != null && secret.length > 0) {
+                natives.put(role, new Native(role, FieldDraft.HIDDEN, label, secret, null));
+            }
+        }
+
+        private void hiddenField(Map<String, Native> natives, String key, String label, Node value) {
+            char[] secret = secret(value);
+            if (secret != null && secret.length > 0) {
+                natives.put(key, new Native("", FieldDraft.HIDDEN, label, secret, null));
+            }
+        }
+
+        private void defaultFields(Map<String, Native> natives, List<Custom> customs) {
+            for (Native value : natives.values()) {
+                addNative(value, value.label, value.role, value.kind);
+            }
+            for (Custom field : customs) {
+                addCustom(field, field.name.strip(), null);
+            }
+        }
+
+        private void addNative(Native value, String label, String role, String kind) {
+            if (value.secret != null) {
+                if (kind.equals(FieldDraft.TOTP)) {
+                    addTotp(label, role, value.secret);
+                } else if (kind.equals(FieldDraft.TEXT) || kind.equals(FieldDraft.DATE)) {
+                    addText(label, role, new String(value.secret), kind);
+                } else {
+                    addHidden(label, role, value.secret);
+                }
+            } else {
+                addText(label, role, value.text, kind);
+            }
+        }
+
+        /**
+         * A custom field as its Bitwarden type says ({@code kind} null), or with the kind the layout of this
+         * app's export gives it.
+         */
+        private void addCustom(Custom field, String label, String kind) {
+            String effective = kind;
+            if (effective == null) {
+                effective = switch (field.type) {
+                    case 1 -> FieldDraft.HIDDEN;
+                    default -> FieldDraft.TEXT;
+                };
+            }
+            if (field.type == 3) {
+                addText(label, "", linked(field.linkedId), FieldDraft.TEXT);
+                return;
+            }
+            String role = "";
+            switch (effective) {
+                case FieldDraft.HIDDEN, FieldDraft.TOTP -> {
+                    char[] secret = field.value instanceof Bool(boolean b) ? Boolean.toString(b).toCharArray()
+                            : secret(field.value);
+                    if (secret == null || secret.length == 0) {
+                        addText(label, role, "", FieldDraft.TEXT); // a hidden value is never empty in Hatchlock
+                    } else if (effective.equals(FieldDraft.TOTP)) {
+                        addTotp(label, role, secret);
+                    } else {
+                        addHidden(label, role, secret);
+                    }
+                }
+                default -> {
+                    String value = switch (field.value) {
+                        case Str(char[] chars) -> new String(chars);
+                        case Bool(boolean b) -> Boolean.toString(b);
+                        case Num(String literal) -> literal;
+                        case null, default -> "";
+                    };
+                    addText(label, role, value, effective);
+                }
+            }
+        }
+
+        private static String linked(int linkedId) {
+            String target = switch (linkedId) {
+                case 100 -> "username";
+                case 101 -> "password";
+                case 300 -> "cardholder name";
+                case 301 -> "expiry month";
+                case 302 -> "expiry year";
+                case 303 -> "security code";
+                case 304 -> "brand";
+                case 305 -> "number";
+                default -> linkedId >= 400 && linkedId < 500 ? "an identity value" : "another value";
+            };
+            return "(linked to the " + target + ")";
+        }
+
+        private String label(String label) {
+            String stripped = label == null ? "" : label.strip();
+            if (stripped.length() > MAX_LABEL) {
+                warn("a field label shortened to " + MAX_LABEL + " characters");
+                return truncate(stripped, MAX_LABEL).strip();
+            }
+            return stripped;
+        }
+
+        private void addText(String label, String role, String value, String kind) {
+            String name = label(label);
+            if (kind.equals(FieldDraft.DATE)) {
+                if (validDate(value.strip())) {
+                    fields.add(FieldDraft.date(name, role, value.strip()));
+                    return;
+                }
+                kind = FieldDraft.TEXT;
+                role = "";
+            }
+            if (value.length() <= MAX_TEXT) {
+                fields.add(FieldDraft.text(name, role, value));
+                return;
+            }
+            warn("the value of the field \"" + name + "\" is longer than " + MAX_TEXT + " characters, imported as hidden");
+            char[] chars = value.toCharArray();
+            owned.add(chars);
+            addHidden(name, "", chars);
+        }
+
+        /** A hidden value; one longer than a hidden value may be is split into several fields, nothing lost. */
+        private void addHidden(String label, String role, char[] value) {
+            String name = label(label);
+            if (value.length <= MAX_HIDDEN) {
+                fields.add(FieldDraft.hidden(name, role, value));
+                return;
+            }
+            warn("the value of the field \"" + name + "\" is longer than " + MAX_HIDDEN
+                    + " characters, split into several hidden fields");
+            split(name, value);
+        }
+
+        private void split(String name, char[] value) {
+            int part = 1;
+            for (int from = 0; from < value.length; part++) {
+                int to = Math.min(value.length, from + MAX_HIDDEN);
+                if (to < value.length && Character.isHighSurrogate(value[to - 1])) {
+                    to--;
+                }
+                char[] piece = Arrays.copyOfRange(value, from, to);
+                owned.add(piece);
+                String partLabel = part == 1 ? name : truncate(name, MAX_LABEL - 6).strip() + " (" + part + ")";
+                fields.add(FieldDraft.hidden(partLabel, "", piece));
+                from = to;
+            }
+        }
+
+        private void addTotp(String label, String role, char[] value) {
+            String name = label(label);
+            byte[] utf8 = app.hatchlock.crypto.Secret.encodeUtf8(value);
+            byte[] uri = null;
+            try {
+                uri = OtpUri.normalise(utf8);
+                char[] chars = Utf8.decode(uri);
+                owned.add(chars);
+                fields.add(FieldDraft.totp(name, role, chars));
+            } catch (InvalidOtpException e) {
+                warn("the one-time code \"" + name + "\" not imported: " + lower(e.getMessage()));
+            } catch (Utf8.InvalidUtf8Exception e) {
+                warn("the one-time code \"" + name + "\" not imported");
+            } finally {
+                Arrays.fill(utf8, (byte) 0);
+                if (uri != null) {
+                    Arrays.fill(uri, (byte) 0);
+                }
+            }
+        }
+
+        /** Notes longer than the notes of an entry may be: a secret body of a secure note, or hidden fields. */
+        private void longNotes(String notes, String kind) {
+            char[] chars = notes.toCharArray();
+            owned.add(chars);
+            if (kind.equals(EntryContent.NOTE) && notes.getBytes(java.nio.charset.StandardCharsets.UTF_8).length <= MAX_NOTE_BODY_BYTES
+                    && fields.stream().noneMatch(f -> f.role().equals("note.body"))) {
+                warn("the notes are longer than " + MAX_NOTES + " characters, imported as the secret body of the note");
+                fields.addFirst(FieldDraft.hidden("Note", "note.body", chars));
+                return;
+            }
+            warn("the notes are longer than " + MAX_NOTES + " characters, imported as hidden fields \"Notes\"");
+            split("Notes", chars);
+        }
+
+        private void wipeFields() {
+            fields.clear(); // the secrets are in owned and are wiped with it, or taken by the item
+        }
+
+        /**
+         * The fields as the layout of this app's export lists them: their order, kinds, labels and roles, the
+         * values from the native slots of the item or from its custom fields in order. False (and nothing added)
+         * if the layout does not fit the item exactly: then the default order applies.
+         */
+        private boolean layoutFields(String layout, Map<String, Native> natives, List<Custom> customs) {
+            List<Map<String, String>> elements;
+            try {
+                if (layout.length() > 64 * 1024) {
+                    return false;
+                }
+                elements = LAYOUT_JSON.readValue(layout, new TypeReference<>() {
+                });
+            } catch (Exception e) {
+                return false;
+            }
+            if (elements == null || elements.size() > 2 * MAX_FIELDS) {
+                return false;
+            }
+            int next = 0;
+            Set<String> used = new java.util.HashSet<>();
+            List<Runnable> adds = new ArrayList<>();
+            for (Map<String, String> element : elements) {
+                if (element == null) {
+                    return false;
+                }
+                String kind = element.get("kind");
+                String label = element.getOrDefault("label", "");
+                String role = element.getOrDefault("role", "");
+                String from = element.get("from");
+                if (kind == null || !FieldDraft.KINDS.contains(kind) || from == null || label == null || role == null
+                        || (!role.isEmpty() && !role.matches("[a-z]{1,15}\\.[a-z]{1,24}"))) {
+                    return false;
+                }
+                if (from.equals("field")) {
+                    if (next >= customs.size()) {
+                        return false;
+                    }
+                    Custom field = customs.get(next++);
+                    adds.add(() -> {
+                        if (role.isEmpty()) {
+                            addCustom(field, label, kind);
+                        } else {
+                            addRoleCustom(field, label, role, kind);
+                        }
+                    });
+                } else {
+                    Native value = natives.get(from);
+                    if (value == null || !used.add(from)) {
+                        return false;
+                    }
+                    adds.add(() -> addNative(value, label, role, kind));
+                }
+            }
+            if (next != customs.size() || used.size() != natives.size()) {
+                return false;
+            }
+            adds.forEach(Runnable::run);
+            return true;
+        }
+
+        private void addRoleCustom(Custom field, String label, String role, String kind) {
+            if (kind.equals(FieldDraft.HIDDEN) || kind.equals(FieldDraft.TOTP)) {
+                char[] secret = secret(field.value);
+                if (secret == null || secret.length == 0) {
+                    addText(label, "", "", FieldDraft.TEXT);
+                } else if (kind.equals(FieldDraft.TOTP)) {
+                    addTotp(label, role, secret);
+                } else {
+                    addHidden(label, role, secret);
+                }
+            } else {
+                addText(label, role, field.value instanceof Str(char[] chars) ? new String(chars) : "", kind);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ helpers
+
+    static String text(Node node) {
+        return node instanceof Str(char[] chars) ? new String(chars) : null;
+    }
+
+    private static String stripped(String text) {
+        return text == null ? "" : text.strip();
+    }
+
+    private static Obj object(Node node) {
+        return node instanceof Obj object ? object : null;
+    }
+
+    /** An integer value (a number or a string of digits), -1 if absent or not one. */
+    private static int integer(Node node) {
+        String literal = switch (node) {
+            case Num(String l) -> l;
+            case Str(char[] chars) -> new String(chars).strip();
+            case null, default -> null;
+        };
+        if (literal == null || !literal.matches("-?[0-9]{1,9}")) {
+            return -1;
+        }
+        return Integer.parseInt(literal);
+    }
+
+    private static String joined(String separator, Obj object, String... keys) {
+        List<String> parts = new ArrayList<>();
+        for (String key : keys) {
+            String value = stripped(text(object.get(key)));
+            if (!value.isEmpty()) {
+                parts.add(value);
+            }
+        }
+        return String.join(separator, parts);
+    }
+
+    private static List<String> nonEmpty(String... values) {
+        List<String> parts = new ArrayList<>();
+        for (String value : values) {
+            if (value != null && !value.isBlank()) {
+                parts.add(value.strip());
+            }
+        }
+        return parts;
+    }
+
+    /** {@code YYYY-MM} from Bitwarden's month ("1" to "12") and year ("2029" or "29"); null if not both valid. */
+    static String expiry(String month, String year) {
+        if (!MONTH.matcher(month).matches() || !YEAR.matcher(year).matches()) {
+            return null;
+        }
+        int m = Integer.parseInt(month);
+        int y = Integer.parseInt(year);
+        if (m < 1 || m > 12) {
+            return null;
+        }
+        if (year.length() == 2) {
+            y += 2000;
+        }
+        if (y < 1) {
+            return null;
+        }
+        return String.format(Locale.ROOT, "%04d-%02d", y, m);
+    }
+
+    static boolean validDate(String text) {
+        if (!DATE.matcher(text).matches()) {
+            return false;
+        }
+        try {
+            LocalDate.parse(text.length() == 7 ? text + "-01" : text);
+            return !text.startsWith("0000");
+        } catch (DateTimeParseException e) {
+            return false;
+        }
+    }
+
+    /** The first {@code max} code units, without splitting a surrogate pair. */
+    static String truncate(String value, int max) {
+        if (value.length() <= max) {
+            return value;
+        }
+        int end = max;
+        if (Character.isHighSurrogate(value.charAt(end - 1))) {
+            end--;
+        }
+        return value.substring(0, end);
+    }
+
+    /** Distinct values in order. */
+    static List<String> distinct(List<String> values) {
+        return new ArrayList<>(new LinkedHashSet<>(values));
+    }
+}

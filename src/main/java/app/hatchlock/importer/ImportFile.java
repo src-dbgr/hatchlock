@@ -1,0 +1,110 @@
+package app.hatchlock.importer;
+
+import app.hatchlock.age.AgeException;
+import app.hatchlock.age.AgeFile;
+import app.hatchlock.crypto.Secret;
+import app.hatchlock.vault.DuplicateMode;
+import app.hatchlock.vault.Entry;
+import app.hatchlock.vault.HeapCheck;
+
+import java.util.List;
+
+/**
+ * Recognises a file to import and turns it into a preview, the one entry point of the web API and of
+ * {@code hatch import}: a CSV export ({@link CsvImport}), a Bitwarden JSON export or this app's complete
+ * export ({@link BitwardenJson}), an age file ({@link AgeFile}, CSV or JSON inside) or a password-protected
+ * Bitwarden export ({@link BitwardenEncrypted}). The type is recognised by the content, never by the name.
+ */
+public final class ImportFile {
+
+    /** Largest file accepted: an age file or a password-protected export of 5 MiB of content. */
+    public static final int MAX_FILE_BYTES = Math.max(AgeFile.maxFileLength(CsvReader.MAX_INPUT_BYTES),
+            BitwardenEncrypted.MAX_FILE_BYTES);
+
+    private ImportFile() {
+    }
+
+    /** What a file is. */
+    public enum Type {
+        CSV("CSV"),
+        JSON("JSON"),
+        /** an age file with a passphrase (this app's encrypted export) */
+        AGE("encrypted export (age)"),
+        /** a password-protected Bitwarden export */
+        BITWARDEN_ENCRYPTED("password-protected Bitwarden export");
+
+        private final String description;
+
+        Type(String description) {
+            this.description = description;
+        }
+
+        public String description() {
+            return description;
+        }
+
+        /** Whether the file needs a passphrase before it can be read. */
+        public boolean encrypted() {
+            return this == AGE || this == BITWARDEN_ENCRYPTED;
+        }
+    }
+
+    /**
+     * The type of a file, from its content.
+     *
+     * @throws IllegalArgumentException for an account-restricted Bitwarden export or a file that is too large
+     */
+    public static Type typeOf(byte[] file) {
+        if (file.length > MAX_FILE_BYTES) {
+            throw new IllegalArgumentException("The file is larger than " + CsvReader.MAX_INPUT_BYTES / (1024 * 1024) + " MiB");
+        }
+        if (AgeFile.looksLikeAge(file)) {
+            return Type.AGE;
+        }
+        if (BitwardenJson.looksLikeJson(file)) {
+            return BitwardenJson.type(file) == BitwardenJson.Type.PASSWORD_PROTECTED ? Type.BITWARDEN_ENCRYPTED : Type.JSON;
+        }
+        return Type.CSV;
+    }
+
+    /**
+     * Decrypts an encrypted file (age or a password-protected Bitwarden export).
+     *
+     * @return the content (CSV or JSON); the caller wipes it
+     * @throws AgeException                            for an age file that does not open
+     * @throws BitwardenEncrypted.WrongPasswordException for a wrong password of a Bitwarden export
+     * @throws IllegalArgumentException                for a file that is not encrypted, damaged or out of bounds
+     */
+    public static byte[] decrypt(byte[] file, Secret passphrase) throws AgeException {
+        return switch (typeOf(file)) {
+            case AGE -> AgeFile.decrypt(file, passphrase, CsvReader.MAX_INPUT_BYTES);
+            case BITWARDEN_ENCRYPTED -> BitwardenEncrypted.decrypt(file, passphrase);
+            default -> throw new IllegalArgumentException("The file is not encrypted");
+        };
+    }
+
+    /**
+     * Parses an unencrypted file (CSV or JSON) and compares it with the vault's entries.
+     *
+     * @param content not modified; the caller wipes it
+     * @return the preview; the caller closes it
+     * @throws IllegalArgumentException for a file that cannot be read, or an encrypted one
+     * @throws HeapCheck.Refused        if the app has too little memory to read it now
+     */
+    public static ImportPreview plan(byte[] content, List<Entry> existing, DuplicateMode mode) {
+        if (AgeFile.looksLikeAge(content)) {
+            throw new IllegalArgumentException("This is an encrypted export: give its passphrase");
+        }
+        if (BitwardenJson.looksLikeJson(content)) {
+            EntryImportResult result = BitwardenJson.parse(content);
+            try {
+                return EntryImportPlan.of(result, existing, mode);
+            } catch (RuntimeException | Error e) {
+                result.close();
+                throw e;
+            }
+        }
+        HeapCheck.require(content.length);
+        return CsvImport.plan(content, existing, mode);
+    }
+}

@@ -1,0 +1,188 @@
+package app.hatchlock.importer;
+
+import com.fasterxml.jackson.core.JsonFactory;
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonToken;
+import com.fasterxml.jackson.core.StreamReadConstraints;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * A JSON document read for an import (a Bitwarden export), with every string value in an owned
+ * {@code char[]}, never a {@link String}: passwords, hidden fields and one-time code keys can be wiped
+ * ({@link #close()}). Object keys are Strings (they are names, not values). Built from Jackson's
+ * streaming parser, which copies each string from its own buffer straight into the array (Jackson's
+ * buffers remain, like the HTTP server's, DESIGN.md 7.3).
+ * <p>
+ * <b>Limits, checked while reading</b> so that a malicious file costs little: at most
+ * {@link #MAX_DEPTH} levels of nesting (Jackson refuses deeper input before it reads it), at most
+ * {@link #MAX_VALUES} values in all, numbers of at most 30 characters, keys of at most 200, no duplicate
+ * keys. The caller limits the input size (5 MiB) before.
+ */
+final class SecretJson {
+
+    /** Deepest nesting: a Bitwarden export needs five levels (items, an item, login, uris, a uri). */
+    static final int MAX_DEPTH = 8;
+    /** Most values in a document; 5 MiB of JSON with values of a few bytes each stays below it. */
+    static final int MAX_VALUES = 1_000_000;
+
+    private SecretJson() {
+    }
+
+    /** A JSON value. */
+    sealed interface Node permits Obj, Arr, Str, Num, Bool, Null {
+    }
+
+    /** An object; keys in file order, each once. */
+    record Obj(Map<String, Node> members) implements Node {
+
+        Node get(String key) {
+            return members.get(key);
+        }
+    }
+
+    record Arr(List<Node> items) implements Node {
+    }
+
+    /** A string, owned: wiped by {@link Document#close()}. */
+    record Str(char[] chars) implements Node {
+
+        String text() {
+            return new String(chars);
+        }
+
+        @Override
+        public String toString() {
+            return "Str[***]";
+        }
+    }
+
+    /** A number as its literal. */
+    record Num(String literal) implements Node {
+    }
+
+    record Bool(boolean value) implements Node {
+    }
+
+    record Null() implements Node {
+        static final Null NULL = new Null();
+    }
+
+    /** A parsed document; {@link #close()} wipes every string value. */
+    static final class Document implements AutoCloseable {
+        private final Obj root;
+        private final List<char[]> strings;
+
+        private Document(Obj root, List<char[]> strings) {
+            this.root = root;
+            this.strings = strings;
+        }
+
+        Obj root() {
+            return root;
+        }
+
+        @Override
+        public void close() {
+            strings.forEach(chars -> Arrays.fill(chars, '\0'));
+        }
+    }
+
+    /**
+     * Parses a document whose root is an object.
+     *
+     * @param json not modified; the caller wipes it
+     * @throws IllegalArgumentException for invalid JSON or a broken limit; nothing is left unwiped
+     */
+    static Document parse(byte[] json) {
+        JsonFactory factory = JsonFactory.builder()
+                .streamReadConstraints(StreamReadConstraints.builder()
+                        .maxNestingDepth(MAX_DEPTH)
+                        .maxNumberLength(30)
+                        .maxStringLength(json.length + 1)
+                        .build())
+                .build();
+        List<char[]> strings = new ArrayList<>();
+        boolean done = false;
+        try (JsonParser parser = factory.createParser(json)) {
+            if (parser.nextToken() != JsonToken.START_OBJECT) {
+                throw new IllegalArgumentException("The file is not a JSON object");
+            }
+            int[] count = {0};
+            Obj root = (Obj) read(parser, 1, strings, count);
+            if (parser.nextToken() != null) {
+                throw new IllegalArgumentException("The JSON has data after its end");
+            }
+            done = true;
+            return new Document(root, strings);
+        } catch (IOException e) {
+            // Jackson's message names the position, never a value of the file beyond a few characters of a token
+            throw new IllegalArgumentException("The file is not valid JSON (" + firstLine(e.getMessage()) + ")", e);
+        } finally {
+            if (!done) {
+                strings.forEach(chars -> Arrays.fill(chars, '\0'));
+            }
+        }
+    }
+
+    private static String firstLine(String message) {
+        if (message == null) {
+            return "unreadable";
+        }
+        int at = message.indexOf('\n');
+        String line = at < 0 ? message : message.substring(0, at);
+        // never echo a value: Jackson quotes unexpected tokens; keep its description only
+        int quote = line.indexOf('\'');
+        return (quote < 0 ? line : line.substring(0, quote)).strip();
+    }
+
+    private static Node read(JsonParser parser, int depth, List<char[]> strings, int[] count) throws IOException {
+        if (++count[0] > MAX_VALUES) {
+            throw new IllegalArgumentException("The JSON has more than " + MAX_VALUES + " values");
+        }
+        JsonToken token = parser.currentToken();
+        if ((token == JsonToken.START_OBJECT || token == JsonToken.START_ARRAY) && depth > MAX_DEPTH) {
+            throw new IllegalArgumentException("The JSON is nested too deeply");
+        }
+        return switch (token) {
+            case START_OBJECT -> {
+                Map<String, Node> members = new LinkedHashMap<>();
+                while (parser.nextToken() == JsonToken.FIELD_NAME) {
+                    String key = parser.currentName();
+                    if (key.length() > 200) {
+                        throw new IllegalArgumentException("The JSON has a key longer than 200 characters");
+                    }
+                    parser.nextToken();
+                    Node value = read(parser, depth + 1, strings, count);
+                    if (members.putIfAbsent(key, value) != null) {
+                        throw new IllegalArgumentException("The JSON has the key \"" + key + "\" twice in one object");
+                    }
+                }
+                yield new Obj(members);
+            }
+            case START_ARRAY -> {
+                List<Node> items = new ArrayList<>();
+                while (parser.nextToken() != JsonToken.END_ARRAY) {
+                    items.add(read(parser, depth + 1, strings, count));
+                }
+                yield new Arr(items);
+            }
+            case VALUE_STRING -> {
+                char[] chars = Arrays.copyOfRange(parser.getTextCharacters(), parser.getTextOffset(),
+                        parser.getTextOffset() + parser.getTextLength());
+                strings.add(chars);
+                yield new Str(chars);
+            }
+            case VALUE_NUMBER_INT, VALUE_NUMBER_FLOAT -> new Num(parser.getText());
+            case VALUE_TRUE -> new Bool(true);
+            case VALUE_FALSE -> new Bool(false);
+            case VALUE_NULL -> Null.NULL;
+            default -> throw new IllegalArgumentException("Unexpected JSON token " + token);
+        };
+    }
+}
