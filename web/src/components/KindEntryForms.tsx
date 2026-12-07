@@ -1,0 +1,212 @@
+import { createRef, useEffect, useId, useMemo, useRef, useState, type FormEvent, type RefObject } from "react";
+import { api } from "../api/client";
+import type { EntryDetails, FieldSpec, NewKindEntry } from "../api/types";
+import { BUILT_IN, kindLabel, LIMITS, parseDateInput, type FreeKind } from "../lib/entryModel";
+import { safeHttpUrl } from "../lib/format";
+import { FormActions, SubmitProblem, useSubmit, type FormState } from "./EntryDialogs";
+import { TextField } from "./Field";
+import { ArrowUpIcon, CloseIcon, PlusIcon } from "./Icons";
+import { PassphraseInput } from "./PassphraseInput";
+import type { CopyField } from "./ReadOnly";
+
+/** The websites of an entry; the first is the main one. Always at least one (possibly empty) row. */
+export function WebsitesInput({ value, onChange, disabled = false }: { value: string[]; onChange: (urls: string[]) => void; disabled?: boolean }) {
+  const legendId = useId();
+  const listRef = useRef<HTMLUListElement>(null);
+  const [focusRow, setFocusRow] = useState<number | null>(null);
+  const rows = value.length === 0 ? [""] : value;
+
+  useEffect(() => {
+    if (focusRow === null) return;
+    listRef.current?.querySelectorAll<HTMLInputElement>("input")[focusRow]?.focus();
+    setFocusRow(null);
+  }, [focusRow]);
+
+  const set = (i: number, url: string) => onChange(rows.map((u, j) => (j === i ? url : u)));
+  const remove = (i: number) => {
+    const next = rows.filter((_, j) => j !== i);
+    onChange(next);
+    setFocusRow(Math.max(0, Math.min(i, next.length - 1)));
+  };
+  const makeMain = (i: number) => {
+    onChange([rows[i]!, ...rows.filter((_, j) => j !== i)]);
+    setFocusRow(0);
+  };
+  const add = () => {
+    onChange([...rows, ""]);
+    setFocusRow(rows.length);
+  };
+  const notLink = rows.some((u) => u.trim() !== "" && safeHttpUrl(u) === null);
+
+  return (
+    <fieldset className="field websites" aria-labelledby={legendId} disabled={disabled}>
+      <legend id={legendId}>
+        Websites<span className="optional"> optional</span>
+      </legend>
+      <ul ref={listRef} className="websites-list">
+        {rows.map((url, i) => {
+          const name = i === 0 ? "Main website" : `Website ${i + 1}`;
+          return (
+            <li key={i} className="website-row">
+              <input
+                className="input"
+                type="text"
+                inputMode="url"
+                autoComplete="off"
+                autoCapitalize="off"
+                spellCheck={false}
+                maxLength={LIMITS.url}
+                placeholder={i === 0 ? "https://example.com/login" : "https://"}
+                aria-label={name}
+                value={url}
+                onChange={(e) => set(i, e.target.value)}
+              />
+              {i > 0 ? (
+                <button type="button" className="icon-button" onClick={() => makeMain(i)} aria-label={`Make website ${i + 1} the main website`} title="Make main website">
+                  <ArrowUpIcon />
+                </button>
+              ) : null}
+              {rows.length > 1 || url !== "" ? (
+                <button type="button" className="icon-button" onClick={() => remove(i)} aria-label={`Remove ${name.toLowerCase()}`} title="Remove">
+                  <CloseIcon />
+                </button>
+              ) : null}
+            </li>
+          );
+        })}
+      </ul>
+      <div className="websites-foot">
+        <button type="button" className="button button-sm" onClick={add} disabled={rows.length >= LIMITS.urls}>
+          <PlusIcon /> Add website
+        </button>
+        {notLink ? <span className="field-hint">Only http:// and https:// addresses are shown as links.</span> : null}
+      </div>
+    </fieldset>
+  );
+}
+
+/** Websites as they are sent: trimmed, empty rows left out. */
+export const cleanUrls = (urls: string[]): string[] => urls.map((u) => u.trim()).filter((u) => u !== "");
+
+/** First problem with a typed date field, or null; `value` is the stored form then. */
+export function dateProblem(label: string, typed: string): string | null {
+  if (typed.trim() === "") return null;
+  return parseDateInput(typed) === null ? `${label}: enter a date as YYYY-MM-DD, YYYY-MM or MM/YY.` : null;
+}
+
+const DESCRIPTIONS: Record<FreeKind, string> = {
+  note: "A secure note: text kept encrypted in the vault.",
+  card: "Number, security code and PIN are hidden values: shown or copied only when you ask.",
+  identity: "Personal details for forms. The document number is a hidden value.",
+  other: "Anything else. Add your own fields once it is saved.",
+};
+
+/**
+ * New note, card, identity or other entry (POST /api/entries/kinds) with the built-in fields of its
+ * kind. Hidden values stay in uncontrolled inputs (never React state) and go out in the frame.
+ */
+export function NewKindEntryForm({
+  kind,
+  onCancel,
+  onSaved,
+  onState,
+}: {
+  kind: FreeKind;
+  onCancel: () => void;
+  onSaved: (d: EntryDetails) => void;
+  onState: (s: FormState) => void;
+}) {
+  const builtIns = BUILT_IN[kind];
+  const [title, setTitle] = useState("");
+  const [urls, setUrls] = useState<string[]>([]);
+  const [notes, setNotes] = useState("");
+  const [values, setValues] = useState<Record<string, string>>({});
+  const [hiddenFilled, setHiddenFilled] = useState(false);
+  const [touched, setTouched] = useState(false);
+  const hiddenRefs = useMemo(
+    () => Object.fromEntries(builtIns.filter((f) => f.kind === "hidden").map((f) => [f.role, createRef<HTMLInputElement>()])) as Record<string, RefObject<HTMLInputElement | null>>,
+    [builtIns],
+  );
+  const hiddenValue = (role: string): string => hiddenRefs[role]?.current?.value ?? "";
+
+  const build = (): NewKindEntry => {
+    const fields: NewKindEntry["fields"] = [];
+    for (const f of builtIns) {
+      if (f.kind === "hidden") {
+        const secret = hiddenValue(f.role);
+        if (secret !== "") fields.push({ spec: { kind: "hidden", label: f.label, role: f.role, value: null }, secret });
+      } else {
+        const typed = (values[f.role] ?? "").trim();
+        if (typed === "") continue;
+        const value = f.kind === "date" ? parseDateInput(typed)! : typed;
+        const spec: FieldSpec = { kind: f.kind, label: f.label, role: f.role, value };
+        fields.push({ spec, secret: null });
+      }
+    }
+    return { kind, title: title.trim(), urls: cleanUrls(urls), notes, tags: [], favorite: false, expires: null, reprompt: false, fields };
+  };
+
+  const { busy, error, setError, refused, submit } = useSubmit(
+    () => api.createKindEntry(build()),
+    (details) => {
+      for (const ref of Object.values(hiddenRefs)) if (ref.current) ref.current.value = "";
+      onSaved(details);
+    },
+  );
+
+  const dirty = title !== "" || cleanUrls(urls).length > 0 || notes !== "" || Object.values(values).some((v) => v !== "") || hiddenFilled;
+  const description = DESCRIPTIONS[kind];
+  useEffect(() => onState({ busy, dirty, description }), [busy, dirty, description, onState]);
+
+  const onSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    setTouched(true);
+    if (title.trim() === "") return setError("Enter a title.");
+    for (const f of builtIns) {
+      if (f.kind !== "date") continue;
+      const problem = dateProblem(f.label, values[f.role] ?? "");
+      if (problem) return setError(problem);
+    }
+    void submit();
+  };
+
+  const copies = (): CopyField[] => [
+    { label: "Title", value: () => title },
+    ...builtIns.map((f) => (f.kind === "hidden" ? { label: f.label, value: () => hiddenValue(f.role), secret: true } : { label: f.label, value: () => values[f.role] ?? "" })),
+    { label: "Notes", value: () => notes },
+  ].filter((c) => c.value() !== "");
+
+  return (
+    <form onSubmit={onSubmit} noValidate className="form">
+      <TextField label="Title" value={title} onChange={setTitle} maxLength={LIMITS.title} required autoFocus invalid={touched && title.trim() === ""} placeholder={kindLabel(kind)} />
+      {builtIns.map((f) =>
+        f.kind === "hidden" ? (
+          <PassphraseInput
+            key={f.role}
+            label={f.label}
+            inputRef={hiddenRefs[f.role]!}
+            disabled={busy}
+            maxLength={LIMITS.hidden}
+            optional
+            onInput={() => setHiddenFilled(Object.keys(hiddenRefs).some((role) => hiddenValue(role) !== ""))}
+          />
+        ) : (
+          <TextField
+            key={f.role}
+            label={f.label}
+            value={values[f.role] ?? ""}
+            onChange={(v) => setValues((old) => ({ ...old, [f.role]: v }))}
+            maxLength={f.kind === "date" ? 10 : LIMITS.text}
+            multiline={f.multiline ?? false}
+            placeholder={f.kind === "date" ? (f.role === "card.expiry" ? "MM/YY" : "YYYY-MM-DD") : undefined}
+            hint={f.kind === "date" ? "YYYY-MM-DD, YYYY-MM or MM/YY" : undefined}
+          />
+        ),
+      )}
+      <WebsitesInput value={urls} onChange={setUrls} disabled={busy} />
+      <TextField label="Notes" value={notes} onChange={setNotes} maxLength={LIMITS.notes} multiline counter />
+      <SubmitProblem error={error} refused={refused} copies={copies} />
+      <FormActions busy={busy} label="Create entry" busyLabel="Saving…" onCancel={onCancel} />
+    </form>
+  );
+}

@@ -154,7 +154,7 @@ export function Vault({ notice = null }: { notice?: ReactNode }) {
         <ReadOnlyBanner
           readOnly={info.readOnly}
           onUpdate={() => setDialog({ kind: "updateFormat" })}
-          noRecoveryCode={info.format === 6 && !info.slots.recovery}
+          noRecoveryCode={info.format >= 6 && !info.slots.recovery}
         />
         <div className="vault-head">
           <h1>
@@ -257,7 +257,7 @@ export function Vault({ notice = null }: { notice?: ReactNode }) {
         </p>
       </footer>
 
-      {dialog?.kind === "add" ? <AddEntryDialog entries={entries ?? []} onClose={closeDialog} onSaved={saved("Entry created.")} /> : null}
+      {dialog?.kind === "add" ? <AddEntryDialog entries={entries ?? []} kinds={info.format >= 7} onClose={closeDialog} onSaved={saved("Entry created.")} /> : null}
       {dialog?.kind === "import" ? <ImportDialog onClose={closeDialog} onSaved={saved("Token imported.")} /> : null}
       {dialog?.kind === "csv" ? (
         <CsvImportDialog

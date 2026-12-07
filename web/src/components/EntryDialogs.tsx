@@ -1,7 +1,9 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { api, ApiError, isReadOnlyRefusal, needsMasterForImport, UNLOCK_FAILURE_MESSAGES, unlockFailure } from "../api/client";
-import type { Entry, EntryFields, ImportEntry, Policy } from "../api/types";
+import type { Entry, EntryFields, ImportEntry, KindName, Policy } from "../api/types";
 import { useApp } from "../context";
+import { entryFromDetails, KINDS } from "../lib/entryModel";
+import { NewKindEntryForm } from "./KindEntryForms";
 import { duplicateKey, entryFieldsProblem, FIELD_LIMITS, findDuplicate, MAX_STORED_PASSWORD, storedPasswordProblem, trimmedFields } from "../lib/entryFields";
 import { safeHttpUrl } from "../lib/format";
 import { Dialog } from "./Dialog";
@@ -24,7 +26,7 @@ const samePolicy = (a: Policy, b: Policy): boolean => a.length === b.length && a
  * refused with 409 VAULT_READ_ONLY sets `refused` (the form keeps its content and offers Copy
  * buttons) and re-reads the state, so that the app shows the vault as read-only.
  */
-function useSubmit<T>(run: () => Promise<T>, onDone: (value: T) => void) {
+export function useSubmit<T>(run: () => Promise<T>, onDone: (value: T) => void) {
   const { handleError, refreshInfo } = useApp();
   const [busy, setBusy] = useState(false);
   const [error, setErrorState] = useState<string | null>(null);
@@ -65,7 +67,7 @@ function fieldCopies(fields: EntryFields): CopyField[] {
 }
 
 /** The inline error, or the read-only refusal with Copy buttons for what the form holds. */
-function SubmitProblem({ error, refused, copies }: { error: string | null; refused: string | null; copies: () => CopyField[] }) {
+export function SubmitProblem({ error, refused, copies }: { error: string | null; refused: string | null; copies: () => CopyField[] }) {
   if (refused !== null) return <ReadOnlyRefusal message={refused} fields={copies()} />;
   return <FormError message={error} />;
 }
@@ -87,7 +89,7 @@ function EntryFieldInputs({ value, onChange, siteInvalid }: { value: EntryFields
 }
 
 /** Cancel and save; saving is disabled while the vault is read-only (the form stays open with its content). */
-function FormActions({ busy, label, busyLabel, onCancel, disabled = false }: { busy: boolean; label: string; busyLabel: string; onCancel: () => void; disabled?: boolean }) {
+export function FormActions({ busy, label, busyLabel, onCancel, disabled = false }: { busy: boolean; label: string; busyLabel: string; onCancel: () => void; disabled?: boolean }) {
   const { info } = useApp();
   const readOnly = info.readOnly !== null;
   const ro = useReadOnlyControl();
@@ -105,7 +107,7 @@ function FormActions({ busy, label, busyLabel, onCancel, disabled = false }: { b
   );
 }
 
-function FormError({ message }: { message: string | null }) {
+export function FormError({ message }: { message: string | null }) {
   return message ? (
     <p className="form-error" role="alert">
       {message}
@@ -157,11 +159,57 @@ function useSecretInput() {
 
 type PasswordSource = "generate" | "existing";
 
+/** What a form inside a shared dialog tells the dialog. */
+export interface FormState {
+  busy: boolean;
+  dirty: boolean;
+  description: string;
+}
+
 /**
- * New entry with a generated or a saved password. `entries` is the loaded list: an
- * entry with the same site and username (case-insensitive) asks for a second confirmation.
+ * New entry: a login (with a generated or a saved password) or, in a vault with kinds, a note,
+ * card, identity or other entry. `entries` is the loaded list: a login with the same site and
+ * username (case-insensitive) asks for a second confirmation.
  */
-export function AddEntryDialog({ entries, onClose, onSaved }: { entries: readonly Entry[]; onClose: () => void; onSaved: (e: Entry) => void }) {
+export function AddEntryDialog({
+  entries,
+  kinds,
+  onClose,
+  onSaved,
+}: {
+  entries: readonly Entry[];
+  /** The vault has entry kinds (format 7). */
+  kinds: boolean;
+  onClose: () => void;
+  onSaved: (e: Entry) => void;
+}) {
+  const [kind, setKind] = useState<KindName>("login");
+  const [state, setState] = useState<FormState>({ busy: false, dirty: false, description: "" });
+  const kindId = useId();
+  return (
+    <Dialog title="New entry" onClose={onClose} busy={state.busy} dirty={state.dirty} description={state.description}>
+      {kinds ? (
+        <div className="field kind-field">
+          <label htmlFor={kindId}>Kind</label>
+          <select id={kindId} className="input" value={kind} disabled={state.busy} onChange={(e) => setKind(e.target.value as KindName)}>
+            {KINDS.map((k) => (
+              <option key={k.id} value={k.id}>
+                {k.label}
+              </option>
+            ))}
+          </select>
+        </div>
+      ) : null}
+      {kind === "login" ? (
+        <LoginForm entries={entries} onClose={onClose} onSaved={onSaved} onState={setState} />
+      ) : (
+        <NewKindEntryForm key={kind} kind={kind} onCancel={onClose} onSaved={(d) => onSaved(entryFromDetails(d))} onState={setState} />
+      )}
+    </Dialog>
+  );
+}
+
+function LoginForm({ entries, onClose, onSaved, onState }: { entries: readonly Entry[]; onClose: () => void; onSaved: (e: Entry) => void; onState: (s: FormState) => void }) {
   const [fields, setFields] = useState<EntryFields>(EMPTY_FIELDS);
   const [policy, setPolicy] = useState<Policy>(DEFAULT_POLICY);
   const [source, setSource] = useState<PasswordSource>("generate");
@@ -213,19 +261,13 @@ export function AddEntryDialog({ entries, onClose, onSaved }: { entries: readonl
   };
 
   const saveLabel = source === "generate" ? "Create entry" : "Save entry";
+  const description =
+    source === "generate"
+      ? "A new random password is generated from the vault's key and a fresh token."
+      : "Keep a password you already use. It is saved encrypted in the vault.";
+  useEffect(() => onState({ busy, dirty, description }), [busy, dirty, description, onState]);
 
   return (
-    <Dialog
-      title="New entry"
-      onClose={onClose}
-      busy={busy}
-      dirty={dirty}
-      description={
-        source === "generate"
-          ? "A new random password is generated from the vault's key and a fresh token."
-          : "Keep a password you already use. It is saved encrypted in the vault."
-      }
-    >
       <form onSubmit={onSubmit} noValidate className="form">
         <EntryFieldInputs value={fields} onChange={setFields} siteInvalid={touched && siteMissing} />
         <fieldset className="choice" disabled={busy}>
@@ -280,7 +322,6 @@ export function AddEntryDialog({ entries, onClose, onSaved }: { entries: readonl
         />
         <FormActions busy={busy} label={warned ? `${saveLabel} anyway` : saveLabel} busyLabel="Saving…" onCancel={onClose} />
       </form>
-    </Dialog>
   );
 }
 

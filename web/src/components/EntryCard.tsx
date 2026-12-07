@@ -3,7 +3,9 @@ import { api } from "../api/client";
 import type { Entry } from "../api/types";
 import { useApp } from "../context";
 import { entryPolicySummary, formatDate, KIND_INFO, KIND_TOOLTIP, safeHttpUrl } from "../lib/format";
+import { cardHint, detailsOf, kindLabel } from "../lib/entryModel";
 import { useReveal } from "../lib/useReveal";
+import { KindIcon } from "./KindIcon";
 import { useReadOnlyControl, writeTitle } from "./ReadOnly";
 import {
   ChevronIcon,
@@ -44,6 +46,9 @@ export function EntryCard({ entry, expanded, onToggle, onAction }: EntryCardProp
   const detailsId = useId();
   const url = safeHttpUrl(entry.url);
   const stored = entry.kind === "STORED";
+  const details = detailsOf(entry);
+  const isLogin = details.kind === "login";
+  const hint = cardHint(details);
   const summary = entryPolicySummary(entry);
   const maskLength = entry.policy?.length ?? 12;
 
@@ -126,32 +131,42 @@ export function EntryCard({ entry, expanded, onToggle, onAction }: EntryCardProp
   return (
     <li id={`entry-${entry.id}`} className={`entry${expanded ? " is-expanded" : ""}`}>
       <div className="entry-row">
-        <div className="entry-avatar" aria-hidden="true">
-          {initial(entry.site)}
+        <div className={`entry-avatar${isLogin ? "" : ` entry-avatar-kind kind-${details.kind}`}`} aria-hidden="true">
+          {isLogin ? initial(entry.site) : <KindIcon kind={details.kind} />}
         </div>
         <button type="button" className="entry-main" aria-expanded={expanded} aria-controls={detailsId} onClick={onToggle}>
           <span className="entry-site">{entry.site}</span>
           <span className="entry-meta">
+            {isLogin ? null : <span className="kind-label">{kindLabel(details.kind)}</span>}
             {entry.username ? <span className="entry-user">{entry.username}</span> : null}
-            <span className={`kind-badge kind-${stored ? "stored" : "generated"}`} title={KIND_TOOLTIP}>
-              {KIND_INFO[entry.kind].label}
-              <span className="sr-only">. {KIND_INFO[entry.kind].explanation}</span>
-            </span>
+            {hint !== null ? (
+              <span className="card-hint" aria-label={`Card number ending in ${hint}`}>
+                •••• {hint}
+              </span>
+            ) : null}
+            {details.hasPassword ? (
+              <span className={`kind-badge kind-${stored ? "stored" : "generated"}`} title={KIND_TOOLTIP}>
+                {KIND_INFO[entry.kind].label}
+                <span className="sr-only">. {KIND_INFO[entry.kind].explanation}</span>
+              </span>
+            ) : null}
             {summary !== null ? <span className="entry-policy">{summary}</span> : null}
             <span className="entry-date">Updated {formatDate(entry.updated)}</span>
           </span>
         </button>
         <div className="entry-quick">
-          <button
-            type="button"
-            className="icon-button"
-            onClick={() => void copyPassword()}
-            disabled={pending === "current"}
-            aria-label={`Copy password for ${entry.site}`}
-            title="Copy password"
-          >
-            {pending === "current" ? <span className="spinner" aria-hidden="true" /> : <KeyIcon />}
-          </button>
+          {details.hasPassword ? (
+            <button
+              type="button"
+              className="icon-button"
+              onClick={() => void copyPassword()}
+              disabled={pending === "current"}
+              aria-label={`Copy password for ${entry.site}`}
+              title="Copy password"
+            >
+              {pending === "current" ? <span className="spinner" aria-hidden="true" /> : <KeyIcon />}
+            </button>
+          ) : null}
           {entry.username ? (
             <button
               type="button"
@@ -192,18 +207,20 @@ export function EntryCard({ entry, expanded, onToggle, onAction }: EntryCardProp
         {expanded ? (
           <>
             <dl className="details">
-              <div className="detail">
-                <dt>Password</dt>
-                <dd>
-                  <PasswordValue value={shown("current")} length={maskLength} />
-                  <div className="detail-actions">
-                    <RevealButton shown={shown("current") !== null} busy={pending === "current"} onClick={() => void togglePassword()} />
-                    <button type="button" className="button button-sm" onClick={() => void copyPassword()} disabled={pending === "current"}>
-                      <CopyIcon /> Copy
-                    </button>
-                  </div>
-                </dd>
-              </div>
+              {details.hasPassword ? (
+                <div className="detail">
+                  <dt>Password</dt>
+                  <dd>
+                    <PasswordValue value={shown("current")} length={maskLength} />
+                    <div className="detail-actions">
+                      <RevealButton shown={shown("current") !== null} busy={pending === "current"} onClick={() => void togglePassword()} />
+                      <button type="button" className="button button-sm" onClick={() => void copyPassword()} disabled={pending === "current"}>
+                        <CopyIcon /> Copy
+                      </button>
+                    </div>
+                  </dd>
+                </div>
+              ) : null}
               {entry.username ? (
                 <div className="detail">
                   <dt>Username</dt>
@@ -264,12 +281,14 @@ export function EntryCard({ entry, expanded, onToggle, onAction }: EntryCardProp
                   </dd>
                 </div>
               ) : null}
-              <div className="detail">
-                <dt>Type</dt>
-                <dd>
-                  <span className="detail-value kind-explanation">{KIND_INFO[entry.kind].explanation}</span>
-                </dd>
-              </div>
+              {details.hasPassword ? (
+                <div className="detail">
+                  <dt>Type</dt>
+                  <dd>
+                    <span className="detail-value kind-explanation">{KIND_INFO[entry.kind].explanation}</span>
+                  </dd>
+                </div>
+              ) : null}
               {entry.token !== null ? (
                 <div className="detail">
                   <dt>Token</dt>
@@ -321,20 +340,22 @@ export function EntryCard({ entry, expanded, onToggle, onAction }: EntryCardProp
                 <button type="button" className="button button-sm" onClick={() => onAction("edit", entry)} disabled={readOnly} {...ro.a11y} title={readOnlyTitle}>
                   <EditIcon /> Edit
                 </button>
-                {stored ? (
+                {stored && details.hasPassword ? (
                   <button type="button" className="button button-sm" onClick={() => onAction("changePassword", entry)} disabled={readOnly} {...ro.a11y} title={readOnlyTitle}>
                     <KeyIcon /> Change password
                   </button>
                 ) : null}
-                <button
-                  type="button"
-                  className="button button-sm"
-                  onClick={() => onAction("rotate", entry)}
-                  disabled={readOnly} {...ro.a11y}
-                  title={writeTitle(info, stored ? "Replace the saved password with a generated one" : undefined)}
-                >
-                  <RotateIcon /> New password
-                </button>
+                {details.hasPassword ? (
+                  <button
+                    type="button"
+                    className="button button-sm"
+                    onClick={() => onAction("rotate", entry)}
+                    disabled={readOnly} {...ro.a11y}
+                    title={writeTitle(info, stored ? "Replace the saved password with a generated one" : undefined)}
+                  >
+                    <RotateIcon /> New password
+                  </button>
+                ) : null}
                 <button type="button" className="button button-sm button-danger-ghost" onClick={() => onAction("delete", entry)} disabled={readOnly} {...ro.a11y} title={readOnlyTitle}>
                   <TrashIcon /> Delete
                 </button>

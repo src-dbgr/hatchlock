@@ -10,6 +10,8 @@ export const BODY_LIMIT = 64 * 1024;
 export const CSV_LIMIT = 5 * 1024 * 1024;
 /** An encrypted export of up to 5 MiB of CSV, plus its passphrase, in a secret frame. */
 export const AGE_IMPORT_LIMIT = CSV_LIMIT + 128 * 1024;
+/** An attachment of up to 1 MiB with its name, in a secret frame. */
+export const UPLOAD_LIMIT = 1024 * 1024 + 4096;
 export const SAMPLE_MASTER = "correct horse battery staple";
 
 export interface MockRequest {
@@ -23,7 +25,8 @@ export interface MockRequest {
 export interface MockResponse {
   status: number;
   headers: Record<string, string>;
-  body: string;
+  /** Text, or the bytes of a download (an attachment). */
+  body: string | Uint8Array<ArrayBuffer>;
 }
 
 export interface MockOptions {
@@ -109,6 +112,7 @@ export class MockServer {
 
   bodyLimit(method: string, pathname: string): number {
     if (method === "POST" && pathname === "/api/import/age") return AGE_IMPORT_LIMIT;
+    if (method === "POST" && /^\/api\/entries\/[^/]+\/attachments$/.test(pathname)) return UPLOAD_LIMIT;
     return method === "POST" && pathname === "/api/import/csv" ? CSV_LIMIT : BODY_LIMIT;
   }
 
@@ -135,7 +139,9 @@ export class MockServer {
     // activity, except GET /api/state (the tab asks it when it becomes visible again).
     const now = this.now();
     if (now - this.lastRequest > vault.idleLockSeconds * 1000) vault.lock();
-    if (!(method === "GET" && url.pathname === "/api/state")) this.lastRequest = now;
+    // A one-time code does not count as activity either (an open code view must not keep the vault unlocked).
+    const noActivity = method === "GET" && (url.pathname === "/api/state" || /^\/api\/entries\/[^/]+\/fields\/[^/]+\/code$/.test(url.pathname));
+    if (!noActivity) this.lastRequest = now;
 
     const path = url.pathname;
     const route = `${method} ${path}`;
@@ -323,6 +329,9 @@ export class MockServer {
       return json(200, vault.csv(body, mode, duplicates));
     }
 
+    const format7 = await this.routeFormat7(method, path, body);
+    if (format7 !== null) return format7;
+
     const m = /^\/api\/entries\/([^/]+)(\/rotate|\/password|\/notes)?$/.exec(path);
     if (m) {
       const id = decodeURIComponent(m[1]!);
@@ -341,6 +350,83 @@ export class MockServer {
     }
     return error(404, "not found");
   }
+
+  /** Kinds, fields, codes, re-prompt, attachments, the trash and settings (vault format 7); null: another route. */
+  private async routeFormat7(method: string, path: string, body: Buffer): Promise<MockResponse | null> {
+    const vault = this.dir.current;
+    const route = `${method} ${path}`;
+    if (route === "GET /api/settings") {
+      vault.requireUnlocked();
+      return json(200, { cardNumberHint: vault.cardNumberHint });
+    }
+    if (route === "GET /api/trash") return json(200, vault.trash().map(roundEntry));
+    if (route === "POST /api/reprompt") {
+      const reEntry = readReEntry(frameFields(body, RE_ENTRY_FIELDS), 0);
+      await this.delay(1000); // Argon2id
+      return json(200, { openUntil: vault.openReprompt(reEntry.keyFile, reEntry.master) });
+    }
+    if (route === "POST /api/entries/kinds") {
+      const fields = frameFieldsAtLeast(body);
+      const parsed = parseJson(Buffer.from(fields[0]!));
+      return json(201, vault.createKind(parsed, fields.slice(1).map(utf8)));
+    }
+    const a = /^\/api\/entries\/([^/]+)\/attachments(?:\/([^/]+)(\/content)?)?$/.exec(path);
+    if (a) {
+      const id = decodeURIComponent(a[1]!);
+      const attachment = a[2] === undefined ? null : decodeURIComponent(a[2]);
+      if (attachment === null && method === "GET") return json(200, vault.attachments(id));
+      if (attachment === null && method === "POST") {
+        const [name, content] = frameFields(body, 2);
+        return json(201, vault.attach(id, utf8(name!), content!));
+      }
+      if (attachment !== null && a[3] === "/content" && method === "POST") {
+        const file = vault.attachmentContent(id, attachment);
+        return {
+          status: 200,
+          headers: {
+            ...SECURITY_HEADERS,
+            "Content-Type": "application/octet-stream",
+            "Content-Disposition": `attachment; filename="${file.name.replace(/[^\x20-\x7e]|["\\]/g, "_")}"; filename*=UTF-8''${encodeURIComponent(file.name)}`,
+          },
+          body: new Uint8Array(file.bytes),
+        };
+      }
+      if (attachment !== null && a[3] === undefined && method === "DELETE") {
+        vault.detach(id, attachment);
+        return empty();
+      }
+      return error(405, "Method not allowed");
+    }
+    const f = /^\/api\/entries\/([^/]+)\/fields(?:\/([^/]+)(\/value|\/code)?)?$/.exec(path);
+    if (f) {
+      const id = decodeURIComponent(f[1]!);
+      const field = f[2] === undefined ? null : decodeURIComponent(f[2]);
+      const sub = f[3] ?? "";
+      if (field === null && method === "POST") {
+        const [spec, secret] = frameFields(body, 2);
+        return json(201, vault.addField(id, parseJson(Buffer.from(spec!)), utf8(secret!)));
+      }
+      if (field === null && method === "PUT") return json(200, vault.reorderFields(id, parseJson(body)));
+      if (field !== null && sub === "" && method === "PUT") {
+        const [spec, secret] = frameFields(body, 2);
+        return json(200, vault.updateField(id, field, parseJson(Buffer.from(spec!)), utf8(secret!)));
+      }
+      if (field !== null && sub === "" && method === "DELETE") return json(200, vault.removeField(id, field));
+      if (field !== null && sub === "/value" && method === "POST") return text(200, vault.fieldValue(id, field));
+      if (field !== null && sub === "/code" && method === "GET") return json(200, vault.fieldCode(id, field, this.now()));
+      return error(405, "Method not allowed");
+    }
+    const e = /^\/api\/entries\/([^/]+)(\/content|\/trash|\/restore)?$/.exec(path);
+    if (e) {
+      const id = decodeURIComponent(e[1]!);
+      const sub = e[2] ?? "";
+      if (method === "GET" && sub === "") return json(200, vault.getDetails(id));
+      if (method === "PUT" && sub === "/content") return json(200, vault.editContent(id, parseJson(body)));
+      if (method === "POST" && sub === "/trash") return json(200, roundEntry(vault.moveToTrash(id)));
+      if (method === "POST" && sub === "/restore") return json(200, roundEntry(vault.restore(id)));
+    }
+    return null;
+  }
 }
 
 /** Every JSON body is an object; `null` (or any other non-object) is a 400 like on the server. */
@@ -353,6 +439,21 @@ function parseJson(body: Uint8Array): unknown {
   }
   if (typeof value !== "object" || value === null || Array.isArray(value)) throw new HttpError(400, "JSON object expected");
   return value;
+}
+
+/** A secret frame of any number of fields (at least one), e.g. POST /api/entries/kinds. */
+function frameFieldsAtLeast(body: Uint8Array): Uint8Array[] {
+  const fields: Uint8Array[] = [];
+  let offset = 0;
+  while (offset < body.length) {
+    if (offset + 4 > body.length) throw new HttpError(400, "Malformed request");
+    const n = new DataView(body.buffer, body.byteOffset + offset, 4).getUint32(0);
+    if (offset + 4 + n > body.length) throw new HttpError(400, "Malformed request");
+    fields.push(body.subarray(offset + 4, offset + 4 + n));
+    offset += 4 + n;
+  }
+  if (fields.length === 0) throw new HttpError(400, "Malformed request");
+  return fields;
 }
 
 function frameFields(body: Uint8Array, n: number): Uint8Array[] {
@@ -481,12 +582,18 @@ const OCTET_ROUTES = new Set([
   "POST /api/import/age",
   "POST /api/export/age",
   "POST /api/export/csv",
+  "POST /api/reprompt",
+  "POST /api/entries/kinds",
 ]);
 
 /** Replaced by PUT /api/vault/master in vault format 6: the server answers 404. */
 const REMOVED_ROUTES = new Set(["POST /api/vault/master", "PUT /api/vault/keyfile", "DELETE /api/vault/keyfile"]);
 
-const isOctetRoute = (route: string): boolean => OCTET_ROUTES.has(route) || /^PUT \/api\/entries\/[^/]+\/password$/.test(route);
+const isOctetRoute = (route: string): boolean =>
+  OCTET_ROUTES.has(route) ||
+  /^PUT \/api\/entries\/[^/]+\/password$/.test(route) ||
+  /^(POST|PUT) \/api\/entries\/[^/]+\/fields(\/[^/]+)?$/.test(route) && !/^PUT \/api\/entries\/[^/]+\/fields$/.test(route) ||
+  /^POST \/api\/entries\/[^/]+\/attachments$/.test(route);
 
 /** 415 like the real server: octet-stream for secrets, JSON for JSON endpoints with a body. */
 function checkContentType(route: string, header: string | undefined, bodyLength: number): void {

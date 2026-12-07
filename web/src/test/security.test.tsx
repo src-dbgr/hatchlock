@@ -404,8 +404,8 @@ describe("copies that open with an earlier master passphrase", () => {
     expect((await send("POST", "/api/vault/backups/trash", { files: [] })).status).toBe(400);
     expect(mock.server.dir.current.listOldCopies()).toEqual([BACKUP]); // nothing was moved
     const moved = await send("POST", "/api/vault/backups/trash", { files: [BACKUP] });
-    expect(JSON.parse(moved.body)).toEqual({ trashed: ["/home/dev/.hatchlock/.trash/vault-20261206T101500Z.db"] });
-    expect(JSON.parse((await send("GET", "/api/vault/backups")).body)).toEqual({ files: [] });
+    expect(JSON.parse(String(moved.body))).toEqual({ trashed: ["/home/dev/.hatchlock/.trash/vault-20261206T101500Z.db"] });
+    expect(JSON.parse(String((await send("GET", "/api/vault/backups")).body))).toEqual({ files: [] });
     mock.server.dir.current.lock();
     expect((await send("GET", "/api/vault/backups")).status).toBe(423);
   });

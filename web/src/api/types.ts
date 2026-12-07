@@ -174,6 +174,107 @@ export interface Entry {
   updated: string;
   /** The update to format 7 moved the notes into a hidden field: read them with api.movedNotes when the entry is opened. */
   movedNotes: boolean;
+  /** login, note, card, identity, other (or a kind of a later version). */
+  entryKind: string;
+  /** Kind, websites, fields, tags and flags; null for a vault without kinds (its entries are logins). */
+  details: EntryDetails | null;
+}
+
+/** The kinds of entry of vault format 7; another value is a kind of a later version (read-only here). */
+export type KindName = "login" | "note" | "card" | "identity" | "other";
+
+/** text, hidden, totp (one-time code) or date; another value is a field kind of a later version. */
+export type FieldKind = "text" | "hidden" | "totp" | "date";
+
+/** A field as the server shows it: never a hidden value or a TOTP key. */
+export interface EntryField {
+  id: string;
+  kind: string;
+  label: string;
+  /** "" or a role such as "card.number" (docs/vault-format-7.md 9.6). */
+  role: string;
+  /** Text and date fields only; null otherwise. */
+  value: string | null;
+  /** Hidden fields: the last four digits of a card number (setting on), else ""; null for other kinds. */
+  hint: string | null;
+  /** false: a field of a later version, shown but neither opened nor changed. */
+  known: boolean;
+}
+
+/** An entry with its kind and fields (GET /api/entries/{id}); never a password, hidden value or TOTP key. */
+export interface EntryDetails {
+  id: string;
+  kind: string;
+  title: string;
+  /** Logins only. */
+  username: string;
+  /** The first is the main website. */
+  urls: string[];
+  notes: string;
+  fields: EntryField[];
+  tags: string[];
+  favorite: boolean;
+  /** YYYY-MM-DD, YYYY-MM (the end of that month) or null. */
+  expires: string | null;
+  /** Asks for the master passphrase before its secrets are shown, copied or exported. */
+  reprompt: boolean;
+  hasPassword: boolean;
+  /** Written by a newer Hatchlock: shown, not changed. */
+  readOnly: boolean;
+  /** When it was moved to the trash, or null. */
+  trashed: string | null;
+  rev: number;
+  created: string;
+  updated: string;
+}
+
+/** A field in a request: `value` for text and date only; hidden and TOTP values travel in a secret frame. */
+export interface FieldSpec {
+  kind: FieldKind;
+  label: string;
+  role: string;
+  value: string | null;
+}
+
+/** PUT /api/entries/{id}/content; `reprompt` null keeps the flag. */
+export interface EntryContent {
+  kind: string;
+  title: string;
+  username: string;
+  urls: string[];
+  notes: string;
+  tags: string[];
+  favorite: boolean;
+  expires: string | null;
+  reprompt: boolean | null;
+}
+
+/** POST /api/entries/kinds: the content and the fields, with the value of each hidden or TOTP field. */
+export interface NewKindEntry {
+  kind: Exclude<KindName, "login">;
+  title: string;
+  urls: string[];
+  notes: string;
+  tags: string[];
+  favorite: boolean;
+  expires: string | null;
+  reprompt: boolean;
+  fields: { spec: FieldSpec; secret: string | null }[];
+}
+
+/** An attachment (never its content). */
+export interface Attachment {
+  id: string;
+  name: string;
+  size: number;
+  created: string;
+}
+
+/** GET /api/entries/{id}/fields/{field}/code */
+export interface OneTimeCode {
+  code: string;
+  /** Seconds left in its period. */
+  remaining: number;
 }
 
 export interface EntryFields {
