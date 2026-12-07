@@ -188,6 +188,33 @@ class AttachmentsApiTest {
         assertEquals(404, upload(java.util.UUID.randomUUID().toString(), "a", new byte[1]).statusCode());
     }
 
+    /**
+     * The checks that need no content refuse an upload before its body is read: the server then answers with
+     * {@code Connection: close} (Http.endRequestBody: the unread body is not drained). A refusal that needs the
+     * content (a duplicate name) comes after the body was read, on a connection that stays open.
+     */
+    @Test
+    void anUploadRefusedByItsEntryOrItsLengthIsNotRead() throws Exception {
+        String entry = note();
+        for (int i = 0; i < 10; i++) {
+            assertEquals(201, upload(entry, "f" + i, new byte[0]).statusCode());
+        }
+        HttpResponse<byte[]> eleventh = upload(entry, "f10", new byte[MIB]);
+        assertEquals(400, eleventh.statusCode());
+        assertTrue(text(eleventh).contains("10 attachments"), text(eleventh));
+        assertEquals("close", eleventh.headers().firstValue("Connection").orElse(""), "the 1 MiB body was not read");
+
+        HttpResponse<byte[]> missing = upload(java.util.UUID.randomUUID().toString(), "a", new byte[MIB]);
+        assertEquals(404, missing.statusCode());
+        assertEquals("close", missing.headers().firstValue("Connection").orElse(""));
+
+        String fresh = note();
+        assertEquals(201, upload(fresh, "same", new byte[1]).statusCode());
+        HttpResponse<byte[]> duplicate = upload(fresh, "same", new byte[1000]);
+        assertEquals(400, duplicate.statusCode());
+        assertTrue(duplicate.headers().firstValue("Connection").isEmpty(), "read, then refused by the full checks");
+    }
+
     @Test
     void aDamagedAttachmentAnswers422AndNothingOfIt() throws Exception {
         String entry = note();

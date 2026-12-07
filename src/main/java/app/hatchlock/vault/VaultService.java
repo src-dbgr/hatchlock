@@ -574,6 +574,16 @@ public interface VaultService {
     }
 
     /**
+     * The checks of {@link #attach} that need no content, for a file of at least {@code minSize} bytes: so
+     * that a server can refuse an upload before it reads the body (entry missing, in the trash or read-only,
+     * 10 attachments already, or no room left in the 32 MiB of the vault). The name is checked by {@link #attach}.
+     *
+     * @throws IllegalArgumentException as {@link #attach}
+     */
+    default void checkAttach(UUID id, long minSize) {
+    }
+
+    /**
      * The content of an attachment, handed out only after every chunk opened with its associated data,
      * the lengths add up to its size and the SHA-512 matches its digest (14.4). The caller wipes it.
      *

@@ -103,6 +103,8 @@ final class ApiHandler implements HttpHandler {
      * other endpoint keeps {@link Http#MAX_BODY_BYTES}.
      */
     static final int MAX_UPLOAD_BYTES = 1_048_576 + 4096;
+    /** What an upload's frame may add to the file: its name and lengths (see {@link #MAX_UPLOAD_BYTES}). */
+    private static final int UPLOAD_FRAMING = MAX_UPLOAD_BYTES - 1_048_576;
 
     /**
      * Requests that do not count as activity (DESIGN.md 10, concept 4.1): asking for the state, and
@@ -1385,6 +1387,9 @@ final class ApiHandler implements HttpHandler {
             throw new Http.BodyTooLargeException();
         }
         HeapCheck.require(declared >= 0 ? declared : MAX_UPLOAD_BYTES);
+        // the checks that need no content, before 1 MiB is read: the file has at least the declared length less the
+        // name and the framing; the full checks follow with the content
+        vault.checkAttach(id, Math.max(0, declared - UPLOAD_FRAMING));
         byte[] body = Http.readBody(exchange, MAX_UPLOAD_BYTES);
         AttachmentInfo info;
         try (SecretFrame frame = SecretFrame.parse(body, 2)) {

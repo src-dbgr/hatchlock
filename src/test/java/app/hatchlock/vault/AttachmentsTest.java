@@ -167,6 +167,8 @@ class AttachmentsTest {
             IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
                     () -> vault.attach(entry, "file10.txt", new byte[1]));
             assertTrue(refused.getMessage().contains("10"), refused.getMessage());
+            assertEquals(refused.getMessage(), assertThrows(IllegalArgumentException.class,
+                    () -> vault.checkAttach(entry, 0)).getMessage(), "the check before the content says the same");
             assertEquals(List.of("file0.txt", "file1.txt", "file2.txt", "file3.txt", "file4.txt", "file5.txt",
                     "file6.txt", "file7.txt", "file8.txt", "file9.txt"),
                     vault.attachments(entry).stream().map(AttachmentInfo::name).toList(), "in the order added");
@@ -187,7 +189,11 @@ class AttachmentsTest {
             assertTrue(vault.entries().stream().noneMatch(e -> notes.contains(e.id())));
             byte[] last = new byte[MIB];
             last[0] = 1;
+            assertDoesNotThrow(() -> vault.checkAttach(entry, MIB), "room for a declared 1 MiB");
+            assertThrows(IllegalArgumentException.class, () -> vault.checkAttach(entry, MIB + 1L));
             assertEquals(MIB, vault.attach(entry, "last.bin", last).size(), "exactly 32 MiB");
+            assertThrows(IllegalArgumentException.class, () -> vault.checkAttach(entry, 1), "the declared length counts");
+            assertDoesNotThrow(() -> vault.checkAttach(entry, 0));
             IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
                     () -> vault.attach(entry, "one.bin", new byte[1]));
             assertTrue(refused.getMessage().contains("32 MiB") && refused.getMessage().contains("trash"),
@@ -297,6 +303,7 @@ class AttachmentsTest {
             AttachmentInfo info = vault.attach(entry, "a.txt", new byte[] {1});
             vault.moveToTrash(entry);
             assertThrows(IllegalStateException.class, () -> vault.attach(entry, "b.txt", new byte[1]));
+            assertThrows(IllegalStateException.class, () -> vault.checkAttach(entry, 1));
             assertThrows(IllegalStateException.class, () -> vault.detach(entry, info.id()));
             assertEquals(List.of(info), vault.attachments(entry), "listed in the trash");
             assertArrayEquals(new byte[] {1}, vault.attachment(entry, info.id()), "and read");
@@ -307,7 +314,9 @@ class AttachmentsTest {
                     Format7VaultTest.entryJson("recipe", "Bread", null, ",\"ext\":{},\"crit\":[]").getBytes(UTF_8),
                     Map.of());
             assertThrows(EntryReadOnlyException.class, () -> vault.attach(recipe, "b.txt", new byte[1]));
+            assertThrows(EntryReadOnlyException.class, () -> vault.checkAttach(recipe, 1));
             assertThrows(NoSuchElementException.class, () -> vault.attach(UUID.randomUUID(), "b.txt", new byte[1]));
+            assertThrows(NoSuchElementException.class, () -> vault.checkAttach(UUID.randomUUID(), 1));
             assertThrows(NoSuchElementException.class, () -> vault.attachment(entry, UUID.randomUUID()));
             assertThrows(NoSuchElementException.class, () -> vault.detach(entry, UUID.randomUUID()));
         }

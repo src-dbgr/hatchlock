@@ -3011,26 +3011,12 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         Objects.requireNonNull(content, "content");
         StoredEntry old = attachable(id);
         String written = AttachmentHeader.writerName(name);
-        if (content.length > AttachmentHeader.MAX_SIZE) {
-            throw new IllegalArgumentException("A file may have at most 1 MiB (" + AttachmentHeader.MAX_SIZE
-                    + " bytes); this one has " + content.length + " bytes");
-        }
+        requireRoomFor(old, content.length);
         List<UUID> current = old.v2().attachments();
-        if (current.size() >= EntryV2Codec.MAX_ATTACHMENTS) {
-            throw new IllegalArgumentException("An entry may have at most " + EntryV2Codec.MAX_ATTACHMENTS + " attachments");
-        }
         for (UUID attachment : current) {
             if (attachmentHeaders.get(attachment.toString()).name().equals(written)) {
                 throw new IllegalArgumentException("The entry has an attachment named \"" + written + "\" already");
             }
-        }
-        long total = 0;
-        for (AttachmentHeader header : attachmentHeaders.values()) { // trashed entries included (13.1)
-            total += header.size();
-        }
-        if (total + content.length > AttachmentHeader.MAX_VAULT_SIZE) {
-            throw new IllegalArgumentException("The attachments of a vault may have at most 32 MiB together, those in"
-                    + " the trash included; " + (AttachmentHeader.MAX_VAULT_SIZE - total) + " bytes are left");
         }
         HeapCheck.require(content.length);
         Change change = new Change();
@@ -3039,6 +3025,32 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         attachments.add(UUID.fromString(attachmentId));
         commitEntry(change, old, withAttachments(old.v2(), attachments));
         return AttachmentInfo.of(attachmentId, attachmentHeaders.get(attachmentId));
+    }
+
+    @Override
+    public synchronized void checkAttach(UUID id, long minSize) {
+        requireUnlocked();
+        requireWritable();
+        requireRoomFor(attachable(id), minSize);
+    }
+
+    /** The limits of 14.1 for a file of {@code size} bytes: 1 MiB, 10 per entry, 32 MiB per vault with the trash. */
+    private void requireRoomFor(StoredEntry entry, long size) {
+        if (size > AttachmentHeader.MAX_SIZE) {
+            throw new IllegalArgumentException("A file may have at most 1 MiB (" + AttachmentHeader.MAX_SIZE
+                    + " bytes); this one has " + size + " bytes");
+        }
+        if (entry.v2().attachments().size() >= EntryV2Codec.MAX_ATTACHMENTS) {
+            throw new IllegalArgumentException("An entry may have at most " + EntryV2Codec.MAX_ATTACHMENTS + " attachments");
+        }
+        long total = 0;
+        for (AttachmentHeader header : attachmentHeaders.values()) { // trashed entries included (13.1)
+            total += header.size();
+        }
+        if (total + size > AttachmentHeader.MAX_VAULT_SIZE) {
+            throw new IllegalArgumentException("The attachments of a vault may have at most 32 MiB together, those in"
+                    + " the trash included; " + (AttachmentHeader.MAX_VAULT_SIZE - total) + " bytes are left");
+        }
     }
 
     @Override
