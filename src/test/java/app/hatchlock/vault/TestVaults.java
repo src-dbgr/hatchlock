@@ -41,4 +41,15 @@ public final class TestVaults {
         String text = new String(offer.text());
         return text.substring(RecoveryCode.PREFIX.length()).split("-")[number - 1].toCharArray();
     }
+
+    /**
+     * Writes an entry as a later version would (any kind, fields of later kinds, {@code ext} and {@code crit}) with
+     * its secret records, for tests outside this package; {@code fields} is the JSON array of its fields.
+     */
+    public static java.util.UUID insertRawEntry(SqliteVault vault, String kind, String title, String fields,
+                                                java.util.Map<java.util.UUID, byte[]> secrets) {
+        return vault.insertRawEntryForTest(Format7VaultTest.entryJson(kind, title, null, ",\"ext\":{},\"crit\":[]")
+                .replace("\"fields\":[]", "\"fields\":" + fields).getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                secrets);
+    }
 }

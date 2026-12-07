@@ -3314,7 +3314,9 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         byte[] uri = openSecretBytes(entryId, field.secret(), what);
         if (uri.length < 1 || uri.length > app.hatchlock.otp.OtpUri.MAX_LENGTH) {
             wipe(uri);
-            throw new VaultCorruptedException(what + " has an invalid length");
+            // sealed and verified, but against the rules of section 10: an error for this field, never for the vault
+            throw new IllegalStateException("The one-time code \"" + field.label() + "\" is damaged: its stored value"
+                    + " has an invalid length");
         }
         return uri;
     }
