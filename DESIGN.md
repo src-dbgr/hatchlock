@@ -1504,7 +1504,9 @@ Argon2id with the work of a default unlock while observing the gaps. A false
 alarm costs one unlock. The frontend asks for `GET /api/state` when its tab
 becomes visible again, is restored from the back/forward cache, or its window
 gets the focus again, so it shows the lock screen at once; that request does
-not count as activity. Limits: the vault locks on wake, not before sleep, so
+not count as activity, nor does asking for a one-time code (`GET
+/api/entries/{id}/fields/{field}/code`, at most once per period while a code is
+visible), so that an open code view never keeps the vault unlocked. Limits: the vault locks on wake, not before sleep, so
 its keys stay in memory while the computer sleeps (on disk during hibernation,
 protected only by full-disk encryption). A tab that stays visible and focused
 through the sleep learns of the lock with its next request. A locked screen

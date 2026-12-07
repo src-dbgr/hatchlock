@@ -14,6 +14,7 @@ import app.hatchlock.importer.CsvReader;
 import app.hatchlock.importer.ImportPlan;
 import app.hatchlock.importer.ImportReport;
 import app.hatchlock.importer.ImportedLogin;
+import app.hatchlock.otp.Totp;
 import app.hatchlock.password.CharacterClass;
 import app.hatchlock.password.Password;
 import app.hatchlock.password.PasswordPolicy;
@@ -23,7 +24,12 @@ import app.hatchlock.token.TokenCodec;
 import app.hatchlock.vault.CurrentVaultException;
 import app.hatchlock.vault.DuplicateMode;
 import app.hatchlock.vault.Entry;
+import app.hatchlock.vault.CardNumberHintChange;
+import app.hatchlock.vault.EntryContent;
+import app.hatchlock.vault.EntryDetails;
 import app.hatchlock.vault.EntryDraft;
+import app.hatchlock.vault.EntryField;
+import app.hatchlock.vault.FieldDraft;
 import app.hatchlock.vault.KeyFileRequiredException;
 import app.hatchlock.vault.MasterRequiredException;
 import app.hatchlock.vault.NoMasterException;
@@ -81,7 +87,26 @@ import java.util.regex.Pattern;
  */
 final class ApiHandler implements HttpHandler {
 
-    private static final Pattern ENTRY_PATH = Pattern.compile("/api/entries/([0-9a-fA-F-]{36})(/rotate|/password|/notes)?");
+    private static final Pattern ENTRY_PATH = Pattern.compile(
+            "/api/entries/([0-9a-fA-F-]{36})(/rotate|/password|/notes|/content)?");
+    private static final Pattern FIELD_PATH = Pattern.compile(
+            "/api/entries/([0-9a-fA-F-]{36})/fields(?:/([0-9a-fA-F-]{36})(/value|/code)?)?");
+
+    /**
+     * Requests that do not count as activity (DESIGN.md 10, concept 4.1): asking for the state, and
+     * the one-time code that an open code view asks for once per period, so that it does not keep
+     * the vault unlocked.
+     */
+    static boolean passive(String method, String path) {
+        if (!method.equals("GET")) {
+            return false;
+        }
+        if (path.equals(WebServer.STATE_PATH)) {
+            return true;
+        }
+        Matcher fields = FIELD_PATH.matcher(path);
+        return fields.matches() && "/code".equals(fields.group(3));
+    }
     private static final Pattern HISTORY_QUERY = Pattern.compile("history=(\\d{1,2})");
     private static final Pattern WORDS_QUERY = Pattern.compile("words=([1-9]\\d?)");
 
@@ -218,21 +243,92 @@ final class ApiHandler implements HttpHandler {
      */
     record EntryDto(String id, String site, String url, String username, String notes, String kind, String token,
                     PolicyDto policy, Double entropyBits, int historyCount, String created, String updated,
-                    boolean movedNotes) {
+                    boolean movedNotes, String entryKind) {
 
-        static EntryDto of(Entry entry, boolean movedNotes) {
+        static EntryDto of(Entry entry, boolean movedNotes, String entryKind) {
             EntryDraft draft = entry.draft();
             Token token = entry.token();
             PasswordPolicy policy = token == null ? null : token.policy();
             return new EntryDto(entry.id().toString(), draft.site(), draft.url(), draft.username(), draft.notes(),
                     entry.kind().name(), token == null ? null : TokenCodec.encode(token),
                     policy == null ? null : PolicyDto.of(policy), policy == null ? null : round(policy.entropyBits()),
-                    entry.history().size(), entry.created().toString(), entry.updated().toString(), movedNotes);
+                    entry.history().size(), entry.created().toString(), entry.updated().toString(), movedNotes,
+                    entryKind);
         }
     }
 
     private EntryDto dto(Entry entry) {
-        return EntryDto.of(entry, vault.hasMovedNotes(entry.id()));
+        return EntryDto.of(entry, vault.hasMovedNotes(entry.id()), entryKindOf(entry));
+    }
+
+    /** The kind of format 7 ({@code login} for logins and for vaults without kinds). */
+    private String entryKindOf(Entry entry) {
+        if (entry.token() != null) {
+            return EntryContent.LOGIN;
+        }
+        try {
+            return vault.details(entry.id()).kind();
+        } catch (UnsupportedOperationException e) {
+            return EntryContent.LOGIN;
+        }
+    }
+
+    // ---- kinds and fields of format 7 (docs/API.md, "Entry kinds and fields") ----
+
+    /** A field without a hidden or TOTP value; {@code hint} only for hidden fields. */
+    record FieldDto(String id, String kind, String label, String role, String value, String hint, boolean known) {
+        static FieldDto of(EntryField field) {
+            return new FieldDto(field.id().toString(), field.kind(), field.label(), field.role(), field.value(),
+                    field.hint(), field.known());
+        }
+    }
+
+    /** An entry with its kind and fields, never with a password, hidden value or TOTP key. */
+    record EntryDetailsDto(String id, String kind, String title, String username, List<String> urls, String notes,
+                           List<FieldDto> fields, List<String> tags, boolean favorite, String expires, boolean reprompt,
+                           boolean hasPassword, boolean readOnly, String trashed, long rev, String created,
+                           String updated) {
+        static EntryDetailsDto of(EntryDetails d) {
+            return new EntryDetailsDto(d.id().toString(), d.kind(), d.title(), d.username(), d.urls(), d.notes(),
+                    d.fields().stream().map(FieldDto::of).toList(), d.tags(), d.favorite(), d.expires(), d.reprompt(),
+                    d.hasPassword(), d.readOnly(), d.trashed() == null ? null : d.trashed().toString(), d.rev(),
+                    d.created().toString(), d.updated().toString());
+        }
+    }
+
+    /** The values of an entry besides fields and password (PUT /api/entries/{id}/content). */
+    record ContentRequest(String kind, String title, String username, List<String> urls, String notes, List<String> tags,
+                          Boolean favorite, String expires) {
+        EntryContent toContent() {
+            if (kind == null) {
+                throw new IllegalArgumentException("The kind is required");
+            }
+            return new EntryContent(kind, title, username, urls, notes, tags, Boolean.TRUE.equals(favorite), expires);
+        }
+    }
+
+    /** A field in a request: {@code value} for text and date only; hidden and TOTP values travel in the frame. */
+    record FieldRequest(String kind, String label, String role, String value) {
+    }
+
+    /** A new entry of another kind than login, with its fields (POST /api/entries/kinds, frame field 1). */
+    record CreateKindRequest(String kind, String title, List<String> urls, String notes, List<String> tags,
+                             Boolean favorite, String expires, List<FieldRequest> fields) {
+    }
+
+    record FieldOrderRequest(List<String> order) {
+    }
+
+    record CodeDto(String code, int remaining, int period) {
+    }
+
+    record SettingsDto(boolean cardNumberHint) {
+    }
+
+    record CardNumberHintRequest(Boolean enabled) {
+    }
+
+    record CardNumberHintDto(boolean cardNumberHint, int changed, List<String> skipped) {
     }
 
     record RenameVaultRequest(String from, String to) {
@@ -447,6 +543,12 @@ final class ApiHandler implements HttpHandler {
                 onQuit.run();
             }
             case "GET /api/entries" -> Http.sendJson(exchange, 200, entries());
+            case "POST /api/entries/kinds" -> createKind(exchange);
+            case "GET /api/settings" -> {
+                requireUnlocked();
+                Http.sendJson(exchange, 200, new SettingsDto(vault.cardNumberHint()));
+            }
+            case "PUT /api/settings/card-number-hint" -> setCardNumberHint(exchange);
             case "POST /api/entries" -> createEntry(exchange);
             case "POST /api/entries/import" -> importEntry(exchange);
             case "POST /api/entries/import-with-master" -> importEntryWithMaster(exchange);
@@ -473,6 +575,12 @@ final class ApiHandler implements HttpHandler {
     }
 
     private void routeEntry(HttpExchange exchange, String method, String path) throws IOException {
+        Matcher fields = FIELD_PATH.matcher(path);
+        if (fields.matches()) {
+            routeField(exchange, method, parseId(fields.group(1)), fields.group(2) == null ? null : parseId(fields.group(2)),
+                    fields.group(3) == null ? "" : fields.group(3));
+            return;
+        }
         Matcher matcher = ENTRY_PATH.matcher(path);
         if (!matcher.matches()) {
             throw new NotFoundException();
@@ -480,6 +588,11 @@ final class ApiHandler implements HttpHandler {
         UUID id = parseId(matcher.group(1));
         String action = matcher.group(2) == null ? "" : matcher.group(2);
         switch (method + " " + action) {
+            case "GET " -> {
+                requireUnlocked();
+                Http.sendJson(exchange, 200, EntryDetailsDto.of(vault.details(id)));
+            }
+            case "PUT /content" -> editContent(exchange, id);
             case "PUT " -> updateEntry(exchange, id);
             case "DELETE " -> {
                 requireUnlocked();
@@ -1184,6 +1297,151 @@ final class ApiHandler implements HttpHandler {
         try (Password text = notes.get()) {
             Http.send(exchange, 200, "text/plain; charset=utf-8", Secret.encodeUtf8(text.characters()));
         }
+    }
+
+    // ---- kinds and fields ----
+
+    private void routeField(HttpExchange exchange, String method, UUID id, UUID fieldId, String action) throws IOException {
+        String route = method + " " + (fieldId == null ? "" : "{field}") + action;
+        switch (route) {
+            case "POST " -> addField(exchange, id);
+            case "PUT " -> reorderFields(exchange, id);
+            case "PUT {field}" -> updateField(exchange, id, fieldId);
+            case "DELETE {field}" -> {
+                requireUnlocked();
+                Http.sendJson(exchange, 200, EntryDetailsDto.of(vault.removeField(id, fieldId)));
+            }
+            case "POST {field}/value" -> fieldValue(exchange, id, fieldId);
+            case "GET {field}/code" -> {
+                requireUnlocked();
+                Totp.Code code = vault.oneTimeCode(id, fieldId);
+                Http.sendJson(exchange, 200, new CodeDto(code.code(), code.remaining(), code.period()));
+            }
+            default -> Http.sendError(exchange, 405, "Method not allowed");
+        }
+    }
+
+    /**
+     * Frame: (1) JSON {@link CreateKindRequest}, then one field per hidden or TOTP field, in the order of
+     * {@code fields}: its value as UTF-8.
+     */
+    private void createKind(HttpExchange exchange) throws IOException {
+        requireUnlocked();
+        Http.requireContentType(exchange, "application/octet-stream");
+        byte[] body = Http.readBody(exchange);
+        List<char[]> secrets = new ArrayList<>();
+        EntryDetails created;
+        try (SecretFrame frame = SecretFrame.parseAll(body)) {
+            CreateKindRequest request = Http.parseJson(frame.field(0), CreateKindRequest.class);
+            if (request.kind() == null) {
+                throw new IllegalArgumentException("The kind is required");
+            }
+            List<FieldDraft> fields = new ArrayList<>();
+            int next = 1;
+            for (FieldRequest field : request.fields() == null ? List.<FieldRequest>of() : request.fields()) {
+                if (field == null || field.kind() == null) {
+                    throw new IllegalArgumentException("A field needs its kind");
+                }
+                char[] secret = null;
+                if (field.kind().equals(FieldDraft.HIDDEN) || field.kind().equals(FieldDraft.TOTP)) {
+                    if (next >= frame.size()) {
+                        throw new IllegalArgumentException("Malformed request");
+                    }
+                    secret = frame.chars(next++);
+                    secrets.add(secret);
+                }
+                fields.add(FieldDraft.of(field.kind(), field.label(), field.role(), field.value(), secret));
+            }
+            if (next != frame.size()) {
+                throw new IllegalArgumentException("Malformed request");
+            }
+            created = vault.createEntry(new EntryContent(request.kind(), request.title(), "", request.urls(),
+                    request.notes(), request.tags(), Boolean.TRUE.equals(request.favorite()), request.expires()), fields);
+        } finally {
+            Arrays.fill(body, (byte) 0);
+            secrets.forEach(secret -> Arrays.fill(secret, '\0'));
+        }
+        Http.sendJson(exchange, 201, EntryDetailsDto.of(created));
+    }
+
+    private void editContent(HttpExchange exchange, UUID id) throws IOException {
+        requireUnlocked();
+        ContentRequest request = Http.readJson(exchange, ContentRequest.class);
+        Http.sendJson(exchange, 200, EntryDetailsDto.of(vault.editEntry(id, request.toContent())));
+    }
+
+    /** Frame: (1) JSON {@link FieldRequest}, (2) the hidden or TOTP value as UTF-8 (empty for text and date). */
+    private void addField(HttpExchange exchange, UUID id) throws IOException {
+        requireUnlocked();
+        EntryDetails details;
+        try (SecretFrame frame = readFrame(exchange, 2)) {
+            FieldRequest request = Http.parseJson(frame.field(0), FieldRequest.class);
+            char[] secret = frame.isEmpty(1) ? null : frame.chars(1);
+            try {
+                details = vault.addField(id, fieldDraft(request, secret));
+            } finally {
+                if (secret != null) {
+                    Arrays.fill(secret, '\0');
+                }
+            }
+        }
+        Http.sendJson(exchange, 201, EntryDetailsDto.of(details));
+    }
+
+    /** Frame as for adding; an empty value keeps the current hidden or TOTP value. */
+    private void updateField(HttpExchange exchange, UUID id, UUID fieldId) throws IOException {
+        requireUnlocked();
+        EntryDetails details;
+        try (SecretFrame frame = readFrame(exchange, 2)) {
+            FieldRequest request = Http.parseJson(frame.field(0), FieldRequest.class);
+            char[] secret = frame.isEmpty(1) ? null : frame.chars(1);
+            try {
+                details = vault.updateField(id, fieldId, fieldDraft(request, secret));
+            } finally {
+                if (secret != null) {
+                    Arrays.fill(secret, '\0');
+                }
+            }
+        }
+        Http.sendJson(exchange, 200, EntryDetailsDto.of(details));
+    }
+
+    private static FieldDraft fieldDraft(FieldRequest request, char[] secret) {
+        if (request.kind() == null) {
+            throw new IllegalArgumentException("The kind of the field is required");
+        }
+        return FieldDraft.of(request.kind(), request.label(), request.role(), request.value(), secret);
+    }
+
+    private void reorderFields(HttpExchange exchange, UUID id) throws IOException {
+        requireUnlocked();
+        FieldOrderRequest request = Http.readJson(exchange, FieldOrderRequest.class);
+        if (request.order() == null) {
+            throw new IllegalArgumentException("The order is required");
+        }
+        List<UUID> order = new ArrayList<>();
+        for (String fieldId : request.order()) {
+            order.add(parseId(fieldId));
+        }
+        Http.sendJson(exchange, 200, EntryDetailsDto.of(vault.reorderFields(id, order)));
+    }
+
+    /** A hidden value or the stored otpauth:// URI ("show secret"), like a password: raw UTF-8, only on a POST. */
+    private void fieldValue(HttpExchange exchange, UUID id, UUID fieldId) throws IOException {
+        requireUnlocked();
+        try (Password value = vault.fieldValue(id, fieldId)) {
+            Http.send(exchange, 200, "text/plain; charset=utf-8", Secret.encodeUtf8(value.characters()));
+        }
+    }
+
+    private void setCardNumberHint(HttpExchange exchange) throws IOException {
+        requireUnlocked();
+        CardNumberHintRequest request = Http.readJson(exchange, CardNumberHintRequest.class);
+        if (request.enabled() == null) {
+            throw new IllegalArgumentException("enabled is required");
+        }
+        CardNumberHintChange change = vault.setCardNumberHint(request.enabled());
+        Http.sendJson(exchange, 200, new CardNumberHintDto(change.enabled(), change.changed(), change.skipped()));
     }
 
     private void strength(HttpExchange exchange) throws IOException {

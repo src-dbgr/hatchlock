@@ -59,7 +59,8 @@ frontend (static files) and this JSON API under `/api`.
   HTML, `eval` or external resources (no CDN, no web fonts from elsewhere).
 - **Auto-lock.** After `idleLockSeconds` (default 300) without API requests the
   vault locks itself. Entry endpoints then answer `423`. Every authenticated
-  request except `GET /api/state` counts as activity, including
+  request except `GET /api/state` and `GET /api/entries/{id}/fields/{field}/code` (a one-time code,
+  which an open code view asks for once per period) counts as activity, including
   `POST /api/ping`, which the frontend sends (at most once a minute) while the
   user turns the wheel, types, touches or moves the mouse in the tab. (The frontend asks for the
   state when the tab comes back; that must not restart the idle time.) Idle
@@ -195,8 +196,9 @@ Responses that the JDK HTTP server generates by itself, before our code runs
   "historyCount": 1,                     // number of previous passwords (0..5), stored or generated
   "created": "2026-11-30T21:00:00Z",
   "updated": "2026-11-30T21:00:00Z",
-  "movedNotes": false                    // true: the update to format 7 moved the notes into a hidden
+  "movedNotes": false,                   // true: the update to format 7 moved the notes into a hidden
                                          // field; read them with POST /api/entries/{id}/notes
+  "entryKind": "login"                   // login, note, card, identity, other, or a kind of a later version
 }
 ```
 
@@ -778,6 +780,89 @@ field "Notes" because the entry was too large to leave room for later changes. T
 record and never part of the entry list; the frontend requests them only when the user opens the
 entry. → `200`, `Content-Type: text/plain; charset=utf-8`, body = the notes · `404` the entry has
 none. Read-only here: editing the entry's notes does not change them.
+
+### Entry kinds and fields (vault format 7)
+
+Besides logins, an entry is a `note`, `card`, `identity` or `other` (docs/vault-format-7.md, 9.6),
+and every entry has fields of the kinds `text`, `hidden`, `totp` (one-time code) and `date`. Hidden
+and TOTP values are secret records: they are never part of a JSON response, they arrive in a secret
+frame and leave only on an explicit `POST` as raw UTF-8 (like passwords). Entries written by a newer
+Hatchlock (`"readOnly": true`) and fields of a later kind (`"known": false`) are shown but refused
+with `409`; an entry in the trash is refused with `409` until it is restored.
+
+```jsonc
+// EntryDetails (never contains a password, hidden value or TOTP key)
+{
+  "id": "…", "kind": "card", "title": "Visa", "username": "",   // username: logins only
+  "urls": ["https://bank.example"],                            // the first is the main website
+  "notes": "", "tags": ["bank"], "favorite": false,
+  "expires": "2029-03",                                        // YYYY-MM-DD, YYYY-MM or null
+  "reprompt": false, "hasPassword": false, "readOnly": false,
+  "trashed": null, "rev": 3, "created": "…", "updated": "…",
+  "fields": [
+    { "id": "…", "kind": "text",   "label": "Holder", "role": "card.holder", "value": "Jane", "hint": null, "known": true },
+    { "id": "…", "kind": "hidden", "label": "Number", "role": "card.number", "value": null, "hint": "4242", "known": true },
+    { "id": "…", "kind": "totp",   "label": "2FA",    "role": "",            "value": null, "hint": null, "known": true }
+  ]
+}
+// Field in a request: "value" for text (≤ 1000 characters) and date fields only
+{ "kind": "hidden", "label": "PIN", "role": "card.pin", "value": null }
+```
+
+Roles (`card.number`, `id.email`, …) are those of docs/vault-format-7.md 9.6: a known role only
+with its field kind and once per entry. `hint`: the last four digits of a hidden `card.number`
+while the setting `cardNumberHint` is on (the default), else `""`. A TOTP value is an
+`otpauth://totp/` URI or a bare base32 key; it is normalised (11.1) and refused with `400` and a
+message for `otpauth://hotp/`, vendor schemes (`steam://`, `encoder=`), `#`, duplicate or
+malformed parameters, and keys that break 11.2. Every change raises `rev` by one; a changed hidden
+or TOTP value is a new secret record, and the old one is deleted in the same transaction.
+
+#### `GET /api/entries/{id}` → `200 EntryDetails` · `404`
+
+#### `POST /api/entries/kinds` – new note, card, identity or other entry
+Body: secret frame: (1) JSON `{ "kind", "title", "urls", "notes", "tags", "favorite", "expires",
+"fields": [Field, …] }`, then one field per `hidden` or `totp` field, in the order of `fields`,
+with its value as UTF-8 (nothing for text and date fields). → `201 EntryDetails` · `400` a rule
+of the format (the message says which), a missing or surplus frame field, or a login (use
+`POST /api/entries`).
+
+#### `PUT /api/entries/{id}/content` – edit kind, title, websites, notes, tags, flags
+Body: `{ "kind", "title", "username", "urls", "notes", "tags", "favorite", "expires" }` →
+`200 EntryDetails`. Fields and passwords stay. The kind changes only among note, card, identity and
+other; a login stays a login and is the only kind with a username.
+
+#### `POST /api/entries/{id}/fields` – add a field
+Body: secret frame: (1) JSON Field, (2) the hidden or TOTP value as UTF-8 (empty for text and
+date). → `201 EntryDetails`.
+
+#### `PUT /api/entries/{id}/fields/{field}` – change a field
+Body as for adding; the field keeps its id. An empty field (2) keeps the current hidden or TOTP
+value (only if the kind stays the same). → `200 EntryDetails` · `404` no such field.
+
+#### `PUT /api/entries/{id}/fields` – reorder
+Body: `{ "order": ["<field id>", …] }`, every field once. → `200 EntryDetails`.
+
+#### `DELETE /api/entries/{id}/fields/{field}` → `200 EntryDetails`
+Its secret record is deleted in the same transaction.
+
+#### `POST /api/entries/{id}/fields/{field}/value` – reveal a hidden value
+→ `200`, `Content-Type: text/plain; charset=utf-8`, body = the value. For a TOTP field the stored,
+normalised `otpauth://totp/` URI ("show secret"). As for passwords: only on an explicit click,
+never cached. `400` for text and date fields.
+
+#### `GET /api/entries/{id}/fields/{field}/code` – the current one-time code
+→ `200 { "code": "123456", "remaining": 17, "period": 30 }`, computed in the backend (RFC 6238);
+the key never leaves it. **Does not count as activity** (like `GET /api/state`): the frontend asks
+at most once per period while the code is visible, and an open code view must not keep the vault
+unlocked. `400` the field is no TOTP field · `409` the stored value breaks the reader rules of
+11.1 (an error for this field only).
+
+#### `GET /api/settings` → `200 { "cardNumberHint": true }`
+
+#### `PUT /api/settings/card-number-hint` – turn the card number hint on or off
+Body: `{ "enabled": false }` → `200 { "cardNumberHint": false, "changed": 2, "skipped": ["Old card"] }`.
+Rewrites the hint of every card number in the same transaction; entries for which the change is
+refused (byte limit, largest revision, a damaged secret, read-only) are skipped and named by title.
 
 ### `POST /api/policy` – strength of a policy (for live display)
 Body: `Policy` → `200 { "entropyBits": 207.7, "groverBits": 103.9, "recommended": true }` · `400` invalid policy
