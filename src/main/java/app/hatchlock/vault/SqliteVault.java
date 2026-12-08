@@ -3052,6 +3052,66 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     }
 
     @Override
+    public synchronized PasswordHealth passwordHealth() {
+        requireUnlocked();
+        List<StoredEntry> all = new ArrayList<>(entries.values());
+        all.sort(Comparator.comparing(StoredEntry::entry, ORDER));
+        record Rated(StoredEntry entry, boolean generated, int bits, String sameAs) {
+        }
+        List<Rated> rated = new ArrayList<>();
+        List<String> skipped = new ArrayList<>();
+        Map<String, Integer> counts = new HashMap<>();
+        byte[] key = new byte[64];
+        Randomness.drbg().nextBytes(key);
+        // equal passwords have equal MACs under a key that exists only for this call: compared in memory, never
+        // stored, and of no use once the key is gone
+        try (app.hatchlock.crypto.Hmac mac = new app.hatchlock.crypto.Hmac(
+                new org.bouncycastle.crypto.digests.SHA512Digest(), key)) {
+            Arrays.fill(key, (byte) 0);
+            for (StoredEntry entry : all) {
+                Token token = entry.entry().token();
+                if (inTrash(entry) || (token == null && entry.secret() == null)) {
+                    continue;
+                }
+                try (Password password = token != null ? derive(token) : openSecret(entry.id(), entry.secret())) {
+                    char[] chars = password.characters();
+                    double bits = token != null ? token.policy().entropyBits()
+                            : app.hatchlock.health.StrengthEstimate.bits(chars);
+                    byte[] utf8 = Utf8.encode(chars);
+                    byte[] digest;
+                    try {
+                        mac.update(utf8);
+                        digest = mac.doFinal();
+                    } finally {
+                        Arrays.fill(utf8, (byte) 0);
+                    }
+                    String sameAs = java.util.HexFormat.of().formatHex(digest, 0, 16);
+                    Arrays.fill(digest, (byte) 0);
+                    counts.merge(sameAs, 1, Integer::sum);
+                    rated.add(new Rated(entry, token != null, (int) Math.floor(bits), sameAs));
+                } catch (VaultCorruptedException | IllegalStateException | IllegalArgumentException e) {
+                    skipped.add(entry.entry().draft().site());
+                }
+            }
+        }
+        Map<String, Integer> groups = new HashMap<>();
+        List<PasswordHealth.Issue> issues = new ArrayList<>();
+        rated.sort(Comparator.comparingInt(Rated::bits));
+        for (Rated r : rated) {
+            boolean weak = app.hatchlock.health.StrengthEstimate.weak(r.bits());
+            int count = counts.get(r.sameAs());
+            if (!weak && count == 1) {
+                continue;
+            }
+            int group = count == 1 ? 0 : groups.computeIfAbsent(r.sameAs(), g -> groups.size() + 1);
+            EntryDraft draft = r.entry().entry().draft();
+            issues.add(new PasswordHealth.Issue(r.entry().id(), draft.site(), draft.username(), r.generated(),
+                    r.bits(), weak, group, count));
+        }
+        return new PasswordHealth(rated.size(), issues, skipped);
+    }
+
+    @Override
     public synchronized TagRename renameTag(String from, String to) {
         requireUnlocked();
         String old = tagName(from, "The tag to rename");

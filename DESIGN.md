@@ -1842,6 +1842,36 @@ Small files kept in the vault, sealed like everything else (spec section 14; con
   characters (bidirectional overrides) replaced by `_`. `hatch save` writes only to the path it is
   given, never overwrites, with mode `600`.
 
+### 9.16 The password report
+
+`hatch health` and *Check passwords* in the web app (`GET /api/health`) list the login passwords
+outside the trash that are **weak** or **shared by several entries**. The report is computed when it
+is asked for and never stored:
+
+* **Strength.** A generated password has its exact strength (`PasswordPolicy.entropyBits`, at least
+  64 bits by the policy rules), so it is never weak. A stored password gets an estimate
+  (`health/StrengthEstimate`): the smallest of brute force over its character set, a match against
+  the 10 000 most common passwords (Mark Burnett's public-domain list, the one zxcvbn uses), also
+  in any case, with common letter substitutions and with trailing digits and symbols
+  (`Summer2024!`), a repetition and a sequence. Below **60 bits** (about 10^18 guesses) it is
+  weak: a leaked website hash of it falls to ordinary hardware. The estimate sees only the patterns
+  it knows; it never calls a password strong that one of them makes weak.
+* **Why not zxcvbn on the server.** zxcvbn's Java port works on `String`s and allocates heavily;
+  under Epsilon GC every password would stay in the heap for the life of the process (section 7).
+  The estimator here reads the `char[]` only, its two working copies are wiped, and the list is
+  held as 64-bit hashes so that a lookup needs no `String`. The web app keeps zxcvbn-ts for the
+  master passphrase, which the browser has anyway.
+* **Reuse.** Every password is opened once, its UTF-8 is fed to the own `Hmac` (SHA-512) under a
+  64-byte key drawn for this report only, and the first 16 bytes of the MAC are compared. Key,
+  passwords, UTF-8 bytes and MACs are wiped or dropped right after; equal MACs mean equal
+  passwords, and without the key they say nothing about any password.
+* **What leaves the vault.** Titles, usernames, the rounded strength and group numbers, never a
+  password or a MAC. Entries with the re-prompt flag are included: the report shows nothing that
+  needs a re-entry. Nothing is written (tested: the vault file is byte for byte the same), and no
+  part of it uses the network.
+* **Not yet: old passwords.** The format records when an entry changed, not when its password did;
+  a report by age needs that time first.
+
 ## 10. Local web app
 
 The frontend is a static React app inside the jar. The browser talks only to

@@ -936,6 +936,31 @@ export class MockVault {
     return this.details(e);
   }
 
+  /** GET /api/health: a rough estimate like the server's (length × character set; a few common passwords). */
+  passwordHealth(): { checked: number; issues: unknown[]; skipped: string[] } {
+    this.requireUnlocked();
+    const rated = [...this.entries.values()]
+      .filter((e) => e.trashed === null && e.current !== null)
+      .sort((a, b) => a.site.localeCompare(b.site))
+      .map((e) => {
+        const c = e.current!;
+        const password = c.kind === "STORED" ? c.password : derive(this.seedSecret, c.token, c.policy);
+        return { e, password, bits: c.kind === "GENERATED" ? Math.floor(entropyBits(c.policy.length, c.policy.classes)) : mockBits(password) };
+      });
+    const counts = new Map<string, number>();
+    for (const r of rated) counts.set(r.password, (counts.get(r.password) ?? 0) + 1);
+    const groups = new Map<string, number>();
+    const issues = [];
+    for (const r of [...rated].sort((a, b) => a.bits - b.bits)) {
+      const count = counts.get(r.password)!;
+      const weak = r.bits < 60;
+      if (!weak && count === 1) continue;
+      if (count > 1 && !groups.has(r.password)) groups.set(r.password, groups.size + 1);
+      issues.push({ id: r.e.id, title: r.e.site, username: r.e.username, generated: r.e.current!.kind === "GENERATED", bits: r.bits, weak, reuseGroup: count > 1 ? groups.get(r.password)! : 0, reuseCount: count });
+    }
+    return { checked: rated.length, issues, skipped: [] };
+  }
+
   /** POST /api/tags/rename: the tag, ignoring case, on every entry (the trash too); read-only entries are skipped. */
   renameTag(body: unknown): { tag: string; changed: number; skipped: string[] } {
     this.requireUnlocked();
@@ -1409,6 +1434,13 @@ function parseBitwardenJson(bytes: Uint8Array) {
 }
 
 /** Deterministic fake password (HMAC stream + rejection sampling + class check). */
+/** The mock's strength estimate: a few common passwords, otherwise length × character set. */
+function mockBits(password: string): number {
+  if (["123456", "password", "qwerty", "letmein"].includes(password.toLowerCase())) return 2;
+  const set = (/[a-z]/.test(password) ? 26 : 0) + (/[A-Z]/.test(password) ? 26 : 0) + (/[0-9]/.test(password) ? 10 : 0) + (/[^a-zA-Z0-9]/.test(password) ? 33 : 0);
+  return Math.floor(password.length * Math.log2(Math.max(set, 2)));
+}
+
 function derive(secret: string, token: string, policy: Policy): string {
   const alphabet = [...policy.classes].map((c) => ALPHABETS[c] ?? "").join("");
   const n = alphabet.length;

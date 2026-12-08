@@ -70,6 +70,10 @@ public final class Commands {
                       --favorites   only favourites
                       --expiring    only entries that have expired or expire within 30 days,
                                     the earliest first"""),
+            vaultCommand("health", Set.of(), """
+                    hatch health
+                      Lists weak passwords and passwords that several entries share. Everything is
+                      computed in memory: no network, nothing written."""),
             vaultCommand("tags", Set.of(), """
                     hatch tags
                       Lists every tag with the number of entries that have it."""),

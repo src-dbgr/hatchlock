@@ -599,6 +599,15 @@ public interface VaultService {
         throw new UnsupportedOperationException("This vault has no tags");
     }
 
+    /**
+     * The password report: every login password outside the trash is opened once, rated (exact for a generated
+     * one, estimated otherwise) and compared with the others through a key that exists only for this call; the
+     * passwords are wiped right after, and nothing is written.
+     */
+    default PasswordHealth passwordHealth() {
+        throw new UnsupportedOperationException("This vault has no password report");
+    }
+
     // ---- attachments of format 7 (docs/vault-format-7.md, section 14) ----
 
     /**

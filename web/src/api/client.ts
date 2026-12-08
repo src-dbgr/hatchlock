@@ -3,6 +3,7 @@ import type {
   EntryContent,
   EntryDetails,
   TagRename,
+  PasswordHealth,
   FieldSpec,
   NewKindEntry,
   OneTimeCode,
@@ -530,6 +531,9 @@ export const api = {
   /** Kind, title, username (logins), websites, notes, tags, favourite, expiry and re-prompt; fields and passwords stay. */
   editContent: async (id: string, content: EntryContent): Promise<EntryDetails> =>
     json<EntryDetails>(await request("PUT", `${entryPath(id)}/content`, { kind: "json", value: content })),
+
+  /** Weak and reused passwords, computed on the server in memory; no password or hash comes back. */
+  passwordHealth: async (): Promise<PasswordHealth> => json<PasswordHealth>(await request("GET", "/api/health")),
 
   /** Renames a tag, ignoring case, on every entry in one transaction; entries that cannot change are named. */
   renameTag: async (from: string, to: string): Promise<TagRename> =>

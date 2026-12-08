@@ -1049,6 +1049,14 @@ Body: `{ "enabled": false }` → `200 { "cardNumberHint": false, "changed": 2, "
 Rewrites the hint of every card number in the same transaction; entries for which the change is
 refused (byte limit, largest revision, a damaged secret, read-only) are skipped and named by title.
 
+#### `GET /api/health` – the password report
+→ `200 { "checked": 42, "issues": [ { "id": "…", "title": "Shop", "username": "ann", "generated": false,
+"bits": 31, "weak": true, "reuseGroup": 0, "reuseCount": 1 } ], "skipped": [] }`. The login
+passwords outside the trash that are weak (below 60 bits: exact for a generated password, estimated
+otherwise) or shared by several entries (`reuseGroup` > 0, the same number for every entry that shares
+one), weakest first. Never a password or a hash of one; nothing is written (DESIGN.md 9.16).
+`skipped`: titles of entries whose password could not be opened.
+
 #### `POST /api/tags/rename` – rename a tag on every entry
 Body: `{ "from": "work", "to": "Job" }` → `200 { "tag": "Job", "changed": 3, "skipped": ["Old entry"] }`.
 `from` is matched ignoring case; `to` is trimmed and in NFC and must be one tag (1 to 50 characters,
