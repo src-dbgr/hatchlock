@@ -33,8 +33,10 @@ public final class Hkdf {
 
     /** HKDF with HMAC-SHA-512: 512-bit blocks, 256-bit security even against Grover's algorithm. */
     public static Hkdf sha512() {
-        return new Hkdf(SHA512Digest::new);
+        return SHA512; // immutable: one instance for every record a vault seals
     }
+
+    private static final Hkdf SHA512 = new Hkdf(SHA512Digest::new);
 
     /** HKDF with HMAC-SHA-256, as the age file format uses it (export, see {@code app.hatchlock.age}). */
     public static Hkdf sha256() {
@@ -70,7 +72,15 @@ public final class Hkdf {
      * close the stream to wipe the copy and the current output block.
      */
     public ExpandStream expandStream(byte[] prk, byte[] info) {
-        return new ExpandStream(new Hmac(digest.get(), prk), info.clone());
+        return new ExpandStream(new Hmac(digest.get(), prk), info.clone(), true);
+    }
+
+    /**
+     * HKDF-Expand with an HMAC that the caller has keyed with the PRK and keeps: closing the stream wipes its
+     * output block, not the HMAC. {@code info} is not copied and must not change while the stream is used.
+     */
+    public static ExpandStream expandWith(Hmac keyed, byte[] info) {
+        return new ExpandStream(keyed, info, false);
     }
 
     public static final class ExpandStream implements ByteSource, AutoCloseable {
@@ -80,11 +90,13 @@ public final class Hkdf {
         private int blockLength = 0;
         private int position = 0;
         private int counter = 0;
+        private final boolean ownsHmac;
 
-        private ExpandStream(Hmac hmac, byte[] info) {
+        private ExpandStream(Hmac hmac, byte[] info, boolean ownsHmac) {
             this.hmac = hmac;
             this.info = info;
             this.block = new byte[hmac.macLength()];
+            this.ownsHmac = ownsHmac;
         }
 
         @Override
@@ -110,7 +122,9 @@ public final class Hkdf {
 
         @Override
         public void close() {
-            hmac.close();
+            if (ownsHmac) {
+                hmac.close();
+            }
             Arrays.fill(block, (byte) 0);
         }
     }

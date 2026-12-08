@@ -116,17 +116,18 @@ final class RecordCipher {
 
         byte[] encKey = new byte[SUBKEY_LENGTH];
         byte[] macKey = new byte[SUBKEY_LENGTH];
-        try {
-            deriveSubkeys(key, nonce, encKey, macKey);
-            try (Hkdf.ExpandStream keystream = Hkdf.sha512().expandStream(encKey, KEYSTREAM_LABEL)) {
+        // one HMAC for the three keys of a record (key, encKey, macKey): a vault seals thousands of records in an import
+        try (Hmac hmac = keyedHmac(key)) {
+            deriveSubkeys(hmac, nonce, encKey, macKey);
+            hmac.rekey(encKey);
+            try (Hkdf.ExpandStream keystream = Hkdf.expandWith(hmac, KEYSTREAM_LABEL)) {
                 for (int i = 0; i < length; i++) {
                     record[ciphertextOffset + i] = (byte) (plaintext[offset + i] ^ keystream.nextByte());
                 }
             }
-            try (Hmac hmac = new Hmac(new SHA512Digest(), macKey)) {
-                byte[] tag = tag(hmac, aad, nonce, record, ciphertextOffset, length);
-                System.arraycopy(tag, 0, record, ciphertextOffset + length, TAG_LENGTH);
-            }
+            hmac.rekey(macKey);
+            byte[] tag = tag(hmac, aad, nonce, record, ciphertextOffset, length);
+            System.arraycopy(tag, 0, record, ciphertextOffset + length, TAG_LENGTH);
             return record;
         } finally {
             Arrays.fill(encKey, (byte) 0);
@@ -181,18 +182,17 @@ final class RecordCipher {
 
         byte[] encKey = new byte[SUBKEY_LENGTH];
         byte[] macKey = new byte[SUBKEY_LENGTH];
-        try {
-            deriveSubkeys(key, nonce, encKey, macKey);
-            byte[] expectedTag;
-            try (Hmac hmac = new Hmac(new SHA512Digest(), macKey)) {
-                expectedTag = tag(hmac, aad, nonce, record, ciphertextOffset, ciphertextLength);
-            }
+        try (Hmac hmac = keyedHmac(key)) { // one HMAC for the three keys, as in seal
+            deriveSubkeys(hmac, nonce, encKey, macKey);
+            hmac.rekey(macKey);
+            byte[] expectedTag = tag(hmac, aad, nonce, record, ciphertextOffset, ciphertextLength);
             if (!MessageDigest.isEqual(expectedTag, storedTag)) {
                 throw new InvalidRecordException("Record authentication failed");
             }
             byte[] plaintext = target != null ? target : new byte[ciphertextLength];
             int plaintextOffset = target != null ? targetOffset : 0;
-            try (Hkdf.ExpandStream keystream = Hkdf.sha512().expandStream(encKey, KEYSTREAM_LABEL)) {
+            hmac.rekey(encKey);
+            try (Hkdf.ExpandStream keystream = Hkdf.expandWith(hmac, KEYSTREAM_LABEL)) {
                 for (int i = 0; i < ciphertextLength; i++) {
                     plaintext[plaintextOffset + i] = (byte) (record[ciphertextOffset + i] ^ keystream.nextByte());
                 }
@@ -204,10 +204,27 @@ final class RecordCipher {
         }
     }
 
-    /** k = HKDF-Expand(key, RECORD_LABEL || nonce, 128), split into encKey and macKey without a temporary copy. */
-    private static void deriveSubkeys(Secret key, byte[] nonce, byte[] encKey, byte[] macKey) {
+    /**
+     * The HMAC-SHA-512 of this thread keyed with {@code key}. Its arrays and digest are reused from record to record
+     * (a vault seals and opens thousands of records; under the Epsilon GC each new instance would stay on the heap);
+     * {@link Hmac#close()} at the end of every use wipes its key blocks and state, as for a new instance. Records are
+     * never sealed or opened inside one another, so one instance per thread suffices.
+     */
+    private static Hmac keyedHmac(Secret key) {
+        Hmac hmac = HMAC.get();
+        hmac.rekey(key.bytes());
+        return hmac;
+    }
+
+    private static final ThreadLocal<Hmac> HMAC = ThreadLocal.withInitial(() -> new Hmac(new SHA512Digest(), new byte[0]));
+
+    /**
+     * k = HKDF-Expand(key, RECORD_LABEL || nonce, 128) with {@code keyed}, an HMAC-SHA-512 keyed with the record key,
+     * split into encKey and macKey without a temporary copy.
+     */
+    private static void deriveSubkeys(Hmac keyed, byte[] nonce, byte[] encKey, byte[] macKey) {
         byte[] info = ByteBuffer.allocate(RECORD_LABEL.length + NONCE_LENGTH).put(RECORD_LABEL).put(nonce).array();
-        try (Hkdf.ExpandStream stream = Hkdf.sha512().expandStream(key.bytes(), info)) {
+        try (Hkdf.ExpandStream stream = Hkdf.expandWith(keyed, info)) {
             for (int i = 0; i < SUBKEY_LENGTH; i++) {
                 encKey[i] = (byte) stream.nextByte();
             }

@@ -375,10 +375,17 @@ the app asks you to type two of its groups before it saves anything.
   app. A vault that is open read-only (a copy, a read-only medium) is never held up by this.
 
 **3. Move your accounts in.**
-- **From another password manager:** export a CSV there and choose
-  *Import / Export → Import from CSV…*. Bitwarden, 1Password, Chrome/Edge/Brave and
-  Firefox exports are recognised; you see a preview before anything is saved.
-  Afterwards delete the CSV, because it contains your passwords in plain text.
+- **From another password manager:** export there and choose
+  *Import / Export → Import from a file…*. From **Bitwarden**, export *.json* (or
+  *.json (Encrypted)* with *Password protected*; the app asks for that password): every item
+  comes over, logins, secure notes, cards, identities, SSH keys, bank accounts, driver's licences and
+  passports, with custom fields, one-time
+  codes, folders (as tags), favourites, re-prompt and password history. Attachments and passkeys
+  are not part of an export file (the preview names them); an "account restricted" encrypted
+  export can only be opened by Bitwarden, so export again. CSV exports of Bitwarden, 1Password,
+  Chrome/Edge/Brave and Firefox are recognised too (logins only). You see a preview before
+  anything is saved. Afterwards delete an unencrypted export, because it contains your passwords
+  in plain text.
 - **By hand:** *New entry*, either with a new generated password (then change
   it on the website) or with *Save an existing password*.
 
@@ -444,8 +451,8 @@ hatch attach github recovery-codes.pdf      # attach a file (at most 1 MiB); hat
 hatch save github recovery-codes.pdf ~/codes.pdf   # save it to exactly that path (never overwrites; mode 600)
 hatch detach github recovery-codes.pdf      # remove it for good (asks first; --yes does not)
 hatch rotate github                         # new password; the old one: hatch get github --previous 1
-hatch import-csv export.csv --dry-run       # preview an import from another manager
-hatch export backup.csv.age                 # all entries, encrypted with a passphrase you choose
+hatch import bitwarden_export.json --dry-run   # preview an import (JSON, CSV, encrypted exports)
+hatch export backup.json.age                # all entries, complete, encrypted with a passphrase you choose
 hatch master                                # change the master passphrase
 hatch recover                               # forgot the master: new master and new code with the recovery code
 hatch recovery-code new                     # a new recovery code (the old one works until you confirm it)
@@ -599,36 +606,45 @@ file `<name>.db` in `~/.hatchlock/`; the first one is called `vault`.
   main one** and copy it only while the app is closed. Changes made on two
   computers cannot be merged; the copy you write last wins.
 - **Export:** *Import / Export → Export…* in the browser, or `hatch export <file>`,
-  writes all entries with their current passwords (generated ones included) and their
-  fields (hidden values and one-time code keys included) as a CSV file in Bitwarden's
-  format; entries in the trash and attachments are not exported. The import reads
-  logins only (with their passwords, not their fields), so an export is no substitute
-  for a backup of the vault file. It asks for the master passphrase again.
-  - **Encrypted (default, recommended):** the CSV is encrypted with an export
+  writes all entries with their current passwords (generated ones included). It asks for
+  the master passphrase again. Two contents:
+  - **Complete (JSON, recommended, the default):** every entry of every kind with all its
+    fields (hidden values and one-time code keys included), websites, notes, tags, favourite,
+    re-prompt, expiry and previous passwords, in Bitwarden's JSON format. Importing it into a
+    new vault gives the same entries; Bitwarden imports it too (the first tag becomes the
+    folder; what Bitwarden has no place for is kept in custom fields named `hatchlock-…`;
+    values longer than Bitwarden takes are split into several fields, which Hatchlock joins
+    again). A password Bitwarden cannot take is named when you export. Hatchlock imports its
+    own complete export up to 16 MiB (about 25 000 logins); every other file up to 5 MiB.
+  - **CSV** (`--format csv`, or a file named `.csv`/`.csv.age`): logins and notes in
+    Bitwarden's CSV format for managers that read only CSV; cards and identities become
+    logins with their fields as text, previous passwords and tags are left out.
+
+  Neither contains attachments or entries in the trash: only a backup of the vault file has
+  attachments. Each can be
+  - **Encrypted (default, recommended):** encrypted with an export
     passphrase you choose (at least 12 characters; the browser applies the same
     strength check as for the master passphrase), in the open
-    [age](https://age-encryption.org) file format (`.csv.age`). Better use a
+    [age](https://age-encryption.org) file format (`.json.age`, `.csv.age`). Better use a
     passphrase other than your master passphrase, since you may have to share it
-    or keep it with the file. Import it again with *Import from CSV…* or
-    `hatch import-csv <file>`, or decrypt it anywhere with the official `age`
+    or keep it with the file. Import it again with *Import from a file…* or
+    `hatch import <file>`, or decrypt it anywhere with the official `age`
     tool, without Hatchlock:
 
     ```sh
-    age -d hatchlock-vault-2026-12-05.csv.age > export.csv   # asks for the export passphrase
+    age -d hatchlock-vault-2026-12-05.json.age > export.json   # asks for the export passphrase
     ```
 
     Files that you encrypt yourself with `age -p` import as well (up to age's
     work factor 2^20; age uses 2^18 by default).
-  - **Plain CSV** (`hatch export <file> --plain`, the same as the older
-    `hatch export-csv <file>`): for leaving Hatchlock. Bitwarden, 1Password,
-    Proton Pass and others import it. Anyone who gets the file sees all
-    passwords, so you type the vault name to confirm; import it where you need
-    it, then delete it. It is meant for password managers, not for opening in a
-    spreadsheet.
+  - **Unencrypted** (`hatch export <file> --plain`; `hatch export-csv <file>` is the CSV): for
+    leaving Hatchlock. Bitwarden imports the JSON; 1Password, Proton Pass and others the CSV.
+    Anyone who gets the file sees all passwords, so you type the vault name to confirm; import
+    it where you need it, then delete it. It is meant for password managers, not for opening in
+    a spreadsheet.
 
   Files are written readable only by you and never overwrite an existing file.
-  Previous passwords are not exported: Bitwarden's CSV format has no place for
-  them. A generated entry carries its token in a Bitwarden custom field
+  A generated entry carries its token in a Bitwarden custom field
   (`hatchlock-token`). On import, such an entry becomes a generated entry again
   only if the vault has the token's key (the vault that exported it derives it
   from its own data key; another vault has it only in its keyring, from an

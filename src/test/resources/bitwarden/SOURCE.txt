@@ -1,0 +1,16 @@
+bitwarden-clients-password-protected.json
+
+  The password-protected export fixture of Bitwarden's open-source clients, converted from
+  TypeScript to JSON without changing a value:
+  https://github.com/bitwarden/clients/blob/main/libs/importer/src/importers/spec-data/bitwarden-json/password-protected.json.ts
+  Copyright Bitwarden Inc., GNU General Public License v3.0 (as this project).
+
+  Its password is not published: Bitwarden's own tests use it with mocked cryptography. Hatchlock's
+  tests therefore use it for the structure (it is recognised, its KDF parameters are accepted, its
+  EncStrings parse) and check that a wrong password is refused by the MAC before anything is
+  decrypted. The decryption itself is tested with vectors built in the test by an independent
+  implementation of Bitwarden's documented algorithm (JCE PBKDF2, javax.crypto AES/CBC and HMAC).
+
+all-types.json
+
+  Written by hand in the shape of Bitwarden's unencrypted JSON export (every item type), no real data.

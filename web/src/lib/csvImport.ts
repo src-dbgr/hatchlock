@@ -8,6 +8,11 @@ export const MAX_CSV_BYTES = 5 * 1024 * 1024;
  * within it whose content is still too large gets the server's AGE_TOO_LARGE.
  */
 export const MAX_AGE_BYTES = MAX_CSV_BYTES + 128 * 1024;
+/**
+ * A password-protected Bitwarden export holding up to 5 MiB: its content is base64 (four thirds) inside
+ * some JSON, the server's limit (BitwardenEncrypted.MAX_FILE_BYTES).
+ */
+export const MAX_ENCRYPTED_JSON_BYTES = Math.floor((MAX_CSV_BYTES + 16) / 3) * 4 + 64 * 1024;
 
 const AGE_MAGIC = "age-encryption.org/";
 const AGE_ARMOR = "-----BEGIN AGE ENCRYPTED FILE-----";
@@ -18,25 +23,59 @@ export function isAgeFile(bytes: Uint8Array): boolean {
   return head.startsWith(AGE_MAGIC) || head.trimStart().startsWith(AGE_ARMOR);
 }
 
+/** The encrypted file the import dialog asks a passphrase for. */
+export type EncryptedKind = "age" | "bitwarden";
+
+const PASSWORD_PROTECTED = new TextEncoder().encode('"passwordProtected"');
+
+/**
+ * True if the bytes are a password-protected Bitwarden export: JSON whose first 4 KiB have
+ * `"passwordProtected": true` (Bitwarden writes it right after `"encrypted": true`). Compared on the bytes,
+ * never decoded into a string: a plain export holds passwords, and a string cannot be wiped.
+ */
+export function isPasswordProtectedJson(bytes: Uint8Array): boolean {
+  const end = Math.min(bytes.length, 4096);
+  let start = 0;
+  while (start < end && (bytes[start] === 0x20 || bytes[start] === 0x0a || bytes[start] === 0x0d || bytes[start] === 0x09 || bytes[start] === 0xef || bytes[start] === 0xbb || bytes[start] === 0xbf)) start++;
+  if (bytes[start] !== 0x7b) return false; // "{"
+  outer: for (let i = start; i + PASSWORD_PROTECTED.length < end; i++) {
+    for (let j = 0; j < PASSWORD_PROTECTED.length; j++) if (bytes[i + j] !== PASSWORD_PROTECTED[j]) continue outer;
+    let k = i + PASSWORD_PROTECTED.length;
+    while (k < end && (bytes[k] === 0x20 || bytes[k] === 0x0a || bytes[k] === 0x0d || bytes[k] === 0x09)) k++;
+    if (bytes[k] !== 0x3a) return false; // ":"
+    k++;
+    while (k < end && (bytes[k] === 0x20 || bytes[k] === 0x0a || bytes[k] === 0x0d || bytes[k] === 0x09)) k++;
+    return bytes[k] === 0x74 && bytes[k + 1] === 0x72 && bytes[k + 2] === 0x75 && bytes[k + 3] === 0x65; // true
+  }
+  return false;
+}
+
 export const SUPPORTED_EXPORTS = [
-  { name: "Bitwarden", how: "Tools → Export vault → File format .csv" },
+  { name: "Hatchlock", how: "Import / Export → Export… → Complete (JSON)" },
+  { name: "Bitwarden", how: "Tools → Export vault → .json, or .json (Encrypted) with “Password protected”; .csv works too" },
   { name: "1Password", how: "File → Export → CSV" },
   { name: "Chrome, Edge, Brave", how: "Settings → Passwords → Export passwords" },
   { name: "Firefox", how: "Passwords → ⋯ → Export passwords" },
   { name: "Other", how: "a CSV with a header row containing name/site, url, username and password columns" },
 ] as const;
 
+/** What a JSON import brings and what it leaves out, for the dialog. */
+export const JSON_IMPORT_NOTE =
+  "A JSON export brings every kind of entry (logins, notes, cards, identities, SSH keys) with its fields, " +
+  "folders as tags, favourites and previous passwords. Attachments and passkeys are not part of it.";
+
+
 export type CsvState =
   | { step: "choose"; error: string | null }
   | { step: "reading"; fileName: string }
   /** An encrypted export: its passphrase is asked before the preview. */
-  | { step: "passphrase"; fileName: string; error: string | null; checking: boolean }
+  | { step: "passphrase"; fileName: string; kind: EncryptedKind; error: string | null; checking: boolean }
   | { step: "preview"; fileName: string; preview: CsvPreview; duplicates: DuplicateMode; error: string | null }
   | { step: "importing"; fileName: string; preview: CsvPreview; duplicates: DuplicateMode };
 
 export type CsvEvent =
   | { type: "fileChosen"; fileName: string }
-  | { type: "encrypted" }
+  | { type: "encrypted"; kind: EncryptedKind }
   | { type: "passphraseChecking" }
   | { type: "passphraseFailed"; message: string }
   | { type: "previewLoaded"; preview: CsvPreview }
@@ -53,7 +92,7 @@ export function csvReducer(state: CsvState, event: CsvEvent): CsvState {
       return { step: "reading", fileName: event.fileName };
     case "encrypted":
       if (state.step !== "reading") return state;
-      return { step: "passphrase", fileName: state.fileName, error: null, checking: false };
+      return { step: "passphrase", fileName: state.fileName, kind: event.kind, error: null, checking: false };
     case "passphraseChecking":
       if (state.step !== "passphrase") return state;
       return { ...state, error: null, checking: true };
@@ -81,8 +120,9 @@ export function csvReducer(state: CsvState, event: CsvEvent): CsvState {
 /** Problem with the chosen file before it is read, or null. */
 export function csvFileProblem(file: { name: string; size: number }): string | null {
   if (file.size === 0) return "The file is empty.";
-  if (file.size > (/\.age$/i.test(file.name) ? MAX_AGE_BYTES : MAX_CSV_BYTES)) return "The file is larger than 5 MiB.";
-  if (!/\.(csv|age)$/i.test(file.name)) return "Choose a .csv file (or an encrypted export, .age).";
+  const limit = /\.age$/i.test(file.name) ? MAX_AGE_BYTES : /\.json$/i.test(file.name) ? MAX_ENCRYPTED_JSON_BYTES : MAX_CSV_BYTES;
+  if (file.size > limit) return "The file is larger than 5 MiB.";
+  if (!/\.(csv|json|age)$/i.test(file.name)) return "Choose a .json or .csv file (or an encrypted export, .age).";
   return null;
 }
 

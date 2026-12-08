@@ -1245,6 +1245,40 @@ export class MockVault {
     return [header, ...rows].map((line) => `${line}\r\n`).join("");
   }
 
+  /**
+   * The complete export as Bitwarden JSON, simplified: every entry with its kind (login → 1, note → 2, card → 3,
+   * identity → 4, other → 2 with hatchlock-kind), password, fields as custom fields and the token.
+   */
+  exportJson(): string {
+    this.requireUnlocked();
+    const skipped: string[] = [];
+    const types: Record<string, number> = { login: 1, note: 2, card: 3, identity: 4 };
+    const items = [...this.entries.values()].filter((e) => e.trashed === null).map((e) => {
+      const c = e.current;
+      const password = c === null ? null : c.kind === "STORED" ? c.password : derive(this.seedSecret, c.token, c.policy);
+      const fields: { name: string; value: string; type: number }[] = [];
+      for (const f of e.fields) {
+        if (this.damaged.has(f.id)) skipped.push(`${e.site}: ${f.label}`);
+        else fields.push({ name: f.label, value: f.secret ?? f.value ?? "", type: f.secret !== undefined && f.secret !== null ? 1 : 0 });
+      }
+      if (c?.kind === "GENERATED") fields.push({ name: "hatchlock-token", value: c.token, type: 0 });
+      fields.push({ name: "hatchlock-kind", value: e.kind, type: 0 });
+      return {
+        id: e.id,
+        type: types[e.kind] ?? 2,
+        reprompt: e.reprompt ? 1 : 0,
+        name: e.site,
+        notes: e.notes === "" ? null : e.notes,
+        favorite: e.favorite,
+        fields,
+        login: e.kind === "login" ? { uris: e.url ? [{ match: null, uri: e.url }] : [], username: e.username, password, totp: null } : undefined,
+        secureNote: types[e.kind] === undefined || e.kind === "note" ? { type: 0 } : undefined,
+      };
+    });
+    this.lastExportSkipped = skipped;
+    return JSON.stringify({ encrypted: false, folders: [], items });
+  }
+
   /** Values the last export left out because they are damaged, as "<title>: <label>" (X-Export-Skipped). */
   lastExportSkipped: string[] = [];
 
@@ -1264,7 +1298,7 @@ export class MockVault {
   /** CSV preview (no passwords) or import (all rows at once, after validating the whole file). */
   csv(bytes: Uint8Array, mode: "preview" | "import", duplicates: DuplicateMode) {
     this.requireUnlocked();
-    const parsed = parseCsv(bytes);
+    const parsed = isJson(bytes) ? parseBitwardenJson(bytes) : { ...parseCsv(bytes), kinds: [] as string[] };
     const seen = new Set([...this.entries.values()].filter((e) => e.kind === "login" && e.trashed === null).map((e) => duplicateKey(e.site, e.username)));
     const rows = parsed.rows.map((row) => {
       const key = duplicateKey(row.site, row.username);
@@ -1280,7 +1314,7 @@ export class MockVault {
         duplicates: dupCount,
         skipped: parsed.skipped,
         warnings: parsed.warnings,
-        items: rows.map(({ row, duplicate }) => ({ site: row.site, username: row.username, url: row.url, duplicate })),
+        items: rows.map(({ row, duplicate }, i) => ({ site: row.site, username: row.username, url: row.url, duplicate, kind: parsed.kinds[i] ?? "login" })),
       };
     }
     this.requireWritable();
@@ -1298,6 +1332,52 @@ export class MockVault {
       generated: 0, // the mock keeps every imported password as a saved one
     };
   }
+}
+
+/** Whether an import file is JSON (its first character other than white space is "{"). */
+function isJson(bytes: Uint8Array): boolean {
+  return new TextDecoder().decode(bytes.subarray(0, 64)).trimStart().startsWith("{");
+}
+
+/**
+ * The mock's Bitwarden JSON import: logins with a password become rows like a CSV import (the real server
+ * imports every kind with its fields, docs/API.md); the preview names the kind of each item.
+ */
+function parseBitwardenJson(bytes: Uint8Array) {
+  let doc: { encrypted?: boolean; passwordProtected?: boolean; items?: unknown };
+  try {
+    doc = JSON.parse(new TextDecoder().decode(bytes)) as typeof doc;
+  } catch {
+    throw new HttpError(400, "The file is not valid JSON");
+  }
+  if (doc.encrypted === true) {
+    throw new HttpError(400, doc.passwordProtected === true ? "This export is password-protected: give its password"
+      : "This Bitwarden export is encrypted with the key of your Bitwarden account (\"account restricted\"): only Bitwarden can open it.");
+  }
+  if (!Array.isArray(doc.items)) throw new HttpError(400, "This JSON file is not a Bitwarden export (it has no \"items\")");
+  type Item = { type?: number; name?: string; notes?: string | null; login?: { username?: string; password?: string | null; uris?: { uri?: string }[] }; fields?: { name?: string; value?: string }[] };
+  const kinds: Record<number, string> = { 1: "login", 2: "note", 3: "card", 4: "identity", 5: "other" };
+  const rows: { site: string; url: string; username: string; notes: string; password: string }[] = [];
+  const itemKinds: string[] = [];
+  let skipped = 0;
+  const own = (item: Item) => item.fields?.find((f) => f.name === "hatchlock-kind")?.value;
+  for (const item of doc.items as Item[]) {
+    const password = item.login?.password ?? "";
+    if (item.type !== 1 || password === "") {
+      skipped++;
+      continue;
+    }
+    rows.push({ site: item.name ?? "", url: item.login?.uris?.[0]?.uri ?? "", username: item.login?.username ?? "", notes: item.notes ?? "", password });
+    itemKinds.push(own(item) ?? kinds[item.type] ?? "other");
+  }
+  const hatchlock = (doc.items as Item[]).some((item) => own(item) !== undefined);
+  return {
+    format: hatchlock ? "Hatchlock (complete export)" : "Bitwarden JSON",
+    rows,
+    skipped,
+    warnings: skipped > 0 ? [`${skipped} item(s) other than logins are imported by the real server only (mock)`] : [],
+    kinds: itemKinds,
+  };
 }
 
 /** Deterministic fake password (HMAC stream + rejection sampling + class check). */

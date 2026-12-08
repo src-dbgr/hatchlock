@@ -490,6 +490,54 @@ class VaultCliTest {
     }
 
     @Test
+    void theCompleteExportIsTheDefaultAndHatchImportReadsItBack() throws Exception {
+        init();
+        String generated = hatch("add github.com --user alice --show", MASTER).secrets.getFirst();
+        hatch("new --kind card Visa --notes personal", MASTER);
+        Path file = dir.resolve("all.json.age");
+        ScriptedTerminal exported = hatchFast(vault, "export " + file, MASTER, EXPORT_PASSPHRASE, EXPORT_PASSPHRASE);
+        assertTrue(exported.output.stream().anyMatch(line -> line.startsWith("Exported 2 entries")
+                && line.contains("complete Bitwarden JSON encrypted with age") && line.contains("Attachments")),
+                exported.output.toString());
+
+        Path plain = dir.resolve("all-plain");
+        hatch("export " + plain + " --plain --format json", "vault", MASTER);
+        assertTrue(Files.readString(plain).startsWith("{\"encrypted\":false"));
+        assertTrue(Files.readString(plain).contains(generated));
+        assertTrue(hatch("export " + dir.resolve("x") + " --format xml", MASTER).errors.getFirst().contains("--format"));
+
+        hatch("rm github --yes", MASTER);
+        hatch("rm Visa --yes", MASTER);
+        ScriptedTerminal dryRun = hatch("import " + file + " --dry-run", EXPORT_PASSPHRASE, MASTER);
+        assertTrue(dryRun.output.contains("Format: Hatchlock (complete export)"), dryRun.output.toString());
+        assertTrue(dryRun.output.stream().anyMatch(line -> line.contains("Visa") && line.contains("[card]")), dryRun.output.toString());
+        ScriptedTerminal restored = hatch("import " + file + " --yes", EXPORT_PASSPHRASE, MASTER);
+        assertTrue(restored.output.contains("Imported 2 entries (1 restored as generated)."), restored.output.toString());
+        assertEquals(generated, hatch("get github.com --show", MASTER).secrets.getFirst());
+        assertTrue(hatch("list", MASTER).output.stream().anyMatch(line -> line.contains("Visa")));
+
+        // the old command reads it too, and the token import still takes two arguments
+        ScriptedTerminal again = hatch("import-csv " + plain + " --dry-run", MASTER);
+        assertTrue(again.output.contains("Dry run: 0 entries would be imported. Nothing changed."), again.output.toString());
+        assertTrue(hatch("import " + plain + " --user x", MASTER).errors.getFirst().contains("hatch import <site> <token>"));
+    }
+
+    @Test
+    void hatchImportOpensAPasswordProtectedBitwardenExport() throws Exception {
+        init();
+        Path file = dir.resolve("bitwarden_encrypted_export.json");
+        Files.write(file, app.hatchlock.importer.BitwardenEncryptedTest.bytes(
+                app.hatchlock.importer.BitwardenEncryptedTest.pbkdf2Export("bitwarden pw", 5000)));
+        ScriptedTerminal wrong = hatch("import " + file + " --yes", "wrong");
+        assertTrue(wrong.errors.getFirst().contains("Wrong password"), wrong.errors.toString());
+        ScriptedTerminal imported = hatch("import " + file + " --yes", "bitwarden pw", MASTER);
+        assertTrue(imported.output.contains("This is an encrypted Bitwarden export (password protected)."));
+        assertTrue(imported.output.contains("Format: Bitwarden JSON"), imported.output.toString());
+        assertTrue(imported.output.contains("Imported 1 entry."), imported.output.toString());
+        assertEquals("pässwörd 😀", hatch("get Encrypted --show", MASTER).secrets.getFirst());
+    }
+
+    @Test
     void exportPlainIsTheSameAsExportCsv() throws Exception {
         init();
         hatch("add shop.example --stored --user jane", MASTER, "saved pw", "saved pw");

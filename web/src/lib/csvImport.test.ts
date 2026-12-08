@@ -11,6 +11,8 @@ import {
   isAgeFile,
   MAX_AGE_BYTES,
   MAX_CSV_BYTES,
+  MAX_ENCRYPTED_JSON_BYTES,
+  isPasswordProtectedJson,
   previewSummary,
   type CsvState,
 } from "./csvImport";
@@ -72,12 +74,23 @@ describe("csv file check", () => {
   it("rejects empty, too large and other files", () => {
     expect(csvFileProblem({ name: "x.csv", size: 0 })).toBe("The file is empty.");
     expect(csvFileProblem({ name: "x.csv", size: MAX_CSV_BYTES + 1 })).toBe("The file is larger than 5 MiB.");
-    expect(csvFileProblem({ name: "x.json", size: 10 })).toBe("Choose a .csv file (or an encrypted export, .age).");
+    expect(csvFileProblem({ name: "x.txt", size: 10 })).toBe("Choose a .json or .csv file (or an encrypted export, .age).");
+    expect(csvFileProblem({ name: "x.json", size: 10 })).toBeNull();
+    expect(csvFileProblem({ name: "x.json", size: MAX_ENCRYPTED_JSON_BYTES + 1 })).toBe("The file is larger than 5 MiB.");
   });
 
   it("accepts an encrypted export (.age) with room for the encryption overhead", () => {
     expect(csvFileProblem({ name: "hatchlock-vault-2026-12-05.csv.age", size: MAX_CSV_BYTES + 1000 })).toBeNull();
     expect(csvFileProblem({ name: "x.age", size: MAX_AGE_BYTES + 1 })).toBe("The file is larger than 5 MiB.");
+  });
+
+  it("recognises a password-protected Bitwarden export by its bytes", () => {
+    const bytes = (s: string) => new TextEncoder().encode(s);
+    expect(isPasswordProtectedJson(bytes('{\n  "encrypted": true,\n  "passwordProtected": true,\n  "salt": "x"}'))).toBe(true);
+    expect(isPasswordProtectedJson(bytes('﻿{"encrypted":true,"passwordProtected" : true}'))).toBe(true);
+    expect(isPasswordProtectedJson(bytes('{"encrypted":true,"passwordProtected":false}'))).toBe(false);
+    expect(isPasswordProtectedJson(bytes('{"encrypted":false,"items":[]}'))).toBe(false);
+    expect(isPasswordProtectedJson(bytes('name,"passwordProtected": true'))).toBe(false);
   });
 
   it("recognises age files by their first line, binary or armored", () => {
@@ -92,15 +105,15 @@ describe("csv file check", () => {
 describe("encrypted export in the import dialog", () => {
   const reading: CsvState = { step: "reading", fileName: "x.csv.age" };
   it("asks for the passphrase, keeps errors there, then shows the preview", () => {
-    const asking = csvReducer(reading, { type: "encrypted" });
-    expect(asking).toEqual({ step: "passphrase", fileName: "x.csv.age", error: null, checking: false });
+    const asking = csvReducer(reading, { type: "encrypted", kind: "age" });
+    expect(asking).toEqual({ step: "passphrase", fileName: "x.csv.age", kind: "age", error: null, checking: false });
     const checking = csvReducer(asking, { type: "passphraseChecking" });
     expect(checking).toEqual({ ...asking, checking: true });
     const wrong = csvReducer(checking, { type: "passphraseFailed", message: "Wrong passphrase" });
     expect(wrong).toEqual({ ...asking, error: "Wrong passphrase" });
     const shown = csvReducer(csvReducer(wrong, { type: "passphraseChecking" }), { type: "previewLoaded", preview: preview() });
     expect(shown.step).toBe("preview");
-    expect(csvReducer(INITIAL_CSV_STATE, { type: "encrypted" })).toBe(INITIAL_CSV_STATE);
+    expect(csvReducer(INITIAL_CSV_STATE, { type: "encrypted", kind: "age" })).toBe(INITIAL_CSV_STATE);
   });
 });
 

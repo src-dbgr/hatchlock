@@ -23,13 +23,18 @@ import java.util.Objects;
 public record EntryExport(String kind, boolean hasPassword, Password movedNotes, List<Field> fields,
                           List<String> skipped) implements AutoCloseable {
 
-    /** A field with its label, field kind ({@code text}, {@code hidden}, {@code totp}, {@code date} or later) and value. */
-    public record Field(String label, String kind, Password value) {
+    /** A field with its label, field kind ({@code text}, {@code hidden}, {@code totp}, {@code date} or later), role ({@code ""} if none) and value. */
+    public record Field(String label, String kind, String role, Password value) {
 
         public Field {
             Objects.requireNonNull(label, "label");
             Objects.requireNonNull(kind, "kind");
+            role = role == null ? "" : role;
             Objects.requireNonNull(value, "value");
+        }
+
+        public Field(String label, String kind, Password value) {
+            this(label, kind, "", value);
         }
     }
 

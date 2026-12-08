@@ -86,7 +86,7 @@ public final class CsvExport {
     }
 
     /** The current password, or null (and the entry named in {@code skipped}) if it cannot be opened or derived. */
-    private static Password passwordOrSkip(VaultService vault, Entry entry, List<String> skipped) {
+    static Password passwordOrSkip(VaultService vault, Entry entry, List<String> skipped) {
         try {
             return vault.password(entry.id());
         } catch (VaultCorruptedException e) {

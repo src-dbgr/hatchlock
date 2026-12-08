@@ -41,10 +41,20 @@ sealed interface JsonValue {
 
         public Obj {
             members = List.copyOf(members);
-            Set<String> keys = new HashSet<>();
-            for (Member member : members) {
-                if (!keys.add(member.key())) {
-                    throw new IllegalArgumentException("Duplicate key \"" + member.key() + "\"");
+            if (members.size() <= 32) { // the objects of an entry: compared pairwise, no set allocated
+                for (int i = 1; i < members.size(); i++) {
+                    for (int j = 0; j < i; j++) {
+                        if (members.get(i).key().equals(members.get(j).key())) {
+                            throw new IllegalArgumentException("Duplicate key \"" + members.get(i).key() + "\"");
+                        }
+                    }
+                }
+            } else {
+                Set<String> keys = new HashSet<>();
+                for (Member member : members) {
+                    if (!keys.add(member.key())) {
+                        throw new IllegalArgumentException("Duplicate key \"" + member.key() + "\"");
+                    }
                 }
             }
         }
@@ -91,16 +101,24 @@ sealed interface JsonValue {
     /** A number, kept as its RFC 8259 literal. */
     record Num(String literal) implements JsonValue {
 
+        /** Compiled once: {@link String#matches} would compile it for every number (an import writes thousands). */
+        private static final java.util.regex.Pattern NUMBER =
+                java.util.regex.Pattern.compile("-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]+)?");
+
         public Num {
-            if (literal.length() > MAX_NUMBER_LITERAL
-                    || !literal.matches("-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]+)?")) {
+            if (literal.length() > MAX_NUMBER_LITERAL || !NUMBER.matcher(literal).matches()) {
                 throw new IllegalArgumentException("Invalid number literal");
             }
         }
 
         static Num of(long value) {
-            return new Num(Long.toString(value));
+            return value >= 0 && value < SMALL.length ? SMALL[(int) value] : new Num(Long.toString(value));
         }
+
+        /** 0 to 15: a revision is mostly small, and every entry written has one. */
+        private static final Num[] SMALL = java.util.stream.IntStream.range(0, 16)
+                .mapToObj(i -> new Num(Integer.toString(i))).toArray(Num[]::new);
+
     }
 
     record Bool(boolean value) implements JsonValue {
@@ -244,7 +262,7 @@ sealed interface JsonValue {
 
     // ---- canonical form (8.4) ----
 
-    private static void write(JsonValue value, ByteArrayOutputStream out) {
+    static void write(JsonValue value, ByteArrayOutputStream out) {
         switch (value) {
             case Obj(List<Member> members) -> {
                 out.write('{');
@@ -286,13 +304,13 @@ sealed interface JsonValue {
         for (int i = 0; i < text.length(); i++) {
             char c = text.charAt(i);
             switch (c) {
-                case '"' -> out.writeBytes(new byte[]{'\\', '"'});
-                case '\\' -> out.writeBytes(new byte[]{'\\', '\\'});
-                case '\b' -> out.writeBytes(new byte[]{'\\', 'b'});
-                case '\f' -> out.writeBytes(new byte[]{'\\', 'f'});
-                case '\n' -> out.writeBytes(new byte[]{'\\', 'n'});
-                case '\r' -> out.writeBytes(new byte[]{'\\', 'r'});
-                case '\t' -> out.writeBytes(new byte[]{'\\', 't'});
+                case '"' -> twoBytes('\\', '"', out);
+                case '\\' -> twoBytes('\\', '\\', out);
+                case '\b' -> twoBytes('\\', 'b', out);
+                case '\f' -> twoBytes('\\', 'f', out);
+                case '\n' -> twoBytes('\\', 'n', out);
+                case '\r' -> twoBytes('\\', 'r', out);
+                case '\t' -> twoBytes('\\', 't', out);
                 default -> {
                     if (c < 0x20) {
                         escape(c, out);
@@ -302,8 +320,15 @@ sealed interface JsonValue {
                         escape(text.charAt(++i), out);
                     } else if (Character.isSurrogate(c)) {
                         throw new IllegalArgumentException("A string contains an unpaired surrogate");
+                    } else if (c < 0x80) { // UTF-8 written directly: no String and array per character
+                        out.write(c);
+                    } else if (c < 0x800) {
+                        out.write(0xc0 | c >> 6);
+                        out.write(0x80 | c & 0x3f);
                     } else {
-                        out.writeBytes(String.valueOf(c).getBytes(UTF_8));
+                        out.write(0xe0 | c >> 12);
+                        out.write(0x80 | c >> 6 & 0x3f);
+                        out.write(0x80 | c & 0x3f);
                     }
                 }
             }
@@ -311,10 +336,19 @@ sealed interface JsonValue {
         out.write('"');
     }
 
+    private static void twoBytes(char first, char second, ByteArrayOutputStream out) {
+        out.write(first);
+        out.write(second);
+    }
+
     private static void escape(char c, ByteArrayOutputStream out) {
         String hex = "0123456789ABCDEF";
-        out.writeBytes(new byte[]{'\\', 'u', (byte) hex.charAt(c >> 12), (byte) hex.charAt((c >> 8) & 0xf),
-                (byte) hex.charAt((c >> 4) & 0xf), (byte) hex.charAt(c & 0xf)});
+        out.write('\\');
+        out.write('u');
+        out.write(hex.charAt(c >> 12));
+        out.write(hex.charAt((c >> 8) & 0xf));
+        out.write(hex.charAt((c >> 4) & 0xf));
+        out.write(hex.charAt(c & 0xf));
     }
 
     /**
@@ -324,8 +358,22 @@ sealed interface JsonValue {
      * Multilingual Plane and 12 outside it; plus 2.
      */
     static int canonicalLength(String text) {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        writeString(text, out);
-        return out.size();
+        int length = 2;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == '"' || c == '\\' || c == '\b' || c == '\f' || c == '\n' || c == '\r' || c == '\t') {
+                length += 2;
+            } else if (c < 0x20) {
+                length += 6;
+            } else if (Character.isHighSurrogate(c) && i + 1 < text.length() && Character.isLowSurrogate(text.charAt(i + 1))) {
+                length += 12;
+                i++;
+            } else if (Character.isSurrogate(c)) {
+                throw new IllegalArgumentException("A string contains an unpaired surrogate");
+            } else {
+                length += c < 0x80 ? 1 : c < 0x800 ? 2 : 3;
+            }
+        }
+        return length;
     }
 }

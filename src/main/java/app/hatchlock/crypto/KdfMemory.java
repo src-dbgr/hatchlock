@@ -81,6 +81,26 @@ final class KdfMemory implements Argon2BytesGenerator.BlockPool {
         return created;
     }
 
+    /**
+     * Checks, before a run that needs {@code blocks} blocks, that the blocks the pool would have to
+     * create keep the used heap below {@code heapLimit} of the maximum. The caller holds the lock.
+     *
+     * @throws IllegalStateException if the heap has no room
+     */
+    synchronized void requireRoomFor(long blocks, double heapLimit, String what) {
+        long missing = Math.max(0, blocks - free.size()); // Argon2id takes its blocks from the free list
+        if (missing == 0) {
+            return;
+        }
+        Runtime runtime = Runtime.getRuntime();
+        long used = runtime.totalMemory() - runtime.freeMemory();
+        if (used + missing * BLOCK_HEAP_BYTES > heapLimit * runtime.maxMemory()) {
+            throw new IllegalStateException("Not enough memory for " + what + ": it needs " + (blocks >> 10)
+                    + " MiB; the app has " + (runtime.maxMemory() >> 20) + " MiB in total and uses "
+                    + (used >> 20) + " MiB. Use the hatch command line, or restart the app first.");
+        }
+    }
+
     // ---- Argon2id (BouncyCastle calls these while the caller holds the lock) ----
 
     @Override

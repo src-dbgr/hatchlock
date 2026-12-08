@@ -46,7 +46,7 @@ describe("export", () => {
     await user.type(within(dialog).getByLabelText("Master passphrase"), SAMPLE_MASTER);
     await user.click(within(dialog).getByRole("button", { name: "Export encrypted file" }));
     await waitFor(() => expect(formError()).toMatch(/could guess it/));
-    expect(mock.callsTo("POST", "/api/export/age")).toHaveLength(0);
+    expect(mock.callsTo("POST", "/api/export/json-age")).toHaveLength(0);
 
     await user.click(within(dialog).getByRole("button", { name: "Suggest a passphrase" }));
     const suggested = await waitFor(() => {
@@ -57,13 +57,13 @@ describe("export", () => {
     await user.click(within(dialog).getByRole("button", { name: "Export encrypted file" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
-    const call = mock.callsTo("POST", "/api/export/age")[0]!;
+    const call = mock.callsTo("POST", "/api/export/json-age")[0]!;
     expect(parseSecretFrame(call.body, 4).map(text)).toEqual([KIND_MASTER, "", SAMPLE_MASTER, suggested]);
     expect(downloads.names).toHaveLength(1);
-    expect(downloads.names[0]).toMatch(/^hatchlock-vault-\d{4}-\d{2}-\d{2}\.csv\.age$/);
+    expect(downloads.names[0]).toMatch(/^hatchlock-vault-\d{4}-\d{2}-\d{2}\.json\.age$/);
     const file = await downloads.blobs[0]!.text();
     expect(file.startsWith("age-encryption.org/v1\n-> scrypt ")).toBe(true);
-    expect(toasts().some((t) => /^Exported \d+ entries to hatchlock-vault-.*\.csv\.age/.test(t))).toBe(true);
+    expect(toasts().some((t) => /^Exported \d+ entries to hatchlock-vault-.*\.json\.age/.test(t))).toBe(true);
   });
 
   it("rates the export passphrase with the same bands, names the export file and accepts Fair with a warning", async () => {
@@ -83,7 +83,7 @@ describe("export", () => {
     await user.type(within(dialog).getByLabelText("Master passphrase"), SAMPLE_MASTER);
     await user.click(within(dialog).getByRole("button", { name: "Export encrypted file" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(parseSecretFrame(mock.callsTo("POST", "/api/export/age")[0]!.body, 4).map(text)).toEqual([KIND_MASTER, "", SAMPLE_MASTER, "summer2024!!"]);
+    expect(parseSecretFrame(mock.callsTo("POST", "/api/export/json-age")[0]!.body, 4).map(text)).toEqual([KIND_MASTER, "", SAMPLE_MASTER, "summer2024!!"]);
   });
 
   it("points out an export passphrase that equals the master, without refusing it", async () => {
@@ -102,7 +102,7 @@ describe("export", () => {
     await user.type(within(dialog).getByLabelText("Master passphrase"), "not the master at all");
     await user.click(within(dialog).getByRole("button", { name: "Export encrypted file" }));
     await waitFor(() => expect(formError()).toBe("The master passphrase is wrong."));
-    expect(mock.callsTo("POST", "/api/export/age")).toHaveLength(1);
+    expect(mock.callsTo("POST", "/api/export/json-age")).toHaveLength(1);
     expect((within(dialog).getByLabelText("Master passphrase") as HTMLInputElement).value).toBe("");
     expect(screen.getByRole("dialog", { name: "Export entries" })).toBeTruthy();
   });
@@ -110,7 +110,8 @@ describe("export", () => {
   it("exports plain CSV only after the vault name is typed", async () => {
     const { mock, user, dialog } = await openExport();
     const downloads = captureDownloads();
-    await user.click(within(dialog).getByLabelText(/Unencrypted CSV/));
+    await user.click(within(dialog).getByLabelText(/Logins and notes \(CSV\)/));
+    await user.click(within(dialog).getByLabelText(/Unencrypted/));
     expect(within(dialog).getByText(/all passwords in plain text/)).toBeTruthy();
     await user.type(within(dialog).getByLabelText("Master passphrase"), SAMPLE_MASTER);
     await user.type(within(dialog).getByLabelText(/Type the vault name/), "wrong");
@@ -131,7 +132,8 @@ describe("export", () => {
   it("asks for the key file of a key file vault and sends it in the re-entry", async () => {
     const { mock, user, dialog } = await openExport({ keyFile: "required", initial: "unlocked" });
     captureDownloads();
-    await user.click(within(dialog).getByLabelText(/Unencrypted CSV/));
+    await user.click(within(dialog).getByLabelText(/Logins and notes \(CSV\)/));
+    await user.click(within(dialog).getByLabelText(/Unencrypted/));
     await user.type(within(dialog).getByLabelText(/Type the vault name/), "vault");
     await user.type(within(dialog).getByLabelText("Master passphrase"), SAMPLE_MASTER);
     await user.click(within(dialog).getByRole("button", { name: "Export CSV in plain text" }));
@@ -150,7 +152,8 @@ describe("export", () => {
     captureDownloads();
     expect(within(dialog).queryByLabelText("Key file")).toBeNull();
     mock.server.dir.current.preloadedKeyFile = null; // the server no longer has it
-    await user.click(within(dialog).getByLabelText(/Unencrypted CSV/));
+    await user.click(within(dialog).getByLabelText(/Logins and notes \(CSV\)/));
+    await user.click(within(dialog).getByLabelText(/Unencrypted/));
     await user.type(within(dialog).getByLabelText(/Type the vault name/), "vault");
     await user.type(within(dialog).getByLabelText("Master passphrase"), SAMPLE_MASTER);
     await user.click(within(dialog).getByRole("button", { name: "Export CSV in plain text" }));
@@ -161,7 +164,8 @@ describe("export", () => {
   it("stays available on a read-only vault", async () => {
     const { mock, user, dialog } = await openExport({ readOnly: "NOT_WRITABLE" });
     captureDownloads();
-    await user.click(within(dialog).getByLabelText(/Unencrypted CSV/));
+    await user.click(within(dialog).getByLabelText(/Logins and notes \(CSV\)/));
+    await user.click(within(dialog).getByLabelText(/Unencrypted/));
     await user.type(within(dialog).getByLabelText(/Type the vault name/), "vault");
     await user.type(within(dialog).getByLabelText("Master passphrase"), SAMPLE_MASTER);
     await user.click(within(dialog).getByRole("button", { name: "Export CSV in plain text" }));
@@ -172,7 +176,7 @@ describe("export", () => {
 });
 
 describe("import of an encrypted export", () => {
-  it("asks for the passphrase, previews and imports through /api/import/age", async () => {
+  it("asks for the passphrase, previews and imports through /api/import/encrypted", async () => {
     const { mock, user, dialog: exportDialog } = await openExport();
     const downloads = captureDownloads();
     await user.click(within(exportDialog).getByRole("button", { name: "Suggest a passphrase" }));
@@ -187,9 +191,9 @@ describe("import of an encrypted export", () => {
     const file = new File([await downloads.blobs[0]!.text()], "hatchlock-vault-2026-12-05.csv.age");
 
     await user.click(screen.getByRole("button", { name: "Import / Export" }));
-    await user.click(await screen.findByRole("menuitem", { name: "Import from CSV…" }));
-    const dialog = await screen.findByRole("dialog", { name: "Import from CSV" });
-    await user.upload(within(dialog).getByLabelText("CSV file"), file);
+    await user.click(await screen.findByRole("menuitem", { name: "Import from a file…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Import from a file" });
+    await user.upload(within(dialog).getByLabelText("File to import"), file);
 
     const input = await within(dialog).findByLabelText("Export passphrase");
     expect(mock.callsTo("POST", "/api/import/csv")).toHaveLength(0);
@@ -201,16 +205,73 @@ describe("import of an encrypted export", () => {
     await user.type(input, passphrase);
     await user.click(within(dialog).getByRole("button", { name: "Decrypt and preview" }));
     expect(await within(dialog).findByText(/entries found · \d+ already in the vault/)).toBeTruthy();
-    const preview = mock.callsTo("POST", "/api/import/age").at(-1)!;
-    expect(preview.url).toBe("/api/import/age?mode=preview&duplicates=skip");
+    const preview = mock.callsTo("POST", "/api/import/encrypted").at(-1)!;
+    expect(preview.url).toBe("/api/import/encrypted?mode=preview&duplicates=skip");
     expect(text(parseSecretFrame(preview.body, 2)[0]!)).toBe(passphrase);
 
     await user.click(within(dialog).getByLabelText("Import duplicates too"));
     await user.click(within(dialog).getByRole("button", { name: /^Import \d+ entr/ }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    const imported = mock.callsTo("POST", "/api/import/age").at(-1)!;
-    expect(imported.url).toBe("/api/import/age?mode=import&duplicates=add");
+    const imported = mock.callsTo("POST", "/api/import/encrypted").at(-1)!;
+    expect(imported.url).toBe("/api/import/encrypted?mode=import&duplicates=add");
     expect(text(parseSecretFrame(imported.body, 2)[0]!)).toBe(passphrase);
     expect(toasts().some((t) => t.includes("plain text"))).toBe(false);
+  });
+});
+
+describe("complete export and JSON import", () => {
+  it("offers the complete JSON export as the recommended content and exports it in plain text", async () => {
+    const { mock, user, dialog } = await openExport();
+    const downloads = captureDownloads();
+    expect((within(dialog).getByLabelText(/Complete \(JSON, recommended\)/) as HTMLInputElement).checked).toBe(true);
+    expect(dialog.textContent).toMatch(/Attachments are not exported/);
+    await user.click(within(dialog).getByLabelText(/Unencrypted/));
+    await user.type(within(dialog).getByLabelText(/Type the vault name/), "vault");
+    await user.type(within(dialog).getByLabelText("Master passphrase"), SAMPLE_MASTER);
+    await user.click(within(dialog).getByRole("button", { name: "Export JSON in plain text" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(mock.callsTo("POST", "/api/export/json")).toHaveLength(1);
+    expect(downloads.names[0]).toMatch(/^hatchlock-vault-\d{4}-\d{2}-\d{2}\.json$/);
+    const exported = JSON.parse(await downloads.blobs[0]!.text()) as { encrypted: boolean; items: unknown[] };
+    expect(exported.encrypted).toBe(false);
+    expect(exported.items.length).toBeGreaterThan(0);
+
+    // the file comes back through the import dialog, which names the format
+    await user.click(screen.getByRole("button", { name: "Import / Export" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Import from a file…" }));
+    const importDialog = await screen.findByRole("dialog", { name: "Import from a file" });
+    await user.upload(within(importDialog).getByLabelText("File to import"), new File([await downloads.blobs[0]!.text()], "x.json"));
+    expect(await within(importDialog).findByText("Hatchlock (complete export)")).toBeTruthy();
+    expect(mock.callsTo("POST", "/api/import/csv")).toHaveLength(1);
+  });
+
+  it("asks for the password of a password-protected Bitwarden export", async () => {
+    const mock = installMock();
+    const user = userEvent.setup();
+    renderApp();
+    await waitForVault();
+    const plain = JSON.stringify({ encrypted: false, folders: [], items: [{ type: 1, name: "From Bitwarden", login: { username: "u", password: "p" } }] });
+    // the mock's stand-in for Bitwarden's encryption: its password is the salt (mock/server.ts)
+    const file = JSON.stringify(
+      { encrypted: true, passwordProtected: true, salt: "bw password", kdfType: 0, kdfIterations: 600000, encKeyValidation_DO_NOT_EDIT: "2.x|y|z", data: btoa(plain) },
+      null,
+      2,
+    );
+    await user.click(screen.getByRole("button", { name: "Import / Export" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Import from a file…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Import from a file" });
+    await user.upload(within(dialog).getByLabelText("File to import"), new File([file], "bitwarden_encrypted_export.json"));
+    const input = await within(dialog).findByLabelText("Export password");
+    expect(dialog.textContent).toMatch(/password-protected Bitwarden export/);
+    expect(mock.callsTo("POST", "/api/import/csv")).toHaveLength(0);
+    await user.type(input, "wrong");
+    await user.click(within(dialog).getByRole("button", { name: "Decrypt and preview" }));
+    await waitFor(() => expect(formError()).toBe("Wrong passphrase for this file."));
+    await user.type(input, "bw password");
+    await user.click(within(dialog).getByRole("button", { name: "Decrypt and preview" }));
+    expect(await within(dialog).findByText("Bitwarden JSON")).toBeTruthy();
+    expect(within(dialog).getByText("From Bitwarden")).toBeTruthy();
+    const preview = mock.callsTo("POST", "/api/import/encrypted").at(-1)!;
+    expect(text(parseSecretFrame(preview.body, 2)[0]!)).toBe("bw password");
   });
 });

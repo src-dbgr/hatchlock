@@ -310,15 +310,33 @@ final class EntryV2Codec {
         return Instant.parse(text);
     }
 
+    /**
+     * The same as {@link #validInstant(String)} of the instant's text form, without making it: {@link Instant#toString}
+     * always has the form of 8.2, so only the year (0001 to 9999) can make it invalid.
+     */
+    static boolean validInstant(Instant instant) {
+        long seconds = instant.getEpochSecond();
+        return seconds >= -62_135_596_800L && seconds <= 253_402_300_799L;
+    }
+
     static boolean validInstant(String text) {
         Matcher m = INSTANT.matcher(text);
         if (!m.matches()) {
             return false;
         }
-        int year = Integer.parseInt(m.group(1));
-        return year >= 1 && validDay(year, Integer.parseInt(m.group(2)), Integer.parseInt(m.group(3)))
-                && Integer.parseInt(m.group(4)) <= 23 && Integer.parseInt(m.group(5)) <= 59
-                && Integer.parseInt(m.group(6)) <= 59;
+        // the digits read in place: no substring per group (checks run for every entry of an import)
+        int year = digits(text, 0, 4);
+        return year >= 1 && validDay(year, digits(text, 5, 7), digits(text, 8, 10))
+                && digits(text, 11, 13) <= 23 && digits(text, 14, 16) <= 59 && digits(text, 17, 19) <= 59;
+    }
+
+    /** The ASCII digits of {@code text} from {@code from} to {@code to} as a number (the pattern matched them). */
+    private static int digits(String text, int from, int to) {
+        int value = 0;
+        for (int i = from; i < to; i++) {
+            value = value * 10 + (text.charAt(i) - '0');
+        }
+        return value;
     }
 
     /** A date (8.2): {@code YYYY-MM-DD}, a valid day of the proleptic Gregorian calendar, or {@code YYYY-MM}. */
@@ -336,12 +354,10 @@ final class EntryV2Codec {
     }
 
     private static boolean validDay(int year, int month, int day) {
-        try {
-            LocalDate.of(year, month, day);
-            return true;
-        } catch (DateTimeException e) {
+        if (month < 1 || month > 12 || day < 1) {
             return false;
         }
+        return day <= java.time.YearMonth.of(year, month).lengthOfMonth();
     }
 
     // ---- the reader rules on the model ----
@@ -357,7 +373,9 @@ final class EntryV2Codec {
         length(entry.title(), 1, MAX_TITLE, "the title");
         length(entry.username(), 0, MAX_USERNAME, "the username");
         if (entry.knownKind() && !entry.kind().equals(EntryV2.LOGIN)) {
-            require(entry.username().isEmpty(), "a " + entry.kind() + " has a username");
+            if (!entry.username().isEmpty()) {
+                throw new IllegalArgumentException("a " + entry.kind() + " has a username");
+            }
         }
         require(entry.urls().size() <= MAX_URLS, "more than " + MAX_URLS + " websites");
         for (EntryV2.Url url : entry.urls()) {
@@ -378,19 +396,21 @@ final class EntryV2Codec {
             require((entry.token() == null) != (entry.secret() == null),
                     "a login needs exactly one of token and secret");
         } else if (entry.knownKind()) {
-            require(entry.token() == null && entry.secret() == null && entry.history().isEmpty(),
-                    "a " + entry.kind() + " has a password");
+            if (entry.token() != null || entry.secret() != null || !entry.history().isEmpty()) {
+                throw new IllegalArgumentException("a " + entry.kind() + " has a password");
+            }
         }
         length(entry.notes(), 0, MAX_NOTES, "the notes");
         require(entry.fields().size() <= MAX_FIELDS, "more than " + MAX_FIELDS + " fields");
-        Set<UUID> fieldIds = new HashSet<>();
-        for (EntryV2.Field field : entry.fields()) {
-            require(fieldIds.add(field.id()), "two fields have the same id");
-            checkField(field);
+        List<EntryV2.Field> fields = entry.fields();
+        for (int i = 0; i < fields.size(); i++) {
+            for (int j = 0; j < i; j++) { // at most 50 fields: pairwise, no set per entry
+                require(!fields.get(i).id().equals(fields.get(j).id()), "two fields have the same id");
+            }
+            checkField(fields.get(i));
         }
         require(entry.attachments().size() <= MAX_ATTACHMENTS, "more than " + MAX_ATTACHMENTS + " attachments");
-        require(new HashSet<>(entry.attachments()).size() == entry.attachments().size(),
-                "an attachment is referenced twice");
+        require(distinct(entry.attachments()), "an attachment is referenced twice");
         require(entry.tags().size() <= MAX_TAGS, "more than " + MAX_TAGS + " tags");
         for (String tag : entry.tags()) {
             length(tag, 1, MAX_TAG, "a tag");
@@ -398,14 +418,95 @@ final class EntryV2Codec {
                     "a tag contains a comma or a control character");
         }
         require(entry.expires() == null || validDate(entry.expires()), "the expiry is not a valid date");
-        require(entry.trashed() == null || validInstant(entry.trashed().toString()), "the trash time is out of range");
+        require(entry.trashed() == null || validInstant(entry.trashed()), "the trash time is out of range");
         require(entry.rev() >= 1 && entry.rev() <= MAX_REV, "the revision is out of range");
-        require(validInstant(entry.created().toString()) && validInstant(entry.updated().toString()),
-                "a time is out of range");
+        require(validInstant(entry.created()) && validInstant(entry.updated()), "a time is out of range");
         checkExt(entry.ext(), entry.crit());
         List<UUID> refs = entry.secretRefs();
-        require(new HashSet<>(refs).size() == refs.size(), "a secret is referenced twice");
-        require(encode(entry).length <= RecordCipher.MAX_PLAINTEXT_LENGTH, "the entry is larger than the record limit");
+        require(distinct(refs), "a secret is referenced twice");
+        require(upperBound(entry) <= RecordCipher.MAX_PLAINTEXT_LENGTH
+                || encode(entry).length <= RecordCipher.MAX_PLAINTEXT_LENGTH, "the entry is larger than the record limit");
+    }
+
+    /**
+     * A cheap upper bound of the canonical length of the entry (with its real password references, so also of
+     * the byte count of 3.5): every character of a string costs at most 6 bytes (a control character escaped;
+     * a surrogate pair is two characters of 12 bytes together), every member or item at most 64 bytes of key,
+     * quotes and punctuation besides its string. {@link Integer#MAX_VALUE} for an entry with anything in
+     * {@code ext} or {@code crit}, whose size is not estimated. Lets the write checks skip serialising an entry
+     * that is far below the limits (an import checks thousands; under the Epsilon GC every serialisation stays
+     * on the heap).
+     */
+    static int upperBound(EntryV2 entry) {
+        if (!entry.ext().isEmpty() || !entry.crit().isEmpty()) {
+            return Integer.MAX_VALUE;
+        }
+        long chars = entry.kind().length() + entry.title().length() + entry.username().length() + entry.notes().length()
+                + (entry.token() == null ? 0 : entry.token().length()) + 36 + (entry.expires() == null ? 0 : 10) + 3 * 40;
+        long members = 24;
+        for (EntryV2.Url url : entry.urls()) {
+            if (!url.ext().isEmpty() || !url.crit().isEmpty()) {
+                return Integer.MAX_VALUE;
+            }
+            chars += url.url().length();
+            members += 4;
+        }
+        for (EntryV2.PasswordRef ref : entry.history()) {
+            chars += ref.token() == null ? 36 : ref.token().length();
+            members += 3;
+        }
+        for (EntryV2.Field field : entry.fields()) {
+            if (!field.ext().isEmpty() || !field.crit().isEmpty() || field.secrets() != null) {
+                return Integer.MAX_VALUE;
+            }
+            chars += 36 + field.kind().length() + field.label().length() + field.role().length() + 36
+                    + (field.value() == null ? 0 : field.value().length()) + (field.hint() == null ? 0 : field.hint().length());
+            members += 12;
+        }
+        for (String tag : entry.tags()) {
+            chars += tag.length();
+            members++;
+        }
+        chars += 36L * entry.attachments().size();
+        members += entry.attachments().size();
+        long bound = 6 * chars + 64 * members;
+        if (!validUtf16(entry.kind()) || !validUtf16(entry.title()) || !validUtf16(entry.username())
+                || !validUtf16(entry.notes()) || !validUtf16(entry.token()) || !validUtf16(entry.expires())) {
+            return Integer.MAX_VALUE; // the full serialisation names the problem
+        }
+        for (EntryV2.Url url : entry.urls()) {
+            if (!validUtf16(url.url())) {
+                return Integer.MAX_VALUE;
+            }
+        }
+        for (String tag : entry.tags()) {
+            if (!validUtf16(tag)) {
+                return Integer.MAX_VALUE;
+            }
+        }
+        for (EntryV2.Field f : entry.fields()) {
+            if (!validUtf16(f.kind()) || !validUtf16(f.label()) || !validUtf16(f.role()) || !validUtf16(f.value())
+                    || !validUtf16(f.hint())) {
+                return Integer.MAX_VALUE;
+            }
+        }
+        return bound > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) bound;
+    }
+
+    /** Whether the text is null or valid UTF-16 (no unpaired surrogate), without allocating. */
+    private static boolean validUtf16(String text) {
+        if (text == null) {
+            return true;
+        }
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (Character.isHighSurrogate(c) && i + 1 < text.length() && Character.isLowSurrogate(text.charAt(i + 1))) {
+                i++;
+            } else if (Character.isSurrogate(c)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static void checkField(EntryV2.Field field) {
@@ -448,6 +549,9 @@ final class EntryV2Codec {
      * {@code crit} names distinct keys of the {@code ext} of the same object.
      */
     private static void checkExt(JsonValue.Obj ext, List<String> crit) {
+        if (ext.isEmpty() && crit.isEmpty()) {
+            return; // the common case, without allocating
+        }
         for (String key : ext.keys()) {
             require(EXT_KEY.matcher(key).matches(), "a key of ext is invalid");
         }
@@ -479,8 +583,9 @@ final class EntryV2Codec {
     }
 
     private static void length(String text, int min, int max, String what) {
-        require(text.length() >= min && text.length() <= max,
-                what + " must have " + min + " to " + max + " characters");
+        if (text.length() < min || text.length() > max) { // the message only on failure: checks run per entry
+            throw new IllegalArgumentException(what + " must have " + min + " to " + max + " characters");
+        }
     }
 
     private static void require(boolean condition, String message) {
@@ -491,9 +596,231 @@ final class EntryV2Codec {
 
     // ---- writing ----
 
-    /** The canonical form (8.4): keys in the order of the tables of 9.1, 9.3 and 9.4, no white space. */
+    /**
+     * The canonical form (8.4): keys in the order of the tables of 9.1, 9.3 and 9.4, no white space. Written
+     * straight into one buffer, member by member, the same bytes as {@code toJson(entry, false).canonical()}
+     * (EntryV2CodecTest compares them): a vault encodes every entry it seals, an import thousands, and under the
+     * Epsilon GC a tree of JSON values per entry would stay on the heap.
+     */
     static byte[] encode(EntryV2 entry) {
+        Canonical out = new Canonical();
+        out.begin('{');
+        out.key("kind").str(entry.kind());
+        out.key("title").str(entry.title());
+        out.key("username").str(entry.username());
+        out.key("urls").begin('[');
+        for (EntryV2.Url url : entry.urls()) {
+            out.item().begin('{');
+            out.key("url").str(url.url());
+            if (!url.ext().isEmpty()) {
+                out.key("ext").value(url.ext());
+            }
+            if (!url.crit().isEmpty()) {
+                out.key("crit").strings(url.crit());
+            }
+            out.end('}');
+        }
+        out.end(']');
+        out.key("token").str(entry.token());
+        out.key("secret").id(entry.secret());
+        out.key("history").begin('[');
+        for (EntryV2.PasswordRef ref : entry.history()) {
+            out.item().begin('{');
+            out.key("token").str(ref.token());
+            out.key("secret").id(ref.secret());
+            out.end('}');
+        }
+        out.end(']');
+        out.key("notes").str(entry.notes());
+        out.key("fields").begin('[');
+        for (EntryV2.Field field : entry.fields()) {
+            out.item().begin('{');
+            out.key("id").id(field.id());
+            out.key("kind").str(field.kind());
+            out.key("label").str(field.label());
+            out.key("role").str(field.role());
+            switch (field.kind()) {
+                case EntryV2.Field.TEXT, EntryV2.Field.DATE -> out.key("value").str(field.value());
+                case EntryV2.Field.HIDDEN -> {
+                    out.key("secret").id(field.secret());
+                    out.key("hint").str(field.hint());
+                }
+                case EntryV2.Field.TOTP -> out.key("secret").id(field.secret());
+                default -> {
+                    if (field.value() != null) {
+                        out.key("value").str(field.value());
+                    }
+                    if (field.secret() != null) {
+                        out.key("secret").id(field.secret());
+                    }
+                    if (field.secrets() != null) {
+                        out.key("secrets").begin('[');
+                        for (UUID secret : field.secrets()) {
+                            out.item().id(secret);
+                        }
+                        out.end(']');
+                    }
+                }
+            }
+            out.key("ext").value(field.ext());
+            out.key("crit").strings(field.crit());
+            out.end('}');
+        }
+        out.end(']');
+        out.key("attachments").begin('[');
+        for (UUID id : entry.attachments()) {
+            out.item().begin('{');
+            out.key("id").id(id);
+            out.end('}');
+        }
+        out.end(']');
+        out.key("tags").strings(entry.tags());
+        out.key("favorite").bool(entry.favorite());
+        out.key("expires").str(entry.expires());
+        out.key("reprompt").bool(entry.reprompt());
+        out.key("trashed").str(entry.trashed() == null ? null : entry.trashed().toString());
+        out.key("rev").value(JsonValue.Num.of(entry.rev()));
+        out.key("created").str(entry.created().toString());
+        out.key("updated").str(entry.updated().toString());
+        out.key("ext").value(entry.ext());
+        out.key("crit").strings(entry.crit());
+        out.end('}');
+        return out.bytes();
+    }
+
+    /** The tree form of {@link #encode}, kept as its reference (tests). */
+    static byte[] encodeAsTree(EntryV2 entry) {
         return toJson(entry, false).canonical();
+    }
+
+    /** A {@link java.io.ByteArrayOutputStream} that zeroes its content on {@link #reset} and before it grows. */
+    static final class WipingBuffer extends java.io.ByteArrayOutputStream {
+        WipingBuffer(int size) {
+            super(size);
+        }
+
+        private void room(int more) {
+            if (count + more > buf.length) {
+                byte[] bigger = java.util.Arrays.copyOf(buf, Math.max(buf.length * 2, count + more));
+                java.util.Arrays.fill(buf, (byte) 0);
+                buf = bigger;
+            }
+        }
+
+        @Override
+        public synchronized void write(int b) {
+            room(1);
+            super.write(b);
+        }
+
+        @Override
+        public synchronized void write(byte[] b, int off, int len) {
+            java.util.Objects.checkFromIndexSize(off, len, b.length);
+            room(len);
+            super.write(b, off, len);
+        }
+
+        @Override
+        public synchronized void reset() {
+            java.util.Arrays.fill(buf, 0, count, (byte) 0);
+            super.reset();
+        }
+
+        /** Test hook: the array the content lives in. */
+        byte[] arrayForTest() {
+            return buf;
+        }
+    }
+
+    /**
+     * A canonical JSON writer: members and items separated by commas as they come. Writes into a buffer of the
+     * thread that it reuses, so that an entry costs one array of its exact length. Entry JSON holds no secret
+     * (only references to secret records), but it is the plaintext of a record: the buffer is overwritten with
+     * zeros after every use and before it grows, so no copy of it stays in the heap (DESIGN.md section 7).
+     */
+    private static final class Canonical {
+        private static final ThreadLocal<WipingBuffer> BUFFER = ThreadLocal.withInitial(() -> new WipingBuffer(4096));
+        private final WipingBuffer out;
+        /** Whether the object or array just begun has no member or item yet, one flag per open level. */
+        private final boolean[] empty = new boolean[MAX_PARSE_DEPTH + 2];
+        private int depth = -1;
+
+        Canonical() {
+            out = BUFFER.get();
+            out.reset();
+        }
+
+        Canonical begin(char bracket) {
+            out.write(bracket);
+            empty[++depth] = true;
+            return this;
+        }
+
+        Canonical end(char bracket) {
+            out.write(bracket);
+            depth--;
+            return this;
+        }
+
+        private void separate() {
+            if (!empty[depth]) {
+                out.write(',');
+            }
+            empty[depth] = false;
+        }
+
+        Canonical key(String key) {
+            separate();
+            JsonValue.writeString(key, out);
+            out.write(':');
+            return this;
+        }
+
+        /** The next item of an array. */
+        Canonical item() {
+            separate();
+            return this;
+        }
+
+        void str(String text) {
+            if (text == null) {
+                out.writeBytes(NULL);
+            } else {
+                JsonValue.writeString(text, out);
+            }
+        }
+
+        void id(UUID id) {
+            str(id == null ? null : id.toString());
+        }
+
+        void bool(boolean value) {
+            out.writeBytes(value ? TRUE : FALSE);
+        }
+
+        void value(JsonValue value) {
+            JsonValue.write(value, out);
+        }
+
+        void strings(List<String> values) {
+            begin('[');
+            for (String value : values) {
+                item().str(value);
+            }
+            end(']');
+        }
+
+        byte[] bytes() {
+            try {
+                return out.toByteArray();
+            } finally {
+                out.reset();
+            }
+        }
+
+        private static final byte[] NULL = {'n', 'u', 'l', 'l'};
+        private static final byte[] TRUE = {'t', 'r', 'u', 'e'};
+        private static final byte[] FALSE = {'f', 'a', 'l', 's', 'e'};
     }
 
     /**
@@ -675,7 +1002,9 @@ final class EntryV2Codec {
         Objects.requireNonNull(after, "after");
         checkByteLimit(before, after); // first: a user's text that is far too large gets the message naming its largest part
         checkReaderRules(after);
-        require(after.knownKind(), "An entry of kind \"" + after.kind() + "\" cannot be written by this version");
+        if (!after.knownKind()) {
+            throw new IllegalArgumentException("An entry of kind \"" + after.kind() + "\" cannot be written by this version");
+        }
         if (before != null && !before.kind().equals(after.kind())) {
             require(CHANGEABLE_KINDS.contains(before.kind()) && CHANGEABLE_KINDS.contains(after.kind()),
                     "The kind of a " + before.kind() + " entry cannot be changed to " + after.kind());
@@ -703,6 +1032,9 @@ final class EntryV2Codec {
     }
 
     private static void checkTags(List<String> tags) {
+        if (tags.isEmpty()) {
+            return;
+        }
         Set<String> seen = new HashSet<>();
         for (String tag : tags) {
             require(trimmed(tag), "A tag must not begin or end with white space");
@@ -738,17 +1070,38 @@ final class EntryV2Codec {
         }
     }
 
+    /** Whether the ids are distinct: pairwise for the few of an entry, with a set for many. */
+    private static boolean distinct(List<UUID> ids) {
+        if (ids.size() > 64) {
+            return new HashSet<>(ids).size() == ids.size();
+        }
+        for (int i = 0; i < ids.size(); i++) {
+            for (int j = 0; j < i; j++) {
+                if (ids.get(i).equals(ids.get(j))) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
     private static Map<UUID, EntryV2.Field> fieldsById(EntryV2 entry) {
+        if (entry == null) {
+            return Map.of(); // a new entry: nothing to compare with
+        }
         Map<UUID, EntryV2.Field> byId = new HashMap<>();
-        if (entry != null) {
+        {
             entry.fields().forEach(field -> byId.put(field.id(), field));
         }
         return byId;
     }
 
     private static Map<String, Integer> knownRoleCounts(EntryV2 entry) {
+        if (entry == null || entry.fields().isEmpty()) {
+            return Map.of();
+        }
         Map<String, Integer> counts = new HashMap<>();
-        if (entry != null) {
+        {
             for (EntryV2.Field field : entry.fields()) {
                 if (ROLES.containsKey(field.role())) {
                     counts.merge(field.role(), 1, Integer::sum);
@@ -814,6 +1167,9 @@ final class EntryV2Codec {
                 || !before.crit().equals(after.crit());
         if (!limited) {
             return;
+        }
+        if (upperBound(after) <= MAX_BYTE_COUNT) {
+            return; // far below the limit: not serialised
         }
         int count = byteCount(after);
         if (count > MAX_BYTE_COUNT && (before == null || count > byteCount(before))) {

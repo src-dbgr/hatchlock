@@ -107,6 +107,9 @@ class EntryV2CodecTest {
 
     private static EntryV2 roundTrip(EntryV2 entry) {
         byte[] json = EntryV2Codec.encode(entry);
+        assertArrayEquals(EntryV2Codec.encodeAsTree(entry), json, "the direct writer gives the bytes of the tree");
+        assertTrue(EntryV2Codec.upperBound(entry) >= json.length, "the upper bound is one");
+        assertTrue(EntryV2Codec.upperBound(entry) >= EntryV2Codec.byteCount(entry), "also of the byte count");
         EntryV2 decoded = EntryV2Codec.decode(ENTRY, json);
         assertEquals(entry, decoded);
         assertArrayEquals(json, EntryV2Codec.encode(decoded));

@@ -1,0 +1,187 @@
+package app.hatchlock.web;
+
+import app.hatchlock.FastTestKdf;
+import app.hatchlock.importer.BitwardenEncryptedTest;
+import app.hatchlock.vault.SwitchableVault;
+import app.hatchlock.vault.VaultDirectory;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.file.Path;
+import java.security.SecureRandom;
+import java.util.concurrent.atomic.AtomicLong;
+
+import static java.nio.charset.StandardCharsets.ISO_8859_1;
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * The complete export (Bitwarden JSON, plain and encrypted with age) and the import of JSON files over HTTP
+ * (docs/API.md, "Export" and "Import"): Bitwarden JSON, password-protected Bitwarden exports, this app's own
+ * export.
+ */
+class CompleteExportApiTest {
+
+    private static final String MASTER = "a long master passphrase";
+    private static final String M = "\u0001";
+    private static final String EXPORT_PASSPHRASE = "an export passphrase";
+    private static final String CARD_NUMBER = "4111 1111 1111 4242";
+    private static final ObjectMapper JSON = new ObjectMapper();
+
+    @TempDir
+    Path dir;
+
+    private final HttpClient client = HttpClient.newHttpClient();
+    private final AtomicLong nanos = new AtomicLong();
+    private final AtomicLong millis = new AtomicLong(1_700_000_000_000L);
+    private SwitchableVault vaults;
+    private WebServer server;
+    private String base;
+    private String token;
+
+    @BeforeEach
+    void start() throws Exception {
+        vaults = new SwitchableVault(new VaultDirectory(dir), "vault", new FastTestKdf(), new SecureRandom());
+        server = WebServer.start(vaults, new SecureRandom(), 600, "/web-test", null, () -> false, nanos::get, millis::get);
+        server.exportWorkFactor(10);
+        base = "http://127.0.0.1:" + server.port();
+        token = server.launchUrl().substring(server.launchUrl().indexOf("#token=") + 7);
+        HttpResponse<byte[]> offer = send("POST", "/api/slots/recovery/new", null, null);
+        String[] numbers = offer.headers().firstValue("X-Recovery-Groups").orElseThrow().split(",");
+        String[] groups = new String(offer.body(), UTF_8).substring("spmr1:".length()).split("-");
+        HttpResponse<byte[]> created = send("POST", "/api/vault", "application/octet-stream", frame("", MASTER,
+                groups[Integer.parseInt(numbers[0]) - 1], groups[Integer.parseInt(numbers[1]) - 1]));
+        assertEquals(204, created.statusCode());
+    }
+
+    @AfterEach
+    void stop() {
+        server.close();
+        vaults.close();
+    }
+
+    private HttpResponse<byte[]> send(String method, String path, String contentType, byte[] body) throws Exception {
+        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(base + path)).header("Authorization", "Bearer " + token);
+        if (contentType != null) {
+            request.header("Content-Type", contentType);
+        }
+        return client.send(request.method(method, body == null ? HttpRequest.BodyPublishers.noBody()
+                : HttpRequest.BodyPublishers.ofByteArray(body)).build(), HttpResponse.BodyHandlers.ofByteArray());
+    }
+
+    private HttpResponse<byte[]> raw(String path, byte[] body) throws Exception {
+        return send("POST", path, "application/octet-stream", body);
+    }
+
+    private static byte[] frame(String... fields) {
+        byte[][] bytes = new byte[fields.length][];
+        for (int i = 0; i < fields.length; i++) {
+            bytes[i] = fields[i].getBytes(UTF_8);
+        }
+        return SecretFrameTest.frame(bytes);
+    }
+
+    private static JsonNode read(HttpResponse<byte[]> response) throws Exception {
+        return JSON.readTree(response.body());
+    }
+
+    private static String text(HttpResponse<byte[]> response) {
+        return new String(response.body(), UTF_8);
+    }
+
+    private String createCard() throws Exception {
+        HttpResponse<byte[]> created = raw("/api/entries/kinds", frame(
+                "{\"kind\":\"card\",\"title\":\"Visa\",\"urls\":[],\"notes\":\"n\",\"tags\":[\"bank\",\"cards\"],"
+                        + "\"favorite\":true,\"expires\":\"2029-03\",\"fields\":[{\"kind\":\"text\",\"label\":\"Holder\","
+                        + "\"role\":\"card.holder\",\"value\":\"Jane\"},{\"kind\":\"hidden\",\"label\":\"Number\","
+                        + "\"role\":\"card.number\"}]}", CARD_NUMBER));
+        assertEquals(201, created.statusCode(), text(created));
+        return read(created).get("id").asText();
+    }
+
+    @Test
+    void theCompleteExportComesBackThroughTheImport() throws Exception {
+        String card = createCard();
+
+        assertEquals(401, raw("/api/export/json", frame(M, "", MASTER + "x")).statusCode(), "the master first");
+        HttpResponse<byte[]> plain = raw("/api/export/json", frame(M, "", MASTER));
+        assertEquals(200, plain.statusCode(), text(plain));
+        assertEquals("application/json; charset=utf-8", plain.headers().firstValue("Content-Type").orElseThrow());
+        assertTrue(plain.headers().firstValue("Content-Disposition").orElseThrow().endsWith(".json\""));
+        assertEquals("1", plain.headers().firstValue("X-Export-Entries").orElseThrow());
+        JsonNode exported = JSON.readTree(plain.body());
+        assertEquals(CARD_NUMBER, exported.get("items").get(0).get("card").get("number").asText());
+
+        assertEquals(400, raw("/api/export/json-age", frame(M, "", MASTER, "short")).statusCode());
+        HttpResponse<byte[]> encrypted = raw("/api/export/json-age", frame(M, "", MASTER, EXPORT_PASSPHRASE));
+        assertEquals(200, encrypted.statusCode());
+        assertTrue(encrypted.headers().firstValue("Content-Disposition").orElseThrow().endsWith(".json.age\""));
+        String age = new String(encrypted.body(), ISO_8859_1);
+        assertTrue(age.startsWith("age-encryption.org/v1\n"));
+        assertFalse(age.contains(CARD_NUMBER));
+
+        // a duplicate while the card is there; after deleting it, both files bring it back
+        JsonNode preview = read(raw("/api/import/csv?mode=preview", plain.body()));
+        assertEquals("Hatchlock (complete export)", preview.get("format").asText());
+        assertEquals(1, preview.get("duplicates").asInt());
+        assertEquals("card", preview.get("items").get(0).get("kind").asText());
+        assertFalse(preview.toString().contains(CARD_NUMBER), "no hidden value in a preview");
+        assertEquals(204, send("DELETE", "/api/entries/" + card, null, null).statusCode());
+
+        HttpResponse<byte[]> fromAge = raw("/api/import/encrypted?mode=preview",
+                SecretFrameTest.frame(EXPORT_PASSPHRASE.getBytes(UTF_8), encrypted.body()));
+        assertEquals(200, fromAge.statusCode(), text(fromAge));
+        assertEquals(0, read(fromAge).get("duplicates").asInt());
+
+        HttpResponse<byte[]> imported = raw("/api/import/csv?mode=import", plain.body());
+        assertEquals(200, imported.statusCode(), text(imported));
+        assertEquals(1, read(imported).get("imported").asInt());
+        JsonNode list = read(send("GET", "/api/entries", null, null));
+        String id = list.get(0).get("id").asText();
+        assertNotEquals(card, id);
+        JsonNode details = read(send("GET", "/api/entries/" + id, null, null));
+        assertEquals("card", details.get("kind").asText());
+        assertEquals("[\"bank\",\"cards\"]", details.get("tags").toString());
+        assertTrue(details.get("favorite").asBoolean());
+        assertEquals("2029-03", details.get("expires").asText());
+        assertEquals("4242", details.get("fields").get(1).get("hint").asText());
+    }
+
+    @Test
+    void aPasswordProtectedBitwardenExportIsImported() throws Exception {
+        byte[] file = BitwardenEncryptedTest.bytes(BitwardenEncryptedTest.pbkdf2Export("bitwarden export pw", 5000));
+        HttpResponse<byte[]> plain = raw("/api/import/csv?mode=preview", file);
+        assertEquals(400, plain.statusCode());
+        assertTrue(text(plain).contains("password-protected"), text(plain));
+
+        HttpResponse<byte[]> wrong = raw("/api/import/encrypted?mode=preview",
+                SecretFrameTest.frame("wrong".getBytes(UTF_8), file));
+        assertEquals(401, wrong.statusCode());
+        assertEquals("WRONG_EXPORT_PASSPHRASE", read(wrong).get("reason").asText());
+
+        HttpResponse<byte[]> preview = raw("/api/import/age?mode=preview",
+                SecretFrameTest.frame("bitwarden export pw".getBytes(UTF_8), file));
+        assertEquals(200, preview.statusCode(), text(preview));
+        assertEquals("Bitwarden JSON", read(preview).get("format").asText());
+        assertEquals("Encrypted login", read(preview).get("items").get(0).get("site").asText());
+        HttpResponse<byte[]> imported = raw("/api/import/encrypted?mode=import",
+                SecretFrameTest.frame("bitwarden export pw".getBytes(UTF_8), file));
+        assertEquals(1, read(imported).get("imported").asInt());
+    }
+
+    @Test
+    void anAccountRestrictedExportIsRefusedClearly() throws Exception {
+        HttpResponse<byte[]> refused = raw("/api/import/csv?mode=preview",
+                "{\"encrypted\":true,\"encKeyValidation_DO_NOT_EDIT\":\"2.x|y|z\",\"folders\":[],\"items\":[]}".getBytes(UTF_8));
+        assertEquals(400, refused.statusCode());
+        assertTrue(text(refused).contains("account restricted"), text(refused));
+    }
+}

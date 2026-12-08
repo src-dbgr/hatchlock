@@ -674,7 +674,8 @@ class WebServerTest {
         assertEquals("https://github.com", p.get("items").get(0).get("url").asText());
         assertTrue(p.get("items").get(0).get("duplicate").asBoolean());
         assertFalse(p.get("items").get(1).get("duplicate").asBoolean());
-        assertEquals(4, p.get("items").get(0).size(), "site, username, url, duplicate - nothing else");
+        assertEquals(5, p.get("items").get(0).size(), "site, username, url, duplicate, kind - nothing else");
+        assertEquals("login", p.get("items").get(0).get("kind").asText());
         assertNoSecret(preview, "csv-secret", "JBSWY3DP", "line 1");
         assertEquals(1, json(get("/api/entries", true)).size(), "a preview stores nothing");
 
@@ -711,7 +712,9 @@ class WebServerTest {
         assertEquals("Chrome/Edge/Brave", json(bigPreview).get("format").asText());
         assertNoSecret(bigPreview, "pw-");
 
-        assertEquals(413, postRaw("/api/import/csv?mode=preview", new byte[5 * 1024 * 1024 + 1]).statusCode());
+        assertEquals(400, postRaw("/api/import/csv?mode=preview", new byte[5 * 1024 * 1024 + 1]).statusCode(), "5 MiB for CSV");
+        assertEquals(413, postRaw("/api/import/csv?mode=preview",
+                new byte[app.hatchlock.importer.BitwardenJson.MAX_OWN_EXPORT_BYTES + 1]).statusCode());
         HttpResponse<String> unknown = postRaw("/api/import/csv?mode=preview", "a,b\nsecret-value,2\n".getBytes(UTF_8));
         assertEquals(400, unknown.statusCode());
         assertNoSecret(unknown, "secret-value");

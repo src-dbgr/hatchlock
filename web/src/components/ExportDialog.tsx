@@ -9,6 +9,7 @@ import {
   exportMediaType,
   isExportPassphraseError,
   MIN_EXPORT_PASSPHRASE,
+  type ExportContent,
   type ExportFormat,
 } from "../lib/export";
 import { Dialog } from "./Dialog";
@@ -20,16 +21,20 @@ import { PassphraseInput } from "./PassphraseInput";
 type ErrorField = "master" | "keyFile" | "passphrase" | "name" | null;
 
 /**
- * Export of every entry with its current password (POST /api/export/age or /api/export/csv).
- * Encrypted (recommended): a Bitwarden CSV in the age format with an export passphrase that
- * gets the same strength check as a new master passphrase. Plain: the CSV itself, after typing
- * the vault name. Both need the master passphrase again. The file is built by the server and
- * offered as a download from a Blob; the response bytes are zeroed right after.
+ * Export of every entry with its current password. Content: complete (recommended; every kind of entry
+ * with its fields, tags and previous passwords as Bitwarden JSON, POST /api/export/json-age or
+ * /api/export/json) or CSV (logins and notes for other managers, POST /api/export/age or /api/export/csv).
+ * Encrypted (recommended): in the age format with an export passphrase that gets the same strength check as
+ * a new master passphrase. Plain: the file itself, after typing the vault name. Both need the master
+ * passphrase again. The file is built by the server and offered as a download from a Blob; the response
+ * bytes are zeroed right after.
  */
 export function ExportDialog({ onClose }: { onClose: () => void }) {
   const { info, notify, handleError } = useApp();
   const vault = info.vault.name;
   const [format, setFormat] = useState<ExportFormat>("encrypted");
+  const [content, setContent] = useState<ExportContent>("json");
+  const contentName = useId();
   const passphrase = useNewPassphrase();
   const master = useRef<HTMLInputElement>(null);
   const keyFile = useReEntryKeyFile();
@@ -95,17 +100,19 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
       if (!read.ok) return stop("keyFile", read.message);
       keyBytes = read.bytes;
       const reEntry = { master: typedMaster, keyFile: keyBytes };
-      const file = format === "encrypted" ? await api.exportEncrypted(reEntry, exportPassphrase) : await api.exportPlain(reEntry);
+      const file =
+        format === "encrypted" ? await api.exportEncrypted(reEntry, exportPassphrase, content) : await api.exportPlain(reEntry, content);
       bytes = file.bytes;
-      const name = exportFileName(vault, new Date(), format);
-      downloadBytes(name, bytes, exportMediaType(format));
+      const name = exportFileName(vault, new Date(), format, content);
+      downloadBytes(name, bytes, exportMediaType(format, content));
       clearAll();
       notify(exportedMessage(file.entries, name), "success");
+      for (const warning of file.warnings) notify(warning, "info");
       if (file.skipped.length > 0) {
         notify(`Left out of the export because they are damaged and could not be opened: ${file.skipped.join(", ")}.`, "error");
       }
       if (format === "plain") {
-        notify("The CSV file contains all your passwords in plain text. Import it where you need it, then delete it.", "info");
+        notify(`The ${content.toUpperCase()} file contains all your passwords in plain text. Import it where you need it, then delete it.`, "info");
       }
       onClose();
     } catch (err) {
@@ -139,29 +146,52 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
   return (
     <Dialog
       title="Export entries"
-      description="Every entry with its current password, as a Bitwarden CSV file. Previous passwords are not exported."
+      description="Every entry with its current password. Attachments are not exported: they are kept in vault backups only."
       onClose={onClose}
       busy={busy}
       dirty={dirty}
     >
       <form onSubmit={(e) => void submit(e)} noValidate className="form" aria-busy={busy}>
         <fieldset className="choice" disabled={busy}>
+          <legend>Content</legend>
+          <label className="choice-option">
+            <input type="radio" name={contentName} checked={content === "json"} onChange={() => setContent("json")} data-autofocus />
+            <span>
+              <strong>Complete (JSON, recommended)</strong>
+              <span className="choice-hint">
+                Every entry of every kind with its fields, tags, favourites and previous passwords, in Bitwarden’s JSON
+                format: import it here again without losing anything, or into Bitwarden.
+              </span>
+            </span>
+          </label>
+          <label className="choice-option">
+            <input type="radio" name={contentName} checked={content === "csv"} onChange={() => setContent("csv")} />
+            <span>
+              <strong>Logins and notes (CSV)</strong>
+              <span className="choice-hint">
+                For 1Password, Proton Pass, browsers and other managers that read Bitwarden’s CSV. Cards and identities
+                become logins, previous passwords and tags are left out.
+              </span>
+            </span>
+          </label>
+        </fieldset>
+        <fieldset className="choice" disabled={busy}>
           <legend>Format</legend>
           <label className="choice-option">
-            <input type="radio" name={formatName} checked={format === "encrypted"} onChange={() => choose("encrypted")} data-autofocus />
+            <input type="radio" name={formatName} checked={format === "encrypted"} onChange={() => choose("encrypted")}/>
             <span>
               <strong>Encrypted (.age, recommended)</strong>
               <span className="choice-hint">
                 Protected by a passphrase you choose, in the open age format. Import it here again, or open it with the age
-                tool: <span className="mono">age -d file.csv.age &gt; file.csv</span>
+                tool: <span className="mono">age -d file.{content}.age &gt; file.{content}</span>
               </span>
             </span>
           </label>
           <label className="choice-option">
             <input type="radio" name={formatName} checked={format === "plain"} onChange={() => choose("plain")} />
             <span>
-              <strong>Unencrypted CSV</strong>
-              <span className="choice-hint">For Bitwarden, 1Password, Proton Pass and other password managers.</span>
+              <strong>Unencrypted</strong>
+              <span className="choice-hint">To move to another password manager, which reads the file directly.</span>
             </span>
           </label>
         </fieldset>
@@ -253,7 +283,7 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
             disabled={busy || passphrase.suggesting}
           >
             {busy ? <span className="spinner" aria-hidden="true" /> : null}
-            {busy ? "Exporting…" : format === "encrypted" ? "Export encrypted file" : "Export CSV in plain text"}
+            {busy ? "Exporting…" : format === "encrypted" ? "Export encrypted file" : `Export ${content.toUpperCase()} in plain text`}
           </button>
         </div>
       </form>

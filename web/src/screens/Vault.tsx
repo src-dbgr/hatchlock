@@ -268,7 +268,7 @@ export function Vault({ notice = null }: { notice?: ReactNode }) {
                       </>
                     }
                     items={[
-                      { label: "Import from CSV…", onSelect: () => setDialog({ kind: "csv" }), disabled: readOnly, ...(readOnlyTitle ? { title: readOnlyTitle } : {}), ...menuReason },
+                      { label: "Import from a file…", onSelect: () => setDialog({ kind: "csv" }), disabled: readOnly, ...(readOnlyTitle ? { title: readOnlyTitle } : {}), ...menuReason },
                       { label: "Import token…", onSelect: () => setDialog({ kind: "import" }), disabled: readOnly, ...(readOnlyTitle ? { title: readOnlyTitle } : {}), ...menuReason },
                       { label: "Export…", onSelect: () => setDialog({ kind: "export" }) },
                     ]}
@@ -531,7 +531,7 @@ function EmptyState({ readOnly, a11y, onAdd, onImportCsv, onImport }: { readOnly
           <PlusIcon /> New entry
         </button>
         <button type="button" className="button" onClick={onImportCsv} disabled={readOnly} title={title} {...a11y}>
-          <ImportIcon /> Import from CSV
+          <ImportIcon /> Import from a file
         </button>
         <button type="button" className="button" onClick={onImport} disabled={readOnly} title={title} {...a11y}>
           <ImportIcon /> Import token

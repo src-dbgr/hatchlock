@@ -11,9 +11,12 @@ import {
   importResultMessage,
   INITIAL_CSV_STATE,
   isAgeFile,
+  isPasswordProtectedJson,
+  JSON_IMPORT_NOTE,
   previewSummary,
   SUPPORTED_EXPORTS,
 } from "../lib/csvImport";
+import { kindLabel } from "../lib/entryModel";
 import { Dialog } from "./Dialog";
 import { AlertIcon } from "./Icons";
 import { PassphraseInput } from "./PassphraseInput";
@@ -23,10 +26,12 @@ import { useReadOnlyControl, writeTitle } from "./ReadOnly";
 const MAX_LISTED = 500;
 
 /**
- * CSV import: pick a file, preview (no passwords leave the server), import.
+ * Import of a file: Hatchlock's complete export or a Bitwarden JSON export (every kind of entry), or a CSV
+ * export of another manager. Pick a file, preview (no passwords leave the server), import.
  * The file bytes live in one buffer that is zeroed after the import, on
  * "Choose another file", on errors that end the flow, and when the dialog closes.
- * An encrypted export (an age file) asks for its passphrase first; the server decrypts
+ * An encrypted export (an age file, or a password-protected Bitwarden export) asks for its passphrase
+ * first; the server decrypts
  * it for the preview and again for the import, so the passphrase is kept (as a string,
  * which JavaScript cannot wipe) until then and dropped with the buffer.
  */
@@ -98,8 +103,8 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
         return;
       }
       buffer.current = bytes;
-      if (isAgeFile(bytes)) {
-        dispatch({ type: "encrypted" });
+      if (isAgeFile(bytes) || isPasswordProtectedJson(bytes)) {
+        dispatch({ type: "encrypted", kind: isAgeFile(bytes) ? "age" : "bitwarden" });
         return;
       }
       const preview = await api.previewCsv(bytes, "skip");
@@ -146,7 +151,7 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
         : await api.importCsv(buffer.current, duplicates);
       wipe();
       notify(importResultMessage(result), "success");
-      if (!encrypted) notify("Now delete the exported CSV file – it contains your passwords in plain text.", "info");
+      if (!encrypted) notify("Now delete the exported file – it contains your passwords in plain text.", "info");
       onImported();
     } catch (err) {
       // The file stays chosen (preview kept); the state shows the vault as read-only.
@@ -164,15 +169,17 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
   const busy = state.step === "reading" || state.step === "importing" || (state.step === "passphrase" && state.checking);
 
   return (
-    <Dialog title="Import from CSV" onClose={onClose} busy={busy} dirty={state.step === "preview"}>
+    <Dialog title="Import from a file" onClose={onClose} busy={busy} dirty={state.step === "preview"}>
       {state.step === "passphrase" ? (
         <form className="form" onSubmit={(e) => void openEncrypted(e)} noValidate aria-busy={busy}>
           <p className="small dialog-lead">
-            <span className="mono small csv-file">{state.fileName}</span> is an encrypted export (age format). Enter the
-            passphrase it was exported with.
+            <span className="mono small csv-file">{state.fileName}</span>{" "}
+            {state.kind === "age"
+              ? "is an encrypted export (age format). Enter the passphrase it was exported with."
+              : "is a password-protected Bitwarden export. Enter the password you chose when exporting it from Bitwarden."}
           </p>
           <PassphraseInput
-            label="Export passphrase"
+            label={state.kind === "age" ? "Export passphrase" : "Export password"}
             inputRef={passphraseInput}
             disabled={busy}
             autoFocus
@@ -185,7 +192,7 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
           ) : null}
           {state.checking ? (
             <p className="loading-line small" role="status">
-              <span className="spinner" aria-hidden="true" /> Decrypting (scrypt) – this takes a few seconds…
+              <span className="spinner" aria-hidden="true" /> Decrypting ({state.kind === "age" ? "scrypt" : "Bitwarden's key derivation"}) – this takes a few seconds…
             </p>
           ) : null}
           <div className="dialog-actions">
@@ -202,9 +209,11 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
       ) : state.step === "choose" || state.step === "reading" ? (
         <div className="form">
           <p className="small dialog-lead">
-            Export your passwords from another password manager or browser as CSV, then choose the file here. An
-            encrypted export of Hatchlock (<span className="mono">.age</span>) works too.
+            Choose an export of Hatchlock or Bitwarden (<span className="mono">.json</span>, also password-protected), an
+            encrypted export of Hatchlock (<span className="mono">.age</span>), or a CSV export of another password manager
+            or browser.
           </p>
+          <p className="small muted">{JSON_IMPORT_NOTE}</p>
           <ul className="csv-guide small">
             {SUPPORTED_EXPORTS.map((s) => (
               <li key={s.name}>
@@ -213,17 +222,17 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
             ))}
           </ul>
           <p className="warning small">
-            <AlertIcon /> A CSV export contains your passwords in plain text. Delete it (and empty the trash) after the
-            import.
+            <AlertIcon /> An unencrypted export contains your passwords in plain text. Delete it (and empty the trash) after
+            the import.
           </p>
           <div className="field">
-            <label htmlFor={fileId}>CSV file</label>
+            <label htmlFor={fileId}>File to import</label>
             <input
               ref={fileRef}
               id={fileId}
               className="input file-input"
               type="file"
-              accept=".csv,.age,text/csv"
+              accept=".json,.csv,.age,application/json,text/csv"
               disabled={busy}
               aria-describedby={hintId}
               aria-invalid={(state.step === "choose" && state.error !== null) || undefined}
@@ -280,6 +289,7 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
                 return (
                   <li key={i} className={item.duplicate && state.duplicates === "skip" ? "is-skipped" : undefined}>
                     <span className="csv-item-site">{item.site}</span>
+                    {item.kind && item.kind !== "login" ? <span className="badge badge-neutral csv-item-kind">{kindLabel(item.kind)}</span> : null}
                     {item.username ? <span className="csv-item-user muted">{item.username}</span> : null}
                     {marker ? <span className="csv-item-dup">{marker}</span> : null}
                   </li>
@@ -311,7 +321,7 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
           ) : null}
           <p className="small muted">
             Imported passwords are saved encrypted in the vault and marked “saved”. Entries exported from this vault with
-            a generated password come back as generated entries.
+            a generated password come back as generated entries. Attachments are never part of an export file.
           </p>
           {state.step === "preview" && state.error ? (
             <p className="form-error" role="alert">

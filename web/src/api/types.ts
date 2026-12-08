@@ -316,6 +316,8 @@ export interface CsvPreviewItem {
   username: string;
   url: string;
   duplicate: boolean;
+  /** "login", "note", "card", "identity" or "other" (a CSV file has logins only). */
+  kind?: string;
 }
 
 /** POST /api/import/csv?mode=preview – never contains passwords. */
@@ -344,4 +346,6 @@ export interface ExportFile {
   entries: number;
   /** Values left out because they could not be opened (damaged), as "<title>: <label>"; empty if none. */
   skipped: string[];
+  /** The complete export: what Bitwarden would refuse, or a file larger than Hatchlock imports (X-Export-Warnings). */
+  warnings: string[];
 }
