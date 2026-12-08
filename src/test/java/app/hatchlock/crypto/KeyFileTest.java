@@ -64,31 +64,12 @@ class KeyFileTest {
     }
 
     @Test
-    void recordKeyMatchesAnIndependentHkdf() {
-        byte[] vaultKeyBytes = new byte[64];
-        Arrays.fill(vaultKeyBytes, (byte) 7);
-        try (KeyFile keyFile = KeyFile.generate(RANDOM);
-             Secret vaultKey = Secret.wrap(vaultKeyBytes.clone());
-             Secret recordKey = keyFile.recordKey(vaultKey)) {
-            byte[] keyBytes = Arrays.copyOf(java.util.Base64.getUrlDecoder()
-                    .decode(new String(keyFile.encode(), US_ASCII).strip().substring(KeyFile.PREFIX.length())), 32);
-            HKDFBytesGenerator reference = new HKDFBytesGenerator(new SHA512Digest());
-            reference.init(new HKDFParameters(vaultKeyBytes, keyBytes, "seed-perm-pw-mgr/v1/vault/record-key".getBytes(US_ASCII)));
-            byte[] expected = new byte[64];
-            reference.generateBytes(expected, 0, 64);
-            assertArrayEquals(expected, recordKey.bytes());
-            assertFalse(Arrays.equals(vaultKeyBytes, recordKey.bytes()));
-        }
-    }
-
-    @Test
-    void unlockKeyMatchesAnIndependentHkdfAndDiffersFromTheLegacyRecordKey() {
+    void unlockKeyMatchesAnIndependentHkdf() {
         byte[] kekBytes = new byte[64];
         Arrays.fill(kekBytes, (byte) 9);
         try (KeyFile keyFile = KeyFile.generate(RANDOM);
              Secret kek = Secret.wrap(kekBytes.clone());
-             Secret unlockKey = keyFile.unlockKey(kek);
-             Secret legacy = keyFile.recordKey(kek)) {
+             Secret unlockKey = keyFile.unlockKey(kek)) {
             byte[] keyBytes = Arrays.copyOf(java.util.Base64.getUrlDecoder()
                     .decode(new String(keyFile.encode(), US_ASCII).strip().substring(KeyFile.PREFIX.length())), 32);
             HKDFBytesGenerator reference = new HKDFBytesGenerator(new SHA512Digest());
@@ -97,15 +78,15 @@ class KeyFileTest {
             byte[] expected = new byte[64];
             reference.generateBytes(expected, 0, 64);
             assertArrayEquals(expected, unlockKey.bytes());
-            assertFalse(Arrays.equals(legacy.bytes(), unlockKey.bytes()));
+            assertFalse(Arrays.equals(kekBytes, unlockKey.bytes()));
         }
     }
 
     @Test
-    void differentKeyFilesGiveDifferentRecordKeysAndIds() {
+    void differentKeyFilesGiveDifferentUnlockKeysAndIds() {
         try (KeyFile a = KeyFile.generate(RANDOM); KeyFile b = KeyFile.generate(RANDOM);
-             Secret vaultKey = Secret.wrap(new byte[64]);
-             Secret ra = a.recordKey(vaultKey); Secret rb = b.recordKey(vaultKey)) {
+             Secret kek = Secret.wrap(new byte[64]);
+             Secret ra = a.unlockKey(kek); Secret rb = b.unlockKey(kek)) {
             assertFalse(Arrays.equals(ra.bytes(), rb.bytes()));
             assertFalse(Arrays.equals(a.id(), b.id()));
             assertEquals(8, a.id().length);

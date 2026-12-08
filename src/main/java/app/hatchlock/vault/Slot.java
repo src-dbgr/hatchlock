@@ -7,7 +7,7 @@ import java.util.Optional;
 import static java.nio.charset.StandardCharsets.US_ASCII;
 
 /**
- * One row of the {@code slots} table of format 6, exactly as stored (docs/vault-format-6.md, 4):
+ * One row of the {@code slots} table, exactly as stored (docs/vault-format-7.md, 4):
  * <pre>
  *   id       16 random bytes
  *   kind     {@link SlotKind} code, 1..255

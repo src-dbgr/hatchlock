@@ -177,22 +177,6 @@ describe("api client", () => {
     expect(isReadOnlyRefusal(new ApiError(409, "x", "VAULT_EXISTS"))).toBe(false);
   });
 
-  it("retries the format update with POST /api/vault/update (re-entry, folder) and returns the state", async () => {
-    let sent = new Uint8Array(0);
-    const fetch = vi.fn(async (_url: string, init: RequestInit) => {
-      sent = new Uint8Array(init.body as Uint8Array);
-      return jsonResponse(200, { state: "UNLOCKED", format: 6, readOnly: null });
-    });
-    vi.stubGlobal("fetch", fetch);
-    const state = await api.updateFormat({ master: "pw", keyFile: null }, "/media/usb");
-    expect(fetch.mock.calls[0]![0]).toBe("/api/vault/update");
-    expect(fetch.mock.calls[0]![1].method).toBe("POST");
-    const fields = parseSecretFrame(sent, 4);
-    expect([...fields[0]!]).toEqual([1]);
-    expect(fields.slice(1).map((f) => new TextDecoder().decode(f))).toEqual(["", "pw", "/media/usb"]);
-    expect(state.format).toBe(6);
-  });
-
   it("pings with POST /api/ping", async () => {
     const fetch = mockFetch(new Response(null, { status: 204 }));
     await api.ping();

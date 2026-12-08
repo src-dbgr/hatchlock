@@ -4,7 +4,6 @@ import app.hatchlock.PasswordManager;
 import app.hatchlock.PasswordManager.GeneratedPassword;
 import app.hatchlock.crypto.KdfParameters;
 import app.hatchlock.crypto.Secret;
-import app.hatchlock.legacy.LegacyTokenReader;
 import app.hatchlock.password.CharacterClass;
 import app.hatchlock.password.Password;
 import app.hatchlock.password.PasswordPolicy;
@@ -12,15 +11,13 @@ import app.hatchlock.token.InvalidTokenException;
 import app.hatchlock.token.Token;
 import app.hatchlock.token.TokenCodec;
 
-import java.nio.CharBuffer;
-import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Set;
 
 /**
  * Interactive dialogs for tokens without a vault ({@code hatch token}): generate tokens,
- * show the password of a token, read legacy tokens. Contains no cryptography - it only
+ * show the password of a token. Contains no cryptography - it only
  * collects input, calls {@link PasswordManager} and presents the result.
  */
 public final class TokenTool {
@@ -29,13 +26,11 @@ public final class TokenTool {
 
     private final Terminal terminal;
     private final PasswordManager manager;
-    private final LegacyTokenReader legacyReader;
     private final KdfParameters kdfParameters;
 
-    public TokenTool(Terminal terminal, PasswordManager manager, LegacyTokenReader legacyReader, KdfParameters kdfParameters) {
+    public TokenTool(Terminal terminal, PasswordManager manager, KdfParameters kdfParameters) {
         this.terminal = terminal;
         this.manager = manager;
-        this.legacyReader = legacyReader;
         this.kdfParameters = kdfParameters;
     }
 
@@ -43,12 +38,10 @@ public final class TokenTool {
         terminal.info("Tokens without a vault");
         terminal.info("1  Generate new passwords");
         terminal.info("2  Show the password of a token");
-        terminal.info("3  Show the password of a legacy token (old format, for migration)");
         try {
             switch (terminal.readLine("Choose an option:")) {
                 case "1" -> generate();
                 case "2" -> retrieve();
-                case "3" -> retrieveLegacy();
                 default -> terminal.error("Unknown option.");
             }
         } catch (Terminal.EndOfInputException e) {
@@ -113,22 +106,6 @@ public final class TokenTool {
         terminal.info("Note: a mistyped master passphrase yields a different password, not an error.");
     }
 
-    void retrieveLegacy() {
-        String token = terminal.readLine("Legacy token:");
-        boolean masked = readMasked();
-        char[] password = terminal.readSecret("Legacy password:");
-        char[] pin = terminal.readSecret("Legacy PIN:");
-        try (Password result = legacyReader.read(password, parsePin(pin), token)) {
-            terminal.secret("Password:", result.characters(), masked);
-            terminal.warning("Legacy tokens are weak. Replace this password with a newly generated one (option 1).");
-        } catch (NumberFormatException e) {
-            terminal.error("The legacy PIN must be a whole number.");
-        } finally {
-            Arrays.fill(password, '\0');
-            Arrays.fill(pin, '\0');
-        }
-    }
-
     private PasswordPolicy readPolicy() {
         PasswordPolicy defaults = PasswordPolicy.DEFAULT;
         int length = readInt("Password length [" + defaults.length() + "]:", defaults.length(),
@@ -136,19 +113,6 @@ public final class TokenTool {
         String input = terminal.readLine("Character classes - l=lower, u=upper, d=digits, s=symbols [luds]:");
         Set<CharacterClass> classes = input.isEmpty() ? defaults.classes() : parseClasses(input);
         return new PasswordPolicy(length, classes);
-    }
-
-    /** Parses the PIN without creating a String from it. */
-    static long parsePin(char[] pin) {
-        int start = 0;
-        int end = pin.length;
-        while (start < end && Character.isWhitespace(pin[start])) {
-            start++;
-        }
-        while (end > start && Character.isWhitespace(pin[end - 1])) {
-            end--;
-        }
-        return Long.parseLong(CharBuffer.wrap(pin), start, end, 10);
     }
 
     static Set<CharacterClass> parseClasses(String input) {

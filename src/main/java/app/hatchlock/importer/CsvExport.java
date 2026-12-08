@@ -34,9 +34,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
  * {@code login_password} is the current password, derived for a generated entry, and empty for an entry
  * without a password (a note, a card, ...): such an entry never fails the export.
  * <p>
- * {@code notes} holds the notes; notes that the update to format 7 moved into a hidden field
- * ({@code VaultService.movedNotes}) are written there too, after a blank line if the entry has notes of
- * its own as well. {@code fields} holds Bitwarden custom fields, one {@code name: value} per line: for a
+ * {@code notes} holds the notes. {@code fields} holds Bitwarden custom fields, one {@code name: value} per line: for a
  * generated entry {@code hatchlock-token: spm1:...} ({@link #TOKEN_FIELD}), the entry's token, then every
  * field of the entry (text, hidden - with its value, like the password -, date, one-time code, and fields of
  * later kinds) as label and value. A field that this line format cannot carry intact (a line break in its
@@ -108,10 +106,6 @@ public final class CsvExport {
         out.field(entry.draft().site(), true);                                  // name
         try (WipingBuffer notes = new WipingBuffer(); WipingBuffer fields = new WipingBuffer()) {
             notes.append(entry.draft().notes().getBytes(UTF_8));
-            if (export.movedNotes() != null) {
-                notes.paragraph();
-                notes.chars(export.movedNotes().characters());
-            }
             Token token = entry.token();
             if (token != null) {
                 fields.append((TOKEN_FIELD + ": " + TokenCodec.encode(token)).getBytes(UTF_8));

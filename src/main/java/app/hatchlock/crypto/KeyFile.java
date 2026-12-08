@@ -41,7 +41,6 @@ public final class KeyFile implements AutoCloseable {
     private static final byte[] PREFIX_BYTES = PREFIX.getBytes(US_ASCII);
     // the three labels: format identifier from the original name; never change
     private static final byte[] ID_LABEL = "seed-perm-pw-mgr/v1/keyfile-id\0".getBytes(US_ASCII);
-    private static final byte[] RECORD_KEY_LABEL = "seed-perm-pw-mgr/v1/vault/record-key".getBytes(US_ASCII);
     private static final byte[] UNLOCK_KEY_LABEL = "seed-perm-pw-mgr/v1/vault/kek-with-keyfile".getBytes(US_ASCII);
 
     private final Secret key;
@@ -183,7 +182,8 @@ public final class KeyFile implements AutoCloseable {
     }
 
     /**
-     * The unlock key of a vault (format 4) that uses this key file: it wraps the vault's data key.
+     * The slot key of a master slot that uses this key file ({@code SK_M}, docs/vault-format-7.md 4.4): it
+     * wraps the vault's data key.
      * <pre>
      *   UK = HKDF-Expand(HKDF-Extract(salt = key file, IKM = KEK), "…/vault/kek-with-keyfile", 64)
      * </pre>
@@ -191,14 +191,6 @@ public final class KeyFile implements AutoCloseable {
      */
     public Secret unlockKey(Secret keyEncryptionKey) {
         return derive(keyEncryptionKey, UNLOCK_KEY_LABEL);
-    }
-
-    /**
-     * The record key of a vault in the old format 3, derived from its vault key and this key
-     * file. Only used to migrate such vaults. The caller closes the result.
-     */
-    public Secret recordKey(Secret vaultKey) {
-        return derive(vaultKey, RECORD_KEY_LABEL);
     }
 
     private Secret derive(Secret inputKey, byte[] label) {

@@ -184,10 +184,9 @@ final class ApiHandler implements HttpHandler {
 
     /**
      * A vault of a newer format (state {@code TOO_NEW}): its format, the first version that reads
-     * it (null if this build does not know), the message to show, and backups that a newer
-     * version wrote before it updated the vault (they open with this version).
+     * it (null if this build does not know) and the message to show.
      */
-    record TooNewDto(int format, String requiredVersion, String message, List<String> backups) {
+    record TooNewDto(int format, String requiredVersion, String message) {
     }
 
     /**
@@ -196,24 +195,20 @@ final class ApiHandler implements HttpHandler {
      */
     record StateDto(String state, KdfDto kdf, int idleLockSeconds, int minMasterLength, KeyFileDto keyFile,
                     VaultNameDto vault, String version, TooNewDto tooNew, int format, ReadOnlyDto readOnly,
-                    SlotsDto slots, FormatUpdateDto formatUpdate, RecoveryCodeDto recoveryCode) {
+                    SlotsDto slots, RecoveryCodeDto recoveryCode) {
     }
 
     /**
-     * The vault's recovery code while unlocked (never the code): its number, when it was created
-     * (ISO-8601, null if unknown), and since when the mandatory code is due (null if it has one).
+     * The vault's recovery code while unlocked (never the code): whether it has one, its number and when
+     * it was created (ISO-8601, null if unknown).
      */
-    record RecoveryCodeDto(boolean exists, Long sequence, String created, String requiredSince) {
+    record RecoveryCodeDto(boolean exists, Long sequence, String created) {
     }
 
-    /**
-     * Why the vault is read-only (docs/API.md): the reason, the message to show, and whether the
-     * update of its older format can be retried with the backup in another folder.
-     */
-    record ReadOnlyDto(String reason, String message, boolean mayUpdate) {
+    /** Why the vault is read-only (docs/API.md): the reason and the message to show. */
+    record ReadOnlyDto(String reason, String message) {
         static ReadOnlyDto of(ReadOnly readOnly) {
-            return new ReadOnlyDto(readOnly.reason().name(), readOnly.message(),
-                    readOnly.reason() == ReadOnly.Reason.UPDATE_FAILED);
+            return new ReadOnlyDto(readOnly.reason().name(), readOnly.message());
         }
     }
 
@@ -235,13 +230,6 @@ final class ApiHandler implements HttpHandler {
     record TrashedFilesDto(List<String> trashed) {
     }
 
-    /**
-     * The update of the format by the last unlock, told once: the old format, where its copy is, and
-     * the entries whose notes the update moved into a hidden field.
-     */
-    record FormatUpdateDto(int fromFormat, String backup, List<String> movedNotes) {
-    }
-
     /** A possible sync conflict copy: its file name in the vault folder, and the vault it may be a copy of (or null). */
     record ConflictCopyDto(String file, String vault) {
     }
@@ -253,27 +241,22 @@ final class ApiHandler implements HttpHandler {
     }
 
     /**
-     * An entry, never with a password; token, policy and entropyBits are null for a STORED entry.
-     * {@code movedNotes}: the update to format 7 moved the entry's notes into a hidden field; they are
-     * read with {@code POST /api/entries/{id}/notes} when the user opens the entry.
-     */
-    /**
-     * An entry of the list. {@code details}: the same entry with its kind, websites, fields (text and date values
+     * An entry of the list, never with a password; token, policy and entropyBits are null for a STORED entry. {@code details}: the same entry with its kind, websites, fields (text and date values
      * and the card number hint only, never a hidden value), tags and flags, so that a client lists, searches and
      * filters without a request per entry; null for a vault without kinds.
      */
     record EntryDto(String id, String site, String url, String username, String notes, String kind, String token,
                     PolicyDto policy, Double entropyBits, int historyCount, String created, String updated,
-                    boolean movedNotes, String entryKind, ListDetailsDto details) {
+                    String entryKind, ListDetailsDto details) {
 
-        static EntryDto of(Entry entry, boolean movedNotes, EntryDetails details) {
+        static EntryDto of(Entry entry, EntryDetails details) {
             EntryDraft draft = entry.draft();
             Token token = entry.token();
             PasswordPolicy policy = token == null ? null : token.policy();
             return new EntryDto(entry.id().toString(), draft.site(), draft.url(), draft.username(), draft.notes(),
                     entry.kind().name(), token == null ? null : TokenCodec.encode(token),
                     policy == null ? null : PolicyDto.of(policy), policy == null ? null : round(policy.entropyBits()),
-                    entry.history().size(), entry.created().toString(), entry.updated().toString(), movedNotes,
+                    entry.history().size(), entry.created().toString(), entry.updated().toString(),
                     token != null || details == null ? EntryContent.LOGIN : details.kind(),
                     details == null ? null : ListDetailsDto.of(details));
         }
@@ -295,7 +278,7 @@ final class ApiHandler implements HttpHandler {
     }
 
     private EntryDto dto(Entry entry) {
-        return EntryDto.of(entry, vault.hasMovedNotes(entry.id()), detailsOf(entry));
+        return EntryDto.of(entry, detailsOf(entry));
     }
 
     /** The entry with its kind and fields; null for a vault without kinds (its entries are logins). */
@@ -452,8 +435,6 @@ final class ApiHandler implements HttpHandler {
             } else {
                 Http.sendError(exchange, 423, "Vault is locked");
             }
-        } catch (RecoveryCodeRequiredException e) {
-            sendRecoveryCodeRequired(exchange);
         } catch (NotFoundException e) {
             Http.sendError(exchange, 404, "Not found");
         } catch (AttachmentDamagedException e) {
@@ -545,29 +526,13 @@ final class ApiHandler implements HttpHandler {
                 + " recovery code, or cancel.", "RECOVERING");
     }
 
-    /** {@code 423 RECOVERY_CODE_REQUIRED}: the mandatory recovery code (concept 5.4) comes first. */
-    private static void sendRecoveryCodeRequired(HttpExchange exchange) throws IOException {
-        Http.sendError(exchange, 423, "Create the recovery code of this vault first; it opens once you have.",
-                "RECOVERY_CODE_REQUIRED");
-    }
-
     /**
-     * What the restricted states allow (docs/API.md): in {@code RECOVERING} only the end of the recover
-     * flow; while the mandatory recovery code is due only the steps that create it. Both allow reading
-     * the state, a passphrase suggestion, the keep-alive, lock (which cancels) and quit.
+     * What the restricted state allows (docs/API.md): in {@code RECOVERING} only the end of the recover
+     * flow, besides reading the state, a passphrase suggestion, the keep-alive, lock (which cancels) and quit.
      */
     private static final java.util.Set<String> ALWAYS = java.util.Set.of("GET /api/state", "POST /api/lock", "POST /api/quit",
             "POST /api/ping", "POST /api/passphrase");
     private static final java.util.Set<String> RECOVERING_ROUTES = java.util.Set.of("POST /api/recover/finish");
-    private static final java.util.Set<String> RECOVERY_CODE_ROUTES = java.util.Set.of("POST /api/slots/recovery/new",
-            "POST /api/slots/recovery");
-
-    /** The mandatory recovery code is due: only the steps that create it are allowed. */
-    private static final class RecoveryCodeRequiredException extends RuntimeException {
-        RecoveryCodeRequiredException() {
-            super("The recovery code is required", null, false, false);
-        }
-    }
 
     /** {@code 409 VAULT_TOO_NEW}: the current vault has a newer format; nothing was written. */
     private static void sendTooNew(HttpExchange exchange, int format) throws IOException {
@@ -602,11 +567,6 @@ final class ApiHandler implements HttpHandler {
             VaultService.State current = vault.state();
             if (current == VaultService.State.RECOVERING && !RECOVERING_ROUTES.contains(route)) {
                 sendRecovering(exchange);
-                return;
-            }
-            if (current == VaultService.State.UNLOCKED && !RECOVERY_CODE_ROUTES.contains(route)
-                    && vault.recoveryCodeDue().isPresent()) {
-                sendRecoveryCodeRequired(exchange);
                 return;
             }
         }
@@ -658,7 +618,6 @@ final class ApiHandler implements HttpHandler {
             case "POST /api/export/json" -> exportJson(exchange);
             case "POST /api/reprompt" -> openReprompt(exchange);
             case "PUT /api/vault/master" -> setMaster(exchange);
-            case "POST /api/vault/update" -> updateFormat(exchange);
             case "GET /api/vault/backups" -> Http.sendJson(exchange, 200, new BackupsDto(oldCopies().stream().map(Path::toString).toList()));
             case "POST /api/vault/backups/trash" -> trashOldCopies(exchange);
             case "POST /api/policy" -> strength(exchange);
@@ -716,7 +675,6 @@ final class ApiHandler implements HttpHandler {
             }
             case "POST /rotate" -> rotate(exchange, id);
             case "POST /password" -> password(exchange, id);
-            case "POST /notes" -> movedNotes(exchange, id);
             case "PUT /password" -> setStoredPassword(exchange, id);
             default -> Http.sendError(exchange, 405, "Method not allowed");
         }
@@ -724,35 +682,19 @@ final class ApiHandler implements HttpHandler {
 
     // ---- handlers ----
 
-    /**
-     * The state as the API names it: the vault's, except {@code RECOVERY_CODE_REQUIRED} for an unlocked
-     * vault whose mandatory recovery code is due (concept 5.4): it does not open until it has one.
-     */
-    private String stateName(java.util.Optional<java.time.Instant> due) {
-        VaultService.State current = vault.state();
-        return current == VaultService.State.UNLOCKED && due.isPresent() ? "RECOVERY_CODE_REQUIRED" : current.name();
-    }
-
-    private RecoveryCodeDto recoveryCodeDto(java.util.Optional<java.time.Instant> due) {
-        if (due.isPresent()) {
-            return new RecoveryCodeDto(false, null, null, due.get().toString());
-        }
+    private RecoveryCodeDto recoveryCodeDto() {
         return vault.recoveryCode().map(code -> new RecoveryCodeDto(true, code.sequence(),
-                code.created() == null ? null : code.created().toString(), null)).orElse(null);
+                code.created() == null ? null : code.created().toString())).orElse(null);
     }
 
     private StateDto state() {
         KdfParameters kdf = vault.kdfParameters();
-        java.util.Optional<java.time.Instant> due = vault.recoveryCodeDue();
-        return new StateDto(stateName(due),
+        return new StateDto(vault.state().name(),
                 new KdfDto(kdf.memoryKiB() / 1024, kdf.iterations(), kdf.parallelism()),
                 idleLockSeconds, MasterPassphrase.MIN_CHARACTERS,
                 new KeyFileDto(vault.requiresKeyFile(), preloadedKeyFile != null),
                 new VaultNameDto(currentVaultName()), Version.current().orElse(null), tooNew(), vault.format(),
-                vault.readOnly().map(ReadOnlyDto::of).orElse(null), SlotsDto.of(vault.slots()),
-                vault.formatUpdate().map(update -> new FormatUpdateDto(update.fromFormat(), update.backup().toString(),
-                                update.movedNotes()))
-                        .orElse(null), recoveryCodeDto(due));
+                vault.readOnly().map(ReadOnlyDto::of).orElse(null), SlotsDto.of(vault.slots()), recoveryCodeDto());
     }
 
     private TooNewDto tooNew() {
@@ -760,10 +702,7 @@ final class ApiHandler implements HttpHandler {
         if (format == 0) {
             return null;
         }
-        List<String> backups = vaults == null ? List.of()
-                : VaultFormat.preUpdateBackups(vaults.directory(), vaults.currentName()).stream().map(Path::toString).toList();
-        return new TooNewDto(format, VaultFormat.firstVersionFor(format).orElse(null), VaultFormat.tooNewMessage(format),
-                backups);
+        return new TooNewDto(format, VaultFormat.firstVersionFor(format).orElse(null), VaultFormat.tooNewMessage(format));
     }
 
     /** The vault that is currently open (also told to a second start, see {@link InstanceFile}). */
@@ -817,7 +756,7 @@ final class ApiHandler implements HttpHandler {
 
     /**
      * A new recovery code to show (docs/API.md, POST /api/slots/recovery/new): before the vault exists
-     * (for POST /api/vault) and for the mandatory step without a body; to replace the current code with
+     * (for POST /api/vault) without a body; to replace the current code with
      * a re-entry (a secret frame of three fields). Answers the code as raw UTF-8, like a revealed
      * password, with the groups to confirm and its number in headers.
      */
@@ -827,7 +766,7 @@ final class ApiHandler implements HttpHandler {
             throw new VaultTooNewException(vault.tooNewFormat());
         }
         if (current != VaultService.State.UNINITIALIZED) {
-            requireUnlockedOrDue();
+            requireUnlocked();
         }
         byte[] body = Http.readBody(exchange);
         try {
@@ -855,7 +794,7 @@ final class ApiHandler implements HttpHandler {
 
     /** Commits the offered recovery code. Frame: (1) and (2) the two groups as typed. */
     private void commitRecoveryCode(HttpExchange exchange) throws IOException {
-        requireUnlockedOrDue();
+        requireUnlocked();
         try (SecretFrame frame = readFrame(exchange, 2); Groups groups = Groups.read(frame, 0)) {
             vault.commitRecoveryCode(groups.confirmation());
         }
@@ -908,14 +847,6 @@ final class ApiHandler implements HttpHandler {
             vault.finishRecovery(next, newKeyFile, groups.confirmation());
         }
         Http.sendNoContent(exchange);
-    }
-
-    /** Unlocked, also while the mandatory recovery code is due (the steps that create it). */
-    private void requireUnlockedOrDue() {
-        VaultService.State state = vault.state();
-        if (state != VaultService.State.UNLOCKED) {
-            throw new NotUnlockedException(state);
-        }
     }
 
     private void unlock(HttpExchange exchange) throws IOException, WrongMasterException, WrongKeyFileException {
@@ -1063,36 +994,14 @@ final class ApiHandler implements HttpHandler {
     }
 
     /**
-     * Updates the vault's older format with the backup in a folder the user chose, after an
-     * update failed (docs/API.md, POST /api/vault/update). Frame: a re-entry with the master
-     * (three fields), then (4) the folder, UTF-8.
-     */
-    private void updateFormat(HttpExchange exchange) throws IOException, WrongMasterException, WrongKeyFileException {
-        requireUnlocked();
-        try (SecretFrame frame = readFrame(exchange, ReEntryFields.MASTER_FIELDS + 1);
-             ReEntryFields reEntry = ReEntryFields.read(frame, 0, preloadedKeyFile)) {
-            Path folder = folderOf(frame.field(ReEntryFields.MASTER_FIELDS));
-            ReEntry.Master master = reEntry.master();
-            vault.updateFormat(master.passphrase(), master.keyFile(), folder);
-        }
-        Http.sendJson(exchange, 200, state());
-    }
-
-    /**
      * The copies of the open vault that still open with an earlier master passphrase or key file
-     * (concept 15.4): its backups in {@code backups/} and the copies saved before an update of the
-     * format, also in a folder the user chose (listed in the vault's state). Unlocked vault only.
+     * (concept 15.4): its backups in {@code backups/}. Unlocked vault only.
      */
     private List<Path> oldCopies() {
         requireUnlocked();
         java.util.Set<Path> copies = new java.util.TreeSet<>();
         if (vaults != null) {
             copies.addAll(vaults.directory().backupsOf(vaults.currentName()));
-        }
-        for (Path recorded : vault.recordedBackups()) {
-            if (java.nio.file.Files.isRegularFile(recorded, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
-                copies.add(recorded.toAbsolutePath().normalize());
-            }
         }
         return List.copyOf(copies);
     }
@@ -1127,29 +1036,6 @@ final class ApiHandler implements HttpHandler {
             trashed.add(vaults.directory().moveToTrash(copy).toString());
         }
         Http.sendJson(exchange, 200, new TrashedFilesDto(trashed));
-    }
-
-    /** An absolute folder path from UTF-8 bytes. */
-    private static Path folderOf(byte[] utf8) {
-        String text;
-        try {
-            text = new String(SecretFrame.decodeUtf8(utf8)).strip();
-        } catch (IllegalArgumentException e) {
-            throw new IllegalArgumentException("The folder is not valid text", e);
-        }
-        if (text.isEmpty()) {
-            throw new IllegalArgumentException("Choose a folder for the backup");
-        }
-        Path folder;
-        try {
-            folder = Path.of(text);
-        } catch (java.nio.file.InvalidPathException e) {
-            throw new IllegalArgumentException("This is not a folder path: " + e.getMessage(), e);
-        }
-        if (!folder.isAbsolute()) {
-            throw new IllegalArgumentException("Give the full path of the folder");
-        }
-        return folder.normalize();
     }
 
     private List<EntryDto> entries() {
@@ -1486,22 +1372,6 @@ final class ApiHandler implements HttpHandler {
         try (Password password = historyIndex == null ? vault.password(id) : vault.previousPassword(id, historyIndex)) {
             // raw bytes straight from the char[]; Http.send wipes the byte[] afterwards
             Http.send(exchange, 200, "text/plain; charset=utf-8", Secret.encodeUtf8(password.characters()));
-        }
-    }
-
-    /**
-     * The notes the update to format 7 moved into a hidden field, read like a password: only on an
-     * explicit request when the user opens the entry, raw UTF-8, never in the entry list. {@code 404} if
-     * the entry has none.
-     */
-    private void movedNotes(HttpExchange exchange, UUID id) throws IOException {
-        requireUnlocked();
-        Optional<Password> notes = vault.movedNotes(id);
-        if (notes.isEmpty()) {
-            throw new NotFoundException();
-        }
-        try (Password text = notes.get()) {
-            Http.send(exchange, 200, "text/plain; charset=utf-8", Secret.encodeUtf8(text.characters()));
         }
     }
 
@@ -1963,14 +1833,11 @@ final class ApiHandler implements HttpHandler {
         }
     }
 
-    /** Unlocked and open: not while the mandatory recovery code is due (concept 5.4). */
+    /** Unlocked and open. */
     private void requireUnlocked() {
         VaultService.State state = vault.state();
         if (state != VaultService.State.UNLOCKED) {
             throw new NotUnlockedException(state);
-        }
-        if (vault.recoveryCodeDue().isPresent()) {
-            throw new RecoveryCodeRequiredException();
         }
     }
 

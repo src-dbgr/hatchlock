@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Recomputes the known-answer vectors of vault format 6 (format6-vectors.json) independently
-of the Java code, from docs/vault-format-6.md, with Python's standard library only (hashlib,
+"""Recomputes the known-answer vectors of the key slots, recovery code, record key and record
+encryption (format6-vectors.json; fixed by format 6, used unchanged by format 7) independently
+of the Java code, from docs/vault-format-7.md (sections 2, 4, 6, 7, 21; 4.4.1), with Python's standard library only (hashlib,
 hmac, unicodedata, base64). Everything is checked except the Argon2id outputs themselves
 (Python has no Argon2id without a package; the Java test checks them, and Argon2id with the
 program's associated data is pinned by the token known-answer tests as well): the NFC input
 of Argon2id, slot parameter encodings, associated data, the slot keys of every kind, the key
 file id and text, the recovery code (Crockford base32 with its 19-bit checksum, the forms a user
 may type, typos and the group they are in, and SK_R from the Argon2id output), the record key,
-the record encryption, the state record and the manifest.
+the record encryption and the keys of a state record.
 
 Run from anywhere: python3 check_format6_vectors.py [path of format6-vectors.json]
 Exit code 0 if every vector matches; it prints the number of checked vectors.
@@ -92,7 +93,7 @@ def key_file_text(key):
 
 CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 RECOVERY_PREFIX = "spmr1:"
-# the only white space a typed code may contain (docs/vault-format-6.md, 4.4.1); a no-break space is invalid
+# the only white space a typed code may contain (docs/vault-format-7.md, 4.4.1); a no-break space is invalid
 SEPARATORS = " \t\n\r"
 
 
@@ -158,24 +159,6 @@ def recovery_parse(typed):
     raise InvalidRecoveryCode("CHECKSUM", groups.pop() if len(groups) == 1 else None)
 
 
-def manifest(v):
-    sha = lambda b: hashlib.sha512(b).digest()
-    token_header = sha(bytes.fromhex(v["tokenSalt"]) + kdf_bytes(v["tokenKdf"]))
-    slots = sorted(v["slots"], key=lambda s: bytes.fromhex(s["id"]))
-    digest = hashlib.sha512()
-    digest.update(b"seed-perm-pw-mgr/v1/vault/manifest-slots")
-    digest.update(token_header)
-    digest.update(sha(bytes.fromhex(v["keyring"])))
-    digest.update(sha(bytes.fromhex(v["state"])))
-    for s in slots:
-        digest.update(bytes.fromhex(s["id"]) + bytes([s["kind"]]) + sha(bytes.fromhex(s["params"]))
-                      + sha(bytes.fromhex(s["wrapped"])) + sha(bytes.fromhex(s["meta"])))
-    for group in ("entries", "secrets"):
-        for record_id in sorted(v[group]):
-            digest.update(record_id.encode("ascii") + sha(bytes.fromhex(v[group][record_id])))
-    return struct.pack(">QIII", v["generation"], len(v["entries"]), len(v["secrets"]), len(v["slots"])) + digest.digest()
-
-
 def main():
     path = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                                               "format6-vectors.json")
@@ -239,13 +222,6 @@ def main():
         state = json.loads(v["json"])
         known = {"migratedFrom", "migratedAt", "recoveryCode", "preUpdateBackups", "rotation"}
         check(sorted(k for k in state if k not in known), sorted(v["unknownKeys"]), "state keys")
-        rewritten = json.loads(v["rewritten"])
-        for key in v["unknownKeys"]:
-            # the value survives the rewrite, and its JSON text byte for byte
-            check(rewritten[key], state[key], "unknown state value " + key)
-            text = json.dumps(state[key], separators=(",", ":"), ensure_ascii=False)
-            check('"{}":{}'.format(key, text) in v["rewritten"], True, "unknown state bytes " + key)
-        check(rewritten["recoveryCode"], {"requiredSince": "2027-01-01T00:00:00Z"}, "rewritten known key")
     for v in vectors["negative"]:
         record = bytes.fromhex(v["record"])
         nonce, ciphertext, tag = record[1:33], record[33:-64], record[-64:]
@@ -254,12 +230,7 @@ def main():
         expected = hmac.new(k[64:], bytes([1]) + struct.pack(">H", len(aad_bytes)) + aad_bytes + nonce + ciphertext,
                             hashlib.sha512).digest()
         check(hmac.compare_digest(expected, tag), False, "negative: " + v["what"])
-    for v in vectors["manifest"]:
-        plaintext = manifest(v)
-        check(plaintext.hex(), v["plaintext"], "manifest")
-        check(seal(bytes.fromhex(v["rk"]), b"vault-manifest", plaintext, bytes.fromhex(v["nonce"])).hex(), v["record"],
-              "sealed manifest")
-    print("{} format 6 vectors match".format(checked))
+    print("{} slot and record vectors match".format(checked))
 
 
 if __name__ == "__main__":

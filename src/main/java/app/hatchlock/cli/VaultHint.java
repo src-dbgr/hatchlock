@@ -53,19 +53,9 @@ public record VaultHint(VaultDirectory directory, String name, boolean defaultFo
         return " --vault " + directory.fileOf(vault);
     }
 
-    /**
-     * What to do with a vault of a newer format: install a newer version, or open a backup that
-     * a newer version wrote before it updated the vault (they open with this version).
-     */
+    /** What to do with a vault of a newer format: install a newer version. */
     String tooNewMessage(int format) {
-        String message = VaultFormat.tooNewMessage(format);
-        List<Path> backups = directory == null || file != null ? List.of() : VaultFormat.preUpdateBackups(directory, name);
-        if (backups.isEmpty()) {
-            return message;
-        }
-        return message + "\nCopies from before the update, which this version opens (with the master passphrase of that"
-                + " time): " + String.join(", ", backups.stream().map(file -> Printable.of(file.toString())).toList())
-                + ". To use one, take it in under a new name: hatch vaults restore <file> <name>";
+        return VaultFormat.tooNewMessage(format);
     }
 
     /** What to do when the vault does not exist: create it, or open one of the vaults there. */

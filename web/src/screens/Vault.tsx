@@ -18,7 +18,7 @@ import { ClockIcon, EditIcon, ImportIcon, KeyIcon, LockIcon, PlusIcon, PowerIcon
 import { TrashView } from "../components/TrashView";
 import { RepromptProvider } from "../components/Reprompt";
 import { MenuButton } from "../components/MenuButton";
-import { READ_ONLY_HINT, ReadOnlyBanner, UpdateFormatDialog, useReadOnlyControl, writeTitle } from "../components/ReadOnly";
+import { READ_ONLY_HINT, ReadOnlyBanner, useReadOnlyControl, writeTitle } from "../components/ReadOnly";
 import { SecurityDialog } from "../components/SecurityDialog";
 import { VaultSwitcher } from "../components/VaultSwitcher";
 import { useApp } from "../context";
@@ -35,14 +35,12 @@ type DialogState =
   | { kind: "export" }
   | { kind: "quit" }
   | { kind: "security" }
-  | { kind: "updateFormat" }
   | { kind: "renameTag"; tag: string; count: number }
   | { kind: "health" }
   | { kind: EntryAction; entry: Entry }
   | null;
 
-/** `notice`: shown above the entries (the format update notice, see App). */
-export function Vault({ notice = null }: { notice?: ReactNode }) {
+export function Vault() {
   const { info, notify, handleError, lock, quit, refreshInfo } = useApp();
   // A read-only vault: reading, copying and export stay; every writing action is disabled up front.
   const readOnly = info.readOnly !== null;
@@ -268,12 +266,7 @@ export function Vault({ notice = null }: { notice?: ReactNode }) {
         </header>
 
         <main className="vault" aria-busy={entries === null}>
-          {notice}
-          <ReadOnlyBanner
-            readOnly={info.readOnly}
-            onUpdate={() => setDialog({ kind: "updateFormat" })}
-            noRecoveryCode={info.format >= 6 && !info.slots.recovery}
-          />
+          <ReadOnlyBanner readOnly={info.readOnly} />
           {showTrash ? (
             <TrashView onBack={closeTrash} onRestored={upsert} />
           ) : (
@@ -473,7 +466,6 @@ export function Vault({ notice = null }: { notice?: ReactNode }) {
           </ConfirmDialog>
         ) : null}
         {dialog?.kind === "security" ? <SecurityDialog onClose={closeDialog} /> : null}
-        {dialog?.kind === "updateFormat" ? <UpdateFormatDialog onClose={closeDialog} /> : null}
         {dialog?.kind === "health" ? <HealthDialog onClose={closeDialog} onShow={showEntry} /> : null}
         {dialog?.kind === "renameTag" ? <RenameTagDialog tag={dialog.tag} count={dialog.count} onClose={closeDialog} onRenamed={tagRenamed} /> : null}
         {dialog?.kind === "quit" ? (

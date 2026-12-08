@@ -606,7 +606,7 @@ class EntryV2CodecTest {
             b.fields.add(EntryV2.Field.text(id(10), "x", "", "😀".repeat(450)));
             b.title = "€".repeat(200);
         });
-        EntryV2 above = big.build(); // as the update from format 6 may leave it
+        EntryV2 above = big.build(); // as an earlier write may have left it
         assertTrue(EntryV2Codec.byteCount(above) > EntryV2Codec.MAX_BYTE_COUNT);
         EntryV2Codec.checkWrite(above, new B(above).with(b -> {
             b.trashed = Instant.parse("2027-01-08T09:00:00.123456789Z");

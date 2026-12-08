@@ -28,11 +28,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
- * The recovery slot of a vault (concept 3.3, 5.1 to 5.4, 13.5): new vaults are {@code {M, R}}, the
+ * The recovery slot of a vault (concept 3.3, 5.1 to 5.3, 13.5): new vaults are {@code {M, R}}, the
  * recovery code opens nothing but the restricted recover flow, which ends with a new master and a
  * new code in one transaction; abandoned flows change nothing; a new code replaces the old one only
- * when it is committed; vaults without a code get it in the mandatory step, which never keeps a
- * read-only vault locked.
+ * when it is committed.
  */
 class RecoveryCodeVaultTest {
 
@@ -94,11 +93,9 @@ class RecoveryCodeVaultTest {
         try (SqliteVault vault = open(); Secret master = secret(MASTER)) {
             assertEquals(new SlotSummary(true, false, 0, true, 0, 0), vault.slots(), "known before the unlock");
             vault.unlockVault(master);
-            assertTrue(vault.recoveryCodeDue().isEmpty());
             RecoveryCodeInfo info = vault.recoveryCode().orElseThrow();
             assertEquals(1, info.sequence());
             assertTrue(info.created().isAfter(Instant.now().minusSeconds(60)));
-            assertTrue(vault.stateForTest().recoveryCodeRequiredSince().isEmpty(), "new vaults are never {M}");
             List<Slot> slots = vault.slotsForTest();
             assertEquals(List.of(1, 3), slots.stream().map(Slot::kind).sorted().toList());
             SlotParams.Recovery params = (SlotParams.Recovery) slots.stream().filter(s -> s.kind() == 3).findFirst()
@@ -205,14 +202,12 @@ class RecoveryCodeVaultTest {
                     () -> vault.offerRecoveryCode(reEntry),
                     () -> vault.offerRecoveryCode(null),
                     () -> vault.commitRecoveryCode(confirm(offer)),
-                    () -> vault.startRecovery(code.toCharArray()),
-                    () -> vault.updateFormat(master, null, dir.resolve("elsewhere")));
+                    () -> vault.startRecovery(code.toCharArray()));
             for (org.junit.jupiter.api.function.Executable call : refused) {
                 assertThrows(IllegalStateException.class, call);
                 assertEquals(VaultService.State.RECOVERING, vault.state());
             }
             assertTrue(vault.recoveryCode().isEmpty());
-            assertTrue(vault.recoveryCodeDue().isEmpty());
         }
     }
 
@@ -347,65 +342,6 @@ class RecoveryCodeVaultTest {
         }
     }
 
-    /** A vault {M} as the update from format 5 leaves it: the mandatory recovery code is due. */
-    private Instant updatedVault() throws Exception {
-        NewerFormats.format5(file(), kdf, MASTER);
-        try (SqliteVault vault = SqliteVault.open(file(), kdf, new SecureRandom(), true); Secret master = secret(MASTER)) {
-            vault.unlockVault(master);
-            assertEquals(7, vault.format());
-            assertFalse(vault.slots().recovery());
-            return vault.recoveryCodeDue().orElseThrow();
-        }
-    }
-
-    @Test
-    void theMandatoryCodeOfAnUpdatedVaultNeedsNoReEntryAndEndsTheTransientSet() throws Exception {
-        Instant since = updatedVault();
-        assertTrue(since.isAfter(Instant.now().minusSeconds(60)));
-        String code;
-        try (SqliteVault vault = open(); Secret master = secret(MASTER)) {
-            assertEquals(new SlotSummary(true, false, 0, false, 0, 0), vault.slots());
-            assertTrue(vault.recoveryCodeDue().isEmpty(), "known only after the unlock");
-            assertThrows(NoRecoveryCodeException.class, () -> vault.startRecovery("0".repeat(55).toCharArray()));
-            vault.unlockVault(master);
-            assertEquals(Optional.of(since), vault.recoveryCodeDue(), "every unlock, until it has one");
-            assertEquals(Optional.of(since), vault.stateForTest().recoveryCodeRequiredSince());
-            assertTrue(vault.recoveryCode().isEmpty());
-            try (RecoveryCodeOffer offer = vault.offerRecoveryCode(null)) { // follows the unlock: no re-entry
-                assertEquals(1, offer.sequence());
-                vault.commitRecoveryCode(confirm(offer));
-                code = new String(offer.text());
-            }
-            assertTrue(vault.recoveryCodeDue().isEmpty());
-            assertTrue(vault.stateForTest().recoveryCodeRequiredSince().isEmpty(), "the state key is removed");
-            assertEquals(5, vault.stateForTest().migratedFrom().orElseThrow(), "the rest of the state stays");
-            assertThrows(IllegalArgumentException.class, () -> vault.offerRecoveryCode(null), "from now on with a re-entry");
-        }
-        try (SqliteVault vault = open(); Secret master = secret(MASTER)) {
-            vault.unlockVault(master);
-            assertTrue(vault.recoveryCodeDue().isEmpty());
-            vault.lockVault();
-            vault.startRecovery(code.toCharArray()).close();
-        }
-    }
-
-    @Test
-    void theMandatoryCodeNeedsTheMasterAgainIfTheUnlockWasAWhileAgo() throws Exception {
-        updatedVault();
-        try (SqliteVault vault = open(); Secret master = secret(MASTER); Secret wrong = secret("not the master passphrase")) {
-            vault.unlockVault(master);
-            vault.offerRecoveryCode(null).close(); // right after the unlock: no re-entry
-            vault.unlockedAtForTest(Instant.now().minus(SqliteVault.MANDATORY_WITHOUT_REENTRY).minusSeconds(1));
-            assertThrows(ReEntryRequiredException.class, () -> vault.offerRecoveryCode(null),
-                    "someone at an unattended session must not create a code they keep");
-            assertThrows(WrongMasterException.class, () -> vault.offerRecoveryCode(new ReEntry.Master(wrong, null)));
-            try (RecoveryCodeOffer offer = vault.offerRecoveryCode(new ReEntry.Master(master, null))) {
-                vault.commitRecoveryCode(confirm(offer));
-            }
-            assertTrue(vault.recoveryCodeDue().isEmpty());
-        }
-    }
-
     @Test
     void aMismatchNamesTheGroupThatIsWrong() throws Exception {
         try (SqliteVault vault = open(); Secret master = secret(MASTER); RecoveryCodeOffer offer = vault.offerRecoveryCode(null)) {
@@ -420,57 +356,9 @@ class RecoveryCodeVaultTest {
         }
     }
 
-    @Test
-    void aReadOnlyVaultWithoutCodeIsNeverKeptLocked() throws Exception {
-        updatedVault();
-        // opened from backups/ (a copy) and on a read-only folder: read-only, so the code is not due
-        Path copy = new VaultDirectory(dir).backup("vault", dir.resolve("backups"));
-        try (SqliteVault vault = SqliteVault.open(copy, kdf, new SecureRandom(), true); Secret master = secret(MASTER)) {
-            vault.unlockVault(master);
-            assertTrue(vault.readOnly().isPresent());
-            assertTrue(vault.recoveryCodeDue().isEmpty());
-            assertEquals(2, vault.entries().size(), "it opens and can be read");
-            assertThrows(VaultReadOnlyException.class, () -> vault.offerRecoveryCode(null));
-        }
-        assumeTrue(Files.getFileStore(dir).supportsFileAttributeView("posix"));
-        Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("r-xr-xr-x"));
-        try (SqliteVault vault = SqliteVault.open(file(), kdf, new SecureRandom(), true); Secret master = secret(MASTER)) {
-            vault.unlockVault(master);
-            assertEquals(ReadOnly.Reason.NOT_WRITABLE, vault.readOnly().orElseThrow().reason());
-            assertTrue(vault.recoveryCodeDue().isEmpty());
-        } finally {
-            Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("rwx------"));
-        }
-    }
-
     /** After the vault was opened read-write, its file can no longer be written (a full disk, a medium gone read-only). */
     private void failWrites() throws Exception {
         Files.setPosixFilePermissions(file(), PosixFilePermissions.fromString("r--------"));
-    }
-
-    @Test
-    void aFailedCommitOfTheMandatoryCodeDiscardsItAndLeavesTheVaultReadOnly() throws Exception {
-        assumeTrue(Files.getFileStore(dir).supportsFileAttributeView("posix"));
-        updatedVault();
-        try (SqliteVault vault = open(); Secret master = secret(MASTER)) {
-            vault.unlockVault(master);
-            try (RecoveryCodeOffer offer = vault.offerRecoveryCode(null)) {
-                failWrites(); // the medium fails at the moment of the commit
-                RecoveryCodeNotSavedException e = assertThrows(RecoveryCodeNotSavedException.class,
-                        () -> vault.commitRecoveryCode(confirm(offer)));
-                assertTrue(e.getMessage().contains("was not stored and opens nothing"), e.getMessage());
-                assertEquals(ReadOnly.Reason.RECOVERY_CODE_NOT_SAVED, vault.readOnly().orElseThrow().reason());
-                assertTrue(vault.recoveryCodeDue().isEmpty(), "never kept locked: it opens read-only");
-                assertEquals(2, vault.entries().size());
-                assertThrows(VaultReadOnlyException.class, () -> vault.add(new EntryDraft("x", "", "", ""), PasswordPolicy.DEFAULT));
-                assertThrows(VaultReadOnlyException.class, () -> vault.commitRecoveryCode(confirm(offer)));
-            }
-            Files.setPosixFilePermissions(file(), PosixFilePermissions.fromString("rw-------"));
-            vault.lockVault();
-            vault.unlockVault(master);
-            assertTrue(vault.recoveryCodeDue().isPresent(), "due again at the next unlock");
-            assertTrue(vault.readOnly().isEmpty());
-        }
     }
 
     @Test
@@ -484,7 +372,7 @@ class RecoveryCodeVaultTest {
                 RecoveryCodeNotSavedException e = assertThrows(RecoveryCodeNotSavedException.class,
                         () -> vault.commitRecoveryCode(confirm(offer)));
                 assertTrue(e.getMessage().contains("previous recovery code stays valid"), e.getMessage());
-                assertTrue(vault.readOnly().isEmpty(), "only the mandatory step makes it read-only");
+                assertTrue(vault.readOnly().isEmpty(), "the vault stays writable");
                 assertThrows(RecoveryCodeExpiredException.class, () -> vault.commitRecoveryCode(confirm(offer)), "discarded");
             }
         }

@@ -50,15 +50,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * byte limit, secret records of every reference type, tombstones, attachment headers and chunks
  * (0, 1, 16 000, 16 001 bytes and 1 MiB), the manifest of format 7, TOTP (RFC 6238 appendix B,
  * base32 keys of every length remainder, the normalisation of input URIs and the reader rules of a
- * stored one), state records, and entries updated from format 6 (the notes rule of section 20,
- * step 3, on both sides of its threshold and in its worst case). This test recomputes every output
+ * stored one) and state records. This test recomputes every output
  * from the inputs in the file with the production code and checks the values the specification
  * states; the file was written by {@link #write} and is recomputed independently (Python standard
  * library only) by {@code src/test/resources/vectors/check_format7_vectors.py}. A second
  * implementation must produce exactly these values.
  * <p>
- * To write the file anew (only while format 7 is unreleased): {@code mvn test
- * -Dtest=Format7VectorsTest -Dhatchlock.writeVectors=<path of the json file>}.
+ * The values are released and must never change; to check that the writer still yields them, or to
+ * write the file after a group was removed: {@code mvn test -Dtest=Format7VectorsTest
+ * -Dhatchlock.writeVectors=<path of the json file>}, then compare.
  */
 class Format7VectorsTest {
 
@@ -349,17 +349,6 @@ class Format7VectorsTest {
                     v.get("what").asText());
             checked++;
         }
-        for (JsonNode v : all.get("stateUpdate")) {
-            VaultState six = VaultState.parse(v.get("format6").asText().getBytes(UTF_8));
-            Instant at = Instant.parse(v.get("at").asText());
-            VaultState seven = six.formatUpdated(6, 7, at, new VaultState.Backup(v.get("backup").asText(), 6, at));
-            assertEquals(v.get("format7").asText(), new String(seven.encode(), UTF_8));
-            checked++;
-        }
-        for (JsonNode v : all.get("migration")) {
-            checkMigration(v);
-            checked++;
-        }
         assertTrue(checked >= 200, "every group has vectors: " + checked);
     }
 
@@ -482,49 +471,11 @@ class Format7VectorsTest {
     }
 
     private static VaultState rewrite(VaultState state, JsonNode rewrite) {
-        Instant at = Instant.parse(rewrite.get("at").asText());
+        Instant.parse(rewrite.get("at").asText()); // when the rewrite happens: it changes nothing else
         return switch (rewrite.get("op").asText()) {
-            case "recoveryCodeDue" -> state.recoveryCodeDue(at);
             case "cardNumberHint" -> state.withCardNumberHint(rewrite.get("value").asBoolean());
-            case "formatUpdated" -> state.formatUpdated(rewrite.get("from").asInt(), rewrite.get("to").asInt(), at,
-                    rewrite.get("backup").isNull() ? null : new VaultState.Backup(rewrite.get("backup").asText(),
-                            rewrite.get("from").asInt(), at));
             default -> throw new AssertionError(rewrite.toString());
         };
-    }
-
-    private static void checkMigration(JsonNode v) {
-        String what = v.get("what").asText();
-        UUID id = UUID.fromString(v.get("id").asText());
-        EntryV2 v2 = SqliteVault.format7Entry(EntryCodec.decode(id, v.get("format6").asText().getBytes(UTF_8)));
-        int worstCase = SqliteVault.worstCaseLength(v2);
-        assertEquals(v.get("worstCaseLength").asInt(), worstCase, what);
-        boolean moved = worstCase > SqliteVault.MAX_UPDATED_LENGTH;
-        assertEquals(v.get("moved").asBoolean(), moved, what);
-        if (moved) {
-            JsonNode m = v.get("movedNotes");
-            assertEquals(m.get("utf8Sha512").asText(), hex(sha512(v2.notes().getBytes(UTF_8))));
-            assertEquals(m.get("utf8Length").asInt(), v2.notes().getBytes(UTF_8).length);
-            assertEquals(m.get("aad").asText(), new String(SqliteVault.secretAad(id, UUID.fromString(m.get("secretId").asText())),
-                    US_ASCII));
-            v2 = movedNotes(v2, UUID.fromString(m.get("fieldId").asText()), UUID.fromString(m.get("secretId").asText()));
-        }
-        EntryV2Codec.checkReaderRules(v2);
-        assertEquals(v.get("format7").asText(), encode(v2), what);
-        assertEquals(v.get("length").asInt(), EntryV2Codec.encode(v2).length, what);
-        if (v.has("worstCaseTrashedLength")) {
-            EntryV2 trashed = with(v2, v2.favorite(), v2.expires(), v2.reprompt(), Instant.parse("2027-01-08T09:00:00.123456789Z"),
-                    v2.rev(), v2.ext(), v2.crit());
-            assertEquals(v.get("worstCaseTrashedLength").asInt(), SqliteVault.worstCaseLength(trashed), what);
-        }
-    }
-
-    /** Section 20, step 3, with given ids (the update takes random ones). */
-    private static EntryV2 movedNotes(EntryV2 v2, UUID fieldId, UUID secretId) {
-        EntryV2.Field notes = EntryV2.Field.hidden(fieldId, SqliteVault.MOVED_NOTES_LABEL, "", secretId, "");
-        return new EntryV2(v2.kind(), v2.title(), v2.username(), v2.urls(), v2.token(), v2.secret(), v2.history(), "",
-                List.of(notes), v2.attachments(), v2.tags(), v2.favorite(), v2.expires(), v2.reprompt(), v2.trashed(),
-                v2.rev(), v2.created(), v2.updated(), v2.ext(), v2.crit());
     }
 
     // ------------------------------------------------------------------ write
@@ -551,7 +502,6 @@ class Format7VectorsTest {
         writeManifest(root, rk, sealedEntries, sealedSecrets, sealedTombstones, sealedHeaders, chunkIds);
         writeTotp(root);
         writeStates(root);
-        writeMigration(root);
         return root;
     }
 
@@ -1295,14 +1245,12 @@ class Format7VectorsTest {
                 {"formatUpdates with two items, an unknown key in an item; cardNumberHint set in place", two,
                         F.objectNode().put("op", "cardNumberHint").put("value", false).put("at", "2027-02-01T00:00:00Z"), List.of(),
                         List.of("{\"at\":\"2028-01-01T00:00:00.5Z\",\"from\":7,\"to\":9,\"by\":{\"v\":1.50}}")},
-                {"unknown keys with the literals 1e2 and 1.50 survive a rewrite byte for byte (the recovery code due)", literals,
-                        F.objectNode().put("op", "recoveryCodeDue").put("at", "2027-02-01T00:00:00Z"), List.of("zFuture", "aLater"),
+                {"unknown keys with the literals 1e2 and 1.50 and the reserved keys survive a rewrite byte for byte (the card"
+                        + " number hint set, appended)", literals,
+                        F.objectNode().put("op", "cardNumberHint").put("value", false).put("at", "2027-02-01T00:00:00Z"),
+                        List.of("zFuture", "aLater"),
                         List.of("\"zFuture\":{\"a\":1e2,\"b\":1.50,\"c\":[123456789012345678901234567890,-0.0E+00]}",
-                                "\"size\":1.0e3", "\"aLater\":[1e2]")},
-                {"the same with a later format update appended", literals, F.objectNode().put("op", "formatUpdated").put("from", 7)
-                        .put("to", 8).put("at", "2028-03-01T00:00:00.123Z").putNull("backup"), List.of("zFuture", "aLater"),
-                        List.of("\"zFuture\":{\"a\":1e2,\"b\":1.50,\"c\":[123456789012345678901234567890,-0.0E+00]}",
-                                "\"aLater\":[1e2]")},
+                                "\"size\":1.0e3", "\"aLater\":[1e2]", "\"migratedFrom\":5")},
         };
         for (Object[] c : cases) {
             ObjectNode v = out.addObject().put("what", (String) c[0]).put("json", (String) c[1]);
@@ -1335,115 +1283,5 @@ class Format7VectorsTest {
         for (String[] b : bad) {
             invalid.addObject().put("what", b[0]).put("json", b[1]);
         }
-        ArrayNode update = root.putArray("stateUpdate");
-        String six = "{\"migratedFrom\":5,\"migratedAt\":\"2026-12-06T10:00:00Z\",\"recoveryCode\":{\"requiredSince\":"
-                + "\"2026-12-06T10:00:00Z\"},\"preUpdateBackups\":[{\"file\":\"/home/me/.hatchlock/backups/vault-before-format-6-g7-"
-                + "0a1b2c3d.db\",\"fromFormat\":5,\"created\":\"2026-12-06T10:00:00Z\"}],\"zFuture\":{\"kept\":true,\"n\":[1e2,1.50]}}";
-        String at = "2027-01-08T09:00:00.123Z";
-        String backup = "/home/me/.hatchlock/backups/vault-before-format-7-g8-1a2b3c4d.db";
-        update.addObject().put("what", "section 20, step 5: every key kept (literals too), the backup appended to"
-                        + " preUpdateBackups and {from 6, to 7, at} to formatUpdates (created)").put("format6", six).put("at", at)
-                .put("backup", backup).put("format7", new String(VaultState.parse(six.getBytes(UTF_8))
-                        .formatUpdated(6, 7, Instant.parse(at), new VaultState.Backup(backup, 6, Instant.parse(at))).encode(), UTF_8));
-        String empty = "{}";
-        update.addObject().put("what", "the state record {} of a vault created as format 6").put("format6", empty).put("at", at)
-                .put("backup", backup).put("format7", new String(VaultState.parse(empty.getBytes(UTF_8))
-                        .formatUpdated(6, 7, Instant.parse(at), new VaultState.Backup(backup, 6, Instant.parse(at))).encode(), UTF_8));
-    }
-
-    // ---- migration (section 20, steps 2 and 3)
-
-    private static String f6(String site, String url, String username, String notes, String token, String secret,
-                             List<String[]> history, String created, String updated) {
-        return Format6Vaults.json(site, url, username, notes, token, secret == null ? null : UUID.fromString(secret), history,
-                Instant.parse(created), Instant.parse(updated));
-    }
-
-    private static void writeMigration(ObjectNode root) {
-        ArrayNode out = root.putArray("migration");
-        root.put("migrationAbout", "section 20: format7 = the entry rewritten by step 2 (site, url and username as a format 6"
-                + " reader yields them, stripped of white space); worstCaseLength = its canonical length with a token (108"
-                + " characters) as the current password and a full history of five tokens; if that is greater than 16 195"
-                + " (16 320 - 125), the notes move into a hidden field labelled \"Notes\" with the given field and secret ids"
-                + " (step 3)");
-        List<String[]> noHistory = List.of();
-        // an ordinary entry, with surrounding white space that a format 6 reader strips
-        add(out, "an ordinary entry (white space around site, url and username is stripped)", uuid("migrated ordinary"),
-                f6("  github.com ", " https://github.com/login\t", " octo ", "  notes kept as typed  ", token("migrated"),
-                        null, List.of(new String[] {null, uuid("secret migrated old")}, new String[] {token("migrated old"), null}),
-                        "2026-01-02T03:04:05.678Z", "2026-06-07T08:09:10Z"), null);
-        add(out, "an entry without url: urls []", uuid("migrated no url"), f6("bank.example", "", "", "", null,
-                uuid("secret migrated stored"), noHistory, "2026-01-02T03:04:05Z", "2026-01-02T03:04:05.000000001Z"), null);
-        // at the format 6 limits: every text at its length limit (ASCII), a full history
-        List<String[]> full = new ArrayList<>();
-        for (int i = 0; i < 5; i++) {
-            full.add(i % 2 == 0 ? new String[] {token("limits " + i), null} : new String[] {null, uuid("secret limits " + i)});
-        }
-        add(out, "at the format 6 limits: site 200, url 2 000, username 200, notes 4 000 code units, 5 history items",
-                uuid("migrated limits"), f6("s".repeat(200), "u".repeat(2000), "n".repeat(200), "o".repeat(4000),
-                        token("limits"), null, full, "2026-12-06T10:00:00.123456789Z", "2026-12-06T10:00:00.123456789Z"), null);
-        // at the format 6 byte limit: the four texts take 14 000 bytes as stored (F6 §8), the most a format 6 writer writes
-        String limitNotes = "\u20ac".repeat(1333) + "x";
-        String limitSite = "\u0001".repeat(200);
-        String limitUrl = "\u0001".repeat(1250);
-        String limitUser = "\u0001".repeat(83) + "ab";
-        add(out, "at the format 6 byte limit (the four texts 14 000 bytes as stored): notes kept", uuid("migrated byte limit"),
-                f6(limitSite, limitUrl, limitUser, limitNotes, token("byte limit"), null, full, "2026-12-06T10:00:00.123456789Z",
-                        "2026-12-06T10:00:00.123456789Z"), null);
-        // both sides of the threshold of step 3
-        for (int target : new int[] {16_195, 16_196}) {
-            String id = uuid("migrated threshold " + target);
-            String site = "Threshold " + EVERY_COST;
-            String url = "https://threshold.example/" + "p".repeat(1900);
-            String probe = f6(site, url, "jane", "", token("threshold"), null, List.of(), "2026-12-06T10:00:00Z",
-                    "2026-12-06T10:00:00Z");
-            int base = SqliteVault.worstCaseLength(SqliteVault.format7Entry(EntryCodec.decode(UUID.fromString(id),
-                    probe.getBytes(UTF_8))));
-            String notes = EVERY_COST + filler(target - base - (JsonValue.canonicalLength(EVERY_COST) - 2));
-            add(out, target == 16_195 ? "worst-case length exactly 16 195: notes kept" : "worst-case length 16 196: notes moved",
-                    id, f6(site, url, "jane", notes, token("threshold"), null, List.of(), "2026-12-06T10:00:00Z",
-                            "2026-12-06T10:00:00Z"), target == 16_196 ? "threshold" : null);
-        }
-        // the worst moved case: every text of 6 bytes per code unit, two instants of 9 fraction digits, tokens everywhere
-        List<String[]> tokens = new ArrayList<>();
-        for (int i = 0; i < 5; i++) {
-            tokens.add(new String[] {token("worst " + i), null});
-        }
-        ObjectNode worst = add(out, "the worst moved case of section 20, step 3: 15 672 bytes (15 700 once it is trashed)",
-                uuid("migrated worst case"), f6("\u0001".repeat(200), "\u0001".repeat(2000), "\u0001".repeat(200),
-                        "\u0001".repeat(4000), token("worst"), null, tokens, "2026-12-06T10:00:00.123456789Z",
-                        "2026-12-06T10:00:00.123456789Z"), "worst case");
-        assertEquals(15_672, worst.get("length").asInt(), "section 20, step 3");
-        EntryV2 moved = decode(uuid("migrated worst case"), worst.get("format7").asText());
-        EntryV2 trashed = with(moved, false, null, false, Instant.parse("2027-01-08T09:00:00.123456789Z"), 1, moved.ext(),
-                moved.crit());
-        worst.put("worstCaseTrashedLength", SqliteVault.worstCaseLength(trashed));
-        assertEquals(15_700, worst.get("worstCaseTrashedLength").asInt(), "section 20, step 3");
-        assertEquals(16_195, out.get(4).get("worstCaseLength").asInt());
-        assertFalse(out.get(4).get("moved").asBoolean());
-        assertEquals(16_196, out.get(5).get("worstCaseLength").asInt());
-        assertTrue(out.get(5).get("moved").asBoolean());
-    }
-
-    private static ObjectNode add(ArrayNode out, String what, String id, String format6, String move) {
-        UUID uuid = UUID.fromString(id);
-        EntryV2 v2 = SqliteVault.format7Entry(EntryCodec.decode(uuid, format6.getBytes(UTF_8)));
-        int worstCase = SqliteVault.worstCaseLength(v2);
-        boolean moved = worstCase > SqliteVault.MAX_UPDATED_LENGTH;
-        assertEquals(move != null, moved, what);
-        ObjectNode v = out.addObject().put("what", what).put("id", id).put("format6", format6).put("worstCaseLength", worstCase)
-                .put("moved", moved);
-        if (moved) {
-            UUID fieldId = id("field moved notes " + move);
-            UUID secretId = id("secret moved notes " + move);
-            byte[] utf8 = v2.notes().getBytes(UTF_8);
-            v.putObject("movedNotes").put("fieldId", fieldId.toString()).put("secretId", secretId.toString())
-                    .put("aad", new String(SqliteVault.secretAad(uuid, secretId), US_ASCII)).put("utf8Length", utf8.length)
-                    .put("utf8Sha512", hex(sha512(utf8)));
-            v2 = movedNotes(v2, fieldId, secretId);
-        }
-        EntryV2Codec.checkReaderRules(v2);
-        v.put("format7", encode(v2)).put("length", EntryV2Codec.encode(v2).length);
-        return v;
     }
 }

@@ -323,8 +323,8 @@ export const api = {
   },
 
   /**
-   * A new recovery code to show: before the vault exists and for the mandatory step without a
-   * re-entry (`null`), else to replace the current code (re-entry). Not saved until committed.
+   * A new recovery code to show: before the vault exists without a re-entry (`null`), else to
+   * replace the current code (re-entry). Not saved until committed.
    */
   newRecoveryCode: async (reEntry: ReEntry | null): Promise<RecoveryOffer> =>
     recoveryOffer(
@@ -366,13 +366,6 @@ export const api = {
   setMaster: async (reEntry: ReEntry, keyFile: KeyFileChoice, master: string): Promise<void> => {
     await sendSecret("PUT", "/api/vault/master", buildSecretFrame([...reEntryFields(reEntry), ...keyFileChoiceFields(keyFile), master]));
   },
-
-  /**
-   * Retries the failed update of an older vault format with the backup in this folder (absolute
-   * path); only offered when `readOnly.mayUpdate`. Answers the new state.
-   */
-  updateFormat: async (reEntry: ReEntry, folder: string): Promise<StateInfo> =>
-    json<StateInfo>(await sendSecret("POST", "/api/vault/update", buildSecretFrame([...reEntryFields(reEntry), folder]))),
 
   /** Keep-alive: counts as activity for the server's idle lock. */
   ping: async (): Promise<void> => {
@@ -455,7 +448,7 @@ export const api = {
 
   /**
    * Copies of the open vault that still open with an earlier master passphrase and key file
-   * (its backups and the copies saved before a format update). Unlocked vault only.
+   * (its backups). Unlocked vault only.
    */
   oldCopies: async (): Promise<string[]> => (await json<{ files: string[] }>(await request("GET", "/api/vault/backups"))).files,
 
@@ -483,15 +476,6 @@ export const api = {
 
   deleteEntry: async (id: string): Promise<void> => {
     await request("DELETE", entryPath(id));
-  },
-
-  /**
-   * The notes the update to format 7 moved into a hidden field (entry.movedNotes), fetched only when
-   * the user asks to see them; like a password, they are never part of the entry list.
-   */
-  movedNotes: async (id: string): Promise<string> => {
-    const res = await request("POST", `${entryPath(id)}/notes`);
-    return res.text();
   },
 
   /**

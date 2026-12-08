@@ -122,7 +122,6 @@ export function entryFromDetails(d: EntryDetails): Entry {
     historyCount: 0,
     created: d.created,
     updated: d.updated,
-    movedNotes: false,
     entryKind: d.kind,
     details: listDetails(d),
   };

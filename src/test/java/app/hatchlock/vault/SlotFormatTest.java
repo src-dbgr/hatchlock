@@ -17,7 +17,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** The encodings of format 6 besides the known-answer vectors: slot params, aad, state, meta, slot policy. */
+/** The encodings of the slots besides the known-answer vectors: slot params, aad, state, meta, slot policy. */
 class SlotFormatTest {
 
     private static byte[] filled(int length, int value) {
@@ -116,15 +116,13 @@ class SlotFormatTest {
         String json = "{\"future\":{\"a\":[1,2.50,\"x\"]},\"migratedFrom\":5,\"migratedAt\":\"2026-12-06T10:00:00Z\","
                 + "\"zzz\":123456789012345678901234567890}";
         VaultState state = VaultState.parse(json.getBytes(StandardCharsets.UTF_8));
-        assertEquals(Optional.of(5), state.migratedFrom());
-        assertEquals(List.of("future", "zzz"), List.copyOf(state.unknownKeys()));
-        VaultState rewritten = VaultState.parse(state.migrated(4, Instant.parse("2027-01-01T00:00:00Z"),
-                new VaultState.Backup("/b/v.db", 4, Instant.parse("2027-01-01T00:00:00Z"))).encode());
+        assertEquals(List.of("future", "zzz"), List.copyOf(state.unknownKeys()), "the reserved keys are known");
+        VaultState rewritten = VaultState.parse(state.withCardNumberHint(false).encode());
         assertEquals(state.get("future"), rewritten.get("future"));
         assertEquals(state.get("zzz"), rewritten.get("zzz"));
-        assertEquals(Optional.of(4), rewritten.migratedFrom());
-        assertEquals(Optional.of(Instant.parse("2027-01-01T00:00:00Z")), rewritten.recoveryCodeRequiredSince());
-        assertEquals(1, rewritten.preUpdateBackups().size());
+        assertEquals(state.get("migratedFrom"), rewritten.get("migratedFrom"), "a reserved key is kept as it is");
+        assertEquals(state.get("migratedAt"), rewritten.get("migratedAt"));
+        assertFalse(rewritten.cardNumberHint());
     }
 
     @Test
@@ -161,16 +159,13 @@ class SlotFormatTest {
         Slot p = slot(SlotKind.PASSKEY);
         Slot d = slot(SlotKind.DEVICE);
         for (List<Slot> allowed : List.of(List.of(m, r), List.of(m, r, p), List.of(r, p), List.of(m, r, d), List.of(r, p, d))) {
-            SlotPolicy.check(allowed, false);
-            SlotPolicy.check(allowed, true);
+            SlotPolicy.check(allowed);
         }
-        SlotPolicy.check(List.of(m), true);
-        SlotPolicy.check(List.of(m, d), true);
-        assertThrows(SlotPolicyException.class, () -> SlotPolicy.check(List.of(m), false));
-        for (List<Slot> refused : List.of(List.<Slot>of(), List.of(r), List.of(r, d), List.of(p), List.of(m, p),
+        for (List<Slot> refused : List.of(List.<Slot>of(), List.of(m), List.of(m, d), List.of(r), List.of(r, d), List.of(p),
+                List.of(m, p),
                 List.of(d), List.of(m, slot(SlotKind.MASTER), r), List.of(m, r, slot(SlotKind.RECOVERY)),
                 List.of(m, r, new Slot(filled(16, 0), 9, new byte[1], new byte[1], new byte[1])))) {
-            assertThrows(SlotPolicyException.class, () -> SlotPolicy.check(refused, true), refused.toString());
+            assertThrows(SlotPolicyException.class, () -> SlotPolicy.check(refused), refused.toString());
         }
         List<Slot> many = new java.util.ArrayList<>(List.of(m, r));
         for (int i = 0; i < 17; i++) {
@@ -178,7 +173,7 @@ class SlotFormatTest {
             id[0] = (byte) i;
             many.add(new Slot(id, 2, new byte[1], new byte[1], new byte[1]));
         }
-        assertThrows(SlotPolicyException.class, () -> SlotPolicy.check(many, false));
+        assertThrows(SlotPolicyException.class, () -> SlotPolicy.check(many));
         assertFalse(many.isEmpty());
     }
 }

@@ -11,7 +11,6 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Path;
 import java.security.SecureRandom;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -21,15 +20,13 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * What format 7 adds to an export and to what the login API shows: the notes that the update moved into a
- * hidden field are shown on request and exported as notes; entries of other kinds and entries without a
- * password never fail the export; every field goes into the export, hidden values included.
+ * What the entries of format 7 add to an export: entries of other kinds and entries without a password never
+ * fail the export; every field goes into the export, hidden values included.
  */
-class ExportAndMovedNotesTest {
+class ExportFieldsTest {
 
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final String MASTER = "a long master passphrase";
-    private static final Instant TIME = Instant.parse("2026-12-06T10:00:00Z");
 
     @TempDir
     Path dir;
@@ -38,14 +35,6 @@ class ExportAndMovedNotesTest {
 
     private Path file() {
         return dir.resolve("vault.db");
-    }
-
-    private SqliteVault unlocked() throws Exception {
-        SqliteVault vault = SqliteVault.open(file(), kdf, RANDOM, true);
-        try (Secret master = Secret.fromPassphrase(MASTER.toCharArray())) {
-            vault.unlockVault(master);
-        }
-        return vault;
     }
 
     private static String csv(VaultService vault) {
@@ -62,49 +51,16 @@ class ExportAndMovedNotesTest {
     }
 
     @Test
-    void notesMovedByTheUpdateAreShownOnRequestAndExportedAsNotes() throws Exception {
-        Format6Vaults.Builder content = new Format6Vaults.Builder(RANDOM);
-        String notes = "first line\n" + "\u0001".repeat(2_600); // too large to leave room: moved
-        UUID moved = content.entry(Format6Vaults.json("router", "", "admin", notes, TokenCodec.encode(content.ownToken()),
-                null, List.of(), TIME, TIME));
-        UUID plain = content.entry(Format6Vaults.json("plain", "", "", "short notes", TokenCodec.encode(content.ownToken()),
-                null, List.of(), TIME, TIME));
-        Format6Vaults.write(file(), kdf, MASTER, content, RANDOM);
-        try (SqliteVault vault = unlocked()) {
-            assertEquals(List.of("router"), vault.formatUpdate().orElseThrow().movedNotes());
-        }
-        try (SqliteVault vault = unlocked()) { // known from the vault itself, not only right after the update
-            Entry entry = vault.entries().stream().filter(e -> e.id().equals(moved)).findFirst().orElseThrow();
-            assertEquals("", entry.draft().notes(), "never in the list");
-            assertTrue(vault.hasMovedNotes(moved));
-            assertFalse(vault.hasMovedNotes(plain));
-            assertEquals(notes, reveal(vault.movedNotes(moved).orElseThrow()));
-            assertTrue(vault.movedNotes(plain).isEmpty());
-
-            String csv = csv(vault);
-            assertTrue(csv.contains("\"router\",\"" + notes + "\",\"hatchlock-token: spm1:"), "exported as notes");
-            assertFalse(csv.contains("Notes: "), "not as a field");
-            assertTrue(csv.contains("\"plain\",\"short notes\","));
-
-            // new notes typed since are kept apart; both are exported
-            vault.update(moved, new EntryDraft("router", "", "admin", "typed later"));
-            assertEquals(notes, reveal(vault.movedNotes(moved).orElseThrow()));
-            assertTrue(csv(vault).contains("\"router\",\"typed later\n\n" + notes + "\","));
-        }
-    }
-
-    @Test
-    void aHiddenFieldNotesOfAVaultThatWasNotUpdatedIsAnOrdinaryField() throws Exception {
+    void aHiddenFieldNotesIsAnOrdinaryField() throws Exception {
         try (SqliteVault vault = new SqliteVault(file(), kdf, RANDOM);
              Secret master = Secret.fromPassphrase(MASTER.toCharArray())) {
             TestVaults.create(vault, master);
             String token = TokenCodec.encode(vault.add(new EntryDraft("own.example", "", "", ""), PasswordPolicy.DEFAULT)
                     .token());
             UUID secret = UUID.randomUUID();
-            UUID id = vault.insertRawEntryForTest(Format7VaultTest.entryJson("login", "Router", token, ",\"ext\":{},\"crit\":[]")
+            vault.insertRawEntryForTest(Format7VaultTest.entryJson("login", "Router", token, ",\"ext\":{},\"crit\":[]")
                     .replace("\"fields\":[]", "\"fields\":[" + hidden("Notes", "", secret, "") + "]").getBytes(UTF_8),
                     Map.of(secret, "a value".getBytes(UTF_8)));
-            assertFalse(vault.hasMovedNotes(id));
             assertTrue(csv(vault).contains("\nNotes: a value\","), csv(vault));
         }
     }

@@ -10,8 +10,8 @@ import java.util.Arrays;
 import static java.nio.charset.StandardCharsets.US_ASCII;
 
 /**
- * The slot keys of format 6 (docs/vault-format-6.md, 4.4). Each opens the wrapped data
- * key of one slot. Every construction is fixed with format 6 and pinned by known-answer vectors
+ * The slot keys (docs/vault-format-7.md, 4.4). Each opens the wrapped data
+ * key of one slot. Every construction is fixed and pinned by known-answer vectors
  * ({@code src/test/resources/vectors/format6-vectors.json}), also those of the kinds this version
  * cannot use yet, so that a later version (or a second implementation) computes exactly these:
  * <pre>
@@ -23,13 +23,11 @@ import static java.nio.charset.StandardCharsets.US_ASCII;
  *                      "seed-perm-pw-mgr/v1/vault/slot/recovery", 64)
  *   SK_D = HKDF-Expand(HKDF-Extract(salt = slot id, IKM = device key), "seed-perm-pw-mgr/v1/vault/slot/device", 64)
  * </pre>
- * HKDF is HKDF-SHA-512 (RFC 5869). {@code SK_M} is exactly the unlock key {@code UK} of format 5,
- * so the migration re-wraps the data key without another Argon2id run. Every method returns a
- * new {@link Secret}; the caller closes it.
+ * HKDF is HKDF-SHA-512 (RFC 5869). Every method returns a new {@link Secret}; the caller closes it.
  */
 final class SlotKeys {
 
-    // new labels of format 6; never change
+    // labels of the slot keys; never change
     static final byte[] PASSKEY_LABEL = "seed-perm-pw-mgr/v1/vault/slot/passkey".getBytes(US_ASCII);
     static final byte[] RECOVERY_LABEL = "seed-perm-pw-mgr/v1/vault/slot/recovery".getBytes(US_ASCII);
     static final byte[] DEVICE_LABEL = "seed-perm-pw-mgr/v1/vault/slot/device".getBytes(US_ASCII);

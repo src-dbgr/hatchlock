@@ -31,8 +31,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
- * The recovery code in the API (docs/API.md): a new vault gets its code before it is created, the
- * mandatory step ({@code RECOVERY_CODE_REQUIRED}), "Forgot your master passphrase?" with the
+ * The recovery code in the API (docs/API.md): a new vault gets its code before it is created,
+ * "Forgot your master passphrase?" with the
  * restricted state {@code RECOVERING}, which refuses every other endpoint, and a new code from the
  * Security dialog with a re-entry. On a real vault (fast test KDF).
  */
@@ -54,7 +54,7 @@ class RecoveryCodeApiTest {
             new String[] {"POST", "/api/entries/import-with-master"}, new String[] {"POST", "/api/entries/stored"},
             new String[] {"POST", "/api/import/csv?mode=preview"}, new String[] {"POST", "/api/import/age?mode=preview"},
             new String[] {"POST", "/api/export/age"}, new String[] {"POST", "/api/export/csv"},
-            new String[] {"PUT", "/api/vault/master"}, new String[] {"POST", "/api/vault/update"},
+            new String[] {"PUT", "/api/vault/master"},
             new String[] {"GET", "/api/vault/backups"}, new String[] {"POST", "/api/vault/backups/trash"},
             new String[] {"POST", "/api/policy"}, new String[] {"POST", "/api/keyfile/new"},
             new String[] {"GET", "/api/vaults"}, new String[] {"POST", "/api/vaults/open"}, new String[] {"POST", "/api/vaults"},
@@ -198,97 +198,6 @@ class RecoveryCodeApiTest {
         assertEquals(400, postEmpty("/api/slots/recovery/new").statusCode(), "a new code needs a re-entry from now on");
     }
 
-    /** Unlocks a vault updated from format 5 by this unlock: it is {M}, the recovery code is due. */
-    private void updatedAndUnlocked() throws Exception {
-        NewerFormats.format5(dir.resolve("vault.db"), new FastTestKdf(), MASTER);
-        start();
-        assertEquals(204, post("/api/unlock", unlockFrame(MASTER)).statusCode());
-    }
-
-    @Test
-    void theMandatoryStepComesBeforeEverythingElse() throws Exception {
-        updatedAndUnlocked();
-        JsonNode state = state();
-        assertEquals("RECOVERY_CODE_REQUIRED", state.get("state").asText());
-        assertFalse(state.get("recoveryCode").get("exists").asBoolean());
-        assertFalse(state.get("recoveryCode").get("requiredSince").isNull());
-        assertEquals(7, state.get("format").asInt());
-        for (String[] endpoint : ENDPOINTS) {
-            String route = endpoint[0] + " " + endpoint[1].split("\\?")[0];
-            if (ALWAYS.contains(route) || route.startsWith("POST /api/slots/recovery")) {
-                continue;
-            }
-            assertReason(call(endpoint[0], endpoint[1]), 423, "RECOVERY_CODE_REQUIRED");
-        }
-        assertEquals("RECOVERY_CODE_REQUIRED", state().get("state").asText(), "nothing changed");
-        assertEquals(200, postEmpty("/api/passphrase").statusCode());
-
-        HttpResponse<String> offer = postEmpty("/api/slots/recovery/new"); // no re-entry: it follows the unlock
-        assertEquals(200, offer.statusCode(), offer.body());
-        assertReason(post("/api/slots/recovery", frame("00000", "00000")), 400, "RECOVERY_CODE_CONFIRMATION");
-        String[] groups = groups(offer);
-        assertEquals(204, post("/api/slots/recovery", frame(groups[0], groups[1])).statusCode());
-        state = state();
-        assertEquals("UNLOCKED", state.get("state").asText());
-        assertEquals(1, state.get("recoveryCode").get("sequence").asInt());
-        assertEquals(200, send("GET", "/api/entries", null, null).statusCode());
-        assertEquals(400, postEmpty("/api/slots/recovery/new").statusCode(), "from now on a new code needs a re-entry");
-    }
-
-    @Test
-    void cancellingTheMandatoryStepKeepsTheVaultLocked() throws Exception {
-        updatedAndUnlocked();
-        HttpResponse<String> offer = postEmpty("/api/slots/recovery/new");
-        assertEquals(204, postEmpty("/api/lock").statusCode());
-        assertEquals("LOCKED", state().get("state").asText());
-        assertEquals(204, post("/api/unlock", unlockFrame(MASTER)).statusCode());
-        assertEquals("RECOVERY_CODE_REQUIRED", state().get("state").asText(), "at every unlock until it has one");
-        String[] groups = groups(offer);
-        assertReason(post("/api/slots/recovery", frame(groups[0], groups[1])), 409, "RECOVERY_CODE_EXPIRED");
-    }
-
-    @Test
-    void aFailedCommitOfTheMandatoryCodeOpensTheVaultReadOnly() throws Exception {
-        assumeTrue(Files.getFileStore(dir).supportsFileAttributeView("posix"));
-        updatedAndUnlocked();
-        HttpResponse<String> offer = postEmpty("/api/slots/recovery/new");
-        Files.setPosixFilePermissions(dir.resolve("vault.db"), PosixFilePermissions.fromString("r--------"));
-        try {
-            String[] groups = groups(offer);
-            HttpResponse<String> failed = post("/api/slots/recovery", frame(groups[0], groups[1]));
-            assertReason(failed, 500, "RECOVERY_CODE_NOT_SAVED");
-            assertTrue(json(failed).get("error").asText().contains("opens nothing"));
-            JsonNode state = state();
-            assertEquals("UNLOCKED", state.get("state").asText(), "never kept locked");
-            assertEquals("RECOVERY_CODE_NOT_SAVED", state.get("readOnly").get("reason").asText());
-            assertEquals(200, send("GET", "/api/entries", null, null).statusCode());
-        } finally {
-            Files.setPosixFilePermissions(dir.resolve("vault.db"), PosixFilePermissions.fromString("rw-------"));
-        }
-    }
-
-    @Test
-    void aReadOnlyVaultWithoutCodeOpensReadOnlyWithoutTheGate() throws Exception {
-        NewerFormats.format5(dir.resolve("vault.db"), new FastTestKdf(), MASTER);
-        start();
-        assertEquals(204, post("/api/unlock", unlockFrame(MASTER)).statusCode()); // updated: {M}
-        assertEquals(204, postEmpty("/api/lock").statusCode());
-        stop();
-        assumeTrue(Files.getFileStore(dir).supportsFileAttributeView("posix"));
-        Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("r-x------"));
-        try {
-            start();
-            assertEquals(204, post("/api/unlock", unlockFrame(MASTER)).statusCode());
-            JsonNode state = state();
-            assertEquals("UNLOCKED", state.get("state").asText());
-            assertEquals("NOT_WRITABLE", state.get("readOnly").get("reason").asText());
-            assertFalse(state.get("slots").get("recovery").asBoolean());
-            assertEquals(200, send("GET", "/api/entries", null, null).statusCode());
-        } finally {
-            Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("rwx------"));
-        }
-    }
-
     @Test
     void forgotTheMasterRecoversInARestrictedStateThatRefusesEverythingElse() throws Exception {
         start();
@@ -407,29 +316,6 @@ class RecoveryCodeApiTest {
         assertEquals(204, post("/api/unlock", unlockFrame(MASTER)).statusCode(), "nothing changed");
         assertEquals(204, postEmpty("/api/lock").statusCode());
         assertEquals(200, post("/api/recover/start", frame(code)).statusCode(), "the old code still works");
-    }
-
-    @Test
-    void theIdleLockAndTheLockOnWakeLockTheMandatoryStep() throws Exception {
-        NewerFormats.format5(dir.resolve("vault.db"), new FastTestKdf(), MASTER);
-        start();
-        for (Runnable lock : List.<Runnable>of(this::idle, this::slept)) {
-            assertEquals(204, post("/api/unlock", unlockFrame(MASTER)).statusCode());
-            HttpResponse<String> offer = postEmpty("/api/slots/recovery/new");
-            assertEquals("RECOVERY_CODE_REQUIRED", state().get("state").asText());
-            lock.run();
-            assertEquals("LOCKED", state().get("state").asText());
-            String[] groups = groups(offer);
-            assertEquals(423, post("/api/slots/recovery", frame(groups[0], groups[1])).statusCode());
-        }
-        // a ping (the user is active in the tab) keeps it open while the code is written down
-        assertEquals(204, post("/api/unlock", unlockFrame(MASTER)).statusCode());
-        long almost = IDLE_SECONDS - 1;
-        nanos.addAndGet(java.util.concurrent.TimeUnit.SECONDS.toNanos(almost)); // the monotonic clock: no jump
-        assertEquals(204, postEmpty("/api/ping").statusCode());
-        nanos.addAndGet(java.util.concurrent.TimeUnit.SECONDS.toNanos(almost));
-        server.lockIfIdle();
-        assertEquals("RECOVERY_CODE_REQUIRED", state().get("state").asText());
     }
 
     @Test

@@ -41,22 +41,6 @@ export function TooNew() {
           </a>
           . Your other vaults are not affected: switch to one, or start a new vault, in the vault menu above.
         </p>
-        {tooNew && tooNew.backups.length > 0 ? (
-          <div>
-            <p className="muted">
-              Copies from before the update, which this version opens with the master passphrase of that time:
-            </p>
-            <ul className="mono small">
-              {tooNew.backups.map((file) => (
-                <li key={file}>{file}</li>
-              ))}
-            </ul>
-            <p className="muted small">
-              To use one, take it in under a new name on the command line:{" "}
-              <span className="mono">hatch vaults restore &lt;file&gt; &lt;name&gt;</span>
-            </p>
-          </div>
-        ) : null}
         <div className="auth-footer">
           <button type="button" className="button button-ghost button-sm" onClick={() => setQuitting(true)}>
             <PowerIcon /> Quit the app

@@ -146,11 +146,6 @@ final class InMemoryVault implements VaultService {
         requireMaster(entry.passphrase());
     }
 
-    @Override
-    public void updateFormat(Secret master, KeyFile keyFile, java.nio.file.Path backupFolder) {
-        throw new IllegalStateException("The vault has the current format already");
-    }
-
     private void requireMaster(Secret master) throws WrongMasterException {
         if (!Arrays.equals(masterBytes, master.bytes())) {
             throw new WrongMasterException();

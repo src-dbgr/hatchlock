@@ -310,12 +310,12 @@ describe("security dialog: polish", () => {
 
 describe("copies that open with an earlier master passphrase", () => {
   const BACKUP = "/home/dev/.hatchlock/backups/vault-20261206T101500Z.db";
-  const PRE_UPDATE = "/media/usb/vault-before-format-6-g7-0a1b2c3d.db";
+  const OLDER = "/home/dev/.hatchlock/backups/vault-20261130T080000Z.db";
   const HEADING = "Copies that open with an earlier master passphrase";
 
   it("are listed in the security dialog, all ticked, and the ticked ones are moved to the trash", async () => {
     const mock = installMock();
-    mock.server.dir.current.setOldCopies([BACKUP, PRE_UPDATE]);
+    mock.server.dir.current.setOldCopies([BACKUP, OLDER]);
     const { user, dialog } = await openSecurity();
     const section = (await within(dialog).findByRole("heading", { name: HEADING })).closest("section")!;
     expect(
@@ -325,16 +325,16 @@ describe("copies that open with an earlier master passphrase", () => {
     ).toBeTruthy();
     expect(within(section).queryByText(/may have leaked/)).toBeNull();
     const backup = within(section).getByRole("checkbox", { name: BACKUP }) as HTMLInputElement;
-    const preUpdate = within(section).getByRole("checkbox", { name: PRE_UPDATE }) as HTMLInputElement;
-    expect([backup.checked, preUpdate.checked]).toEqual([true, true]);
+    const older = within(section).getByRole("checkbox", { name: OLDER }) as HTMLInputElement;
+    expect([backup.checked, older.checked]).toEqual([true, true]);
 
-    await user.click(preUpdate);
+    await user.click(older);
     await user.click(within(section).getByRole("button", { name: /Move to trash/ }));
     await waitFor(() => expect(toasts()).toContain("Moved 1 copy to the trash folder."));
     const [call] = mock.callsTo("POST", "/api/vault/backups/trash");
     expect(JSON.parse(text(call!.body))).toEqual({ files: [BACKUP] });
     await waitFor(() => expect(within(dialog).queryByRole("checkbox", { name: BACKUP })).toBeNull());
-    expect(within(dialog).getByRole("checkbox", { name: PRE_UPDATE })).toBeTruthy();
+    expect(within(dialog).getByRole("checkbox", { name: OLDER })).toBeTruthy();
   });
 
   it("shows nothing when there are none", async () => {

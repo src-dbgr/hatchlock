@@ -53,14 +53,11 @@ class TooNewCliTest {
     }
 
     @Test
-    void namesTheBackupsANewerVersionMadeBeforeTheUpdate() throws Exception {
+    void theMessageSaysWhatToInstall() throws Exception {
         Path file = NewerFormats.copy(9, dir.resolve("vault.db"));
-        Path backup = NewerFormats.copy(8, dir.resolve("backups").resolve("vault-before-format-9-g3-0a1b2c3d.db"));
         ScriptedTerminal terminal = new ScriptedTerminal();
         assertEquals(VaultCli.TOO_NEW, run(file, terminal, "list"));
         String message = terminal.errors.getFirst();
         assertTrue(message.contains("Install the latest Hatchlock"), message);
-        assertTrue(message.contains(backup.toString()), message);
-        assertTrue(message.contains("hatch vaults restore"), message);
     }
 }

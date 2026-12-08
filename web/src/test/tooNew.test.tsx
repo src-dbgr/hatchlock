@@ -6,11 +6,11 @@ import { installMock, renderApp } from "./harness";
 
 describe("a vault written by a newer version (TOO_NEW)", () => {
   it("shows which version opens it and that nothing was changed, without an unlock form", async () => {
-    const mock = installMock({ tooNewFormat: 6 });
+    const mock = installMock({ tooNewFormat: 8, tooNewVersion: "3.0" });
     renderApp();
-    await screen.findByRole("heading", { name: /vault needs Hatchlock 2.0 or newer/ });
+    await screen.findByRole("heading", { name: /vault needs Hatchlock 3.0 or newer/ });
     expect(document.body.textContent).toContain("Nothing was changed.");
-    expect(document.body.textContent).toContain("vault format 6");
+    expect(document.body.textContent).toContain("vault format 8");
     expect(screen.queryByLabelText("Master passphrase")).toBeNull();
     expect(screen.getByRole("link", { name: /latest release/ }).getAttribute("href")).toBe(
       "https://github.com/src-dbgr/hatchlock/releases/latest",
@@ -26,10 +26,10 @@ describe("a vault written by a newer version (TOO_NEW)", () => {
   });
 
   it("can switch to another vault", async () => {
-    installMock({ tooNewFormat: 6 });
+    installMock({ tooNewFormat: 8 });
     const user = userEvent.setup();
     renderApp();
-    await screen.findByRole("heading", { name: /needs Hatchlock/ });
+    await screen.findByRole("heading", { name: /needs a newer Hatchlock/ });
     await user.click(screen.getByRole("button", { name: /Switch vault/ }));
     await user.click(await screen.findByRole("menuitemradio", { name: "work" }));
     await screen.findByRole("heading", { name: /Unlock/ });

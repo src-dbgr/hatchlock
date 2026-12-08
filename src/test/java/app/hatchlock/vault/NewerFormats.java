@@ -8,12 +8,11 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
-import java.util.List;
 
 /**
  * The stand-ins for vaults of a newer format in {@code src/test/resources/fixtures/newer}
- * (see the README there): {@code PRAGMA user_version} 6 and 7 with the planned table layout
- * of format 6.
+ * (see the README there): {@code PRAGMA user_version} 8 and 9 with the table layout of format 6;
+ * and files of an older format, which this version refuses.
  */
 public final class NewerFormats {
 
@@ -51,28 +50,19 @@ public final class NewerFormats {
     }
 
     /**
-     * Writes a format 5 vault (as versions 1.0 to 1.5 did) with one generated entry
-     * {@code github.com} and one stored entry {@code shop.example} ("stored password"), for the
-     * update tests of other packages.
+     * Writes a SQLite file with {@code PRAGMA user_version} {@code format} and one table, as a stand-in for a
+     * vault of an older format (this version reads nothing of it but the header).
      */
-    public static void format5(Path file, app.hatchlock.crypto.KeyDerivationFunction kdf, String master) {
+    public static Path older(int format, Path file) {
         try {
             Files.createDirectories(file.toAbsolutePath().getParent());
-            byte[] salt = new byte[32];
-            new java.security.SecureRandom().nextBytes(salt);
-            byte[] seed = new byte[app.hatchlock.token.Token.SEED_LENGTH];
-            new java.security.SecureRandom().nextBytes(seed);
-            app.hatchlock.token.Token own = new app.hatchlock.token.Token(app.hatchlock.crypto.KdfParameters.DEFAULT, salt, seed,
-                    app.hatchlock.password.PasswordPolicy.DEFAULT);
-            List<Version4Vaults.V4Entry> entries = List.of(
-                    Version4Vaults.V4Entry.generated(new EntryDraft("github.com", "", "octo", ""), own, List.of()),
-                    Version4Vaults.V4Entry.stored(new EntryDraft("shop.example", "", "", ""), "stored password", List.of()));
-            try (app.hatchlock.crypto.Secret secret = app.hatchlock.crypto.Secret.fromPassphrase(master.toCharArray());
-                 app.hatchlock.crypto.Secret dk = Version4Vaults.writeFormat5(file, kdf, secret, null, salt,
-                         app.hatchlock.crypto.KdfParameters.DEFAULT, entries, new java.security.SecureRandom())) {
-                java.util.Objects.requireNonNull(dk);
+            try (java.sql.Connection connection = java.sql.DriverManager.getConnection("jdbc:sqlite:" + file);
+                 java.sql.Statement statement = connection.createStatement()) {
+                statement.executeUpdate("CREATE TABLE vault (id INTEGER PRIMARY KEY)");
+                statement.executeUpdate("PRAGMA user_version = " + format);
             }
-        } catch (Exception e) {
+            return file;
+        } catch (IOException | java.sql.SQLException e) {
             throw new IllegalStateException(e);
         }
     }

@@ -187,7 +187,7 @@ file `<name>.db` in `~/.hatchlock/`; the first one is called `vault`.
   the folder. It copies the file, checks the copy and never overwrites a vault;
   the file itself stays as it is. The copy opens with the master passphrase
   (and key file) the vault had when the file was made. Without a name, a backup
-  (`vault-20261206T101500Z.db`) or a copy saved before an update is restored as
+  (`vault-20261206T101500Z.db`) is restored as
   `vault`, or you are asked for a name if that exists.
 - **Sync conflict copies:** if the vault folder is synced (Dropbox, iCloud
   Drive, OneDrive, Syncthing) and the vault changed on two computers at the

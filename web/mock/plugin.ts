@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Plugin } from "vite";
 import { HttpError, type ReadOnlyReason } from "./vault.ts";
 
-const READ_ONLY_REASONS: readonly ReadOnlyReason[] = ["NOT_INTERACTIVE", "BACKUP_COPY", "NOT_WRITABLE", "UPDATE_FAILED", "NEWER_SLOT"];
+const READ_ONLY_REASONS: readonly ReadOnlyReason[] = ["BACKUP_COPY", "NOT_WRITABLE", "NEWER_SLOT"];
 import { error, isApiPath, MockServer, type MockResponse } from "./server.ts";
 
 /**
@@ -16,8 +16,7 @@ import { error, isApiPath, MockServer, type MockResponse } from "./server.ts";
  *   MOCK_IDLE   idleLockSeconds (default 300)
  *   MOCK_KEYFILE  required | preloaded – "vault" is protected with DEV_KEY_FILE
  *               (preloaded = as if started with --keyfile); implies MOCK_STATE=locked if unset
- *   MOCK_READONLY  NOT_INTERACTIVE | BACKUP_COPY | NOT_WRITABLE | UPDATE_FAILED | NEWER_SLOT –
- *               "vault" is open read-only for this reason (UPDATE_FAILED offers POST /api/vault/update)
+ *   MOCK_READONLY  BACKUP_COPY | NOT_WRITABLE | NEWER_SLOT – "vault" is open read-only for this reason
  * Further vaults: "work" (locked, key file DEV_KEY_FILE), "busy" (always VAULT_IN_USE),
  *   "unfinished" (rename/delete answer 409 UNFINISHED_TRANSACTION).
  * Token import: tokens this vault never made answer 400 MASTER_REQUIRED ("other salt").

@@ -30,7 +30,7 @@ The tests include:
   (HMAC),
 - known answers recomputed independently in Python,
 - a chi-square test for uniformity,
-- migration from older vault formats,
+- the vault format: a fixture, and files of older and newer formats left untouched,
 - tampering and rollback attacks on the vault,
 - the web server's security rules,
 - the CSV parsers,
@@ -47,8 +47,7 @@ src/main/java/app/hatchlock/
 ├── importer/    CSV import (Bitwarden, 1Password, Apple, Proton Pass, Chrome, Firefox) and export
 ├── age/         age v1 file format (passphrase/scrypt only) for encrypted exports
 ├── web/         local HTTP server: request guard, API, static files
-├── cli/         hatch commands and token mode
-└── legacy/      read-only support for the very first token format
+└── cli/         hatch commands and token mode
 web/             React + TypeScript frontend (Vite)
 packaging/       native installers (jpackage) and app icons
 docs/API.md      HTTP API between frontend and backend
@@ -96,8 +95,8 @@ and `ci(deps)` (workflow actions).
 
 No vaults (`*.db`), key files, exported CSV files, passwords, tokens or `.env` files in the
 repository; tests create their own throwaway vaults with test passphrases. The one
-exception is `src/test/resources/fixtures/`: vaults and key files made for the update tests
-with published test passphrases (its README says how), which `.gitignore` lets through. If something sensitive was pushed, tell the maintainer privately (see
+exception is `src/test/resources/fixtures/`: vaults made for the format tests with published
+test passphrases (its README says how), which `.gitignore` lets through. If something sensitive was pushed, tell the maintainer privately (see
 SECURITY.md) instead of only deleting it in a new commit: it stays in the history.
 
 By taking part you agree to the [Code of Conduct](CODE_OF_CONDUCT.md).

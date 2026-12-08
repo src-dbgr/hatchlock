@@ -3,7 +3,6 @@ package app.hatchlock.cli;
 import app.hatchlock.FastTestKdf;
 import app.hatchlock.PasswordManager;
 import app.hatchlock.crypto.KdfParameters;
-import app.hatchlock.legacy.LegacyTokenReader;
 import app.hatchlock.password.CharacterClass;
 import org.junit.jupiter.api.Test;
 
@@ -24,7 +23,7 @@ class TokenToolTest {
 
     private ScriptedTerminal run(String... input) {
         ScriptedTerminal terminal = new ScriptedTerminal(input);
-        new TokenTool(terminal, manager, new LegacyTokenReader(), KdfParameters.MINIMUM).run();
+        new TokenTool(terminal, manager, KdfParameters.MINIMUM).run();
         return terminal;
     }
 
@@ -82,21 +81,6 @@ class TokenToolTest {
     }
 
     @Test
-    void retrievesLegacyTokens() {
-        Object[] known = app.hatchlock.legacy.LegacyTokenReaderTest.knownTokens().findFirst().orElseThrow().get();
-        ScriptedTerminal terminal = run("3", (String) known[3], "", (String) known[0], known[1].toString());
-        assertTrue(terminal.errors.isEmpty(), terminal.errors.toString());
-        assertEquals(known[2], terminal.secrets.get(0));
-    }
-
-    @Test
-    void legacyPinMustBeANumber() {
-        Object[] known = app.hatchlock.legacy.LegacyTokenReaderTest.knownTokens().findFirst().orElseThrow().get();
-        ScriptedTerminal terminal = run("3", (String) known[3], "", (String) known[0], "abc");
-        assertEquals("The legacy PIN must be a whole number.", terminal.errors.get(0));
-    }
-
-    @Test
     void expensiveTokensNeedConfirmation() {
         // 512 MiB x 5 passes = 1.25 times the default work, fits into the test heap (-Xmx1g)
         String expensive = tokenWith(new KdfParameters(512 * 1024, 5, 4));
@@ -130,13 +114,6 @@ class TokenToolTest {
         }
         ScriptedTerminal terminal = run("1", "", "", "", "", "🔑".repeat(6), "🔑".repeat(6));
         assertTrue(terminal.errors.get(0).contains("at least 12 characters"));
-    }
-
-    @Test
-    void parsesPinWithoutString() {
-        assertEquals(12345L, TokenTool.parsePin(" 12345 ".toCharArray()));
-        assertEquals(-7L, TokenTool.parsePin("-7".toCharArray()));
-        assertThrows(NumberFormatException.class, () -> TokenTool.parsePin("12a".toCharArray()));
     }
 
     @Test
