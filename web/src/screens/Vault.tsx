@@ -12,6 +12,7 @@ import { FieldsDialog } from "../components/FieldsDialog";
 import { EditContentDialog } from "../components/KindEntryForms";
 import { withDetails } from "../lib/entryModel";
 import { RenameTagDialog } from "../components/RenameTagDialog";
+import { HealthDialog } from "../components/HealthDialog";
 import type { TagRename } from "../api/types";
 import { ClockIcon, EditIcon, ImportIcon, KeyIcon, LockIcon, PlusIcon, PowerIcon, SearchIcon, ShieldIcon, StarIcon, TagIcon, TrashIcon } from "../components/Icons";
 import { TrashView } from "../components/TrashView";
@@ -36,6 +37,7 @@ type DialogState =
   | { kind: "security" }
   | { kind: "updateFormat" }
   | { kind: "renameTag"; tag: string; count: number }
+  | { kind: "health" }
   | { kind: EntryAction; entry: Entry }
   | null;
 
@@ -132,6 +134,17 @@ export function Vault({ notice = null }: { notice?: ReactNode }) {
       handleError(err);
       if (isReadOnlyRefusal(err)) void refreshInfo();
     }
+  };
+
+  /** From the password report: the entry, opened and in view (the search and the filter cleared). */
+  const showEntry = (id: string) => {
+    setDialog(null);
+    setQuery("");
+    setFilter({ kind: "all" });
+    setExpandedId(id);
+    if (!(entries ?? []).some((e) => e.id === id)) reloadEntries(); // added elsewhere (the command line) meanwhile
+    window.clearTimeout(scrollTimer.current);
+    scrollTimer.current = window.setTimeout(() => document.getElementById(`entry-${id}`)?.scrollIntoView?.({ block: "nearest", behavior: "smooth" }), 50);
   };
 
   /** Many entries changed at once: the list is loaded again, and the filter follows the new name. */
@@ -274,6 +287,11 @@ export function Vault({ notice = null }: { notice?: ReactNode }) {
                   {info.format >= 7 ? (
                     <button ref={trashButtonRef} type="button" className="button button-ghost trash-button" title="Trash" onClick={() => setShowTrash(true)}>
                       <TrashIcon /> <span className="trash-label">Trash</span>
+                    </button>
+                  ) : null}
+                  {total > 0 ? (
+                    <button type="button" className="button button-ghost" onClick={() => setDialog({ kind: "health" })}>
+                      <ShieldIcon /> <span>Check passwords</span>
                     </button>
                   ) : null}
                   <MenuButton
@@ -456,6 +474,7 @@ export function Vault({ notice = null }: { notice?: ReactNode }) {
         ) : null}
         {dialog?.kind === "security" ? <SecurityDialog onClose={closeDialog} /> : null}
         {dialog?.kind === "updateFormat" ? <UpdateFormatDialog onClose={closeDialog} /> : null}
+        {dialog?.kind === "health" ? <HealthDialog onClose={closeDialog} onShow={showEntry} /> : null}
         {dialog?.kind === "renameTag" ? <RenameTagDialog tag={dialog.tag} count={dialog.count} onClose={closeDialog} onRenamed={tagRenamed} /> : null}
         {dialog?.kind === "quit" ? (
           <ConfirmDialog title="Quit the app?" confirmLabel="Quit" onClose={closeDialog} onConfirm={quit}>

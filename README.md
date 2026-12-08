@@ -441,6 +441,7 @@ hatch tag add github --tag work,code         # tags (hatch tags lists them; hatc
 hatch favorite github on                    # favourites come first in hatch list
 hatch expires Visa 2029-03                  # an expiry date; hatch list --expiring: expired or within 30 days
 hatch list --tag work                       # only entries with a tag (also --favorites)
+hatch health                                # weak passwords and passwords several entries share
 hatch get github                            # show the password (masked; --show for plain text)
 hatch get github --copy                     # copy it; the clipboard is cleared after 20 s
 hatch notes github                          # the notes, also those the update to format 7 moved

@@ -203,6 +203,26 @@ export interface EntryField {
 
 /** An entry with its kind and fields (GET /api/entries/{id}); never a password, hidden value or TOTP key. */
 /** The result of renaming a tag: the new name as written, the entries changed, the titles of those skipped. */
+/** An entry with a weak or reused password (GET /api/health); never the password itself. */
+export interface HealthIssue {
+  id: string;
+  title: string;
+  username: string;
+  generated: boolean;
+  /** Exact for a generated password, estimated otherwise. */
+  bits: number;
+  weak: boolean;
+  /** 0: no other entry has this password; otherwise the same number for every entry that shares it. */
+  reuseGroup: number;
+  reuseCount: number;
+}
+
+export interface PasswordHealth {
+  checked: number;
+  issues: HealthIssue[];
+  skipped: string[];
+}
+
 export interface TagRename {
   tag: string;
   changed: number;

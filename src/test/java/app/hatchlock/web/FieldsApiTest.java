@@ -302,6 +302,24 @@ class FieldsApiTest {
     }
 
     @Test
+    void thePasswordReportNamesEntriesNeverPasswords() throws Exception {
+        vaults.addStored(new app.hatchlock.vault.EntryDraft("Shop", "", "ann", ""), "Summer2024!".toCharArray());
+        vaults.addStored(new app.hatchlock.vault.EntryDraft("Forum", "", "", ""), "t7#Kq9!zR2@mW4$xLp".toCharArray());
+        vaults.addStored(new app.hatchlock.vault.EntryDraft("News", "", "", ""), "t7#Kq9!zR2@mW4$xLp".toCharArray());
+        HttpResponse<String> response = get("/api/health");
+        assertEquals(200, response.statusCode(), response.body());
+        JsonNode health = read(response);
+        assertEquals(3, health.get("checked").asInt());
+        JsonNode first = health.get("issues").get(0);
+        assertEquals("Shop", first.get("title").asText());
+        assertTrue(first.get("weak").asBoolean());
+        assertEquals(0, first.get("reuseGroup").asInt());
+        assertEquals(1, health.get("issues").get(1).get("reuseGroup").asInt());
+        assertEquals(2, health.get("issues").get(2).get("reuseCount").asInt());
+        assertFalse(response.body().contains("Summer") || response.body().contains("t7#Kq9"), response.body());
+    }
+
+    @Test
     void aTagIsRenamedOnEveryEntry() throws Exception {
         String id = createCard().get("id").asText();
         HttpResponse<String> renamed = json("POST", "/api/tags/rename", "{\"from\":\"BANK\",\"to\":\" finance \"}");

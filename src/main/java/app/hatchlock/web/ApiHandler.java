@@ -51,6 +51,7 @@ import app.hatchlock.vault.SlotSummary;
 import app.hatchlock.vault.NoKeyFileException;
 import app.hatchlock.vault.SameMasterException;
 import app.hatchlock.vault.SwitchableVault;
+import app.hatchlock.vault.PasswordHealth;
 import app.hatchlock.vault.TagRename;
 import app.hatchlock.vault.UnfinishedTransactionException;
 import app.hatchlock.vault.VaultCorruptedException;
@@ -385,6 +386,20 @@ final class ApiHandler implements HttpHandler {
     record TagRenameDto(String tag, int changed, List<String> skipped) {
     }
 
+    record HealthIssueDto(String id, String title, String username, boolean generated, int bits, boolean weak,
+                          int reuseGroup, int reuseCount) {
+    }
+
+    record HealthDto(int checked, List<HealthIssueDto> issues, List<String> skipped) {
+
+        static HealthDto of(PasswordHealth health) {
+            return new HealthDto(health.checked(), health.issues().stream()
+                    .map(i -> new HealthIssueDto(i.id().toString(), i.title(), i.username(), i.generated(), i.bits(),
+                            i.weak(), i.reuseGroup(), i.reuseCount()))
+                    .toList(), health.skipped());
+        }
+    }
+
     record TrashedDto(String trashedTo) {
     }
 
@@ -611,6 +626,10 @@ final class ApiHandler implements HttpHandler {
             }
             case "PUT /api/settings/card-number-hint" -> setCardNumberHint(exchange);
             case "POST /api/tags/rename" -> renameTag(exchange);
+            case "GET /api/health" -> {
+                requireUnlocked();
+                Http.sendJson(exchange, 200, HealthDto.of(vault.passwordHealth()));
+            }
             case "POST /api/entries" -> createEntry(exchange);
             case "POST /api/entries/import" -> importEntry(exchange);
             case "POST /api/entries/import-with-master" -> importEntryWithMaster(exchange);

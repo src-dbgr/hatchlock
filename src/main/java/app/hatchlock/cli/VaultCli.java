@@ -47,6 +47,7 @@ import app.hatchlock.vault.WrongRecoveryCodeException;
 import app.hatchlock.vault.VaultCorruptedException;
 import app.hatchlock.vault.VaultReadOnlyException;
 import app.hatchlock.vault.VaultDirectory;
+import app.hatchlock.vault.PasswordHealth;
 import app.hatchlock.vault.TagRename;
 import app.hatchlock.vault.VaultService;
 import app.hatchlock.vault.VaultStorageException;
@@ -282,6 +283,7 @@ public final class VaultCli {
                 case "recovery-code" -> recoveryCode(args);
                 case "list" -> list(args);
                 case "tags" -> tags();
+                case "health" -> health();
                 case "tag" -> tag(args);
                 case "favorite" -> favorite(args);
                 case "expires" -> expires(args);
@@ -833,6 +835,50 @@ public final class VaultCli {
         }
         counts.forEach((key, count) -> terminal.info(String.format(Locale.ROOT, "%5d  %s", count,
                 Printable.of(names.get(key)))));
+    }
+
+    /** {@code hatch health}: weak and reused passwords, computed in memory; nothing is written. */
+    private void health() throws WrongMasterException, WrongKeyFileException {
+        unlock();
+        PasswordHealth health = vault.passwordHealth();
+        List<PasswordHealth.Issue> weak = health.issues().stream().filter(PasswordHealth.Issue::weak).toList();
+        Map<Integer, List<PasswordHealth.Issue>> reused = new TreeMap<>();
+        for (PasswordHealth.Issue issue : health.issues()) {
+            if (issue.reuseGroup() > 0) {
+                reused.computeIfAbsent(issue.reuseGroup(), g -> new ArrayList<>()).add(issue);
+            }
+        }
+        terminal.info("Checked " + health.checked() + (health.checked() == 1 ? " password." : " passwords."));
+        if (weak.isEmpty() && reused.isEmpty()) {
+            terminal.info("No weak or reused password found.");
+        }
+        if (!weak.isEmpty()) {
+            terminal.info("");
+            terminal.info("Weak (" + weak.size() + "), estimated strength in bits:");
+            for (PasswordHealth.Issue issue : weak) {
+                terminal.info(String.format(Locale.ROOT, "%5d  %s", issue.bits(), describe(issue)));
+            }
+        }
+        if (!reused.isEmpty()) {
+            terminal.info("");
+            terminal.info("Reused (" + reused.size() + (reused.size() == 1 ? " password" : " passwords")
+                    + " shared by several entries):");
+            for (List<PasswordHealth.Issue> group : reused.values()) {
+                terminal.info("  " + String.join(", ", group.stream().map(VaultCli::describe).toList()));
+            }
+        }
+        if (!weak.isEmpty() || !reused.isEmpty()) {
+            terminal.info("");
+            terminal.info("Change them on the website first, then here: hatch rotate <search> (or hatch set-password).");
+        }
+        if (!health.skipped().isEmpty()) {
+            terminal.note("Not checked, the password could not be opened: "
+                    + String.join(", ", health.skipped().stream().map(Printable::of).toList()));
+        }
+    }
+
+    private static String describe(PasswordHealth.Issue issue) {
+        return Printable.of(issue.title()) + (issue.username().isEmpty() ? "" : " (" + Printable.of(issue.username()) + ")");
     }
 
     /** {@code hatch tag add|rm <search> --tag <tags>} and {@code hatch tag rename <old> <new>}. */
