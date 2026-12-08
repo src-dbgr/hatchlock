@@ -2,7 +2,10 @@ package app.hatchlock.importer;
 
 import app.hatchlock.vault.DuplicateMode;
 import app.hatchlock.vault.Entry;
+import app.hatchlock.token.Token;
+import app.hatchlock.vault.EntryContent;
 import app.hatchlock.vault.EntryDraft;
+import app.hatchlock.vault.FieldDraft;
 import app.hatchlock.vault.ImportDuplicates;
 import app.hatchlock.vault.ImportItem;
 import app.hatchlock.vault.ImportOutcome;
@@ -121,9 +124,14 @@ public final class ImportPlan implements ImportPreview {
         List<ImportItem> items = new ArrayList<>(count());
         try {
             for (ImportedLogin login : result.logins()) {
+                char[] password = Arrays.copyOf(login.password(), login.password().length);
+                if (login.totp() != null) {
+                    items.add(item(login.site(), login.url(), login.username(), login.notes(), password, login.token(),
+                            Arrays.copyOf(login.totp(), login.totp().length), login.line()));
+                    continue;
+                }
                 EntryDraft draft = new EntryDraft(login.site(), login.url(), login.username(), login.notes());
-                items.add(new ImportItem(draft, Arrays.copyOf(login.password(), login.password().length), login.line(),
-                        login.token()));
+                items.add(new ImportItem(draft, password, login.line(), login.token()));
             }
             ImportOutcome outcome = items.isEmpty() ? new ImportOutcome(List.of(), 0) : vault.importAll(items, mode);
             int generated = (int) outcome.imported().stream().filter(entry -> entry.kind() == Entry.Kind.GENERATED).count();
@@ -131,6 +139,17 @@ public final class ImportPlan implements ImportPreview {
         } finally {
             items.forEach(ImportItem::close);
         }
+    }
+
+    /**
+     * A login with a one-time code as a full import item: the login and one TOTP field. Takes
+     * ownership of {@code password} and {@code totp}.
+     */
+    static ImportItem item(String site, String url, String username, String notes, char[] password, Token token,
+                           char[] totp, int line) {
+        EntryContent content = new EntryContent(EntryContent.LOGIN, site, username, url.isEmpty() ? List.of() : List.of(url),
+                notes, List.of(), false, null);
+        return ImportItem.entry(content, password, token, List.of(), List.of(FieldDraft.totp(BitwardenJson.TOTP_LABEL, "", totp)), line);
     }
 
     /** Wipes every password of the parsed file. */

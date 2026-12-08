@@ -1,10 +1,15 @@
 package app.hatchlock.importer;
 
+import app.hatchlock.crypto.Secret;
+import app.hatchlock.crypto.Utf8;
+import app.hatchlock.otp.InvalidOtpException;
+import app.hatchlock.otp.OtpUri;
 import app.hatchlock.token.InvalidTokenException;
 import app.hatchlock.token.Token;
 import app.hatchlock.token.TokenCodec;
 import app.hatchlock.vault.EntryDraft;
 import app.hatchlock.vault.Hosts;
+import app.hatchlock.vault.ImportItem;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -96,17 +101,61 @@ final class LoginMapper {
         if (site.isEmpty()) {
             site = NO_NAME;
         }
-        if (columns.totp() >= 0 && !isBlank(row.field(columns.totp()))) {
-            warnings.add("Line " + line + ": one-time password secret not imported");
-        }
+        char[] totp = columns.totp() >= 0 && !isBlank(row.field(columns.totp())) ? totp(row.field(columns.totp()), line)
+                : null;
         Fields fields = new Fields(line,
                 limit(site, EntryDraft.MAX_SITE_LENGTH, "site", line),
                 limit(url, EntryDraft.MAX_URL_LENGTH, "URL", line),
                 limit(username, EntryDraft.MAX_USERNAME_LENGTH, "username", line),
                 limit(notes, EntryDraft.MAX_NOTES_LENGTH, "notes", line));
         fields.fitIntoBudget();
+        Token token = token(row, line);
+        if (totp != null && !fits(fields, password, token, totp)) {
+            Arrays.fill(totp, '\0');
+            totp = null;
+            warnings.add("Line " + line + ": one-time code not imported, the entry would be too large");
+        }
         return Optional.of(new ImportedLogin(line, fields.site, fields.url, fields.username, fields.notes,
-                Arrays.copyOf(password, password.length), token(row, line)));
+                Arrays.copyOf(password, password.length), token, totp));
+    }
+
+    /**
+     * The one-time code of a row as the vault keeps it (an {@code otpauth://totp/} URI, also made
+     * from a bare base32 key), or null with a warning if it is refused. Never becomes a String.
+     */
+    private char[] totp(char[] value, int line) {
+        byte[] utf8 = Secret.encodeUtf8(value);
+        byte[] uri = null;
+        try {
+            uri = OtpUri.normalise(utf8);
+            return Utf8.decode(uri);
+        } catch (InvalidOtpException e) {
+            warnings.add("Line " + line + ": one-time code not imported: " + lower(e.getMessage()));
+            return null;
+        } catch (Utf8.InvalidUtf8Exception e) {
+            warnings.add("Line " + line + ": one-time code not imported");
+            return null;
+        } finally {
+            Arrays.fill(utf8, (byte) 0);
+            if (uri != null) {
+                Arrays.fill(uri, (byte) 0);
+            }
+        }
+    }
+
+    /** Whether the login with its one-time code fits an entry of the vault (the byte limit of format 7). */
+    private static boolean fits(Fields fields, char[] password, Token token, char[] totp) {
+        try (ImportItem item = ImportPlan.item(fields.site, fields.url, fields.username, fields.notes,
+                Arrays.copyOf(password, password.length), token, Arrays.copyOf(totp, totp.length), 0)) {
+            item.check();
+            return true;
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    private static String lower(String message) {
+        return message.isEmpty() ? message : Character.toLowerCase(message.charAt(0)) + message.substring(1);
     }
 
     /**
@@ -141,7 +190,7 @@ final class LoginMapper {
         return false;
     }
 
-    /** Metadata only (never the password or the one-time secret column): trimmed String, "" for an absent column. */
+    /** Metadata only (never the password or the one-time code column): trimmed String, "" for an absent column. */
     private static String text(CsvRow row, int column) {
         return column < 0 ? "" : new String(row.field(column)).strip();
     }

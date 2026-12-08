@@ -1411,8 +1411,11 @@ practice this restores generated entries in the *same* vault (after deleting
 entries, or from an older export); another vault has another random `DK`
 (9.1), so there they become saved passwords. All of it happens in the one
 transaction of `importAll` (9.6). The CSV import makes logins only: rows of another type and rows
-without a password are skipped with a warning, custom fields other than the token are not read,
-one-time code secrets are reported and not imported. No import ever takes `ext` or `crit`
+without a password are skipped with a warning, custom fields other than the token are not read.
+A one-time code column (`OTPAuth`, `totp`, `login_totp`) becomes a TOTP field of the login, normalised
+as a typed code is (11.1 of the format: an `otpauth://totp/` URI, or a bare base32 key); a code
+that is refused (HOTP, a key too short) or would make the entry too large is left out with a warning
+that never names the value, and the login is imported without it. No import ever takes `ext` or `crit`
 from a file, and every import gives new ids. The complete export brings back every entry with its
 fields; attachments come back only from a vault backup (9.4), so an export is still no substitute
 for one.

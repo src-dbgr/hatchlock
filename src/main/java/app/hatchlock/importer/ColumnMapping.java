@@ -9,7 +9,8 @@ package app.hatchlock.importer;
  * @param username     account name
  * @param password     password (required)
  * @param notes        free text
- * @param totp         one-time password secret; never imported, only reported
+ * @param totp         one-time code (an {@code otpauth://totp/} URI or a bare base32 key): imported as
+ *                     a TOTP field of the entry
  * @param type         item type (Bitwarden); rows whose type is not {@code login} are skipped
  * @param archived     archived flag (1Password); archived items are skipped
  * @param multipleUrls whether the URL column may hold several comma-separated URLs (Bitwarden)

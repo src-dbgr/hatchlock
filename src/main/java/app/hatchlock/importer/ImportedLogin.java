@@ -17,12 +17,19 @@ import java.util.Objects;
  * @param notes    "" if absent
  * @param password never empty; callers must not keep a reference after {@link #close()}
  * @param token    the token of a generated entry in a Hatchlock export, null otherwise
+ * @param totp     the one-time code as a normalised {@code otpauth://totp/} URI, null if none; owned
+ *                 like the password and wiped by {@link #close()}
  */
 public record ImportedLogin(int line, String site, String url, String username, String notes, char[] password,
-                            Token token) implements AutoCloseable {
+                            Token token, char[] totp) implements AutoCloseable {
 
     public ImportedLogin(int line, String site, String url, String username, String notes, char[] password) {
-        this(line, site, url, username, notes, password, null);
+        this(line, site, url, username, notes, password, null, null);
+    }
+
+    public ImportedLogin(int line, String site, String url, String username, String notes, char[] password,
+                         Token token) {
+        this(line, site, url, username, notes, password, token, null);
     }
 
     public ImportedLogin {
@@ -36,11 +43,14 @@ public record ImportedLogin(int line, String site, String url, String username, 
     @Override
     public void close() {
         Arrays.fill(password, '\0');
+        if (totp != null) {
+            Arrays.fill(totp, '\0');
+        }
     }
 
     /** Never prints the password. */
     @Override
     public String toString() {
-        return "ImportedLogin[line=" + line + ", site=" + site + ", url=" + url + ", username=" + username + ", password=***]";
+        return "ImportedLogin[line=" + line + ", site=" + site + ", url=" + url + ", username=" + username + ", password=***" + (totp == null ? "" : ", totp=***") + "]";
     }
 }

@@ -8,7 +8,9 @@ import app.hatchlock.password.Password;
 import app.hatchlock.password.PasswordPolicy;
 import app.hatchlock.vault.DuplicateMode;
 import app.hatchlock.vault.Entry;
+import app.hatchlock.vault.EntryDetails;
 import app.hatchlock.vault.EntryDraft;
+import app.hatchlock.vault.EntryField;
 import app.hatchlock.vault.SqliteVault;
 import app.hatchlock.vault.VaultStorageException;
 import org.junit.jupiter.api.Test;
@@ -19,6 +21,8 @@ import java.security.SecureRandom;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.Statement;
+import java.time.Instant;
+import java.util.List;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
@@ -111,5 +115,33 @@ class ImportPlanTest {
         assertThrows(VaultStorageException.class,
                 () -> CsvImport.importInto(vault, CSV.getBytes(UTF_8), DuplicateMode.ADD));
         assertEquals(2, vault.entries().size(), "no half import");
+    }
+
+    @Test
+    void aOneTimeCodeOfTheCsvBecomesATotpFieldOfTheEntry() {
+        SqliteVault vault = vault();
+        String csv = "Title,URL,Username,Password,Notes,OTPAuth\n"
+                + "totp.example (me),https://totp.example/,me,pw-with-code,note,otpauth://totp/x?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ\n"
+                + "plain.example (me),https://plain.example/,me,pw-plain,,\n";
+        try (ImportPlan plan = CsvImport.plan(csv.getBytes(UTF_8), vault.entries(), DuplicateMode.SKIP)) {
+            assertEquals(List.of(), plan.warnings());
+            assertEquals(2, plan.importInto(vault).imported());
+        }
+        Entry withCode = vault.entries().stream().filter(e -> e.draft().site().equals("totp.example (me)")).findFirst().orElseThrow();
+        EntryDetails details = vault.details(withCode.id());
+        assertEquals("login", details.kind());
+        assertEquals("https://totp.example/", details.urls().getFirst());
+        assertEquals("me", details.username());
+        assertEquals("note", details.notes());
+        assertEquals(1, details.fields().size());
+        EntryField field = details.fields().getFirst();
+        assertEquals("totp", field.kind());
+        assertEquals("One-time code", field.label());
+        assertEquals("287082", vault.oneTimeCode(withCode.id(), field.id(), Instant.ofEpochSecond(59)).code(), "RFC 6238 Appendix B");
+        try (Password password = vault.password(withCode.id())) {
+            assertArrayEquals("pw-with-code".toCharArray(), password.characters());
+        }
+        Entry plain = vault.entries().stream().filter(e -> e.draft().site().equals("plain.example (me)")).findFirst().orElseThrow();
+        assertEquals(List.of(), vault.details(plain.id()).fields());
     }
 }
