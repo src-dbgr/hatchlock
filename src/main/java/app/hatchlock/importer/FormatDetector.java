@@ -82,8 +82,8 @@ final class FormatDetector {
      * Wi-Fi). The site is the item name; {@code url} lists URLs separated by {@code ", "}: the
      * first becomes the URL, the others are appended to the notes ({@code autofillUrls} repeats
      * them with their autofill mode and is not read). A login with both a username and an email
-     * gets the username, and the email in the notes. The one-time code, the times and the vault
-     * name are not imported.
+     * gets the username, and the email in the notes. The one-time code becomes a TOTP field; the
+     * times and the vault name are not imported.
      */
     private static boolean isProtonPass(HeaderColumns h) {
         return h.containsAll("type", "name", "url", "username", "password", "note", "totp");
@@ -99,7 +99,7 @@ final class FormatDetector {
      * Apple Passwords (macOS 15, iOS 18) and Safari from version 15: exactly {@code Title,URL,
      * Username,Password,Notes,OTPAuth}; older Safari wrote {@code Title,Url,Username,Password}.
      * The title is Apple's display name, usually {@code host (username)}, and becomes the site
-     * as it is. The one-time code ({@code OTPAuth}) is not imported.
+     * as it is. The one-time code ({@code OTPAuth}) becomes a TOTP field.
      */
     private static boolean isApple(HeaderColumns h) {
         boolean base = h.containsAll("title", "url", "username", "password");
@@ -129,7 +129,7 @@ final class FormatDetector {
      * 1Password: the current export is {@code Title,Url,Username,Password,OTPAuth,Favorite,
      * Archived,Tags,Notes}; older versions write {@code Title,Website,Username,Password,Notes}.
      * The site is the title. Items with {@code Archived = true} are skipped with a warning (they
-     * are hidden in 1Password as well). The OTP secret and tags are not imported.
+     * are hidden in 1Password as well). The one-time code becomes a TOTP field; tags are not imported.
      */
     private static boolean isOnePassword(HeaderColumns h) {
         return h.containsAll("title", "username", "password") && h.indexOf("url", "website") >= 0;

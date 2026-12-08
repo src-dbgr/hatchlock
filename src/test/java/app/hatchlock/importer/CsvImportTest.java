@@ -64,8 +64,9 @@ class CsvImportTest {
             assertEquals(List.of(
                     "Line 3: skipped, not a login item",
                     "Line 5: 1 further URL(s) moved to the notes",
-                    "Line 5: one-time password secret not imported",
+                    "Line 5: one-time code not imported: the key must have 16 to 128 base32 characters (A-Z, 2-7), not 3",
                     "Line 7: skipped, not a login item"), result.warnings());
+            assertNull(result.logins().get(1).totp(), "a refused code is left out, the login is imported");
         }
     }
 
@@ -107,7 +108,10 @@ class CsvImportTest {
             assertLogin(result.logins().get(0), "example.com (alice)", "https://example.com/", "alice", "two\nlines", "pa,ss");
             assertLogin(result.logins().get(1), "shop.example (bob@example.org)", "https://shop.example/login",
                     "bob@example.org", "", "s3cr3t");
-            assertEquals(List.of("Line 2: one-time password secret not imported"), result.warnings());
+            assertEquals(List.of(), result.warnings());
+            assertArrayEquals("otpauth://totp/example.com%3Aalice?secret=JBSWY3DPEHPK3PXP&issuer=example.com&algorithm=SHA1&digits=6&period=30"
+                    .toCharArray(), result.logins().get(0).totp(), "the code, normalised as the vault keeps it");
+            assertNull(result.logins().get(1).totp());
         }
         // older Safari
         try (ImportResult result = parse("Title,Url,Username,Password\nwiki.example (admin),https://wiki.example/,admin,adm1n\n")) {
@@ -137,11 +141,11 @@ class CsvImportTest {
             assertLogin(result.logins().get(2), "Same", "https://same.example/", "same@example.com", "", "s4me");
             assertEquals(List.of(
                     "Line 2: 1 further URL(s) moved to the notes",
-                    "Line 2: one-time password secret not imported",
                     "Line 6: skipped, not a login item", // the note of line 2 spans two lines
                     "Line 7: skipped, not a login item",
                     "Line 8: skipped, not a login item"), result.warnings());
         }
+        assertNotNull(parse(csv).logins().getFirst().totp());
         // an old export: no email column, the username column holds the email
         try (ImportResult result = parse("type,name,url,username,password,note,totp,createTime,modifyTime\n"
                 + "login,Old,https://old.example/,old@example.com,0ld,,,1650000000,1650000000\n")) {
@@ -154,6 +158,24 @@ class CsvImportTest {
     void aSpreadsheetWithAppleLikeColumnsAndMoreIsNotLabelledApple() {
         try (ImportResult result = parse("Title,URL,Username,Password,Notes,OTPAuth,Folder\nx,https://x.example,u,p,,,\n")) {
             assertNotEquals("Apple Passwords/Safari", result.format());
+        }
+    }
+
+    @Test
+    void aBareBase32KeyBecomesAnOtpauthUriAndNeverAppearsInAWarning() {
+        String csv = "Title,URL,Username,Password,Notes,OTPAuth\n"
+                + "a.example (a),https://a.example/,a,pw,, gezd gnbv gy3t qojq gezd gnbv gy3t qojq \n"
+                + "b.example (b),https://b.example/,b,pw,,otpauth://hotp/b?secret=GEZDGNBVGY3TQOJQ&counter=1\n";
+        try (ImportResult result = parse(csv)) {
+            assertArrayEquals("otpauth://totp/?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&algorithm=SHA1&digits=6&period=30"
+                    .toCharArray(), result.logins().get(0).totp());
+            assertNull(result.logins().get(1).totp());
+            assertEquals(1, result.warnings().size());
+            assertTrue(result.warnings().getFirst().startsWith("Line 3: one-time code not imported: "), result.warnings().getFirst());
+            assertFalse(result.warnings().getFirst().contains("GEZDGNBVGY3TQOJQ"), "never the key");
+            assertFalse(result.logins().get(0).toString().contains("GEZD"), "toString hides the code");
+            result.close();
+            assertArrayEquals(new char[result.logins().get(0).totp().length], result.logins().get(0).totp(), "close wipes the code");
         }
     }
 
