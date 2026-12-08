@@ -378,7 +378,8 @@ the app asks you to type two of its groups before it saves anything.
 - **From another password manager:** export there and choose
   *Import / Export → Import from a file…*. From **Bitwarden**, export *.json* (or
   *.json (Encrypted)* with *Password protected*; the app asks for that password): every item
-  comes over, logins, secure notes, cards, identities and SSH keys, with custom fields, one-time
+  comes over, logins, secure notes, cards, identities, SSH keys, bank accounts, driver's licences and
+  passports, with custom fields, one-time
   codes, folders (as tags), favourites, re-prompt and password history. Attachments and passkeys
   are not part of an export file (the preview names them); an "account restricted" encrypted
   export can only be opened by Bitwarden, so export again. CSV exports of Bitwarden, 1Password,
@@ -611,7 +612,10 @@ file `<name>.db` in `~/.hatchlock/`; the first one is called `vault`.
     fields (hidden values and one-time code keys included), websites, notes, tags, favourite,
     re-prompt, expiry and previous passwords, in Bitwarden's JSON format. Importing it into a
     new vault gives the same entries; Bitwarden imports it too (the first tag becomes the
-    folder; what Bitwarden has no place for is kept in custom fields named `hatchlock-…`).
+    folder; what Bitwarden has no place for is kept in custom fields named `hatchlock-…`;
+    values longer than Bitwarden takes are split into several fields, which Hatchlock joins
+    again). A password Bitwarden cannot take is named when you export. Hatchlock imports its
+    own complete export up to 16 MiB (about 25 000 logins); every other file up to 5 MiB.
   - **CSV** (`--format csv`, or a file named `.csv`/`.csv.age`): logins and notes in
     Bitwarden's CSV format for managers that read only CSV; cards and identities become
     logins with their fields as text, previous passwords and tags are left out.

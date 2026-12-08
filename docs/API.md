@@ -28,7 +28,8 @@ frontend (static files) and this JSON API under `/api`.
   Other requests get `403`.
 - **No CORS.** The server never sends CORS headers. `OPTIONS` returns `403`.
 - **Body limit.** Request bodies are limited to 64 KiB; larger bodies get
-  `413`. Only the import of a file accepts up to 5 MiB (`POST /api/import/csv`), and the import of an
+  `413`. Only the import of a file accepts up to 16 MiB (`POST /api/import/csv`: 5 MiB of CSV or JSON,
+  16 MiB for Hatchlock's own complete export), and the import of an
   encrypted file (`POST /api/import/encrypted`, alias `/api/import/age`) the larger of 5 MiB + 128 KiB
   (an age file) and 5 MiB in base64 plus 64 KiB (a password-protected Bitwarden export), plus 4 KiB for
   the frame; an age file within that limit whose content is larger than 5 MiB gets `400 AGE_TOO_LARGE`. The upload of an attachment
@@ -654,7 +655,8 @@ Only for `STORED` entries. Body: the new password as raw UTF-8 bytes
 ### Import
 
 #### `POST /api/import/csv?mode=preview` and `?mode=import`
-Body: the file as raw bytes (`application/octet-stream`, at most 5 MiB): a CSV export, or a JSON export
+Body: the file as raw bytes (`application/octet-stream`, at most 5 MiB, or 16 MiB for this app's own complete
+export, recognised by its field `hatchlock-kind`): a CSV export, or a JSON export
 (Bitwarden's unencrypted JSON, or this app's complete export, `POST /api/export/json`), recognised by the
 content (a JSON file starts with `{`). JSON: see "JSON import" below; the rest of this section describes
 CSV, and the query, the duplicate rule, the responses and the one transaction are the same for both.
@@ -703,7 +705,10 @@ export)"`). Every item becomes an entry of a kind of format 7 with new ids, neve
 - type 2 secure note → `note`; type 3 card → `card` (holder, number, expiry `YYYY-MM` from `expMonth` and
   `expYear`, security code, brand, with their roles); type 4 identity → `identity` (name, e-mail, phone,
   address, company, passport number with roles; social security and licence number hidden; username as
-  text); type 5 SSH key → `other` (private key hidden, public key and fingerprint as text).
+  text); type 5 SSH key → `other` (private key hidden, public key and fingerprint as text); type 6 bank
+  account → `other` (account and routing number, IBAN and PIN hidden, the rest as text); type 7 driver's
+  licence and type 8 passport → `identity` (name, date of birth and document number with their roles, other
+  numbers hidden, dates as dates where they are dates).
 - custom fields: text and hidden as such, boolean and linked as text. Values longer than a field may hold
   are split into several hidden fields, notes longer than 4 000 characters go into hidden fields (or the
   secret body of a note): nothing is cut.
@@ -794,6 +799,10 @@ Response: `200` with the file as the body and the headers
 - `Content-Disposition: attachment; filename="hatchlock-<vault>-<YYYY-MM-DD>.csv.age"`
   (or `.csv`, `.json.age`, `.json`; the frontend names its download the same way with the local date),
 - `X-Export-Entries: <n>` – the number of entries,
+- `X-Export-Warnings` – complete export only, always present: a JSON array (encoded like `X-Export-Skipped`)
+  of what Bitwarden's server would refuse (`"<title>: the password is longer than Bitwarden imports …"`:
+  longer field values and notes are split into several custom fields instead, which this app's import joins
+  again) and a note if the file is larger than this app's import reads (16 MiB); usually `[]`,
 - `X-Export-Skipped` – only if values were left out: a password, hidden or TOTP value whose secret
   record cannot be opened (missing, damaged, not text) never fails the whole export; it is left out
   (an empty `login_password`, the field missing) and named here as a JSON array of
