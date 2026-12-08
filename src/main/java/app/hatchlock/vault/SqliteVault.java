@@ -2394,7 +2394,9 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         for (int i = 0; i < items.size(); i++) { // everything is checked before anything is sealed or written
             ImportItem item = Objects.requireNonNull(items.get(i), "item");
             try {
-                item.check(); // a full item: every rule of format 7, so that a bad item fails before anything is sealed
+                if (!item.checked()) {
+                    item.check(); // every rule of format 7, so that a bad item fails before anything is sealed
+                }
             } catch (IllegalArgumentException e) {
                 throw itemFailed(i, item, e);
             }
@@ -3427,6 +3429,23 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     private final class Change {
         private final VaultRepository.Write write = new VaultRepository.Write();
         private Manifest next = manifest;
+        /**
+         * Entry and secret records added (a record) or removed (null) since the last {@link #flushed()}: applied to
+         * the manifest in one copy, so that a change of n entries copies its maps once, not n times (an import of
+         * thousands of entries would otherwise allocate n² map nodes, and Epsilon never frees them).
+         */
+        private final Map<String, byte[]> pendingEntries = new LinkedHashMap<>();
+        private final Map<String, byte[]> pendingSecrets = new LinkedHashMap<>();
+
+        /** The manifest with every pending entry and secret record applied. */
+        Manifest flushed() {
+            if (!pendingEntries.isEmpty() || !pendingSecrets.isEmpty()) {
+                next = next.withRecords(pendingEntries, pendingSecrets);
+                pendingEntries.clear();
+                pendingSecrets.clear();
+            }
+            return next;
+        }
         private final Map<UUID, StoredEntry> putEntries = new LinkedHashMap<>();
         private final Set<UUID> removedEntries = new HashSet<>();
         private final Map<UUID, byte[]> putSecrets = new HashMap<>();
@@ -3546,7 +3565,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         private void putEntry(StoredEntry entry, Map<String, byte[]> rows) {
             byte[] record = sealEntry(recordKey, entry);
             rows.put(entry.id().toString(), record);
-            next = next.withEntry(entry.id().toString(), record);
+            pendingEntries.put(entry.id().toString(), record);
             putEntries.put(entry.id(), entry);
         }
 
@@ -3561,14 +3580,14 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             }
             String id = entry.id().toString();
             write.deletedEntries.add(id);
-            next = next.withoutEntry(id);
+            pendingEntries.put(id, null);
             removedEntries.add(entry.id());
             entry.allSecrets().forEach(this::deleteSecret);
             v2.attachments().forEach(attachment -> deleteAttachment(attachment.toString()));
             byte[] tombstone = RecordCipher.seal(recordKey, Tombstone.aad(id),
                     new Tombstone(Instant.now(), v2.rev() + 1, JsonValue.Obj.EMPTY).encode(), random);
             write.insertedTombstones.put(id, tombstone);
-            next = next.withTombstone(id, tombstone);
+            next = flushed().withTombstone(id, tombstone);
             putTombstones.put(id, tombstone);
         }
 
@@ -3578,10 +3597,10 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             for (int n = 0; n < chunks; n++) {
                 String chunk = AttachmentHeader.chunkId(id, n);
                 write.deletedChunks.add(chunk);
-                next = next.withoutChunk(chunk);
+                next = flushed().withoutChunk(chunk);
             }
             write.deletedAttachments.add(id);
-            next = next.withoutAttachment(id);
+            next = flushed().withoutAttachment(id);
             removedAttachments.add(id);
         }
 
@@ -3595,13 +3614,13 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 String chunk = AttachmentHeader.chunkId(id, n);
                 write.insertedChunks.put(chunk, RecordCipher.seal(recordKey, AttachmentHeader.chunkAad(id, n, chunks),
                         content, from, length, random));
-                next = next.withChunk(chunk);
+                next = flushed().withChunk(chunk);
             }
             AttachmentHeader header = new AttachmentHeader(name, content.length, chunks,
                     java.util.HexFormat.of().formatHex(Manifest.sha512(content)), Instant.now(), JsonValue.Obj.EMPTY);
             byte[] record = RecordCipher.seal(recordKey, AttachmentHeader.aad(entryId, id), header.encode(), random);
             write.insertedAttachments.put(id, record);
-            next = next.withAttachment(id, record);
+            next = flushed().withAttachment(id, record);
             putAttachments.put(id, record);
             putAttachmentHeaders.put(id, header);
             return id;
@@ -3613,7 +3632,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             try {
                 byte[] record = RecordCipher.seal(recordKey, secretAad(entryId, secretId), utf8, random);
                 write.insertedSecrets.put(secretId.toString(), record);
-                next = next.withSecret(secretId.toString(), record);
+                pendingSecrets.put(secretId.toString(), record);
                 putSecrets.put(secretId, record);
                 return secretId;
             } finally {
@@ -3626,7 +3645,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             UUID secretId = UUID.randomUUID();
             byte[] record = RecordCipher.seal(recordKey, secretAad(entryId, secretId), plaintext, random);
             write.insertedSecrets.put(secretId.toString(), record);
-            next = next.withSecret(secretId.toString(), record);
+            pendingSecrets.put(secretId.toString(), record);
             putSecrets.put(secretId, record);
             return secretId;
         }
@@ -3701,27 +3720,27 @@ public final class SqliteVault implements VaultService, AutoCloseable {
 
         void deleteSecret(UUID secretId) {
             write.deletedSecrets.add(secretId.toString());
-            next = next.withoutSecret(secretId.toString());
+            pendingSecrets.put(secretId.toString(), null);
             removedSecrets.add(secretId);
         }
 
         void setKeyring(byte[] sealed, Set<KeyId> ids) {
             write.keyring = sealed;
-            next = next.withKeyring(sealed);
+            next = flushed().withKeyring(sealed);
             newKeyring = sealed;
             newKeyringIds = ids;
         }
 
         void addSlot(Slot slot, SlotMeta meta) {
             write.insertedSlots.add(slot);
-            next = next.withSlot(slot);
+            next = flushed().withSlot(slot);
             addedSlots.add(slot);
             addedMetas.put(slot.idHex(), meta);
         }
 
         void removeSlot(Slot slot) {
             write.deletedSlots.add(slot.id());
-            next = next.withoutSlot(slot.idHex());
+            next = flushed().withoutSlot(slot.idHex());
             removedSlots.add(slot.idHex());
         }
 
@@ -3730,7 +3749,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             newState = value;
             newStateRecord = RecordCipher.seal(recordKey, VaultState.AAD, value.encode(), random);
             write.state = newStateRecord;
-            next = next.withState(newStateRecord);
+            next = flushed().withState(newStateRecord);
         }
 
         void commit() {
@@ -3751,7 +3770,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                     SlotPolicy.check(nextSlots, effective.recoveryCodeRequiredSince().isPresent());
                 }
             }
-            Manifest committed = next.next();
+            Manifest committed = flushed().next();
             write.manifest = sealManifest(recordKey, committed);
             repository.apply(write);
             // the transaction is committed: now the memory state follows
@@ -3994,7 +4013,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         secrets.forEach((secretId, value) -> {
             byte[] record = RecordCipher.seal(recordKey, secretAad(id, secretId), value, random);
             change.write.insertedSecrets.put(secretId.toString(), record);
-            change.next = change.next.withSecret(secretId.toString(), record);
+            change.next = change.flushed().withSecret(secretId.toString(), record);
             change.putSecrets.put(secretId, record);
         });
         StoredEntry entry = LoginView.view(id, EntryV2Codec.decode(id, json));
@@ -4032,15 +4051,15 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             switch (row.table()) {
                 case "tombstones" -> {
                     change.write.insertedTombstones.put(row.id(), record);
-                    change.next = change.next.withTombstone(row.id(), record);
+                    change.next = change.flushed().withTombstone(row.id(), record);
                 }
                 case "attachments" -> {
                     change.write.insertedAttachments.put(row.id(), record);
-                    change.next = change.next.withAttachment(row.id(), record);
+                    change.next = change.flushed().withAttachment(row.id(), record);
                 }
                 case "chunks" -> {
                     change.write.insertedChunks.put(row.id(), record);
-                    change.next = change.next.withChunk(row.id());
+                    change.next = change.flushed().withChunk(row.id());
                 }
                 default -> throw new IllegalArgumentException(row.table());
             }

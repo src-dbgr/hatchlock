@@ -34,7 +34,22 @@ public final class Hmac implements AutoCloseable {
         this.innerKeyBlock = new byte[blockSize];
         this.outerKeyBlock = new byte[blockSize];
         this.innerHash = new byte[digest.getDigestSize()];
+        rekey(key);
+    }
 
+    /**
+     * Continues with another key, as a new instance would, reusing this one's arrays and digest: the previous key
+     * blocks and any MAC in progress are discarded and wiped. Lets a caller that needs several keys in a row (a
+     * record's subkeys) allocate one HMAC, not one per key.
+     *
+     * @param key the key; it is copied, the caller remains responsible for wiping its array
+     */
+    public void rekey(byte[] key) {
+        digest.reset();
+        Arrays.fill(innerKeyBlock, (byte) 0);
+        Arrays.fill(outerKeyBlock, (byte) 0);
+        Arrays.fill(innerHash, (byte) 0);
+        int blockSize = innerKeyBlock.length;
         // K' = H(K) if K is longer than one block, otherwise K padded with zeros
         if (key.length > blockSize) {
             digest.update(key, 0, key.length);

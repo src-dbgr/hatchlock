@@ -289,6 +289,31 @@ final class Manifest {
         return copy(generation, headerDigest, keyringHash, stateHash, slotDigests, entryHashes, hashes);
     }
 
+    /**
+     * Several entry and secret records at once, each map copied once: a record is added or replaced, a
+     * null value removes it. The same as {@link #withEntry}, {@link #withoutEntry}, {@link #withSecret} and
+     * {@link #withoutSecret} in a row, without a copy of the maps per record.
+     */
+    Manifest withRecords(java.util.Map<String, byte[]> entries, java.util.Map<String, byte[]> secrets) {
+        SortedMap<String, byte[]> entryCopy = entries.isEmpty() ? entryHashes : new TreeMap<>(entryHashes);
+        entries.forEach((id, record) -> {
+            if (record == null) {
+                entryCopy.remove(id);
+            } else {
+                entryCopy.put(id, sha512(record));
+            }
+        });
+        SortedMap<String, byte[]> secretCopy = secrets.isEmpty() ? secretHashes : new TreeMap<>(secretHashes);
+        secrets.forEach((id, record) -> {
+            if (record == null) {
+                secretCopy.remove(id);
+            } else {
+                secretCopy.put(id, sha512(record));
+            }
+        });
+        return copy(generation, headerDigest, keyringHash, stateHash, slotDigests, entryCopy, secretCopy);
+    }
+
     Manifest withKeyring(byte[] keyringRecord) {
         return copy(generation, headerDigest, sha512(keyringRecord), stateHash, slotDigests, entryHashes, secretHashes);
     }
@@ -452,8 +477,12 @@ final class Manifest {
     }
 
     static byte[] sha512(byte[] data) {
-        return newSha512().digest(data);
+        MessageDigest digest = SHA512.get(); // one instance per thread: a change hashes every record it writes
+        digest.reset();
+        return digest.digest(data);
     }
+
+    private static final ThreadLocal<MessageDigest> SHA512 = ThreadLocal.withInitial(Manifest::newSha512);
 
     static MessageDigest newSha512() {
         try {

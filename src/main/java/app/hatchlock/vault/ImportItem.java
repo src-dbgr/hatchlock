@@ -32,6 +32,8 @@ public final class ImportItem implements AutoCloseable {
     private final EntryContent content;
     private final List<FieldDraft> fields;
     private final List<char[]> history;
+    /** Set once {@link #check()} passed: the item does not change, so the vault need not check it again. */
+    private boolean checked;
 
     /** Takes ownership of {@code password}. */
     public ImportItem(EntryDraft draft, char[] password) {
@@ -90,6 +92,9 @@ public final class ImportItem implements AutoCloseable {
                                    List<FieldDraft> fields, int line) {
         return new ImportItem(content, password, token, history, fields, line);
     }
+
+    /** High bits of the ids {@link #check()} makes up for the entry it checks. */
+    private static final long PLACEHOLDER = 0x6861746368636b31L;
 
     static String titleOf(EntryContent content) {
         return content.title().isEmpty() ? LoginView.UNTITLED : content.title();
@@ -159,32 +164,45 @@ public final class ImportItem implements AutoCloseable {
         }
         history.forEach(SqliteVault::requireValidStoredPassword);
         List<EntryV2.Field> written = new ArrayList<>();
+        long ids = 0;
         for (FieldDraft field : fields) {
-            UUID id = UUID.randomUUID();
+            UUID id = new UUID(PLACEHOLDER, ++ids); // ids only for the check: distinct, no random numbers needed
             switch (field.kind()) {
                 case FieldDraft.HIDDEN -> {
                     SqliteVault.requireValidHiddenValue(field.secret(), field.role());
                     String hint = field.role().equals(EntryV2Codec.CARD_NUMBER)
                             ? EntryV2Codec.cardNumberHint(CharBuffer.wrap(field.secret())) : "";
-                    written.add(EntryV2.Field.hidden(id, field.label(), field.role(), UUID.randomUUID(), hint));
+                    written.add(EntryV2.Field.hidden(id, field.label(), field.role(), new UUID(PLACEHOLDER, ++ids), hint));
                 }
                 case FieldDraft.TOTP -> {
                     SqliteVault.requireValidHiddenValue(field.secret(), "");
-                    written.add(EntryV2.Field.totp(id, field.label(), field.role(), UUID.randomUUID()));
+                    written.add(EntryV2.Field.totp(id, field.label(), field.role(), new UUID(PLACEHOLDER, ++ids)));
                 }
                 case FieldDraft.DATE -> written.add(EntryV2.Field.date(id, field.label(), field.role(), field.value()));
                 default -> written.add(EntryV2.Field.text(id, field.label(), field.role(), field.value()));
             }
         }
-        List<EntryV2.PasswordRef> refs = history.stream().map(p -> EntryV2.PasswordRef.secret(UUID.randomUUID())).toList();
+        List<EntryV2.PasswordRef> refs = new ArrayList<>(history.size());
+        for (int i = 0; i < history.size(); i++) {
+            refs.add(EntryV2.PasswordRef.secret(new UUID(PLACEHOLDER, ++ids)));
+        }
+        List<EntryV2.Url> urls = new ArrayList<>(content.urls().size());
+        for (String url : content.urls()) {
+            urls.add(new EntryV2.Url(url));
+        }
         Instant now = Instant.now();
-        EntryV2 v2 = new EntryV2(content.kind(), titleOf(content), content.username(),
-                content.urls().stream().map(EntryV2.Url::new).toList(),
+        EntryV2 v2 = new EntryV2(content.kind(), titleOf(content), content.username(), urls,
                 login && token != null ? TokenCodec.encode(token) : null,
-                login && token == null ? UUID.randomUUID() : null, refs, content.notes(), written, List.of(),
+                login && token == null ? new UUID(PLACEHOLDER, ++ids) : null, refs, content.notes(), written, List.of(),
                 content.tags(), content.favorite(), content.expires(), Boolean.TRUE.equals(content.reprompt()), null, 1,
                 now, now, JsonValue.Obj.EMPTY, List.of());
         EntryV2Codec.checkWrite(null, v2);
+        checked = true;
+    }
+
+    /** Whether {@link #check()} passed already (an importer checks every item for its preview). */
+    boolean checked() {
+        return checked;
     }
 
     @Override
