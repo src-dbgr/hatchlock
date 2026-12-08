@@ -283,7 +283,7 @@ public final class VaultCli {
                 case "recovery-code" -> recoveryCode(args);
                 case "list" -> list(args);
                 case "tags" -> tags();
-                case "health" -> health();
+                case "health" -> health(args);
                 case "tag" -> tag(args);
                 case "favorite" -> favorite(args);
                 case "expires" -> expires(args);
@@ -837,10 +837,29 @@ public final class VaultCli {
                 Printable.of(names.get(key)))));
     }
 
-    /** {@code hatch health}: weak and reused passwords, computed in memory; nothing is written. */
-    private void health() throws WrongMasterException, WrongKeyFileException {
-        unlock();
-        PasswordHealth health = vault.passwordHealth();
+    /**
+     * {@code hatch health [--breached <file>]}: weak and reused passwords, and with a Pwned Passwords file the
+     * leaked ones, computed in memory; nothing is written.
+     */
+    private void health(Arguments args) throws WrongMasterException, WrongKeyFileException {
+        Optional<String> file = args.value("--breached");
+        // the file is checked before the master passphrase is asked for
+        app.hatchlock.health.BreachList breaches = null;
+        PasswordHealth health;
+        try {
+            if (file.isPresent()) {
+                breaches = app.hatchlock.health.BreachList.open(Path.of(file.get()));
+            }
+            unlock();
+            health = vault.passwordHealth(breaches);
+        } catch (java.io.UncheckedIOException e) {
+            throw new IllegalArgumentException("Cannot read the Pwned Passwords file " + file.orElseThrow());
+        } finally {
+            if (breaches != null) {
+                breaches.close();
+            }
+        }
+        List<PasswordHealth.Issue> breached = health.issues().stream().filter(i -> i.breached() > 0).toList();
         List<PasswordHealth.Issue> weak = health.issues().stream().filter(PasswordHealth.Issue::weak).toList();
         Map<Integer, List<PasswordHealth.Issue>> reused = new TreeMap<>();
         for (PasswordHealth.Issue issue : health.issues()) {
@@ -848,9 +867,18 @@ public final class VaultCli {
                 reused.computeIfAbsent(issue.reuseGroup(), g -> new ArrayList<>()).add(issue);
             }
         }
-        terminal.info("Checked " + health.checked() + (health.checked() == 1 ? " password." : " passwords."));
-        if (weak.isEmpty() && reused.isEmpty()) {
-            terminal.info("No weak or reused password found.");
+        terminal.info("Checked " + health.checked() + (health.checked() == 1 ? " password" : " passwords")
+                + (health.breachChecked() ? ", also against the Pwned Passwords file." : "."));
+        if (breached.isEmpty() && weak.isEmpty() && reused.isEmpty()) {
+            terminal.info(health.breachChecked() ? "No leaked, weak or reused password found."
+                    : "No weak or reused password found.");
+        }
+        if (!breached.isEmpty()) {
+            terminal.info("");
+            terminal.info("Leaked (" + breached.size() + "), times seen in leaks:");
+            for (PasswordHealth.Issue issue : breached) {
+                terminal.info(String.format(Locale.ROOT, "%9d  %s", issue.breached(), describe(issue)));
+            }
         }
         if (!weak.isEmpty()) {
             terminal.info("");
@@ -867,7 +895,7 @@ public final class VaultCli {
                 terminal.info("  " + String.join(", ", group.stream().map(VaultCli::describe).toList()));
             }
         }
-        if (!weak.isEmpty() || !reused.isEmpty()) {
+        if (!breached.isEmpty() || !weak.isEmpty() || !reused.isEmpty()) {
             terminal.info("");
             terminal.info("Change them on the website first, then here: hatch rotate <search> (or hatch set-password).");
         }

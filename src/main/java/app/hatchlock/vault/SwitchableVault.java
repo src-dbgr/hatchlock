@@ -411,8 +411,8 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     }
 
     @Override
-    public synchronized PasswordHealth passwordHealth() {
-        return current.passwordHealth();
+    public synchronized PasswordHealth passwordHealth(app.hatchlock.health.BreachList breaches) {
+        return current.passwordHealth(breaches);
     }
 
     @Override

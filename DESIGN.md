@@ -1845,7 +1845,8 @@ Small files kept in the vault, sealed like everything else (spec section 14; con
 ### 9.16 The password report
 
 `hatch health` and *Check passwords* in the web app (`GET /api/health`) list the login passwords
-outside the trash that are **weak** or **shared by several entries**. The report is computed when it
+outside the trash that are **weak**, **shared by several entries** or, with a downloaded list,
+**leaked**. The report is computed when it
 is asked for and never stored:
 
 * **Strength.** A generated password has its exact strength (`PasswordPolicy.entropyBits`, at least
@@ -1869,6 +1870,15 @@ is asked for and never stored:
   password or a MAC. Entries with the re-prompt flag are included: the report shows nothing that
   needs a re-entry. Nothing is written (tested: the vault file is byte for byte the same), and no
   part of it uses the network.
+* **Leaked passwords, offline.** With a downloaded copy of Have I Been Pwned's Pwned Passwords
+  (SHA-1, ordered by hash; `hatch health --breached <file>`, `POST /api/health`) every password is
+  also looked up by its SHA-1 (`health/BreachList`): a binary search over byte positions in the file,
+  two small reads per step (about thirty steps for the full list), so memory stays the same for any file
+  size and nothing is loaded. The SHA-1 and its hex are as sensitive as the password and are wiped
+  before the lookup returns. No online lookup, not even the k-anonymity range API: a password manager
+  that never uses the network needs no exception for it, and the prefix requests would still tell the
+  service when the vault is checked and how many passwords it holds. Leaked passwords are reported
+  even when strong and unshared, and come first.
 * **Not yet: old passwords.** The format records when an entry changed, not when its password did;
   a report by age needs that time first.
 

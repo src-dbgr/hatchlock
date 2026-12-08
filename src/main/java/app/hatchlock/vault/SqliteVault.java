@@ -3052,11 +3052,11 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     }
 
     @Override
-    public synchronized PasswordHealth passwordHealth() {
+    public synchronized PasswordHealth passwordHealth(app.hatchlock.health.BreachList breaches) {
         requireUnlocked();
         List<StoredEntry> all = new ArrayList<>(entries.values());
         all.sort(Comparator.comparing(StoredEntry::entry, ORDER));
-        record Rated(StoredEntry entry, boolean generated, int bits, String sameAs) {
+        record Rated(StoredEntry entry, boolean generated, int bits, String sameAs, long breached) {
         }
         List<Rated> rated = new ArrayList<>();
         List<String> skipped = new ArrayList<>();
@@ -3079,16 +3079,18 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                             : app.hatchlock.health.StrengthEstimate.bits(chars);
                     byte[] utf8 = Utf8.encode(chars);
                     byte[] digest;
+                    long breached;
                     try {
                         mac.update(utf8);
                         digest = mac.doFinal();
+                        breached = breaches == null ? 0 : breaches.count(utf8);
                     } finally {
                         Arrays.fill(utf8, (byte) 0);
                     }
                     String sameAs = java.util.HexFormat.of().formatHex(digest, 0, 16);
                     Arrays.fill(digest, (byte) 0);
                     counts.merge(sameAs, 1, Integer::sum);
-                    rated.add(new Rated(entry, token != null, (int) Math.floor(bits), sameAs));
+                    rated.add(new Rated(entry, token != null, (int) Math.floor(bits), sameAs, breached));
                 } catch (VaultCorruptedException | IllegalStateException | IllegalArgumentException e) {
                     skipped.add(entry.entry().draft().site());
                 }
@@ -3096,19 +3098,20 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         }
         Map<String, Integer> groups = new HashMap<>();
         List<PasswordHealth.Issue> issues = new ArrayList<>();
-        rated.sort(Comparator.comparingInt(Rated::bits));
+        // leaked first (the most often first), then weakest first; the sort is stable, so ties keep ORDER
+        rated.sort(Comparator.comparingLong((Rated r) -> -r.breached()).thenComparingInt(Rated::bits));
         for (Rated r : rated) {
             boolean weak = app.hatchlock.health.StrengthEstimate.weak(r.bits());
             int count = counts.get(r.sameAs());
-            if (!weak && count == 1) {
+            if (!weak && count == 1 && r.breached() == 0) {
                 continue;
             }
             int group = count == 1 ? 0 : groups.computeIfAbsent(r.sameAs(), g -> groups.size() + 1);
             EntryDraft draft = r.entry().entry().draft();
             issues.add(new PasswordHealth.Issue(r.entry().id(), draft.site(), draft.username(), r.generated(),
-                    r.bits(), weak, group, count));
+                    r.bits(), weak, group, count, r.breached()));
         }
-        return new PasswordHealth(rated.size(), issues, skipped);
+        return new PasswordHealth(rated.size(), issues, skipped, breaches != null);
     }
 
     @Override

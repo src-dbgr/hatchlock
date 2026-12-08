@@ -31,4 +31,37 @@ describe("password health", () => {
     expect((screen.getByLabelText("Search entries") as HTMLInputElement).value).toBe("");
     expect(await screen.findByRole("button", { name: "Hide details for Shop" })).toBeTruthy();
   });
+
+  it("looks the passwords up in a Pwned Passwords file and remembers its path", async () => {
+    const mock = installMock();
+    const user = userEvent.setup();
+    localStorage.removeItem("hatchlock.breachFile");
+    renderApp();
+    await waitForVault();
+    await screen.findByText("Visa");
+    mock.server.dir.current.createStored({ site: "Old forum", url: "", username: "", notes: "" }, "Leaked-But-Long-Passphrase-7");
+
+    await user.click(screen.getByRole("button", { name: /Check passwords/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Password health" });
+    await within(dialog).findByText(/^Checked \d+ passwords\./);
+    expect(within(dialog).queryByRole("region", { name: /^Leaked/ })).toBeNull();
+
+    const field = within(dialog).getByLabelText("Pwned Passwords file");
+    await user.type(field, "/data/notes.md");
+    await user.click(within(dialog).getByRole("button", { name: "Check against file" }));
+    expect((await within(dialog).findByRole("alert")).textContent).toContain("not a Pwned Passwords file");
+
+    await user.clear(field);
+    await user.type(field, "/data/pwnedpasswords.txt");
+    await user.click(within(dialog).getByRole("button", { name: "Check against file" }));
+    const leaked = await within(dialog).findByRole("region", { name: /^Leaked/ });
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+    expect(within(dialog).getByText(/also against the Pwned Passwords file/)).toBeTruthy();
+    expect(within(leaked).getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual(["Show City library", "Show netflix.com", "Show Old forum"]);
+    expect(within(leaked).getByText("seen 48,211 times")).toBeTruthy();
+    expect(within(leaked).getByText("seen 2 times")).toBeTruthy();
+    expect(mock.callsTo("POST", "/api/health")).toHaveLength(2);
+    expect(localStorage.getItem("hatchlock.breachFile")).toBe("/data/pwnedpasswords.txt");
+    expect(dialog.textContent).not.toContain("Leaked-But-Long-Passphrase-7");
+  });
 });

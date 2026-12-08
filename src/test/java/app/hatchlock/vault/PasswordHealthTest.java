@@ -69,4 +69,31 @@ class PasswordHealthTest {
             assertArrayEquals(before, Files.readAllBytes(dir.resolve("vault.db")));
         }
     }
+
+    @Test
+    void passwordsFoundInAPwnedPasswordsFileAreListedFirst() throws Exception {
+        java.util.TreeMap<String, Long> known = new java.util.TreeMap<>();
+        known.put(app.hatchlock.health.BreachListTest.sha1("Vb8$qN3!xZ6@pL1#"), 42L);
+        known.put(app.hatchlock.health.BreachListTest.sha1("Summer2024!"), 7L);
+        Path file = app.hatchlock.health.BreachListTest.breachFile(dir, 5000, "\r\n", known);
+        try (SqliteVault vault = created();
+             app.hatchlock.health.BreachList breaches = app.hatchlock.health.BreachList.open(file)) {
+            UUID leakedStrong = vault.addStored(draft("Leaked"), "Vb8$qN3!xZ6@pL1#".toCharArray()).id();
+            UUID weak = vault.addStored(draft("Weak"), "Summer2024!".toCharArray()).id();
+            vault.addStored(draft("Fine"), "t7#Kq9!zR2@mW4$xLp".toCharArray());
+            byte[] before = Files.readAllBytes(dir.resolve("vault.db"));
+
+            PasswordHealth health = vault.passwordHealth(breaches);
+
+            assertTrue(health.breachChecked());
+            assertEquals(List.of(leakedStrong, weak), health.issues().stream().map(PasswordHealth.Issue::id).toList(),
+                    "a strong but leaked password is reported, the most often seen first");
+            assertEquals(42, health.issues().getFirst().breached());
+            assertFalse(health.issues().getFirst().weak());
+            assertEquals(7, health.issues().getLast().breached());
+            assertFalse(vault.passwordHealth().breachChecked());
+            assertEquals(0, vault.passwordHealth().issues().getFirst().breached(), "not looked up without a file");
+            assertArrayEquals(before, Files.readAllBytes(dir.resolve("vault.db")));
+        }
+    }
 }

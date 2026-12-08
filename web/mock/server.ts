@@ -387,6 +387,11 @@ export class MockServer {
     }
     if (route === "GET /api/trash") return json(200, vault.trash().map(roundEntry));
     if (route === "GET /api/health") return json(200, vault.passwordHealth());
+    if (route === "POST /api/health") {
+      const breachFile = (parseJson(body) as { breachFile?: unknown }).breachFile;
+      if (typeof breachFile !== "string" || breachFile.trim() === "") throw new HttpError(400, "The path of the Pwned Passwords file is required");
+      return json(200, vault.passwordHealth(breachFile.trim()));
+    }
     if (route === "POST /api/tags/rename") return json(200, vault.renameTag(parseJson(body)));
     if (route === "POST /api/reprompt") {
       const reEntry = readReEntry(frameFields(body, RE_ENTRY_FIELDS), 0);

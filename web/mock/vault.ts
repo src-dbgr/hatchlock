@@ -936,9 +936,15 @@ export class MockVault {
     return this.details(e);
   }
 
-  /** GET /api/health: a rough estimate like the server's (length × character set; a few common passwords). */
-  passwordHealth(): { checked: number; issues: unknown[]; skipped: string[] } {
+  /**
+   * GET /api/health: a rough estimate like the server's (length × character set; a few common passwords).
+   * POST /api/health with a file: a path ending in .txt stands for a Pwned Passwords file that knows MOCK_LEAKED.
+   */
+  passwordHealth(breachFile?: string): { checked: number; issues: unknown[]; skipped: string[]; breachChecked: boolean } {
     this.requireUnlocked();
+    if (breachFile !== undefined && !breachFile.endsWith(".txt")) {
+      throw new HttpError(400, `${breachFile.split(/[\\/]/).pop()} is not a Pwned Passwords file (SHA-1, ordered by hash)`);
+    }
     const rated = [...this.entries.values()]
       .filter((e) => e.trashed === null && e.current !== null)
       .sort((a, b) => a.site.localeCompare(b.site))
@@ -951,14 +957,16 @@ export class MockVault {
     for (const r of rated) counts.set(r.password, (counts.get(r.password) ?? 0) + 1);
     const groups = new Map<string, number>();
     const issues = [];
-    for (const r of [...rated].sort((a, b) => a.bits - b.bits)) {
+    const breachedOf = (password: string) => (breachFile === undefined ? 0 : (MOCK_LEAKED[password] ?? 0));
+    for (const r of [...rated].sort((a, b) => breachedOf(b.password) - breachedOf(a.password) || a.bits - b.bits)) {
       const count = counts.get(r.password)!;
       const weak = r.bits < 60;
-      if (!weak && count === 1) continue;
+      const breached = breachedOf(r.password);
+      if (!weak && count === 1 && breached === 0) continue;
       if (count > 1 && !groups.has(r.password)) groups.set(r.password, groups.size + 1);
-      issues.push({ id: r.e.id, title: r.e.site, username: r.e.username, generated: r.e.current!.kind === "GENERATED", bits: r.bits, weak, reuseGroup: count > 1 ? groups.get(r.password)! : 0, reuseCount: count });
+      issues.push({ id: r.e.id, title: r.e.site, username: r.e.username, generated: r.e.current!.kind === "GENERATED", bits: r.bits, weak, reuseGroup: count > 1 ? groups.get(r.password)! : 0, reuseCount: count, breached });
     }
-    return { checked: rated.length, issues, skipped: [] };
+    return { checked: rated.length, issues, skipped: [], breachChecked: breachFile !== undefined };
   }
 
   /** POST /api/tags/rename: the tag, ignoring case, on every entry (the trash too); read-only entries are skipped. */
@@ -1435,6 +1443,9 @@ function parseBitwardenJson(bytes: Uint8Array) {
 
 /** Deterministic fake password (HMAC stream + rejection sampling + class check). */
 /** The mock's strength estimate: a few common passwords, otherwise length × character set. */
+/** What the mock's Pwned Passwords file knows: password → times seen. */
+const MOCK_LEAKED: Record<string, number> = { "0815": 48_211, "Summer2019!": 3_712, "Leaked-But-Long-Passphrase-7": 2 };
+
 function mockBits(password: string): number {
   if (["123456", "password", "qwerty", "letmein"].includes(password.toLowerCase())) return 2;
   const set = (/[a-z]/.test(password) ? 26 : 0) + (/[A-Z]/.test(password) ? 26 : 0) + (/[0-9]/.test(password) ? 10 : 0) + (/[^a-zA-Z0-9]/.test(password) ? 33 : 0);

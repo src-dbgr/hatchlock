@@ -419,3 +419,24 @@ span.tag {
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
 }
+
+.health-breach {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+
+.health-breach label {
+  font-weight: 600;
+}
+
+.health-breach-row {
+  display: flex;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.health-breach-row .input {
+  flex: 1;
+  min-width: 0;
+}
