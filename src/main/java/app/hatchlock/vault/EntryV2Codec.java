@@ -693,15 +693,54 @@ final class EntryV2Codec {
         return toJson(entry, false).canonical();
     }
 
+    /** A {@link java.io.ByteArrayOutputStream} that zeroes its content on {@link #reset} and before it grows. */
+    static final class WipingBuffer extends java.io.ByteArrayOutputStream {
+        WipingBuffer(int size) {
+            super(size);
+        }
+
+        private void room(int more) {
+            if (count + more > buf.length) {
+                byte[] bigger = java.util.Arrays.copyOf(buf, Math.max(buf.length * 2, count + more));
+                java.util.Arrays.fill(buf, (byte) 0);
+                buf = bigger;
+            }
+        }
+
+        @Override
+        public synchronized void write(int b) {
+            room(1);
+            super.write(b);
+        }
+
+        @Override
+        public synchronized void write(byte[] b, int off, int len) {
+            java.util.Objects.checkFromIndexSize(off, len, b.length);
+            room(len);
+            super.write(b, off, len);
+        }
+
+        @Override
+        public synchronized void reset() {
+            java.util.Arrays.fill(buf, 0, count, (byte) 0);
+            super.reset();
+        }
+
+        /** Test hook: the array the content lives in. */
+        byte[] arrayForTest() {
+            return buf;
+        }
+    }
+
     /**
      * A canonical JSON writer: members and items separated by commas as they come. Writes into a buffer of the
-     * thread that it reuses (entry JSON holds no secret, only references to secret records), so that an entry
-     * costs one array of its exact length.
+     * thread that it reuses, so that an entry costs one array of its exact length. Entry JSON holds no secret
+     * (only references to secret records), but it is the plaintext of a record: the buffer is overwritten with
+     * zeros after every use and before it grows, so no copy of it stays in the heap (DESIGN.md section 7).
      */
     private static final class Canonical {
-        private static final ThreadLocal<java.io.ByteArrayOutputStream> BUFFER =
-                ThreadLocal.withInitial(() -> new java.io.ByteArrayOutputStream(4096));
-        private final java.io.ByteArrayOutputStream out;
+        private static final ThreadLocal<WipingBuffer> BUFFER = ThreadLocal.withInitial(() -> new WipingBuffer(4096));
+        private final WipingBuffer out;
         /** Whether the object or array just begun has no member or item yet, one flag per open level. */
         private final boolean[] empty = new boolean[MAX_PARSE_DEPTH + 2];
         private int depth = -1;
@@ -772,7 +811,11 @@ final class EntryV2Codec {
         }
 
         byte[] bytes() {
-            return out.toByteArray();
+            try {
+                return out.toByteArray();
+            } finally {
+                out.reset();
+            }
         }
 
         private static final byte[] NULL = {'n', 'u', 'l', 'l'};
