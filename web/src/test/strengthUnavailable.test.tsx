@@ -17,7 +17,8 @@ describe("strength estimate unavailable", () => {
     await screen.findByRole("heading", { name: /Create vault/ });
     await user.type(screen.getByLabelText("Master passphrase"), "password1234");
     await user.type(screen.getByLabelText("Repeat master passphrase"), "password1234");
-    await waitFor(() => expect(screen.getByText(/Strength could not be estimated/)).toBeTruthy());
+    // the visible note; the live region below says it as well, once its announcement is due
+    await waitFor(() => expect(screen.getByText(/Strength could not be estimated \(the strength checker did not load\)/)).toBeTruthy());
     expect(screen.queryByText(/Estimating strength/)).toBeNull();
     expect(screen.queryByText(/^Strength: /)).toBeNull(); // no verdict without an estimate
     const live = () => document.querySelector(".passphrase-strength [aria-live]")?.textContent;
