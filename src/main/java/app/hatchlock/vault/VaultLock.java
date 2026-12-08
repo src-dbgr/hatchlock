@@ -6,12 +6,18 @@ import java.nio.channels.FileLock;
 import java.nio.channels.OverlappingFileLockException;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.FileAttribute;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.Set;
+
+import static java.nio.charset.StandardCharsets.UTF_8;
 
 /**
  * Exclusive, operating-system level lock on a vault: only one process (web app or
@@ -34,6 +40,17 @@ import java.util.Set;
  * lock files this process holds: a second attempt from the same process is refused without
  * opening the file (opening and closing it would release the first lock).
  * <p>
+ * <b>A second lock outside the vault folder.</b> The vault folder may be synced, and a sync
+ * service (or a peer device) may delete a lock file while it is held: on Linux and macOS the
+ * holder keeps its lock on the deleted file, and the next process would create a new file, lock
+ * it and open the vault as well. So every lock is also taken on a file in the per-user, local
+ * folder ({@link LocalState}, folder {@code locks}), named after the lower-case hex SHA-256 of
+ * the UTF-8 bytes of the lock file's real path ({@code <id>.lock}). That folder is never synced,
+ * so it is the one that counts; the lock file next to the vault stays, so that versions up to
+ * 2.1, which know only that one, find the vault in use (and are found). The local lock is taken
+ * first and released last. If the local folder cannot be created or locked (an unusual setup,
+ * a read-only home), the lock file next to the vault is used alone, as up to 2.1.
+ * <p>
  * Lock files never count as vaults ({@link VaultDirectory#names()} lists {@code *.db} only).
  */
 public final class VaultLock implements AutoCloseable {
@@ -41,15 +58,21 @@ public final class VaultLock implements AutoCloseable {
     /** Lock files held by this process (absolute, real directory); guarded by itself. */
     private static final Set<Path> HELD = new HashSet<>();
 
+    /** The folder of the local locks (below {@link LocalState}). */
+    static Path localFolder() {
+        return LocalState.forCurrentUser().below("locks").path();
+    }
+
     private final Path lockFile;
-    private final FileChannel channel;
     private final FileLock lock;
+    /** null if the local folder could not be used */
+    private final FileLock localLock;
     private boolean closed;
 
-    private VaultLock(Path lockFile, FileChannel channel, FileLock lock) {
+    private VaultLock(Path lockFile, FileLock lock, FileLock localLock) {
         this.lockFile = lockFile;
-        this.channel = channel;
         this.lock = lock;
+        this.localLock = localLock;
     }
 
     static Path lockFileOf(Path vaultFile) {
@@ -71,12 +94,70 @@ public final class VaultLock implements AutoCloseable {
             if (HELD.contains(lockFile)) {
                 throw new VaultInUseException(); // held by this process: do not touch the file
             }
-            FileLock lock = tryLock(lockFile);
+            Path localFile = localLockFile(lockFile, true);
+            FileLock localLock = null;
+            if (localFile != null) {
+                try {
+                    localLock = tryLock(localFile);
+                } catch (VaultStorageException e) {
+                    localFile = null; // the local folder cannot be used: the lock next to the vault alone
+                }
+                if (localFile != null && localLock == null) {
+                    throw new VaultInUseException(); // even if a sync peer deleted the file next to the vault
+                }
+            }
+            FileLock lock;
+            try {
+                lock = tryLock(lockFile);
+            } catch (RuntimeException e) {
+                release(localLock);
+                throw e;
+            }
             if (lock == null) {
+                release(localLock);
                 throw new VaultInUseException();
             }
             HELD.add(lockFile);
-            return new VaultLock(lockFile, lock.channel(), lock);
+            return new VaultLock(lockFile, lock, localLock);
+        }
+    }
+
+    /**
+     * The local lock file of a lock file next to a vault, or null if the local folder cannot be
+     * used (or, without {@code create}, does not exist).
+     */
+    private static Path localLockFile(Path lockFile, boolean create) {
+        try {
+            Path folder = localFolder();
+            if (create) {
+                createPrivateDirectories(folder);
+            } else if (!Files.isDirectory(folder)) {
+                return null;
+            }
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(lockFile.toString().getBytes(UTF_8));
+            return folder.resolve(HexFormat.of().formatHex(digest) + ".lock");
+        } catch (IOException | SecurityException | InvalidPathException e) {
+            return null;
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is missing", e);
+        }
+    }
+
+    private static boolean isLocked(Path file) {
+        if (!Files.isRegularFile(file)) {
+            return false;
+        }
+        try {
+            FileLock lock = tryLock(file);
+            if (lock == null) {
+                return true;
+            }
+            release(lock);
+            return false;
+        } catch (VaultInUseException e) {
+            return true;
+        } catch (VaultStorageException e) {
+            return false;
         }
     }
 
@@ -95,21 +176,8 @@ public final class VaultLock implements AutoCloseable {
             if (HELD.contains(lockFile)) {
                 return true;
             }
-            if (!Files.isRegularFile(lockFile)) {
-                return false;
-            }
-            try {
-                FileLock lock = tryLock(lockFile);
-                if (lock == null) {
-                    return true;
-                }
-                closeQuietly(lock.channel()); // releases the lock
-                return false;
-            } catch (VaultInUseException e) {
-                return true;
-            } catch (VaultStorageException e) {
-                return false;
-            }
+            Path localFile = localLockFile(lockFile, false);
+            return localFile != null && isLocked(localFile) || isLocked(lockFile);
         }
     }
 
@@ -169,12 +237,8 @@ public final class VaultLock implements AutoCloseable {
                 return;
             }
             closed = true;
-            try {
-                lock.release();
-            } catch (IOException ignored) {
-                // closing the channel releases the lock as well
-            }
-            closeQuietly(channel);
+            release(lock);
+            release(localLock); // last: see the class comment
             HELD.remove(lockFile);
         }
     }
@@ -191,6 +255,19 @@ public final class VaultLock implements AutoCloseable {
         } catch (FileAlreadyExistsException ignored) {
             // created concurrently
         }
+    }
+
+    /** Releases a lock and closes its channel; null does nothing. */
+    private static void release(FileLock lock) {
+        if (lock == null) {
+            return;
+        }
+        try {
+            lock.release();
+        } catch (IOException ignored) {
+            // closing the channel releases the lock as well
+        }
+        closeQuietly(lock.channel());
     }
 
     private static void closeQuietly(FileChannel channel) {
