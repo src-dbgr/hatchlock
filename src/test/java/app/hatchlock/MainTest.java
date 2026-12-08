@@ -117,8 +117,7 @@ class MainTest {
              var instance = Main.publish(dir, winner)) {
             assertNotNull(instance);
             assertThrows(app.hatchlock.web.InstanceFile.AlreadyRunningException.class, () -> Main.publish(dir, loser));
-            Path notAFolder = java.nio.file.Files.createFile(dir.resolve("file"));
-            assertNull(Main.publish(notAFolder, loser), "cannot be written: runs without the file");
+            assertNull(Main.publish(dir.resolve("missing"), loser), "cannot be written: runs without the file");
         }
     }
 

@@ -142,9 +142,9 @@ class VaultManagementTest {
             assertFalse(VaultLock.isHeld(dir.resolve("work.db")), "released after switching back");
         }
         assertFalse(VaultLock.isHeld(dir.resolve("vault.db")), "released on close");
-        assertTrue(Files.exists(dir.resolve("vault.db.lock")), "the file stays (see VaultLock)");
+        assertFalse(Files.exists(dir.resolve("vault.db.lock")), "no lock file next to the vault (see VaultLock)");
 
-        // lock files left behind by a crash: the operating system lock is the truth
+        // lock files that older versions left next to the vaults: ignored, never vaults
         Files.writeString(dir.resolve("work.db.lock"), "stale");
         Files.writeString(dir.resolve("ghost.db.lock"), "stale");
         try (SwitchableVault vaults = vaults()) {

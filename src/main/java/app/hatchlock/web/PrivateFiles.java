@@ -63,13 +63,6 @@ abstract class PrivateFiles {
      */
     abstract boolean isPrivateFolder(Path folder, boolean own) throws IOException;
 
-    /**
-     * Whether a vault folder may hold the file of versions up to 1.3 that a starter reads: on
-     * Linux and macOS nobody but the user (and a private group, as above) may write it, so the
-     * file cannot be swapped while it is read. Windows: the file's own owner and ACL decide.
-     */
-    abstract boolean isSafeVaultFolder(Path folder);
-
     /** Whether the app's own folder is owner-only: mode 700, or (Windows) a DACL for nobody else. */
     abstract boolean isRestricted(Path folder) throws IOException;
 
@@ -154,15 +147,6 @@ abstract class PrivateFiles {
         @Override
         boolean isSafeBase(Path base) throws IOException {
             return nobodyElseMayWrite(Files.readAttributes(base, PosixFileAttributes.class));
-        }
-
-        @Override
-        boolean isSafeVaultFolder(Path folder) {
-            try {
-                return nobodyElseMayWrite(Files.readAttributes(folder, PosixFileAttributes.class));
-            } catch (IOException | RuntimeException e) {
-                return false;
-            }
         }
 
         @Override
@@ -261,20 +245,6 @@ abstract class PrivateFiles {
         @Override
         boolean isSafeBase(Path base) {
             return true; // %LOCALAPPDATA% is in the user's profile
-        }
-
-        /**
-         * The JDK opens a file for reading with FILE_SHARE_WRITE and FILE_SHARE_DELETE, so it can be
-         * replaced while it is read: refused if the folder's DACL lets anyone but the user, SYSTEM
-         * and Administrators write (add, delete or replace files) in it.
-         */
-        @Override
-        boolean isSafeVaultFolder(Path folder) {
-            try {
-                return WindowsSecurity.onlyTrustedMayWrite(WindowsSecurity.read(folder), user);
-            } catch (IOException | RuntimeException e) {
-                return false;
-            }
         }
 
         @Override

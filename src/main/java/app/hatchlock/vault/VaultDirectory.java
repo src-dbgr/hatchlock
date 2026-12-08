@@ -18,9 +18,9 @@ import java.util.List;
 import java.util.regex.Pattern;
 
 /**
- * The folder that holds the vaults: one file {@code <name>.db} per vault, plus
- * {@code <name>.db.lock} once a vault has been opened (see {@link VaultLock}; kept, never
- * listed as a vault), the trash folder {@value #TRASH} and the default backup folder {@value #BACKUP_FOLDER}.
+ * The folder that holds the vaults: one file {@code <name>.db} per vault, the trash folder
+ * {@value #TRASH} and the default backup folder {@value #BACKUP_FOLDER}. Vault locks live in a
+ * local folder outside it (see {@link VaultLock}).
  * <p>
  * Names are restricted to {@code a-z 0-9 - _} (1-40 characters), so a name can never
  * become a path ("..", "/", drive letters) or clash with case-insensitive file systems.
@@ -139,7 +139,7 @@ public final class VaultDirectory {
             throw new IllegalArgumentException("The new name is the old name");
         }
         requireExists(from); // checked before taking the lock
-        // the source first: if it is in use, no lock file is created for the new name
+        // the source first: if it is in use, the new name is not locked at all
         try (VaultLock fromLock = VaultLock.acquire(fileOf(from));
              VaultLock toLock = lockNewName(to)) {
             renameLocked(from, to, fromLock, toLock);
@@ -167,7 +167,7 @@ public final class VaultDirectory {
     /**
      * Renames a vault while the caller holds both locks (the one of {@code to} from
      * {@link #lockNewName}); the caller still closes both locks. On failure nothing has
-     * changed. The lock file of {@code from} stays (see {@link VaultLock}).
+     * changed.
      */
     void renameLocked(String from, String to, VaultLock fromLock, VaultLock toLock) {
         requireValidName(from);

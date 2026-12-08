@@ -346,9 +346,6 @@ public final class Main {
         }
         InstanceFile.Running running = found.running();
         System.out.println("Hatchlock is already running for " + location.directory().path() + ".");
-        if (running.older()) {
-            System.out.println("It is an older version (1.3 or earlier); quit it and start again to use this one.");
-        }
         if (running.version() != null) { // named in its answer after the proof verified: information only
             System.out.println("It is version " + running.version() + ".");
         }
@@ -456,9 +453,10 @@ public final class Main {
     }
 
     /**
-     * The instance file for a second start; null if the folder's locks cannot be taken (the app
-     * works without it). If only the local file cannot be written, the instance keeps the
-     * folder's locks, so that no second instance starts for the folder, and says so.
+     * The instance file for a second start; null if the local instance folder cannot be used or
+     * its lock cannot be taken (the app works without it). If only the file cannot be written,
+     * the instance keeps the folder's instance lock, so that no second instance starts for the
+     * folder, and says so.
      *
      * @throws InstanceFile.AlreadyRunningException if another instance runs for the folder: this
      *         one must not run as well

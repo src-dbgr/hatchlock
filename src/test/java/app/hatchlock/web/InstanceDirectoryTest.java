@@ -101,12 +101,11 @@ class InstanceDirectoryTest {
 
         Path folder = Files.createDirectory(temp.resolve("vaults"));
         assertThrows(InstanceFile.NotPrivateException.class, () -> InstanceFile.publish(local, folder, 1234, "A".repeat(43)));
-        assertFalse(VaultLock.isHeld(folder.resolve(InstanceFile.NAME)), "the folder's lock is released again");
-        try (VaultLock running = VaultLock.acquire(folder.resolve(InstanceFile.NAME))) {
-            assertNotNull(running);
-            assertEquals(InstanceFile.Status.UNTRUSTED, InstanceFile.find(local, folder).status(),
-                    "a starter uses nothing from it either");
+        try (var files = Files.list(folder)) {
+            assertEquals(0, files.count(), "nothing written into the vault folder");
         }
+        assertEquals(InstanceFile.Status.UNTRUSTED, InstanceFile.find(local, folder).status(),
+                "a starter uses nothing from it either");
     }
 
     @Test
