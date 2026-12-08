@@ -15,6 +15,7 @@ import java.util.concurrent.TimeUnit;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 class VaultLockTest {
 
@@ -108,10 +109,60 @@ class VaultLockTest {
         assertEquals("ACQUIRED", runToEnd(java("try", file)));
     }
 
-    /** Starts {@link LockHolder} in a new JVM with the test class path. */
+    /**
+     * A sync service (or a peer device) deletes the lock file next to the vault while a process
+     * holds it. On Linux and macOS the holder keeps its lock on the deleted file, so without the
+     * local lock the next process would create a new file and open the vault as well. (Windows
+     * does not delete a file that is open.)
+     */
+    @Test
+    void aDeletedLockFileNextToTheVaultDoesNotFreeTheVault() throws Exception {
+        Path file = dir.resolve("vault.db");
+        Path lockFile = dir.resolve("vault.db.lock");
+        Process holder = java("hold", file);
+        try {
+            BufferedReader output = new BufferedReader(new InputStreamReader(holder.getInputStream(), UTF_8));
+            assertEquals("LOCKED", output.readLine());
+            try {
+                Files.delete(lockFile);
+            } catch (IOException e) {
+                assumeTrue(false, "this system does not delete a file that is open: " + e);
+            }
+
+            assertTrue(VaultLock.isHeld(file));
+            assertThrows(VaultInUseException.class, () -> VaultLock.acquire(file));
+            assertThrows(VaultInUseException.class, () -> SqliteVault.open(file, new FastTestKdf(), new SecureRandom()));
+            assertEquals("IN_USE", runToEnd(java("try", file)), "a second start does not open the vault");
+        } finally {
+            holder.destroyForcibly();
+            assertTrue(holder.waitFor(30, TimeUnit.SECONDS));
+        }
+        assertFalse(VaultLock.isHeld(file), "free once the holder ends");
+        try (VaultLock lock = VaultLock.acquire(file)) {
+            assertTrue(Files.exists(lockFile), "the file next to the vault is there again, for versions up to 2.1");
+        }
+    }
+
+    @Test
+    void theLocalLockLivesInTheTestHome() throws Exception {
+        Path file = dir.resolve("vault.db");
+        try (VaultLock lock = VaultLock.acquire(file)) {
+            Path local = VaultLock.localFolder();
+            assertTrue(local.startsWith(Path.of(System.getProperty("user.home"))), local.toString());
+            try (var files = Files.list(local)) {
+                assertTrue(files.anyMatch(f -> f.getFileName().toString().matches("[0-9a-f]{64}\\.lock")));
+            }
+            if (dir.getFileSystem().supportedFileAttributeViews().contains("posix")) {
+                assertEquals("rwx------", PosixFilePermissions.toString(Files.getPosixFilePermissions(local)));
+            }
+        }
+    }
+
+    /** Starts {@link LockHolder} in a new JVM with the test class path and the tests' home. */
     private static Process java(String mode, Path file) throws IOException {
         String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
-        return new ProcessBuilder(java, "-cp", System.getProperty("java.class.path"), LockHolder.class.getName(),
+        return new ProcessBuilder(java, "-Duser.home=" + System.getProperty("user.home"),
+                "-cp", System.getProperty("java.class.path"), LockHolder.class.getName(),
                 mode, file.toString())
                 .redirectError(ProcessBuilder.Redirect.INHERIT)
                 .start();

@@ -629,6 +629,12 @@ Only the open vault is locked, so different vaults can be used at the same
 time. The operating system releases the lock when the process ends, including
 after a crash, so the lock is the truth, not the file: a lock file left
 behind is simply locked again, and lock files are never listed as vaults.
+Because the vault folder may be synced, a sync client or a peer device may delete a held
+`<name>.db.lock`; on Linux and macOS the holder keeps its lock on the deleted file, and the next
+process would lock a new file. So the same lock is also held on a file in the per-user, local
+folder (`locks`, next to the `instances` folder described below), named after the SHA-256 of the lock file's real path;
+that one counts. The file next to the vault stays, so that versions up to 2.1 and this one see
+each other's locks.
 
 The web app runs once per vault folder. It holds the lock of
 `<vault folder>/.instance.lock` for its whole life (the file stays empty), and

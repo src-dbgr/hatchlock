@@ -1,12 +1,13 @@
 package app.hatchlock.web;
 
+import app.hatchlock.vault.LocalState;
+
 import java.io.IOException;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 
@@ -71,18 +72,8 @@ final class InstanceDirectory {
     }
 
     static Location location(String osName, String userHome, Map<String, String> environment) {
-        String os = osName.toLowerCase(Locale.ROOT);
-        Path home = Path.of(userHome);
-        if (os.startsWith("windows")) {
-            String localAppData = environment.get("LOCALAPPDATA");
-            Path base = localAppData != null && !localAppData.isBlank() && Path.of(localAppData).isAbsolute()
-                    ? Path.of(localAppData) : home.resolve("AppData").resolve("Local");
-            return new Location(base, List.of("Hatchlock", "instances"));
-        }
-        if (os.startsWith("mac")) {
-            return new Location(home, List.of("Library", "Application Support", "Hatchlock", "instances"));
-        }
-        return new Location(home, List.of(".local", "state", "hatchlock", "instances"));
+        LocalState.Location own = LocalState.location(osName, userHome, environment).below("instances");
+        return new Location(own.base(), own.components());
     }
 
     /** The folder, whether it exists or not. */

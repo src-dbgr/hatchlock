@@ -146,7 +146,8 @@ class Format7UpdateKillTest {
      */
     private static void killAt(Path file, String step, boolean block, int delayMicros) throws Exception {
         String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
-        Process child = new ProcessBuilder(java, "--enable-native-access=ALL-UNNAMED", "-cp",
+        Process child = new ProcessBuilder(java, "--enable-native-access=ALL-UNNAMED",
+                "-Duser.home=" + System.getProperty("user.home"), "-cp",
                 System.getProperty("java.class.path"),
                 UpdateKillChild.class.getName(), file.toString(), step, block ? "block" : "go")
                 .redirectError(ProcessBuilder.Redirect.INHERIT)
