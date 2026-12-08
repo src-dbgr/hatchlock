@@ -69,6 +69,25 @@ public final class BitwardenJsonExport {
      * be opened is left out and the export goes on; {@code skipped} gets {@code "<title>: <label>"} for each.
      */
     public static byte[] build(VaultService vault, List<Entry> entries, List<String> skipped) {
+        return build(vault, entries, skipped, new ArrayList<>());
+    }
+
+    /**
+     * {@link #build(VaultService, List, List)}, and {@code warnings} gets what Bitwarden will refuse ("<title>: …":
+     * a value longer than Bitwarden takes that cannot be split, a password above all) and a note if the file is
+     * larger than this app's import reads ({@link BitwardenJson#MAX_OWN_EXPORT_BYTES}).
+     */
+    public static byte[] build(VaultService vault, List<Entry> entries, List<String> skipped, List<String> warnings) {
+        byte[] file = buildFile(vault, entries, skipped, warnings);
+        if (file.length > BitwardenJson.MAX_OWN_EXPORT_BYTES) {
+            warnings.add("The export has " + (file.length >> 20) + " MiB, more than Hatchlock imports ("
+                    + (BitwardenJson.MAX_OWN_EXPORT_BYTES >> 20) + " MiB): it cannot be imported into Hatchlock as one"
+                    + " file. Keep a backup of the vault file to restore it.");
+        }
+        return file;
+    }
+
+    private static byte[] buildFile(VaultService vault, List<Entry> entries, List<String> skipped, List<String> warnings) {
         try (JsonBuffer out = new JsonBuffer()) {
             Map<String, String> folders = new LinkedHashMap<>();
             List<EntryDetails> details = new ArrayList<>(entries.size());
@@ -96,7 +115,7 @@ public final class BitwardenJsonExport {
                 Entry entry = entries.get(i);
                 try (EntryExport export = vault.exportOf(entry.id())) {
                     export.skipped().forEach(label -> skipped.add(entry.draft().site() + ": " + label));
-                    item(out, vault, entry, details.get(i), export, folders, skipped);
+                    item(out, vault, entry, details.get(i), export, folders, skipped, warnings);
                 }
             }
             out.ascii("\n]}\n");
@@ -119,12 +138,78 @@ public final class BitwardenJsonExport {
         }
     }
 
-    /** One value of a field, with where its value goes. */
-    private record Placed(EntryExport.Field field, String from) {
+    /** One value of a field, with where its value goes and in how many custom fields (Bitwarden's limits). */
+    private record Placed(EntryExport.Field field, String from, int parts) {
+        Placed(EntryExport.Field field, String from) {
+            this(field, from, 1);
+        }
+    }
+
+    // ---- Bitwarden's limits: its server refuses a whole import if one encrypted value is longer ----
+
+    /** Characters of an encrypted value (EncString of type 2) Bitwarden's server accepts, by property. */
+    static final int BW_NAME = 1000;
+    static final int BW_NOTES = 10_000;
+    static final int BW_FIELD_VALUE = 5000;
+    static final int BW_PASSWORD = 5000;
+    static final int BW_TOTP = 1000;
+    static final int BW_VALUE = 1000; // username, card and identity values
+
+    /** Length of the EncString of type 2 of {@code bytes} bytes: "2." iv "|" ciphertext "|" mac, base64. */
+    static int encryptedLength(int bytes) {
+        int ciphertext = (bytes / 16 + 1) * 16;
+        return 2 + 24 + 1 + (ciphertext + 2) / 3 * 4 + 1 + 44;
+    }
+
+    /** The most UTF-8 bytes whose EncString fits {@code limit} characters. */
+    static int plainBytes(int limit) {
+        int bytes = limit;
+        while (encryptedLength(bytes) > limit) {
+            bytes--;
+        }
+        return bytes;
+    }
+
+    /** {@code value} in pieces of at most {@code maxBytes} bytes of UTF-8, split between code points. */
+    static List<char[]> pieces(char[] value, int maxBytes) {
+        List<char[]> pieces = new ArrayList<>();
+        int from = 0;
+        int bytes = 0;
+        for (int i = 0; i < value.length; ) {
+            char c = value[i];
+            boolean pair = Character.isHighSurrogate(c) && i + 1 < value.length && Character.isLowSurrogate(value[i + 1]);
+            int size = pair ? 4 : c < 0x80 ? 1 : c < 0x800 ? 2 : 3;
+            if (bytes + size > maxBytes) {
+                pieces.add(Arrays.copyOfRange(value, from, i));
+                from = i;
+                bytes = 0;
+            }
+            bytes += size;
+            i += pair ? 2 : 1;
+        }
+        pieces.add(Arrays.copyOfRange(value, from, value.length));
+        return pieces;
+    }
+
+    /** Writes {@code value} as one custom field, or as several ({@code name (2)} …) if Bitwarden limits it; their count. */
+    private static int splitField(JsonBuffer out, boolean[] first, String name, int type, char[] value) {
+        if (BitwardenJson.utf8Length(value) <= plainBytes(BW_FIELD_VALUE)) {
+            first[0] = customField(out, first[0], name, type, value);
+            return 1;
+        }
+        List<char[]> pieces = pieces(value, plainBytes(BW_FIELD_VALUE));
+        try {
+            for (int i = 0; i < pieces.size(); i++) {
+                first[0] = customField(out, first[0], i == 0 ? name : name + " (" + (i + 1) + ")", type, pieces.get(i));
+            }
+            return pieces.size();
+        } finally {
+            pieces.forEach(piece -> Arrays.fill(piece, '\0'));
+        }
     }
 
     private static void item(JsonBuffer out, VaultService vault, Entry entry, EntryDetails d, EntryExport export,
-                             Map<String, String> folders, List<String> skipped) {
+                             Map<String, String> folders, List<String> skipped, List<String> warnings) {
         String kind = export.kind();
         int type = switch (kind) {
             case EntryContent.LOGIN -> 1;
@@ -139,7 +224,8 @@ public final class BitwardenJsonExport {
         EntryExport.Field totp = null;
         for (EntryExport.Field field : export.fields()) {
             String role = field.role();
-            if (type == 1 && totp == null && field.kind().equals(FieldDraft.TOTP)) {
+            if (type == 1 && totp == null && field.kind().equals(FieldDraft.TOTP)
+                    && BitwardenJson.utf8Length(field.value().characters()) <= plainBytes(BW_TOTP)) {
                 totp = field;
                 placed.add(new Placed(field, "totp"));
             } else if (!natives.containsKey(role) && fitsNative(type, field)) {
@@ -152,7 +238,7 @@ public final class BitwardenJsonExport {
         }
 
         out.ascii("{\"passwordHistory\":");
-        history(out, vault, entry, d, skipped);
+        history(out, vault, entry, d, skipped, warnings);
         out.ascii(",\"revisionDate\":");
         out.string(d.updated() == null ? null : d.updated().toString());
         out.ascii(",\"creationDate\":");
@@ -163,36 +249,52 @@ public final class BitwardenJsonExport {
         out.string(d.tags().isEmpty() ? null : folders.get(d.tags().getFirst()));
         out.ascii(",\"type\":" + type + ",\"reprompt\":" + (d.reprompt() ? 1 : 0) + ",\"name\":");
         out.string(d.title());
+        // notes longer than Bitwarden takes go into custom fields that the layout names as the notes
+        boolean notesInFields = d.notes().getBytes(UTF_8).length > plainBytes(BW_NOTES);
         out.ascii(",\"notes\":");
-        out.string(d.notes().isEmpty() ? null : d.notes());
+        out.string(d.notes().isEmpty() || notesInFields ? null : d.notes());
         out.ascii(",\"favorite\":" + d.favorite() + ",\"fields\":[");
-        boolean first = true;
+        boolean[] first = {true};
+        java.util.Map<EntryExport.Field, Integer> parts = new java.util.IdentityHashMap<>();
         for (EntryExport.Field field : customs) {
-            first = customField(out, first, field.label(), isText(field) ? 0 : 1, field.value().characters());
+            parts.put(field, splitField(out, first, field.label(), isText(field) ? 0 : 1, field.value().characters()));
+        }
+        List<Placed> layout = new ArrayList<>();
+        for (Placed p : placed) {
+            layout.add(p.from().equals("field") ? new Placed(p.field(), "field", parts.get(p.field())) : p);
         }
         if (export.movedNotes() != null) {
-            first = customField(out, first, "Notes", 1, export.movedNotes().characters());
-            placed.add(new Placed(new EntryExport.Field("Notes", FieldDraft.HIDDEN, "", export.movedNotes()), "field"));
+            int n = splitField(out, first, "Notes", 1, export.movedNotes().characters());
+            layout.add(new Placed(new EntryExport.Field("Notes", FieldDraft.HIDDEN, "", export.movedNotes()), "field", n));
+        }
+        if (notesInFields) {
+            char[] notes = d.notes().toCharArray();
+            int n = splitField(out, first, "Notes", 0, notes);
+            layout.add(new Placed(new EntryExport.Field("Notes", BitwardenJson.NOTES_ELEMENT, "",
+                    new Password(notes)), "field", n));
+        }
+        if (d.title().getBytes(UTF_8).length > plainBytes(BW_NAME)) {
+            warnings.add(BitwardenJson.shown(d.title(), 60) + ": the title is longer than Bitwarden imports");
         }
         if (entry.token() != null) {
-            first = customField(out, first, BitwardenJson.TOKEN_FIELD, 0, TokenCodec.encode(entry.token()));
+            first[0] = customField(out, first[0], BitwardenJson.TOKEN_FIELD, 0, TokenCodec.encode(entry.token()));
         }
         if (!d.tags().isEmpty()) {
-            first = customField(out, first, BitwardenJson.TAGS_FIELD, 0, String.join(",", d.tags()));
+            first[0] = customField(out, first[0], BitwardenJson.TAGS_FIELD, 0, String.join(",", d.tags()));
         }
         if (d.expires() != null) {
-            first = customField(out, first, BitwardenJson.EXPIRES_FIELD, 0, d.expires());
+            first[0] = customField(out, first[0], BitwardenJson.EXPIRES_FIELD, 0, d.expires());
         }
-        if (type != 1 && !d.urls().isEmpty()) {
-            first = customField(out, first, URLS_FIELD, 0, String.join("\n", d.urls()));
+        if (type != 1 && !d.urls().isEmpty()) { // split like any long value: the import joins fields of this name
+            splitOwn(out, first, URLS_FIELD, String.join("\n", d.urls()));
         }
-        first = customField(out, first, BitwardenJson.KIND_FIELD, 0, kind);
-        if (!placed.isEmpty()) {
-            customField(out, first, BitwardenJson.LAYOUT_FIELD, 0, layout(placed));
+        first[0] = customField(out, first[0], BitwardenJson.KIND_FIELD, 0, kind);
+        if (!layout.isEmpty()) {
+            splitOwn(out, first, BitwardenJson.LAYOUT_FIELD, layout(layout));
         }
         out.ascii("]");
         switch (type) {
-            case 1 -> login(out, vault, entry, d, export, totp, skipped);
+            case 1 -> login(out, vault, entry, d, export, totp, skipped, warnings);
             case 3 -> card(out, natives);
             case 4 -> identity(out, natives);
             default -> out.ascii(",\"secureNote\":{\"type\":0}");
@@ -208,7 +310,7 @@ public final class BitwardenJsonExport {
     private static boolean fitsNative(int type, EntryExport.Field field) {
         String role = field.role();
         char[] value = field.value().characters();
-        if (value.length == 0) {
+        if (value.length == 0 || BitwardenJson.utf8Length(value) > plainBytes(BW_VALUE)) { // else a custom field, split if need be
             return false;
         }
         boolean secretKind = field.kind().equals(FieldDraft.HIDDEN);
@@ -250,12 +352,33 @@ public final class BitwardenJsonExport {
             element.put("label", p.field().label());
             element.put("role", FieldDraft.KINDS.contains(p.field().kind()) ? p.field().role() : "");
             element.put("from", p.from());
+            if (p.field().kind().equals(BitwardenJson.NOTES_ELEMENT)) {
+                element.put("kind", BitwardenJson.NOTES_ELEMENT);
+            }
+            if (p.parts() > 1) {
+                element.put("parts", Integer.toString(p.parts()));
+            }
             elements.add(element);
         }
         try {
             return JSON.writeValueAsString(elements);
         } catch (JsonProcessingException e) {
             throw new IllegalStateException(e);
+        }
+    }
+
+    /** Adds a warning if a value that cannot be split is longer than Bitwarden's server takes. */
+    private static void tooLongForBitwarden(char[] value, int limit, EntryDetails d, String what, List<String> warnings) {
+        if (BitwardenJson.utf8Length(value) > plainBytes(limit)) {
+            warnings.add(BitwardenJson.shown(d.title(), 60) + ": " + what + " is longer than Bitwarden imports ("
+                    + plainBytes(limit) + " bytes); Bitwarden refuses the whole file, Hatchlock imports it");
+        }
+    }
+
+    /** One of this app's own fields, in several fields of the same name if Bitwarden limits it (the import joins them). */
+    private static void splitOwn(JsonBuffer out, boolean[] first, String name, String value) {
+        for (char[] piece : pieces(value.toCharArray(), plainBytes(BW_FIELD_VALUE))) {
+            first[0] = customField(out, first[0], name, 0, piece);
         }
     }
 
@@ -273,7 +396,8 @@ public final class BitwardenJsonExport {
         return false;
     }
 
-    private static void history(JsonBuffer out, VaultService vault, Entry entry, EntryDetails d, List<String> skipped) {
+    private static void history(JsonBuffer out, VaultService vault, Entry entry, EntryDetails d, List<String> skipped,
+                                List<String> warnings) {
         if (entry.history().isEmpty()) {
             out.ascii("null");
             return;
@@ -297,6 +421,7 @@ public final class BitwardenJsonExport {
                 out.ascii("{\"lastUsedDate\":");
                 out.string(d.updated() == null ? null : d.updated().toString());
                 out.ascii(",\"password\":");
+                tooLongForBitwarden(previous.characters(), BW_PASSWORD, d, "a previous password", warnings);
                 out.chars(previous.characters());
                 out.ascii("}");
             }
@@ -305,7 +430,7 @@ public final class BitwardenJsonExport {
     }
 
     private static void login(JsonBuffer out, VaultService vault, Entry entry, EntryDetails d, EntryExport export,
-                              EntryExport.Field totp, List<String> skipped) {
+                              EntryExport.Field totp, List<String> skipped, List<String> warnings) {
         out.ascii(",\"login\":{\"fido2Credentials\":[],\"uris\":[");
         for (int i = 0; i < d.urls().size(); i++) {
             out.ascii(i == 0 ? "{\"match\":null,\"uri\":" : ",{\"match\":null,\"uri\":");
@@ -318,6 +443,7 @@ public final class BitwardenJsonExport {
         Password password = export.hasPassword() ? CsvExport.passwordOrSkip(vault, entry, skipped) : null;
         if (password != null) {
             try (password) {
+                tooLongForBitwarden(password.characters(), BW_PASSWORD, d, "the password", warnings);
                 out.chars(password.characters());
             }
         } else {

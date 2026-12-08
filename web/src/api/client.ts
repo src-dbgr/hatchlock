@@ -238,7 +238,12 @@ async function sendSecret(method: string, path: string, bytes: Uint8Array<ArrayB
 async function exportFile(res: Response): Promise<ExportFile> {
   const bytes = new Uint8Array(await res.arrayBuffer());
   const entries = Number(res.headers.get("X-Export-Entries") ?? "0");
-  return { bytes, entries: Number.isFinite(entries) ? entries : 0, skipped: skippedValues(res.headers.get("X-Export-Skipped")) };
+  return {
+    bytes,
+    entries: Number.isFinite(entries) ? entries : 0,
+    skipped: skippedValues(res.headers.get("X-Export-Skipped")),
+    warnings: skippedValues(res.headers.get("X-Export-Warnings")),
+  };
 }
 
 /** X-Export-Skipped: a percent-encoded JSON array of strings (docs/API.md, "Export"); anything else counts as none. */

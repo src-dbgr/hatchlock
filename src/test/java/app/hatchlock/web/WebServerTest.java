@@ -712,7 +712,9 @@ class WebServerTest {
         assertEquals("Chrome/Edge/Brave", json(bigPreview).get("format").asText());
         assertNoSecret(bigPreview, "pw-");
 
-        assertEquals(413, postRaw("/api/import/csv?mode=preview", new byte[5 * 1024 * 1024 + 1]).statusCode());
+        assertEquals(400, postRaw("/api/import/csv?mode=preview", new byte[5 * 1024 * 1024 + 1]).statusCode(), "5 MiB for CSV");
+        assertEquals(413, postRaw("/api/import/csv?mode=preview",
+                new byte[app.hatchlock.importer.BitwardenJson.MAX_OWN_EXPORT_BYTES + 1]).statusCode());
         HttpResponse<String> unknown = postRaw("/api/import/csv?mode=preview", "a,b\nsecret-value,2\n".getBytes(UTF_8));
         assertEquals(400, unknown.statusCode());
         assertNoSecret(unknown, "secret-value");

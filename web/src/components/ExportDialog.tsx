@@ -107,6 +107,7 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
       downloadBytes(name, bytes, exportMediaType(format, content));
       clearAll();
       notify(exportedMessage(file.entries, name), "success");
+      for (const warning of file.warnings) notify(warning, "info");
       if (file.skipped.length > 0) {
         notify(`Left out of the export because they are damaged and could not be opened: ${file.skipped.join(", ")}.`, "error");
       }

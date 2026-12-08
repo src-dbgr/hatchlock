@@ -1549,7 +1549,7 @@ public final class VaultCli {
                 throw new IllegalArgumentException("There is no file " + file);
             }
             if (Files.size(file) > ImportFile.MAX_FILE_BYTES) {
-                throw new IllegalArgumentException("The file is larger than " + app.hatchlock.importer.CsvReader.MAX_INPUT_BYTES / (1024 * 1024) + " MiB");
+                throw new IllegalArgumentException("The file is larger than " + app.hatchlock.importer.BitwardenJson.MAX_OWN_EXPORT_BYTES / (1024 * 1024) + " MiB");
             }
             return Files.readAllBytes(file);
         } catch (IOException e) {
@@ -1588,11 +1588,13 @@ public final class VaultCli {
         unlock();
         List<Entry> entries = vault.entries();
         List<String> skipped = new java.util.ArrayList<>();
+        List<String> warnings = new java.util.ArrayList<>();
         byte[] content;
         if (plain) {
             content = withReprompt(() -> {
                 skipped.clear();
-                return json ? BitwardenJsonExport.build(vault, entries, skipped) : CsvExport.build(vault, entries, skipped);
+                warnings.clear();
+                return json ? BitwardenJsonExport.build(vault, entries, skipped, warnings) : CsvExport.build(vault, entries, skipped);
             });
         } else {
             terminal.info("Choose a passphrase for the export (at least " + AgeFile.MIN_PASSPHRASE_CHARACTERS
@@ -1602,7 +1604,8 @@ public final class VaultCli {
                 terminal.info("Encrypting (scrypt, " + (Scrypt.memoryBytes(exportLogN) >> 20) + " MiB) ...");
                 byte[] csv = withReprompt(() -> {
                     skipped.clear();
-                    return json ? BitwardenJsonExport.build(vault, entries, skipped) : CsvExport.build(vault, entries, skipped);
+                    warnings.clear();
+                    return json ? BitwardenJsonExport.build(vault, entries, skipped, warnings) : CsvExport.build(vault, entries, skipped);
                 });
                 try {
                     content = AgeFile.encrypt(csv, passphrase, exportLogN, random);
@@ -1630,6 +1633,7 @@ public final class VaultCli {
             terminal.info("Import it with: hatch import " + file + "   Or decrypt it with the age tool: age -d -o export."
                     + (json ? "json " : "csv ") + file);
         }
+        warnings.forEach(terminal::warning);
         if (!skipped.isEmpty()) {
             terminal.note("Left out of the export, because the vault could not open them (damaged): "
                     + skipped.stream().map(Printable::of).collect(java.util.stream.Collectors.joining(", ")) + ".");

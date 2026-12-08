@@ -1196,7 +1196,7 @@ final class ApiHandler implements HttpHandler {
         requireUnlocked();
         Http.requireContentType(exchange, "application/octet-stream");
         CsvQuery query = CsvQuery.parse(exchange.getRequestURI().getRawQuery());
-        byte[] csv = Http.readBody(exchange, CsvReader.MAX_INPUT_BYTES);
+        byte[] csv = Http.readBody(exchange, app.hatchlock.importer.BitwardenJson.MAX_OWN_EXPORT_BYTES); // CSV and other JSON: 5 MiB, checked by their readers
         try {
             previewOrImport(exchange, query, csv);
         } finally {
@@ -1314,6 +1314,7 @@ final class ApiHandler implements HttpHandler {
         byte[] file;
         int count;
         List<String> skipped = new ArrayList<>();
+        List<String> warnings = new ArrayList<>(); // what Bitwarden would refuse, a file too large for the import
         int last = ReEntryFields.MASTER_FIELDS;
         try (SecretFrame frame = readFrame(exchange, last + 1);
              ReEntryFields reEntry = ReEntryFields.read(frame, 0, preloadedKeyFile)) {
@@ -1325,7 +1326,7 @@ final class ApiHandler implements HttpHandler {
                 vault.verifyReEntry(reEntry.reEntry());
                 List<Entry> entries = vault.entries();
                 count = entries.size();
-                byte[] json = BitwardenJsonExport.build(vault, entries, skipped);
+                byte[] json = BitwardenJsonExport.build(vault, entries, skipped, warnings);
                 try {
                     file = AgeFile.encrypt(json, passphrase, exportLogN, random);
                 } finally {
@@ -1333,6 +1334,7 @@ final class ApiHandler implements HttpHandler {
                 }
             }
         }
+        exchange.getResponseHeaders().set("X-Export-Warnings", percentEncoded(Http.JSON.writeValueAsString(warnings)));
         sendExport(exchange, "application/octet-stream", ".json.age", count, skipped, file);
     }
 
@@ -1345,13 +1347,15 @@ final class ApiHandler implements HttpHandler {
         byte[] json;
         int count;
         List<String> skipped = new ArrayList<>();
+        List<String> warnings = new ArrayList<>();
         try (SecretFrame frame = readFrame(exchange, ReEntryFields.MASTER_FIELDS);
              ReEntryFields reEntry = ReEntryFields.read(frame, 0, preloadedKeyFile)) {
             vault.verifyReEntry(reEntry.reEntry());
             List<Entry> entries = vault.entries();
             count = entries.size();
-            json = BitwardenJsonExport.build(vault, entries, skipped);
+            json = BitwardenJsonExport.build(vault, entries, skipped, warnings);
         }
+        exchange.getResponseHeaders().set("X-Export-Warnings", percentEncoded(Http.JSON.writeValueAsString(warnings)));
         sendExport(exchange, "application/json; charset=utf-8", ".json", count, skipped, json); // wiped after sending
     }
 

@@ -180,6 +180,106 @@ class CompleteExportRoundTripTest {
         }
     }
 
+    /** Values longer than Bitwarden's server takes, in several scripts. */
+    private static void fillLong(SqliteVault vault) {
+        Entry login = vault.addStored(new EntryDraft("Long", "https://long.example", "u", "ж".repeat(4000)), c("pw"));
+        vault.addField(login.id(), FieldDraft.hidden("CJK", "", c("漢".repeat(4000))));
+        vault.addField(login.id(), FieldDraft.text("Cyrillic", "", "д".repeat(1000)));
+        vault.createEntry(new EntryContent("note", "Big secret note", "", List.of(), "", List.of(), false, null),
+                fields(FieldDraft.hidden("Note", "note.body", c("漢".repeat(5333))))); // 15 999 bytes
+        List<String> urls = new ArrayList<>();
+        for (int i = 0; i < 6; i++) { // 11 400 characters of websites: below the entry's 14 000 bytes
+            urls.add("https://site.example/" + i + "/" + "p".repeat(1900));
+        }
+        vault.createEntry(new EntryContent("other", "Emoji and websites", "", urls, "", List.of(), false, null),
+                fields(FieldDraft.hidden("Emoji", "", c("😀".repeat(2048)))));
+        List<FieldDraft> many = new ArrayList<>();
+        for (int i = 0; i < 40; i++) {
+            many.add(FieldDraft.text(i + "-" + "Ü".repeat(95), "", "v" + i));
+        }
+        vault.createEntry(new EntryContent("other", "Many labels", "", List.of(), "", List.of(), false, null), many);
+    }
+
+    /** Every value of the export fits what Bitwarden's server takes (its EncString length per property). */
+    private static void assertImportableByBitwarden(byte[] json) throws Exception {
+        com.fasterxml.jackson.databind.JsonNode root = new com.fasterxml.jackson.databind.ObjectMapper().readTree(json);
+        for (com.fasterxml.jackson.databind.JsonNode item : root.get("items")) {
+            String name = item.get("name").asText();
+            fits(item.get("name"), BitwardenJsonExport.BW_NAME, name);
+            fits(item.get("notes"), BitwardenJsonExport.BW_NOTES, name);
+            for (com.fasterxml.jackson.databind.JsonNode field : item.get("fields")) {
+                fits(field.get("name"), BitwardenJsonExport.BW_NAME, name);
+                fits(field.get("value"), BitwardenJsonExport.BW_FIELD_VALUE, name);
+            }
+            com.fasterxml.jackson.databind.JsonNode login = item.get("login");
+            if (login != null) {
+                fits(login.get("username"), BitwardenJsonExport.BW_VALUE, name);
+                fits(login.get("password"), BitwardenJsonExport.BW_PASSWORD, name);
+                fits(login.get("totp"), BitwardenJsonExport.BW_TOTP, name);
+            }
+        }
+    }
+
+    private static void fits(com.fasterxml.jackson.databind.JsonNode value, int limit, String item) {
+        if (value != null && value.isTextual()) {
+            int bytes = value.asText().getBytes(UTF_8).length;
+            assertTrue(BitwardenJsonExport.encryptedLength(bytes) <= limit, item + ": " + bytes + " bytes over " + limit);
+        }
+    }
+
+    @Test
+    void longValuesAreSplitForBitwardenAndComeBackJoined() throws Exception {
+        try (SqliteVault source = created("a.db"); SqliteVault target = created("b.db")) {
+            fillLong(source);
+            TreeSet<String> before = snapshot(source);
+            List<String> skipped = new ArrayList<>();
+            List<String> warnings = new ArrayList<>();
+            byte[] json = BitwardenJsonExport.build(source, source.entries(), skipped, warnings);
+            assertEquals(List.of(), skipped);
+            assertEquals(List.of(), warnings, "everything could be made importable");
+            assertImportableByBitwarden(json);
+            try (ImportPreview plan = ImportFile.plan(json, target.entries(), DuplicateMode.SKIP)) {
+                assertEquals(List.of(), plan.warnings());
+                assertEquals(4, plan.importInto(target).imported());
+            }
+            assertEquals(String.join("\n", before), String.join("\n", snapshot(target)));
+        }
+    }
+
+    @Test
+    void aPasswordBitwardenCannotTakeIsNamedAtTheExport() {
+        try (SqliteVault vault = created("a.db")) {
+            vault.addStored(new EntryDraft("Huge password", "", "", ""), c("漢".repeat(4096)));
+            List<String> warnings = new ArrayList<>();
+            BitwardenJsonExport.build(vault, vault.entries(), new ArrayList<>(), warnings);
+            assertEquals(1, warnings.size(), warnings.toString());
+            assertTrue(warnings.getFirst().startsWith("Huge password: the password is longer than Bitwarden imports"));
+            assertFalse(warnings.getFirst().contains("漢"));
+        }
+    }
+
+    @Test
+    void aCompleteExportLargerThanFiveMebibytesIsImported() throws Exception {
+        try (SqliteVault source = created("a.db"); SqliteVault target = created("b.db")) {
+            fill(source);
+            byte[] json = export(source);
+            // the same file with 6 MiB of white space before its end, as a large vault's export would have entries
+            byte[] large = new byte[json.length + (6 << 20)];
+            int close = new String(json, UTF_8).lastIndexOf(']');
+            System.arraycopy(json, 0, large, 0, close);
+            java.util.Arrays.fill(large, close, close + (6 << 20), (byte) ' ');
+            System.arraycopy(json, close, large, close + (6 << 20), json.length - close);
+            try (ImportPreview plan = ImportFile.plan(large, target.entries(), DuplicateMode.SKIP)) {
+                assertEquals(8, plan.count());
+            }
+            // a Bitwarden export of that size is refused: 5 MiB as for every other file
+            String other = new String(large, UTF_8).replace("hatchlock-kind", "hatchlock-xxxx");
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                    () -> ImportFile.plan(other.getBytes(UTF_8), target.entries(), DuplicateMode.SKIP));
+            assertTrue(e.getMessage().contains("larger than 5 MiB"), e.getMessage());
+        }
+    }
+
     @Test
     void inTheSameVaultTheTokensComeBack() throws Exception {
         try (SqliteVault vault = created("a.db")) {
