@@ -56,8 +56,11 @@ class ImportMemoryTest {
         }
     }
 
-    /** What a preview and an import of 5 MiB together may cost (the measurement of 2026-12: see DESIGN.md 9.10). */
-    static final long BUDGET = 180L << 20;
+    /**
+     * What a preview and an import of 5 MiB together may cost (the measurement of 2026-12: see DESIGN.md 9.10). Linux
+     * measures about 170 MiB, Windows about 15 % more; a cost that grows with the square of the file is far above.
+     */
+    static final long BUDGET = 224L << 20;
 
     @TempDir
     Path dir;

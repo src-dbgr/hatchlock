@@ -1365,9 +1365,10 @@ transaction applies its entry and secret records to the manifest once (`Manifest
 written straight into one reused buffer (`EntryV2Codec.encode`, the same bytes as before, compared in the
 tests), the writer rules skip serialising an entry that a cheap upper bound shows far below the limits
 (`EntryV2Codec.upperBound`), a record is sealed with one reused HMAC per thread instead of three new ones,
-and an item checked for the preview is not checked again. `ImportMemoryTest` asserts the budget (180 MiB
-for preview and import together, measured as allocated bytes, which the Epsilon heap keeps) and that the
-heap check before a parse asks for at least what a parse costs (16 bytes per byte of JSON).
+and an item checked for the preview is not checked again. `ImportMemoryTest` asserts the budget (224 MiB
+for preview and import together, measured as allocated bytes, which the Epsilon heap keeps; Linux needs
+about 170 MiB, Windows about 15 % more) and that the heap check before a parse asks for at least what a
+parse costs (16 bytes per byte of JSON).
 
 **Password-protected Bitwarden exports** (`importer/BitwardenEncrypted`) are opened as Bitwarden's
 open-source clients write them (`BaseVaultExportService.buildPasswordExport`,
