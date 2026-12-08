@@ -61,10 +61,33 @@ public final class Commands {
                     hatch recovery-code new      a new code that replaces it (asks for the master passphrase;
                                                  the old one stays valid until you confirm the new one)
                       --trash-backups   new: move the copies made before to the trash folder without asking"""),
-            vaultCommand("list", Set.of(), """
-                    hatch list [<word> ...]
+            vaultCommand("list", Set.of("--tag", "--favorites", "--expiring"), """
+                    hatch list [<word> ...] [--tag <tag>] [--favorites] [--expiring]
                       Lists the entries, or those that contain all the words (site, username, URL
-                      or notes, ignoring case)."""),
+                      or notes, ignoring case); favourites first. MARKED shows favourites, an
+                      expiry date that has passed or comes within 30 days, and the tags.
+                      --tag <tag>   only entries with this tag (ignoring case)
+                      --favorites   only favourites
+                      --expiring    only entries that have expired or expire within 30 days,
+                                    the earliest first"""),
+            vaultCommand("tags", Set.of(), """
+                    hatch tags
+                      Lists every tag with the number of entries that have it."""),
+            vaultCommand("tag", new Needs("add, rm or rename and a search term or tag", 2), Set.of("--tag"), """
+                    hatch tag add <search> --tag <tag>[,<tag>...]
+                    hatch tag rm <search> --tag <tag>[,<tag>...]
+                    hatch tag rename <old tag> <new tag>
+                      Adds tags to an entry or removes them (at most 20 per entry, 50 characters
+                      each, no commas), or renames a tag on every entry that has it. Tags ignore
+                      case: #Work and #work are one tag. List entries with hatch list --tag <tag>."""),
+            vaultCommand("favorite", new Needs("a search term and on or off", 2), Set.of(), """
+                    hatch favorite <search> on|off
+                      Marks an entry as a favourite, or no longer; hatch list shows favourites first."""),
+            vaultCommand("expires", new Needs("a search term and a date or off", 2), Set.of(), """
+                    hatch expires <search> <YYYY-MM-DD | YYYY-MM | off>
+                      Sets the date an entry expires (a month means its last day, as on a card), or
+                      removes it. hatch list marks it from 30 days before; hatch list --expiring lists
+                      what has expired or expires soon."""),
             vaultCommand("get", SEARCH, Set.of("--show", "--copy", "--previous"), """
                     hatch get <search> [--show | --copy] [--previous <n>]
                       Shows the password of an entry, masked: select it to see it.
