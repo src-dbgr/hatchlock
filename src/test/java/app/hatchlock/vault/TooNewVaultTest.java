@@ -100,9 +100,7 @@ class TooNewVaultTest {
         }
         assertEquals(before, NewerFormats.sha256(file), "the file is not rolled back");
         assertEquals(journal, NewerFormats.sha256(folder.resolve("vault.db-journal")), "the journal stays");
-        Set<String> expected = new java.util.HashSet<>(names);
-        expected.add("vault.db.lock");
-        assertEquals(expected, files(folder), "no side file but the vault's lock file");
+        assertEquals(new java.util.HashSet<>(names), files(folder), "no side file, no lock file");
     }
 
     /** A newer file in write-ahead-logging mode: never opened by SQLite, so no -wal or -shm file. */
@@ -123,7 +121,7 @@ class TooNewVaultTest {
             assertEquals(8, vault.tooNewFormat());
         }
         assertEquals(before, NewerFormats.sha256(file));
-        assertEquals(Set.of("vault.db", "vault.db.lock"), files(folder), "no -wal, no -shm");
+        assertEquals(Set.of("vault.db"), files(folder), "no -wal, no -shm, no lock file");
 
         // no vault of this version uses WAL: such a file is refused before SQLite opens it
         Path older = folder.resolve("older.db");

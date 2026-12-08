@@ -130,7 +130,7 @@ class LocalhostHandOffTest {
     void bothAddressesProveTheTokenForTheirOwnAddressThenLocalhostIsOpened() throws Exception {
         int port = dual();
         Lookup found = InstanceFile.handOffToLocalhost(new Address(port, TOKEN), true, LOOPBACK);
-        assertEquals(new Lookup(Status.RUNNING, new Running("http://localhost:" + port + "/#token=" + TOKEN, "vault", false,
+        assertEquals(new Lookup(Status.RUNNING, new Running("http://localhost:" + port + "/#token=" + TOKEN, "vault",
                 "9.9.9")), found);
         assertEquals(List.of(
                 "127.0.0.1 POST /api/instance Host=127.0.0.1:" + port + " Authorization=null",
@@ -201,7 +201,7 @@ class LocalhostHandOffTest {
 
         Lookup found = InstanceFile.handOffToLocalhost(new Address(port[0], TOKEN), false, network(true, "127.0.0.1"));
         assertEquals(new Lookup(Status.RUNNING, new Running("http://localhost:" + port[0] + "/#token=" + TOKEN, "vault",
-                false, "9.9.9")), found);
+                "9.9.9")), found);
         assertEquals(1, requests.size());
     }
 
@@ -225,12 +225,10 @@ class LocalhostHandOffTest {
         Path folder = Files.createDirectories(temp.resolve("vaults"));
         InstanceDirectory local = local();
         Path file = local.create().resolve(InstanceFile.id(folder) + ".instance");
-        try (VaultLock folderLock = VaultLock.acquire(folder.resolve(InstanceFile.NAME));
-             VaultLock localLock = VaultLock.acquire(local.create().resolve(InstanceFile.id(folder)))) {
-            assertNotNull(folderLock);
+        try (VaultLock localLock = VaultLock.acquireFile(local.create().resolve(InstanceFile.id(folder) + ".lock"))) {
             assertNotNull(localLock);
             write(file, "proto=2\nport=" + port + "\ntoken=" + TOKEN + "\nhosts=127.0.0.1,::1\nlater=1\n");
-            assertEquals(new Running("http://localhost:" + port + "/#token=" + TOKEN, "vault", false, "9.9.9"),
+            assertEquals(new Running("http://localhost:" + port + "/#token=" + TOKEN, "vault", "9.9.9"),
                     InstanceFile.find(local, folder, LOOPBACK).running());
 
             for (String hosts : List.of("::1", "127.0.0.1,::1,::2", "::1,127.0.0.1", "localhost")) {
@@ -256,9 +254,7 @@ class LocalhostHandOffTest {
         Path folder = Files.createDirectories(temp.resolve("vaults"));
         InstanceDirectory local = local();
         Path file = local.create().resolve(InstanceFile.id(folder) + ".instance");
-        try (VaultLock folderLock = VaultLock.acquire(folder.resolve(InstanceFile.NAME));
-             VaultLock localLock = VaultLock.acquire(local.create().resolve(InstanceFile.id(folder)))) {
-            assertNotNull(folderLock);
+        try (VaultLock localLock = VaultLock.acquireFile(local.create().resolve(InstanceFile.id(folder) + ".lock"))) {
             assertNotNull(localLock);
             write(file, "proto=2\nport=" + port + "\ntoken=" + TOKEN + "\nhosts=127.0.0.1,::1\n");
             Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-rw-rw-"));

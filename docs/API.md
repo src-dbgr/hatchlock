@@ -75,19 +75,20 @@ frontend (static files) and this JSON API under `/api`.
   `GET /api/state` when its tab becomes visible again (`visibilitychange`), is
   restored from the back/forward cache (`pageshow`) or its window gets the
   focus (`focus`), and shows the lock screen if the vault is locked.
-- **One instance per vault directory.** The running server holds
-  operating-system locks on `<vault directory>/.instance-p1.lock` and
-  `<vault directory>/.instance.lock` for its whole life (the files stay
-  empty). Its port and session token go into the
-  per-user, local instance folder, never into the vault directory (which may
-  be synced): `~/.local/state/hatchlock/instances/` on Linux,
+- **One instance per vault directory.** Nothing of a running server is
+  written into the vault directory (which may be synced). Its port and session
+  token go into the per-user, local instance folder: `~/.local/state/hatchlock/instances/` on Linux,
   `~/Library/Application Support/Hatchlock/instances/` on macOS,
   `%LOCALAPPDATA%\Hatchlock\instances\` on Windows (folders created owner-only;
   a folder on the way that is a link or someone else's stops web mode). The
   file is `<id>.instance`, where `<id>` is the hex SHA-256 of the UTF-8 bytes of
   the vault directory's real path; permissions `600`, on Windows an owner-only
-  ACL; deleted on quit. The server holds the lock `<id>.lock` next to it for
-  its whole life. Content, one `key=value` per line:
+  ACL; deleted on quit. The server holds an operating-system lock on
+  `<id>.lock` next to it (empty) for its whole life; that lock alone makes it
+  the one instance for the directory. A start under another spelling of the
+  directory that the real path does not unify (another mount of the same
+  share) finds the running instance through its `folder=` line and does not
+  start a second one. Content, one `key=value` per line:
 
   ```
   proto=1
@@ -99,28 +100,25 @@ frontend (static files) and this JSON API under `/api`.
   Readers ignore keys they do not know. `proto` names the hand-off protocol;
   `1` is the one below (`127.0.0.1`, `HMAC-SHA-256(token, nonce)`). A second
   start of the app (web mode) hands off only if
-  1. the lock of `.instance.lock` is held (after a crash the OS has released
-     it: whatever listens on the old port now gets nothing),
-  2. it finds a file: the local file if its `<id>.lock` is held, or else a
-     live local file whose `folder=` names the same directory; only if there is
-     none, no other live local instance could be this directory's, and
-     `.instance-p1.lock` is free, `<vault directory>/.instance` of versions up
-     to 1.3, in its old two-line form `port=<port>` / `token=<token>` (on Linux
-     and macOS only from a directory nobody else may write),
-  3. that file is a regular file (not a symbolic link) owned by the current
+  1. it finds a live file: the local file if its `<id>.lock` is held (after a
+     crash the OS has released it: whatever listens on the old port now gets
+     nothing), or else a live local file whose `folder=` names the same
+     directory,
+  2. that file is a regular file (not a symbolic link) owned by the current
      user that nobody else can write: on Linux and macOS mode `600`; on Windows
      owner and ACL as in DESIGN.md 9.4 (fails closed). Otherwise the start ends
      with "cannot be reached safely",
-  4. its `proto` is known (otherwise: "A newer Hatchlock is running", and
+  3. its `proto` is known (otherwise: "A newer Hatchlock is running", and
      nothing is sent to the port), and
-  5. the server on that port answers the challenge `POST /api/instance`
+  4. the server on that port answers the challenge `POST /api/instance`
      (below) correctly. The second start never sends the token at all.
 
   The same answer names the open vault (printed only if it is a valid vault
   name). The second start then opens the browser at that instance instead of
   failing, so closing the tab never locks the user out.
-  A stale file is ignored and replaced. Starters up to 1.3 find the
-  `.instance.lock` held and no `.instance`, and report the folder in use.
+  A stale file is ignored and replaced. Files that older versions left in a
+  vault directory (`.instance`, `.instance.lock`, `.instance-p1.lock`,
+  `<name>.db.lock`) are neither read nor deleted.
 
 ## Errors
 

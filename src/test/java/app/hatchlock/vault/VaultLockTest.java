@@ -10,12 +10,14 @@ import java.io.InputStreamReader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.security.MessageDigest;
 import java.security.SecureRandom;
+import java.util.HexFormat;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 class VaultLockTest {
 
@@ -48,7 +50,7 @@ class VaultLockTest {
     void lockCreatesAPrivateDirectory() throws Exception {
         Path nested = dir.resolve("new-dir").resolve("vault.db");
         try (VaultLock lock = VaultLock.acquire(nested)) {
-            assertTrue(Files.exists(nested.resolveSibling("vault.db.lock")));
+            assertTrue(Files.isDirectory(nested.getParent()));
             if (dir.getFileSystem().supportedFileAttributeViews().contains("posix")) {
                 assertEquals("rwx------", PosixFilePermissions.toString(Files.getPosixFilePermissions(nested.getParent())));
             }
@@ -58,7 +60,7 @@ class VaultLockTest {
     @Test
     void theLockFileIsKeptPrivateAndAStaleOneIsReused() throws Exception {
         Path file = dir.resolve("vault.db");
-        Path lockFile = dir.resolve("vault.db.lock");
+        Path lockFile = localLockFile(file);
         try (VaultLock lock = VaultLock.acquire(file)) {
             assertTrue(Files.exists(lockFile));
             if (dir.getFileSystem().supportedFileAttributeViews().contains("posix")) {
@@ -110,23 +112,21 @@ class VaultLockTest {
     }
 
     /**
-     * A sync service (or a peer device) deletes the lock file next to the vault while a process
-     * holds it. On Linux and macOS the holder keeps its lock on the deleted file, so without the
-     * local lock the next process would create a new file and open the vault as well. (Windows
-     * does not delete a file that is open.)
+     * A sync service (or a peer device) may delete any file in the vault folder. Nothing of the
+     * lock is there: with the folder emptied of everything but the vault, a second process is
+     * still refused.
      */
     @Test
-    void aDeletedLockFileNextToTheVaultDoesNotFreeTheVault() throws Exception {
+    void nothingInTheVaultFolderFreesTheVault() throws Exception {
         Path file = dir.resolve("vault.db");
-        Path lockFile = dir.resolve("vault.db.lock");
+        Files.createFile(file); // the vault (its content does not matter to the lock)
         Process holder = java("hold", file);
         try {
             BufferedReader output = new BufferedReader(new InputStreamReader(holder.getInputStream(), UTF_8));
             assertEquals("LOCKED", output.readLine());
-            try {
-                Files.delete(lockFile);
-            } catch (IOException e) {
-                assumeTrue(false, "this system does not delete a file that is open: " + e);
+            try (var files = Files.list(dir)) {
+                assertEquals(List.of("vault.db"), files.map(f -> f.getFileName().toString()).toList(),
+                        "no lock file in the vault folder");
             }
 
             assertTrue(VaultLock.isHeld(file));
@@ -139,8 +139,49 @@ class VaultLockTest {
         }
         assertFalse(VaultLock.isHeld(file), "free once the holder ends");
         try (VaultLock lock = VaultLock.acquire(file)) {
-            assertTrue(Files.exists(lockFile), "the file next to the vault is there again, for versions up to 2.1");
+            try (var files = Files.list(dir)) {
+                assertEquals(List.of("vault.db"), files.map(f -> f.getFileName().toString()).toList());
+            }
         }
+    }
+
+    /** The key of the local lock file: SHA-256 of the would-be lock file next to the vault, in the real folder. */
+    @Test
+    void theLocalLockFileIsNamedAfterTheVaultsRealPath() throws Exception {
+        Path file = dir.resolve("vault.db");
+        try (VaultLock lock = VaultLock.acquire(file)) {
+            assertTrue(Files.isRegularFile(localLockFile(file)));
+            assertTrue(VaultLock.isFileHeld(localLockFile(file)));
+        }
+        assertFalse(VaultLock.isFileHeld(localLockFile(file)));
+    }
+
+    /** Without a usable local folder the vault is not opened unlocked: it fails closed. */
+    @Test
+    void anUnusableLocalFolderFailsClosed() throws Exception {
+        Path local = VaultLock.localFolder();
+        Path aside = local.resolveSibling("locks-aside");
+        Files.createDirectories(local);
+        Files.move(local, aside);
+        try {
+            Files.writeString(local, "not a folder");
+            VaultStorageException e = assertThrows(VaultStorageException.class, () -> VaultLock.acquire(dir.resolve("vault.db")));
+            assertTrue(e.getMessage().startsWith("Could not lock the vault: "), e.getMessage());
+            assertThrows(VaultStorageException.class, () -> SqliteVault.open(dir.resolve("vault.db"), new FastTestKdf(), new SecureRandom()));
+            try (var files = Files.list(dir)) {
+                assertEquals(List.of(), files.toList(), "nothing was created in the vault folder");
+            }
+        } finally {
+            Files.deleteIfExists(local);
+            Files.move(aside, local);
+        }
+    }
+
+    /** The local lock file of a vault, as {@link VaultLock} names it (see its class comment). */
+    static Path localLockFile(Path vaultFile) throws Exception {
+        Path key = vaultFile.toAbsolutePath().getParent().toRealPath().resolve(vaultFile.getFileName() + ".lock");
+        byte[] digest = MessageDigest.getInstance("SHA-256").digest(key.toString().getBytes(UTF_8));
+        return VaultLock.localFolder().toRealPath().resolve(HexFormat.of().formatHex(digest) + ".lock");
     }
 
     @Test

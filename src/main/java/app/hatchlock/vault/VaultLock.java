@@ -25,7 +25,17 @@ import static java.nio.charset.StandardCharsets.UTF_8;
  * <p>
  * A vault instance keeps the manifest generation in memory, so two processes writing
  * the same file would overwrite each other's manifest (and the next unlock would report
- * tampering). The lock lives in {@code <vault>.lock} next to the database.
+ * tampering).
+ * <p>
+ * <b>Where.</b> The lock lives in the per-user, local folder ({@link LocalState}, folder
+ * {@code locks}), never in the vault folder: that folder may be synced, and a sync service (or a
+ * peer device) may delete a file there while it is held. On Linux and macOS the holder keeps its
+ * lock on the deleted file, so the next process would create a new file, lock it and open the
+ * vault as well. Nothing of the lock is written next to the vault. The lock file is named
+ * {@code <key>.lock}, where {@code <key>} is the lower-case hex SHA-256 of the UTF-8 bytes of
+ * {@code <real path of the vault's folder>/<vault file name>.lock} (the folder's
+ * {@link Path#toRealPath}, so that two spellings of the same folder, e.g. through a symbolic
+ * link, give the same lock). That string is only a key; no file of that name is created.
  * <p>
  * <b>The operating system lock is the truth, not the file.</b> The OS releases the lock when
  * the process ends, also after a crash, so a lock file left behind is never mistaken for a
@@ -40,22 +50,17 @@ import static java.nio.charset.StandardCharsets.UTF_8;
  * lock files this process holds: a second attempt from the same process is refused without
  * opening the file (opening and closing it would release the first lock).
  * <p>
- * <b>A second lock outside the vault folder.</b> The vault folder may be synced, and a sync
- * service (or a peer device) may delete a lock file while it is held: on Linux and macOS the
- * holder keeps its lock on the deleted file, and the next process would create a new file, lock
- * it and open the vault as well. So every lock is also taken on a file in the per-user, local
- * folder ({@link LocalState}, folder {@code locks}), named after the lower-case hex SHA-256 of
- * the UTF-8 bytes of the lock file's real path ({@code <id>.lock}). That folder is never synced,
- * so it is the one that counts; the lock file next to the vault stays, so that versions up to
- * 2.1, which know only that one, find the vault in use (and are found). The local lock is taken
- * first and released last. If the local folder cannot be created or locked (an unusual setup,
- * a read-only home), the lock file next to the vault is used alone, as up to 2.1.
+ * <b>No local folder, no lock.</b> If the local folder cannot be created or the lock file there
+ * cannot be opened (an unusual setup, a read-only home), {@link #acquire} fails with
+ * {@link VaultStorageException} ("Could not lock the vault: ...") instead of going on without a
+ * lock, which would let a second process open the vault as well.
  * <p>
- * Lock files never count as vaults ({@link VaultDirectory#names()} lists {@code *.db} only).
+ * {@link #acquireFile} locks a given file by the same rules; the web app uses it for its
+ * instance lock in its own local folder.
  */
 public final class VaultLock implements AutoCloseable {
 
-    /** Lock files held by this process (absolute, real directory); guarded by itself. */
+    /** Lock files held by this process (absolute, real folder); guarded by itself. */
     private static final Set<Path> HELD = new HashSet<>();
 
     /** The folder of the local locks (below {@link LocalState}). */
@@ -65,99 +70,62 @@ public final class VaultLock implements AutoCloseable {
 
     private final Path lockFile;
     private final FileLock lock;
-    /** null if the local folder could not be used */
-    private final FileLock localLock;
     private boolean closed;
 
-    private VaultLock(Path lockFile, FileLock lock, FileLock localLock) {
+    private VaultLock(Path lockFile, FileLock lock) {
         this.lockFile = lockFile;
         this.lock = lock;
-        this.localLock = localLock;
-    }
-
-    static Path lockFileOf(Path vaultFile) {
-        return vaultFile.resolveSibling(vaultFile.getFileName() + ".lock");
     }
 
     /**
-     * @throws VaultInUseException if another process (or another vault instance in this
-     *                             process) already holds the lock
+     * Locks a vault, whether its file exists or not. Creates the vault's folder (owner-only) if it
+     * is missing, but nothing in it.
+     *
+     * @throws VaultInUseException   if another process (or another vault instance in this
+     *                               process) already holds the lock
+     * @throws VaultStorageException if the lock cannot be taken, also if the local folder cannot be used
      */
     public static VaultLock acquire(Path vaultFile) {
-        Path lockFile;
+        Path localFile;
         try {
-            lockFile = canonicalLockFile(vaultFile, true);
-        } catch (IOException e) {
+            Path key = key(vaultFile, true);
+            Path folder = localFolder();
+            createPrivateDirectories(folder);
+            localFile = folder.toRealPath().resolve(fileName(key));
+        } catch (IOException | SecurityException | InvalidPathException e) {
             throw new VaultStorageException("Could not lock the vault: " + e.getMessage(), e);
         }
-        synchronized (HELD) {
-            if (HELD.contains(lockFile)) {
-                throw new VaultInUseException(); // held by this process: do not touch the file
-            }
-            Path localFile = localLockFile(lockFile, true);
-            FileLock localLock = null;
-            if (localFile != null) {
-                try {
-                    localLock = tryLock(localFile);
-                } catch (VaultStorageException e) {
-                    localFile = null; // the local folder cannot be used: the lock next to the vault alone
-                }
-                if (localFile != null && localLock == null) {
-                    throw new VaultInUseException(); // even if a sync peer deleted the file next to the vault
-                }
-            }
-            FileLock lock;
-            try {
-                lock = tryLock(lockFile);
-            } catch (RuntimeException e) {
-                release(localLock);
-                throw e;
-            }
-            if (lock == null) {
-                release(localLock);
-                throw new VaultInUseException();
-            }
-            HELD.add(lockFile);
-            return new VaultLock(lockFile, lock, localLock);
-        }
+        return lock(localFile);
     }
 
     /**
-     * The local lock file of a lock file next to a vault, or null if the local folder cannot be
-     * used (or, without {@code create}, does not exist).
+     * Locks exactly this file (creating it owner-only if needed) by the rules of this class. Its
+     * folder must exist and should be a local, private one, never a synced folder.
+     *
+     * @throws VaultInUseException   if another process (or this one) holds it
+     * @throws VaultStorageException if it cannot be locked
      */
-    private static Path localLockFile(Path lockFile, boolean create) {
+    public static VaultLock acquireFile(Path lockFile) {
+        Path real;
         try {
-            Path folder = localFolder();
-            if (create) {
-                createPrivateDirectories(folder);
-            } else if (!Files.isDirectory(folder)) {
-                return null;
-            }
-            byte[] digest = MessageDigest.getInstance("SHA-256").digest(lockFile.toString().getBytes(UTF_8));
-            return folder.resolve(HexFormat.of().formatHex(digest) + ".lock");
+            real = realFile(lockFile);
         } catch (IOException | SecurityException | InvalidPathException e) {
-            return null;
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException("SHA-256 is missing", e);
+            throw new VaultStorageException("Could not lock the vault: " + e.getMessage(), e);
         }
+        return lock(real);
     }
 
-    private static boolean isLocked(Path file) {
-        if (!Files.isRegularFile(file)) {
-            return false;
-        }
-        try {
+    private static VaultLock lock(Path file) {
+        synchronized (HELD) {
+            if (HELD.contains(file)) {
+                throw new VaultInUseException(); // held by this process: do not touch the file
+            }
             FileLock lock = tryLock(file);
             if (lock == null) {
-                return true;
+                throw new VaultInUseException();
             }
-            release(lock);
-            return false;
-        } catch (VaultInUseException e) {
-            return true;
-        } catch (VaultStorageException e) {
-            return false;
+            HELD.add(file);
+            return new VaultLock(file, lock);
         }
     }
 
@@ -166,19 +134,78 @@ public final class VaultLock implements AutoCloseable {
      * Takes the lock for a moment if it is free, and releases it again.
      */
     public static boolean isHeld(Path vaultFile) {
-        Path lockFile;
+        Path localFile;
         try {
-            lockFile = canonicalLockFile(vaultFile, false);
-        } catch (IOException e) {
+            Path folder = localFolder();
+            if (!Files.isDirectory(folder)) {
+                return false; // no lock was ever taken by this user
+            }
+            localFile = folder.toRealPath().resolve(fileName(key(vaultFile, false)));
+        } catch (IOException | SecurityException | InvalidPathException e) {
+            return false; // no vault folder (nobody can hold a lock for it), or no usable local folder
+        }
+        return isLockedFile(localFile);
+    }
+
+    /** Whether some process - this one or another - holds the lock of exactly this file ({@link #acquireFile}). */
+    public static boolean isFileHeld(Path lockFile) {
+        try {
+            return isLockedFile(realFile(lockFile));
+        } catch (IOException | SecurityException | InvalidPathException e) {
             return false; // no folder: nobody can hold a lock in it
         }
+    }
+
+    private static boolean isLockedFile(Path file) {
         synchronized (HELD) {
-            if (HELD.contains(lockFile)) {
+            if (HELD.contains(file)) {
                 return true;
             }
-            Path localFile = localLockFile(lockFile, false);
-            return localFile != null && isLocked(localFile) || isLocked(lockFile);
+            if (!Files.isRegularFile(file)) {
+                return false;
+            }
+            try {
+                FileLock lock = tryLock(file);
+                if (lock == null) {
+                    return true;
+                }
+                release(lock);
+                return false;
+            } catch (VaultInUseException e) {
+                return true;
+            } catch (VaultStorageException e) {
+                return false;
+            }
         }
+    }
+
+    /**
+     * The key of a vault: {@code <real path of its folder>/<file name>.lock} (see the class
+     * comment). The real path makes two spellings of the same folder the same key.
+     */
+    private static Path key(Path vaultFile, boolean createFolder) throws IOException {
+        Path absolute = vaultFile.toAbsolutePath().normalize();
+        Path folder = absolute.getParent();
+        if (createFolder) {
+            createPrivateDirectories(folder);
+        }
+        return folder.toRealPath().resolve(absolute.getFileName() + ".lock");
+    }
+
+    /** The name of a vault's local lock file: hex SHA-256 of its key, then {@code .lock}. */
+    private static String fileName(Path key) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(key.toString().getBytes(UTF_8));
+            return HexFormat.of().formatHex(digest) + ".lock";
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is missing", e);
+        }
+    }
+
+    /** The file with the real path of its folder (which must exist). */
+    private static Path realFile(Path file) throws IOException {
+        Path absolute = file.toAbsolutePath().normalize();
+        return absolute.getParent().toRealPath().resolve(absolute.getFileName());
     }
 
     /**
@@ -216,19 +243,6 @@ public final class VaultLock implements AutoCloseable {
         }
     }
 
-    /**
-     * The lock file with the real path of its folder, so that two spellings of the same folder
-     * (e.g. through a symbolic link) are recognised as the same lock.
-     */
-    private static Path canonicalLockFile(Path vaultFile, boolean createFolder) throws IOException {
-        Path lockFile = lockFileOf(vaultFile.toAbsolutePath().normalize());
-        Path folder = lockFile.getParent();
-        if (createFolder) {
-            createPrivateDirectories(folder);
-        }
-        return folder.toRealPath().resolve(lockFile.getFileName());
-    }
-
     /** Releases the lock. The lock file stays (see the class comment). Idempotent. */
     @Override
     public void close() {
@@ -238,7 +252,6 @@ public final class VaultLock implements AutoCloseable {
             }
             closed = true;
             release(lock);
-            release(localLock); // last: see the class comment
             HELD.remove(lockFile);
         }
     }

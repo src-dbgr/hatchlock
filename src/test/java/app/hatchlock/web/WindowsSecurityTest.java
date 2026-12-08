@@ -164,21 +164,6 @@ class WindowsSecurityTest {
         assertTrue(files.isTrustworthyFile(file), "Users may only read");
     }
 
-    /** The JDK reads with FILE_SHARE_WRITE|DELETE: a vault folder others may write is no place to read the old file from. */
-    @Test
-    @EnabledOnOs(OS.WINDOWS)
-    void aVaultFolderOthersMayWriteIsNotSafe(@TempDir Path dir) throws Exception {
-        PrivateFiles files = PrivateFiles.forCurrentUser();
-        Path folder = Files.createDirectory(dir.resolve("vaults"));
-        assertTrue(files.isSafeVaultFolder(folder), "a folder in the user's temp folder");
-        AclFileAttributeView view = Files.getFileAttributeView(folder, AclFileAttributeView.class);
-        List<AclEntry> acl = new ArrayList<>(view.getAcl());
-        acl.add(AclEntry.newBuilder().setType(AclEntryType.ALLOW).setPrincipal(principal(folder, "Users"))
-                .setPermissions(EnumSet.of(AclEntryPermission.READ_DATA, AclEntryPermission.WRITE_DATA)).build());
-        view.setAcl(acl);
-        assertFalse(files.isSafeVaultFolder(folder));
-    }
-
     /** A planted file owned by someone else (needs SeRestorePrivilege to make: an administrator's test). */
     @Test
     @EnabledOnOs(OS.WINDOWS)

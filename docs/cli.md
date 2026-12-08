@@ -104,6 +104,12 @@ While the browser app has a vault open, the `hatch`
 commands cannot use *that* vault (other vaults work). A second instance
 refuses to open the vault instead of risking damage.
 
+The locks live in a private folder of your user account that is never synced
+(`locks` next to the `instances` folder below), not in the vault folder, so a
+synced vault folder holds only the vaults, their backups and the trash. If that private folder cannot be created, a
+vault cannot be opened ("Could not lock the vault: …") rather than being opened
+without a lock.
+
 ## Finding the running app
 
 The browser app notes its address in a private

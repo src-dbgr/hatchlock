@@ -727,8 +727,8 @@ normalisation. Browsers send the host in lower case.
   the `Host` header**, which the client chooses: a squatter could otherwise
   send `Host: [::1]:P` to the IPv4 listener and relay the answer. The starter uses the same two strings for the address it dialled. A process squatting
   one address family therefore cannot relay the nonce to our listener on the
-  other family and pass the proof off as its own. Two-line `.instance` files
-  (old instances) keep today's proof `HMAC-SHA-256(token, nonce)`.
+  other family and pass the proof off as its own. (Two-line `.instance` files
+  of ≤ 1.3 instances are no longer read, 6.6.)
 * The response is `{proof, vault, version}`. Any local user can call the
   challenge and learn the open vault's name and the app version, as the vault
   name today (section 12).
@@ -801,12 +801,13 @@ client wrote it) and passes an owner check. Therefore, from **phase 0** on (16):
   `%LOCALAPPDATA%\Hatchlock\instances\` on Windows.
 * **Name:** `<hex SHA-256 of the UTF-8 bytes of the canonical folder path>`,
   with `.instance` and `.lock`. Canonical means `Path.toRealPath()` (links
-  resolved). Where one folder has several spellings that `toRealPath` does not
-  unify (case variants on case-insensitive volumes, hard links, bind mounts,
-  `subst` drives), two starts compute different names and simply do not find
-  each other; they then meet at the folder's `.instance.lock` and the second
-  one reports "in use". This fails safe. Phase 0 tests case variants on macOS
-  and Windows.
+  resolved; on macOS and Windows also the case of the names). Where one folder
+  has several spellings that `toRealPath` does not unify (bind mounts, `subst`
+  drives, two mounts of one share), two starts compute different names; the
+  second one finds the first through the `folder=` line of its live local file
+  (`Files.isSameFile`) and hands off to it, and a start that has already taken
+  its own lock gives up when it finds such a file. Tests cover case variants on
+  macOS and Windows and an instance under another name.
 * **Directory creation:** each component of `hatchlock/instances` (Linux,
   macOS) or `Hatchlock\instances` (Windows) below the per-user base is created
   with its permissions set at creation (`700` through a file attribute, not
@@ -815,21 +816,20 @@ client wrote it) and passes an owner check. Therefore, from **phase 0** on (16):
   web mode does not start ("The folder … is not private"). This covers a
   dotfiles setup that links `~/.local/state` into a synced folder.
 * **Liveness of the local file.** The instance holds a lock on the local
-  `<hash>.lock` for its whole life, in addition to the folder's
-  `.instance.lock`. A local `.instance` whose `.lock` is free is stale (left by
-  a crash) and is ignored, even if the folder's lock is held (for example by a
-  ≤ 1.3 instance started afterwards). A starter therefore never raises the
-  squatter alarm because of a dead instance's leftover file. (An instance id
-  written into `.instance.lock` would not work: on Windows the lock is
-  mandatory, so another process cannot read a locked file, `VaultLock`.)
-* The instance still holds `<vault folder>/.instance.lock` (empty, as today), so
-  the one-instance-per-folder rule holds across versions and ≤ 1.3 starters
-  still find the folder locked (6.7).
-* **Which file counts.** A starter reads the local file if it is live. It reads
-  the old in-folder `.instance` only if **no live local file exists**, and only
-  in its old two-line form (a ≤ 1.3 instance on this machine); it never writes
-  it. Residual risk, only while a ≤ 1.3 instance runs on this machine: that
-  in-folder file is synced like today, with the problem described above.
+  `<hash>.lock` for its whole life; that lock alone is the instance lock of the
+  folder. A local `.instance` whose `.lock` is free is stale (left by a crash)
+  and is ignored. A starter therefore never raises the squatter alarm because
+  of a dead instance's leftover file. (An instance id written into the lock
+  file would not work: on Windows the lock is mandatory, so another process
+  cannot read a locked file, `VaultLock`.)
+* **Nothing in the vault folder.** Up to version 2.1 the instance also held
+  `<vault folder>/.instance.lock` (later also `.instance-p1.lock`), and
+  starters read a two-line `.instance` of ≤ 1.3 instances there. All of that is
+  gone: nobody runs a version that needs it, and a sync peer can delete a lock
+  file in a synced folder at any time. Such files left in a vault folder are
+  neither read nor deleted.
+* **Which file counts.** A starter reads the local file if it is live, or else
+  a live local file whose `folder=` line names the same folder.
 
 Instance files and protocols:
 
@@ -858,9 +858,9 @@ by its hash in `ChallengeV2VectorsTest`).
 
 A second start (new version), step by step:
 
-1. Instance lock free → no instance; start one (6.2).
-2. Lock held → read the instance file chosen as above (a live local file;
-   otherwise the old two-line in-folder file) only if it is trustworthy:
+1. No live local file for the folder (its lock free, no live file of another
+   spelling) → no instance; start one (6.2).
+2. Otherwise read the instance file chosen as above only if it is trustworthy:
    * Linux and macOS (as today): a regular file, not a link, owned by the
      current user, mode `600`.
    * **Windows (new; today `InstanceFile.isTrustworthy` accepts any regular
@@ -913,12 +913,12 @@ A second start (new version), step by step:
 ### 6.7 Mixed versions running at the same time
 
 One instance per vault folder (instance lock) and one process per vault (vault
-lock) hold across versions, so two versions never write the same vault.
+lock) hold across the versions that keep both locks in the local folder only
+(from 2.2 on), so two of them never write the same vault.
 
 | Running | Starting | What happens |
 |---|---|---|
-| ≤ 1.3 (two-line file in the vault folder, `127.0.0.1` only) | 1.5 or newer | 6.6 step 3: opens the old instance's page at `127.0.0.1`; terminal note. No passkeys in that session. |
-| any instance from phase 0 on (file in the local instance directory) | ≤ 1.3 | old starters look for `.instance` in the vault folder and find none, but the folder's `.instance.lock` is held. Same vault: "The vault is open in another instance … Quit it first." Other vault of the folder: "Hatchlock has just been started a second time … does not answer." No token sent, no page opened. |
+| ≤ 2.1 | any | No longer supported: whoever starts Hatchlock starts the newest release. Instances and vault locks of this version live only in the local folder, so a ≤ 2.1 process would not see them, nor they its locks in the vault folder. |
 | phase 0 instance (`proto=1`) or localhost instance (`proto=2`) | 1.5 or newer (compatibility release, 16 phase U) | 1.5 contains the starter of 6.6 (both protocols, Windows owner and ACL check, challenge v2), so it hands off correctly. |
 | localhost instance (`proto=2`) | phase 0 starter (knows only `proto=1`) | "A newer Hatchlock is running; update this one or quit the running one". Nothing opened. |
 | instance with an older `proto` than the starter | newer | handed off as in 6.6; the starter says that an older Hatchlock runs. |
