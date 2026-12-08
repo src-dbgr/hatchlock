@@ -12,8 +12,10 @@ was taken by another release): `TOO_NEW` (DESIGN 9.11), the starter side of
 (DESIGN 9.4), draft releases (docs/RELEASING.md), the fixture harness
 (`src/test/resources/fixtures/`) and the MSI downgrade check (15.1). Phase 1
 (vault format 6, section 16) is implemented on the integration branch for 2.0;
-DESIGN.md section 9 and [docs/vault-format-6.md](../vault-format-6.md) describe it
-as built. Phase 2 (the mandatory recovery code, section 16) is implemented on the integration
+DESIGN.md section 9 and the format 6 specification described it as built (historical: the key
+slots now live on in format 7, [docs/vault-format-7.md](../vault-format-7.md), section 4, and
+Hatchlock no longer reads or updates older formats; the update, pre-update copies, the grace
+period and the lock and instance files in the vault folder described below are gone). Phase 2 (the mandatory recovery code, section 16) is implemented on the integration
 branch as well: the code, its slot, the mandatory step with the grace period, the restricted
 recover state, `hatch recover` and `hatch recovery-code` (DESIGN 9.12). Everything else here is
 not implemented yet. Section numbers of the form
