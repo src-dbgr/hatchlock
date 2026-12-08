@@ -56,10 +56,7 @@ xattr -dr com.apple.quarantine "/Applications/Hatchlock.app"
 ```
 
 If it says "Operation not permitted", give Terminal the *App Management*
-permission (*System Settings → Privacy & Security → App Management*). Up to
-version 1.2.0 it also prints "Permission denied" for the license files of the
-bundled Java runtime; that is harmless, the app itself is no longer
-quarantined.
+permission (*System Settings → Privacy & Security → App Management*).
 
 **Command line** (optional): the `hatch` command is inside the app. To call it
 as `hatch`:
@@ -183,9 +180,7 @@ To look for a new version, click *Check for updates* in the footer of the
 vault (or *Security → About*). It opens the latest release on GitHub; read its
 release notes, then:
 
-1. **Back up your vaults before a major update** (the first number of the
-   version changes, e.g. from 1.x to 2.0); it does no harm before any other
-   update either. While the app runs: *Vault ▾ → Manage vaults… → Back up*.
+1. **Back up your vaults** before you update. While the app runs: *Vault ▾ → Manage vaults… → Back up*.
    After quitting it: `hatch vaults backup <name>` (it refuses while the app
    has that vault open). Either way the copy goes to
    `~/.hatchlock/backups/` (see
@@ -219,60 +214,8 @@ release notes, then:
    is in the same place as before.
 4. Start Hatchlock. The footer shows the new version.
 
-### The vault format of version 2.0
-
-Version 2.0 stores vaults in a new format (format 6, with
-"key slots" for the ways to open a vault). The first time you unlock a vault with 2.0 in the
-browser app, or with `hatch` in a terminal, it is updated, after a copy of the old file has been
-saved and checked next to it, in `backups/<vault>-before-format-6-….db`; the app tells you
-where. No password changes. Versions 1.x cannot open an updated vault (1.5 says that a newer
-version is needed, older ones do not start on it), so **update Hatchlock on every computer that
-uses the vault**. The saved copy opens with the master passphrase of its time: with 2.0 by
-`--vault <file>` (read-only); with 1.x only under a vault name, so take it in with
-`hatch vaults restore <file> <name>` (1.5) or copy it to a short name such as `old.db` (1.0 to
-1.4 accept names of up to 40 characters, a-z, 0-9, - and _). A vault is not updated, and stays **read-only** in its old format (reading,
-copying and exporting work, changes are refused) when:
-
-- `hatch` runs without a terminal (a script or a scheduled job): writing commands stop with
-  "This vault must be updated first" and exit code 4 before they ask for anything; open the
-  vault once in the app or run any `hatch` command in a terminal;
-- the file is a copy in `backups/` or `.trash/`, or lies on a read-only medium or folder;
-- the copy cannot be saved (for example the disk is full): the app says why and tries again at
-  the next unlock, and offers to save the copy to another folder (`hatch … --backup-to
-  <folder>` on the command line).
-
-A saved copy, like every backup, opens with the master passphrase (and key file) of its time.
-After you change the master or the key file, the app (*Security*) and `hatch master` /
-`hatch keyfile on|off` list such copies and offer to move them to the trash folder
-(`--trash-backups`: without asking). If you changed the master because it may have leaked,
-that is not enough: other copies (sync history, other backups) may exist.
-
-Any backup opens with `--vault <file>` on the command line, also when its name is no vault name
-(`hatch list --vault ~/.hatchlock/backups/vault-20261206T101500Z.db`). A file with the name of a
-backup or of a copy saved before an update, wherever it lies, and every file in `.trash/`, opens
-read-only and is never updated. To use one in the browser app, take it in under a name with
-`hatch vaults restore <file> <name>`. On Windows, `hatch` in Git Bash or another mintty terminal
-has no console and counts as a script: use Windows Terminal, PowerShell or cmd, or `winpty`.
-
 ### Where your vaults are
 
 Your vaults are not part of the app. They are in your home folder, in
 `~/.hatchlock/` (macOS and Linux) or `%USERPROFILE%\.hatchlock\` (Windows), so
-updating, replacing or uninstalling the app never touches them. Vaults from
-before the rename keep working from the old folder `~/.seed-perm-pw-mgr/`,
-which is used as long as there is no folder `~/.hatchlock/`; to switch, quit
-the app and rename the folder to `.hatchlock`. Once both exist, `hatch vaults`
-tells you where the old one is.
-
-### The vault format of version 2.1
-
-Version 2.1 stores vaults in format 7 (entries with kinds,
-fields, one-time codes, a trash and attachments). A vault of format 6 (or older) is updated the
-same way as above: at the first unlock in the browser app or with `hatch` in a terminal, after a
-checked copy in `backups/<vault>-before-format-7-….db`, in one step that either completes or
-leaves the old file as it was; no password changes, and in the same cases as above the vault
-stays read-only in its old format instead. Notes too long to leave room for later changes are
-moved into a hidden field "Notes" (the app names the entries; `hatch notes` shows them). Versions
-2.0 and older cannot open an updated vault (2.0 and 1.5 say that a newer version is needed,
-older ones do not start on it), so again **update Hatchlock on every computer that uses the
-vault**.
+updating, replacing or uninstalling the app never touches them.
