@@ -1495,7 +1495,7 @@ Goal 8: updating is painless, never locks anyone out and never loses data.
 ### 15.1 How users update today
 
 There is no updater. The user downloads the new file from the latest GitHub
-release (README, *Install*; built by `packaging/Package.java` with jpackage in
+release ([docs/install.md](../install.md); built by `packaging/Package.java` with jpackage in
 `.github/workflows/release.yml` on macOS, Windows and Linux, with build
 provenance attestations):
 
@@ -1778,7 +1778,7 @@ dropping what it does not know. Rules:
 
 ### 15.9 Update check
 
-**Rejected** for now. The app makes no network requests at all (README,
+**Rejected** for now. The app makes no network requests at all ([docs/user-guide.md](../user-guide.md),
 *Version and updates*), and that is worth more than a notification. An opt-in
 check from Java to `https://api.github.com/repos/src-dbgr/hatchlock/releases/latest`
 would send no data but the request itself, yet it would reveal to GitHub (and

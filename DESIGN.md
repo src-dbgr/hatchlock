@@ -1580,7 +1580,7 @@ version 1.5 on it is a **vault state**, `TOO_NEW`
   version opens. The vault menu stays usable for the other vaults. `GET
   /api/state` says `TOO_NEW`, every vault operation answers `409 VAULT_TOO_NEW`.
 * **`hatch`** prints the same message on standard error before it asks for
-  anything and exits with code 3 (README, *Exit codes*).
+  anything and exits with code 3 ([docs/cli.md](docs/cli.md#exit-codes), *Exit codes*).
 * **Which version reads which format** is a table in the code
   (`VaultFormat.FIRST_VERSION`): format 6 is read from version 2.0 on, format 7
   from 2.1 on. A released build keeps its table, so a format must never ship in a
@@ -1748,7 +1748,7 @@ only the digits and the seconds left leave the vault (`GET /api/entries/{id}/fie
 `hatch totp`). The key passes through the page only when it is typed in or explicitly shown. A
 stored value that breaks the reader rules is an error for that field (no code), never a damaged
 vault. A one-time code in the same vault as its password turns two factors into one for anyone
-who opens the vault; this is allowed, and the README says so and how to keep the codes in a second
+who opens the vault; this is allowed, and [docs/cli.md](docs/cli.md) says so and how to keep the codes in a second
 vault with its own master passphrase.
 
 **The card number hint** (spec 9.3.1). A list should show "•••• 4242" without opening a secret

@@ -1,0 +1,80 @@
+# How it works and security
+
+How Hatchlock derives and protects your passwords, what it protects against, and its limits.
+
+## How it works
+
+```
+  master passphrase (+ key file)
+          │
+          ▼
+  Argon2id (1 GiB memory, ~1.5 s)        ← makes every guess expensive
+          │
+          ▼
+  unwraps the vault's random data key ──┬─→ HKDF-SHA-512 + token → uniform encoding → generated password
+                                        └─→ record key → encrypted entries and saved passwords
+```
+
+- **Argon2id** (RFC 9106) turns the passphrase into a key. It is
+  memory-hard: every guess costs 1 GiB of RAM, which makes attacks with GPUs
+  and specialised hardware expensive.
+- That key only **unwraps** a random 512-bit data key (from a "key slot"; the vault keeps
+  nothing derived from the passphrase once it is open). Changing the master passphrase or the
+  key file writes a new slot for the same data key, so no password changes. The file format is
+  specified in [vault-format-7.md](vault-format-7.md).
+- **HKDF-SHA-512** derives an independent password per token. Knowing one
+  password reveals nothing about the others. **Rejection sampling** makes
+  every generated password exactly uniformly random.
+- Entries, saved passwords, hidden values and attachments are encrypted and authenticated
+  (encrypt-then-MAC with HMAC-SHA-512). A manifest detects modified,
+  rolled-back or deleted records.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../misc/architecture-dark.svg">
+  <img src="../misc/architecture-light.svg" alt="Architecture: browser and terminal are clients of the vault service in a hardened JVM; the crypto core derives passwords and record keys; vault.db stores only encrypted records" width="100%">
+</picture>
+
+The reasoning behind every choice is in **[DESIGN.md](../DESIGN.md)**.
+
+## What it protects against
+
+| Threat | Protection |
+|---|---|
+| Someone steals the vault file | Everything is encrypted, saved passwords included. Each guess of the master passphrase costs one Argon2id run with 1 GiB of memory. With a key file, guessing is impossible without it. |
+| Someone tampers with the vault file | Each record is authenticated, and a manifest detects modified, rolled-back or deleted records. |
+| You forget the master passphrase | The recovery code (256 random bits, kept on paper offline) sets a new master. It opens nothing else, and the file holds only its salt; guessing it is out of reach. Whoever has the code and a copy of the file has the vault: keep the sheet like a house key. |
+| A malicious website while the app runs | The app listens only on `127.0.0.1`, needs a secret session token, checks `Host` and `Origin`, and uses a strict CSP. |
+| An unattended computer | The vault locks after 5 minutes without activity, and on wake from sleep. The session token is kept in a private local folder, never in the (possibly synced) vault folder. |
+| Secrets lingering in memory | Secrets are never Java `String`s and are wiped after use. A non-moving garbage collector never copies them, and heap and core dumps are blocked. |
+| Future quantum computers | There is no public-key cryptography, nothing that Shor's algorithm breaks. Every random key of the vault keeps at least 128 bits against Grover's algorithm (an encrypted export's 128-bit file key keeps about 64, as in the age format); keys derived from the master passphrase keep about half of its bits against Grover, and each guess still costs a full Argon2id run (see [Post-quantum status](#post-quantum-status)). |
+
+## Limits
+
+Details are in [DESIGN.md](../DESIGN.md) and [SECURITY.md](../SECURITY.md).
+
+- **A weak master passphrase falls** if someone steals the vault file and you
+  use no key file. Argon2id only makes each guess expensive.
+- **An encrypted export is only as strong as its export passphrase:** whoever
+  has the file can guess it offline (each guess costs scrypt with 1 GiB). A key
+  file does not protect exports.
+- **Changing the master passphrase does not protect old copies** of the vault
+  file: they still open with the old passphrase. Delete old backups if the
+  old passphrase may be known.
+- **In the browser,** the master passphrase and shown passwords become
+  JavaScript strings that cannot be wiped. The `hatch` commands avoid the
+  browser entirely.
+- **The vault locks on wake, not before sleep:** while the computer sleeps, its
+  keys are still in memory (on disk during hibernation, where only full-disk
+  encryption such as FileVault, BitLocker or LUKS protects them).
+- **No program protects against malware** already running on your computer.
+- **Not yet independently audited.** Besides the author's own, reviews so far
+  were done by AI models during development; no human cryptographer or security firm has audited the
+  code. The packages are not code-signed. Installers are built for macOS
+  (Apple Silicon), Windows and Linux, and CI tests all three; day-to-day use so
+  far has been on macOS.
+
+## Post-quantum status
+
+Hatchlock uses no public-key cryptography, so the move to post-quantum cryptography
+requires no change to it: vaults, tokens, passwords and key files stay valid. The algorithms, their strength against quantum computers and the date of the last
+review are in [SECURITY.md](../SECURITY.md#cryptography).

@@ -1,0 +1,132 @@
+# The command line
+
+The `hatch` command: the same vaults in the terminal, and `hatch token` without a vault.
+
+## Commands
+
+The same vaults in the terminal. The command line never touches the browser,
+so the master passphrase and passwords stay inside the hardened JVM:
+
+```sh
+hatch init                                  # create the vault and its recovery code (alternative to the browser)
+hatch add github.com --user octo-dev        # new entry with a generated password
+hatch add bank.example --user jane --stored # new entry with a saved password (one you type in)
+hatch list git jane                         # list entries matching "git" and "jane"
+hatch tag add github --tag work,code         # tags (hatch tags lists them; hatch tag rename work job)
+hatch favorite github on                    # favourites come first in hatch list
+hatch expires Visa 2029-03                  # an expiry date; hatch list --expiring: expired or within 30 days
+hatch list --tag work                       # only entries with a tag (also --favorites)
+hatch health                                # weak, shared and year-old passwords
+hatch health --breached pwnedpasswords.txt  # ... and passwords known from leaks (see the user guide)
+hatch get github                            # show the password (masked; --show for plain text)
+hatch get github --copy                     # copy it; the clipboard is cleared after 20 s
+hatch notes github                          # the notes, also those the update to format 7 moved
+hatch new --kind card Visa                  # an entry without password: note, card, identity or other
+hatch field add Visa --label Number --kind hidden --role card.number   # asks for the value, not echoed
+hatch fields Visa                           # its fields; hidden values closed as ••••, codes not computed
+hatch fields Visa --show                    # ... with the hidden values in plain text and the current codes
+hatch reprompt Visa on                      # ask for the master again before its passwords, hidden values, codes
+hatch field add github --label 2FA --kind totp   # a one-time code: paste the otpauth:// URI or its key
+hatch totp github                           # the current code (--copy: clipboard, cleared after 20 s)
+hatch attach github recovery-codes.pdf      # attach a file (at most 1 MiB); hatch attachments github lists them
+hatch save github recovery-codes.pdf ~/codes.pdf   # save it to exactly that path (never overwrites; mode 600)
+hatch detach github recovery-codes.pdf      # remove it for good (asks first; --yes does not)
+hatch rotate github                         # new password; the old one: hatch get github --previous 1
+hatch import bitwarden_export.json --dry-run   # preview an import (JSON, CSV, encrypted exports)
+hatch export backup.json.age                # all entries, complete, encrypted with a passphrase you choose
+hatch master                                # change the master passphrase
+hatch recover                               # forgot the master: new master and new code with the recovery code
+hatch recovery-code new                     # a new recovery code (the old one works until you confirm it)
+hatch passphrase                            # suggest a master passphrase (6 random words; --words 5 to 10)
+```
+
+Every command asks for the master passphrase once and locks the vault when it
+is done. An entry with re-prompt (`hatch reprompt <entry> on`) asks for it once
+more before its passwords, hidden values or one-time codes are shown, copied or
+exported, before an attachment of it is saved, and before re-prompt is turned off; in the browser one such confirmation
+opens every re-prompt entry for two minutes, until the vault locks. Re-prompt guards
+against someone at an unattended session; it is not encryption: the vault is open.
+`hatch --help` lists all commands, including key files (`hatch keyfile`),
+several vaults (`hatch vaults`, see [Several vaults](user-guide.md#several-vaults)) and the export (`hatch export`, `hatch export --plain`);
+`hatch <command> --help` shows the details of one, `hatch --version` the version.
+An option a command does not use is an error, not ignored.
+
+- **Same account twice:** if the vault already has an entry with the same site
+  and username, `hatch add` warns and asks; `--yes` adds it without asking.
+- **Fields** (`hatch field add|set|rm`) are text, hidden, one-time codes (`totp`) or dates.
+  Hidden values and one-time code keys are always asked for without echo, never taken from the
+  command line. A one-time code in the same vault as its password turns two factors into one for
+  anyone who opens the vault; to keep them apart, keep the codes in a second vault with its own
+  master passphrase (`hatch init --vault codes`, then `--vault codes` on every command).
+- **Attachments** are small files kept encrypted in the vault: at most 1 MiB each, 10 per entry and
+  32 MiB per vault, entries in the trash included. A file is checked completely (every piece and its
+  SHA-512) before `hatch save` writes anything; a damaged one is refused on its own and the rest of
+  the vault stays usable.
+- **Previous passwords** are numbered as in the browser: `--previous 1` is the
+  most recent one.
+- **`--copy`** uses the system's clipboard tool (`pbcopy` on macOS, `clip.exe`
+  on Windows, `wl-copy`, `xclip` or `xsel` on Linux) and passes the password
+  through its input, never on its command line. The command waits 20 s and
+  then clears the clipboard, unless you copied something else meanwhile
+  (Ctrl+C clears it right away). Clipboard managers and the clipboard history
+  of your desktop (Windows: Win+V) may keep their own copy, which `hatch` cannot
+  clear.
+- **The recovery code** is shown by `hatch init`, `hatch recover` and `hatch recovery-code new`,
+  which ask for two of its groups (not echoed) before anything is saved, so they need a
+  terminal. Without one, `hatch init` refuses (exit code 2), because the code would end up wherever
+  the output goes (a log); `hatch init --print-recovery-code` prints it anyway: the code alone on
+  standard output, everything else on standard error. Write it down by hand; if you print the
+  sheet, use a printer connected directly to the computer ("Save as PDF" would put the code on the disk).
+- **`hatch keyfile new <file>`** needs no vault, so you can create the key file
+  before `hatch init --keyfile <file>`.
+- **`hatch passphrase`** needs no vault either: it prints one suggested master
+  passphrase with its strength (classical and against a quantum computer) for
+  `hatch init` or `hatch master`. Run it again for another one.
+
+## A vault of a newer version
+
+A vault that a newer Hatchlock created or
+updated (a newer vault format) is left exactly as it is. The browser app shows
+which version opens it, `hatch` prints the same and stops with exit code 3.
+Install that version, or open a copy that the newer version saved before the
+update (`hatch vaults restore`, see [Backup, new computer, export](backup.md)).
+
+## Exit codes
+
+Exit codes of `hatch`: `0` done, `1` failed (the message says why), `2`
+wrong usage (an unknown command or option, or the wrong number of arguments
+for `hatch vaults`), `3` the vault has a newer format than this version reads
+(nothing was changed), `4` a writing command on a vault that is open read-only: an older
+format that only an interactive run updates ("must be updated first"), a copy in `backups/`
+or `.trash/`, a read-only medium, or a failed update (nothing was changed), `5` the vault has no
+recovery code yet: a run without a terminal more than 14 days after the vault was updated, or
+you declined to create the code in a terminal (nothing was changed; run
+`hatch recovery-code new` in a terminal).
+
+## One instance per vault
+
+While the browser app has a vault open, the `hatch`
+commands cannot use *that* vault (other vaults work). A second instance
+refuses to open the vault instead of risking damage.
+
+## Finding the running app
+
+The browser app notes its address in a private
+folder of your user account that is never synced
+(`~/Library/Application Support/Hatchlock/instances` on macOS,
+`%LOCALAPPDATA%\Hatchlock\instances` on Windows,
+`~/.local/state/hatchlock/instances` on Linux), not in the vault folder. If
+Hatchlock reports that this folder "is not private", one of its folders is a
+symbolic link (for example into a synced dotfiles folder), belongs to another
+user, or others may write to it; the browser app does not start until that is
+fixed, the `hatch` commands work. "A newer Hatchlock is running" means that a newer version has the vault
+folder open: update this one, or quit the running one.
+
+## Without a vault: `hatch token`
+
+`hatch token` generates passwords as tokens you keep yourself, for example on
+paper. Such a token plus the master passphrase gives the password on any
+machine, and a stolen token gives no way to test guesses of the master
+passphrase. The price: a mistyped master passphrase gives a different password
+instead of an error. It also reads tokens of the very first version of this
+project (password + PIN) for migration.

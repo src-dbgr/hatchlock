@@ -185,8 +185,8 @@ The runtime contains only the modules the app needs (`java.base`, `java.manageme
 
 The packages are **not code-signed** (no Apple Developer ID, no Windows certificate), so
 macOS Gatekeeper and Windows SmartScreen warn on the first start of every new version. The
-[Install](../README.md#install) and [Update](../README.md#update) sections of the README
-explain how to proceed and how to verify a download.
+[install guide](install.md) ([Install](install.md#download) and [Update](install.md#update))
+explains how to proceed and how to verify a download.
 
 ## Build a package locally
 

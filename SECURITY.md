@@ -29,7 +29,7 @@ unless you prefer otherwise. There is no bug bounty.
 
 What Hatchlock protects against, and what it deliberately does not (for example malware
 already running on the computer), is described in the threat model in
-[DESIGN.md](DESIGN.md) (section 1) and in the README's *Security* section. Reports about
+[DESIGN.md](DESIGN.md) (section 1) and in [docs/security.md](docs/security.md). Reports about
 the release process are in scope too: the release files are built only by GitHub Actions
 and carry build provenance attestations, and a release is published only once all its
 files are uploaded (see [docs/RELEASING.md](docs/RELEASING.md)).
@@ -171,5 +171,5 @@ untouched.
 This assessment is based on published research and on reviews of the source code by AI
 models during development. No human cryptographer or security firm has reviewed the code
 or this assessment. It does not cover a weak master passphrase, malware on the computer,
-or the other limits listed in the README's *Security* section and in
+or the other limits listed in [docs/security.md](docs/security.md#limits) and in
 [DESIGN.md](DESIGN.md).
