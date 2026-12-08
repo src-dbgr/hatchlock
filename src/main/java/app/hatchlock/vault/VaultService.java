@@ -498,6 +498,33 @@ public interface VaultService {
     }
 
     /**
+     * Creates a login with a newly generated token (as {@link #add}) and everything else a login of format 7
+     * holds: title (the site), username, websites (the first is the main one), notes, tags, favourite, expiry,
+     * the re-prompt flag and its fields, in one transaction: if anything is refused, nothing is written. The
+     * time the password was set is recorded as now.
+     *
+     * @param content its kind is {@code login}; the title is required
+     * @param fields  the fields in their order; hidden and TOTP values are referred to, the caller wipes them
+     * @throws IllegalArgumentException if a rule of the format refuses it (the message says which)
+     * @throws VaultReadOnlyException   if the vault is read-only
+     */
+    default Entry createLogin(EntryContent content, List<FieldDraft> fields, PasswordPolicy policy) {
+        throw new UnsupportedOperationException("This vault has no entry kinds");
+    }
+
+    /**
+     * As {@link #createLogin}, with a password chosen elsewhere kept encrypted (a STORED login, as
+     * {@link #addStored}).
+     *
+     * @param password 1 to {@link #MAX_STORED_PASSWORD_LENGTH} characters; the caller wipes it
+     * @throws IllegalArgumentException if the password is empty, too long or not valid UTF-16, or a rule of the
+     *                                  format refuses the content or a field
+     */
+    default Entry createStoredLogin(EntryContent content, List<FieldDraft> fields, char[] password) {
+        throw new UnsupportedOperationException("This vault has no entry kinds");
+    }
+
+    /**
      * Changes kind, title, username, websites, notes, tags, favourite, expiry and the re-prompt flag of an
      * entry; its fields and passwords stay. The kind changes only among note, card, identity and other.
      *

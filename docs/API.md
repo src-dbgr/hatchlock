@@ -948,7 +948,21 @@ Body: secret frame: (1) JSON `{ "kind", "title", "urls", "notes", "tags", "favor
 "reprompt", "fields": [Field, …] }` (`reprompt` optional, default `false`), then one field per `hidden` or `totp` field, in the order of `fields`,
 with its value as UTF-8 (nothing for text and date fields). → `201 EntryDetails` · `400` a rule
 of the format (the message says which), a missing or surplus frame field, or a login (use
-`POST /api/entries`).
+`POST /api/entries/login`).
+
+#### `POST /api/entries/login` – new login with everything at once
+Body: secret frame: (1) JSON `{ "title", "username", "urls", "notes", "tags", "favorite", "expires",
+"reprompt", "policy": Policy | null, "fields": [Field, …] }`, (2) the password as UTF-8: empty for a
+generated password (`policy` given), the saved password (1–4096 characters) when `policy` is `null`,
+then one field per `hidden` or `totp` field, in the order of `fields`, with its value as UTF-8 (nothing
+for text and date fields). `title` is the site and required; `urls` may hold several websites (the
+first is the main one); `favorite` and `reprompt` default to `false`. Everything is written in one
+transaction (nothing on any refusal), and the password counts as set now (as for
+`POST /api/entries`). → `201 Entry` (`GENERATED` or `STORED`, with its `details`; never a password or
+a hidden value) · `400 Malformed request` a missing or surplus frame field, or a password together with
+a policy · `400` an empty, too long or invalid saved password, or a rule of the format (the message
+says which) · `409 VAULT_READ_ONLY`. `POST /api/entries` and `POST /api/entries/stored` stay for
+clients that send only site, URL, username and notes.
 
 #### `PUT /api/entries/{id}/content` – edit kind, title, websites, notes, tags, flags
 Body: `{ "kind", "title", "username", "urls", "notes", "tags", "favorite", "expires", "reprompt" }` →

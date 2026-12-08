@@ -354,6 +354,15 @@ final class ApiHandler implements HttpHandler {
                              Boolean favorite, String expires, Boolean reprompt, List<FieldRequest> fields) {
     }
 
+    /**
+     * A new login with everything a login of format 7 holds (POST /api/entries/login, frame field 1): a
+     * generated password with {@code policy}, or (policy null) the saved password of frame field 2.
+     */
+    record CreateLoginRequest(String title, String username, List<String> urls, String notes, List<String> tags,
+                              Boolean favorite, String expires, Boolean reprompt, PolicyDto policy,
+                              List<FieldRequest> fields) {
+    }
+
     record FieldOrderRequest(List<String> order) {
     }
 
@@ -625,6 +634,7 @@ final class ApiHandler implements HttpHandler {
                 Http.sendJson(exchange, 200, vault.trash().stream().map(this::dto).toList());
             }
             case "POST /api/entries/kinds" -> createKind(exchange);
+            case "POST /api/entries/login" -> createLogin(exchange);
             case "GET /api/settings" -> {
                 requireUnlocked();
                 Http.sendJson(exchange, 200, new SettingsDto(vault.cardNumberHint()));
@@ -1633,25 +1643,7 @@ final class ApiHandler implements HttpHandler {
             if (request.kind() == null) {
                 throw new IllegalArgumentException("The kind is required");
             }
-            List<FieldDraft> fields = new ArrayList<>();
-            int next = 1;
-            for (FieldRequest field : request.fields() == null ? List.<FieldRequest>of() : request.fields()) {
-                if (field == null || field.kind() == null) {
-                    throw new IllegalArgumentException("A field needs its kind");
-                }
-                char[] secret = null;
-                if (field.kind().equals(FieldDraft.HIDDEN) || field.kind().equals(FieldDraft.TOTP)) {
-                    if (next >= frame.size()) {
-                        throw new IllegalArgumentException("Malformed request");
-                    }
-                    secret = frame.chars(next++);
-                    secrets.add(secret);
-                }
-                fields.add(FieldDraft.of(field.kind(), field.label(), field.role(), field.value(), secret));
-            }
-            if (next != frame.size()) {
-                throw new IllegalArgumentException("Malformed request");
-            }
+            List<FieldDraft> fields = fieldDrafts(request.fields(), frame, 1, secrets);
             created = vault.createEntry(new EntryContent(request.kind(), request.title(), "", request.urls(),
                     request.notes(), request.tags(), Boolean.TRUE.equals(request.favorite()), request.expires(),
                     Boolean.TRUE.equals(request.reprompt())), fields);
@@ -1660,6 +1652,73 @@ final class ApiHandler implements HttpHandler {
             secrets.forEach(secret -> Arrays.fill(secret, '\0'));
         }
         Http.sendJson(exchange, 201, EntryDetailsDto.of(created));
+    }
+
+    /**
+     * The fields of a new entry: one frame field per hidden or TOTP field, in the order of {@code requests},
+     * from frame field {@code first} on; the frame must end with the last of them. Every value read is added to
+     * {@code secrets} at once, for the caller to wipe.
+     */
+    private static List<FieldDraft> fieldDrafts(List<FieldRequest> requests, SecretFrame frame, int first,
+                                                List<char[]> secrets) {
+        List<FieldDraft> fields = new ArrayList<>();
+        int next = first;
+        for (FieldRequest field : requests == null ? List.<FieldRequest>of() : requests) {
+            if (field == null || field.kind() == null) {
+                throw new IllegalArgumentException("A field needs its kind");
+            }
+            char[] secret = null;
+            if (field.kind().equals(FieldDraft.HIDDEN) || field.kind().equals(FieldDraft.TOTP)) {
+                if (next >= frame.size()) {
+                    throw new IllegalArgumentException("Malformed request");
+                }
+                secret = frame.chars(next++);
+                secrets.add(secret);
+            }
+            fields.add(FieldDraft.of(field.kind(), field.label(), field.role(), field.value(), secret));
+        }
+        if (next != frame.size()) {
+            throw new IllegalArgumentException("Malformed request");
+        }
+        return fields;
+    }
+
+    /**
+     * Frame: (1) JSON {@link CreateLoginRequest}, (2) the saved password as UTF-8 (empty for a generated one),
+     * then one field per hidden or TOTP field, in the order of {@code fields}: its value as UTF-8. Created in
+     * one transaction; the answer is the entry as in the list.
+     */
+    private void createLogin(HttpExchange exchange) throws IOException {
+        requireUnlocked();
+        Http.requireContentType(exchange, "application/octet-stream");
+        byte[] body = Http.readBody(exchange);
+        List<char[]> secrets = new ArrayList<>();
+        Entry created;
+        try (SecretFrame frame = SecretFrame.parseAll(body)) {
+            if (frame.size() < 2) {
+                throw new IllegalArgumentException("Malformed request");
+            }
+            CreateLoginRequest request = Http.parseJson(frame.field(0), CreateLoginRequest.class);
+            boolean generated = request.policy() != null;
+            if (generated && !frame.isEmpty(1)) {
+                throw new IllegalArgumentException("Malformed request"); // a policy and a password: which one?
+            }
+            char[] password = generated ? null : frame.chars(1);
+            if (password != null) {
+                secrets.add(password);
+            }
+            List<FieldDraft> fields = fieldDrafts(request.fields(), frame, 2, secrets);
+            EntryContent content = new EntryContent(EntryContent.LOGIN, request.title(), request.username(),
+                    request.urls(), request.notes(), request.tags(), Boolean.TRUE.equals(request.favorite()),
+                    request.expires(), Boolean.TRUE.equals(request.reprompt()));
+            created = generated
+                    ? vault.createLogin(content, fields, request.policy().toPolicy())
+                    : vault.createStoredLogin(content, fields, password);
+        } finally {
+            Arrays.fill(body, (byte) 0);
+            secrets.forEach(secret -> Arrays.fill(secret, '\0'));
+        }
+        Http.sendJson(exchange, 201, dto(created));
     }
 
     private void editContent(HttpExchange exchange, UUID id) throws IOException {
