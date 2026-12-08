@@ -238,8 +238,8 @@ state record — follows these rules.
   same JSON object**. A `crit` that names a key not present in that `ext`, or names one twice, is
   invalid. `crit` strings are compared with each other and with the keys of `ext` as sequences of
   code points after unescaping.
-* This specification defines **no key of `ext`**: a reader of format 7 understands none. Their
-  meaning and the rules for keeping them are in section 12.
+* This specification defines **one key of `ext`**, `passwordSet` on the entry (12.1); Hatchlock
+  2.1 understands none. The meaning of `ext` keys and the rules for keeping them are in section 12.
 
 ### 8.4 Canonical form
 
@@ -610,7 +610,9 @@ It is a rule of the app, not encryption: the file is the same with or without it
 `ext` exists on the entry, on every field, on every URL object (optional there), on attachment
 headers and on tombstones. `crit` exists on the entry, on every field and on every URL object
 (optional there), not on headers or tombstones. Their form is section 8.3. A reader *understands*
-a key of `ext` if the version of the specification it implements defines it; format 7 defines none.
+a key of `ext` if the version of the specification it implements defines it. Format 7 defines one,
+`passwordSet` on the entry (12.1), added after Hatchlock 2.1 under rule 4 of section 19: Hatchlock
+2.1 understands none, keeps it unchanged and treats it as below.
 
 Rules for every implementation that writes:
 
@@ -643,6 +645,33 @@ Rules for every implementation that writes:
 is shown with its label as "a field of a newer Hatchlock", without a value; its `secret` and
 `secrets` are references. The entry stays writable unless rule 3 applies. Writing it again uses the
 canonical form (8.4) with the optional keys in the order `value`, `secret`, `secrets`.
+
+### 12.1 `passwordSet`: when the current password was set *(added after 2.1)*
+
+An optional key of the **entry's** `ext` (never in `crit`): when the current password (`token` or
+`secret`) was set, so that a report can name passwords that were not changed for a long time.
+Entry-level `updated` cannot say this: a new tag changes it too.
+
+* **Value:** `{"at": instant, "ref": string}` in this canonical order: `at` an *instant* (8.2), `ref`
+  16 lower-case hex digits, the first 8 bytes of SHA-256 over the UTF-8 of `t:` followed by the
+  `token`, or `s:` followed by the `secret` id in its canonical form (9.1). `ref` names the password
+  reference the value was written for; it is not a reference (rule 6) and says nothing about the
+  password.
+* **Reading:** the time is known only if the value has this form, the entry has a current password
+  and `ref` matches it; otherwise it is *unknown*. A value for another reference is *stale*: a
+  writer that does not understand the key (Hatchlock 2.1) changed the password and kept `ext`, as
+  rule 2 requires. Entries without the key — every entry written before, by the update from
+  format 6 or by an import — have an unknown time: `created` is not a substitute, as the password
+  may be much older than the entry.
+* **Writing** (writers that understand it): a write that changes the current password reference,
+  or creates an entry with one (not an import), sets the key to `{"at": <updated of the write>,
+  "ref": <of the new reference>}` in place of an earlier value, or at the end of `ext` if there was
+  none. A write that would then break the byte limit (9.9) — which a password change must never
+  do — removes the key instead (time unknown). A write that leaves the entry with no current
+  password removes it. All other writes keep it unchanged. Its position among the other keys of
+  `ext` and every other key stay as they are (rules 1 and 5); `crit` is never touched. Importers
+  and the update from format 6 do not write it.
+* **Size:** the key adds at most 80 bytes to the byte count; it is part of `ext` and counted there.
 
 **Importers** never take `ext` or `crit` from a file (not even a Hatchlock export): they write
 `{}` and `[]` (and omit them on URL objects). They always assign new random ids to entries, fields,

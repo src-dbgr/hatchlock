@@ -1845,8 +1845,8 @@ Small files kept in the vault, sealed like everything else (spec section 14; con
 ### 9.16 The password report
 
 `hatch health` and *Check passwords* in the web app (`GET /api/health`) list the login passwords
-outside the trash that are **weak**, **shared by several entries** or, with a downloaded list,
-**leaked**. The report is computed when it
+outside the trash that are **weak**, **shared by several entries**, **not changed for over a
+year** or, with a downloaded list, **leaked**. The report is computed when it
 is asked for and never stored:
 
 * **Strength.** A generated password has its exact strength (`PasswordPolicy.entropyBits`, at least
@@ -1879,8 +1879,15 @@ is asked for and never stored:
   that never uses the network needs no exception for it, and the prefix requests would still tell the
   service when the vault is checked and how many passwords it holds. Leaked passwords are reported
   even when strong and unshared, and come first.
-* **Not yet: old passwords.** The format records when an entry changed, not when its password did;
-  a report by age needs that time first.
+* **Old passwords.** Each write that sets a password records when, in the entry's `ext`
+  (`passwordSet`, docs/vault-format-7.md 12.1), with a short hash of the password reference it was
+  written for, so that a time kept by Hatchlock 2.1 while it changed the password is recognised as
+  stale. A password set more than **a year** ago is listed as old. A year, not 90 days: forced
+  regular changes make people pick weaker, patterned passwords (NIST SP 800-63B no longer asks for
+  them), so age is not a weakness by itself and the report says so; but a password older than a
+  year predates that year's leaks and is worth a look. Entries from before this change, the update
+  from format 6 and imports have no known time and are not listed: `created` would claim an age
+  nobody knows.
 
 ## 10. Local web app
 

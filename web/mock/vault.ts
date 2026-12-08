@@ -111,6 +111,8 @@ interface StoredEntry extends Fields {
   /** null: an entry without a password (every kind but login) */
   current: Secret | null;
   history: Secret[]; // most recent first
+  /** when the current password was set (ext.passwordSet); undefined or null: not known */
+  passwordSetAt?: string | null;
   /** notes the update to format 7 moved into a hidden field (read with POST /api/entries/{id}/notes) */
   movedNotes?: string;
   // format 7; `site` is the title, `url` the first website
@@ -342,7 +344,8 @@ export class MockVault {
     });
     const library = this.createStored({ site: "City library", url: "https://library.example", username: "1234-5678", notes: "PIN only digits." }, "4711");
     this.changePassword(library.id, "0815");
-    this.createStored({ site: "netflix.com", url: "https://www.netflix.com/login", username: "jane@example.org", notes: "" }, "Summer2019!");
+    const netflix = this.createStored({ site: "netflix.com", url: "https://www.netflix.com/login", username: "jane@example.org", notes: "" }, "Summer2019!");
+    this.entries.get(netflix.id)!.passwordSetAt = new Date(Date.now() - 2 * 365 * 86_400_000).toISOString();
     this.seedFormat7();
     this.state = unlocked ? "UNLOCKED" : "LOCKED";
   }
@@ -962,9 +965,11 @@ export class MockVault {
       const count = counts.get(r.password)!;
       const weak = r.bits < 60;
       const breached = breachedOf(r.password);
-      if (!weak && count === 1 && breached === 0) continue;
+      const setAt = r.e.passwordSetAt ?? null;
+      const old = setAt !== null && Date.now() - Date.parse(setAt) > 365 * 86_400_000;
+      if (!weak && count === 1 && breached === 0 && !old) continue;
       if (count > 1 && !groups.has(r.password)) groups.set(r.password, groups.size + 1);
-      issues.push({ id: r.e.id, title: r.e.site, username: r.e.username, generated: r.e.current!.kind === "GENERATED", bits: r.bits, weak, reuseGroup: count > 1 ? groups.get(r.password)! : 0, reuseCount: count, breached });
+      issues.push({ id: r.e.id, title: r.e.site, username: r.e.username, generated: r.e.current!.kind === "GENERATED", bits: r.bits, weak, reuseGroup: count > 1 ? groups.get(r.password)! : 0, reuseCount: count, breached, setAt, old });
     }
     return { checked: rated.length, issues, skipped: [], breachChecked: breachFile !== undefined };
   }
@@ -1200,6 +1205,7 @@ export class MockVault {
       updated: now,
       current: secret,
       history: [],
+      passwordSetAt: now,
       kind: "login",
       urls: f.url === "" ? [] : [f.url],
       tags: [],
@@ -1231,6 +1237,7 @@ export class MockVault {
     e.history.length = Math.min(e.history.length, MAX_HISTORY);
     e.current = next;
     e.updated = new Date().toISOString();
+    e.passwordSetAt = e.updated;
   }
 
   /** New generated password; a STORED entry becomes GENERATED, its password moves into the history. */

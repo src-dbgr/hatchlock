@@ -387,7 +387,7 @@ final class ApiHandler implements HttpHandler {
     }
 
     record HealthIssueDto(String id, String title, String username, boolean generated, int bits, boolean weak,
-                          int reuseGroup, int reuseCount, long breached) {
+                          int reuseGroup, int reuseCount, long breached, String setAt, boolean old) {
     }
 
     record HealthDto(int checked, List<HealthIssueDto> issues, List<String> skipped, boolean breachChecked) {
@@ -395,7 +395,8 @@ final class ApiHandler implements HttpHandler {
         static HealthDto of(PasswordHealth health) {
             return new HealthDto(health.checked(), health.issues().stream()
                     .map(i -> new HealthIssueDto(i.id().toString(), i.title(), i.username(), i.generated(), i.bits(),
-                            i.weak(), i.reuseGroup(), i.reuseCount(), i.breached()))
+                            i.weak(), i.reuseGroup(), i.reuseCount(), i.breached(),
+                            i.setAt() == null ? null : i.setAt().toString(), i.old()))
                     .toList(), health.skipped(), health.breachChecked());
         }
     }

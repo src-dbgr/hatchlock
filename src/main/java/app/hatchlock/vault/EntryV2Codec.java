@@ -1111,13 +1111,17 @@ final class EntryV2Codec {
         return counts;
     }
 
-    /** Section 12, rules 1 and 5: this version understands no key of {@code ext}, so it never changes one. */
+    /**
+     * Section 12, rules 1 and 5: this version understands one key of {@code ext}, the entry's
+     * {@code passwordSet} (12.1, {@link PasswordAge}); it never changes any other, and never a {@code crit}.
+     */
     private static void checkKeptExtensions(EntryV2 before, EntryV2 after) {
         String message = "Properties of a newer Hatchlock (ext, crit) cannot be changed";
+        JsonValue.Obj afterExt = PasswordAge.without(after).ext();
         if (before == null) {
-            require(after.ext().isEmpty() && after.crit().isEmpty(), message);
+            require(afterExt.isEmpty() && after.crit().isEmpty(), message);
         } else {
-            require(after.ext().equals(before.ext()) && after.crit().equals(before.crit()), message);
+            require(afterExt.equals(PasswordAge.without(before).ext()) && after.crit().equals(before.crit()), message);
         }
         Map<UUID, EntryV2.Field> old = fieldsById(before);
         for (EntryV2.Field field : after.fields()) {

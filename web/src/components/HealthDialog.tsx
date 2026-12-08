@@ -68,6 +68,7 @@ export function HealthDialog({ onClose, onShow }: { onClose: () => void; onShow:
   };
 
   const leaked = health?.issues.filter((i) => i.breached > 0) ?? [];
+  const old = (health?.issues.filter((i) => i.old) ?? []).sort((a, b) => (a.setAt ?? "").localeCompare(b.setAt ?? ""));
   const weak = health?.issues.filter((i) => i.weak) ?? [];
   const groups = new Map<number, HealthIssue[]>();
   for (const issue of health?.issues ?? []) {
@@ -129,7 +130,14 @@ export function HealthDialog({ onClose, onShow }: { onClose: () => void; onShow:
               ))}
             </section>
           ) : null}
-          {leaked.length > 0 || weak.length > 0 || reused.length > 0 ? <p className="field-hint">Change the password on the website first, then in the entry.</p> : null}
+          {old.length > 0 ? (
+            <section aria-labelledby="health-old">
+              <h3 id="health-old">Not changed for over a year ({old.length})</h3>
+              <p className="field-hint">Not a weakness by itself, but older than the leaks of the last year: worth a look on sites that matter.</p>
+              <ul className="health-list">{old.map((i) => row(i, i.setAt ? `set ${new Date(i.setAt).toLocaleDateString()}` : null))}</ul>
+            </section>
+          ) : null}
+          {leaked.length > 0 || weak.length > 0 || reused.length > 0 || old.length > 0 ? <p className="field-hint">Change the password on the website first, then in the entry.</p> : null}
           {health.skipped.length > 0 ? <p className="field-hint">Not checked, the password could not be opened: {health.skipped.join(", ")}.</p> : null}
           <form className="health-breach" onSubmit={checkFile}>
             <label htmlFor="health-breach-file">Pwned Passwords file</label>
