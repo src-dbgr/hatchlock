@@ -39,9 +39,9 @@ class ReleasedFixturesTest {
     private static final String MASTER = "fixture master passphrase";
     /** Every release up to this one has fixtures; a new release adds its folder with the script. */
     private static final List<String> RELEASES = List.of("1.0.0", "1.0.1", "1.0.2", "1.0.3", "1.1.0", "1.2.0", "1.2.1",
-            "1.3.0", "1.3.1", "1.3.2", "1.4.0", "1.5.0", "2.0.0", "2.0.1");
+            "1.3.0", "1.3.1", "1.3.2", "1.4.0", "1.5.0", "2.0.0", "2.0.1", "2.1.0");
     /** Opened in every build: the first release, the last of each minor version, the newest. */
-    private static final List<String> TESTED = List.of("1.0.0", "1.0.3", "1.1.0", "1.2.1", "1.3.2", "1.4.0", "1.5.0", "2.0.1");
+    private static final List<String> TESTED = List.of("1.0.0", "1.0.3", "1.1.0", "1.2.1", "1.3.2", "1.4.0", "1.5.0", "2.0.1", "2.1.0");
 
     /** The vault format a release writes: 5 up to 1.x, 6 in 2.0, 7 from 2.1 on. */
     private static int format(String release) {
