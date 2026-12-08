@@ -202,6 +202,13 @@ export interface EntryField {
 }
 
 /** An entry with its kind and fields (GET /api/entries/{id}); never a password, hidden value or TOTP key. */
+/** The result of renaming a tag: the new name as written, the entries changed, the titles of those skipped. */
+export interface TagRename {
+  tag: string;
+  changed: number;
+  skipped: string[];
+}
+
 export interface EntryDetails {
   id: string;
   kind: string;

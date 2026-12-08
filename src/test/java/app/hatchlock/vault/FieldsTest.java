@@ -475,6 +475,60 @@ class FieldsTest {
         }
     }
 
+    private static EntryContent tagged(String title, String... tags) {
+        return new EntryContent("note", title, "", List.of(), "", List.of(tags), false, null);
+    }
+
+    @Test
+    void aTagIsRenamedOnEveryEntryInOneTransaction() throws Exception {
+        UUID work;
+        try (SqliteVault vault = created()) {
+            work = vault.createEntry(tagged("Work", "Work", "dev"), List.of()).id();
+            UUID both = vault.createEntry(tagged("Both", "work", "Job"), List.of()).id();
+            UUID trashed = vault.createEntry(tagged("Old", "WORK"), List.of()).id();
+            vault.moveToTrash(trashed);
+            UUID other = vault.createEntry(tagged("Other", "home"), List.of()).id();
+            long generation = vault.generationForTest();
+
+            TagRename renamed = vault.renameTag(" work ", " job ");
+            assertEquals(new TagRename("job", 3, List.of()), renamed);
+            assertEquals(generation + 1, vault.generationForTest(), "one transaction");
+            assertEquals(List.of("job", "dev"), vault.details(work).tags());
+            assertEquals(List.of("job"), vault.details(both).tags(), "a tag the entry has already is kept once");
+            assertEquals(List.of("job"), vault.details(trashed).tags(), "also in the trash");
+            assertEquals(1, vault.details(other).rev(), "entries without the tag are not touched");
+
+            assertEquals(new TagRename("Job", 3, List.of()), vault.renameTag("JOB", "Job"), "only the case changes");
+            generation = vault.generationForTest();
+            assertEquals(new TagRename("x", 0, List.of()), vault.renameTag("nothing", "x"));
+            assertEquals(generation, vault.generationForTest(), "nothing written");
+
+            assertThrows(IllegalArgumentException.class, () -> vault.renameTag("Job", " "));
+            assertThrows(IllegalArgumentException.class, () -> vault.renameTag("", "x"));
+            assertThrows(IllegalArgumentException.class, () -> vault.renameTag("Job", "a,b"));
+            assertThrows(IllegalArgumentException.class, () -> vault.renameTag("Job", "a\tb"));
+            assertThrows(IllegalArgumentException.class, () -> vault.renameTag("Job", "x".repeat(51)));
+            assertEquals(List.of("Job", "dev"), vault.details(work).tags());
+        }
+        try (SqliteVault vault = reopened()) {
+            assertEquals(List.of("Job", "dev"), vault.details(work).tags());
+        }
+    }
+
+    @Test
+    void entriesATagCannotBeRenamedOnAreSkippedAndNamed() throws Exception {
+        try (SqliteVault vault = created()) {
+            UUID fine = vault.createEntry(tagged("Fine", "bank"), List.of()).id();
+            String readOnly = Format7VaultTest.entryJson("note", "Read-only", null, ",\"ext\":{\"x\":1},\"crit\":[\"x\"]")
+                    .replace("\"tags\":[]", "\"tags\":[\"bank\"]");
+            vault.insertRawEntryForTest(readOnly.getBytes(UTF_8), Map.of());
+            TagRename renamed = vault.renameTag("bank", "finance");
+            assertEquals(1, renamed.changed());
+            assertEquals(List.of("Read-only"), renamed.skipped());
+            assertEquals(List.of("finance"), vault.details(fine).tags());
+        }
+    }
+
     /**
      * A card with a hidden card number whose hint is {@code ""}; {@code notes} "PAD" fills the entry up to 2
      * bytes below the byte limit; {@code number} null stores a value that is not UTF-8 (a damaged secret).

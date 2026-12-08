@@ -1049,6 +1049,14 @@ Body: `{ "enabled": false }` → `200 { "cardNumberHint": false, "changed": 2, "
 Rewrites the hint of every card number in the same transaction; entries for which the change is
 refused (byte limit, largest revision, a damaged secret, read-only) are skipped and named by title.
 
+#### `POST /api/tags/rename` – rename a tag on every entry
+Body: `{ "from": "work", "to": "Job" }` → `200 { "tag": "Job", "changed": 3, "skipped": ["Old entry"] }`.
+`from` is matched ignoring case; `to` is trimmed and in NFC and must be one tag (1 to 50 characters,
+no comma, no control character). Every entry with the tag, in the trash too, is rewritten in one
+transaction; an entry that has the new name already keeps it once. Entries for which the change is
+refused (read-only, byte limit, largest revision) are skipped and named by title. `400` a name breaks
+the rules · `409` the vault is read-only.
+
 ### `POST /api/policy` – strength of a policy (for live display)
 Body: `Policy` → `200 { "entropyBits": 207.7, "groverBits": 103.9, "recommended": true }` · `400` invalid policy
 (`recommended` = at least 128 bits).

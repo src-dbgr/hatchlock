@@ -3,7 +3,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { parseSecretFrame } from "../lib/secretFrame";
-import { formError, installMock, renderApp, text, waitForVault } from "./harness";
+import { formError, installMock, renderApp, text, toasts, waitForVault } from "./harness";
 
 const titles = () => [...document.querySelectorAll(".entries .entry-site")].map((e) => e.textContent);
 
@@ -97,5 +97,32 @@ describe("tags", () => {
     await user.click(within(dialog).getByRole("button", { name: "Create entry" }));
     await waitFor(() => expect(mock.callsTo("POST", "/api/entries/kinds")).toHaveLength(1));
     expect(JSON.parse(text(parseSecretFrame(mock.callsTo("POST", "/api/entries/kinds")[0]!.body, 1)[0]!))).toMatchObject({ tags: ["home"] });
+  });
+
+  it("are renamed on every entry at once from the tag filter", async () => {
+    const mock = installMock();
+    const user = await start();
+    const nav = screen.getByRole("navigation", { name: "Filter entries" });
+    expect(within(nav).queryByRole("button", { name: /Rename tag/ })).toBeNull();
+    await user.click(within(nav).getByRole("button", { name: "Tag finance, 2" }));
+    await user.click(within(nav).getByRole("button", { name: /Rename tag/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Rename tag finance" });
+    const input = within(dialog).getByLabelText(/^New name/);
+    await user.clear(input);
+    await user.type(input, "a,b");
+    await user.click(within(dialog).getByRole("button", { name: "Rename" }));
+    expect(formError()).toBe("A tag cannot contain a comma.");
+    expect(mock.callsTo("POST", "/api/tags/rename")).toHaveLength(0);
+    await user.clear(input);
+    await user.type(input, " Money ");
+    await user.click(within(dialog).getByRole("button", { name: "Rename" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const calls = mock.callsTo("POST", "/api/tags/rename");
+    expect(calls).toHaveLength(1);
+    expect(JSON.parse(text(calls[0]!.body))).toEqual({ from: "finance", to: "Money" });
+    expect(toasts()).toContain("Tag renamed to Money on 2 entries.");
+    await waitFor(() => expect(within(nav).getByRole("button", { name: "Tag Money, 2" }).getAttribute("aria-pressed")).toBe("true"));
+    expect(within(nav).queryByRole("button", { name: /Tag finance/ })).toBeNull();
+    expect(titles()).toEqual(["Bank", "Visa"]);
   });
 });

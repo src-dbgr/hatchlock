@@ -411,6 +411,11 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     }
 
     @Override
+    public synchronized TagRename renameTag(String from, String to) {
+        return current.renameTag(from, to);
+    }
+
+    @Override
     public synchronized List<AttachmentInfo> attachments(UUID id) {
         return current.attachments(id);
     }

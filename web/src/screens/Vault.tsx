@@ -11,7 +11,9 @@ import { ExportDialog } from "../components/ExportDialog";
 import { FieldsDialog } from "../components/FieldsDialog";
 import { EditContentDialog } from "../components/KindEntryForms";
 import { withDetails } from "../lib/entryModel";
-import { ClockIcon, ImportIcon, KeyIcon, LockIcon, PlusIcon, PowerIcon, SearchIcon, ShieldIcon, StarIcon, TagIcon, TrashIcon } from "../components/Icons";
+import { RenameTagDialog } from "../components/RenameTagDialog";
+import type { TagRename } from "../api/types";
+import { ClockIcon, EditIcon, ImportIcon, KeyIcon, LockIcon, PlusIcon, PowerIcon, SearchIcon, ShieldIcon, StarIcon, TagIcon, TrashIcon } from "../components/Icons";
 import { TrashView } from "../components/TrashView";
 import { RepromptProvider } from "../components/Reprompt";
 import { MenuButton } from "../components/MenuButton";
@@ -33,6 +35,7 @@ type DialogState =
   | { kind: "quit" }
   | { kind: "security" }
   | { kind: "updateFormat" }
+  | { kind: "renameTag"; tag: string; count: number }
   | { kind: EntryAction; entry: Entry }
   | null;
 
@@ -128,6 +131,19 @@ export function Vault({ notice = null }: { notice?: ReactNode }) {
     } catch (err) {
       handleError(err);
       if (isReadOnlyRefusal(err)) void refreshInfo();
+    }
+  };
+
+  /** Many entries changed at once: the list is loaded again, and the filter follows the new name. */
+  const tagRenamed = (result: TagRename) => {
+    setDialog(null);
+    setFilter({ kind: "tag", tag: result.tag });
+    reloadEntries();
+    const entries = result.changed === 1 ? "1 entry" : `${result.changed} entries`;
+    notify(`Tag renamed to ${result.tag} on ${entries}.`, "success");
+    if (result.skipped.length > 0) {
+      const one = result.skipped.length === 1;
+      notify(`${result.skipped.join(", ")} ${one ? "keeps" : "keep"} the old name: ${one ? "it" : "they"} cannot be changed here.`, "info");
     }
   };
 
@@ -304,7 +320,30 @@ export function Vault({ notice = null }: { notice?: ReactNode }) {
                   </kbd>
                 </div>
               ) : null}
-              {total > 0 ? <FilterBar filter={activeFilter} total={total} favorites={favoriteCount} expiring={expiringCount} tags={tags} onChange={setFilter} /> : null}
+              {total > 0 ? (
+                <FilterBar
+                  filter={activeFilter}
+                  total={total}
+                  favorites={favoriteCount}
+                  expiring={expiringCount}
+                  tags={tags}
+                  onChange={setFilter}
+                  rename={
+                    activeFilter.kind === "tag" ? (
+                      <button
+                        type="button"
+                        className="button button-ghost button-sm"
+                        onClick={() => setDialog({ kind: "renameTag", tag: activeFilter.tag, count: tags.find((t) => t.tag.toLowerCase() === activeFilter.tag.toLowerCase())?.count ?? 0 })}
+                        disabled={readOnly}
+                        title={readOnly ? readOnlyTitle : undefined}
+                        {...ro.a11y}
+                      >
+                        <EditIcon /> Rename tag
+                      </button>
+                    ) : null
+                  }
+                />
+              ) : null}
 
               {entries === null ? (
                 <ul className="entries" aria-label="Loading entries">
@@ -417,6 +456,7 @@ export function Vault({ notice = null }: { notice?: ReactNode }) {
         ) : null}
         {dialog?.kind === "security" ? <SecurityDialog onClose={closeDialog} /> : null}
         {dialog?.kind === "updateFormat" ? <UpdateFormatDialog onClose={closeDialog} /> : null}
+        {dialog?.kind === "renameTag" ? <RenameTagDialog tag={dialog.tag} count={dialog.count} onClose={closeDialog} onRenamed={tagRenamed} /> : null}
         {dialog?.kind === "quit" ? (
           <ConfirmDialog title="Quit the app?" confirmLabel="Quit" onClose={closeDialog} onConfirm={quit}>
             <p>The app stops and locks the vault. To use it again, start the app again.</p>
@@ -457,6 +497,7 @@ function FilterBar({
   expiring,
   tags,
   onChange,
+  rename,
 }: {
   filter: Filter;
   total: number;
@@ -464,6 +505,8 @@ function FilterBar({
   expiring: number;
   tags: { tag: string; count: number }[];
   onChange: (filter: Filter) => void;
+  /** The button that renames the tag of the active filter, if a tag filter is active. */
+  rename: ReactNode;
 }) {
   if (favorites === 0 && expiring === 0 && tags.length === 0) return null;
   const chip = (key: string, pressed: boolean, next: Filter, label: ReactNode, count: number, name: string) => (
@@ -510,6 +553,7 @@ function FilterBar({
           `Tag ${t.tag}`,
         ),
       )}
+      {rename}
     </nav>
   );
 }

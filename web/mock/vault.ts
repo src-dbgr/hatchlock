@@ -936,6 +936,34 @@ export class MockVault {
     return this.details(e);
   }
 
+  /** POST /api/tags/rename: the tag, ignoring case, on every entry (the trash too); read-only entries are skipped. */
+  renameTag(body: unknown): { tag: string; changed: number; skipped: string[] } {
+    this.requireUnlocked();
+    const b = (body ?? {}) as Record<string, unknown>;
+    const from = tagsOf([b.from])[0]!;
+    const to = tagsOf([b.to])[0]!;
+    this.requireWritable();
+    let changed = 0;
+    const skipped: string[] = [];
+    for (const e of [...this.entries.values()].sort((x, y) => x.site.localeCompare(y.site))) {
+      if (!e.tags.some((t) => t.toLowerCase() === from.toLowerCase())) continue;
+      if (e.readOnly === true) {
+        skipped.push(e.site);
+        continue;
+      }
+      const tags: string[] = [];
+      for (const t of e.tags) {
+        const next = t.toLowerCase() === from.toLowerCase() ? to : t;
+        if (!tags.some((x) => x.toLowerCase() === next.toLowerCase())) tags.push(next);
+      }
+      if (tags.join("\u0000") === e.tags.join("\u0000")) continue;
+      e.tags = tags;
+      this.touch(e);
+      changed++;
+    }
+    return { tag: to, changed, skipped };
+  }
+
   private field(e: StoredEntry, fieldId: string): StoredField {
     const f = e.fields.find((x) => x.id === fieldId);
     if (!f) throw new HttpError(404, "No such field");
