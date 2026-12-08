@@ -80,6 +80,14 @@ public final class BitwardenJson {
 
     /** Most items of a file. */
     static final int MAX_ITEMS = 50_000;
+    /** Items between two heap checks while a file is read. */
+    static final int BUDGET_INTERVAL = 256;
+    /**
+     * Heap a parse allocates per byte of JSON, measured (ImportMemoryTest: a 5 MiB Bitwarden export of logins,
+     * about 12 bytes per byte for the tree, the items and their checks) with a margin. Under the Epsilon GC
+     * it all stays: the heap check before a parse asks for this much room.
+     */
+    static final int PARSE_BYTES_PER_BYTE = 16;
     static final int MAX_TITLE = 200;
     static final int MAX_USERNAME = 200;
     static final int MAX_URL = 2000;
@@ -135,22 +143,20 @@ public final class BitwardenJson {
      *                                  open it), invalid JSON or a file that is no Bitwarden export
      */
     public static Type type(byte[] file) {
-        requireSize(file, BitwardenEncrypted.MAX_FILE_BYTES);
-        try (SecretJson.Document document = SecretJson.parse(file)) {
-            return type(document.root());
-        }
+        requireSize(file, Math.max(BitwardenEncrypted.MAX_FILE_BYTES, MAX_OWN_EXPORT_BYTES));
+        return type(TopLevel.scan(file)); // streamed: neither the items nor a large string are read into memory
     }
 
-    static Type type(Obj root) {
-        if (root.get("encrypted") instanceof Bool(boolean encrypted) && encrypted) {
-            if (root.get("passwordProtected") instanceof Bool(boolean protectedByPassword) && protectedByPassword) {
+    static Type type(TopLevel top) {
+        if (top.encrypted()) {
+            if (top.passwordProtected()) {
                 return Type.PASSWORD_PROTECTED;
             }
             throw new IllegalArgumentException("This Bitwarden export is encrypted with the key of your Bitwarden"
                     + " account (\"account restricted\"): only Bitwarden can open it. Export again in Bitwarden as"
                     + " \"JSON (Encrypted)\" with the type \"Password protected\", or as \"JSON\".");
         }
-        if (!(root.get("items") instanceof Arr)) {
+        if (!top.items()) {
             throw new IllegalArgumentException("This JSON file is not a Bitwarden export (it has no \"items\")");
         }
         return Type.PLAIN;
@@ -171,14 +177,13 @@ public final class BitwardenJson {
      * @throws HeapCheck.Refused             if the app has too little memory to read it now
      */
     public static EntryImportResult parse(byte[] json) {
-        requireSize(json, CsvReader.MAX_INPUT_BYTES);
-        HeapCheck.require(json.length);
+        requireSize(json, maxInputBytes(json));
+        if (type(TopLevel.scan(json)) != Type.PLAIN) { // first, without reading the items
+            throw new IllegalArgumentException("This export is password-protected: give its password");
+        }
+        HeapCheck.require((long) json.length * PARSE_BYTES_PER_BYTE / HeapCheck.COST_FACTOR);
         try (SecretJson.Document document = SecretJson.parse(json)) {
-            Obj root = document.root();
-            if (type(root) != Type.PLAIN) {
-                throw new IllegalArgumentException("This export is password-protected: give its password");
-            }
-            return new Reader(root).read();
+            return new Reader(document.root()).read();
         }
     }
 
@@ -207,6 +212,9 @@ public final class BitwardenJson {
             boolean done = false;
             try {
                 for (int i = 0; i < list.size(); i++) {
+                    if (i % BUDGET_INTERVAL == BUDGET_INTERVAL - 1) {
+                        HeapCheck.require(0); // still below 80 % of the heap: else stop before the next items
+                    }
                     if (!(list.get(i) instanceof Obj item)) {
                         warnings.add("Item " + (i + 1) + ": not an object, skipped");
                         skipped++;
@@ -222,7 +230,8 @@ public final class BitwardenJson {
                         items.add(imported);
                     } catch (IllegalArgumentException e) {
                         imported.close();
-                        warnings.add(where(i + 1, imported.draft().site()) + ": not imported, " + lower(e.getMessage()));
+                        warnings.add(where(i + 1, imported.draft().site()) + ": not imported, "
+                                + lower(shown(e.getMessage(), 200)));
                         skipped++;
                     }
                 }
@@ -251,7 +260,25 @@ public final class BitwardenJson {
     }
 
     static String where(int index, String title) {
-        return "Item " + index + (title == null || title.isEmpty() ? "" : " (" + title + ")");
+        return "Item " + index + (title == null || title.isEmpty() ? "" : " (" + shown(title, 60) + ")");
+    }
+
+    /**
+     * Text of the file as a warning may show it (a title, a label): without control and format characters and
+     * clipped to {@code max} characters. Values (passwords, hidden values, keys) are never shown at all.
+     */
+    static String shown(String text, int max) {
+        StringBuilder out = new StringBuilder(Math.min(text.length(), max + 1));
+        for (int i = 0; i < text.length() && out.length() < max; ) {
+            int c = text.codePointAt(i);
+            i += Character.charCount(c);
+            if (Character.isISOControl(c) || Character.getType(c) == Character.FORMAT) {
+                out.append(' ');
+            } else {
+                out.appendCodePoint(c);
+            }
+        }
+        return out.length() < text.length() && out.length() >= max ? out + "…" : out.toString();
     }
 
     /** One item: builds its full import item, or returns null (and a warning) if it is skipped. */
@@ -264,6 +291,8 @@ public final class BitwardenJson {
         private final List<char[]> owned = new ArrayList<>();
         private final List<FieldDraft> fields = new ArrayList<>();
         private final List<String> warnings;
+        /** Notes that this app's export moved into hidden fields because Bitwarden limits notes; null if none. */
+        private char[] layoutNotes;
 
         ItemReader(Reader file, Obj item, int index) {
             this.file = file;
@@ -283,19 +312,11 @@ public final class BitwardenJson {
                 return result;
             } finally {
                 // every copy the item does not own (raw one-time code keys, values turned into text, dropped values)
-                Set<char[]> kept = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
-                if (result != null) {
-                    if (result.password() != null) {
-                        kept.add(result.password());
+                for (char[] chars : owned) {
+                    if (!takenBy(result, chars)) {
+                        Arrays.fill(chars, '\0');
                     }
-                    kept.addAll(result.history());
-                    result.fields().forEach(field -> {
-                        if (field.secret() != null) {
-                            kept.add(field.secret());
-                        }
-                    });
                 }
-                owned.stream().filter(chars -> !kept.contains(chars)).forEach(chars -> Arrays.fill(chars, '\0'));
             }
         }
 
@@ -306,7 +327,7 @@ public final class BitwardenJson {
                 warn("in the Bitwarden trash, skipped");
                 return null;
             }
-            if (type < 1 || type > 5) {
+            if (type < 1 || type > 8) {
                 warn("an item type this version does not know (" + type + "), skipped");
                 return null;
             }
@@ -331,15 +352,15 @@ public final class BitwardenJson {
                 case 1 -> password != null ? EntryContent.LOGIN : EntryContent.OTHER;
                 case 2 -> EntryContent.NOTE;
                 case 3 -> EntryContent.CARD;
-                case 4 -> EntryContent.IDENTITY;
-                default -> EntryContent.OTHER;
+                case 4, 7, 8 -> EntryContent.IDENTITY; // identity, driver's licence, passport
+                default -> EntryContent.OTHER; // SSH key, bank account
             };
             String ownKind = own.get(KIND_FIELD);
             if (ownKind != null && !ownKind.equals(kind)) {
                 if (KINDS.contains(ownKind) && !ownKind.equals(EntryContent.LOGIN) && !kind.equals(EntryContent.LOGIN)) {
                     kind = ownKind;
                 } else {
-                    warn("the kind \"" + ownKind + "\" of " + KIND_FIELD + " does not fit, imported as " + kind);
+                    warn("the kind given in " + KIND_FIELD + " does not fit the item, imported as " + kind);
                 }
             }
             if (type == 1 && password == null) {
@@ -358,7 +379,12 @@ public final class BitwardenJson {
 
             // fields: the template of the kind (or the layout of this app's export), then the custom fields
             Map<String, Native> natives = natives(type, login, kind, loginName);
-            List<Custom> customs = custom.stream().filter(c -> !OWN_FIELDS.contains(c.name)).toList();
+            List<Custom> customs = new ArrayList<>(custom.size());
+            for (Custom c : custom) {
+                if (!OWN_FIELDS.contains(c.name)) {
+                    customs.add(c);
+                }
+            }
             String layout = own.get(LAYOUT_FIELD);
             if (layout == null || !layoutFields(layout, natives, customs)) {
                 if (layout != null) {
@@ -368,11 +394,19 @@ public final class BitwardenJson {
                 defaultFields(natives, customs);
             }
 
-            String notes = text(item.get("notes"));
-            notes = notes == null ? "" : notes;
-            if (notes.length() > MAX_NOTES) {
-                longNotes(notes, kind);
-                notes = "";
+            String notes = "";
+            if (item.get("notes") instanceof Str(char[] raw) && raw.length > 0) {
+                if (raw.length <= MAX_NOTES) {
+                    notes = new String(raw); // plain notes of an entry are text, not a secret record
+                } else {
+                    longNotes(secret(item.get("notes")), kind); // read from the char[]: never a String
+                }
+            } else if (layoutNotes != null) { // notes this app's export moved into hidden fields for Bitwarden
+                if (layoutNotes.length <= MAX_NOTES) {
+                    notes = new String(layoutNotes);
+                } else {
+                    longNotes(layoutNotes, kind);
+                }
             }
 
             List<char[]> history = kind.equals(EntryContent.LOGIN) ? history() : List.of();
@@ -417,6 +451,27 @@ public final class BitwardenJson {
         }
 
         // ---- values
+
+        /** Whether {@code item} owns {@code chars} (the same array, not equal content); false if there is no item. */
+        private static boolean takenBy(ImportItem item, char[] chars) {
+            if (item == null) {
+                return false;
+            }
+            if (item.password() == chars) {
+                return true;
+            }
+            for (char[] previous : item.history()) {
+                if (previous == chars) {
+                    return true;
+                }
+            }
+            for (FieldDraft field : item.fields()) {
+                if (field.secret() == chars) {
+                    return true;
+                }
+            }
+            return false;
+        }
 
         /** An owned copy of a string value, wiped with the item unless the item takes it; null if absent. */
         private char[] secret(Node node) {
@@ -542,9 +597,12 @@ public final class BitwardenJson {
                     tag.appendCodePoint(c);
                 }
             });
-            String result = tag.toString().strip().replaceAll(" {2,}", " ");
+            String result = tag.toString().strip();
+            if (result.contains("  ")) {
+                result = result.replaceAll(" {2,}", " ");
+            }
             if (!result.equals(name.strip())) {
-                warn("the tag \"" + result + "\" was changed to fit the rules of a tag");
+                warn("a tag was changed to fit the rules of a tag");
             }
             if (result.length() > MAX_TAG) {
                 warn("a tag shortened to " + MAX_TAG + " characters");
@@ -580,8 +638,11 @@ public final class BitwardenJson {
                 if (!OWN_FIELDS.contains(field.name)) {
                     continue; // any other field, also one named hatchlock-..., is imported as a custom field
                 }
-                if (own.containsKey(field.name)) {
-                    warn("the field " + field.name + " is there twice, the second ignored");
+                if (own.containsKey(field.name) && (field.name.equals(LAYOUT_FIELD) || field.name.equals(URLS_FIELD))
+                        && field.value instanceof Str(char[] chars)) {
+                    own.put(field.name, own.get(field.name) + new String(chars)); // split for Bitwarden's limits
+                } else if (own.containsKey(field.name)) {
+                    warn("the field " + field.name + " is there twice, the second ignored"); // one of OWN_FIELDS
                 } else if (field.value instanceof Str(char[] chars)) {
                     own.put(field.name, new String(chars));
                 }
@@ -646,6 +707,54 @@ public final class BitwardenJson {
                         }
                     }
                 }
+                case 6 -> {
+                    Obj bank = object(item.get("bankAccount"));
+                    if (bank != null) {
+                        textField(natives, "bankName", "Bank", text(bank.get("bankName")));
+                        textField(natives, "nameOnAccount", "Account holder", text(bank.get("nameOnAccount")));
+                        textField(natives, "accountType", "Account type", text(bank.get("accountType")));
+                        hiddenField(natives, "accountNumber", "Account number", bank.get("accountNumber"));
+                        hiddenField(natives, "routingNumber", "Routing number", bank.get("routingNumber"));
+                        textField(natives, "branchNumber", "Branch number", text(bank.get("branchNumber")));
+                        hiddenField(natives, "iban", "IBAN", bank.get("iban"));
+                        textField(natives, "swiftCode", "SWIFT/BIC", text(bank.get("swiftCode")));
+                        hiddenField(natives, "pin", "PIN", bank.get("pin"));
+                        textField(natives, "bankContactPhone", "Bank phone", text(bank.get("bankContactPhone")));
+                    }
+                }
+                case 7 -> {
+                    Obj licence = object(item.get("driversLicense"));
+                    if (licence != null) {
+                        textNative(natives, "id.name", "Full name", joined(" ", licence, "firstName", "middleName",
+                                "lastName"));
+                        dateNative(natives, "id.birthdate", "Date of birth", text(licence.get("dateOfBirth")));
+                        hiddenNative(natives, "id.document", "Licence number", licence.get("licenseNumber"));
+                        textField(natives, "licenseClass", "Licence class", text(licence.get("licenseClass")));
+                        textField(natives, "issuingCountry", "Issuing country", text(licence.get("issuingCountry")));
+                        textField(natives, "issuingState", "Issuing state", text(licence.get("issuingState")));
+                        textField(natives, "issuingAuthority", "Issuing authority", text(licence.get("issuingAuthority")));
+                        dateNative(natives, "issueDate", "Issue date", text(licence.get("issueDate")));
+                        dateNative(natives, "expirationDate", "Expiry date", text(licence.get("expirationDate")));
+                    }
+                }
+                case 8 -> {
+                    Obj passport = object(item.get("passport"));
+                    if (passport != null) {
+                        textNative(natives, "id.name", "Full name", joined(" ", passport, "givenName", "surname"));
+                        dateNative(natives, "id.birthdate", "Date of birth", text(passport.get("dateOfBirth")));
+                        hiddenNative(natives, "id.document", "Passport number", passport.get("passportNumber"));
+                        hiddenField(natives, "nationalIdentificationNumber", "National ID number",
+                                passport.get("nationalIdentificationNumber"));
+                        textField(natives, "sex", "Sex", text(passport.get("sex")));
+                        textField(natives, "birthPlace", "Place of birth", text(passport.get("birthPlace")));
+                        textField(natives, "nationality", "Nationality", text(passport.get("nationality")));
+                        textField(natives, "passportType", "Passport type", text(passport.get("passportType")));
+                        textField(natives, "issuingCountry", "Issuing country", text(passport.get("issuingCountry")));
+                        textField(natives, "issuingAuthority", "Issuing authority", text(passport.get("issuingAuthority")));
+                        dateNative(natives, "issueDate", "Issue date", text(passport.get("issueDate")));
+                        dateNative(natives, "expirationDate", "Expiry date", text(passport.get("expirationDate")));
+                    }
+                }
                 case 5 -> {
                     Obj ssh = object(item.get("sshKey"));
                     if (ssh != null) {
@@ -677,6 +786,28 @@ public final class BitwardenJson {
             if (secret != null && secret.length > 0) {
                 natives.put(role, new Native(role, FieldDraft.HIDDEN, label, secret, null));
             }
+        }
+
+        /** A text value of the item without a role. */
+        private void textField(Map<String, Native> natives, String key, String label, String value) {
+            if (value != null && !value.isBlank()) {
+                natives.put(key, new Native("", FieldDraft.TEXT, label, null, value.strip()));
+            }
+        }
+
+        /**
+         * A date of the item (Bitwarden writes ISO dates, also with a time: the day is taken), with {@code role} if it
+         * is a known role, as text if it is no date.
+         */
+        private void dateNative(Map<String, Native> natives, String key, String label, String value) {
+            if (value == null || value.isBlank()) {
+                return;
+            }
+            String text = value.strip();
+            String day = text.length() >= 10 && validDate(text.substring(0, 10)) ? text.substring(0, 10) : null;
+            String role = key.contains(".") ? key : "";
+            natives.put(key, day != null ? new Native(role, FieldDraft.DATE, label, null, day)
+                    : new Native("", FieldDraft.TEXT, label, null, text));
         }
 
         private void hiddenField(Map<String, Native> natives, String key, String label, Node value) {
@@ -788,7 +919,8 @@ public final class BitwardenJson {
                 fields.add(FieldDraft.text(name, role, value));
                 return;
             }
-            warn("the value of the field \"" + name + "\" is longer than " + MAX_TEXT + " characters, imported as hidden");
+            warn("the value of the field \"" + shown(name, 40) + "\" is longer than " + MAX_TEXT
+                    + " characters, imported as hidden");
             char[] chars = value.toCharArray();
             owned.add(chars);
             addHidden(name, "", chars);
@@ -797,11 +929,11 @@ public final class BitwardenJson {
         /** A hidden value; one longer than a hidden value may be is split into several fields, nothing lost. */
         private void addHidden(String label, String role, char[] value) {
             String name = label(label);
-            if (value.length <= MAX_HIDDEN) {
+            if (role.equals("note.body") ? utf8Length(value) <= MAX_NOTE_BODY_BYTES : value.length <= MAX_HIDDEN) {
                 fields.add(FieldDraft.hidden(name, role, value));
                 return;
             }
-            warn("the value of the field \"" + name + "\" is longer than " + MAX_HIDDEN
+            warn("the value of the field \"" + shown(name, 40) + "\" is longer than " + MAX_HIDDEN
                     + " characters, split into several hidden fields");
             split(name, value);
         }
@@ -831,9 +963,9 @@ public final class BitwardenJson {
                 owned.add(chars);
                 fields.add(FieldDraft.totp(name, role, chars));
             } catch (InvalidOtpException e) {
-                warn("the one-time code \"" + name + "\" not imported: " + lower(e.getMessage()));
+                warn("the one-time code \"" + shown(name, 40) + "\" not imported: " + lower(e.getMessage()));
             } catch (Utf8.InvalidUtf8Exception e) {
-                warn("the one-time code \"" + name + "\" not imported");
+                warn("the one-time code \"" + shown(name, 40) + "\" not imported");
             } finally {
                 Arrays.fill(utf8, (byte) 0);
                 if (uri != null) {
@@ -842,11 +974,9 @@ public final class BitwardenJson {
             }
         }
 
-        /** Notes longer than the notes of an entry may be: a secret body of a secure note, or hidden fields. */
-        private void longNotes(String notes, String kind) {
-            char[] chars = notes.toCharArray();
-            owned.add(chars);
-            if (kind.equals(EntryContent.NOTE) && notes.getBytes(java.nio.charset.StandardCharsets.UTF_8).length <= MAX_NOTE_BODY_BYTES
+        /** Notes longer than the notes of an entry may be (an owned array): a secret body of a secure note, or hidden fields. */
+        private void longNotes(char[] chars, String kind) {
+            if (kind.equals(EntryContent.NOTE) && utf8Length(chars) <= MAX_NOTE_BODY_BYTES
                     && fields.stream().noneMatch(f -> f.role().equals("note.body"))) {
                 warn("the notes are longer than " + MAX_NOTES + " characters, imported as the secret body of the note");
                 fields.addFirst(FieldDraft.hidden("Note", "note.body", chars));
@@ -890,15 +1020,26 @@ public final class BitwardenJson {
                 String label = element.getOrDefault("label", "");
                 String role = element.getOrDefault("role", "");
                 String from = element.get("from");
-                if (kind == null || !FieldDraft.KINDS.contains(kind) || from == null || label == null || role == null
+                int parts = parts(element.get("parts"));
+                boolean notes = NOTES_ELEMENT.equals(kind);
+                if (kind == null || !(FieldDraft.KINDS.contains(kind) || notes) || from == null || label == null
+                        || role == null || parts < 1 || (notes && (!from.equals("field") || !role.isEmpty()))
                         || (!role.isEmpty() && !role.matches("[a-z]{1,15}\\.[a-z]{1,24}"))) {
                     return false;
                 }
                 if (from.equals("field")) {
-                    if (next >= customs.size()) {
+                    if (next + parts > customs.size()) {
                         return false;
                     }
-                    Custom field = customs.get(next++);
+                    Custom field = joinedParts(customs.subList(next, next + parts));
+                    next += parts;
+                    if (field == null) {
+                        return false;
+                    }
+                    if (notes) {
+                        adds.add(() -> layoutNotes = field.value instanceof Str(char[] chars) ? chars : null);
+                        continue;
+                    }
                     adds.add(() -> {
                         if (role.isEmpty()) {
                             addCustom(field, label, kind);
@@ -921,6 +1062,33 @@ public final class BitwardenJson {
             return true;
         }
 
+        /**
+         * The value of a field that this app's export split into several custom fields for Bitwarden's limits,
+         * joined again (an owned array); the field itself if there is one part; null if a part has no text value.
+         */
+        private Custom joinedParts(List<Custom> parts) {
+            if (parts.size() == 1) {
+                return parts.getFirst();
+            }
+            int length = 0;
+            for (Custom part : parts) {
+                if (!(part.value instanceof Str(char[] chars))) {
+                    return null;
+                }
+                length += chars.length;
+            }
+            char[] all = new char[length];
+            owned.add(all);
+            int at = 0;
+            for (Custom part : parts) {
+                char[] chars = ((Str) part.value).chars();
+                System.arraycopy(chars, 0, all, at, chars.length);
+                at += chars.length;
+            }
+            Custom first = parts.getFirst();
+            return new Custom(first.name, first.type, new Str(all), first.linkedId);
+        }
+
         private void addRoleCustom(Custom field, String label, String role, String kind) {
             if (kind.equals(FieldDraft.HIDDEN) || kind.equals(FieldDraft.TOTP)) {
                 char[] secret = secret(field.value);
@@ -939,6 +1107,64 @@ public final class BitwardenJson {
 
     // ------------------------------------------------------------------ helpers
 
+    /** The layout element of notes that the export moved into hidden fields (Bitwarden limits notes). */
+    static final String NOTES_ELEMENT = "notes";
+
+    /** {@code "parts"} of a layout element: 1 if absent, 0 if invalid. */
+    private static int parts(String text) {
+        if (text == null) {
+            return 1;
+        }
+        if (!text.matches("[1-9][0-9]?")) {
+            return 0;
+        }
+        return Integer.parseInt(text);
+    }
+
+    /** Bytes of the UTF-8 encoding of {@code chars} (a surrogate pair 4), without encoding them. */
+    static int utf8Length(char[] chars) {
+        int bytes = 0;
+        for (int i = 0; i < chars.length; i++) {
+            char c = chars[i];
+            if (Character.isHighSurrogate(c) && i + 1 < chars.length && Character.isLowSurrogate(chars[i + 1])) {
+                bytes += 4;
+                i++;
+            } else {
+                bytes += c < 0x80 ? 1 : c < 0x800 ? 2 : 3;
+            }
+        }
+        return bytes;
+    }
+
+    /**
+     * The largest JSON file an import reads: 5 MiB as for every import, and up to {@link #MAX_OWN_EXPORT_BYTES} for
+     * this app's complete export (recognised by its field {@code hatchlock-kind} near the start), which a large
+     * vault can exceed.
+     */
+    static int maxInputBytes(byte[] json) {
+        return isOwnExport(json) ? MAX_OWN_EXPORT_BYTES : CsvReader.MAX_INPUT_BYTES;
+    }
+
+    /** Largest complete export of this app that an import reads (a vault of about 25 000 logins). */
+    public static final int MAX_OWN_EXPORT_BYTES = 16 * 1024 * 1024;
+
+    private static final byte[] OWN_MARKER = ("\"" + "hatchlock-kind" + "\"").getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+
+    /** Whether the first 64 KiB of the file name the field {@code hatchlock-kind} (every item of the export has it). */
+    static boolean isOwnExport(byte[] json) {
+        int end = Math.min(json.length, 64 * 1024) - OWN_MARKER.length;
+        outer:
+        for (int i = 0; i <= end; i++) {
+            for (int j = 0; j < OWN_MARKER.length; j++) {
+                if (json[i + j] != OWN_MARKER[j]) {
+                    continue outer;
+                }
+            }
+            return true;
+        }
+        return false;
+    }
+
     static String text(Node node) {
         return node instanceof Str(char[] chars) ? new String(chars) : null;
     }
@@ -951,17 +1177,36 @@ public final class BitwardenJson {
         return node instanceof Obj object ? object : null;
     }
 
-    /** An integer value (a number or a string of digits), -1 if absent or not one. */
+    /** An integer value (a number or a string of digits), -1 if absent or not one; no regex, no copy. */
     private static int integer(Node node) {
-        String literal = switch (node) {
+        CharSequence digits = switch (node) {
             case Num(String l) -> l;
-            case Str(char[] chars) -> new String(chars).strip();
+            case Str(char[] chars) -> java.nio.CharBuffer.wrap(chars);
             case null, default -> null;
         };
-        if (literal == null || !literal.matches("-?[0-9]{1,9}")) {
+        if (digits == null) {
             return -1;
         }
-        return Integer.parseInt(literal);
+        int from = 0;
+        int to = digits.length();
+        while (from < to && digits.charAt(from) == ' ') {
+            from++;
+        }
+        while (to > from && digits.charAt(to - 1) == ' ') {
+            to--;
+        }
+        if (to == from || to - from > 9) {
+            return -1;
+        }
+        int value = 0;
+        for (int i = from; i < to; i++) {
+            char c = digits.charAt(i);
+            if (c < '0' || c > '9') {
+                return -1;
+            }
+            value = value * 10 + (c - '0');
+        }
+        return value;
     }
 
     private static String joined(String separator, Obj object, String... keys) {

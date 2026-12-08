@@ -39,7 +39,7 @@ class BitwardenJsonTest {
         try (EntryImportResult result = BitwardenJson.parse(resource("all-types.json"))) {
             assertEquals(BitwardenJson.FORMAT, result.format());
             List<ImportItem> items = result.items();
-            assertEquals(8, items.size());
+            assertEquals(11, items.size());
             assertEquals(2, result.skipped());
 
             ImportItem mail = items.get(0);
@@ -109,15 +109,76 @@ class BitwardenJsonTest {
             assertEquals("hidden", ssh.fields().get(0).kind());
             assertEquals("Private key", ssh.fields().get(0).label());
 
+            ImportItem bank = items.get(8);
+            assertEquals(EntryContent.OTHER, bank.content().kind());
+            assertEquals(List.of(
+                    "text|Bank||Example Bank",
+                    "text|Account holder||Alice Example",
+                    "text|Account type||Checking",
+                    "hidden|Account number||123456789",
+                    "hidden|Routing number||021000021",
+                    "text|Branch number||001",
+                    "hidden|IBAN||DE89370400440532013000",
+                    "text|SWIFT/BIC||EXAMUS33",
+                    "hidden|PIN||4321",
+                    "text|Bank phone||+1 555 0199"), fields(bank));
+
+            ImportItem licence = items.get(9);
+            assertEquals(EntryContent.IDENTITY, licence.content().kind());
+            assertEquals(List.of(
+                    "text|Full name|id.name|Alice Example",
+                    "date|Date of birth|id.birthdate|1990-02-03",
+                    "hidden|Licence number|id.document|D1234567",
+                    "text|Licence class||C",
+                    "text|Issuing country||US",
+                    "text|Issuing state||CA",
+                    "text|Issuing authority||DMV",
+                    "date|Issue date||2020-01-15",
+                    "date|Expiry date||2030-01-15"), fields(licence));
+
+            ImportItem passport = items.get(10);
+            assertEquals(EntryContent.IDENTITY, passport.content().kind());
+            assertEquals(List.of(
+                    "text|Full name|id.name|Alice Example",
+                    "date|Date of birth|id.birthdate|1990-02-03",
+                    "hidden|Passport number|id.document|P7654321",
+                    "hidden|National ID number||N-42",
+                    "text|Sex||F",
+                    "text|Place of birth||Springfield",
+                    "text|Nationality||US",
+                    "text|Passport type||P",
+                    "text|Issuing country||US",
+                    "text|Issuing authority||Department of State",
+                    "date|Issue date||2021-06-01",
+                    "text|Expiry date||not a date"), fields(passport));
+
             String warnings = String.join("\n", result.warnings());
             assertTrue(warnings.contains("Item 2 (Bare key and passkey): passkey not imported"), warnings);
             assertTrue(warnings.contains("Item 3 (Steam): the one-time code \"One-time code\" not imported"), warnings);
             assertTrue(warnings.contains("Item 4 (No password): a login without a password"), warnings);
-            assertTrue(warnings.contains("Item 9 (From the future): an item type this version does not know (9), skipped"),
+            assertTrue(warnings.contains("Item 12 (From the future): an item type this version does not know (9), skipped"),
                     warnings);
-            assertTrue(warnings.contains("Item 10 (Deleted): in the Bitwarden trash, skipped"), warnings);
+            assertTrue(warnings.contains("Item 13 (Deleted): in the Bitwarden trash, skipped"), warnings);
             assertFalse(warnings.contains("correct horse") || warnings.contains("4111") || warnings.contains("JBSWY"),
                     "no value in a warning");
+        }
+    }
+
+    @Test
+    void warningsNeverRepeatValuesOfTheFile() {
+        String json = """
+                {"encrypted":false,"folders":[{"id":"f","name":"Secret, folder\\u0007name"}],"items":[
+                 {"type":2,"name":"n\\u202Eote","folderId":"f",
+                  "fields":[{"name":"hatchlock-kind","value":"<script>kind-value</script>","type":0}]},
+                 {"type":1,"name":"%s","login":{"password":"pw","totp":"otpauth://hotp/x?secret=JBSWY3DPEHPK3PXP"}}]}
+                """.formatted("t".repeat(300));
+        try (EntryImportResult result = BitwardenJson.parse(json.getBytes(UTF_8))) {
+            String warnings = String.join("\n", result.warnings());
+            assertFalse(warnings.contains("kind-value"), warnings);
+            assertFalse(warnings.contains("Secret") || warnings.contains("folder"), warnings);
+            assertFalse(warnings.contains("\u202E") || warnings.contains("\u0007"), warnings);
+            assertFalse(warnings.contains("t".repeat(61)), "a title is clipped: " + warnings);
+            assertTrue(warnings.contains("the kind given in hatchlock-kind does not fit"), warnings);
         }
     }
 

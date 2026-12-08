@@ -246,6 +246,40 @@ public class BitwardenEncryptedTest {
     }
 
     @Test
+    void aWrongPasswordCostsAlmostNothingAndTheRightOneLittleMoreThanTheFile() throws Exception {
+        String salt = "c2FsdHNhbHRzYWx0c2FsdA==";
+        byte[] plain = ImportMemoryTest.bitwardenLogins(CsvReader.MAX_INPUT_BYTES - 64 * 1024);
+        byte[] file = bytes(withIterations(export(pbkdf2("big export", salt, 5000), salt, plain), 5000));
+        assertTrue(file.length > 6 << 20);
+        ImportFile.typeOf(file); // classes loaded
+        long start = ImportMemoryTest.allocated();
+        assertEquals(ImportFile.Type.BITWARDEN_ENCRYPTED, ImportFile.typeOf(file));
+        long typeBytes = ImportMemoryTest.allocated() - start;
+        start = ImportMemoryTest.allocated();
+        try (Secret wrong = password("wrong")) {
+            assertThrows(BitwardenEncrypted.WrongPasswordException.class, () -> BitwardenEncrypted.decrypt(file, wrong));
+        }
+        long wrongBytes = ImportMemoryTest.allocated() - start;
+        start = ImportMemoryTest.allocated();
+        byte[] decrypted;
+        try (Secret right = password("big export")) {
+            decrypted = BitwardenEncrypted.decrypt(file, right);
+        }
+        long rightBytes = ImportMemoryTest.allocated() - start;
+        System.out.printf("encrypted export of %d bytes: type %d KiB, wrong password %d KiB, decryption %d MiB%n",
+                file.length, typeBytes >> 10, wrongBytes >> 10, rightBytes >> 20);
+        assertArrayEquals(plain, decrypted);
+        assertTrue(typeBytes < 256 << 10, "the type without reading data or items");
+        assertTrue(wrongBytes < 1 << 20, "data is never decoded for a wrong password");
+        assertTrue(rightBytes < (long) file.length * BitwardenEncrypted.DECRYPT_BYTES_PER_BYTE, "within the heap check");
+    }
+
+    private static ObjectNode withIterations(ObjectNode file, int iterations) {
+        file.put("kdfIterations", iterations);
+        return file;
+    }
+
+    @Test
     void oversizedFilesAreRefused() {
         byte[] huge = new byte[BitwardenEncrypted.MAX_FILE_BYTES + 1];
         Arrays.fill(huge, (byte) ' ');

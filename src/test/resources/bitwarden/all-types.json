@@ -134,6 +134,64 @@
       }
     },
     {
+      "id": "0b7e6a8a-1111-4000-8000-000000000011",
+      "type": 6,
+      "name": "Bank",
+      "favorite": false,
+      "bankAccount": {
+        "bankName": "Example Bank",
+        "nameOnAccount": "Alice Example",
+        "accountType": "Checking",
+        "accountNumber": "123456789",
+        "routingNumber": "021000021",
+        "branchNumber": "001",
+        "pin": "4321",
+        "swiftCode": "EXAMUS33",
+        "iban": "DE89370400440532013000",
+        "bankContactPhone": "+1 555 0199"
+      }
+    },
+    {
+      "id": "0b7e6a8a-1111-4000-8000-000000000012",
+      "type": 7,
+      "name": "Licence",
+      "favorite": false,
+      "driversLicense": {
+        "firstName": "Alice",
+        "middleName": null,
+        "lastName": "Example",
+        "dateOfBirth": "1990-02-03T00:00:00.000Z",
+        "licenseNumber": "D1234567",
+        "issuingCountry": "US",
+        "issuingState": "CA",
+        "issueDate": "2020-01-15",
+        "expirationDate": "2030-01-15",
+        "issuingAuthority": "DMV",
+        "licenseClass": "C"
+      }
+    },
+    {
+      "id": "0b7e6a8a-1111-4000-8000-000000000013",
+      "type": 8,
+      "name": "Passport",
+      "favorite": false,
+      "passport": {
+        "surname": "Example",
+        "givenName": "Alice",
+        "dateOfBirth": "1990-02-03",
+        "sex": "F",
+        "birthPlace": "Springfield",
+        "nationality": "US",
+        "issuingCountry": "US",
+        "passportNumber": "P7654321",
+        "passportType": "P",
+        "nationalIdentificationNumber": "N-42",
+        "issuingAuthority": "Department of State",
+        "issueDate": "2021-06-01",
+        "expirationDate": "not a date"
+      }
+    },
+    {
       "id": "0b7e6a8a-1111-4000-8000-000000000009",
       "type": 9,
       "name": "From the future"

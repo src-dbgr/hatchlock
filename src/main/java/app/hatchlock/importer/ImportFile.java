@@ -17,8 +17,12 @@ import java.util.List;
  */
 public final class ImportFile {
 
-    /** Largest file accepted: an age file or a password-protected export of 5 MiB of content. */
-    public static final int MAX_FILE_BYTES = Math.max(AgeFile.maxFileLength(CsvReader.MAX_INPUT_BYTES),
+    /**
+     * Largest file accepted: an age file or a password-protected export of 5 MiB of content, or this app's complete
+     * export, plain or as an age file, of up to {@link BitwardenJson#MAX_OWN_EXPORT_BYTES} (a large vault). Every
+     * other content is limited to 5 MiB by its reader.
+     */
+    public static final int MAX_FILE_BYTES = Math.max(AgeFile.maxFileLength(BitwardenJson.MAX_OWN_EXPORT_BYTES),
             BitwardenEncrypted.MAX_FILE_BYTES);
 
     private ImportFile() {
@@ -56,7 +60,8 @@ public final class ImportFile {
      */
     public static Type typeOf(byte[] file) {
         if (file.length > MAX_FILE_BYTES) {
-            throw new IllegalArgumentException("The file is larger than " + CsvReader.MAX_INPUT_BYTES / (1024 * 1024) + " MiB");
+            throw new IllegalArgumentException("The file is larger than " + BitwardenJson.MAX_OWN_EXPORT_BYTES / (1024 * 1024)
+                    + " MiB");
         }
         if (AgeFile.looksLikeAge(file)) {
             return Type.AGE;
@@ -79,7 +84,9 @@ public final class ImportFile {
     public static byte[] decrypt(byte[] file, Secret passphrase) throws AgeException {
         return switch (typeOf(file)) {
             case BITWARDEN_ENCRYPTED -> BitwardenEncrypted.decrypt(file, passphrase);
-            default -> AgeFile.decrypt(file, passphrase, CsvReader.MAX_INPUT_BYTES); // an age file, or AgeException NOT_AN_AGE_FILE
+            // an age file (a complete export of a large vault may hold more than 5 MiB; the reader of its content
+            // limits anything else to 5 MiB), or AgeException NOT_AN_AGE_FILE
+            default -> AgeFile.decrypt(file, passphrase, BitwardenJson.MAX_OWN_EXPORT_BYTES);
         };
     }
 

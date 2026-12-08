@@ -8,9 +8,9 @@ import com.fasterxml.jackson.core.StreamReadConstraints;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.LinkedHashMap;
+import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
+import java.util.Set;
 
 /**
  * A JSON document read for an import (a Bitwarden export), with every string value in an owned
@@ -38,11 +38,19 @@ final class SecretJson {
     sealed interface Node permits Obj, Arr, Str, Num, Bool, Null {
     }
 
-    /** An object; keys in file order, each once. */
-    record Obj(Map<String, Node> members) implements Node {
+    /**
+     * An object; keys in file order, each once. Two arrays rather than a map: the objects of an export have a
+     * few to twenty members, and a parse of thousands of items should not cost a map entry per member.
+     */
+    record Obj(String[] keys, Node[] values, int size) implements Node {
 
         Node get(String key) {
-            return members.get(key);
+            for (int i = 0; i < size; i++) {
+                if (keys[i].equals(key)) {
+                    return values[i];
+                }
+            }
+            return null;
         }
     }
 
@@ -67,6 +75,8 @@ final class SecretJson {
     }
 
     record Bool(boolean value) implements Node {
+        static final Bool TRUE = new Bool(true);
+        static final Bool FALSE = new Bool(false);
     }
 
     record Null() implements Node {
@@ -122,12 +132,17 @@ final class SecretJson {
             return new Document(root, strings);
         } catch (IOException e) {
             // Jackson's message names the position, never a value of the file beyond a few characters of a token
-            throw new IllegalArgumentException("The file is not valid JSON (" + firstLine(e.getMessage()) + ")", e);
+            throw new IllegalArgumentException("The file is not valid JSON (" + describe(e) + ")", e);
         } finally {
             if (!done) {
                 strings.forEach(chars -> Arrays.fill(chars, '\0'));
             }
         }
+    }
+
+    /** What a Jackson error says, without a quoted token of the file. */
+    static String describe(IOException e) {
+        return firstLine(e.getMessage());
     }
 
     private static String firstLine(String message) {
@@ -151,19 +166,41 @@ final class SecretJson {
         }
         return switch (token) {
             case START_OBJECT -> {
-                Map<String, Node> members = new LinkedHashMap<>();
+                String[] keys = new String[8];
+                Node[] values = new Node[8];
+                int size = 0;
+                Set<String> many = null; // the duplicate check of a large object; a small one is compared pairwise
                 while (parser.nextToken() == JsonToken.FIELD_NAME) {
-                    String key = parser.currentName();
+                    String key = parser.currentName(); // canonicalised by Jackson: a repeated key is one String
                     if (key.length() > 200) {
                         throw new IllegalArgumentException("The JSON has a key longer than 200 characters");
                     }
+                    boolean duplicate;
+                    if (size < 32) {
+                        duplicate = false;
+                        for (int i = 0; i < size && !duplicate; i++) {
+                            duplicate = keys[i].equals(key);
+                        }
+                    } else {
+                        if (many == null) {
+                            many = new HashSet<>(Arrays.asList(keys).subList(0, size));
+                        }
+                        duplicate = !many.add(key);
+                    }
+                    if (duplicate) {
+                        throw new IllegalArgumentException("The JSON has the key \"" + BitwardenJson.shown(key, 40)
+                                + "\" twice in one object");
+                    }
                     parser.nextToken();
                     Node value = read(parser, depth + 1, strings, count);
-                    if (members.putIfAbsent(key, value) != null) {
-                        throw new IllegalArgumentException("The JSON has the key \"" + key + "\" twice in one object");
+                    if (size == keys.length) {
+                        keys = Arrays.copyOf(keys, size * 2);
+                        values = Arrays.copyOf(values, size * 2);
                     }
+                    keys[size] = key;
+                    values[size++] = value;
                 }
-                yield new Obj(members);
+                yield new Obj(keys, values, size); // not trimmed: one copy less per object
             }
             case START_ARRAY -> {
                 List<Node> items = new ArrayList<>();
@@ -179,8 +216,8 @@ final class SecretJson {
                 yield new Str(chars);
             }
             case VALUE_NUMBER_INT, VALUE_NUMBER_FLOAT -> new Num(parser.getText());
-            case VALUE_TRUE -> new Bool(true);
-            case VALUE_FALSE -> new Bool(false);
+            case VALUE_TRUE -> Bool.TRUE;
+            case VALUE_FALSE -> Bool.FALSE;
             case VALUE_NULL -> Null.NULL;
             default -> throw new IllegalArgumentException("Unexpected JSON token " + token);
         };
