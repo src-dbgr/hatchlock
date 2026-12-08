@@ -64,16 +64,28 @@ import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.FileAttribute;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.security.SecureRandom;
+import java.text.Normalizer;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.LocalDate;
+import java.time.YearMonth;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.NoSuchElementException;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.UUID;
 import java.util.function.Supplier;
 
 /**
@@ -132,9 +144,16 @@ public final class VaultCli {
     /** How long runs without a terminal keep working on a vault without recovery code (owner decision 7). */
     public static final Duration GRACE_PERIOD = Duration.ofDays(14);
 
+    /** An expiry date is shown as near this many days before its last day (as in the web app). */
+    static final int EXPIRES_SOON_DAYS = 30;
+    /** The limits of the format (concept entry-model-2 3.6): tags per entry, characters per tag. */
+    private static final int MAX_TAGS = 20;
+    private static final int MAX_TAG = 50;
+
     /** Commands that write the vault; on a read-only vault they are refused before anything is asked. */
     private static final Set<String> WRITING = Set.of("init", "add", "rotate", "rm", "import", "set-password", "import-csv",
-            "master", "keyfile", "recover", "recovery-code", "field", "new", "attach", "detach", "reprompt");
+            "master", "keyfile", "recover", "recovery-code", "field", "new", "attach", "detach", "reprompt",
+            "tag", "favorite", "expires");
 
     /** What the recovery code is for and how to keep it (concept 5.4); shown before every new code. */
     static final List<String> RECOVERY_CODE_EXPLANATION = List.of(
@@ -260,7 +279,11 @@ public final class VaultCli {
                 case "init" -> init(args);
                 case "recover" -> recover();
                 case "recovery-code" -> recoveryCode(args);
-                case "list" -> list(args.rest());
+                case "list" -> list(args);
+                case "tags" -> tags();
+                case "tag" -> tag(args);
+                case "favorite" -> favorite(args);
+                case "expires" -> expires(args);
                 case "get" -> get(args);
                 case "notes" -> notes(args);
                 case "fields" -> fields(args);
@@ -685,26 +708,296 @@ public final class VaultCli {
         }
     }
 
-    private void list(String search) throws WrongMasterException, WrongKeyFileException {
+    private void list(Arguments args) throws WrongMasterException, WrongKeyFileException {
+        String search = args.rest();
+        Optional<String> tag = args.value("--tag").map(t -> Normalizer.normalize(t.strip(), Normalizer.Form.NFC));
+        boolean favorites = args.flag("--favorites");
+        boolean expiring = args.flag("--expiring");
         unlock();
-        List<Entry> entries = matching(search);
+        LocalDate today = LocalDate.now(clock.withZone(ZoneId.systemDefault()));
+        Map<UUID, EntryDetails> details = new HashMap<>();
+        for (Entry entry : vault.entries()) {
+            detailsOf(entry).ifPresent(d -> details.put(entry.id(), d));
+        }
+        List<Entry> entries = new ArrayList<>(matching(search).stream()
+                .filter(e -> tag.isEmpty() || hasTag(details.get(e.id()), tag.get()))
+                .filter(e -> !favorites || isFavorite(details.get(e.id())))
+                .filter(e -> !expiring || expiry(details.get(e.id()), today) != null)
+                .toList());
         if (entries.isEmpty()) {
-            terminal.info(search.isBlank() ? "The vault is empty." : "No entry matches \"" + search + "\".");
+            boolean filtered = tag.isPresent() || favorites || expiring;
+            terminal.info(search.isBlank() && !filtered ? "The vault is empty."
+                    : search.isBlank() ? "No entry matches these filters."
+                    : "No entry matches \"" + search + "\"" + (filtered ? " with these filters." : "."));
             return;
         }
+        // expiring: the earliest first; otherwise favourites first, each group in the vault's order
+        Comparator<Entry> order = expiring
+                ? Comparator.comparing(e -> lastDay(details.get(e.id()).expires()))
+                : Comparator.comparing(e -> !isFavorite(details.get(e.id())));
+        entries.sort(order);
+        List<String> marks = entries.stream().map(e -> marks(details.get(e.id()), today)).toList();
+        boolean anyMarks = marks.stream().anyMatch(m -> !m.isEmpty());
         int siteWidth = Math.max(4, entries.stream().mapToInt(e -> e.draft().site().length()).max().orElse(0));
         int userWidth = Math.max(8, entries.stream().mapToInt(e -> e.draft().username().length()).max().orElse(0));
         // data is printed through Printable: a site name must never send escape sequences to the terminal
-        String format = "%-" + siteWidth + "s  %-" + userWidth + "s  %-9s  %-22s  %s";
-        terminal.info(String.format(format, "SITE", "USERNAME", "KIND", "PASSWORD", "UPDATED"));
-        for (Entry entry : entries) {
+        String format = "%-" + siteWidth + "s  %-" + userWidth + "s  %-9s  %-22s  %-10s";
+        String header = String.format(format, "SITE", "USERNAME", "KIND", "PASSWORD", "UPDATED");
+        terminal.info(anyMarks ? header + "  MARKED" : header.stripTrailing());
+        for (int i = 0; i < entries.size(); i++) {
+            Entry entry = entries.get(i);
             boolean stored = entry.kind() == Entry.Kind.STORED;
-            String kind = kindOf(entry);
+            EntryDetails d = details.get(entry.id());
+            String kind = d == null ? EntryContent.LOGIN : d.kind();
             boolean login = kind.equals(EntryContent.LOGIN);
-            terminal.info(String.format(format, Printable.of(entry.draft().site()), Printable.of(entry.draft().username()),
+            String line = String.format(format, Printable.of(entry.draft().site()), Printable.of(entry.draft().username()),
                     !login ? Printable.of(kind) : stored ? "saved" : "generated",
-                    !login || stored ? "-" : summary(entry.token().policy()), DATE.format(entry.updated())));
+                    !login || stored ? "-" : summary(entry.token().policy()), DATE.format(entry.updated()));
+            terminal.info(anyMarks && !marks.get(i).isEmpty() ? line + "  " + marks.get(i) : line.stripTrailing());
         }
+    }
+
+    /** The details of an entry, empty if the vault has none (an older format opened without an update). */
+    private Optional<EntryDetails> detailsOf(Entry entry) {
+        try {
+            return Optional.of(vault.details(entry.id()));
+        } catch (UnsupportedOperationException | NoSuchElementException e) {
+            return Optional.empty();
+        }
+    }
+
+    private static boolean isFavorite(EntryDetails details) {
+        return details != null && details.favorite();
+    }
+
+    private static boolean hasTag(EntryDetails details, String tag) {
+        return details != null && details.tags().stream().anyMatch(t -> t.equalsIgnoreCase(tag));
+    }
+
+    /** The last day an expiry covers: a month means its last day; null if there is none. */
+    private static LocalDate lastDay(String expires) {
+        if (expires == null) {
+            return null;
+        }
+        try {
+            return expires.length() == 7 ? YearMonth.parse(expires).atEndOfMonth() : LocalDate.parse(expires);
+        } catch (DateTimeParseException e) {
+            return null;
+        }
+    }
+
+    /** "expired" after the last day, "expires soon" within {@link #EXPIRES_SOON_DAYS} days before; else null. */
+    private static String expiry(EntryDetails details, LocalDate today) {
+        LocalDate last = details == null ? null : lastDay(details.expires());
+        if (last == null) {
+            return null;
+        }
+        if (last.isBefore(today)) {
+            return "expired " + details.expires();
+        }
+        return ChronoUnit.DAYS.between(today, last) <= EXPIRES_SOON_DAYS ? "expires " + details.expires() : null;
+    }
+
+    /** What the list shows after an entry: favourite, an expiry that has come or is near, its tags. */
+    private static String marks(EntryDetails details, LocalDate today) {
+        if (details == null) {
+            return "";
+        }
+        List<String> marks = new ArrayList<>();
+        if (details.favorite()) {
+            marks.add("favourite");
+        }
+        String expiry = expiry(details, today);
+        if (expiry != null) {
+            marks.add(expiry);
+        }
+        details.tags().stream().map(t -> "#" + Printable.of(t)).forEach(marks::add);
+        return String.join("  ", marks);
+    }
+
+    /** {@code hatch tags}: every tag with the number of entries that have it, by name. */
+    private void tags() throws WrongMasterException, WrongKeyFileException {
+        unlock();
+        Map<String, String> names = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        Map<String, Integer> counts = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        for (Entry entry : vault.entries()) {
+            for (String tag : detailsOf(entry).map(EntryDetails::tags).orElse(List.of())) {
+                names.putIfAbsent(tag, tag);
+                counts.merge(tag, 1, Integer::sum);
+            }
+        }
+        if (counts.isEmpty()) {
+            terminal.info("No entry has a tag. Add one with: hatch tag add <search> --tag <tag>");
+            return;
+        }
+        counts.forEach((key, count) -> terminal.info(String.format(Locale.ROOT, "%5d  %s", count,
+                Printable.of(names.get(key)))));
+    }
+
+    /** {@code hatch tag add|rm <search> --tag <tags>} and {@code hatch tag rename <old> <new>}. */
+    private void tag(Arguments args) throws WrongMasterException, WrongKeyFileException {
+        List<String> positional = args.positional();
+        String action = positional.isEmpty() ? "" : positional.getFirst();
+        if (action.equals("rename")) {
+            if (positional.size() != 3 || args.value("--tag").isPresent()) {
+                throw new UsageException("Usage: hatch tag rename <old tag> <new tag>");
+            }
+            renameTag(positional.get(1), positional.get(2));
+            return;
+        }
+        String search = String.join(" ", positional.subList(Math.min(1, positional.size()), positional.size()));
+        Optional<String> given = args.value("--tag");
+        if (!Set.of("add", "rm").contains(action) || search.isBlank() || given.isEmpty()) {
+            throw new UsageException("Usage: hatch tag add|rm <search> --tag <tag>[,<tag>...] - see hatch tag --help");
+        }
+        List<String> tags = parseTags(given.get());
+        unlock();
+        Entry entry = select(search);
+        EntryDetails details = vault.details(entry.id());
+        List<String> result = new ArrayList<>(details.tags());
+        List<String> changed = new ArrayList<>();
+        for (String tag : tags) {
+            boolean present = result.stream().anyMatch(t -> t.equalsIgnoreCase(tag));
+            if (action.equals("add") && !present) {
+                result.add(tag);
+                changed.add(tag);
+            } else if (action.equals("rm") && present) {
+                result.removeIf(t -> t.equalsIgnoreCase(tag));
+                changed.add(tag);
+            }
+        }
+        String name = Printable.of(entry.draft().site());
+        if (changed.isEmpty()) {
+            terminal.info(name + (action.equals("add") ? " has these tags already." : " has none of these tags."));
+            return;
+        }
+        if (result.size() > MAX_TAGS) {
+            throw new IllegalArgumentException("An entry can have at most " + MAX_TAGS + " tags.");
+        }
+        EntryContent content = EntryContent.of(details);
+        vault.editEntry(entry.id(), new EntryContent(content.kind(), content.title(), content.username(), content.urls(),
+                content.notes(), result, content.favorite(), content.expires()));
+        terminal.info((action.equals("add") ? "Tagged " : "Removed from ") + name + ": "
+                + String.join(", ", changed.stream().map(t -> "#" + Printable.of(t)).toList()));
+    }
+
+    /** Renames a tag (ignoring case) on every entry that has it; read-only entries are left as they are. */
+    private void renameTag(String from, String to) throws WrongMasterException, WrongKeyFileException {
+        String old = Normalizer.normalize(from.strip(), Normalizer.Form.NFC);
+        List<String> parsed = parseTags(to);
+        if (parsed.size() != 1) {
+            throw new IllegalArgumentException("The new name is one tag (no comma).");
+        }
+        String renamed = parsed.getFirst();
+        unlock();
+        int changed = 0;
+        int readOnly = 0;
+        for (Entry entry : vault.entries()) {
+            Optional<EntryDetails> found = detailsOf(entry);
+            if (found.isEmpty() || !hasTag(found.get(), old)) {
+                continue;
+            }
+            EntryDetails details = found.get();
+            if (details.readOnly()) {
+                readOnly++;
+                continue;
+            }
+            List<String> tags = new ArrayList<>();
+            for (String tag : details.tags()) {
+                String next = tag.equalsIgnoreCase(old) ? renamed : tag;
+                if (tags.stream().noneMatch(t -> t.equalsIgnoreCase(next))) {
+                    tags.add(next);
+                }
+            }
+            EntryContent content = EntryContent.of(details);
+            vault.editEntry(entry.id(), new EntryContent(content.kind(), content.title(), content.username(),
+                    content.urls(), content.notes(), tags, content.favorite(), content.expires()));
+            changed++;
+        }
+        if (changed == 0 && readOnly == 0) {
+            terminal.info("No entry has the tag #" + Printable.of(old) + ".");
+            return;
+        }
+        terminal.info("Renamed #" + Printable.of(old) + " to #" + Printable.of(renamed) + " on " + changed
+                + (changed == 1 ? " entry." : " entries."));
+        if (readOnly > 0) {
+            terminal.note(readOnly + (readOnly == 1 ? " entry keeps" : " entries keep")
+                    + " the old name: a newer Hatchlock wrote " + (readOnly == 1 ? "it" : "them")
+                    + " and this one cannot change " + (readOnly == 1 ? "it." : "them."));
+        }
+    }
+
+    /** Tags as typed, separated by commas: trimmed, NFC, each once (ignoring case); the rules of the format. */
+    static List<String> parseTags(String text) {
+        List<String> tags = new ArrayList<>();
+        for (String raw : text.split(",", -1)) {
+            String tag = Normalizer.normalize(raw.strip(), Normalizer.Form.NFC);
+            if (tag.isEmpty() || tags.stream().anyMatch(t -> t.equalsIgnoreCase(tag))) {
+                continue;
+            }
+            if (tag.length() > MAX_TAG) {
+                throw new IllegalArgumentException("A tag can have at most " + MAX_TAG + " characters.");
+            }
+            if (tag.codePoints().anyMatch(c -> Character.getType(c) == Character.CONTROL
+                    || Character.getType(c) == Character.FORMAT)) {
+                throw new IllegalArgumentException("A tag cannot contain control characters.");
+            }
+            tags.add(tag);
+        }
+        if (tags.isEmpty()) {
+            throw new IllegalArgumentException("Give at least one tag.");
+        }
+        return tags;
+    }
+
+    /** {@code hatch favorite <search> on|off}. */
+    private void favorite(Arguments args) throws WrongMasterException, WrongKeyFileException {
+        List<String> positional = args.positional();
+        String state = positional.isEmpty() ? "" : positional.getLast();
+        if (positional.size() < 2 || !Set.of("on", "off").contains(state)) {
+            throw new UsageException("Usage: hatch favorite <search> on|off");
+        }
+        boolean on = state.equals("on");
+        unlock();
+        Entry entry = select(String.join(" ", positional.subList(0, positional.size() - 1)));
+        EntryDetails details = vault.details(entry.id());
+        String name = Printable.of(entry.draft().site());
+        if (details.favorite() == on) {
+            terminal.info(name + (on ? " is a favourite already." : " is not a favourite."));
+            return;
+        }
+        EntryContent content = EntryContent.of(details);
+        vault.editEntry(entry.id(), new EntryContent(content.kind(), content.title(), content.username(), content.urls(),
+                content.notes(), content.tags(), on, content.expires()));
+        terminal.info(on ? name + " is a favourite now: hatch list shows it first." : name + " is no longer a favourite.");
+    }
+
+    /** {@code hatch expires <search> <YYYY-MM-DD|YYYY-MM|off>}. */
+    private void expires(Arguments args) throws WrongMasterException, WrongKeyFileException {
+        List<String> positional = args.positional();
+        String date = positional.isEmpty() ? "" : positional.getLast();
+        if (positional.size() < 2) {
+            throw new UsageException("Usage: hatch expires <search> <YYYY-MM-DD | YYYY-MM | off>");
+        }
+        String expires = date.equals("off") ? null : date;
+        if (expires != null && (!expires.matches("\\d{4}-\\d{2}(-\\d{2})?") || lastDay(expires) == null)) {
+            throw new IllegalArgumentException("The date is YYYY-MM-DD or YYYY-MM (a card's month), e.g. 2027-03-31,"
+                    + " or off.");
+        }
+        unlock();
+        Entry entry = select(String.join(" ", positional.subList(0, positional.size() - 1)));
+        EntryDetails details = vault.details(entry.id());
+        String name = Printable.of(entry.draft().site());
+        if (Objects.equals(details.expires(), expires)) {
+            terminal.info(name + (expires == null ? " has no expiry date." : " expires on " + expires + " already."));
+            return;
+        }
+        EntryContent content = EntryContent.of(details);
+        vault.editEntry(entry.id(), new EntryContent(content.kind(), content.title(), content.username(), content.urls(),
+                content.notes(), content.tags(), content.favorite(), expires));
+        terminal.info(expires == null ? name + " no longer has an expiry date."
+                : name + " expires " + (expires.length() == 7 ? "at the end of " : "on ") + expires
+                + ". hatch list --expiring shows it from " + EXPIRES_SOON_DAYS + " days before.");
     }
 
     private void get(Arguments args) throws WrongMasterException, WrongKeyFileException {
