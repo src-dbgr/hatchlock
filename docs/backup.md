@@ -60,3 +60,16 @@ How to back up your vaults, move them to a new computer and export your entries.
   derives exactly the exported password; otherwise its
   password is kept as a saved password. In practice: generated again in the
   same vault (for example after deleting entries), saved in any other vault.
+
+## Opening a backup
+
+A backup opens with the master passphrase (and key file) of its time.
+After you change the master or the key file, the app (*Security*) and `hatch master` /
+`hatch keyfile on|off` list such copies and offer to move them to the trash folder
+(`--trash-backups`: without asking). If you changed the master because it may have leaked,
+that is not enough: other copies (sync history, other backups) may exist.
+
+Any backup opens with `--vault <file>` on the command line, also when its name is no vault name
+(`hatch list --vault ~/.hatchlock/backups/vault-20261206T101500Z.db`). A file with the name of a
+backup, wherever it lies, and every file in `.trash/`, opens read-only. To use one in the
+browser app, take it in under a name with `hatch vaults restore <file> <name>`.

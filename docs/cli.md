@@ -20,7 +20,7 @@ hatch health                                # weak, shared and year-old password
 hatch health --breached pwnedpasswords.txt  # ... and passwords known from leaks (see the user guide)
 hatch get github                            # show the password (masked; --show for plain text)
 hatch get github --copy                     # copy it; the clipboard is cleared after 20 s
-hatch notes github                          # the notes, also those the update to format 7 moved
+hatch notes github                          # the notes, also long ones kept in a hidden field
 hatch new --kind card Visa                  # an entry without password: note, card, identity or other
 hatch field add Visa --label Number --kind hidden --role card.number   # asks for the value, not echoed
 hatch fields Visa                           # its fields; hidden values closed as ••••, codes not computed
@@ -85,23 +85,18 @@ An option a command does not use is an error, not ignored.
 
 ## A vault of a newer version
 
-A vault that a newer Hatchlock created or
-updated (a newer vault format) is left exactly as it is. The browser app shows
+A vault that a newer Hatchlock wrote is left exactly as it is. The browser app shows
 which version opens it, `hatch` prints the same and stops with exit code 3.
-Install that version, or open a copy that the newer version saved before the
-update (`hatch vaults restore`, see [Backup, new computer, export](backup.md)).
+Install that version.
 
 ## Exit codes
 
 Exit codes of `hatch`: `0` done, `1` failed (the message says why), `2`
 wrong usage (an unknown command or option, or the wrong number of arguments
-for `hatch vaults`), `3` the vault has a newer format than this version reads
-(nothing was changed), `4` a writing command on a vault that is open read-only: an older
-format that only an interactive run updates ("must be updated first"), a copy in `backups/`
-or `.trash/`, a read-only medium, or a failed update (nothing was changed), `5` the vault has no
-recovery code yet: a run without a terminal more than 14 days after the vault was updated, or
-you declined to create the code in a terminal (nothing was changed; run
-`hatch recovery-code new` in a terminal).
+for `hatch vaults`), `3` the vault was written by a newer Hatchlock
+(nothing was changed), `4` a writing command on a vault that is open read-only: a copy in
+`backups/` or `.trash/`, or a read-only medium (nothing was changed), `5` the vault has no
+recovery code yet (nothing was changed; run `hatch recovery-code new` in a terminal).
 
 ## One instance per vault
 

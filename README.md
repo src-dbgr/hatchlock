@@ -79,14 +79,14 @@ The [user guide](docs/user-guide.md) explains every step in detail.
 
 ## Documentation
 
-- [Install and update](docs/install.md): per system, verifying a download, building from source, updating and the vault format updates.
+- [Install and update](docs/install.md): per system, verifying a download, building from source and updating.
 - [User guide](docs/user-guide.md): master passphrase, recovery code, import, the vault in the browser, leaked-password check, key file, several vaults.
 - [Command line](docs/cli.md): the `hatch` commands, exit codes and `hatch token`.
 - [Backup, new computer, export](docs/backup.md).
 - [How it works and security](docs/security.md): the construction, threats, limits and post-quantum status.
 - [DESIGN.md](DESIGN.md): the security design and the reasoning behind every choice.
 - [SECURITY.md](SECURITY.md): reporting vulnerabilities, the cryptography and its review.
-- [Vault file format](docs/vault-format-7.md) (and the older [format 6](docs/vault-format-6.md)), [HTTP API](docs/API.md), [Releasing](docs/RELEASING.md), [Contributing](CONTRIBUTING.md), [Changelog](CHANGELOG.md).
+- [Vault file format](docs/vault-format-7.md), [HTTP API](docs/API.md), [Releasing](docs/RELEASING.md), [Contributing](CONTRIBUTING.md), [Changelog](CHANGELOG.md).
 
 ## Security in brief
 

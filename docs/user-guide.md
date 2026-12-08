@@ -57,14 +57,6 @@ the app asks you to type two of its groups before it saves anything.
   recovery code*, or `hatch recovery-code new`; it asks for the master passphrase. The old code
   works until the new one is confirmed. `hatch recovery-code` shows the number and date of the
   current code (never the code).
-- **Vaults from before version 2.0** have no recovery code yet. The first unlock in the app asks
-  you to create it before the vault opens (*Cancel* locks it again; it takes about two minutes,
-  and you need only paper and a pen; if the vault was unlocked more than 5 minutes ago, it asks for
-  the master passphrase first).
-  `hatch` in a terminal asks right after the unlock and stops if you decline. Scripts (no
-  terminal) keep working for 14 days after the update, with a note on standard error, then stop
-  with exit code 5 until you run `hatch recovery-code new` in a terminal or open the vault in the
-  app. A vault that is open read-only (a copy, a read-only medium) is never held up by this.
 
 **3. Move your accounts in.**
 - **From another password manager:** export there and choose
