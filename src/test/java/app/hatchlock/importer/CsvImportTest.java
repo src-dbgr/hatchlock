@@ -96,6 +96,68 @@ class CsvImportTest {
     }
 
     @Test
+    void applePasswordsAndSafari() {
+        // the header of the Passwords app (macOS 15, iOS 18) and of Safari from version 15
+        String csv = "Title,URL,Username,Password,Notes,OTPAuth\r\n"
+                + "example.com (alice),https://example.com/,alice,\"pa,ss\",\"two\nlines\","
+                + "otpauth://totp/example.com:alice?secret=JBSWY3DPEHPK3PXP&issuer=example.com\r\n"
+                + "shop.example (bob@example.org),https://shop.example/login,bob@example.org,s3cr3t,,\r\n";
+        try (ImportResult result = parse(csv)) {
+            assertEquals("Apple Passwords/Safari", result.format());
+            assertLogin(result.logins().get(0), "example.com (alice)", "https://example.com/", "alice", "two\nlines", "pa,ss");
+            assertLogin(result.logins().get(1), "shop.example (bob@example.org)", "https://shop.example/login",
+                    "bob@example.org", "", "s3cr3t");
+            assertEquals(List.of("Line 2: one-time password secret not imported"), result.warnings());
+        }
+        // older Safari
+        try (ImportResult result = parse("Title,Url,Username,Password\nwiki.example (admin),https://wiki.example/,admin,adm1n\n")) {
+            assertEquals("Apple Passwords/Safari", result.format());
+            assertLogin(result.logins().getFirst(), "wiki.example (admin)", "https://wiki.example/", "admin", "", "adm1n");
+        }
+    }
+
+    @Test
+    void protonPass() {
+        // current header (with autofillUrls); one row per item, only logins carry passwords
+        String csv = "type,name,url,autofillUrls,email,username,password,note,totp,createTime,modifyTime,vault\r\n"
+                + "login,Example,\"https://example.com/, https://login.example.com/\",\"[{\"\"url\"\":\"\"https://example.com/\"\",\"\"mode\"\":0}]\","
+                + "me@example.com,me,pa55,\"remember\nthis\",otpauth://totp/Example:me?secret=JBSWY3DPEHPK3PXP,1707735320,1707735320,Personal\r\n"
+                + "login,Mail,https://mail.example/,,mail@example.com,,ma1l,,,1707735320,1707735320,Personal\r\n"
+                + "login,Same,https://same.example/,,same@example.com,same@example.com,s4me,,,1707735320,1707735320,Personal\r\n"
+                + "note,A note,,,,,,Body,,1707735320,1707735320,Personal\r\n"
+                + "alias,An alias,,,alias@example.net,,,,,1707735320,1707735320,Personal\r\n"
+                + "creditCard,Visa,,,,,,\"{\"\"number\"\":\"\"4111\"\"}\",,1707735320,1707735320,Personal\r\n";
+        try (ImportResult result = parse(csv)) {
+            assertEquals("Proton Pass", result.format());
+            assertEquals(3, result.logins().size());
+            assertEquals(3, result.skipped());
+            assertLogin(result.logins().get(0), "Example", "https://example.com/", "me",
+                    "remember\nthis\n\nOther URLs:\nhttps://login.example.com/\n\nEmail: me@example.com", "pa55");
+            assertLogin(result.logins().get(1), "Mail", "https://mail.example/", "mail@example.com", "", "ma1l");
+            assertLogin(result.logins().get(2), "Same", "https://same.example/", "same@example.com", "", "s4me");
+            assertEquals(List.of(
+                    "Line 2: 1 further URL(s) moved to the notes",
+                    "Line 2: one-time password secret not imported",
+                    "Line 6: skipped, not a login item", // the note of line 2 spans two lines
+                    "Line 7: skipped, not a login item",
+                    "Line 8: skipped, not a login item"), result.warnings());
+        }
+        // an old export: no email column, the username column holds the email
+        try (ImportResult result = parse("type,name,url,username,password,note,totp,createTime,modifyTime\n"
+                + "login,Old,https://old.example/,old@example.com,0ld,,,1650000000,1650000000\n")) {
+            assertEquals("Proton Pass", result.format());
+            assertLogin(result.logins().getFirst(), "Old", "https://old.example/", "old@example.com", "", "0ld");
+        }
+    }
+
+    @Test
+    void aSpreadsheetWithAppleLikeColumnsAndMoreIsNotLabelledApple() {
+        try (ImportResult result = parse("Title,URL,Username,Password,Notes,OTPAuth,Folder\nx,https://x.example,u,p,,,\n")) {
+            assertNotEquals("Apple Passwords/Safari", result.format());
+        }
+    }
+
+    @Test
     void chromeWithNote() {
         String csv = """
                 name,url,username,password,note

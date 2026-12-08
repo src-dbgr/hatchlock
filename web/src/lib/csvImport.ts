@@ -54,6 +54,8 @@ export const SUPPORTED_EXPORTS = [
   { name: "Hatchlock", how: "Import / Export → Export… → Complete (JSON)" },
   { name: "Bitwarden", how: "Tools → Export vault → .json, or .json (Encrypted) with “Password protected”; .csv works too" },
   { name: "1Password", how: "File → Export → CSV" },
+  { name: "Apple Passwords, Safari", how: "Passwords app: File → Export All Passwords to File; Safari: File → Export → Passwords" },
+  { name: "Proton Pass", how: "Settings → Export → CSV" },
   { name: "Chrome, Edge, Brave", how: "Settings → Passwords → Export passwords" },
   { name: "Firefox", how: "Passwords → ⋯ → Export passwords" },
   { name: "Other", how: "a CSV with a header row containing name/site, url, username and password columns" },

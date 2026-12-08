@@ -21,14 +21,16 @@ import java.util.Optional;
  * {@link EntryDraft#MAX_ENCODED_LENGTH} bytes (many emoji or special characters), the
  * notes, then the URL, the username and the site are shortened further.
  * <p>
- * Decisions: a Bitwarden login with several URIs gets the first one as URL and the others
- * appended to the notes; a 1Password item marked as archived is skipped with a warning, as
- * it is in the 1Password app.
+ * Decisions: a Bitwarden or Proton Pass login with several URLs gets the first one as URL and
+ * the others appended to the notes; a Proton Pass login with a username and a different email
+ * keeps the username and gets the email in the notes; a 1Password item marked as archived is
+ * skipped with a warning, as it is in the 1Password app.
  */
 final class LoginMapper {
 
     static final String NO_NAME = "(no name)";
     static final String OTHER_URLS = "Other URLs:";
+    static final String EMAIL = "Email:";
 
     private final ColumnMapping columns;
     private final int headerSize;
@@ -79,6 +81,14 @@ final class LoginMapper {
                 warnings.add("Line " + line + ": " + (urls.size() - 1) + " further URL(s) moved to the notes");
             }
         }
+        String username = text(row, columns.username());
+        String email = text(row, columns.email());
+        if (username.isEmpty()) {
+            username = email;
+        } else if (!email.isEmpty() && !email.equalsIgnoreCase(username)) {
+            String emailLine = EMAIL + " " + email;
+            notes = notes.isEmpty() ? emailLine : notes + "\n\n" + emailLine;
+        }
         String site = text(row, columns.site());
         if (site.isEmpty()) {
             site = Hosts.siteOf(url);
@@ -92,7 +102,7 @@ final class LoginMapper {
         Fields fields = new Fields(line,
                 limit(site, EntryDraft.MAX_SITE_LENGTH, "site", line),
                 limit(url, EntryDraft.MAX_URL_LENGTH, "URL", line),
-                limit(text(row, columns.username()), EntryDraft.MAX_USERNAME_LENGTH, "username", line),
+                limit(username, EntryDraft.MAX_USERNAME_LENGTH, "username", line),
                 limit(notes, EntryDraft.MAX_NOTES_LENGTH, "notes", line));
         fields.fitIntoBudget();
         return Optional.of(new ImportedLogin(line, fields.site, fields.url, fields.username, fields.notes,
@@ -150,7 +160,10 @@ final class LoginMapper {
         return value.equalsIgnoreCase("true") || value.equals("1") || value.equalsIgnoreCase("yes");
     }
 
-    /** Bitwarden separates several URIs of one login with commas (newlines are tolerated too). */
+    /**
+     * Bitwarden separates several URIs of one login with commas, Proton Pass with a comma and a
+     * space (newlines are tolerated too).
+     */
     private static List<String> splitUrls(String urls) {
         List<String> result = new ArrayList<>();
         for (String part : urls.split("[,\\n\\r]")) {

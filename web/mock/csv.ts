@@ -1,7 +1,7 @@
 import { HttpError } from "./errors.ts";
 
 // CSV import of the dev mock: RFC 4180 records plus header-based format detection
-// for Bitwarden, 1Password, Chrome/Edge/Brave, Firefox and a generic layout.
+// for Bitwarden, 1Password, Apple Passwords/Safari, Proton Pass, Chrome/Edge/Brave, Firefox and a generic layout.
 // Error and warning texts carry line numbers, never field values.
 
 export interface CsvRow {
@@ -114,6 +114,23 @@ function detect(header: string[]): Layout {
         return t === "" || t === "login" ? null : `not a login (type ${t})`;
       },
     };
+  }
+  if (has("type", "name", "url", "username", "password", "note", "totp")) {
+    const type = col("type");
+    const username = col("username");
+    const email = col("email");
+    return {
+      format: "Proton Pass",
+      site: col("name"),
+      url: (f) => col("url")(f).split(",")[0] ?? "",
+      username: (f) => username(f) || email(f),
+      password: col("password"),
+      notes: col("note"),
+      reject: (f) => (type(f).trim().toLowerCase() === "login" ? null : `not a login (type ${type(f).trim()})`),
+    };
+  }
+  if (has("title", "url", "username", "password") && (h.length === 4 || (h.length === 6 && has("notes", "otpauth")))) {
+    return { format: "Apple Passwords/Safari", site: col("title"), url: col("url"), username: col("username"), password: col("password"), notes: col("notes") };
   }
   if (has("url", "username", "password") && (h.includes("httprealm") || h.includes("formactionorigin"))) {
     return { format: "Firefox", site: () => "", url: col("url"), username: col("username"), password: col("password"), notes: () => "" };

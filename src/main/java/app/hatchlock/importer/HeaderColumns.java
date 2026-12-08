@@ -23,6 +23,8 @@ final class HeaderColumns {
             "title", "url", "website", "username", "password", "otpauth", "archived", "tags",
             // Chrome / Edge / Brave
             "note",
+            // Proton Pass (Apple Passwords and Safari use names listed above)
+            "autofillurls", "totp", "createtime", "modifytime", "vault",
             // Firefox
             "httprealm", "formactionorigin", "guid", "timecreated", "timelastused", "timepasswordchanged",
             // generic synonyms
