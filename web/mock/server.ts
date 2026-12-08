@@ -386,6 +386,7 @@ export class MockServer {
       return json(200, { cardNumberHint: vault.cardNumberHint });
     }
     if (route === "GET /api/trash") return json(200, vault.trash().map(roundEntry));
+    if (route === "POST /api/tags/rename") return json(200, vault.renameTag(parseJson(body)));
     if (route === "POST /api/reprompt") {
       const reEntry = readReEntry(frameFields(body, RE_ENTRY_FIELDS), 0);
       await this.delay(1000); // Argon2id

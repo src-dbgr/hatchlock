@@ -47,6 +47,7 @@ import app.hatchlock.vault.WrongRecoveryCodeException;
 import app.hatchlock.vault.VaultCorruptedException;
 import app.hatchlock.vault.VaultReadOnlyException;
 import app.hatchlock.vault.VaultDirectory;
+import app.hatchlock.vault.TagRename;
 import app.hatchlock.vault.VaultService;
 import app.hatchlock.vault.VaultStorageException;
 import app.hatchlock.vault.VaultTooNewException;
@@ -881,49 +882,26 @@ public final class VaultCli {
                 + String.join(", ", changed.stream().map(t -> "#" + Printable.of(t)).toList()));
     }
 
-    /** Renames a tag (ignoring case) on every entry that has it; read-only entries are left as they are. */
+    /** Renames a tag (ignoring case) on every entry that has it, in one transaction; read-only entries keep it. */
     private void renameTag(String from, String to) throws WrongMasterException, WrongKeyFileException {
         String old = Normalizer.normalize(from.strip(), Normalizer.Form.NFC);
         List<String> parsed = parseTags(to);
         if (parsed.size() != 1) {
             throw new IllegalArgumentException("The new name is one tag (no comma).");
         }
-        String renamed = parsed.getFirst();
         unlock();
-        int changed = 0;
-        int readOnly = 0;
-        for (Entry entry : vault.entries()) {
-            Optional<EntryDetails> found = detailsOf(entry);
-            if (found.isEmpty() || !hasTag(found.get(), old)) {
-                continue;
-            }
-            EntryDetails details = found.get();
-            if (details.readOnly()) {
-                readOnly++;
-                continue;
-            }
-            List<String> tags = new ArrayList<>();
-            for (String tag : details.tags()) {
-                String next = tag.equalsIgnoreCase(old) ? renamed : tag;
-                if (tags.stream().noneMatch(t -> t.equalsIgnoreCase(next))) {
-                    tags.add(next);
-                }
-            }
-            EntryContent content = EntryContent.of(details);
-            vault.editEntry(entry.id(), new EntryContent(content.kind(), content.title(), content.username(),
-                    content.urls(), content.notes(), tags, content.favorite(), content.expires()));
-            changed++;
-        }
-        if (changed == 0 && readOnly == 0) {
+        TagRename result = vault.renameTag(old, parsed.getFirst());
+        int changed = result.changed();
+        int skipped = result.skipped().size();
+        if (changed == 0 && skipped == 0) {
             terminal.info("No entry has the tag #" + Printable.of(old) + ".");
             return;
         }
-        terminal.info("Renamed #" + Printable.of(old) + " to #" + Printable.of(renamed) + " on " + changed
+        terminal.info("Renamed #" + Printable.of(old) + " to #" + Printable.of(result.tag()) + " on " + changed
                 + (changed == 1 ? " entry." : " entries."));
-        if (readOnly > 0) {
-            terminal.note(readOnly + (readOnly == 1 ? " entry keeps" : " entries keep")
-                    + " the old name: a newer Hatchlock wrote " + (readOnly == 1 ? "it" : "them")
-                    + " and this one cannot change " + (readOnly == 1 ? "it." : "them."));
+        if (skipped > 0) {
+            terminal.note(skipped + (skipped == 1 ? " entry keeps" : " entries keep") + " the old name: "
+                    + String.join(", ", result.skipped().stream().map(Printable::of).toList()) + ".");
         }
     }
 

@@ -302,6 +302,19 @@ class FieldsApiTest {
     }
 
     @Test
+    void aTagIsRenamedOnEveryEntry() throws Exception {
+        String id = createCard().get("id").asText();
+        HttpResponse<String> renamed = json("POST", "/api/tags/rename", "{\"from\":\"BANK\",\"to\":\" finance \"}");
+        assertEquals(200, renamed.statusCode(), renamed.body());
+        assertEquals("finance", read(renamed).get("tag").asText());
+        assertEquals(1, read(renamed).get("changed").asInt());
+        assertEquals(0, read(renamed).get("skipped").size());
+        assertEquals("finance", read(get("/api/entries/" + id)).get("tags").get(0).asText());
+        assertEquals(400, json("POST", "/api/tags/rename", "{\"from\":\"finance\",\"to\":\"a,b\"}").statusCode());
+        assertEquals(400, json("POST", "/api/tags/rename", "{\"from\":\"finance\"}").statusCode());
+    }
+
+    @Test
     void theListCarriesTheDetailsWithoutAHiddenValue() throws Exception {
         createCard();
         JsonNode listed = read(get("/api/entries")).get(0);

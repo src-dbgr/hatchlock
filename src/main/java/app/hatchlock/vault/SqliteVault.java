@@ -3051,6 +3051,70 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         return new CardNumberHintChange(enabled, changed, skipped);
     }
 
+    @Override
+    public synchronized TagRename renameTag(String from, String to) {
+        requireUnlocked();
+        String old = tagName(from, "The tag to rename");
+        String renamed = tagName(to, "The new name");
+        requireWritable();
+        Change change = new Change();
+        List<String> skipped = new ArrayList<>();
+        int changed = 0;
+        Instant now = Instant.now();
+        List<StoredEntry> all = new ArrayList<>(entries.values());
+        all.sort(Comparator.comparing(StoredEntry::entry, ORDER));
+        for (StoredEntry entry : all) {
+            EntryV2 v2 = entry.v2();
+            if (v2 == null || v2.tags().stream().noneMatch(tag -> tag.equalsIgnoreCase(old))) {
+                continue;
+            }
+            String title = entry.entry().draft().site();
+            if (v2.readOnly()) {
+                skipped.add(title); // section 12, rule 3
+                continue;
+            }
+            List<String> tags = new ArrayList<>();
+            for (String tag : v2.tags()) {
+                String next = tag.equalsIgnoreCase(old) ? renamed : tag;
+                if (tags.stream().noneMatch(t -> t.equalsIgnoreCase(next))) {
+                    tags.add(next);
+                }
+            }
+            if (tags.equals(v2.tags())) {
+                continue;
+            }
+            try {
+                EntryV2 next = new EntryV2(v2.kind(), v2.title(), v2.username(), v2.urls(), v2.token(), v2.secret(),
+                        v2.history(), v2.notes(), v2.fields(), v2.attachments(), tags, v2.favorite(), v2.expires(),
+                        v2.reprompt(), v2.trashed(), v2.rev(), v2.created(), v2.updated(), v2.ext(), v2.crit());
+                // refused at the largest rev, or by the byte limit
+                change.updateEntry(LoginView.view(entry.id(), LoginView.revised(v2, next, now)));
+                changed++;
+            } catch (IllegalArgumentException e) {
+                skipped.add(title);
+            }
+        }
+        if (changed > 0) {
+            change.commit();
+        }
+        return new TagRename(renamed, changed, skipped);
+    }
+
+    /** A tag as given, by the rules of the format (9.1): trimmed, NFC, 1 to 50 characters, no comma or control. */
+    private static String tagName(String raw, String what) {
+        String tag = java.text.Normalizer.normalize(raw == null ? "" : raw.strip(), java.text.Normalizer.Form.NFC);
+        if (tag.isEmpty()) {
+            throw new IllegalArgumentException(what + " is empty.");
+        }
+        if (tag.length() > EntryV2Codec.MAX_TAG) {
+            throw new IllegalArgumentException("A tag can have at most " + EntryV2Codec.MAX_TAG + " characters.");
+        }
+        if (tag.indexOf(',') >= 0 || tag.chars().anyMatch(Character::isISOControl)) {
+            throw new IllegalArgumentException("A tag cannot contain a comma or a control character.");
+        }
+        return tag;
+    }
+
     /** Whether turning the hint on or off may change this field: a card number (on), any non-empty hint (off). */
     private static boolean hintMayChange(EntryV2.Field field, boolean enabled) {
         if (!field.kind().equals(EntryV2.Field.HIDDEN)) {

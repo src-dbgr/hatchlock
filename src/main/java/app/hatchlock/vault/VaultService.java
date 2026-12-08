@@ -585,6 +585,20 @@ public interface VaultService {
         throw new UnsupportedOperationException("This vault has no card number hint");
     }
 
+    /**
+     * Renames a tag, ignoring case, on every entry that has it (also in the trash), in one transaction. An entry
+     * that has the new name already keeps it once. Entries for which the change is refused are skipped and named.
+     *
+     * @param from the tag as it is, in any case
+     * @param to   the new name: one tag by the rules of the format (trimmed, NFC, 1 to 50 characters, no comma
+     *             and no control character)
+     * @throws IllegalArgumentException if a name breaks these rules
+     * @throws VaultReadOnlyException   if the vault is read-only
+     */
+    default TagRename renameTag(String from, String to) {
+        throw new UnsupportedOperationException("This vault has no tags");
+    }
+
     // ---- attachments of format 7 (docs/vault-format-7.md, section 14) ----
 
     /**

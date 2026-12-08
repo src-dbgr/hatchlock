@@ -51,6 +51,7 @@ import app.hatchlock.vault.SlotSummary;
 import app.hatchlock.vault.NoKeyFileException;
 import app.hatchlock.vault.SameMasterException;
 import app.hatchlock.vault.SwitchableVault;
+import app.hatchlock.vault.TagRename;
 import app.hatchlock.vault.UnfinishedTransactionException;
 import app.hatchlock.vault.VaultCorruptedException;
 import app.hatchlock.vault.VaultDirectory;
@@ -378,6 +379,12 @@ final class ApiHandler implements HttpHandler {
     record RenameVaultRequest(String from, String to) {
     }
 
+    record RenameTagRequest(String from, String to) {
+    }
+
+    record TagRenameDto(String tag, int changed, List<String> skipped) {
+    }
+
     record TrashedDto(String trashedTo) {
     }
 
@@ -603,6 +610,7 @@ final class ApiHandler implements HttpHandler {
                 Http.sendJson(exchange, 200, new SettingsDto(vault.cardNumberHint()));
             }
             case "PUT /api/settings/card-number-hint" -> setCardNumberHint(exchange);
+            case "POST /api/tags/rename" -> renameTag(exchange);
             case "POST /api/entries" -> createEntry(exchange);
             case "POST /api/entries/import" -> importEntry(exchange);
             case "POST /api/entries/import-with-master" -> importEntryWithMaster(exchange);
@@ -1707,6 +1715,13 @@ final class ApiHandler implements HttpHandler {
         }
         CardNumberHintChange change = vault.setCardNumberHint(request.enabled());
         Http.sendJson(exchange, 200, new CardNumberHintDto(change.enabled(), change.changed(), change.skipped()));
+    }
+
+    private void renameTag(HttpExchange exchange) throws IOException {
+        requireUnlocked();
+        RenameTagRequest request = Http.readJson(exchange, RenameTagRequest.class);
+        TagRename result = vault.renameTag(request.from(), request.to());
+        Http.sendJson(exchange, 200, new TagRenameDto(result.tag(), result.changed(), result.skipped()));
     }
 
     private void strength(HttpExchange exchange) throws IOException {

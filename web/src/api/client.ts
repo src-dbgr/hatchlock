@@ -2,6 +2,7 @@ import type {
   Attachment,
   EntryContent,
   EntryDetails,
+  TagRename,
   FieldSpec,
   NewKindEntry,
   OneTimeCode,
@@ -529,6 +530,10 @@ export const api = {
   /** Kind, title, username (logins), websites, notes, tags, favourite, expiry and re-prompt; fields and passwords stay. */
   editContent: async (id: string, content: EntryContent): Promise<EntryDetails> =>
     json<EntryDetails>(await request("PUT", `${entryPath(id)}/content`, { kind: "json", value: content })),
+
+  /** Renames a tag, ignoring case, on every entry in one transaction; entries that cannot change are named. */
+  renameTag: async (from: string, to: string): Promise<TagRename> =>
+    json<TagRename>(await request("POST", "/api/tags/rename", { kind: "json", value: { from, to } })),
 
   /** Secret frame: the field as JSON, then the hidden or TOTP value ("" for text and date). */
   addField: async (id: string, spec: FieldSpec, secret: string): Promise<EntryDetails> =>
