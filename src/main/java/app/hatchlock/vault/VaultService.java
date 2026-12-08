@@ -605,6 +605,14 @@ public interface VaultService {
      * passwords are wiped right after, and nothing is written.
      */
     default PasswordHealth passwordHealth() {
+        return passwordHealth(null);
+    }
+
+    /**
+     * The password report, and each password also looked up in a downloaded Pwned Passwords file by its SHA-1
+     * (DESIGN.md 9.16); {@code breaches} null for none.
+     */
+    default PasswordHealth passwordHealth(app.hatchlock.health.BreachList breaches) {
         throw new UnsupportedOperationException("This vault has no password report");
     }
 

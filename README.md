@@ -442,6 +442,7 @@ hatch favorite github on                    # favourites come first in hatch lis
 hatch expires Visa 2029-03                  # an expiry date; hatch list --expiring: expired or within 30 days
 hatch list --tag work                       # only entries with a tag (also --favorites)
 hatch health                                # weak passwords and passwords several entries share
+hatch health --breached pwnedpasswords.txt  # ... and passwords known from leaks (see below)
 hatch get github                            # show the password (masked; --show for plain text)
 hatch get github --copy                     # copy it; the clipboard is cleared after 20 s
 hatch notes github                          # the notes, also those the update to format 7 moved
@@ -537,6 +538,32 @@ symbolic link (for example into a synced dotfiles folder), belongs to another
 user, or others may write to it; the browser app does not start until that is
 fixed, the `hatch` commands work. "A newer Hatchlock is running" means that a newer version has the vault
 folder open: update this one, or quit the running one.
+
+## Optional: check for leaked passwords, offline
+
+The password report can also look up every password in Have I Been Pwned's
+[Pwned Passwords](https://haveibeenpwned.com/Passwords), the list of passwords seen in data leaks.
+Hatchlock never asks an online service: you download the list once, and the report searches the file
+on your computer, a few hundred bytes per password, without loading it.
+
+1. Install the official downloader (needs the [.NET SDK](https://dotnet.microsoft.com/download)):
+
+   ```bash
+   dotnet tool install --global haveibeenpwned-downloader
+   ```
+
+2. Download the SHA-1 version into one file, `pwnedpasswords.txt` (tens of gigabytes; it takes a while):
+
+   ```bash
+   haveibeenpwned-downloader pwnedpasswords --single
+   ```
+
+3. Check: `hatch health --breached /path/to/pwnedpasswords.txt`, or in the browser under
+   *Check passwords*, field *Pwned Passwords file* (the path is remembered in this browser).
+
+Leaked passwords come first in the report, with how often they were seen. The NTLM version of the
+list (`-n`) does not work here; Hatchlock names it if you pick it. Download the file again now and
+then to include newer leaks.
 
 ## Optional: key file (second factor)
 

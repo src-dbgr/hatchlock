@@ -387,17 +387,21 @@ final class ApiHandler implements HttpHandler {
     }
 
     record HealthIssueDto(String id, String title, String username, boolean generated, int bits, boolean weak,
-                          int reuseGroup, int reuseCount) {
+                          int reuseGroup, int reuseCount, long breached) {
     }
 
-    record HealthDto(int checked, List<HealthIssueDto> issues, List<String> skipped) {
+    record HealthDto(int checked, List<HealthIssueDto> issues, List<String> skipped, boolean breachChecked) {
 
         static HealthDto of(PasswordHealth health) {
             return new HealthDto(health.checked(), health.issues().stream()
                     .map(i -> new HealthIssueDto(i.id().toString(), i.title(), i.username(), i.generated(), i.bits(),
-                            i.weak(), i.reuseGroup(), i.reuseCount()))
-                    .toList(), health.skipped());
+                            i.weak(), i.reuseGroup(), i.reuseCount(), i.breached()))
+                    .toList(), health.skipped(), health.breachChecked());
         }
+    }
+
+    /** {@code POST /api/health}: the path of a downloaded Pwned Passwords file on this computer. */
+    record HealthRequest(String breachFile) {
     }
 
     record TrashedDto(String trashedTo) {
@@ -630,6 +634,7 @@ final class ApiHandler implements HttpHandler {
                 requireUnlocked();
                 Http.sendJson(exchange, 200, HealthDto.of(vault.passwordHealth()));
             }
+            case "POST /api/health" -> passwordHealthWithBreaches(exchange);
             case "POST /api/entries" -> createEntry(exchange);
             case "POST /api/entries/import" -> importEntry(exchange);
             case "POST /api/entries/import-with-master" -> importEntryWithMaster(exchange);
@@ -1741,6 +1746,31 @@ final class ApiHandler implements HttpHandler {
         RenameTagRequest request = Http.readJson(exchange, RenameTagRequest.class);
         TagRename result = vault.renameTag(request.from(), request.to());
         Http.sendJson(exchange, 200, new TagRenameDto(result.tag(), result.changed(), result.skipped()));
+    }
+
+    /**
+     * The report with every password also looked up in a Pwned Passwords file that the user downloaded; the file
+     * is only read, a few hundred bytes per password, and closed before the answer.
+     */
+    private void passwordHealthWithBreaches(HttpExchange exchange) throws IOException {
+        requireUnlocked();
+        HealthRequest request = Http.readJson(exchange, HealthRequest.class);
+        if (request.breachFile() == null || request.breachFile().isBlank()) {
+            throw new IllegalArgumentException("The path of the Pwned Passwords file is required");
+        }
+        Path path;
+        try {
+            path = Path.of(request.breachFile().strip());
+        } catch (java.nio.file.InvalidPathException e) {
+            throw new IllegalArgumentException("Not a valid path: " + request.breachFile().strip());
+        }
+        PasswordHealth health;
+        try (app.hatchlock.health.BreachList breaches = app.hatchlock.health.BreachList.open(path)) {
+            health = vault.passwordHealth(breaches);
+        } catch (java.io.UncheckedIOException e) {
+            throw new IllegalArgumentException("Cannot read the Pwned Passwords file " + path);
+        }
+        Http.sendJson(exchange, 200, HealthDto.of(health));
     }
 
     private void strength(HttpExchange exchange) throws IOException {

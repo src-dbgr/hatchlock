@@ -533,7 +533,12 @@ export const api = {
     json<EntryDetails>(await request("PUT", `${entryPath(id)}/content`, { kind: "json", value: content })),
 
   /** Weak and reused passwords, computed on the server in memory; no password or hash comes back. */
-  passwordHealth: async (): Promise<PasswordHealth> => json<PasswordHealth>(await request("GET", "/api/health")),
+  passwordHealth: async (breachFile?: string): Promise<PasswordHealth> =>
+    json<PasswordHealth>(
+      breachFile === undefined
+        ? await request("GET", "/api/health")
+        : await request("POST", "/api/health", { kind: "json", value: { breachFile } }),
+    ),
 
   /** Renames a tag, ignoring case, on every entry in one transaction; entries that cannot change are named. */
   renameTag: async (from: string, to: string): Promise<TagRename> =>

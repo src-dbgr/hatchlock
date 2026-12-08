@@ -1055,7 +1055,17 @@ refused (byte limit, largest revision, a damaged secret, read-only) are skipped 
 passwords outside the trash that are weak (below 60 bits: exact for a generated password, estimated
 otherwise) or shared by several entries (`reuseGroup` > 0, the same number for every entry that shares
 one), weakest first. Never a password or a hash of one; nothing is written (DESIGN.md 9.16).
-`skipped`: titles of entries whose password could not be opened.
+`skipped`: titles of entries whose password could not be opened. `breached` is 0 and `breachChecked`
+false here.
+
+#### `POST /api/health` – the password report with leaked passwords
+Body: `{ "breachFile": "/path/to/pwnedpasswords.txt" }` → `200`, as `GET /api/health`, with
+`"breachChecked": true` and, per issue, `"breached"`: how often the password appears in that
+downloaded copy of Pwned Passwords (SHA-1, ordered by hash), 0 if not. An entry with a leaked password
+is listed even if it is strong and not shared; leaked ones come first, the most often seen first. The
+server searches the file in place (binary search, constant memory) and closes it before answering;
+nothing goes over the network. `400` if the path is empty, not a file, cannot be read or is not in that
+format (the NTLM version is named as such).
 
 #### `POST /api/tags/rename` – rename a tag on every entry
 Body: `{ "from": "work", "to": "Job" }` → `200 { "tag": "Job", "changed": 3, "skipped": ["Old entry"] }`.

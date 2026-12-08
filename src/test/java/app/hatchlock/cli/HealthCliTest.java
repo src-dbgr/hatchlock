@@ -76,4 +76,28 @@ class HealthCliTest {
         assertEquals("  forum.example (me), news.example (me)", output.get(reused + 1));
         assertFalse(String.join("\n", output).contains("t7#Kq9"), "no password in the output");
     }
+
+    @Test
+    void leakedPasswordsAreListedWithAPwnedPasswordsFile() throws Exception {
+        stored("forum.example", "t7#Kq9!zR2@mW4$xLp");
+        java.util.TreeMap<String, Long> known = new java.util.TreeMap<>();
+        known.put(app.hatchlock.health.BreachListTest.sha1("t7#Kq9!zR2@mW4$xLp"), 12L);
+        Path file = app.hatchlock.health.BreachListTest.breachFile(dir, 1000, "\r\n", known);
+        List<String> output = hatch("health --breached " + file, MASTER).output;
+        assertEquals("Checked 2 passwords, also against the Pwned Passwords file.", output.getFirst());
+        int leaked = output.indexOf("Leaked (1), times seen in leaks:");
+        assertTrue(leaked > 0, output.toString());
+        assertEquals("       12  forum.example (me)", output.get(leaked + 1));
+    }
+
+    @Test
+    void aWrongFileIsNamedBeforeTheMasterIsAskedFor() throws Exception {
+        Path file = dir.resolve("notes.txt");
+        java.nio.file.Files.writeString(file, "hello\n");
+        ScriptedTerminal terminal = new ScriptedTerminal();
+        int exit = new VaultCli(terminal, vault, new SecureRandom())
+                .run(Arguments.parse(("health --breached " + file).split(" ")));
+        assertEquals(VaultCli.FAILED, exit);
+        assertTrue(terminal.errors.toString().contains("not a Pwned Passwords file"), terminal.errors.toString());
+    }
 }

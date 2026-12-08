@@ -215,12 +215,16 @@ export interface HealthIssue {
   /** 0: no other entry has this password; otherwise the same number for every entry that shares it. */
   reuseGroup: number;
   reuseCount: number;
+  /** How often the password appears in the Pwned Passwords file; 0 if not, or not checked. */
+  breached: number;
 }
 
 export interface PasswordHealth {
   checked: number;
   issues: HealthIssue[];
   skipped: string[];
+  /** Whether the passwords were also looked up in a Pwned Passwords file. */
+  breachChecked: boolean;
 }
 
 export interface TagRename {

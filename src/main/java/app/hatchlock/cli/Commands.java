@@ -70,10 +70,13 @@ public final class Commands {
                       --favorites   only favourites
                       --expiring    only entries that have expired or expire within 30 days,
                                     the earliest first"""),
-            vaultCommand("health", Set.of(), """
-                    hatch health
+            vaultCommand("health", Set.of("--breached"), """
+                    hatch health [--breached <file>]
                       Lists weak passwords and passwords that several entries share. Everything is
-                      computed in memory: no network, nothing written."""),
+                      computed in memory: no network, nothing written.
+                      --breached <file>   also look up every password in a downloaded copy of Have I
+                                          Been Pwned's Pwned Passwords (SHA-1, ordered by hash); the
+                                          file is searched in place, never loaded or sent"""),
             vaultCommand("tags", Set.of(), """
                     hatch tags
                       Lists every tag with the number of entries that have it."""),
