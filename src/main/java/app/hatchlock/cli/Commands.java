@@ -72,8 +72,9 @@ public final class Commands {
                                     the earliest first"""),
             vaultCommand("health", Set.of("--breached"), """
                     hatch health [--breached <file>]
-                      Lists weak passwords and passwords that several entries share. Everything is
-                      computed in memory: no network, nothing written.
+                      Lists weak passwords, passwords that several entries share and passwords not
+                      changed for over a year. Everything is computed in memory: no network,
+                      nothing written.
                       --breached <file>   also look up every password in a downloaded copy of Have I
                                           Been Pwned's Pwned Passwords (SHA-1, ordered by hash); the
                                           file is searched in place, never loaded or sent"""),

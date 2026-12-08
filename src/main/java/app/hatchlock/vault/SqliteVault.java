@@ -2419,8 +2419,8 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                     continue;
                 }
                 imported.add(derives(item.token(), item.password())
-                        ? change.insertGenerated(item.draft(), item.token())
-                        : change.insertStored(item.draft(), item.password()));
+                        ? change.insertGenerated(item.draft(), item.token(), false)
+                        : change.insertStored(item.draft(), item.password(), false));
             } catch (IllegalArgumentException e) {
                 throw itemFailed(i, item, e);
             }
@@ -2469,7 +2469,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         KeyId keyId = KeyId.of(token);
         if (isOwn(token, metadata) || keyringIds.contains(keyId)) {
             Change change = new Change();
-            Entry entry = change.insertGenerated(draft, token);
+            Entry entry = change.insertGenerated(draft, token, false);
             change.commit();
             return entry;
         }
@@ -3100,16 +3100,20 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         List<PasswordHealth.Issue> issues = new ArrayList<>();
         // leaked first (the most often first), then weakest first; the sort is stable, so ties keep ORDER
         rated.sort(Comparator.comparingLong((Rated r) -> -r.breached()).thenComparingInt(Rated::bits));
+        Instant oldBefore = Instant.now().minus(PasswordHealth.OLD_AFTER);
         for (Rated r : rated) {
             boolean weak = app.hatchlock.health.StrengthEstimate.weak(r.bits());
             int count = counts.get(r.sameAs());
-            if (!weak && count == 1 && r.breached() == 0) {
+            EntryV2 v2 = r.entry().v2();
+            Instant setAt = v2 == null ? null : PasswordAge.setAt(v2);
+            boolean old = setAt != null && setAt.isBefore(oldBefore);
+            if (!weak && count == 1 && r.breached() == 0 && !old) {
                 continue;
             }
             int group = count == 1 ? 0 : groups.computeIfAbsent(r.sameAs(), g -> groups.size() + 1);
             EntryDraft draft = r.entry().entry().draft();
             issues.add(new PasswordHealth.Issue(r.entry().id(), draft.site(), draft.username(), r.generated(),
-                    r.bits(), weak, group, count, r.breached()));
+                    r.bits(), weak, group, count, r.breached(), setAt, old));
         }
         return new PasswordHealth(rated.size(), issues, skipped, breaches != null);
     }
@@ -3592,17 +3596,35 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         private boolean skipPolicy;
 
         Entry insertGenerated(EntryDraft draft, Token token) {
+            return insertGenerated(draft, token, true);
+        }
+
+        /** {@code setNow} false for an imported password: it exists already, since a time nobody knows. */
+        Entry insertGenerated(EntryDraft draft, Token token, boolean setNow) {
             UUID id = UUID.randomUUID();
             StoredEntry entry = LoginView.view(id, LoginView.newLogin(draft, token, null, Instant.now()));
-            insertEntry(entry);
+            if (setNow) {
+                insertEntry(entry);
+            } else {
+                insertUnstamped(entry);
+            }
             return entry.entry();
         }
 
         Entry insertStored(EntryDraft draft, char[] password) {
+            return insertStored(draft, password, true);
+        }
+
+        /** {@code setNow} as for {@link #insertGenerated(EntryDraft, Token, boolean)}. */
+        Entry insertStored(EntryDraft draft, char[] password, boolean setNow) {
             UUID id = UUID.randomUUID();
             UUID secret = insertSecret(id, password);
             StoredEntry entry = LoginView.view(id, LoginView.newLogin(draft, null, secret, Instant.now()));
-            insertEntry(entry);
+            if (setNow) {
+                insertEntry(entry);
+            } else {
+                insertUnstamped(entry);
+            }
             return entry.entry();
         }
 
@@ -3638,7 +3660,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                     content.tags(), content.favorite(), content.expires(), Boolean.TRUE.equals(content.reprompt()), null,
                     1, now, now, JsonValue.Obj.EMPTY, List.of());
             StoredEntry entry = LoginView.view(id, v2);
-            insertEntry(entry);
+            insertUnstamped(entry);
             return entry.entry();
         }
 
@@ -3677,15 +3699,34 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             return putEntries.containsKey(id) ? putEntries.get(id) : entries.get(id);
         }
 
-        /** A new entry: the reader and writer rules of section 9 (docs/vault-format-7.md, 19). */
+        /**
+         * A new entry: the reader and writer rules of section 9 (docs/vault-format-7.md, 19); a password it has
+         * is recorded as set now ({@link PasswordAge}).
+         */
         void insertEntry(StoredEntry entry) {
+            if (entry.v2() != null && PasswordAge.ref(entry.v2()) != null) {
+                entry = LoginView.view(entry.id(), PasswordAge.afterPasswordChange(null, entry.v2()));
+            }
+            insertUnstamped(entry);
+        }
+
+        /** A new entry as given: imports, whose passwords were set at a time nobody knows. */
+        private void insertUnstamped(StoredEntry entry) {
             EntryV2Codec.checkWrite(null, entry.v2());
             putEntry(entry, write.insertedEntries);
         }
 
-        /** A changed entry: the reader and writer rules of section 9 against the entry as it was, 9.8 for rev. */
+        /**
+         * A changed entry: the reader and writer rules of section 9 against the entry as it was, 9.8 for rev; if
+         * its current password changed, the time is recorded ({@link PasswordAge}).
+         */
         void updateEntry(StoredEntry entry) {
-            EntryV2Codec.checkWrite(current(entry.id()).v2(), entry.v2());
+            EntryV2 before = current(entry.id()).v2();
+            if (before != null && entry.v2() != null
+                    && !java.util.Objects.equals(PasswordAge.ref(before), PasswordAge.ref(entry.v2()))) {
+                entry = LoginView.view(entry.id(), PasswordAge.afterPasswordChange(before, entry.v2()));
+            }
+            EntryV2Codec.checkWrite(before, entry.v2());
             putEntry(entry, write.updatedEntries);
         }
 
@@ -4020,6 +4061,22 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     }
 
     // ------------------------------------------------------------------ test hooks
+
+    /** Test hook: records the entry's current password as set at {@code at}, as if that were long ago. */
+    synchronized void backdatePasswordForTest(UUID id, Instant at) {
+        requireUnlocked();
+        StoredEntry entry = entries.get(id);
+        Change change = new Change();
+        change.updateEntry(LoginView.view(id, LoginView.revised(entry.v2(), PasswordAge.stamped(entry.v2(), at),
+                Instant.now())));
+        change.commit();
+    }
+
+    /** Test hook: when the entry's current password was set, as the report reads it. */
+    synchronized Instant passwordSetForTest(UUID id) {
+        requireUnlocked();
+        return PasswordAge.setAt(entries.get(id).v2());
+    }
 
     /** Test hook: the write generation of the manifest, -1 while not unlocked. */
     synchronized long generationForTest() {

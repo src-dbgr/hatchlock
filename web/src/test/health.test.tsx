@@ -64,4 +64,17 @@ describe("password health", () => {
     expect(localStorage.getItem("hatchlock.breachFile")).toBe("/data/pwnedpasswords.txt");
     expect(dialog.textContent).not.toContain("Leaked-But-Long-Passphrase-7");
   });
+
+  it("lists passwords set more than a year ago", async () => {
+    installMock();
+    const user = userEvent.setup();
+    renderApp();
+    await waitForVault();
+    await screen.findByText("Visa");
+    await user.click(screen.getByRole("button", { name: /Check passwords/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Password health" });
+    const old = await within(dialog).findByRole("region", { name: /^Not changed for over a year/ });
+    expect(within(old).getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual(["Show netflix.com"]);
+    expect(within(old).getByText(/^set /)).toBeTruthy();
+  });
 });

@@ -1051,12 +1051,14 @@ refused (byte limit, largest revision, a damaged secret, read-only) are skipped 
 
 #### `GET /api/health` – the password report
 → `200 { "checked": 42, "issues": [ { "id": "…", "title": "Shop", "username": "ann", "generated": false,
-"bits": 31, "weak": true, "reuseGroup": 0, "reuseCount": 1 } ], "skipped": [] }`. The login
+"bits": 31, "weak": true, "reuseGroup": 0, "reuseCount": 1, "breached": 0, "setAt": "2024-03-01T09:30:00Z",
+"old": true } ], "skipped": [], "breachChecked": false }`. The login
 passwords outside the trash that are weak (below 60 bits: exact for a generated password, estimated
 otherwise) or shared by several entries (`reuseGroup` > 0, the same number for every entry that shares
 one), weakest first. Never a password or a hash of one; nothing is written (DESIGN.md 9.16).
 `skipped`: titles of entries whose password could not be opened. `breached` is 0 and `breachChecked`
-false here.
+false here. `setAt`: when the password was set, `null` if not known (vault-format-7.md 12.1); `old`:
+set more than a year ago, and such an entry is listed even if its password is fine otherwise.
 
 #### `POST /api/health` – the password report with leaked passwords
 Body: `{ "breachFile": "/path/to/pwnedpasswords.txt" }` → `200`, as `GET /api/health`, with

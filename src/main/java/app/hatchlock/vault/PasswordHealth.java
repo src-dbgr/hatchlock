@@ -5,11 +5,11 @@ import java.util.UUID;
 
 /**
  * The password report (DESIGN.md 9.16): the login passwords outside the trash that are weak, used by more than
- * one entry, or (when a Pwned Passwords file was given) known from leaks. Computed in memory when asked for; nothing of it is stored, and no password or hash of one leaves
+ * one entry, (when a Pwned Passwords file was given) known from leaks, or not changed for over a year. Computed in memory when asked for; nothing of it is stored, and no password or hash of one leaves
  * the vault.
  *
  * @param checked       how many passwords were checked
- * @param issues        the entries with a leaked, weak or reused password: leaked first, then weakest first,
+ * @param issues        the entries with a leaked, weak, reused or old password: leaked first, then weakest first,
  *                      then by title
  * @param skipped       titles of entries whose password could not be opened (a damaged record)
  * @param breachChecked whether the passwords were also looked up in a Pwned Passwords file
@@ -22,7 +22,7 @@ public record PasswordHealth(int checked, List<Issue> issues, List<String> skipp
     }
 
     /**
-     * An entry with a leaked, weak or reused password.
+     * An entry with a leaked, weak, reused or old password.
      *
      * @param generated  whether the password is derived from a token (its strength is then exact)
      * @param bits       the strength in bits, rounded down: exact for a generated password, estimated otherwise
@@ -31,8 +31,18 @@ public record PasswordHealth(int checked, List<Issue> issues, List<String> skipp
      *                   that share it (1, 2, … in the order of the report)
      * @param reuseCount how many entries share it (1 if none)
      * @param breached   how often the password appears in the Pwned Passwords file; 0 if not, or not checked
+     * @param setAt      when the password was set; null if not known (set before Hatchlock recorded it, imported,
+     *                   or changed by an older version)
+     * @param old        set more than {@link #OLD_AFTER} ago
      */
     public record Issue(UUID id, String title, String username, boolean generated, int bits, boolean weak,
-                        int reuseGroup, int reuseCount, long breached) {
+                        int reuseGroup, int reuseCount, long breached, java.time.Instant setAt, boolean old) {
     }
+
+    /**
+     * A password set longer ago than this is listed as old: not a weakness by itself (regular changes are not
+     * advised), but it predates the leaks of the last year and is worth a look, most of all on sites that
+     * matter.
+     */
+    public static final java.time.Duration OLD_AFTER = java.time.Duration.ofDays(365);
 }

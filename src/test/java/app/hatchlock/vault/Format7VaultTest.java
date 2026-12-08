@@ -188,7 +188,10 @@ class Format7VaultTest {
             assertEquals(3, vault.entryV2ForTest(id).rev());
             vault.rotate(id, PasswordPolicy.DEFAULT);
             assertEquals(List.of(EntryV2.PasswordRef.token(token)), vault.entryV2ForTest(id).history());
-            assertEquals(before.ext(), vault.entryV2ForTest(id).ext());
+            // the new password's time is recorded at the end (12.1); the key of a newer version stays as it was
+            assertEquals(before.ext(), PasswordAge.without(vault.entryV2ForTest(id)).ext());
+            assertEquals(List.of("zFuture", "passwordSet"), vault.entryV2ForTest(id).ext().keys());
+            assertNotNull(PasswordAge.setAt(vault.entryV2ForTest(id)));
             assertEquals(4, vault.entryV2ForTest(id).rev());
         }
         try (SqliteVault vault = reopened()) {

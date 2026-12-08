@@ -12,6 +12,7 @@ import java.security.SecureRandom;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.time.Instant;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -94,6 +95,29 @@ class PasswordHealthTest {
             assertFalse(vault.passwordHealth().breachChecked());
             assertEquals(0, vault.passwordHealth().issues().getFirst().breached(), "not looked up without a file");
             assertArrayEquals(before, Files.readAllBytes(dir.resolve("vault.db")));
+        }
+    }
+
+    @Test
+    void passwordsSetMoreThanAYearAgoAreListedAsOld() throws Exception {
+        try (SqliteVault vault = created()) {
+            UUID old = vault.addStored(draft("Old"), "t7#Kq9!zR2@mW4$xLp".toCharArray()).id();
+            UUID recent = vault.addStored(draft("Recent"), "Vb8$qN3!xZ6@pL1#".toCharArray()).id();
+            UUID unknown = vault.importAll(List.of(new ImportItem(draft("Imported"), "Qz4!mV8#tR2$wX6@".toCharArray())))
+                    .getFirst().id();
+            Instant longAgo = Instant.now().minus(java.time.Duration.ofDays(400));
+            vault.backdatePasswordForTest(old, longAgo);
+            vault.backdatePasswordForTest(recent, Instant.now().minus(java.time.Duration.ofDays(300)));
+
+            PasswordHealth health = vault.passwordHealth();
+
+            assertEquals(List.of(old), health.issues().stream().map(PasswordHealth.Issue::id).toList(),
+                    "within a year, or not known: not listed");
+            PasswordHealth.Issue issue = health.issues().getFirst();
+            assertTrue(issue.old());
+            assertFalse(issue.weak());
+            assertEquals(longAgo, issue.setAt());
+            assertNull(vault.passwordSetForTest(unknown));
         }
     }
 }

@@ -860,6 +860,8 @@ public final class VaultCli {
             }
         }
         List<PasswordHealth.Issue> breached = health.issues().stream().filter(i -> i.breached() > 0).toList();
+        List<PasswordHealth.Issue> old = health.issues().stream().filter(PasswordHealth.Issue::old)
+                .sorted(java.util.Comparator.comparing(PasswordHealth.Issue::setAt)).toList();
         List<PasswordHealth.Issue> weak = health.issues().stream().filter(PasswordHealth.Issue::weak).toList();
         Map<Integer, List<PasswordHealth.Issue>> reused = new TreeMap<>();
         for (PasswordHealth.Issue issue : health.issues()) {
@@ -895,7 +897,14 @@ public final class VaultCli {
                 terminal.info("  " + String.join(", ", group.stream().map(VaultCli::describe).toList()));
             }
         }
-        if (!breached.isEmpty() || !weak.isEmpty() || !reused.isEmpty()) {
+        if (!old.isEmpty()) {
+            terminal.info("");
+            terminal.info("Not changed for over a year (" + old.size() + "), set on:");
+            for (PasswordHealth.Issue issue : old) {
+                terminal.info("  " + issue.setAt().atZone(java.time.ZoneId.systemDefault()).toLocalDate() + "  " + describe(issue));
+            }
+        }
+        if (!breached.isEmpty() || !weak.isEmpty() || !reused.isEmpty() || !old.isEmpty()) {
             terminal.info("");
             terminal.info("Change them on the website first, then here: hatch rotate <search> (or hatch set-password).");
         }
