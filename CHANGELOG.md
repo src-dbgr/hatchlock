@@ -1,5 +1,21 @@
 # Changelog
 
+## [2.2.0](https://github.com/src-dbgr/hatchlock/compare/v2.1.0...v2.2.0) (2026-12-08)
+
+
+### Features
+
+* find leaked passwords in a downloaded Pwned Passwords file ([#72](https://github.com/src-dbgr/hatchlock/issues/72)) ([db2e573](https://github.com/src-dbgr/hatchlock/commit/db2e5730ea1b6aab44a0b8d619d83b5a8fc22e8b))
+* password report for weak and reused passwords ([#71](https://github.com/src-dbgr/hatchlock/issues/71)) ([f9f6db8](https://github.com/src-dbgr/hatchlock/commit/f9f6db83bf049f64de5f86d96e03221cf960c23a))
+* record when a password was set and list year-old passwords ([#73](https://github.com/src-dbgr/hatchlock/issues/73)) ([155de3e](https://github.com/src-dbgr/hatchlock/commit/155de3ed4c6a10b2a8cebc8724186adc3bc8e792))
+* rename a tag on every entry in the web app ([#70](https://github.com/src-dbgr/hatchlock/issues/70)) ([2879956](https://github.com/src-dbgr/hatchlock/commit/2879956aa2e2129e76771408fcf0ecedc21ab0f3))
+* tags, favourites and expiry dates on the command line ([#68](https://github.com/src-dbgr/hatchlock/issues/68)) ([0a25395](https://github.com/src-dbgr/hatchlock/commit/0a253953dcd040f42ffebe4b0cedab79301204f5))
+
+
+### Bug Fixes
+
+* keep a vault locked when a sync client deletes its lock file ([#74](https://github.com/src-dbgr/hatchlock/issues/74)) ([1424178](https://github.com/src-dbgr/hatchlock/commit/142417879e5cd710391d93cd4e921a3e3c76d9b9))
+
 ## [2.1.0](https://github.com/src-dbgr/hatchlock/compare/v2.0.1...v2.1.0) (2026-12-08)
 
 
