@@ -246,6 +246,53 @@ export function SameVaultNotice() {
 
 const kindName = (kind: string): string => FIELD_KINDS.find((k) => k.id === kind)?.label ?? "Field of a newer version";
 
+/**
+ * "Or read the QR code from an image" for the key of a one-time code, where the browser can read QR codes:
+ * the text goes to `onRead` (for an uncontrolled input, never into state); the file input is cleared.
+ */
+export function QrImageInput({ disabled, onRead, onError }: { disabled: boolean; onRead: (text: string) => void; onError: (message: string | null) => void }) {
+  const qrId = useId();
+  const qrHintId = useId();
+  const supported = useQrSupport();
+  const [reading, setReading] = useState(false);
+  const readImage = async (input: HTMLInputElement) => {
+    const file = input.files?.[0];
+    if (!file) return;
+    setReading(true);
+    onError(null);
+    try {
+      const text = await readQrCode(file);
+      if (text === null) return onError("No QR code was found in this image. Try a sharper screenshot, or paste the key.");
+      onRead(text);
+    } catch (err) {
+      onError(err instanceof QrUnsupported ? "This browser cannot read QR codes. Paste the key instead." : "This image could not be read. Paste the key instead.");
+    } finally {
+      input.value = "";
+      setReading(false);
+    }
+  };
+  if (!supported) return null;
+  return (
+    <div className="field">
+      <label htmlFor={qrId}>
+        Or read the QR code from an image<span className="optional"> optional</span>
+      </label>
+      <input
+        id={qrId}
+        className="input file-input"
+        type="file"
+        accept="image/*"
+        disabled={disabled || reading}
+        aria-describedby={qrHintId}
+        onChange={(e) => void readImage(e.currentTarget)}
+      />
+      <p id={qrHintId} className="field-hint">
+        A screenshot of the QR code. It is read in this page and not kept.
+      </p>
+    </div>
+  );
+}
+
 /** Whether this browser can read QR codes (async: the formats of its BarcodeDetector); false until known. */
 function useQrSupport(): boolean {
   const [supported, setSupported] = useState(false);
@@ -311,34 +358,11 @@ function FieldForm({
   const [acknowledged, setAcknowledged] = useState(false);
   const [converted, setConverted] = useState(false);
   const [revealing, setRevealing] = useState(false);
-  const qrId = useId();
-  const qrHintId = useId();
-  const qrSupported = useQrSupport();
-  const [reading, setReading] = useState(false);
 
   const secretValue = (): string => (noteBody ? bodyRef.current?.value : secretRef.current?.value) ?? "";
   const clearSecret = () => {
     if (secretRef.current) secretRef.current.value = "";
     if (bodyRef.current) bodyRef.current.value = "";
-  };
-
-  /** Puts the text of the QR code into the key input (never into state); the file input is cleared. */
-  const readImage = async (input: HTMLInputElement) => {
-    const file = input.files?.[0];
-    if (!file) return;
-    setReading(true);
-    setError(null);
-    try {
-      const text = await readQrCode(file);
-      if (text === null) return setError("No QR code was found in this image. Try a sharper screenshot, or paste the key.");
-      if (secretRef.current) secretRef.current.value = text;
-      setSecretFilled(true);
-    } catch (err) {
-      setError(err instanceof QrUnsupported ? "This browser cannot read QR codes. Paste the key instead." : "This image could not be read. Paste the key instead.");
-    } finally {
-      input.value = "";
-      setReading(false);
-    }
   };
 
   /** "Show and convert": the old value into the input of the new kind. */
@@ -478,24 +502,15 @@ function FieldForm({
               The base32 key the website shows (“enter this code manually”), or the otpauth://totp/ address of its QR code.
             </p>
           ) : null}
-          {kind === "totp" && qrSupported ? (
-            <div className="field">
-              <label htmlFor={qrId}>
-                Or read the QR code from an image<span className="optional"> optional</span>
-              </label>
-              <input
-                id={qrId}
-                className="input file-input"
-                type="file"
-                accept="image/*"
-                disabled={busy || reading}
-                aria-describedby={qrHintId}
-                onChange={(e) => void readImage(e.currentTarget)}
-              />
-              <p id={qrHintId} className="field-hint">
-                A screenshot of the QR code. It is read in this page and not kept.
-              </p>
-            </div>
+          {kind === "totp" ? (
+            <QrImageInput
+              disabled={busy}
+              onError={setError}
+              onRead={(text) => {
+                if (secretRef.current) secretRef.current.value = text;
+                setSecretFilled(true);
+              }}
+            />
           ) : null}
         </>
       ) : null}

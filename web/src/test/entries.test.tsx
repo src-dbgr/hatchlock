@@ -5,6 +5,12 @@ import { describe, expect, it } from "vitest";
 import { parseSecretFrame } from "../lib/secretFrame";
 import { DEV_KEY_FILE, escape, formError, installMock, renderApp, SAMPLE_MASTER, text, toasts, waitForVault } from "./harness";
 
+/** The JSON and the password of the `i`-th POST /api/entries/login (frame: JSON, password, field values). */
+function loginRequest(mock: ReturnType<typeof installMock>, i = 0) {
+  const [json, password] = parseSecretFrame(mock.callsTo("POST", "/api/entries/login")[i]!.body, 2).map(text);
+  return { body: JSON.parse(json!) as Record<string, unknown>, password };
+}
+
 async function openNewEntry() {
   const user = userEvent.setup();
   renderApp();
@@ -23,8 +29,10 @@ describe("new entry", () => {
     await user.type(within(dialog).getByLabelText(/^Username/), "me");
     await user.click(within(dialog).getByRole("button", { name: "Create entry" }));
     await screen.findByText("example.com");
-    const [call] = mock.callsTo("POST", "/api/entries");
-    expect(JSON.parse(text(call!.body))).toMatchObject({ site: "example.com", username: "me", policy: { length: 32 } });
+    const { body, password } = loginRequest(mock);
+    expect(body).toMatchObject({ title: "example.com", username: "me", urls: [], tags: [], favorite: false, expires: null, fields: [], policy: { length: 32 } });
+    expect(password).toBe(""); // generated
+    expect(mock.callsTo("POST", "/api/entries")).toHaveLength(0);
   });
 
   it("warns about a duplicate (same site and username, any case) and saves only after a second confirm", async () => {
@@ -35,7 +43,7 @@ describe("new entry", () => {
     await user.click(within(dialog).getByRole("button", { name: "Create entry" }));
 
     expect(within(dialog).getByText(/There is already an entry for github\.com with the username octocat/)).toBeTruthy();
-    expect(mock.callsTo("POST", "/api/entries")).toHaveLength(0);
+    expect(mock.callsTo("POST", "/api/entries/login")).toHaveLength(0);
 
     // Changing the username removes the warning; back to the duplicate, it was already confirmed once.
     await user.type(within(dialog).getByLabelText(/^Username/), "2");
@@ -43,7 +51,7 @@ describe("new entry", () => {
     await user.type(within(dialog).getByLabelText(/^Username/), "{Backspace}");
 
     await user.click(within(dialog).getByRole("button", { name: "Create entry anyway" }));
-    await waitFor(() => expect(mock.callsTo("POST", "/api/entries")).toHaveLength(1));
+    await waitFor(() => expect(mock.callsTo("POST", "/api/entries/login")).toHaveLength(1));
   });
 
   it("saves an existing password as a secret frame (fields JSON, password)", async () => {
@@ -57,10 +65,10 @@ describe("new entry", () => {
     await user.click(within(dialog).getByRole("button", { name: "Save entry" }));
     await screen.findByText("shop.example");
 
-    const [call] = mock.callsTo("POST", "/api/entries/stored");
-    const [fields, password] = parseSecretFrame(call!.body, 2);
-    expect(JSON.parse(text(fields!))).toMatchObject({ site: "shop.example" });
-    expect(text(password!)).toBe("hunter2 secret");
+    const { body, password } = loginRequest(mock);
+    expect(body).toMatchObject({ title: "shop.example", policy: null });
+    expect(password).toBe("hunter2 secret");
+    expect(JSON.stringify(body)).not.toContain("hunter2");
   });
 
   it("shows the remaining characters for notes and enforces the field limits", async () => {
@@ -167,11 +175,11 @@ describe("duplicate warning", () => {
 
     const warning = within(dialog).getByText(/There is already an entry for github\.com/).closest("p")!;
     expect(document.activeElement).toBe(warning);
-    expect(mock.callsTo("POST", "/api/entries")).toHaveLength(0);
+    expect(mock.callsTo("POST", "/api/entries/login")).toHaveLength(0);
 
     await user.click(within(dialog).getByRole("button", { name: "Create entry anyway" }));
-    await waitFor(() => expect(mock.callsTo("POST", "/api/entries")).toHaveLength(1));
-    expect(JSON.parse(text(mock.callsTo("POST", "/api/entries")[0]!.body))).toMatchObject({ username: "octocat" });
+    await waitFor(() => expect(mock.callsTo("POST", "/api/entries/login")).toHaveLength(1));
+    expect(loginRequest(mock).body).toMatchObject({ username: "octocat" });
   });
 });
 

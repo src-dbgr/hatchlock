@@ -440,3 +440,65 @@ span.tag {
   flex: 1;
   min-width: 0;
 }
+
+/* "More fields" of a new entry: one group per field, removed before the entry is saved */
+fieldset.new-fields {
+  border: 0;
+  margin: 0 0 14px;
+  padding: 0;
+  min-width: 0;
+}
+
+fieldset.new-fields > legend {
+  padding: 0;
+  margin-bottom: 6px;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.new-field-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+
+fieldset.new-field {
+  position: relative;
+  margin: 0;
+  padding: 10px 12px 2px;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+}
+
+fieldset.new-field > legend {
+  padding: 0 4px;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--text-muted);
+}
+
+.new-field-remove {
+  position: absolute;
+  top: 2px;
+  right: 4px;
+}
+
+/* "More options" of a new login: tags, expiry, favourite, re-prompt and fields (the disclosure of app.css) */
+.options-section {
+  margin: 0 0 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-sunken);
+}
+
+.options-section.is-open .disclosure-chevron {
+  transform: rotate(180deg);
+}
+
+.options-body {
+  padding: 4px 12px 2px;
+}

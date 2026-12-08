@@ -86,7 +86,7 @@ describe("entry kinds", () => {
     expect((within(dialog).getByLabelText("Kind") as HTMLSelectElement).value).toBe("login");
     await user.type(within(dialog).getByLabelText("Site"), "Visa");
     await user.click(within(dialog).getByRole("button", { name: "Create entry" }));
-    await waitFor(() => expect(mock.callsTo("POST", "/api/entries")).toHaveLength(1));
+    await waitFor(() => expect(mock.callsTo("POST", "/api/entries/login")).toHaveLength(1));
   });
 
   it("lists every kind with its icon and label, and the card number hint", async () => {

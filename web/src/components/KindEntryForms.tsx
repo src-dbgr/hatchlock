@@ -10,6 +10,7 @@ import { ArrowUpIcon, CloseIcon, PlusIcon } from "./Icons";
 import { PassphraseInput } from "./PassphraseInput";
 import type { CopyField } from "./ReadOnly";
 import { useReprompt } from "./Reprompt";
+import { NewFieldsInput, useNewFields } from "./NewFieldsInput";
 
 /** The websites of an entry; the first is the main one. Always at least one (possibly empty) row. */
 export function WebsitesInput({ value, onChange, disabled = false }: { value: string[]; onChange: (urls: string[]) => void; disabled?: boolean }) {
@@ -313,7 +314,7 @@ const DESCRIPTIONS: Record<FreeKind, string> = {
   note: "Encrypted in the vault like every entry; its text is listed and searched. Mark it secret to open the text only when you ask.",
   card: "Number, security code and PIN are hidden values: shown or copied only when you ask.",
   identity: "Personal details for forms. The document number is a hidden value.",
-  other: "Anything else. Add your own fields once it is saved.",
+  other: "Anything else, with fields of your own under More fields.",
 };
 
 /**
@@ -322,16 +323,21 @@ const DESCRIPTIONS: Record<FreeKind, string> = {
  */
 export function NewKindEntryForm({
   kind,
+  firstTotp = false,
   onCancel,
   onSaved,
   onState,
 }: {
   kind: FreeKind;
+  /** No field of the vault is a one-time code yet (concept 4.1). */
+  firstTotp?: boolean;
   onCancel: () => void;
   onSaved: (d: EntryDetails) => void;
   onState: (s: FormState) => void;
 }) {
   const builtIns = BUILT_IN[kind];
+  // the built-in fields and the body of a secret note leave room for the rest of the field limit
+  const extra = useNewFields(LIMITS.fields - builtIns.length - (kind === "note" ? 1 : 0));
   const [title, setTitle] = useState("");
   const [urls, setUrls] = useState<string[]>([]);
   const [notes, setNotes] = useState("");
@@ -380,6 +386,7 @@ export function NewKindEntryForm({
         fields.push({ spec, secret: null });
       }
     }
+    fields.push(...extra.build());
     const body = secretNote ? (bodyRef.current?.value ?? "") : "";
     if (body !== "") fields.push({ spec: { kind: "hidden", label: "Note", role: NOTE_BODY, value: null }, secret: body });
     return { kind, title: title.trim(), urls: cleanUrls(urls), notes, tags: parseTags(tags).tags, favorite, expires: expires.trim() === "" ? null : parseDateInput(expires), reprompt, fields };
@@ -391,11 +398,12 @@ export function NewKindEntryForm({
       for (const ref of Object.values(hiddenRefs)) if (ref.current) ref.current.value = "";
       if (bodyRef.current) bodyRef.current.value = "";
       carried.current = "";
+      extra.clear();
       onSaved(details);
     },
   );
 
-  const dirty = title !== "" || cleanUrls(urls).length > 0 || notes !== "" || Object.values(values).some((v) => v !== "") || hiddenFilled || bodyFilled || reprompt || tags !== "" || favorite || expires !== "";
+  const dirty = title !== "" || cleanUrls(urls).length > 0 || notes !== "" || Object.values(values).some((v) => v !== "") || hiddenFilled || bodyFilled || reprompt || tags !== "" || favorite || expires !== "" || extra.dirty;
   const description = DESCRIPTIONS[kind];
   useEffect(() => onState({ busy, dirty, description }), [busy, dirty, description, onState]);
 
@@ -415,6 +423,8 @@ export function NewKindEntryForm({
       const problem = dateProblem(f.label, values[f.role] ?? "");
       if (problem) return setError(problem);
     }
+    const fieldProblem = extra.problem();
+    if (fieldProblem) return setError(fieldProblem);
     void submit();
   };
 
@@ -422,6 +432,7 @@ export function NewKindEntryForm({
     { label: "Title", value: () => title },
     ...builtIns.map((f) => (f.kind === "hidden" ? { label: f.label, value: () => hiddenValue(f.role), secret: true } : { label: f.label, value: () => values[f.role] ?? "" })),
     { label: "Notes", value: () => notes },
+    ...extra.copies(),
   ].filter((c) => c.value() !== "");
 
   return (
@@ -475,6 +486,7 @@ export function NewKindEntryForm({
         <TextField label="Notes" value={notes} onChange={setNotes} maxLength={LIMITS.notes} multiline counter />
       )}
       {kind === "note" ? <SecretNoteCheckbox checked={secretNote} onChange={toggleSecretNote} disabled={busy} /> : null}
+      <NewFieldsInput fields={extra} disabled={busy} firstTotp={firstTotp} onError={setError} />
       <TagsInput value={tags} onChange={setTags} />
       <ExpiresInput value={expires} onChange={setExpires} />
       <FavoriteCheckbox checked={favorite} onChange={setFavorite} disabled={busy} />

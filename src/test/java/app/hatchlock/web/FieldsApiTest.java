@@ -178,6 +178,84 @@ class FieldsApiTest {
         assertEquals(415, json("POST", "/api/entries/kinds", "{}").statusCode());
     }
 
+    private static final String LOGIN_FIELDS = "\"fields\":[{\"kind\":\"text\",\"label\":\"Customer\",\"role\":\"\","
+            + "\"value\":\"4711\"},{\"kind\":\"hidden\",\"label\":\"PIN\",\"role\":\"\"},"
+            + "{\"kind\":\"totp\",\"label\":\"Code\",\"role\":\"\"},{\"kind\":\"date\",\"label\":\"Since\","
+            + "\"role\":\"\",\"value\":\"2021-05\"}]";
+
+    private static String login(String policy) {
+        return "{\"title\":\"Example\",\"username\":\"me\",\"urls\":[\"https://example.com\",\"https://m.example.com\"],"
+                + "\"notes\":\"n\",\"tags\":[\"work\"],\"favorite\":true,\"expires\":\"2030-01\",\"reprompt\":false,"
+                + "\"policy\":" + policy + "," + LOGIN_FIELDS + "}";
+    }
+
+    @Test
+    void aLoginIsCreatedWithItsFieldsTagsFavouriteAndExpiryInOneRequest() throws Exception {
+        HttpResponse<String> generated = framed("POST", "/api/entries/login", login("{\"length\":24,\"classes\":\"luds\"}"),
+                "", "8642", KEY);
+        assertEquals(201, generated.statusCode(), generated.body());
+        JsonNode entry = read(generated);
+        assertEquals("GENERATED", entry.get("kind").asText());
+        assertEquals("Example", entry.get("site").asText());
+        assertEquals("https://example.com", entry.get("url").asText());
+        assertEquals("me", entry.get("username").asText());
+        assertEquals(24, entry.get("policy").get("length").asInt());
+        assertEquals("login", entry.get("entryKind").asText());
+        assertFalse(generated.body().contains("\"8642\""), generated.body());
+        assertFalse(generated.body().contains(KEY), generated.body());
+        String id = entry.get("id").asText();
+
+        JsonNode details = read(get("/api/entries/" + id));
+        assertEquals(java.util.List.of("work"), JSON.convertValue(details.get("tags"), java.util.List.class));
+        assertTrue(details.get("favorite").asBoolean());
+        assertEquals("2030-01", details.get("expires").asText());
+        assertEquals(2, details.get("urls").size());
+        assertEquals(4, details.get("fields").size());
+        assertEquals("4711", field(details, "Customer").get("value").asText());
+        assertEquals("2021-05", field(details, "Since").get("value").asText());
+        assertTrue(field(details, "PIN").get("value").isNull());
+        HttpResponse<String> pin = send("POST", "/api/entries/" + id + "/fields/" + field(details, "PIN").get("id").asText()
+                + "/value", null, null);
+        assertEquals("8642", pin.body());
+
+        HttpResponse<String> saved = framed("POST", "/api/entries/login", login("null"), "t7#Kq9!zR2@mW4", "8642", KEY);
+        assertEquals(201, saved.statusCode(), saved.body());
+        JsonNode stored = read(saved);
+        assertEquals("STORED", stored.get("kind").asText());
+        assertFalse(saved.body().contains("t7#Kq9!zR2@mW4"), "the password is never echoed");
+        assertEquals("t7#Kq9!zR2@mW4", send("POST", "/api/entries/" + stored.get("id").asText() + "/password", null, null)
+                .body());
+    }
+
+    @Test
+    void aMalformedOrRefusedLoginWritesNothing() throws Exception {
+        String plain = "{\"title\":\"Plain\",\"policy\":null}";
+        String policy = "{\"length\":24,\"classes\":\"luds\"}";
+        String generated = login(policy);
+        // one secret too few, one too many, no password field, a password and a policy together
+        assertEquals(400, framed("POST", "/api/entries/login", generated, "", "8642").statusCode());
+        assertEquals(400, framed("POST", "/api/entries/login", generated, "", "8642", KEY, "extra").statusCode());
+        assertEquals(400, framed("POST", "/api/entries/login", plain).statusCode());
+        HttpResponse<String> both = framed("POST", "/api/entries/login", generated, "a password", "8642", KEY);
+        assertEquals(400, both.statusCode());
+        assertTrue(both.body().contains("Malformed request"), both.body());
+        // a truncated frame, JSON instead of a frame
+        byte[] truncated = frame(plain, "secret");
+        assertEquals(400, send("POST", "/api/entries/login", "application/octet-stream",
+                java.util.Arrays.copyOf(truncated, truncated.length - 2)).statusCode());
+        assertEquals(415, json("POST", "/api/entries/login", plain).statusCode());
+        // refused by the vault: an empty saved password, an invalid TOTP key, an unknown JSON property, no title
+        HttpResponse<String> empty = framed("POST", "/api/entries/login", plain, "");
+        assertEquals(400, empty.statusCode());
+        assertTrue(empty.body().contains("The password must not be empty"), empty.body());
+        HttpResponse<String> badKey = framed("POST", "/api/entries/login", login("null"), "pw-not-echoed", "8642", "ABC");
+        assertEquals(400, badKey.statusCode());
+        assertFalse(badKey.body().contains("pw-not-echoed") || badKey.body().contains("8642"), badKey.body());
+        assertEquals(400, framed("POST", "/api/entries/login", "{\"title\":\"x\",\"evil\":1}", "pw").statusCode());
+        assertEquals(400, framed("POST", "/api/entries/login", "{\"title\":\" \"}", "pw").statusCode());
+        assertEquals("[]", get("/api/entries").body(), "nothing was written");
+    }
+
     @Test
     void fieldsAreAddedChangedReorderedAndRemoved() throws Exception {
         JsonNode card = createCard();

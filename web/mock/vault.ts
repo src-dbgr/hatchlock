@@ -899,6 +899,65 @@ export class MockVault {
     return this.details(e);
   }
 
+  /**
+   * POST /api/entries/login: a login with everything at once. `password` is "" for a generated one (`policy`
+   * given); `secrets` holds one value per hidden or TOTP field, in order. Nothing is stored on a refusal.
+   */
+  createLogin(body: unknown, password: string, secrets: string[]): Entry {
+    this.requireUnlocked();
+    this.requireWritable();
+    const b = (body ?? {}) as Record<string, unknown>;
+    const generated = b.policy !== null && b.policy !== undefined;
+    if (generated && password !== "") throw new HttpError(400, "Malformed request");
+    const requests = b.fields === undefined || b.fields === null ? [] : Array.isArray(b.fields) ? b.fields.map(fieldRequestOf) : null;
+    if (requests === null) throw new HttpError(400, "fields must be an array");
+    const needed = requests.filter((f) => f.kind === "hidden" || f.kind === "totp").length;
+    if (needed !== secrets.length) throw new HttpError(400, "Malformed request");
+    const site = string(b.title, "Site", LIMITS.title, true).trim();
+    const username = string(b.username, "The username", 200).trim();
+    const notes = string(b.notes, "The notes", LIMITS.notes);
+    const urls = urlsOf(b.urls);
+    const tags = tagsOf(b.tags);
+    const expires = expiresOf(b.expires);
+    let next = 0;
+    const fields = requests.map((f) => this.storedField(f, f.kind === "hidden" || f.kind === "totp" ? secrets[next++]! : ""));
+    this.checkFields(fields);
+    let current: Secret;
+    if (generated) {
+      const policy = validatePolicy(b.policy);
+      const token = newToken();
+      this.knownTokens.add(token);
+      current = { kind: "GENERATED", token, policy };
+    } else {
+      current = { kind: "STORED", password: storedPassword(password) };
+    }
+    const now = new Date().toISOString();
+    const e: StoredEntry = {
+      id: randomUUID(),
+      site,
+      url: urls[0] ?? "",
+      username,
+      notes,
+      created: now,
+      updated: now,
+      current,
+      history: [],
+      passwordSetAt: now,
+      kind: "login",
+      urls,
+      tags,
+      favorite: b.favorite === true,
+      expires,
+      reprompt: b.reprompt === true,
+      fields,
+      attachments: [],
+      trashed: null,
+      rev: 1,
+    };
+    this.entries.set(e.id, e);
+    return this.view(e);
+  }
+
   private storedField(f: FieldRequest, secret: string, id: string = randomUUID()): StoredField {
     const value = f.kind === "hidden" ? hiddenValue(secret, f.role) : f.kind === "totp" ? normaliseTotp(secret) : null;
     return { id, kind: f.kind, label: f.label, role: f.role, value: f.value, secret: value };

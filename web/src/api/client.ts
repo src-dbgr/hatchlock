@@ -5,7 +5,9 @@ import type {
   TagRename,
   PasswordHealth,
   FieldSpec,
+  NewField,
   NewKindEntry,
+  NewLogin,
   OneTimeCode,
   CsvImportResult,
   CsvPreview,
@@ -270,6 +272,10 @@ function jsonBytes(value: unknown): Uint8Array {
   return new TextEncoder().encode(JSON.stringify(value));
 }
 
+/** The frame fields of the hidden and TOTP values of new fields, in their order (text and date have none). */
+const fieldSecrets = (fields: readonly NewField[]): string[] =>
+  fields.filter((f) => f.spec.kind === "hidden" || f.spec.kind === "totp").map((f) => f.secret ?? "");
+
 /** Reads an offered recovery code: the code in the body, its groups and number in headers. */
 async function recoveryOffer(res: Response): Promise<RecoveryOffer> {
   const groups = (res.headers.get("X-Recovery-Groups") ?? "").split(",").map(Number);
@@ -524,8 +530,17 @@ export const api = {
   createKindEntry: async (entry: NewKindEntry): Promise<EntryDetails> => {
     const { fields, ...content } = entry;
     const body = { ...content, fields: fields.map((f) => f.spec) };
-    const secrets = fields.filter((f) => f.spec.kind === "hidden" || f.spec.kind === "totp").map((f) => f.secret ?? "");
-    return json<EntryDetails>(await sendSecret("POST", "/api/entries/kinds", buildSecretFrame([jsonBytes(body), ...secrets])));
+    return json<EntryDetails>(await sendSecret("POST", "/api/entries/kinds", buildSecretFrame([jsonBytes(body), ...fieldSecrets(fields)])));
+  },
+
+  /**
+   * A login with tags, favourite, expiry and fields in one transaction (vault format 7). Secret frame: the JSON,
+   * the password ("" for a generated one, `policy` set), then the value of each hidden or TOTP field in order.
+   */
+  createLogin: async (entry: NewLogin, password: string): Promise<Entry> => {
+    const { fields, ...content } = entry;
+    const body = { ...content, fields: fields.map((f) => f.spec) };
+    return json<Entry>(await sendSecret("POST", "/api/entries/login", buildSecretFrame([jsonBytes(body), password, ...fieldSecrets(fields)])));
   },
 
   /** Kind, title, username (logins), websites, notes, tags, favourite, expiry and re-prompt; fields and passwords stay. */

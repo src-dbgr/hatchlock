@@ -297,7 +297,30 @@ export interface NewKindEntry {
   favorite: boolean;
   expires: string | null;
   reprompt: boolean;
-  fields: { spec: FieldSpec; secret: string | null }[];
+  fields: NewField[];
+}
+
+/**
+ * POST /api/entries/login: a login with everything at once. `policy` for a generated password, null for a
+ * saved one (sent next to this, never in it); `title` is the site.
+ */
+export interface NewLogin {
+  title: string;
+  username: string;
+  urls: string[];
+  notes: string;
+  tags: string[];
+  favorite: boolean;
+  expires: string | null;
+  reprompt: boolean;
+  policy: Policy | null;
+  fields: NewField[];
+}
+
+/** A field of a new entry; `secret` is the value of a hidden or TOTP field. */
+export interface NewField {
+  spec: FieldSpec;
+  secret: string | null;
 }
 
 /** An attachment (never its content). */

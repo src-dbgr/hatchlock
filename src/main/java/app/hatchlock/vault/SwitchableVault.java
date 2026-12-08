@@ -366,6 +366,16 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     }
 
     @Override
+    public synchronized Entry createLogin(EntryContent content, List<FieldDraft> fields, PasswordPolicy policy) {
+        return current.createLogin(content, fields, policy);
+    }
+
+    @Override
+    public synchronized Entry createStoredLogin(EntryContent content, List<FieldDraft> fields, char[] password) {
+        return current.createStoredLogin(content, fields, password);
+    }
+
+    @Override
     public synchronized EntryDetails editEntry(UUID id, EntryContent content) {
         return current.editEntry(id, content);
     }

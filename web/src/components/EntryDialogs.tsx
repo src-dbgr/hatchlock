@@ -1,14 +1,15 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { api, ApiError, isReadOnlyRefusal, needsMasterForImport, UNLOCK_FAILURE_MESSAGES, unlockFailure } from "../api/client";
-import type { Entry, EntryFields, ImportEntry, KindName, Policy } from "../api/types";
+import type { Entry, EntryFields, ImportEntry, KindName, NewLogin, Policy } from "../api/types";
 import { useApp } from "../context";
-import { entryFromDetails, kindLabel, KINDS } from "../lib/entryModel";
-import { NewKindEntryForm } from "./KindEntryForms";
+import { entryFromDetails, kindLabel, KINDS, parseDateInput, parseTags } from "../lib/entryModel";
+import { dateProblem, ExpiresInput, FavoriteCheckbox, NewKindEntryForm, RepromptCheckbox, TagsInput } from "./KindEntryForms";
+import { NewFieldsInput, useNewFields } from "./NewFieldsInput";
 import { duplicateKey, entryFieldsProblem, FIELD_LIMITS, findDuplicate, MAX_STORED_PASSWORD, storedPasswordProblem, trimmedFields } from "../lib/entryFields";
 import { safeHttpUrl } from "../lib/format";
 import { Dialog } from "./Dialog";
 import { TextField } from "./Field";
-import { AlertIcon } from "./Icons";
+import { AlertIcon, ChevronIcon } from "./Icons";
 import { KeyFilePicker, useReEntryKeyFile } from "./KeyFilePicker";
 import { PassphraseInput } from "./PassphraseInput";
 import { ReadOnlyRefusal, useReadOnlyControl, writeTitle, type CopyField } from "./ReadOnly";
@@ -184,6 +185,8 @@ export function AddEntryDialog({
   onSaved: (e: Entry) => void;
 }) {
   const [kind, setKind] = useState<KindName>("login");
+  // no field of the vault is a one-time code yet: a new one says what that costs (concept 4.1)
+  const firstTotp = !entries.some((e) => e.details?.fields.some((f) => f.kind === "totp"));
   const [state, setState] = useState<FormState>({ busy: false, dirty: false, description: "" });
   const kindId = useId();
   // a kind switch would drop what was typed: asked first
@@ -235,16 +238,42 @@ export function AddEntryDialog({
         </div>
       ) : null}
       {kind === "login" ? (
-        <LoginForm entries={entries} onClose={onClose} onSaved={onSaved} onState={setState} />
+        <LoginForm entries={entries} kinds={kinds} firstTotp={firstTotp} onClose={onClose} onSaved={onSaved} onState={setState} />
       ) : (
-        <NewKindEntryForm key={kind} kind={kind} onCancel={onClose} onSaved={(d) => onSaved(entryFromDetails(d))} onState={setState} />
+        <NewKindEntryForm key={kind} kind={kind} firstTotp={firstTotp} onCancel={onClose} onSaved={(d) => onSaved(entryFromDetails(d))} onState={setState} />
       )}
     </Dialog>
   );
 }
 
-function LoginForm({ entries, onClose, onSaved, onState }: { entries: readonly Entry[]; onClose: () => void; onSaved: (e: Entry) => void; onState: (s: FormState) => void }) {
+/**
+ * A new login. In a vault with kinds (format 7) it is saved with POST /api/entries/login, which also takes
+ * tags, expiry, favourite, re-prompt and fields of its own ("More options"), all in one transaction; an
+ * older vault has only site, URL, username and notes.
+ */
+function LoginForm({
+  entries,
+  kinds,
+  firstTotp,
+  onClose,
+  onSaved,
+  onState,
+}: {
+  entries: readonly Entry[];
+  kinds: boolean;
+  firstTotp: boolean;
+  onClose: () => void;
+  onSaved: (e: Entry) => void;
+  onState: (s: FormState) => void;
+}) {
   const [fields, setFields] = useState<EntryFields>(EMPTY_FIELDS);
+  const [tags, setTags] = useState("");
+  const [expires, setExpires] = useState("");
+  const [favorite, setFavorite] = useState(false);
+  const [reprompt, setReprompt] = useState(false);
+  const extra = useNewFields();
+  const [optionsOpen, setOptionsOpen] = useState(false);
+  const optionsId = useId();
   const [policy, setPolicy] = useState<Policy>(DEFAULT_POLICY);
   const [source, setSource] = useState<PasswordSource>("generate");
   const [touched, setTouched] = useState(false);
@@ -252,13 +281,33 @@ function LoginForm({ entries, onClose, onSaved, onState }: { entries: readonly E
   const [warnedKey, setWarnedKey] = useState<string | null>(null);
   const secret = useSecretInput();
   const choiceName = useId();
-  const { busy, error, setError, refused, submit } = useSubmit(
-    (): Promise<Entry> =>
-      source === "generate"
+  const login = (withPolicy: Policy | null): NewLogin => {
+    const f = trimmedFields(fields);
+    return {
+      title: f.site,
+      username: f.username,
+      urls: f.url === "" ? [] : [f.url],
+      notes: f.notes,
+      tags: parseTags(tags).tags,
+      favorite,
+      expires: expires.trim() === "" ? null : parseDateInput(expires),
+      reprompt,
+      policy: withPolicy,
+      fields: extra.build(),
+    };
+  };
+  const save = (): Promise<Entry> => {
+    if (!kinds) {
+      return source === "generate"
         ? api.createEntry({ ...trimmedFields(fields), policy })
-        : secret.send((password) => api.createStoredEntry(trimmedFields(fields), password)),
-    onSaved,
-  );
+        : secret.send((password) => api.createStoredEntry(trimmedFields(fields), password));
+    }
+    return source === "generate" ? api.createLogin(login(policy), "") : secret.send((password) => api.createLogin(login(null), password));
+  };
+  const { busy, error, setError, refused, submit } = useSubmit(save, (entry) => {
+    extra.clear();
+    onSaved(entry);
+  });
   const siteMissing = fields.site.trim() === "";
   const duplicate = findDuplicate(entries, fields);
   const warned = duplicate !== null && warnedKey === duplicateKey(fields);
@@ -271,7 +320,16 @@ function LoginForm({ entries, onClose, onSaved, onState }: { entries: readonly E
     el?.scrollIntoView?.({ block: "nearest" });
     el?.focus();
   }, [warnedKey]);
-  const dirty = !sameFields(fields, EMPTY_FIELDS) || !samePolicy(policy, DEFAULT_POLICY) || source !== "generate" || secret.filled;
+  const dirty =
+    !sameFields(fields, EMPTY_FIELDS) ||
+    !samePolicy(policy, DEFAULT_POLICY) ||
+    source !== "generate" ||
+    secret.filled ||
+    tags !== "" ||
+    expires !== "" ||
+    favorite ||
+    reprompt ||
+    extra.dirty;
 
   const onSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -280,6 +338,13 @@ function LoginForm({ entries, onClose, onSaved, onState }: { entries: readonly E
     if (fieldProblem) return setError(fieldProblem);
     const problem = source === "generate" ? policyError(policy) : secret.validate();
     if (problem) return setError(problem);
+    if (kinds) {
+      const optionProblem = parseTags(tags).problem ?? dateProblem("Expires", expires) ?? extra.problem();
+      if (optionProblem) {
+        setOptionsOpen(true);
+        return setError(optionProblem);
+      }
+    }
     setError(null);
     if (duplicate !== null && !warned) {
       setWarnedKey(duplicateKey(fields));
@@ -339,6 +404,22 @@ function LoginForm({ entries, onClose, onSaved, onState }: { entries: readonly E
             }}
           />
         )}
+        {kinds ? (
+          <section className={`options-section${optionsOpen ? " is-open" : ""}`}>
+            <button type="button" className="disclosure" aria-expanded={optionsOpen} aria-controls={optionsId} onClick={() => setOptionsOpen((o) => !o)}>
+              <span className="disclosure-label">More options: tags, expiry, fields</span>
+              {extra.rows.length > 0 ? <span className="badge">{extra.rows.length === 1 ? "1 field" : `${extra.rows.length} fields`}</span> : null}
+              <ChevronIcon className="disclosure-chevron" />
+            </button>
+            <div id={optionsId} className="options-body" hidden={!optionsOpen}>
+              <TagsInput value={tags} onChange={setTags} />
+              <ExpiresInput value={expires} onChange={setExpires} />
+              <FavoriteCheckbox checked={favorite} onChange={setFavorite} disabled={busy} />
+              <RepromptCheckbox checked={reprompt} onChange={setReprompt} disabled={busy} />
+              <NewFieldsInput fields={extra} disabled={busy} firstTotp={firstTotp} onError={setError} />
+            </div>
+          </section>
+        ) : null}
         {warned && duplicate ? (
           <p ref={warningRef} className="warning small" role="alert" tabIndex={-1}>
             <AlertIcon />
@@ -352,7 +433,12 @@ function LoginForm({ entries, onClose, onSaved, onState }: { entries: readonly E
         <SubmitProblem
           error={error}
           refused={refused}
-          copies={() => [...fieldCopies(fields), ...(source === "existing" ? [secret.copy("Password")] : [])]}
+          copies={() => [
+            ...fieldCopies(fields),
+            ...(source === "existing" ? [secret.copy("Password")] : []),
+            ...(tags !== "" ? [{ label: "Tags", value: () => tags }] : []),
+            ...extra.copies(),
+          ]}
         />
         <FormActions busy={busy} label={warned ? `${saveLabel} anyway` : saveLabel} busyLabel="Saving…" onCancel={onClose} />
       </form>

@@ -2846,6 +2846,44 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     }
 
     @Override
+    public synchronized Entry createLogin(EntryContent content, List<FieldDraft> fields, PasswordPolicy policy) {
+        requireUnlocked();
+        requireWritable();
+        requireNewLogin(content, fields);
+        Token token = newToken(Objects.requireNonNull(policy, "policy"));
+        Change change = new Change();
+        Entry entry = change.insertLogin(content, fields, token, null);
+        change.commit();
+        return entry;
+    }
+
+    @Override
+    public synchronized Entry createStoredLogin(EntryContent content, List<FieldDraft> fields, char[] password) {
+        requireUnlocked();
+        requireWritable();
+        requireNewLogin(content, fields);
+        requireValidStoredPassword(password);
+        Change change = new Change();
+        Entry entry = change.insertLogin(content, fields, null, password);
+        change.commit();
+        return entry;
+    }
+
+    /** The checks of a new login that need no record: kind, title, the field list. */
+    private static void requireNewLogin(EntryContent content, List<FieldDraft> fields) {
+        Objects.requireNonNull(content, "content");
+        Objects.requireNonNull(fields, "fields");
+        if (!content.kind().equals(EntryV2.LOGIN)) {
+            throw new IllegalArgumentException("Only a login is created with a password; a " + content.kind()
+                    + " has none");
+        }
+        if (content.title().isEmpty()) {
+            throw new IllegalArgumentException("Site is required");
+        }
+        requireWritableKind(content);
+    }
+
+    @Override
     public synchronized EntryDetails editEntry(UUID id, EntryContent content) {
         requireUnlocked();
         requireWritable();
@@ -3661,6 +3699,28 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                     1, now, now, JsonValue.Obj.EMPTY, List.of());
             StoredEntry entry = LoginView.view(id, v2);
             insertUnstamped(entry);
+            return entry.entry();
+        }
+
+        /**
+         * A new login with its full content and fields: the password a new token or, with {@code password}, a
+         * secret record; fields written as {@link #writeField} writes a new one. The password is recorded as set
+         * now ({@link #insertEntry}).
+         */
+        Entry insertLogin(EntryContent content, List<FieldDraft> fields, Token token, char[] password) {
+            UUID id = UUID.randomUUID();
+            UUID secret = password == null ? null : insertSecret(id, password);
+            List<EntryV2.Field> written = new ArrayList<>();
+            for (FieldDraft field : fields) {
+                written.add(writeField(id, Objects.requireNonNull(field, "field"), null));
+            }
+            Instant now = Instant.now();
+            EntryV2 v2 = new EntryV2(EntryV2.LOGIN, content.title(), content.username(), urls(List.of(), content.urls()),
+                    token == null ? null : TokenCodec.encode(token), secret, List.of(), content.notes(), written,
+                    List.of(), content.tags(), content.favorite(), content.expires(),
+                    Boolean.TRUE.equals(content.reprompt()), null, 1, now, now, JsonValue.Obj.EMPTY, List.of());
+            StoredEntry entry = LoginView.view(id, v2);
+            insertEntry(entry);
             return entry.entry();
         }
 

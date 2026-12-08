@@ -398,6 +398,12 @@ export class MockServer {
       await this.delay(1000); // Argon2id
       return json(200, { openUntil: vault.openReprompt(reEntry.keyFile, reEntry.master) });
     }
+    if (route === "POST /api/entries/login") {
+      const fields = frameFieldsAtLeast(body);
+      if (fields.length < 2) throw new HttpError(400, "Malformed request");
+      const parsed = parseJson(Buffer.from(fields[0]!));
+      return json(201, roundEntry(vault.createLogin(parsed, utf8(fields[1]!), fields.slice(2).map(utf8))));
+    }
     if (route === "POST /api/entries/kinds") {
       const fields = frameFieldsAtLeast(body);
       const parsed = parseJson(Buffer.from(fields[0]!));
@@ -639,6 +645,7 @@ const OCTET_ROUTES = new Set([
   "POST /api/export/csv",
   "POST /api/reprompt",
   "POST /api/entries/kinds",
+  "POST /api/entries/login",
 ]);
 
 /** Replaced by PUT /api/vault/master in vault format 6: the server answers 404. */

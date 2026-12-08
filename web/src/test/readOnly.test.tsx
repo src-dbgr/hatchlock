@@ -147,7 +147,7 @@ describe("read-only vault", () => {
     // The state was re-read: saving is disabled now, the banner shows the reason.
     await waitFor(() => expect(disabled(within(dialog).getByRole("button", { name: "Save entry" }))).toBe(true));
     expect(screen.getByRole("region", { name: "Read-only vault" }).textContent).toContain(message);
-    expect(mock.callsTo("POST", "/api/entries/stored")).toHaveLength(1);
+    expect(mock.callsTo("POST", "/api/entries/login")).toHaveLength(1);
   });
 
   it("an edit refused as read-only keeps the changed fields", async () => {
