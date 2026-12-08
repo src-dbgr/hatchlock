@@ -1,5 +1,23 @@
 # Changelog
 
+## [2.1.0](https://github.com/src-dbgr/hatchlock/compare/v2.0.1...v2.1.0) (2026-12-08)
+
+
+### Features
+
+* import bitwarden json and export everything as complete json ([#62](https://github.com/src-dbgr/hatchlock/issues/62)) ([b84e92b](https://github.com/src-dbgr/hatchlock/commit/b84e92b85842d04e4e6facf7db609b4a21ed6a78))
+* vault format 7 with entry kinds (notes, cards, identities), custom fields, one-time codes, tags, trash and attachments; the first unlock updates the vault and keeps a verified copy of the previous file, and Hatchlock 2.0 and older cannot open an updated vault, so update every computer that shares it ([#61](https://github.com/src-dbgr/hatchlock/issues/61)) ([ba6be3b](https://github.com/src-dbgr/hatchlock/commit/ba6be3b4159c80f7153b7a751da2e2529660df01))
+
+
+### Bug Fixes
+
+* answer an import file a little over 16 MiB with 413 instead of a reset ([#66](https://github.com/src-dbgr/hatchlock/issues/66)) ([67eabc7](https://github.com/src-dbgr/hatchlock/commit/67eabc71c4317e8b0ab162efd4429e27ee5937af))
+
+
+### Documentation
+
+* add concept for entry model 2 (vault format 7) ([#50](https://github.com/src-dbgr/hatchlock/issues/50)) ([80046ee](https://github.com/src-dbgr/hatchlock/commit/80046ee4ffd137dcb1bdb7eecc4342d02ded72e6))
+
 ## [2.0.1](https://github.com/src-dbgr/hatchlock/compare/v2.0.0...v2.0.1) (2026-12-06)
 
 
