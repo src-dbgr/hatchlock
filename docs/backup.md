@@ -1,0 +1,62 @@
+# Backup, new computer, export
+
+How to back up your vaults, move them to a new computer and export your entries.
+
+- **Back up regularly:** *Vault ▾ → Manage vaults… → Back up* or `hatch vaults backup <name>`
+  writes a consistent copy into `~/.hatchlock/backups/`. Copy the
+  backups somewhere safe. They are encrypted, so a USB stick or a cloud folder
+  is fine. Without a vault file its passwords cannot be restored.
+- **With a key file, back it up too, but separately from the vault**
+  (otherwise a thief gets both).
+- **New computer:** install Hatchlock, copy the `.db` files into
+  `~/.hatchlock/` and open them with their master passphrases.
+- **Several computers:** copying the file works, but keep **one copy as the
+  main one** and copy it only while the app is closed. Changes made on two
+  computers cannot be merged; the copy you write last wins.
+- **Export:** *Import / Export → Export…* in the browser, or `hatch export <file>`,
+  writes all entries with their current passwords (generated ones included). It asks for
+  the master passphrase again. Two contents:
+  - **Complete (JSON, recommended, the default):** every entry of every kind with all its
+    fields (hidden values and one-time code keys included), websites, notes, tags, favourite,
+    re-prompt, expiry and previous passwords, in Bitwarden's JSON format. Importing it into a
+    new vault gives the same entries; Bitwarden imports it too (the first tag becomes the
+    folder; what Bitwarden has no place for is kept in custom fields named `hatchlock-…`;
+    values longer than Bitwarden takes are split into several fields, which Hatchlock joins
+    again). A password Bitwarden cannot take is named when you export. Hatchlock imports its
+    own complete export up to 16 MiB (about 25 000 logins); every other file up to 5 MiB.
+  - **CSV** (`--format csv`, or a file named `.csv`/`.csv.age`): logins and notes in
+    Bitwarden's CSV format for managers that read only CSV; cards and identities become
+    logins with their fields as text, previous passwords and tags are left out.
+
+  Neither contains attachments or entries in the trash: only a backup of the vault file has
+  attachments. Each can be
+  - **Encrypted (default, recommended):** encrypted with an export
+    passphrase you choose (at least 12 characters; the browser applies the same
+    strength check as for the master passphrase), in the open
+    [age](https://age-encryption.org) file format (`.json.age`, `.csv.age`). Better use a
+    passphrase other than your master passphrase, since you may have to share it
+    or keep it with the file. Import it again with *Import from a file…* or
+    `hatch import <file>`, or decrypt it anywhere with the official `age`
+    tool, without Hatchlock:
+
+    ```sh
+    age -d hatchlock-vault-2026-12-05.json.age > export.json   # asks for the export passphrase
+    ```
+
+    Files that you encrypt yourself with `age -p` import as well (up to age's
+    work factor 2^20; age uses 2^18 by default).
+  - **Unencrypted** (`hatch export <file> --plain`; `hatch export-csv <file>` is the CSV): for
+    leaving Hatchlock. Bitwarden imports the JSON; 1Password, Proton Pass and others the CSV.
+    Anyone who gets the file sees all passwords, so you type the vault name to confirm; import
+    it where you need it, then delete it. It is meant for password managers, not for opening in
+    a spreadsheet.
+
+  Files are written readable only by you and never overwrite an existing file.
+  A generated entry carries its token in a Bitwarden custom field
+  (`hatchlock-token`). On import, such an entry becomes a generated entry again
+  only if the vault has the token's key (the vault that exported it derives it
+  from its own data key; another vault has it only in its keyring, from an
+  earlier import of a token with the same salt and parameters) and the token
+  derives exactly the exported password; otherwise its
+  password is kept as a saved password. In practice: generated again in the
+  same vault (for example after deleting entries), saved in any other vault.

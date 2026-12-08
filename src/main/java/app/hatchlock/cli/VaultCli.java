@@ -129,18 +129,18 @@ public final class VaultCli {
     public static final int FAILED = 1;
     /** Wrong usage (unknown command or option); set by Main. */
     public static final int USAGE = 2;
-    /** The vault has a newer format than this version reads; nothing was changed (README, "Exit codes"). */
+    /** The vault has a newer format than this version reads; nothing was changed (docs/cli.md, "Exit codes"). */
     public static final int TOO_NEW = 3;
     /**
      * A writing command on a vault that is open read-only: an older format that only an interactive
      * unlock updates ("must be updated first"), a copy under backups/ or .trash/, a read-only medium,
-     * a failed update; nothing was changed (README, "Exit codes").
+     * a failed update; nothing was changed (docs/cli.md, "Exit codes").
      */
     public static final int READ_ONLY = 4;
     /**
      * The vault has no recovery code yet (concept 5.4): a run without a terminal after the grace period
      * of {@link #GRACE_PERIOD}, or the user declined to create it in a terminal; nothing was changed
-     * (README, "Exit codes").
+     * (docs/cli.md, "Exit codes").
      */
     public static final int RECOVERY_CODE_REQUIRED = 5;
     /** How long runs without a terminal keep working on a vault without recovery code (owner decision 7). */

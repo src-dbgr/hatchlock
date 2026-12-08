@@ -13,9 +13,47 @@ mvn verify                    # Java + frontend, all tests (what CI runs)
 mvn verify -DskipFrontend     # Java only
 npm --prefix web run dev      # frontend with a mock API → http://127.0.0.1:5173/#token=dev
 java packaging/Package.java --image-only   # quick native app image for this OS
+java packaging/Package.java   # native installer for this OS → target/dist
+python3 misc/architecture.py  # regenerate the architecture diagram
 ```
 
 Every pull request is built and tested on Linux, macOS and Windows.
+
+Pull request titles are Conventional Commits and are squash-merged; Release Please turns
+them into versions, release notes and a release pull request, and merging that builds the
+installers in CI (see below and [docs/RELEASING.md](docs/RELEASING.md)).
+
+### What the tests cover
+
+The tests include:
+- the official vectors of RFC 9106 (Argon2id), RFC 5869 (HKDF) and RFC 4231
+  (HMAC),
+- known answers recomputed independently in Python,
+- a chi-square test for uniformity,
+- migration from older vault formats,
+- tampering and rollback attacks on the vault,
+- the web server's security rules,
+- the CSV parsers,
+- frontend unit tests.
+
+### Source layout
+
+```
+src/main/java/app/hatchlock/
+├── crypto/      Argon2id, scrypt, HKDF, HMAC, key file, secret handling
+├── password/    character classes, policy with exact entropy, uniform encoding
+├── token/       token model and versioned text format
+├── vault/       encrypted SQLite vault: data key, records, manifest, vaults, file lock
+├── importer/    CSV import (Bitwarden, 1Password, Apple, Proton Pass, Chrome, Firefox) and export
+├── age/         age v1 file format (passphrase/scrypt only) for encrypted exports
+├── web/         local HTTP server: request guard, API, static files
+├── cli/         hatch commands and token mode
+└── legacy/      read-only support for the very first token format
+web/             React + TypeScript frontend (Vite)
+packaging/       native installers (jpackage) and app icons
+docs/API.md      HTTP API between frontend and backend
+DESIGN.md        security design and reasoning
+```
 
 ## Commit messages and pull request titles
 

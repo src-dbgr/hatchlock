@@ -1,0 +1,206 @@
+# User guide
+
+How to use Hatchlock day to day: the master passphrase, the recovery code, moving in, the vault in the browser, the leaked-password check, the key file and several vaults.
+
+## Getting started
+
+**1. Choose a strong master passphrase.** Everything depends on it. Take six
+or more **randomly chosen** words, for example with dice and the
+[EFF word list](https://www.eff.org/dice). Self-made sentences are much weaker
+than they look. You can change it later. If you forget it, only the **recovery
+code** brings you back in (step 2); there is no reset by e-mail.
+
+- **Let the app suggest one:** *Suggest a passphrase* on the create screen
+  (and in *Security → Change master passphrase*), or `hatch passphrase` in the
+  terminal. You get six random words from the EFF Large Wordlist
+  (© Electronic Frontier Foundation, CC BY 4.0, see NOTICE), such as
+  `cradle-unpaved-sulfur-thimble-reborn-glider`, made on your computer with
+  its secure random generator. Their strength is exact: 77.5 bits
+  (`hatch passphrase --words 8` gives 8 words, 103.4 bits). Change a word or
+  ask for another one if you like; then **write it down** and keep the paper
+  somewhere safe until you know it by heart.
+- **Or type your own:** the browser rates it while you type (*Too weak*,
+  *Fair*, *Strong*, *Very strong*), with hints, for the attack that matters:
+  someone with a copy of your vault file trying guesses, each one costing a
+  full Argon2id run. The estimate is computed in the page; nothing is sent
+  anywhere. The app does not accept
+  *Too weak* passphrases (fewer than about 10^8 guesses) and warns at *Fair*
+  (up to 10^12); *Strong* (from 10^12) and *Very strong* (from 10^16) pass
+  without a warning. A suggested passphrase is *Very strong*. The command line
+  only requires the minimum of 12 characters (and so does the web app in the
+  rare case that the strength checker cannot be loaded).
+- **With a key file** (see [below](#optional-key-file-second-factor)) a stolen vault file alone is useless, so
+  the passphrase matters less; it still protects the vault if someone gets
+  both.
+
+**2. Keep the recovery code safe.** Every vault has a recovery code: 55 characters in 11
+groups, such as `spmr1:B5KBH-M7QDP-G6JRH-…-S6QB1`, shown once when you create the vault. It is
+the only way back into the vault if you forget the master passphrase; without it, a forgotten
+master means every password in the vault is lost. **Write it on paper by hand** (with the
+vault name, the date and the code's number, which the sheet shows) and keep it somewhere safe
+and offline, like a spare house key: with your important documents, for example, but not next
+to your computer or in your laptop bag; not in a photo, a note app, a cloud document or an
+e-mail. Anyone with the code and a copy of your vault file can open the vault. Printing is
+possible but leaves copies outside Hatchlock (the print queue, the printer's memory; a network or
+cloud printer passes it on): if you print it, use a printer connected directly to the computer,
+and never "Save as PDF". To be sure you have it,
+the app asks you to type two of its groups before it saves anything.
+
+- **Forgot the master passphrase?** On the unlock screen choose *Forgot your master
+  passphrase?* (or run `hatch recover`), type the recovery code (case, spaces and hyphens do
+  not matter; `O` counts as `0`, `I` and `L` as `1`; a typo is pointed out by its group), choose
+  a new master passphrase and write down the **new** recovery code you get. Both are saved
+  together at the end; until then nothing changes and the old code keeps working. No password
+  changes. Afterwards the old master and the old code no longer open the vault; copies of the
+  file made before still do, and the app offers to move the ones it knows to the trash.
+- **A new code** (the sheet is lost, or someone may have seen it): *Security → Create a new
+  recovery code*, or `hatch recovery-code new`; it asks for the master passphrase. The old code
+  works until the new one is confirmed. `hatch recovery-code` shows the number and date of the
+  current code (never the code).
+- **Vaults from before version 2.0** have no recovery code yet. The first unlock in the app asks
+  you to create it before the vault opens (*Cancel* locks it again; it takes about two minutes,
+  and you need only paper and a pen; if the vault was unlocked more than 5 minutes ago, it asks for
+  the master passphrase first).
+  `hatch` in a terminal asks right after the unlock and stops if you decline. Scripts (no
+  terminal) keep working for 14 days after the update, with a note on standard error, then stop
+  with exit code 5 until you run `hatch recovery-code new` in a terminal or open the vault in the
+  app. A vault that is open read-only (a copy, a read-only medium) is never held up by this.
+
+**3. Move your accounts in.**
+- **From another password manager:** export there and choose
+  *Import / Export → Import from a file…*. From **Bitwarden**, export *.json* (or
+  *.json (Encrypted)* with *Password protected*; the app asks for that password): every item
+  comes over, logins, secure notes, cards, identities, SSH keys, bank accounts, driver's licences and
+  passports, with custom fields, one-time
+  codes, folders (as tags), favourites, re-prompt and password history. Attachments and passkeys
+  are not part of an export file (the preview names them); an "account restricted" encrypted
+  export can only be opened by Bitwarden, so export again. CSV exports of Bitwarden, 1Password,
+  Apple Passwords/Safari, Proton Pass, Chrome/Edge/Brave and Firefox are recognised too (logins
+  only, with their one-time codes). You see a preview before
+  anything is saved. Afterwards delete an unencrypted export, because it contains your passwords
+  in plain text.
+- **By hand:** *New entry*, either with a new generated password (then change
+  it on the website) or with *Save an existing password*.
+
+**4. Daily use.** Open the vault, search, click *Copy*, paste. While you use
+the tab (scrolling, typing, moving the mouse) the vault stays unlocked; after
+5 minutes without activity it locks itself, and it is locked when the computer
+wakes from sleep. Closing the tab is safe: starting Hatchlock again while it
+runs just opens the browser at the running app.
+
+**5. Upgrade weak or old passwords** with *New password*. The entry then has a
+generated password, also if it had a saved one before. The previous password
+stays under *Previous passwords*, so you can still log in while you change it
+on the website.
+
+**6. Version and updates.** The footer of every screen (and *Security → About*)
+shows the version, e.g. *Hatchlock 1.1.0* (`hatch --version` in the terminal),
+with links to its *Release notes* and to *Check for updates* (the latest
+release on GitHub). By design the app never checks for updates on its own;
+it makes no network requests, so only your click opens that page.
+
+**Websites with password rules.** If a site limits the length or forbids
+symbols, adjust *Length* and *Characters* (for example 20 characters without
+symbols). The app shows the resulting strength and warns below 128 bits.
+
+## The vault in the browser
+
+| Action | What happens |
+|---|---|
+| **New entry** | A login: site, username, URL and notes, with a generated password (length and character classes adjustable) or an existing one. Or a secure note, payment card, identity or other entry with the built-in fields of its kind. |
+| **Copy / Show** | Shown passwords hide again after 10 s, and the clipboard is cleared after 20 s. |
+| **New password** | A new generated password; a saved password becomes a generated one. The last five previous passwords stay available. |
+| **Change password** | For saved entries: type in a new existing password. |
+| **Edit / Delete** | Changes title, username, websites (the first is the main one), notes, tags, favourite, expiry date and re-prompt. *Delete* moves the entry to the trash (*Undo* in the message); *Trash* restores it or deletes it for good, and an unlock deletes it 30 days later. |
+| **Fields** | Your own text, hidden, date and one-time code (TOTP) fields: add, change, reorder, remove. Hidden values show only on *Show* (hidden again after 10 s) or *Copy*; a card shows only the last four digits of its number. A one-time code shows while the entry is open, with the seconds left; add one by pasting its key or `otpauth://` address, or, in browsers that can read QR codes themselves (no library, nothing leaves the page), from a screenshot of the QR code. |
+| **Attachments** | Small files on an entry (at most 1 MiB each, 10 per entry), kept encrypted in the vault; downloaded as a file, never opened in the page. |
+| **Tags, favourites, expiry** | Filter the list by a tag (instead of folders), by favourites (always listed first) or by what has expired or expires within 30 days. |
+| **Import / Export** | Import a CSV export of another password manager (logins), an encrypted Hatchlock export (`.age`) or an `spm1:` token. *Export…* downloads all entries (not those in the trash) with their passwords and fields, encrypted with a passphrase (recommended) or as plain CSV; it asks for the master passphrase again. A damaged value never stops an export: it is left out and named. |
+| **Security** | Change the master passphrase; add, replace or remove the key file; create a new recovery code (each asks for the master passphrase). Shows whether the vault has a recovery code and when it was created. No password changes. |
+| **Vault ▾** | Switch vaults or create a new one. *Manage vaults…* renames, backs up or deletes (moves to the trash) a vault. |
+| **Lock / Quit** | Lock wipes all keys from memory. Quit also stops the app. |
+
+## Optional: check for leaked passwords, offline
+
+The password report can also look up every password in Have I Been Pwned's
+[Pwned Passwords](https://haveibeenpwned.com/Passwords), the list of passwords seen in data leaks.
+Hatchlock never asks an online service: you download the list once, and the report searches the file
+on your computer, a few hundred bytes per password, without loading it.
+
+1. Install the official downloader (needs the [.NET SDK](https://dotnet.microsoft.com/download)):
+
+   ```bash
+   dotnet tool install --global haveibeenpwned-downloader
+   ```
+
+2. Download the SHA-1 version into one file, `pwnedpasswords.txt` (tens of gigabytes; it takes a while):
+
+   ```bash
+   haveibeenpwned-downloader pwnedpasswords --single
+   ```
+
+3. Check: `hatch health --breached /path/to/pwnedpasswords.txt`, or in the browser under
+   *Check passwords*, field *Pwned Passwords file* (the path is remembered in this browser).
+
+Leaked passwords come first in the report, with how often they were seen. The NTLM version of the
+list (`-n`) does not work here; Hatchlock names it if you pick it. Download the file again now and
+then to include newer leaks.
+
+## Optional: key file (second factor)
+
+A key file is a second secret stored as a small file, for example on a USB
+stick. **You decide** whether to use one:
+
+| | Without key file | With key file |
+|---|---|---|
+| To open the vault | master passphrase | master passphrase **and** key file |
+| Someone steals the vault file | can guess the master passphrase offline (each guess costs 1 GiB of memory) | **useless on its own:** without the key file not a single guess can be checked, regardless of the computing power (\*) |
+| You lose the key file | – | the vault cannot be opened, so **keep a backup** |
+| Your passwords | – | unchanged: turning the key file on or off never changes a password |
+
+(\*) This holds for the vault file from the moment it is protected. Copies and
+backups made *before* you added the key file still open with the master
+passphrase alone, and the key inside them also opens the current vault. If
+such a copy may be in the wrong hands, create a new vault with a key file and
+move your entries there.
+
+Turn it on when you create the vault, or later under **Security** in the
+browser app (`hatch keyfile on <file>` on the command line). Adding, replacing or
+removing the key file asks for the master passphrase (and the current key file), so nobody at
+an unlocked, unattended screen can change how the vault is opened. When you change the master
+passphrase of a vault with a key file, the key file stays unless you tick *Remove the key file
+from this vault*. On a vault with a key file, an export asks for the key file too, unless the
+app was started with `--keyfile`. Keep a backup: a
+second USB stick, or print the key text (`spmk1:` and 48 characters). If the
+app should find the key file by itself, start it with `--keyfile <file>`.
+
+**One key file for several vaults** is fine; the vaults stay independent. The
+browser app always creates a *new* key file. To reuse an existing one, use
+`hatch init --vault work --keyfile <file>` or `hatch keyfile on <file> --vault work`.
+
+## Several vaults
+
+You can keep several vaults, for example one for private and one for work
+accounts. Each has its own master passphrase and optional key file. Each is one
+file `<name>.db` in `~/.hatchlock/`; the first one is called `vault`.
+
+- **Browser:** the vault name at the top opens the switcher, where you switch
+  vaults and create new ones. *Manage vaults…* in it renames, backs up and
+  deletes vaults. Deleted vaults go to the `.trash` folder; to restore one,
+  move it back.
+- **Command line:** `hatch vaults` lists them, and `--vault <name>` selects one
+  for any command (`hatch list --vault work`).
+- **Restore a copy:** `hatch vaults restore <file> [<name>]` takes a vault file
+  (a backup, a file from `.trash`, a sync conflict copy) in as a new vault of
+  the folder. It copies the file, checks the copy and never overwrites a vault;
+  the file itself stays as it is. The copy opens with the master passphrase
+  (and key file) the vault had when the file was made. Without a name, a backup
+  (`vault-20261206T101500Z.db`) or a copy saved before an update is restored as
+  `vault`, or you are asked for a name if that exists.
+- **Sync conflict copies:** if the vault folder is synced (Dropbox, iCloud
+  Drive, OneDrive, Syncthing) and the vault changed on two computers at the
+  same time, the sync service may leave a copy such as
+  `vault (conflicted copy 2026-12-24).db`. Changes made in it are not in the
+  vault. *Manage vaults…* and `hatch vaults` list such files as "Possible sync
+  conflict copies"; Hatchlock never changes them. Restore one under a new name
+  to look at it, and delete it yourself when you no longer need it.

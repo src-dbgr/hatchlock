@@ -1,4 +1,4 @@
-"""Generates the architecture diagram for the README in the app's own colours.
+"""Generates the architecture diagram for docs/security.md in the app's own colours.
 
     python3 misc/architecture.py
 
