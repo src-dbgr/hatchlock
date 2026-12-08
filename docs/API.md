@@ -38,7 +38,7 @@ frontend (static files) and this JSON API under `/api`.
   without reading the whole request body (`413`, `415`, early `4xx`), it sends
   `Connection: close` and closes the connection, so a keep-alive client never
   sends its next request into the unread rest of the old body. For a request
-  with a valid token it first reads and discards that rest (up to 8 MiB and
+  with a valid token it first reads and discards that rest (up to 24 MiB and
   2 s), so the client receives the answer instead of a connection reset.
   The body of a request without a valid token is never read.
 - **Content types.** JSON endpoints require `Content-Type: application/json`.

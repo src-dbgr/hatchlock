@@ -26,10 +26,12 @@ final class Http {
 
     /**
      * Most bytes of an unread request body that are discarded before an early answer to an
-     * authenticated request; a body larger than the largest accepted one (the CSV import) by
-     * more than this is cut off. Requests without a valid token never get anything discarded.
+     * authenticated request: the largest accepted body (a complete JSON export of Hatchlock's
+     * own) and 8 MiB more, so a file a little too large for the import is still answered with
+     * 413. A larger body is cut off. Discarding reads into one small buffer, so it costs no heap.
+     * Requests without a valid token never get anything discarded.
      */
-    static final long MAX_DISCARDED_BYTES = 8L * 1024 * 1024;
+    static final long MAX_DISCARDED_BYTES = app.hatchlock.importer.BitwardenJson.MAX_OWN_EXPORT_BYTES + 8L * 1024 * 1024;
 
     /** Discarding stops after this time, also below {@link #MAX_DISCARDED_BYTES} (slow senders). */
     static final long MAX_DISCARD_NANOS = TimeUnit.SECONDS.toNanos(2);
