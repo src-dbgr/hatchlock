@@ -1000,14 +1000,17 @@ its entries and slots. Keys, all optional:
 
 | Key | Type | Meaning |
 |---|---|---|
-| `migratedFrom` | integer 2 to 5 | reserved: no writer of format 7 sets it; kept unchanged |
-| `migratedAt` | instant | reserved, as `migratedFrom` |
-| `recoveryCode` | object `{"requiredSince": instant}` | reserved, as `migratedFrom`; `requiredSince` is optional inside the object, other keys inside it are kept and ignored |
-| `preUpdateBackups` | array of `{"file": string, "fromFormat": integer, "created": instant}` | copies saved before an update of the format, with their absolute path; an update appends one |
+| `migratedFrom` | integer 2 to 5 | reserved |
+| `migratedAt` | instant | reserved |
+| `recoveryCode` | object `{"requiredSince": instant}` | reserved; `requiredSince` is optional inside the object, other keys inside it are kept and ignored |
+| `preUpdateBackups` | array of `{"file": string, "fromFormat": integer, "created": instant}` | reserved |
 | `rotation` | object `{"since": instant, "entries": [id, …]}` | the open rotation list of a re-key (used from a later version on) |
-| `formatUpdates` | array of `{"from": integer, "to": integer, "at": instant}` | every update of the format, oldest first; `from` and `to` integers from 2 to 2^31 − 1 with `from < to`. An update appends one item |
+| `formatUpdates` | array of `{"from": integer, "to": integer, "at": instant}` | reserved; `from` and `to` integers from 2 to 2^31 − 1 with `from < to` |
 | `cardNumberHint` | boolean | the vault setting for the card number hint (9.3.1); absent means `true` |
 
+* **Reserved keys** (`migratedFrom`, `migratedAt`, `recoveryCode`, `preUpdateBackups`,
+  `formatUpdates`): no writer of format 7 sets them. A reader checks their types as the table
+  gives them and keeps them unchanged when it rewrites the record.
 * Duplicate keys and trailing data are invalid; a known key with a value of the wrong type is
   invalid. Inside the items of `preUpdateBackups` and `formatUpdates`, the listed keys are required
   with their types; other keys in an item are kept unchanged.
@@ -1235,6 +1238,8 @@ the header alone.
     `formatUpdates` and an unknown key holding the number literals `1e2` and `1.50`, which must
     survive a rewrite byte for byte; invalid: a `formatUpdates` item with `from` not less than
     `to`;
+  * **entry rewrites**: a writer keeps `ext` unchanged when it changes the title and when it
+    moves an entry to the trash;
   * **attachment headers** with `digest` and their chunks for files of 0 bytes, 1 chunk, exactly
     16 000 bytes, 16 001 bytes and 1 048 576 bytes (aad of every chunk, `digest`). The content of
     the 1 MiB file is generated, not listed: SHA-512 in counter mode, block `i` =

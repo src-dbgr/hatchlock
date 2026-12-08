@@ -530,7 +530,7 @@ record     = version || nonce || ciphertext || tag
 | attachment header | `attachment/` entry id `/` attachment id | JSON: name, size, number of chunks, SHA-512 of the content (9.15) |
 | chunk | `chunk/` attachment id `/` n `/` chunks | up to 16 000 bytes of an attachment (9.15) |
 | keyring | `vault-keyring` | binary keys of imported tokens (9.5) |
-| state | `vault-state` | JSON: what the vault remembers besides entries and slots (the card number hint setting; from later versions, the updates of the format with the copies saved before them, and the rotation list of a re-key). Keys this version does not know are kept when it rewrites the record, with the literal text of their numbers |
+| state | `vault-state` | JSON: what the vault remembers besides entries and slots (the card number hint setting, reserved keys this version only checks and keeps; later the rotation list of a re-key). Keys this version does not know are kept when it rewrites the record, with the literal text of their numbers |
 | manifest | `vault-manifest` | 9.7 |
 
 * **Unique keys:** every record has its own encryption and MAC key, so no
