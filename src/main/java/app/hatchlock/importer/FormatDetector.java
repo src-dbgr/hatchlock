@@ -12,6 +12,8 @@ final class FormatDetector {
     static final String ONE_PASSWORD = "1Password";
     static final String CHROMIUM = "Chrome/Edge/Brave";
     static final String FIREFOX = "Firefox";
+    static final String APPLE = "Apple Passwords/Safari";
+    static final String PROTON_PASS = "Proton Pass";
     static final String GENERIC = "Generic CSV";
 
     private static final String[] SITE_SYNONYMS = {"name", "title", "site", "account", "service"};
@@ -35,8 +37,14 @@ final class FormatDetector {
         if (isBitwarden(header)) {
             return bitwarden(header);
         }
+        if (isProtonPass(header)) {
+            return protonPass(header);
+        }
         if (isFirefox(header)) {
             return firefox(header);
+        }
+        if (isApple(header)) {
+            return apple(header);
         }
         if (isOnePassword(header)) {
             return onePassword(header);
@@ -64,6 +72,43 @@ final class FormatDetector {
         return new ColumnMapping(BITWARDEN, h.indexOf("name"), h.indexOf("login_uri"), h.indexOf("login_username"),
                 h.indexOf("login_password"), h.indexOf("notes"), h.indexOf("login_totp"), h.indexOf("type"), -1, true,
                 h.indexOf("fields"));
+    }
+
+    /**
+     * Proton Pass: {@code type,name,url,autofillUrls,email,username,password,note,totp,createTime,
+     * modifyTime,vault}; exports before mid-2026 lack {@code autofillUrls}, older ones {@code email}
+     * (their {@code username} holds the email) and the oldest {@code vault}. One row per item; only
+     * {@code login} rows are passwords (others are notes, aliases, cards, identities, SSH keys,
+     * Wi-Fi). The site is the item name; {@code url} lists URLs separated by {@code ", "}: the
+     * first becomes the URL, the others are appended to the notes ({@code autofillUrls} repeats
+     * them with their autofill mode and is not read). A login with both a username and an email
+     * gets the username, and the email in the notes. The one-time code, the times and the vault
+     * name are not imported.
+     */
+    private static boolean isProtonPass(HeaderColumns h) {
+        return h.containsAll("type", "name", "url", "username", "password", "note", "totp");
+    }
+
+    private static ColumnMapping protonPass(HeaderColumns h) {
+        return new ColumnMapping(PROTON_PASS, h.indexOf("name"), h.indexOf("url"), h.indexOf("username"),
+                h.indexOf("password"), h.indexOf("note"), h.indexOf("totp"), h.indexOf("type"), -1, true, -1,
+                h.indexOf("email"));
+    }
+
+    /**
+     * Apple Passwords (macOS 15, iOS 18) and Safari from version 15: exactly {@code Title,URL,
+     * Username,Password,Notes,OTPAuth}; older Safari wrote {@code Title,Url,Username,Password}.
+     * The title is Apple's display name, usually {@code host (username)}, and becomes the site
+     * as it is. The one-time code ({@code OTPAuth}) is not imported.
+     */
+    private static boolean isApple(HeaderColumns h) {
+        boolean base = h.containsAll("title", "url", "username", "password");
+        return base && (h.size() == 4 || h.size() == 6 && h.containsAll("notes", "otpauth"));
+    }
+
+    private static ColumnMapping apple(HeaderColumns h) {
+        return new ColumnMapping(APPLE, h.indexOf("title"), h.indexOf("url"), h.indexOf("username"),
+                h.indexOf("password"), h.indexOf("notes"), h.indexOf("otpauth"), -1, -1, false);
     }
 
     /**

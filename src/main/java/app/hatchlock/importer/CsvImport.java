@@ -9,8 +9,8 @@ import java.util.List;
 import java.util.Optional;
 
 /**
- * Entry point: turns a password-manager CSV export (Bitwarden, 1Password, Chrome/Edge/Brave,
- * Firefox or a generic spreadsheet, comma or semicolon separated) into {@link ImportedLogin}s
+ * Entry point: turns a password-manager CSV export (Bitwarden, 1Password, Apple Passwords/Safari,
+ * Proton Pass, Chrome/Edge/Brave, Firefox or a generic spreadsheet, comma or semicolon separated) into {@link ImportedLogin}s
  * without ever creating a {@link String} from a password, and imports them.
  * <p>
  * The whole flow, shared by the web API and the command line:

@@ -15,12 +15,19 @@ package app.hatchlock.importer;
  * @param multipleUrls whether the URL column may hold several comma-separated URLs (Bitwarden)
  * @param fields       custom fields, {@code name: value} per line (Bitwarden); only the Hatchlock
  *                     token ({@link CsvExport#TOKEN_FIELD}) is read from it
+ * @param email        an email next to the username (Proton Pass): the username if that is empty,
+ *                     otherwise added to the notes
  */
 record ColumnMapping(String format, int site, int url, int username, int password, int notes,
-                     int totp, int type, int archived, boolean multipleUrls, int fields) {
+                     int totp, int type, int archived, boolean multipleUrls, int fields, int email) {
+
+    ColumnMapping(String format, int site, int url, int username, int password, int notes,
+                  int totp, int type, int archived, boolean multipleUrls, int fields) {
+        this(format, site, url, username, password, notes, totp, type, archived, multipleUrls, fields, -1);
+    }
 
     ColumnMapping(String format, int site, int url, int username, int password, int notes,
                   int totp, int type, int archived, boolean multipleUrls) {
-        this(format, site, url, username, password, notes, totp, type, archived, multipleUrls, -1);
+        this(format, site, url, username, password, notes, totp, type, archived, multipleUrls, -1, -1);
     }
 }

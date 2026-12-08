@@ -383,7 +383,8 @@ the app asks you to type two of its groups before it saves anything.
   codes, folders (as tags), favourites, re-prompt and password history. Attachments and passkeys
   are not part of an export file (the preview names them); an "account restricted" encrypted
   export can only be opened by Bitwarden, so export again. CSV exports of Bitwarden, 1Password,
-  Chrome/Edge/Brave and Firefox are recognised too (logins only). You see a preview before
+  Apple Passwords/Safari, Proton Pass, Chrome/Edge/Brave and Firefox are recognised too (logins
+  only; one-time codes in a CSV are not taken over, the preview names them). You see a preview before
   anything is saved. Afterwards delete an unencrypted export, because it contains your passwords
   in plain text.
 - **By hand:** *New entry*, either with a new generated password (then change
@@ -800,7 +801,7 @@ src/main/java/app/hatchlock/
 ├── password/    character classes, policy with exact entropy, uniform encoding
 ├── token/       token model and versioned text format
 ├── vault/       encrypted SQLite vault: data key, records, manifest, vaults, file lock
-├── importer/    CSV import (Bitwarden, 1Password, Chrome, Firefox) and export
+├── importer/    CSV import (Bitwarden, 1Password, Apple, Proton Pass, Chrome, Firefox) and export
 ├── age/         age v1 file format (passphrase/scrypt only) for encrypted exports
 ├── web/         local HTTP server: request guard, API, static files
 ├── cli/         hatch commands and token mode
