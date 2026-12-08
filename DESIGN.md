@@ -602,9 +602,13 @@ same vaults. While a process uses a vault file, it holds an exclusive
 operating-system lock on that vault's lock file, and a second instance gets a clear
 message instead. Two writers would each keep their own manifest generation and
 overwrite each other's manifest, and the next unlock would report tampering. Lock files live
-only in a **per-user, local folder that is never synced** (`locks`, next to the `instances`
-folder described below), named after a SHA-256 of the vault file's location; the vault folder
-gets no lock or instance file of any kind. A vault folder may lie in a cloud drive or another
+only in a **per-user, local folder that is never synced**: `locks/<sha256>.lock`, next to the
+`instances` folder described below, where `<sha256>` is the hex SHA-256 of the UTF-8 string
+`<real path of the vault's folder>/<vault file name>.lock`. Nothing is created next to the vault:
+the vault folder gets no lock or instance file of any kind, and files that older versions left
+there are neither read nor deleted. The local folder is created owner-only. If it cannot be used,
+taking the lock fails closed ("Could not lock the vault: …"): the vault is not opened without
+its lock. A vault folder may lie in a cloud drive or another
 synced folder, where a sync client or a peer device could delete a held lock file (on Linux and
 macOS the holder keeps its lock on the deleted file, and the next process would lock a new file
 of the same name) or copy it to other devices. The lock files are this application's convention,
@@ -617,9 +621,12 @@ again"; docs/vault-format-7.md, section 19).
 Only the open vault is locked, so different vaults can be used at the same
 time. The operating system releases the lock when the process ends, including
 after a crash, so the lock is the truth, not the file: a lock file left
-behind is simply locked again.
+behind is simply locked again. Two spellings of one folder that `Path.toRealPath()` cannot unify
+(bind mounts, two mounts of one share) get two lock files, so the lock does not keep them apart;
+the format's write guard above still stops the second writer.
 
-The web app runs once per vault folder. It writes its port and session token into the same
+The web app runs once per vault folder; that is held by the local instance lock alone (below).
+It writes its port and session token into the same
 per-user, local folder, not into the vault folder: a token in a synced folder would be copied to
 every device and every person sharing the folder.
 
@@ -634,9 +641,8 @@ Linux). The instance files are named `<id>.instance` and `<id>.lock`, where `<id
 SHA-256 of the UTF-8 bytes of the vault folder's real path
 (`Path.toRealPath()`, links resolved). A folder that has several spellings
 that the real path does not unify (hard links, bind mounts, `subst` drives,
-a mapped drive and its UNC path) gets several names; two starts then do not
-find each other's file. The format's write guard above still keeps them from overwriting each
-other's changes. Each missing folder below the home folder
+a mapped drive and its UNC path) gets several names; the `folder=` check below catches the
+spellings that `Files.isSameFile` recognises. Each missing folder below the home folder
 (Windows: below `%LOCALAPPDATA%`) is created owner-only, with mode `700` given
 at creation rather than left to the umask (Windows: an owner-only ACL). An
 existing folder on the way that is a symbolic link or a junction is refused,
@@ -680,15 +686,17 @@ start. The instance holds `<id>.lock` for its whole life: it takes the lock, the
 file; when it stops it deletes the file and releases the lock. The lock is taken with a few
 short retries, because a starter that looks at a lock takes a free one for a moment.
 Lock files are empty and never deleted (below). A local file whose
-lock is free is stale (a crash) and ignored. If only the local file
-cannot be written, the instance keeps its lock and says that a second start will
-not find it; a second start for the folder then gets no answer and reports the
-folder in use. If the local folder cannot be created or locked at all, web mode does not
-start.
+lock is free is stale (a crash) and ignored. After writing its own file, the instance also scans
+the instances folder: if another live instance serves the same folder under another id, it
+deletes its own file, releases its lock and reports that Hatchlock is already running for the
+folder. If the local instance folder cannot be used, the app runs without an instance file (a
+second start then cannot hand off to it); a folder that is not private still stops web mode
+(above).
 
 A second start looks for a live instance in the local folder (the user's own, never synced):
-the file of its own name if its lock is held, or else the live file whose `folder=` line names
-the same folder (the same real path, or else `Files.isSameFile`: another spelling of it; the
+the file of its folder's id if its lock is held, or else, scanning the folder, a live instance
+whose `folder=` line names the same folder (an instance whose folder cannot be told is treated
+as possibly this folder's; the same real path, or else `Files.isSameFile`: another spelling of it; the
 path is compared first, since file ids are not stable on every network or FAT
 volume and asking a share can block). A starter trusts the
 file only if it is a regular file, opened
