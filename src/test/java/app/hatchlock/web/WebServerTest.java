@@ -668,7 +668,7 @@ class WebServerTest {
         assertEquals(2, p.get("count").asInt());
         assertEquals(1, p.get("duplicates").asInt(), "same site and username, case-insensitive");
         assertEquals(1, p.get("skipped").asInt());
-        assertTrue(p.get("warnings").size() >= 2, p.get("warnings").toString());
+        assertEquals(1, p.get("warnings").size(), p.get("warnings").toString()); // the note; the one-time code is taken over
         assertEquals("github", p.get("items").get(0).get("site").asText());
         assertEquals("ALICE", p.get("items").get(0).get("username").asText());
         assertEquals("https://github.com", p.get("items").get(0).get("url").asText());
