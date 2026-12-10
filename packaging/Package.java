@@ -63,11 +63,11 @@ public class Package {
 
     /**
      * The runtime modules. jdeps --print-module-deps on the shaded jar reports
-     * java.base, java.management, java.sql and jdk.httpserver (java.sql pulls in java.logging
-     * and java.xml). jdk.charsets adds the console code pages of Windows (e.g. IBM850) and other
+     * java.base, java.management, java.net.http, java.sql, jdk.httpserver and jdk.net (the peer
+     * check of the browser bridge socket; java.sql pulls in java.logging and java.xml). jdk.charsets adds the console code pages of Windows (e.g. IBM850) and other
      * legacy encodings for System.out. Checked against jdeps on every build.
      */
-    static final List<String> MODULES = List.of("java.base", "java.management", "java.net.http", "java.sql", "jdk.httpserver", "jdk.charsets");
+    static final List<String> MODULES = List.of("java.base", "java.management", "java.net.http", "java.sql", "jdk.httpserver", "jdk.net", "jdk.charsets");
 
     enum Os { MAC, WINDOWS, LINUX }
 

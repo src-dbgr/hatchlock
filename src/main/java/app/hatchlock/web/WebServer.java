@@ -365,7 +365,10 @@ public final class WebServer implements AutoCloseable {
         try {
             api.handle(exchange);
         } finally {
-            bridge.sweep(); // a lock or a vault switch of this request ends the browser sessions at once
+            // A lock or a vault switch of this request ends the browser sessions at once, on the maintenance
+            // thread: the bridge may wait up to 2 s for a pairing file held by another instance, and this
+            // request must not wait with it.
+            scheduler.execute(() -> runMaintenance(bridge::sweep));
         }
     }
 
