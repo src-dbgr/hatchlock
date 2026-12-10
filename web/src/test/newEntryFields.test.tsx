@@ -111,6 +111,23 @@ describe("fields, tags, favourite and expiry in the New entry dialog", () => {
     expect(details.tags).toEqual(["bank", "work"]);
   });
 
+  it("creates a login with several websites, the main one first", async () => {
+    const mock = installMock();
+    const { user, dialog } = await openNewEntry();
+    await user.type(within(dialog).getByLabelText("Site"), "shop.example");
+    await user.type(within(dialog).getByLabelText("Main website"), "https://shop.example/login");
+    await user.click(within(dialog).getByRole("button", { name: /Add website/ }));
+    await user.type(within(dialog).getByLabelText("Website 2"), "https://checkout.shop.example");
+    await user.click(within(dialog).getByRole("button", { name: /Add website/ }));
+    await user.click(within(dialog).getByRole("button", { name: "Create entry" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    const calls = mock.callsTo("POST", "/api/entries/login");
+    expect(calls).toHaveLength(1);
+    const [json] = parseSecretFrame(calls[0]!.body, 2).map(text);
+    expect(JSON.parse(json!).urls).toEqual(["https://shop.example/login", "https://checkout.shop.example"]); // the empty row is left out
+  });
+
   it("sends a saved password and the field values in their order", async () => {
     const mock = installMock();
     const { user, dialog } = await openNewEntry();

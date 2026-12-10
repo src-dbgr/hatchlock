@@ -3,7 +3,7 @@ import { api, ApiError, isReadOnlyRefusal, needsMasterForImport, UNLOCK_FAILURE_
 import type { Entry, EntryFields, ImportEntry, KindName, NewLogin, Policy } from "../api/types";
 import { useApp } from "../context";
 import { entryFromDetails, kindLabel, KINDS, parseDateInput, parseTags } from "../lib/entryModel";
-import { dateProblem, ExpiresInput, FavoriteCheckbox, NewKindEntryForm, RepromptCheckbox, TagsInput } from "./KindEntryForms";
+import { cleanUrls, dateProblem, ExpiresInput, FavoriteCheckbox, NewKindEntryForm, RepromptCheckbox, TagsInput, WebsitesInput } from "./KindEntryForms";
 import { NewFieldsInput, useNewFields } from "./NewFieldsInput";
 import { duplicateKey, entryFieldsProblem, FIELD_LIMITS, findDuplicate, MAX_STORED_PASSWORD, storedPasswordProblem, trimmedFields } from "../lib/entryFields";
 import { safeHttpUrl } from "../lib/format";
@@ -73,7 +73,21 @@ export function SubmitProblem({ error, refused, copies }: { error: string | null
   return <FormError message={error} />;
 }
 
-function EntryFieldInputs({ value, onChange, siteInvalid }: { value: EntryFields; onChange: (f: EntryFields) => void; siteInvalid: boolean }) {
+/**
+ * Site, URL, username and notes. With {@code websites} (a new login in a vault with kinds) the single URL
+ * field becomes the list of websites, as in the edit dialog: the first is the main one.
+ */
+function EntryFieldInputs({
+  value,
+  onChange,
+  siteInvalid,
+  websites,
+}: {
+  value: EntryFields;
+  onChange: (f: EntryFields) => void;
+  siteInvalid: boolean;
+  websites?: { urls: string[]; onChange: (urls: string[]) => void; disabled: boolean } | undefined;
+}) {
   const set = (key: keyof EntryFields) => (v: string) => onChange({ ...value, [key]: v });
   const urlHint =
     value.url.trim() !== "" && safeHttpUrl(value.url) === null
@@ -82,7 +96,11 @@ function EntryFieldInputs({ value, onChange, siteInvalid }: { value: EntryFields
   return (
     <>
       <TextField label="Site" value={value.site} onChange={set("site")} maxLength={FIELD_LIMITS.site} required autoFocus invalid={siteInvalid} placeholder="github.com" />
-      <TextField label="URL" value={value.url} onChange={set("url")} maxLength={FIELD_LIMITS.url} inputMode="url" placeholder="https://github.com/login" hint={urlHint} />
+      {websites ? (
+        <WebsitesInput value={websites.urls} onChange={websites.onChange} disabled={websites.disabled} />
+      ) : (
+        <TextField label="URL" value={value.url} onChange={set("url")} maxLength={FIELD_LIMITS.url} inputMode="url" placeholder="https://github.com/login" hint={urlHint} />
+      )}
       <TextField label="Username" value={value.username} onChange={set("username")} maxLength={FIELD_LIMITS.username} />
       <TextField label="Notes" value={value.notes} onChange={set("notes")} maxLength={FIELD_LIMITS.notes} multiline counter />
     </>
@@ -266,7 +284,11 @@ function LoginForm({
   onSaved: (e: Entry) => void;
   onState: (s: FormState) => void;
 }) {
-  const [fields, setFields] = useState<EntryFields>(EMPTY_FIELDS);
+  const [fieldsState, setFields] = useState<EntryFields>(EMPTY_FIELDS);
+  const [urls, setUrls] = useState<string[]>([]);
+  // With kinds the websites list holds the URLs; the main website stands in for the URL field
+  // (duplicate check, validation, read-only copies).
+  const fields: EntryFields = kinds ? { ...fieldsState, url: cleanUrls(urls)[0] ?? "" } : fieldsState;
   const [tags, setTags] = useState("");
   const [expires, setExpires] = useState("");
   const [favorite, setFavorite] = useState(false);
@@ -286,7 +308,7 @@ function LoginForm({
     return {
       title: f.site,
       username: f.username,
-      urls: f.url === "" ? [] : [f.url],
+      urls: cleanUrls(urls),
       notes: f.notes,
       tags: parseTags(tags).tags,
       favorite,
@@ -322,6 +344,7 @@ function LoginForm({
   }, [warnedKey]);
   const dirty =
     !sameFields(fields, EMPTY_FIELDS) ||
+    cleanUrls(urls).length > 0 ||
     !samePolicy(policy, DEFAULT_POLICY) ||
     source !== "generate" ||
     secret.filled ||
@@ -368,7 +391,12 @@ function LoginForm({
 
   return (
       <form onSubmit={onSubmit} noValidate className="form">
-        <EntryFieldInputs value={fields} onChange={setFields} siteInvalid={touched && siteMissing} />
+        <EntryFieldInputs
+          value={fields}
+          onChange={setFields}
+          siteInvalid={touched && siteMissing}
+          websites={kinds ? { urls, onChange: setUrls, disabled: busy } : undefined}
+        />
         <fieldset className="choice" disabled={busy}>
           <legend>Password</legend>
           <label className="choice-option">
