@@ -1713,12 +1713,16 @@ file of 9.4 is published, i.e. while the instance holds `<id>.lock`: only then i
 that name deleted (left by a crash) and bound again. The socket file is made `600` (Windows: it
 inherits the protected DACL of `instances`); where the JDK reports the peer of a connection
 (`SO_PEERCRED`, Linux and macOS), a peer of another user is dropped. Once a minute the endpoint
-checks that its socket path is still its own socket (same file key) and binds it again if a
-cleaner of temporary files removed it. `<id>.bridge` beside `<id>.instance` (`proto=1`,
+checks that its socket path is still its own socket (same file key) and, if a cleaner of temporary
+files removed it (or the fallback folder with it), places it again by the same rules, binds it and
+reports the bridge as available again; a failed attempt reports it as stopped until the next check
+succeeds. `<id>.bridge` beside `<id>.instance` (`proto=1`,
 `socket=<base64url of the path>`), owner-only and written atomically, tells the relay where to
 connect without the instance file and its session token; it is deleted at stop like the instance
-file, and the socket file with it. At most 4 connections; frames of a 4-byte length and up to
-64 KiB, read and written through direct buffers of the endpoint that are wiped after every message.
+file, and the socket file with it. At most 4 connections; a connection without a session or a
+pending pairing that sent nothing for 30 seconds is closed, so idle connections cannot hold every
+slot; `status` and `hello` are limited to 10 a second. Frames have a 4-byte length and up to 64 KiB
+and are read and written through direct buffers of the endpoint that are wiped after every message.
 The relay's first frame names the canonical caller `O`; the endpoint checks its syntax and hands
 everything else to `bridge/BridgeService`, which decides.
 
@@ -1729,8 +1733,18 @@ file), `browser`, `caller`, the cleaned `label` (base64url), `created`, `lastUse
 once a day) and `key` (`K_p`, 32 bytes of the DRBG, base64url). `K_p` is decoded from the file's
 bytes into an owned array and encoded into the file's bytes; it is never a `String`, and every
 buffer that held it is wiped (`PrivateFiles.readOwned` wipes its read buffer). A file that is not
-trustworthy (9.4) or malformed is no pairing. `<id>.day` counts the secrets released to the pairing
-on one calendar day; a count that cannot be read allows nothing more that day. Nothing of a pairing
+trustworthy (9.4) or malformed is no pairing. Every file is written to a temporary file that is
+synced to the disk (`force`) before the atomic move, so a crash leaves the old or the new content.
+`<id>.day` counts the secrets released to the pairing on one calendar day as exactly
+`date=YYYY-MM-DD` and `count=N` lines: only a missing file or a well-formed count of another day
+means 0; anything else (empty, a line missing, a date that does not parse, garbage) counts as over
+the cap, so nothing more is released that day without a click in the app. The count is read,
+increased and written under the pairing's lock (`<id>.lock` in the same folder, an operating-system
+lock through `VaultLock` that every instance honours), so two instances never lose an update; if
+the write fails, the instance treats the pairing as over its cap until the day ends. Removing a
+pairing and the daily `lastUsed` write take the same lock, and `lastUsed` is written only if the
+file still exists with the same key, so a write can never bring back a pairing that another
+instance removed. Nothing of a pairing
 is written into a vault, so read-only vaults work and a vault switch keeps every pairing; every
 instance of the user reads the same folder.
 
@@ -1753,10 +1767,15 @@ the transcript proves to the extension that this program holds the pairing. Know
 in docs/API.md fix the construction. Messages are AES-256-GCM on Bouncy Castle's engine (never JCE
 `Cipher`, which copies keys) with `KeyParameter`, keyed once per session and re-initialised with a
 null key per message, the nonce `dir || s`, and strict sequence numbers per direction: any failure
-ends the session. At its end the key is wiped through `KeyParameter.getKey()` and the engine is
-keyed once more with zeros, which clears the AES key schedule (Bouncy Castle 1.87 clears the old
-schedule on every init) and overwrites the GHASH tables. A session belongs to its connection and to
-the unlock it began in (`VaultService.unlockSerial`): every lock or vault switch ends it.
+ends the session. At its end the key is wiped through `KeyParameter.getKey()`, the GHASH key `H`
+is wiped in the cipher and in its multiplier together with the multiplier's table (Bouncy Castle has
+no API for it: private fields reached by reflection, checked by `SessionKeysTest`, which fails if
+they change), and the engine is keyed once more with zeros, which clears the AES key schedule
+(Bouncy Castle 1.87 clears the old schedule on every init). A session belongs to its connection and
+to the unlock it began in (`VaultService.unlockSerial`). Every lock or vault switch ends it at once:
+the app checks the unlock after each of its own requests and once a second (`BridgeService.sweep`)
+and ends and wipes the sessions of an earlier unlock; the extension learns it with its next request
+(`LOCKED` or `OTHER_VAULT`).
 
 **Requests.** Before every request: the auto-lock and lock-on-wake checks of section 10 (a bridge
 request after the idle time finds the vault locked), the memory budget of section 10 and
@@ -1765,7 +1784,8 @@ unlocked and in the same unlock, and the pairing's file still holds the session'
 time), so *Remove* in any instance ends the sessions of all instances at their next request.
 `candidates` matches the origin with the host index of 9.17 and answers title, username, matched
 host, kind, re-prompt flag and whether there is a one-time code, with a random `ref` per session
-and origin; `secret` recomputes the match for the origin in the request and answers only if the
+and origin, as many candidates (best first) as fit one frame once sealed (`truncated` says that
+some were left out; no answer is ever larger than a frame); `secret` recomputes the match for the origin in the request and answers only if the
 same entry matches the same way. A password comes from `VaultService.bridgePassword` as `char[]`, a
 code from `bridgeCode` as digits (`Totp.digits`, never a `String`), and both go into a secret
 frame in an owned array that is sealed and wiped. `copyTotp` hands the digits to the system
@@ -1799,8 +1819,9 @@ socket buffers are not counted; the endpoint's direct buffers are allocated once
 
 **What remains.** The pairing code is a `String` (it is shown in the web UI, which receives it in
 JSON). Usernames, titles and hosts are `String`s as everywhere in the app. The session's `K_p` copy
-and `K_enc` live in owned arrays until the session ends; the GHASH key of a session (`H`) is left
-in an array of the cipher that the next init replaces rather than wipes. The relay, the extension's
+and `K_enc` live in owned arrays until the session ends (at the latest a second after a lock). The
+GHASH wipe depends on Bouncy Castle's private fields; a change there fails a test rather than
+leaving `H` silently. The relay, the extension's
 storage and the browser's memory are outside this process (concept 8, 12).
 
 ## 10. Local web app

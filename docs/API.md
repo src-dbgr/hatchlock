@@ -1147,7 +1147,8 @@ the HTTP API accepts no bridge credential.
   The relay reads this file and never the instance file. The instance handle `I` is the first 16
   characters of `<id>`.
 * **Frames:** every message in both directions is a 4-byte big-endian length and that many bytes,
-  at most 65 536. A longer frame is answered with `TOO_LARGE` and the connection is closed.
+  at most 65 536. A longer frame is answered with `TOO_LARGE` and the connection is closed. A
+  connection without a session or a pending pairing that sends nothing for 30 seconds is closed.
 * **First frame** of a connection, from the relay:
   `{"type":"connect","proto":1,"caller":"<O>"}`, where `O` is the canonical caller,
   `chromium:<32 letters a-p>` or `gecko:<add-on id>` (an e-mail-like id or a GUID in braces),
@@ -1159,7 +1160,7 @@ the HTTP API accepts no bridge credential.
 
 | Request | Answer |
 |---|---|
-| `{"type":"status"}` | `{"type":"status","instance":"<I>","state":"LOCKED" \| "UNLOCKED"}`, nothing else (no vault name, no count) |
+| `{"type":"status"}` | `{"type":"status","instance":"<I>","state":"LOCKED" \| "UNLOCKED"}`, nothing else (no vault name, no count). `status` and `hello` together: at most 10 a second, else `RATE_LIMITED` |
 | `{"type":"open"}` | `{"type":"ok"}`; the app opens its address in the default browser. One per 10 s, else `RATE_LIMITED` |
 | `{"type":"pair.begin","browser":"Chrome","label":"…"}` | `{"type":"pair.pending","expires":"<ISO-8601>","attempts":3}`. Needs an unlocked vault. `browser` is one of Chrome, Edge, Brave, Chromium, Opera, Vivaldi, Firefox; the label is cleaned. One pending pairing at a time (`PAIRING_BUSY`), bound to this connection; it expires after 2 minutes and ends with the connection or a lock. One `pair.begin` per 30 s (`RATE_LIMITED`). The 6-digit code is shown only in the app |
 | `{"type":"pair.confirm","code":"482913"}` | `{"type":"paired","pairingId":"<32 hex>","key":"<base64 K_p, 32 bytes>"}`, once. Only on the connection that began the pairing (`NO_PENDING_PAIRING` elsewhere). A wrong code: `{"type":"error","error":"WRONG_CODE","attemptsLeft":2}`; the third ends the pairing (`PAIRING_FAILED`) |
@@ -1201,7 +1202,7 @@ Plaintext of the extension's requests (JSON):
 
 | Request | Answer (sealed) |
 |---|---|
-| `{"type":"candidates","scheme":"https","host":"example.com","port":443}` | `{"type":"candidates","vault":"<name>","candidates":[{"ref","title","username","matchedHost","match":"exact" \| "site","reprompt","hasTotp"}]}`, at most 50 (DESIGN.md 9.17). `ref` is a random handle for this session and this origin (the refs of the last 4 origins are kept) |
+| `{"type":"candidates","scheme":"https","host":"example.com","port":443}` | `{"type":"candidates","vault":"<name>","candidates":[{"ref","title","username","matchedHost","match":"exact" \| "site","reprompt","hasTotp"}]}`, at most 50 (DESIGN.md 9.17), best first, and only as many as fit one frame once sealed: then `"truncated": true`. `ref` is a random handle for this session and this origin (the refs of the last 4 origins are kept) |
 | `{"type":"secret","ref":"…","scheme":"https","host":"example.com","port":443,"what":"password" \| "username" \| "totp"}` | a **secret frame** (below). Answered only if the app finds the same match again for this origin |
 | `{"type":"copyTotp","ref":"…","scheme":"https","host":"example.com","port":443}` | `{"type":"ok"}`; the app copies the code to the system clipboard as `hatch totp --copy` does (cleared after 20 s if it still holds it). The code never enters the browser |
 | `{"type":"unpair"}` | `{"type":"ok"}`; the pairing's file is deleted and the session ends |
@@ -1226,14 +1227,16 @@ API and the memory checks (`MEMORY_LOW`).
 |---|---|---|
 | secrets (`password`, `totp`, `copyTotp`; `username` is free) | 1 per second | `RATE_LIMITED` |
 | secrets per unlock (all pairings together) | 20 | `CONFIRM_IN_APP`; *Allow once* in the app for each further secret |
-| secrets per pairing and calendar day (all instances, file `pairings/<id>.day`) | 60 | `CONFIRM_IN_APP`, whatever the unlock budget says |
+| secrets per pairing and calendar day (all instances, file `pairings/<id>.day`, updated under a lock; a count that does not parse, or that could not be written, counts as reached) | 60 | `CONFIRM_IN_APP`, whatever the unlock budget says |
 | lookups (`candidates`) | 10 per minute | `RATE_LIMITED` |
 | lookups per unlock | 200 | `CONFIRM_IN_APP`; *Allow 200 more lookups* |
 | an entry with the re-prompt flag (`password`, `totp`, `copyTotp`) | a grant after a re-entry in the app | `REPROMPT` |
 
 `status` and `candidates` never count as activity for the auto-lock; a released secret counts
-only while it is within the per-unlock budget. Every lock ends every session and starts the
-per-unlock budgets, grants and confirmations again.
+only while it is within the per-unlock budget. Every lock ends every session at once (within a
+second; its keys are wiped) and starts the per-unlock budgets, grants and confirmations again; the
+next sealed message of the extension gets `LOCKED` (or `OTHER_VAULT` after a switch), the one after
+it `NO_SESSION`.
 
 ### Errors
 
