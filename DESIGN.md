@@ -331,6 +331,7 @@ garbage collector.** What remains is listed at the end of this section.
 | export: wrap key, file key, payload key, CSV | `byte[]`, Bouncy Castle `KeyParameter` (its own array, wiped through `getKey()`) | after the file is written / read |
 | complete export (JSON), JSON import: passwords, hidden values, one-time code keys (9.10) | the export in a wiping `byte[]` buffer; the import's string values as owned `char[]` of the parsed tree, then of the import items | after the file is written / after the import |
 | password-protected Bitwarden export: key, enc and MAC keys, plaintext (9.10) | `byte[]`, `KeyParameter` (wiped through `getKey()`), the AES key schedule overwritten by a second init | right after decryption |
+| browser bridge (9.18): pairing key `K_p`, session keys, a password or code sent to a browser | `K_p` as bytes from and into its owner-only file, never a `String`; `K_enc` in a Bouncy Castle `KeyParameter`; the answer in an owned `byte[]` (secret frame), sealed | read buffers at once; `K_p` copy and `K_enc` when the session ends; the answer after sealing, the sealed bytes after sending |
 
 ### 7.2 Measures
 
@@ -1651,8 +1652,8 @@ is asked for and never stored:
 
 ### 9.17 Logins by origin
 
-The browser extension of the concept docs/concepts/browser-extension.md (section 6) will ask the app
-for the logins of a page's origin. The matcher in `vault/` is built; no socket or API uses it yet.
+The browser extension of the concept docs/concepts/browser-extension.md (section 6) asks the app
+for the logins of a page's origin through the bridge of 9.18, which uses this matcher in `vault/`.
 
 * **Parsing.** The page's origin (`Origin`: `http` or `https`, host, port) and each stored website
   are parsed as the WHATWG URL Standard parses `http`/`https` URLs (`WebUrl`, `HostNames`): the
@@ -1690,6 +1691,117 @@ for the logins of a page's origin. The matcher in `vault/` is built; no socket o
   result: 88 to 192 bytes for zero or one candidate, about 2.2 KiB for 50, about 0.7 KiB when ICU
   converts the page's host, the same for a vault of 20 and of 40 000 websites
   (`HostIndexMemoryTest` fixes 4 KiB, and 8 KiB with ICU, per lookup).
+
+### 9.18 The browser bridge
+
+The app's side of the browser extension of docs/concepts/browser-extension.md (sections 3 to 5,
+8): a socket, pairings, sessions and the requests a paired extension may make. The relay
+`hatchlock-bridge` that the browser starts, the registration of the native messaging host and the
+detached start of the app from the relay are not part of this version; the socket protocol is made
+for a relay that only forwards bytes. docs/API.md ("Browser bridge", "Browsers") is the protocol.
+
+**Socket** (`web/BridgeEndpoint`). A Unix domain socket `b<first 16 hex characters of the instance
+id>.s` in the `instances` folder of 9.4 (19 bytes of name). If the path does not fit `sun_path`
+(104 bytes with the terminating zero on macOS, 108 elsewhere), a private folder `hatchlock` in the
+user's runtime folder: `XDG_RUNTIME_DIR` on Linux, the per-user temporary folder on macOS
+(`java.io.tmpdir`, which the JDK takes from `confstr(_CS_DARWIN_USER_TEMP_DIR)`),
+`%LOCALAPPDATA%\Temp` on Windows; never `/tmp`, `/var/tmp` or `/private/tmp`. That folder must
+pass the rules of 9.4 (owner the user or root, writable by nobody else, no link), and `hatchlock`
+is created owner-only and made so at every start. If nothing fits or is private, the app runs
+without the bridge and the Browsers dialog says why. The endpoint starts only after the instance
+file of 9.4 is published, i.e. while the instance holds `<id>.lock`: only then is a socket file of
+that name deleted (left by a crash) and bound again. The socket file is made `600` (Windows: it
+inherits the protected DACL of `instances`); where the JDK reports the peer of a connection
+(`SO_PEERCRED`, Linux and macOS), a peer of another user is dropped. Once a minute the endpoint
+checks that its socket path is still its own socket (same file key) and binds it again if a
+cleaner of temporary files removed it. `<id>.bridge` beside `<id>.instance` (`proto=1`,
+`socket=<base64url of the path>`), owner-only and written atomically, tells the relay where to
+connect without the instance file and its session token; it is deleted at stop like the instance
+file, and the socket file with it. At most 4 connections; frames of a 4-byte length and up to
+64 KiB, read and written through direct buffers of the endpoint that are wiped after every message.
+The relay's first frame names the canonical caller `O`; the endpoint checks its syntax and hands
+everything else to `bridge/BridgeService`, which decides.
+
+**Pairings** (`bridge/PairingStore`, `web/PairingFolder`). One file per pairing in
+`pairings/` beside `instances` and `locks`, created and checked by the rules of 9.4 and written
+owner-only and atomically: `proto`, `id` (32 hex characters, so an id can never name another
+file), `browser`, `caller`, the cleaned `label` (base64url), `created`, `lastUsed` (written at most
+once a day) and `key` (`K_p`, 32 bytes of the DRBG, base64url). `K_p` is decoded from the file's
+bytes into an owned array and encoded into the file's bytes; it is never a `String`, and every
+buffer that held it is wiped (`PrivateFiles.readOwned` wipes its read buffer). A file that is not
+trustworthy (9.4) or malformed is no pairing. `<id>.day` counts the secrets released to the pairing
+on one calendar day; a count that cannot be read allows nothing more that day. Nothing of a pairing
+is written into a vault, so read-only vaults work and a vault switch keeps every pairing; every
+instance of the user reads the same folder.
+
+**Pairing** (`BridgeService.pairBegin`, `pairConfirm`). Needs an unlocked vault. The browser is one
+of a fixed list; the label is cleaned (`Labels`: code points of the categories Cc, Cf, Zl, Zp,
+unpaired surrogates, unassigned and private-use code points removed, stripped, at most 40, shown as
+text). One pending pairing, bound to the connection that began it (another connection gets
+`PAIRING_BUSY`, and `NO_PENDING_PAIRING` even with the right code), with a random 6-digit code
+shown only in the app (`GET /api/state`), 2 minutes, 3 attempts compared in constant time, one
+`pair.begin` per 30 seconds; it ends with its connection and with every lock. If no tab showed it
+within 3 seconds, the app opens its own address in the browser. On success the answer carries
+`pairingId` and `K_p` once, built in an owned array.
+
+**Sessions** (`SessionKeys`, `SessionCipher`). `hello` names the pairing, the instance handle `I`
+and the extension's nonce; the app refuses another `I` (`WRONG_INSTANCE`), a pairing it cannot
+read or one of another caller (`UNPAIRED`), and a vault without browser access (`NO_ACCESS`).
+`K_h` and `K_enc` come from HKDF-SHA-256 over `K_p` with both nonces as salt and `I` and `O` in the
+info, on the wipeable `Hmac` of 7.2; the PRK and `K_h` are wiped at once, and the hello MAC over
+the transcript proves to the extension that this program holds the pairing. Known-answer vectors
+in docs/API.md fix the construction. Messages are AES-256-GCM on Bouncy Castle's engine (never JCE
+`Cipher`, which copies keys) with `KeyParameter`, keyed once per session and re-initialised with a
+null key per message, the nonce `dir || s`, and strict sequence numbers per direction: any failure
+ends the session. At its end the key is wiped through `KeyParameter.getKey()` and the engine is
+keyed once more with zeros, which clears the AES key schedule (Bouncy Castle 1.87 clears the old
+schedule on every init) and overwrites the GHASH tables. A session belongs to its connection and to
+the unlock it began in (`VaultService.unlockSerial`): every lock or vault switch ends it.
+
+**Requests.** Before every request: the auto-lock and lock-on-wake checks of section 10 (a bridge
+request after the idle time finds the vault locked), the memory budget of section 10 and
+`HeapCheck` with the per-request allocation budget below. Before every sealed request: the vault is
+unlocked and in the same unlock, and the pairing's file still holds the session's `K_p` (constant
+time), so *Remove* in any instance ends the sessions of all instances at their next request.
+`candidates` matches the origin with the host index of 9.17 and answers title, username, matched
+host, kind, re-prompt flag and whether there is a one-time code, with a random `ref` per session
+and origin; `secret` recomputes the match for the origin in the request and answers only if the
+same entry matches the same way. A password comes from `VaultService.bridgePassword` as `char[]`, a
+code from `bridgeCode` as digits (`Totp.digits`, never a `String`), and both go into a secret
+frame in an owned array that is sealed and wiped. `copyTotp` hands the digits to the system
+clipboard as `hatch totp --copy` does (`cli/BackgroundCopy`, cleared after 20 s if unchanged).
+
+**Limits** (`BridgeService`): one secret a second; 20 per unlock (all pairings), then each further
+one needs *Allow once* in the app; 60 per pairing and calendar day across unlocks and instances;
+lookups 10 a minute and 200 per unlock, then *Allow 200 more lookups*. A lookup is never activity;
+a released secret is activity only within the per-unlock budget, so an extension cannot keep the
+vault unlocked. *Allow once* is accepted by the server only a second after the request was first
+shown in a state answer, and the UI enables it only after a second with the tab focused.
+
+**Re-prompt.** The bridge ignores the app's re-prompt window (an export's re-entry does not open
+re-prompt entries to browsers): `bridgePassword` and `bridgeCode` refuse a flagged entry unless the
+bridge holds a grant. A grant comes from a re-entry in the app for one waiting request (one
+Argon2id run, `POST /api/browsers/confirmations/{id}/reprompt`): this entry, this pairing, this
+origin, 2 minutes, one fill (the password, and the code within the same minute), ended by any lock.
+
+**Visibility.** Every released secret becomes a notice in `GET /api/state` until the user marks it
+as seen, across locks, in memory until the app quits (shown only while unlocked); *Browser
+activity* keeps the last 100 in memory. No log file is written.
+
+**Per vault.** The vault setting `browserAccess` (state record, docs/vault-format-7.md section 16,
+absent = on) turns the bridge off for one vault: `NO_ACCESS` for every request and every pairing.
+
+**Memory.** Measured with the thread's allocated bytes around one request (`BridgeAllocationTest`,
+a vault of 2 060 logins): about 12 KiB for a lookup with one candidate, about 100 KiB for one with
+50, about 16 KiB for a secret. The budget is 160 KiB per request (32 KiB for a secret in the test);
+with the per-unlock limits, the 200 lookups of an unlock allocate about 20 MiB at most. The JDK's own
+socket buffers are not counted; the endpoint's direct buffers are allocated once per connection.
+
+**What remains.** The pairing code is a `String` (it is shown in the web UI, which receives it in
+JSON). Usernames, titles and hosts are `String`s as everywhere in the app. The session's `K_p` copy
+and `K_enc` live in owned arrays until the session ends; the GHASH key of a session (`H`) is left
+in an array of the cipher that the next init replaces rather than wipes. The relay, the extension's
+storage and the browser's memory are outside this process (concept 8, 12).
 
 ## 10. Local web app
 
