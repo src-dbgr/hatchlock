@@ -2020,6 +2020,25 @@
   border-radius: var(--radius-sm);
 }
 
+.browser-hosts {
+  display: grid;
+  gap: 4px;
+  margin: 0 0 10px;
+  padding: 0;
+  list-style: none;
+}
+
+.browser-hosts .mono {
+  color: var(--text-faint);
+  overflow-wrap: anywhere;
+}
+
+.browser-host-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .browser-caller {
   color: var(--text-faint);
   overflow-wrap: anywhere;

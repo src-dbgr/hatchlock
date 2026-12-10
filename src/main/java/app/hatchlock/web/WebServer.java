@@ -224,6 +224,11 @@ public final class WebServer implements AutoCloseable {
         return bridge;
     }
 
+    /** The registration of the browser connection that the Browsers dialog shows and changes. */
+    public void browserHosts(app.hatchlock.bridge.host.BrowserHosts hosts) {
+        api.browserHosts(hosts);
+    }
+
     /** How the bridge's {@code copyTotp} copies a code (the system clipboard, cleared after 20 s). */
     public void clipboard(Consumer<char[]> target) {
         this.clipboard = target;

@@ -1,0 +1,393 @@
+package app.hatchlock.bridge.host;
+
+import app.hatchlock.web.WindowsSecurity;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.function.Function;
+
+/**
+ * Registers the relay as the native messaging host of the user's browsers, on the user's request
+ * (docs/concepts/browser-extension.md 10.2): {@code hatch browser setup}, {@code remove}, {@code status} and the
+ * Browsers dialog of the web app.
+ * <ul>
+ *   <li><b>Setup</b> works only from an installed package ({@link Installation#current}) and only after the
+ *       installation check ({@link InstallationCheck}) passed. It writes the manifest of each browser whose profile
+ *       folder exists, owner-only and atomically, and on Windows sets the browser's key under
+ *       {@code HKEY_CURRENT_USER} to it; then it checks each written manifest and its folders the same way, and
+ *       takes back a registration that fails.</li>
+ *   <li><b>Remove</b> deletes every manifest of the host name and every key, wherever the browser is.</li>
+ *   <li><b>At every start</b> of the app ({@link #recheck}) every registration is checked again: one whose relay is
+ *       gone, whose installation others could now change, or whose manifest others could change, is removed, and
+ *       the app says why.</li>
+ * </ul>
+ * Nothing needs administrator rights; nothing outside the user's own folders and registry hive is written.
+ */
+public final class BrowserHosts {
+
+    /** The state of one browser. */
+    public enum State {
+        /** The browser has not run as this user, and nothing is registered for it. */
+        NOT_FOUND,
+        /** The browser is there, and the host is not registered. */
+        NOT_SET_UP,
+        /** The host is registered for this installation. */
+        SET_UP,
+        /** A registration of the host name that is not this installation's (another copy, a moved folder, old ids). */
+        OTHER
+    }
+
+    /** One browser: whether it was found, its state, its manifest and the relay a registration names. */
+    public record BrowserStatus(String browser, boolean found, State state, String manifest, String relay) {
+    }
+
+    /**
+     * What the user sees: the installation (null if this is not one), why setup is refused (null if it is
+     * possible), whether the extension ids are still placeholders, the browsers, what the last action changed and
+     * any notice of the check at start.
+     */
+    public record Report(String installation, String refusal, boolean placeholderIds, List<BrowserStatus> browsers,
+                         List<String> changes, String notice) {
+    }
+
+    /** Writes and deletes manifest files owner-only; replaced in tests. */
+    public interface ManifestFiles {
+        void write(Path manifest, byte[] content) throws IOException;
+
+        void delete(Path manifest) throws IOException;
+    }
+
+    static final int MAX_MANIFEST = 64 * 1024;
+
+    private final Installation.Os os;
+    private final List<HostManifests.Location> locations;
+    private final Optional<Installation> installation;
+    private final Function<Installation, Optional<InstallationCheck.Refusal>> installationCheck;
+    private final Function<Path, Optional<InstallationCheck.Refusal>> manifestCheck;
+    private final Registry registry;
+    private final ManifestFiles files;
+    private volatile String notice;
+
+    public BrowserHosts(Installation.Os os, Path home, Map<String, String> environment,
+                        Optional<Installation> installation,
+                        Function<Installation, Optional<InstallationCheck.Refusal>> installationCheck,
+                        Function<Path, Optional<InstallationCheck.Refusal>> manifestCheck, Registry registry,
+                        ManifestFiles files) {
+        this.os = os;
+        this.locations = HostManifests.locations(os, home, environment);
+        this.installation = installation;
+        this.installationCheck = installationCheck;
+        this.manifestCheck = manifestCheck;
+        this.registry = registry;
+        this.files = files;
+    }
+
+    /** For the current user, the installation this process runs from and this system. */
+    public static BrowserHosts forCurrentUser() {
+        Installation.Os os = Installation.Os.current();
+        Path home = Path.of(System.getProperty("user.home"));
+        InstallationCheck check;
+        try {
+            check = InstallationCheck.forCurrentUser();
+        } catch (IOException | RuntimeException e) {
+            check = null;
+        }
+        InstallationCheck checker = check;
+        Function<Installation, Optional<InstallationCheck.Refusal>> installationCheck = i -> checker == null
+                ? Optional.of(new InstallationCheck.Refusal(i.top(), "cannot be checked")) : checker.check(i);
+        Function<Path, Optional<InstallationCheck.Refusal>> manifestCheck = m -> checker == null
+                ? Optional.of(new InstallationCheck.Refusal(m, "cannot be checked")) : checker.checkManifest(m);
+        return new BrowserHosts(os, home, System.getenv(), Installation.current(), installationCheck, manifestCheck,
+                os == Installation.Os.WINDOWS ? Registry.windows() : null,
+                os == Installation.Os.WINDOWS ? new WindowsFiles() : new PosixFiles());
+    }
+
+    /** The state of every browser. */
+    public synchronized Report status() {
+        return report(installation.flatMap(installationCheck).map(this::advice).orElse(null), List.of());
+    }
+
+    /** Registers the host for every browser found; refuses as a whole if the installation fails its check. */
+    public synchronized Report setup() {
+        if (installation.isEmpty()) {
+            return report(notInstalled(), List.of());
+        }
+        Optional<InstallationCheck.Refusal> refusal = installationCheck.apply(installation.get());
+        if (refusal.isPresent()) {
+            return report(advice(refusal.get()), List.of());
+        }
+        List<String> changes = new ArrayList<>();
+        Path relay = installation.get().relay();
+        for (HostManifests.Location location : locations) {
+            if (!Files.isDirectory(location.profile())) {
+                continue;
+            }
+            String name = location.browser().label();
+            try {
+                files.write(location.manifest(), HostManifests.manifest(location.browser(), relay));
+                if (location.registryKey() != null) {
+                    registry.setDefaultValue(location.registryKey(), location.manifest().toString());
+                }
+                Optional<InstallationCheck.Refusal> written = manifestCheck.apply(location.manifest());
+                if (written.isPresent()) {
+                    unregister(location);
+                    changes.add(name + ": not set up. " + written.get().message());
+                } else {
+                    changes.add(name + ": set up (" + location.manifest() + ")");
+                }
+            } catch (IOException | RuntimeException e) {
+                try {
+                    unregister(location);
+                } catch (IOException | RuntimeException ignored) {
+                    // reported below
+                }
+                changes.add(name + ": could not be set up (" + e.getMessage() + ")");
+            }
+        }
+        if (changes.isEmpty()) {
+            changes.add("No supported browser was found for this user (Chrome, Edge, Brave, Chromium, Firefox)."
+                    + " Start the browser once, then set up again.");
+        }
+        return report(null, changes);
+    }
+
+    /** Removes every registration of the host, for every browser. */
+    public synchronized Report remove() {
+        List<String> changes = new ArrayList<>();
+        for (HostManifests.Location location : locations) {
+            try {
+                if (registered(location)) {
+                    unregister(location);
+                    changes.add(location.browser().label() + ": removed");
+                }
+            } catch (IOException | RuntimeException e) {
+                changes.add(location.browser().label() + ": could not be removed (" + e.getMessage() + ")");
+            }
+        }
+        if (changes.isEmpty()) {
+            changes.add("Nothing was registered.");
+        }
+        return report(installation.flatMap(installationCheck).map(this::advice).orElse(null), changes);
+    }
+
+    /**
+     * The check at every start of the app: removes each registration whose relay is gone or not part of an
+     * installation, whose installation others could change, or whose manifest others could change.
+     *
+     * @return what was removed and why; empty if nothing was
+     */
+    public synchronized Optional<String> recheck() {
+        List<String> removed = new ArrayList<>();
+        for (HostManifests.Location location : locations) {
+            try {
+                Optional<byte[]> content = registeredContent(location);
+                if (content.isEmpty()) {
+                    continue;
+                }
+                Optional<String> why = whyNotTrusted(location, content.get());
+                if (why.isPresent()) {
+                    unregister(location);
+                    removed.add(location.browser().label() + ": " + why.get());
+                }
+            } catch (IOException | RuntimeException e) {
+                removed.add(location.browser().label() + ": could not be checked or removed (" + e.getMessage() + ")");
+            }
+        }
+        if (removed.isEmpty()) {
+            notice = null;
+            return Optional.empty();
+        }
+        notice = "Hatchlock removed its browser registration: " + String.join("; ", removed)
+                + ". Move Hatchlock to a private location and set up browsers again.";
+        return Optional.of(notice);
+    }
+
+    private Optional<String> whyNotTrusted(HostManifests.Location location, byte[] content) {
+        Optional<Path> relay = HostManifests.relayOf(content);
+        if (relay.isEmpty()) {
+            return Optional.of("its manifest cannot be read");
+        }
+        Optional<Installation> named = Installation.ofLauncher(os, relay.get())
+                .filter(i -> i.relay().equals(relay.get()));
+        if (named.isEmpty()) {
+            return Optional.of(relay.get() + " is not the relay of a Hatchlock installation");
+        }
+        Optional<InstallationCheck.Refusal> refusal = installationCheck.apply(named.get());
+        if (refusal.isPresent()) {
+            return Optional.of(refusal.get().message());
+        }
+        return manifestCheck.apply(manifestPath(location)).map(InstallationCheck.Refusal::message);
+    }
+
+    private Report report(String refusal, List<String> changes) {
+        List<BrowserStatus> browsers = new ArrayList<>();
+        Path relay = installation.map(Installation::relay).orElse(null);
+        for (HostManifests.Location location : locations) {
+            boolean found = Files.isDirectory(location.profile());
+            Optional<byte[]> content;
+            try {
+                content = registeredContent(location);
+            } catch (IOException | RuntimeException e) {
+                content = Optional.empty();
+            }
+            State state;
+            String named = null;
+            if (content.isPresent()) {
+                named = HostManifests.relayOf(content.get()).map(Path::toString).orElse(null);
+                state = relay != null && HostManifests.isCurrent(content.get(), location.browser(), relay)
+                        ? State.SET_UP : State.OTHER;
+            } else {
+                state = found ? State.NOT_SET_UP : State.NOT_FOUND;
+            }
+            browsers.add(new BrowserStatus(location.browser().label(), found, state,
+                    manifestPath(location).toString(), named));
+        }
+        return new Report(installation.map(i -> i.top().toString()).orElse(null),
+                installation.isEmpty() ? notInstalled() : refusal, ExtensionIds.PLACEHOLDERS, List.copyOf(browsers),
+                List.copyOf(changes), notice);
+    }
+
+    private String notInstalled() {
+        return "Browsers can be set up only from an installed Hatchlock (the .dmg, .msi, .zip, .deb or .tar.gz"
+                + " package), not from the jar or a development build.";
+    }
+
+    /** The refusal with what to do about it. */
+    private String advice(InstallationCheck.Refusal refusal) {
+        String what = switch (os) {
+            case MAC -> "Move Hatchlock to Applications first, then set up again.";
+            case WINDOWS -> "Move Hatchlock to %LOCALAPPDATA%\\Programs\\Hatchlock (or install it with the .msi),"
+                    + " then set up again.";
+            case LINUX -> "Install the .deb, or unpack the .tar.gz into ~/.local/opt/hatchlock, then set up again.";
+        };
+        return refusal.message() + " " + what;
+    }
+
+    /** The manifest a registration names: the key's value on Windows, the fixed file elsewhere. */
+    private Path manifestPath(HostManifests.Location location) {
+        if (location.registryKey() == null) {
+            return location.manifest();
+        }
+        try {
+            Optional<String> value = registry.defaultValue(location.registryKey());
+            if (value.isPresent() && Path.of(value.get()).isAbsolute()) {
+                return Path.of(value.get());
+            }
+        } catch (IOException | RuntimeException e) {
+            // the fixed file
+        }
+        return location.manifest();
+    }
+
+    private boolean registered(HostManifests.Location location) throws IOException {
+        if (location.registryKey() != null && registry.defaultValue(location.registryKey()).isPresent()) {
+            return true;
+        }
+        return Files.exists(location.manifest(), LinkOption.NOFOLLOW_LINKS);
+    }
+
+    /** The content of the manifest a browser would read; empty if there is no registration. */
+    private Optional<byte[]> registeredContent(HostManifests.Location location) throws IOException {
+        if (location.registryKey() != null && registry.defaultValue(location.registryKey()).isEmpty()) {
+            return Optional.empty();
+        }
+        Path manifest = manifestPath(location);
+        if (!Files.exists(manifest, LinkOption.NOFOLLOW_LINKS)) {
+            return location.registryKey() != null ? Optional.of(new byte[0]) : Optional.empty();
+        }
+        BasicFileAttributes attributes = Files.readAttributes(manifest, BasicFileAttributes.class,
+                LinkOption.NOFOLLOW_LINKS);
+        if (!attributes.isRegularFile() || attributes.size() > MAX_MANIFEST) {
+            return Optional.of(new byte[0]); // a registration that is not ours: removed by recheck, shown as OTHER
+        }
+        return Optional.of(Files.readAllBytes(manifest));
+    }
+
+    private void unregister(HostManifests.Location location) throws IOException {
+        if (location.registryKey() != null) {
+            Path named = manifestPath(location);
+            registry.delete(location.registryKey());
+            if (named.equals(location.manifest())) {
+                files.delete(named);
+            }
+        }
+        files.delete(location.manifest());
+    }
+
+    // ---- writing manifests ----
+
+    /** Linux and macOS: missing folders 700, the manifest 600, written to a temporary file and moved. */
+    public static final class PosixFiles implements ManifestFiles {
+        @Override
+        public void write(Path manifest, byte[] content) throws IOException {
+            Path folder = manifest.getParent();
+            createFolders(folder);
+            Path temporary = folder.resolve("." + manifest.getFileName() + "-" + UUID.randomUUID() + ".tmp");
+            try {
+                Files.createFile(temporary, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
+                Files.setPosixFilePermissions(temporary, PosixFilePermissions.fromString("rw-------"));
+                Files.write(temporary, content, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING);
+                Files.move(temporary, manifest, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } finally {
+                Files.deleteIfExists(temporary);
+            }
+        }
+
+        private static void createFolders(Path folder) throws IOException {
+            if (Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) {
+                return;
+            }
+            Path parent = folder.getParent();
+            if (parent != null) {
+                createFolders(parent);
+            }
+            Files.createDirectory(folder, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+            Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString("rwx------"));
+        }
+
+        @Override
+        public void delete(Path manifest) throws IOException {
+            Files.deleteIfExists(manifest); // a link is deleted, never followed
+        }
+    }
+
+    /**
+     * Windows: the folder {@code %LOCALAPPDATA%\Hatchlock\NativeMessagingHosts} gets a protected DACL for the user
+     * only, which its files inherit; each manifest gets one of its own as well.
+     */
+    public static final class WindowsFiles implements ManifestFiles {
+        @Override
+        public void write(Path manifest, byte[] content) throws IOException {
+            Path folder = manifest.getParent();
+            byte[] user = WindowsSecurity.currentUser();
+            if (!Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) {
+                Files.createDirectories(folder);
+            }
+            WindowsSecurity.setPrivate(folder, true, List.of(user));
+            Path temporary = folder.resolve(manifest.getFileName() + "-" + UUID.randomUUID() + ".tmp");
+            try {
+                Files.write(temporary, content, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+                WindowsSecurity.setPrivate(temporary, false, List.of(user));
+                Files.move(temporary, manifest, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } finally {
+                Files.deleteIfExists(temporary);
+            }
+        }
+
+        @Override
+        public void delete(Path manifest) throws IOException {
+            Files.deleteIfExists(manifest);
+        }
+    }
+}

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { api, isReadOnlyRefusal } from "../api/client";
-import type { BrowsersInfo } from "../api/types";
+import type { BrowserHostStatus, BrowserHostsReport, BrowsersInfo } from "../api/types";
 import { useApp } from "../context";
 import { formatDate } from "../lib/format";
 import { Dialog } from "./Dialog";
@@ -13,19 +13,28 @@ const WHAT: Record<string, string> = {
   copiedCode: "one-time code, copied",
 };
 
+const HOST_STATE: Record<BrowserHostStatus["state"], string> = {
+  NOT_FOUND: "not found",
+  NOT_SET_UP: "not set up",
+  SET_UP: "set up",
+  OTHER: "set up for another copy of Hatchlock",
+};
+
 function dateTime(iso: string): string {
   const date = new Date(iso);
   return Number.isNaN(date.getTime()) ? "" : date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 }
 
 /**
- * The "Browsers" area (docs/concepts/browser-extension.md 4.1, 5.2): the browser profiles paired with this
- * computer (for all its vaults), with their last use to the day and Remove; this vault's setting "No browser
- * access"; and Browser activity, the last secrets released to browsers (kept in memory until the app quits).
+ * The "Browsers" area (docs/concepts/browser-extension.md 4.1, 5.2, 10.2): the browser connection of this
+ * installation (Set up browsers, per browser of the user); the browser profiles paired with this computer (for all
+ * its vaults), with their last use to the day and Remove; this vault's setting "No browser access"; and Browser
+ * activity, the last secrets released to browsers (kept in memory until the app quits).
  */
 export function BrowsersDialog({ onClose }: { onClose: () => void }) {
   const { info, notify, handleError, refreshInfo } = useApp();
   const [data, setData] = useState<BrowsersInfo | null>(null);
+  const [hosts, setHosts] = useState<BrowserHostsReport | null>(null);
   const [busy, setBusy] = useState(false);
   const accessId = useId();
   const accessHint = useId();
@@ -36,7 +45,9 @@ export function BrowsersDialog({ onClose }: { onClose: () => void }) {
   callbacks.current = { onClose, handleError };
   const load = useCallback(async () => {
     try {
-      setData(await api.browsers());
+      const [browsers, registration] = await Promise.all([api.browsers(), api.browserHosts()]);
+      setData(browsers);
+      setHosts(registration);
     } catch (err) {
       callbacks.current.onClose();
       callbacks.current.handleError(err);
@@ -73,6 +84,13 @@ export function BrowsersDialog({ onClose }: { onClose: () => void }) {
       notify(removed === 1 ? "1 browser pairing removed." : `${removed} browser pairings removed.`, "success");
     });
 
+  const changeHosts = (action: () => Promise<BrowserHostsReport>) =>
+    run(async () => {
+      const report = await action();
+      if (report.changes.length > 0) notify(report.changes.join(" · "), report.refusal === null ? "success" : "error");
+      else if (report.refusal !== null) notify(report.refusal, "error");
+    });
+
   const setAccess = (noAccess: boolean) =>
     run(async () => {
       await api.setBrowserAccess(!noAccess);
@@ -95,6 +113,61 @@ export function BrowsersDialog({ onClose }: { onClose: () => void }) {
             <p className="warning" role="status">
               <AlertIcon /> <span>{data.unavailable ?? "The browser connection is not running."}</span>
             </p>
+          ) : null}
+
+          {hosts !== null ? (
+            <section aria-labelledby={`${accessId}-hosts`}>
+              <h3 id={`${accessId}-hosts`}>Browser connection</h3>
+              <p className="field-hint">
+                Each browser starts a small part of Hatchlock to reach this app. Set up registers it for the browsers of
+                your user account; it needs no administrator rights and is refused while others could change the
+                Hatchlock installation.
+              </p>
+              {hosts.notice !== null ? (
+                <p className="warning" role="status">
+                  <AlertIcon /> <span>{hosts.notice}</span>
+                </p>
+              ) : null}
+              {hosts.refusal !== null ? (
+                <p className="warning">
+                  <AlertIcon /> <span>{hosts.refusal}</span>
+                </p>
+              ) : null}
+              {hosts.browsers.some((b) => b.state !== "NOT_FOUND") ? (
+                <ul className="browser-hosts small">
+                  {hosts.browsers
+                    .filter((b) => b.state !== "NOT_FOUND")
+                    .map((b) => (
+                      <li key={b.browser}>
+                        <strong>{b.browser}</strong> <span className="muted">· {HOST_STATE[b.state]}</span>
+                        {b.state === "OTHER" && b.relay !== null ? <div className="small mono">{b.relay}</div> : null}
+                      </li>
+                    ))}
+                </ul>
+              ) : (
+                <p className="small muted">No supported browser was found for your user (Chrome, Edge, Brave, Chromium, Firefox).</p>
+              )}
+              <div className="browser-host-actions">
+                <button
+                  type="button"
+                  className="button button-sm"
+                  onClick={() => void changeHosts(api.setUpBrowserHosts)}
+                  disabled={busy || hosts.refusal !== null}
+                >
+                  Set up browsers
+                </button>
+                {hosts.browsers.some((b) => b.state === "SET_UP" || b.state === "OTHER") ? (
+                  <button
+                    type="button"
+                    className="button button-sm button-danger-ghost"
+                    onClick={() => void changeHosts(api.removeBrowserHosts)}
+                    disabled={busy}
+                  >
+                    Remove from browsers
+                  </button>
+                ) : null}
+              </div>
+            </section>
           ) : null}
 
           <section aria-labelledby={`${accessId}-title`}>

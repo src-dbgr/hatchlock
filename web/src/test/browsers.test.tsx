@@ -207,4 +207,39 @@ describe("the Browsers dialog", () => {
     expect(await within(dialog).findByText(/is not private/)).toBeTruthy();
     expect(within(dialog).getByText(/Nothing yet/)).toBeTruthy();
   });
+
+  it("sets up the browser connection for the browsers found and removes it again", async () => {
+    const user = userEvent.setup();
+    const mock = installMock();
+    renderApp();
+    await waitForVault();
+    await user.click(screen.getByRole("button", { name: "Browsers" }));
+    const dialog = await screen.findByRole("dialog", { name: "Browsers" });
+    const section = await within(dialog).findByRole("region", { name: "Browser connection" });
+    expect(section.textContent).toContain("Chrome · not set up");
+    expect(section.textContent).toContain("Firefox · not set up");
+    expect(section.textContent).not.toContain("Edge");
+
+    await user.click(within(section).getByRole("button", { name: "Set up browsers" }));
+    await waitFor(() => expect(section.textContent).toContain("Chrome · set up"));
+    expect(mock.callsTo("POST", "/api/browsers/hosts/setup")).toHaveLength(1);
+    expect(toasts().some((t) => t.includes("Chrome: set up"))).toBe(true);
+
+    await user.click(within(section).getByRole("button", { name: "Remove from browsers" }));
+    await waitFor(() => expect(section.textContent).toContain("Chrome · not set up"));
+    expect(mock.callsTo("POST", "/api/browsers/hosts/remove")).toHaveLength(1);
+  });
+
+  it("refuses to set up browsers when the installation is not private", async () => {
+    const user = userEvent.setup();
+    const mock = installMock();
+    mock.server.bridge.hostRefusal = "Others can change /Users/me/Downloads/Hatchlock.app (not in /Applications or ~/Applications). Move Hatchlock to Applications first, then set up again.";
+    renderApp();
+    await waitForVault();
+    await user.click(screen.getByRole("button", { name: "Browsers" }));
+    const dialog = await screen.findByRole("dialog", { name: "Browsers" });
+    const section = await within(dialog).findByRole("region", { name: "Browser connection" });
+    expect(section.textContent).toContain("Move Hatchlock to Applications first");
+    expect((within(section).getByRole("button", { name: "Set up browsers" }) as HTMLButtonElement).disabled).toBe(true);
+  });
 });
