@@ -1,0 +1,210 @@
+// @vitest-environment jsdom
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { parseSecretFrame } from "../lib/secretFrame";
+import { installMock, renderApp, SAMPLE_MASTER, text, toasts, waitForVault } from "./harness";
+
+beforeEach(() => {
+  vi.spyOn(document, "hasFocus").mockReturnValue(true); // the tab has the focus, as when the user looks at it
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+const stateCalls = (mock: ReturnType<typeof installMock>) => mock.callsTo("GET", "/api/state").length;
+
+describe("browser requests at the top of the vault", () => {
+  it("shows a pending pairing with its code for all vaults, learns of it when the tab gets the focus, and cancels it", async () => {
+    const user = userEvent.setup();
+    const mock = installMock();
+    renderApp();
+    await waitForVault();
+    expect(screen.queryByRole("region", { name: "A browser asks to connect" })).toBeNull();
+
+    mock.server.bridge.begin("Chrome", "Work profile");
+    fireEvent.focus(window);
+    const region = await screen.findByRole("region", { name: "A browser asks to connect" });
+    expect(region.textContent).toContain("for all vaults on this computer");
+    expect(region.textContent).toContain("chromium:abcdefghijklmnopabcdefghijklmnop");
+    expect(region.textContent).toContain("Work profile");
+    const code = within(region).getByLabelText("Code 4 8 2 9 1 3");
+    expect(code.textContent).toBe("482 913");
+
+    await user.click(within(region).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("region", { name: "A browser asks to connect" })).toBeNull());
+    expect(mock.callsTo("POST", "/api/browsers/pairing/cancel")).toHaveLength(1);
+  });
+
+  it("asks for the state every two seconds while a pairing is pending", async () => {
+    const mock = installMock();
+    mock.server.bridge.begin();
+    renderApp();
+    await waitForVault();
+    await screen.findByRole("region", { name: "A browser asks to connect" });
+    const before = stateCalls(mock);
+    await waitFor(() => expect(stateCalls(mock)).toBeGreaterThan(before), { timeout: 3500 });
+  });
+
+  it("says when the vault has no browser access", async () => {
+    const mock = installMock();
+    mock.server.dir.current.browserAccess = false;
+    mock.server.bridge.begin();
+    renderApp();
+    const region = await screen.findByRole("region", { name: "A browser asks to connect" });
+    expect(region.textContent).toContain("“No browser access” turned on");
+  });
+
+  it("enables Allow once only after a second with the tab focused, then allows the request", async () => {
+    const user = userEvent.setup();
+    const mock = installMock({ bridge: "demo" });
+    renderApp();
+    await waitForVault();
+    const request = await screen.findByRole("region", { name: "Browser request" });
+    expect(request.textContent).toContain("asks for the password of “Bank” on bank.example");
+    expect(request.textContent).toContain("20 passwords and codes since the unlock");
+    const allow = within(request).getByRole("button", { name: "Allow once" });
+    expect((allow as HTMLButtonElement).disabled).toBe(true);
+    await waitFor(() => expect((allow as HTMLButtonElement).disabled).toBe(false), { timeout: 2500 });
+    await user.click(allow);
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Browser request" })).toBeNull());
+    expect(mock.calls.filter((c) => c.method === "POST" && /\/confirmations\/[0-9a-f]+\/allow$/.test(c.url))).toHaveLength(1);
+  });
+
+  it("keeps Allow once disabled while the tab does not have the focus", async () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    installMock({ bridge: "demo" });
+    renderApp();
+    const request = await screen.findByRole("region", { name: "Browser request" });
+    await new Promise((r) => setTimeout(r, 1200));
+    expect((within(request).getByRole("button", { name: "Allow once" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("refuses a request, or removes the pairing that made it", async () => {
+    const user = userEvent.setup();
+    const mock = installMock({ bridge: "demo" });
+    renderApp();
+    const request = await screen.findByRole("region", { name: "Browser request" });
+    await user.click(within(request).getByRole("button", { name: "Refuse" }));
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Browser request" })).toBeNull());
+    expect(mock.calls.filter((c) => /\/confirmations\/[0-9a-f]+\/refuse$/.test(c.url))).toHaveLength(1);
+
+    const pairing = mock.server.bridge.pairings[0]!;
+    mock.server.bridge.confirm("lookups", pairing, null, null, null, false);
+    fireEvent.focus(window);
+    const lookups = await screen.findByRole("region", { name: "Browser request" });
+    expect(lookups.textContent).toContain("has looked up 200 websites");
+    expect(within(lookups).getByRole("button", { name: "Allow 200 more lookups" })).toBeTruthy();
+    await user.click(within(lookups).getByRole("button", { name: "Remove the pairing" }));
+    await waitFor(() => expect(toasts()).toContain("The pairing was removed."));
+    expect(mock.server.bridge.pairings.map((p) => p.label)).toEqual(["Firefox at home"]);
+  });
+
+  it("grants a re-prompt entry for one fill after the master passphrase", async () => {
+    const user = userEvent.setup();
+    const mock = installMock();
+    mock.server.bridge.demo();
+    mock.server.bridge.confirmations = [];
+    const pairing = mock.server.bridge.pairings[0]!;
+    mock.server.bridge.confirm("reprompt", pairing, "Bank", "bank.example", "password", false);
+    renderApp();
+    const request = await screen.findByRole("region", { name: "Browser request" });
+    expect(request.textContent).toContain("asks for “Bank” on bank.example");
+    expect(within(request).queryByRole("button", { name: "Allow once" })).toBeNull();
+    await user.click(within(request).getByRole("button", { name: "Enter master passphrase…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Allow this login in the browser?" });
+    expect(dialog.textContent).toContain("one fill, within two minutes");
+    await user.type(within(dialog).getByLabelText("Master passphrase"), SAMPLE_MASTER);
+    await user.click(within(dialog).getByRole("button", { name: "Allow once" }));
+    await waitFor(() => expect(toasts()).toContain("Allowed once. Fill the login in the browser again within two minutes."));
+    const grants = mock.calls.filter((c) => /\/confirmations\/[0-9a-f]+\/reprompt$/.test(c.url));
+    expect(grants).toHaveLength(1);
+    expect(parseSecretFrame(grants[0]!.body, 3).map(text)).toEqual(["\u0001", "", SAMPLE_MASTER]);
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Browser request" })).toBeNull());
+  });
+
+  it("shows released secrets until they are marked as seen", async () => {
+    const user = userEvent.setup();
+    const mock = installMock({ bridge: "demo" });
+    mock.server.bridge.release(mock.server.bridge.pairings[1]!, "Mail", "mail.example", "copiedCode");
+    renderApp();
+    const notices = await screen.findByRole("region", { name: "Sent to browsers" });
+    expect(notices.textContent).toContain("Chrome (“Work profile”) got the password of “GitHub” on github.com");
+    expect(notices.textContent).toContain("Firefox (“Firefox at home”) got the one-time code (copied) of “Mail” on mail.example");
+    await user.click(within(notices).getByRole("button", { name: "Seen: GitHub on github.com" }));
+    await waitFor(() => expect(notices.textContent).not.toContain("GitHub"));
+    const seen = mock.callsTo("POST", "/api/browsers/notices/seen");
+    expect(JSON.parse(text(seen[0]!.body))).toEqual({ ids: [expect.any(String)] });
+    expect(within(notices).queryByRole("button", { name: "All seen" })).toBeNull();
+    await user.click(within(notices).getByRole("button", { name: "Seen: Mail on mail.example" }));
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Sent to browsers" })).toBeNull());
+  });
+
+  it("shows nothing of the bridge on the lock screen", async () => {
+    installMock({ bridge: "demo", initial: "locked" });
+    renderApp();
+    await screen.findByLabelText("Master passphrase");
+    expect(screen.queryByRole("region", { name: "Sent to browsers" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Browser request" })).toBeNull();
+  });
+});
+
+describe("the Browsers dialog", () => {
+  it("lists the paired browsers with their last use and removes one", async () => {
+    const user = userEvent.setup();
+    const mock = installMock({ bridge: "demo" });
+    renderApp();
+    await waitForVault();
+    await user.click(screen.getByRole("button", { name: "Browsers" }));
+    const dialog = await screen.findByRole("dialog", { name: "Browsers" });
+    await within(dialog).findByText("Work profile");
+    expect(dialog.textContent).toContain("Firefox at home");
+    expect(dialog.textContent).toContain("gecko:hatchlock@example.org");
+    expect(dialog.textContent).toMatch(/last used/);
+    expect(dialog.textContent).toContain("“GitHub” on github.com");
+
+    await user.click(within(dialog).getByRole("button", { name: "Remove Firefox at home (Firefox)" }));
+    await waitFor(() => expect(within(dialog).queryByText("Firefox at home")).toBeNull());
+    expect(mock.calls.filter((c) => c.method === "DELETE" && /\/api\/browsers\/pairings\/[0-9a-f]{32}$/.test(c.url))).toHaveLength(1);
+    expect(toasts().some((t) => t.includes("“Firefox at home” is no longer connected"))).toBe(true);
+  });
+
+  it("removes every pairing at once", async () => {
+    const user = userEvent.setup();
+    const mock = installMock({ bridge: "demo" });
+    renderApp();
+    await waitForVault();
+    await user.click(screen.getByRole("button", { name: "Browsers" }));
+    const dialog = await screen.findByRole("dialog", { name: "Browsers" });
+    await user.click(await within(dialog).findByRole("button", { name: "Remove all browser pairings" }));
+    await waitFor(() => expect(within(dialog).getByText(/No browser is paired/)).toBeTruthy());
+    expect(mock.server.bridge.pairings).toHaveLength(0);
+  });
+
+  it("turns on No browser access for this vault", async () => {
+    const user = userEvent.setup();
+    const mock = installMock();
+    renderApp();
+    await waitForVault();
+    await user.click(screen.getByRole("button", { name: "Browsers" }));
+    const dialog = await screen.findByRole("dialog", { name: "Browsers" });
+    const box = await within(dialog).findByRole("checkbox", { name: "No browser access" });
+    expect((box as HTMLInputElement).checked).toBe(false);
+    await user.click(box);
+    await waitFor(() => expect((within(dialog).getByRole("checkbox", { name: "No browser access" }) as HTMLInputElement).checked).toBe(true));
+    expect(JSON.parse(text(mock.callsTo("PUT", "/api/settings/browser-access")[0]!.body))).toEqual({ enabled: false });
+    expect(mock.server.dir.current.browserAccess).toBe(false);
+  });
+
+  it("says why the browser connection does not run", async () => {
+    const user = userEvent.setup();
+    installMock({ bridge: "off" });
+    renderApp();
+    await waitForVault();
+    await user.click(screen.getByRole("button", { name: "Browsers" }));
+    const dialog = await screen.findByRole("dialog", { name: "Browsers" });
+    expect(await within(dialog).findByText(/is not private/)).toBeTruthy();
+    expect(within(dialog).getByText(/Nothing yet/)).toBeTruthy();
+  });
+});

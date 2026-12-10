@@ -1,5 +1,6 @@
 import type {
   Attachment,
+  BrowsersInfo,
   EntryContent,
   EntryDetails,
   TagRename,
@@ -590,6 +591,50 @@ export const api = {
   restoreEntry: async (id: string): Promise<Entry> => json<Entry>(await request("POST", `${entryPath(id)}/restore`)),
 
   listTrash: async (): Promise<Entry[]> => json<Entry[]>(await request("GET", "/api/trash")),
+
+  // ---- browsers (the browser bridge, docs/API.md "Browsers") ----
+
+  browsers: async (): Promise<BrowsersInfo> => json<BrowsersInfo>(await request("GET", "/api/browsers")),
+
+  /** The vault setting: off answers every request of a browser for this vault with NO_ACCESS. */
+  setBrowserAccess: async (enabled: boolean): Promise<boolean> =>
+    (await json<{ browserAccess: boolean }>(await request("PUT", "/api/settings/browser-access", { kind: "json", value: { enabled } })))
+      .browserAccess,
+
+  removePairing: async (id: string): Promise<void> => {
+    await request("DELETE", `/api/browsers/pairings/${encodeURIComponent(id)}`);
+  },
+
+  removeAllPairings: async (): Promise<number> =>
+    (await json<{ removed: number }>(await request("POST", "/api/browsers/pairings/remove-all"))).removed,
+
+  cancelPairing: async (): Promise<void> => {
+    await request("POST", "/api/browsers/pairing/cancel");
+  },
+
+  /** Marks notices as seen: these ids, or every one (null). */
+  seenNotices: async (ids: string[] | null): Promise<void> => {
+    await request("POST", "/api/browsers/notices/seen", { kind: "json", value: { ids } });
+  },
+
+  /** "Allow once"; 409 TOO_EARLY if the request was shown less than a second ago. */
+  allowBrowserRequest: async (id: string): Promise<void> => {
+    await request("POST", `/api/browsers/confirmations/${encodeURIComponent(id)}/allow`);
+  },
+
+  refuseBrowserRequest: async (id: string): Promise<void> => {
+    await request("POST", `/api/browsers/confirmations/${encodeURIComponent(id)}/refuse`);
+  },
+
+  /** Removes the pairing of the browser that made this request. */
+  removePairingOfRequest: async (id: string): Promise<void> => {
+    await request("POST", `/api/browsers/confirmations/${encodeURIComponent(id)}/remove-pairing`);
+  },
+
+  /** A re-entry in the app for an entry with re-prompt: a grant for one fill in that browser on that site. */
+  grantBrowserReprompt: async (id: string, reEntry: ReEntry): Promise<void> => {
+    await sendSecret("POST", `/api/browsers/confirmations/${encodeURIComponent(id)}/reprompt`, buildSecretFrame(reEntryFields(reEntry)));
+  },
 };
 
 /** 400 RE_ENTRY_REQUIRED: the entry asks for the master passphrase first (POST /api/reprompt, then repeat). */

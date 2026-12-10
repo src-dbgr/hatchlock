@@ -141,7 +141,8 @@ export function App() {
   // visible again, is restored from the back/forward cache, or its window gets the focus
   // again (a tab that stayed visible through the sleep fires no visibilitychange), ask the
   // server at once, so the lock screen shows instead of the entry list (DESIGN.md, section
-  // 10). Asking for the state does not count as activity on the server.
+  // 10); an unlocked vault's state brings what browsers asked for meanwhile. Asking for the
+  // state does not count as activity on the server.
   const screenRef = useRef(screen);
   screenRef.current = screen;
   useEffect(() => {
@@ -149,7 +150,11 @@ export function App() {
       if (document.visibilityState === "hidden" || screenRef.current.kind !== "vault") return;
       api.state().then(
         (next) => {
-          if (next.state === "UNLOCKED" || screenRef.current.kind !== "vault") return;
+          if (screenRef.current.kind !== "vault") return;
+          if (next.state === "UNLOCKED") {
+            setInfo(next); // what browsers asked for meanwhile (a pairing, notices; docs/API.md "Browsers")
+            return;
+          }
           setInfo(next);
           void clipboard.flush();
           setScreen(screenFor(next, next.state === "LOCKED" ? AWAY_NOTICE : null));

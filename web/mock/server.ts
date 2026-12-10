@@ -5,6 +5,7 @@ import { parseSecretFrame } from "../src/lib/secretFrame.ts";
 import { parseUnlockFrame } from "../src/lib/unlockFrame.ts";
 import { DEV_KEY_FILE, HttpError, newKeyFileText, validatePolicy, type ReadOnlyReason, type RecoveryOfferState } from "./vault.ts";
 import { VaultDirectory } from "./vaults.ts";
+import { MockBridge } from "./bridge.ts";
 
 export const BODY_LIMIT = 64 * 1024;
 export const CSV_LIMIT = 5 * 1024 * 1024;
@@ -51,6 +52,8 @@ export interface MockOptions {
   conflictCopies?: string[];
   /** "vault" is open read-only for this reason (GET /api/state "readOnly"; writes answer 409 VAULT_READ_ONLY). */
   readOnly?: ReadOnlyReason;
+  /** The browser bridge: "demo" with pairings, a notice and a request; "off" not running. Default: running, empty. */
+  bridge?: "demo" | "off";
 }
 
 /** The version the mock reports (a real release, so the release-notes link works in dev). */
@@ -74,6 +77,8 @@ export class MockServer {
   quit = false;
   /** Counts POST /api/ping, for tests and the dev log. */
   pings = 0;
+  /** The browser bridge (pairings belong to the computer, not to a vault). */
+  readonly bridge: MockBridge;
   private lastRequest: number;
   private readonly delay: (ms: number) => Promise<void>;
   private readonly now: () => number;
@@ -106,6 +111,12 @@ export class MockServer {
     unfinished.seed(SAMPLE_MASTER, false);
     this.dir.add("unfinished", unfinished);
     this.lastRequest = this.now();
+    this.bridge = new MockBridge(this.now);
+    if (options.bridge === "demo") this.bridge.demo();
+    if (options.bridge === "off") {
+      this.bridge.available = false;
+      this.bridge.unavailable = "The browser connection is off: the folder /home/me/.local/state/hatchlock/instances is not private.";
+    }
   }
 
   bodyLimit(method: string, pathname: string): number {
@@ -153,7 +164,12 @@ export class MockServer {
       return error(423, "The vault is being recovered: set a new master passphrase and confirm the new recovery code, or cancel.", "RECOVERING");
     }
 
-    if (route === "GET /api/state") return json(200, dir.info());
+    if (route === "GET /api/state") {
+      const unlocked = vault.state === "UNLOCKED";
+      return json(200, { ...dir.info(), bridge: this.bridge.info(unlocked, unlocked ? vault.browserAccess : null) });
+    }
+    const browsers = this.routeBrowsers(method, path, body);
+    if (browsers !== null) return browsers;
     if (route === "GET /api/vaults") return json(200, dir.list());
     if (route === "POST /api/vaults/open") {
       dir.open(parseJson(body));
@@ -357,13 +373,68 @@ export class MockServer {
     return error(404, "not found");
   }
 
+  /** The browser bridge's part of the API (docs/API.md "Browsers"); null: another route. */
+  private routeBrowsers(method: string, path: string, body: Buffer): MockResponse | null {
+    const vault = this.dir.current;
+    const bridge = this.bridge;
+    const route = `${method} ${path}`;
+    if (route === "PUT /api/settings/browser-access") {
+      vault.requireUnlocked();
+      const enabled = (parseJson(body) as { enabled?: unknown }).enabled;
+      if (typeof enabled !== "boolean") throw new HttpError(400, "enabled is required");
+      vault.requireWritable();
+      vault.browserAccess = enabled;
+      return json(200, { browserAccess: vault.browserAccess });
+    }
+    if (!path.startsWith("/api/browsers")) return null;
+    vault.requireUnlocked();
+    if (route === "GET /api/browsers") return json(200, bridge.list(vault.browserAccess));
+    if (route === "POST /api/browsers/pairings/remove-all") return json(200, { removed: bridge.removeAll() });
+    if (route === "POST /api/browsers/pairing/cancel") {
+      bridge.pending = null;
+      return empty();
+    }
+    if (route === "POST /api/browsers/notices/seen") {
+      const ids = (parseJson(body) as { ids?: unknown }).ids;
+      bridge.seen(Array.isArray(ids) ? ids.filter((i): i is string => typeof i === "string") : null);
+      return empty();
+    }
+    const p = /^\/api\/browsers\/pairings\/([0-9a-f]{32})$/.exec(path);
+    if (p && method === "DELETE") {
+      bridge.remove(p[1]!);
+      return empty();
+    }
+    const c = /^\/api\/browsers\/confirmations\/([0-9a-f]{16})\/(allow|refuse|remove-pairing|reprompt)$/.exec(path);
+    if (c && method === "POST") {
+      const id = c[1]!;
+      switch (c[2]) {
+        case "allow":
+          bridge.allow(id);
+          break;
+        case "refuse":
+          bridge.refuse(id);
+          break;
+        case "remove-pairing":
+          bridge.removePairingOf(id);
+          break;
+        default: {
+          const reEntry = readReEntry(frameFields(body, RE_ENTRY_FIELDS), 0);
+          vault.verifyReEntry(reEntry.keyFile, reEntry.master);
+          bridge.grant(id);
+        }
+      }
+      return empty();
+    }
+    return error(404, "Not found");
+  }
+
   /** Kinds, fields, codes, re-prompt, attachments, the trash and settings (vault format 7); null: another route. */
   private async routeFormat7(method: string, path: string, body: Buffer): Promise<MockResponse | null> {
     const vault = this.dir.current;
     const route = `${method} ${path}`;
     if (route === "GET /api/settings") {
       vault.requireUnlocked();
-      return json(200, { cardNumberHint: vault.cardNumberHint });
+      return json(200, { cardNumberHint: vault.cardNumberHint, browserAccess: vault.browserAccess });
     }
     if (route === "GET /api/trash") return json(200, vault.trash().map(roundEntry));
     if (route === "GET /api/health") return json(200, vault.passwordHealth());
@@ -634,7 +705,8 @@ const isOctetRoute = (route: string): boolean =>
   OCTET_ROUTES.has(route) ||
   /^PUT \/api\/entries\/[^/]+\/password$/.test(route) ||
   /^(POST|PUT) \/api\/entries\/[^/]+\/fields(\/[^/]+)?$/.test(route) && !/^PUT \/api\/entries\/[^/]+\/fields$/.test(route) ||
-  /^POST \/api\/entries\/[^/]+\/attachments$/.test(route);
+  /^POST \/api\/entries\/[^/]+\/attachments$/.test(route) ||
+  /^POST \/api\/browsers\/confirmations\/[^/]+\/reprompt$/.test(route);
 
 /** 415 like the real server: octet-stream for secrets, JSON for JSON endpoints with a body. */
 function checkContentType(route: string, header: string | undefined, bodyLength: number): void {

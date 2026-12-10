@@ -470,7 +470,7 @@ export class MockVault {
     this.readOnly = reason === null ? null : { reason, message: message ?? READ_ONLY_MESSAGES[reason] };
   }
 
-  private requireWritable(): void {
+  requireWritable(): void {
     if (this.readOnly !== null) throw new HttpError(409, this.readOnly.message, "VAULT_READ_ONLY");
   }
 
@@ -714,6 +714,8 @@ export class MockVault {
 
   /** The card number hint setting (GET /api/settings). */
   cardNumberHint = true;
+  /** The vault setting "browser access" of the browser bridge (PUT /api/settings/browser-access). */
+  browserAccess = true;
 
   /** Until when (Date.now()) entries with re-prompt are open; 0: closed. Every lock closes it. */
   private repromptUntil = 0;

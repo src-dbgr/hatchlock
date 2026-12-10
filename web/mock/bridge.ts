@@ -1,0 +1,183 @@
+import { HttpError } from "./vault.ts";
+
+/** The browser bridge of the mock (docs/API.md "Browsers"): what the UI sees of pairings and browser requests. */
+
+export interface MockPending {
+  browser: string;
+  label: string;
+  caller: string;
+  code: string;
+  expires: string;
+}
+
+export interface MockNotice {
+  id: string;
+  time: string;
+  browser: string;
+  label: string;
+  entry: string;
+  host: string;
+  what: string;
+}
+
+export interface MockConfirmation {
+  id: string;
+  kind: "secret" | "lookups" | "reprompt";
+  browser: string;
+  label: string;
+  entry: string | null;
+  host: string | null;
+  what: string | null;
+  daily: boolean;
+  pairingId: string;
+}
+
+export interface MockPairing {
+  id: string;
+  label: string;
+  browser: string;
+  caller: string;
+  created: string;
+  lastUsed: string;
+}
+
+/** "Allow once" works only this long after the request was first shown (GET /api/state). */
+export const MOCK_ALLOW_DELAY_MS = 1000;
+
+const CHROME = "chromium:abcdefghijklmnopabcdefghijklmnop";
+const FIREFOX = "gecko:hatchlock@example.org";
+
+let counter = 0;
+const nextId = (length: number): string => (++counter).toString(16).padStart(length, "0");
+
+export class MockBridge {
+  available = true;
+  unavailable: string | null = null;
+  sessions = 0;
+  pending: MockPending | null = null;
+  pairings: MockPairing[] = [];
+  notices: MockNotice[] = [];
+  activity: MockNotice[] = [];
+  confirmations: MockConfirmation[] = [];
+  private readonly shownAt = new Map<string, number>();
+
+  constructor(private readonly now: () => number) {}
+
+  /** A bridge with something in every part, for the dev server (MOCK_BRIDGE=demo) and tests. */
+  demo(): this {
+    const today = new Date(this.now()).toISOString().slice(0, 10);
+    this.pairings.push({ id: nextId(32), label: "Work profile", browser: "Chrome", caller: CHROME, created: "2026-11-02", lastUsed: today });
+    this.pairings.push({ id: nextId(32), label: "Firefox at home", browser: "Firefox", caller: FIREFOX, created: "2026-10-20", lastUsed: "2026-12-01" });
+    this.sessions = 1;
+    this.release(this.pairings[0]!, "GitHub", "github.com", "password");
+    this.confirm("secret", this.pairings[0]!, "Bank", "bank.example", "password", false);
+    return this;
+  }
+
+  /** A browser asks to pair (pair.begin). */
+  begin(browser = "Chrome", label = "Work profile", caller = CHROME): MockPending {
+    this.pending = { browser, label, caller, code: "482913", expires: new Date(this.now() + 120_000).toISOString() };
+    return this.pending;
+  }
+
+  /** A secret released to a browser. */
+  release(pairing: MockPairing, entry: string, host: string, what: string): MockNotice {
+    const notice = { id: nextId(16), time: new Date(this.now()).toISOString(), browser: pairing.browser, label: pairing.label, entry, host, what };
+    this.notices.push(notice);
+    this.activity.unshift(notice);
+    return notice;
+  }
+
+  /** A request that waits for the user. */
+  confirm(kind: MockConfirmation["kind"], pairing: MockPairing, entry: string | null, host: string | null, what: string | null, daily: boolean): MockConfirmation {
+    const confirmation = { id: nextId(16), kind, browser: pairing.browser, label: pairing.label, entry, host, what, daily, pairingId: pairing.id };
+    this.confirmations.push(confirmation);
+    return confirmation;
+  }
+
+  info(unlocked: boolean, browserAccess: boolean | null) {
+    if (this.pending !== null && Date.parse(this.pending.expires) <= this.now()) this.pending = null;
+    if (!unlocked) this.lock();
+    if (unlocked) {
+      for (const c of this.confirmations) if (!this.shownAt.has(c.id)) this.shownAt.set(c.id, this.now());
+    }
+    return {
+      available: this.available,
+      unavailable: this.unavailable,
+      sessions: unlocked ? this.sessions : 0,
+      pairing: unlocked ? this.pending : null,
+      notices: unlocked ? this.notices.map((n) => ({ ...n })) : [],
+      confirmations: unlocked ? this.confirmations.map(({ pairingId: _, ...c }) => c) : [],
+      browserAccess: unlocked ? browserAccess : null,
+    };
+  }
+
+  list(browserAccess: boolean) {
+    return {
+      available: this.available,
+      unavailable: this.unavailable,
+      pairings: this.pairings.map((p) => ({ ...p })),
+      browserAccess,
+      activity: this.activity.map(({ id: _, ...a }) => a),
+    };
+  }
+
+  remove(id: string): void {
+    const before = this.pairings.length;
+    this.pairings = this.pairings.filter((p) => p.id !== id);
+    if (this.pairings.length === before) throw new HttpError(404, "Not found");
+    this.confirmations = this.confirmations.filter((c) => c.pairingId !== id);
+  }
+
+  removeAll(): number {
+    const removed = this.pairings.length;
+    this.pairings = [];
+    this.confirmations = [];
+    return removed;
+  }
+
+  seen(ids: string[] | null): void {
+    this.notices = ids === null ? [] : this.notices.filter((n) => !ids.includes(n.id));
+  }
+
+  private find(id: string): MockConfirmation {
+    const confirmation = this.confirmations.find((c) => c.id === id);
+    if (!confirmation) throw new HttpError(404, "Not found");
+    return confirmation;
+  }
+
+  private drop(id: string): void {
+    this.confirmations = this.confirmations.filter((c) => c.id !== id);
+  }
+
+  allow(id: string): void {
+    const confirmation = this.find(id);
+    if (confirmation.kind === "reprompt") throw new HttpError(404, "Not found");
+    const shown = this.shownAt.get(id);
+    if (shown === undefined || this.now() - shown < MOCK_ALLOW_DELAY_MS) {
+      throw new HttpError(409, "Look at the request for a second before you allow it.", "TOO_EARLY");
+    }
+    this.drop(id);
+  }
+
+  refuse(id: string): void {
+    this.find(id);
+    this.drop(id);
+  }
+
+  removePairingOf(id: string): void {
+    this.remove(this.find(id).pairingId);
+  }
+
+  grant(id: string): void {
+    if (this.find(id).kind !== "reprompt") throw new HttpError(404, "Not found");
+    this.drop(id);
+  }
+
+  /** Every lock ends the requests of the unlock; notices stay until seen. */
+  lock(): void {
+    this.confirmations = [];
+    this.pending = null;
+    this.sessions = 0;
+  }
+}

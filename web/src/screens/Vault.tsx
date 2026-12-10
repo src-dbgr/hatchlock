@@ -14,12 +14,14 @@ import { withDetails } from "../lib/entryModel";
 import { RenameTagDialog } from "../components/RenameTagDialog";
 import { HealthDialog } from "../components/HealthDialog";
 import type { TagRename } from "../api/types";
-import { ClockIcon, EditIcon, ImportIcon, KeyIcon, LockIcon, PlusIcon, PowerIcon, SearchIcon, ShieldIcon, StarIcon, TagIcon, TrashIcon } from "../components/Icons";
+import { ClockIcon, EditIcon, GlobeIcon, ImportIcon, KeyIcon, LockIcon, PlusIcon, PowerIcon, SearchIcon, ShieldIcon, StarIcon, TagIcon, TrashIcon } from "../components/Icons";
 import { TrashView } from "../components/TrashView";
 import { RepromptProvider } from "../components/Reprompt";
 import { MenuButton } from "../components/MenuButton";
 import { READ_ONLY_HINT, ReadOnlyBanner, useReadOnlyControl, writeTitle } from "../components/ReadOnly";
 import { SecurityDialog } from "../components/SecurityDialog";
+import { BrowserRequests } from "../components/BrowserRequests";
+import { BrowsersDialog } from "../components/BrowsersDialog";
 import { VaultSwitcher } from "../components/VaultSwitcher";
 import { useApp } from "../context";
 import { formatDuration } from "../lib/format";
@@ -35,6 +37,7 @@ type DialogState =
   | { kind: "export" }
   | { kind: "quit" }
   | { kind: "security" }
+  | { kind: "browsers" }
   | { kind: "renameTag"; tag: string; count: number }
   | { kind: "health" }
   | { kind: EntryAction; entry: Entry }
@@ -255,6 +258,9 @@ export function Vault() {
               <button type="button" className="button button-ghost" onClick={() => setDialog({ kind: "security" })}>
                 <ShieldIcon /> <span>Security</span>
               </button>
+              <button type="button" className="button button-ghost" onClick={() => setDialog({ kind: "browsers" })}>
+                <GlobeIcon /> <span>Browsers</span>
+              </button>
               <button type="button" className="button button-ghost" onClick={() => void lock("manual")}>
                 <LockIcon /> <span>Lock</span>
               </button>
@@ -267,6 +273,7 @@ export function Vault() {
 
         <main className="vault" aria-busy={entries === null}>
           <ReadOnlyBanner readOnly={info.readOnly} />
+          <BrowserRequests />
           {showTrash ? (
             <TrashView onBack={closeTrash} onRestored={upsert} />
           ) : (
@@ -466,6 +473,7 @@ export function Vault() {
           </ConfirmDialog>
         ) : null}
         {dialog?.kind === "security" ? <SecurityDialog onClose={closeDialog} /> : null}
+        {dialog?.kind === "browsers" ? <BrowsersDialog onClose={closeDialog} /> : null}
         {dialog?.kind === "health" ? <HealthDialog onClose={closeDialog} onShow={showEntry} onTrashed={(trashed) => setEntries((list) => (list ?? []).filter((e) => e.id !== trashed.id))} /> : null}
         {dialog?.kind === "renameTag" ? <RenameTagDialog tag={dialog.tag} count={dialog.count} onClose={closeDialog} onRenamed={tagRenamed} /> : null}
         {dialog?.kind === "quit" ? (

@@ -69,6 +69,92 @@ export interface StateInfo {
   slots: SlotSummary;
   /** While unlocked: the vault's recovery code, never the code itself; null otherwise. */
   recoveryCode: RecoveryCodeInfo | null;
+  /** The browser bridge (docs/API.md "Browsers"); absent in states of servers without it. */
+  bridge?: BridgeInfo;
+}
+
+/** A browser that asks to pair, with the code to type into the extension (shown only here). */
+export interface PendingPairing {
+  browser: string;
+  /** Cleaned by the server; always shown as text. */
+  label: string;
+  /** The extension as the browser named it: chromium:<id> or gecko:<id>. */
+  caller: string;
+  code: string;
+  /** ISO-8601. */
+  expires: string;
+}
+
+/** A secret the browser received, shown until the user marks it as seen. */
+export interface BrowserNotice {
+  id: string;
+  time: string;
+  browser: string;
+  label: string;
+  entry: string;
+  host: string;
+  /** "password", "totp" or "copiedCode". */
+  what: string;
+}
+
+/**
+ * A request of a browser that waits for the user: a secret beyond a budget ("secret", Allow once), 200 more
+ * lookups ("lookups"), or an entry with re-prompt ("reprompt", needs the master passphrase).
+ */
+export interface BrowserConfirmation {
+  id: string;
+  kind: "secret" | "lookups" | "reprompt";
+  browser: string;
+  label: string;
+  entry: string | null;
+  host: string | null;
+  what: string | null;
+  /** The pairing's cap of 60 secrets a day is reached (not only the 20 of this unlock). */
+  daily: boolean;
+}
+
+/** What GET /api/state tells about the bridge; pairing, notices, confirmations and browserAccess only while unlocked. */
+export interface BridgeInfo {
+  available: boolean;
+  /** Why the bridge does not run; null if it does. */
+  unavailable: string | null;
+  /** Open browser sessions in this unlock: the tab asks for the state every 5 seconds while there are any. */
+  sessions: number;
+  pairing: PendingPairing | null;
+  notices: BrowserNotice[];
+  confirmations: BrowserConfirmation[];
+  /** The open vault's setting; null while locked. */
+  browserAccess: boolean | null;
+}
+
+/** A paired browser profile (one per profile, for all vaults on this computer). */
+export interface BrowserPairing {
+  id: string;
+  label: string;
+  browser: string;
+  caller: string;
+  /** Dates (YYYY-MM-DD), last use to the day. */
+  created: string;
+  lastUsed: string;
+}
+
+/** One release in Browser activity (memory only, the last 100). */
+export interface BrowserActivity {
+  time: string;
+  browser: string;
+  label: string;
+  entry: string;
+  host: string;
+  what: string;
+}
+
+/** GET /api/browsers. */
+export interface BrowsersInfo {
+  available: boolean;
+  unavailable: string | null;
+  pairings: BrowserPairing[];
+  browserAccess: boolean;
+  activity: BrowserActivity[];
 }
 
 export interface RecoveryCodeInfo {
