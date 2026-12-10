@@ -7,7 +7,7 @@ stated so that a review can check it. Section numbers of the form "DESIGN 10" re
 [docs/API.md](../API.md), "F7 §9.4" to [docs/vault-format-7.md](../vault-format-7.md), "EM2 4.2" to
 the concept [entry-model-2.md](entry-model-2.md) and "UR 6" to the concept
 [unlock-and-recovery.md](unlock-and-recovery.md). Sources are listed in section 15; `[n]` cites
-them.*
+them. The findings of two rounds of independent security review are folded in (section 13).*
 
 Hatchlock has no way to fill a login into a web page. The user searches the vault in the
 Hatchlock tab, copies the password, switches tabs and pastes. Every manager people move from
@@ -119,11 +119,15 @@ extension (background) ── native messaging (stdio, JSON) ──▶ hatchlock
   macOS, 108 on Linux and Windows. With the instances folders of DESIGN 9.4 the path is
   `len(home) + 68` bytes on macOS (`/Users/<name>` allows names of up to 28 bytes),
   `len(home) + 53` on Linux and `len(home) + 54` on Windows. If it does not fit (a long or network
-  home path), the app uses a private folder `hatchlock-<user id>` in the per-user temporary folder
-  (macOS: `confstr(_CS_DARWIN_USER_TEMP_DIR)`, which is per user and `700`; Linux: `/tmp`, the folder
-  created `700`; Windows: `%LOCALAPPDATA%\Temp`), checked with the rules of DESIGN 9.4 for
-  `instances` (owner, mode or DACL, no link). If that does not fit or is not private either, the app
-  runs without the bridge and its UI says why.
+  home path), the app uses a private folder `hatchlock` in a per-user runtime folder: on Linux
+  `$XDG_RUNTIME_DIR` (`/run/user/<uid>`, owned by the user, `700`, kept by the login manager for the
+  session); on macOS the per-user temporary folder `confstr(_CS_DARWIN_USER_TEMP_DIR)` (owned by the
+  user, `700`); on Windows `%LOCALAPPDATA%\Temp`. Never a folder in the shared `/tmp`, where another
+  user could create the name first. The folder is checked with the rules of DESIGN 9.4 for
+  `instances` (owner, mode or DACL, no link). If none fits or is private, the app runs without the
+  bridge and its UI says why. Temporary-file cleaners (systemd-tmpfiles, the macOS cleanup of old
+  temporary files) can delete the socket file of a long-running app; the app checks once a minute
+  that its socket path still exists and is its own, and binds it again if not.
 * **The bridge file** `<id>.bridge` beside `<id>.instance` (owner-only, written atomically, deleted
   at stop like the instance file) holds `proto=1` and `socket=<base64url of the socket path>`. The
   relay reads only this file, never `<id>.instance`, so it never touches the web UI's session token.
@@ -135,6 +139,11 @@ extension (background) ── native messaging (stdio, JSON) ──▶ hatchlock
   as web mode does today. As defence in depth, where the JDK offers peer credentials
   (`ExtendedSocketOptions.SO_PEERCRED`, Linux and macOS) the app drops a connection whose peer user
   is not its own.
+* **The relay checks the server before it sends anything**, `pair.begin` included: the folder of
+  the socket path read from `<id>.bridge` must pass the DESIGN 9.4 rules (owned by the user,
+  owner-only, no link on the way), the socket file must belong to the user, and, where the JDK
+  offers peer credentials, the listening peer must be the user. Otherwise the relay answers
+  `NOT_RUNNING` and sends nothing to that socket.
 * **Limits:** at most 4 bridge connections at a time, messages of up to 64 KiB, and the heap check
   of DESIGN 10 before every request, as for the HTTP API.
 * **Message size:** native messaging allows 1 MB from host to browser [19][20]; bridge messages are
@@ -157,13 +166,29 @@ held, DESIGN 9.4):
 
 The started app must outlive the relay and must not share its pipes. Browsers end a native host
 together with its children (Firefox on Windows kills the host's Job object; children survive only
-with `CREATE_BREAKAWAY_FROM_JOB` [20]), so the relay starts the app **detached**: on macOS through
-LaunchServices (`open -a`), on Linux in a new session (`setsid`), on Windows with
-`CREATE_BREAKAWAY_FROM_JOB | DETACHED_PROCESS` through the Foreign Function API (as `WindowsSecurity`
-already calls Windows). Standard input, output and error go to the null device, the environment is
-cleaned (nothing inherited from the browser beyond the user's standard variables) and the working
-directory is the home folder. Tests cover Chrome and Firefox on all three systems, including closing
-the browser right after the start.
+with `CREATE_BREAKAWAY_FROM_JOB` [20]), so the relay starts the app **detached**:
+
+* **macOS:** through LaunchServices, `open` with the absolute path of the installed bundle (the
+  path the relay itself runs from, never an application name that LaunchServices could resolve
+  to another copy). The app then runs outside the browser's process tree.
+* **Linux:** in a new session (`setsid`), the launcher of the installation given by its absolute
+  path.
+* **Windows:** `CreateProcessW` through the Foreign Function API (as `WindowsSecurity` already calls
+  Windows), with `lpApplicationName` set to the absolute path of the launcher and the command line
+  built with the quoting rules of `CommandLineToArgvW` (the path quoted, no arguments), with
+  `CREATE_BREAKAWAY_FROM_JOB | DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP`. If the browser's Job
+  object does not allow breakaway (`JOB_OBJECT_LIMIT_BREAKAWAY_OK` missing, the call fails with
+  access denied), the relay asks the shell to start it instead (`ShellExecuteExW` on the launcher's
+  path), which runs it from Explorer, outside the Job; if that fails too, the popup says "Start
+  Hatchlock from the Start menu".
+* **Everywhere:** standard input, output and error on the null device; the working directory is the
+  home folder; the environment is cleaned to the user's standard variables (`HOME`/`USERPROFILE`,
+  `PATH`, `LANG` and `LC_*`, `TMPDIR`/`TEMP`) plus, on Linux, what a desktop app needs to open the
+  browser: `DISPLAY`, `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS`. Nothing
+  else from the browser (no `LD_*`, `DYLD_*`, `JAVA_TOOL_OPTIONS`) is passed on.
+
+Tests cover Chrome and Firefox on all three systems, including closing the browser right after the
+start and a Job object without breakaway.
 
 ### 3.4 The app is locked
 
@@ -205,8 +230,9 @@ extension:
    every control, format and bidirectional character (Unicode categories `Cc`, `Cf`, `Zl`, `Zp`)
    removed, shown as text, never as markup; `browser` must be one of a fixed list. It creates a
    pending pairing with a fresh random 6-digit code, **bound to that socket connection**, and shows
-   it in the Hatchlock UI with the browser, the label and `O`: "A browser asks to connect. Chrome,
-   extension `chromium:abc…`. Code 482 913". The web UI learns of it from `GET /api/state` (a field
+   it in the Hatchlock UI with the browser, the label and `O`: "A browser asks to connect **for all
+   vaults on this computer** that are unlocked while it asks. Chrome, extension `chromium:abc…`.
+   Code 482 913". The web UI learns of it from `GET /api/state` (a field
    `pairing` with these values and the expiry), which it already asks for when its tab becomes
    visible or gets the focus (DESIGN 10); while a pairing is pending, an open Hatchlock tab asks
    every 2 seconds. If no tab asks within 3 seconds, the app opens its address in the browser, as a
@@ -239,6 +265,12 @@ owner-only folder and are usable only by code running as the user on this machin
 Nothing of a pairing is written into a vault: no manifest write per use, nothing synced, and
 read-only vaults work. `lastUsed` is written at most once a day.
 
+**Scope per vault.** Because a pairing reaches every vault, each vault has a setting **"No browser
+access"** (a vault setting like the card number hint, API `/api/settings`; off by default, shown in
+the pairing prompt and in the vault's settings). With it on, the instance answers every bridge
+request for that vault with `NO_ACCESS` and lists nothing, for every pairing. A vault that holds
+only one-time codes, kept apart from the passwords (EM2 4.1), should turn it on.
+
 Pairings were also considered as a record **in the vault** (keys protected by the master, revocation
 covered by the manifest). That was rejected: a pairing per vault breaks on every vault switch,
 needs a write into the vault (and a sync upload) for every change, and cannot be used with a
@@ -253,8 +285,12 @@ to `storage.local`. Nothing is stored with `storage.sync`, so a pairing never fo
 account to another machine.
 
 **Revocation:** the app's settings list every pairing with its label, browser, `O`, creation and
-last use (to the day); *Remove* deletes the file, and the next `hello` of that extension fails with
-`UNPAIRED`. The extension does **not** delete its key on `UNPAIRED` (an unauthenticated answer,
+last use (to the day); *Remove* deletes the file, in whichever instance the user does it. **Every
+instance checks before each bridge request** that the pairing's file still exists and holds the same
+`K_p` (compared in constant time with the key the session was opened with; the file is small and
+read into a wiped `byte[]`), and ends the session with `UNPAIRED` if not. So a removal in one
+instance ends the open sessions of all instances at their next request, and the next `hello` fails
+with `UNPAIRED`. The extension does **not** delete its key on `UNPAIRED` (an unauthenticated answer,
 which a rogue host could send to cut it off); it shows "This browser is no longer connected to
 Hatchlock" with *Connect again* and *Forget*. *Disconnect* in the extension deletes its key and
 tells the app (`unpair`, inside a session), which deletes the file. Uninstalling the extension
@@ -330,20 +366,20 @@ and the HTTP API does not accept bridge credentials.
 | `status` | nothing (clear text) | `NOT_RUNNING` (from the relay), or per instance its handle `I` and `LOCKED`/`UNLOCKED`; nothing else (no vault name, no entry count) |
 | `open` | nothing; one per 10 s | the app brings its UI to the front (3.4) |
 | `pair.begin`, `pair.confirm` | unlocked; limits of 4.1 | 4.1 |
-| `candidates {url}` | session, user gesture (5.2) | up to 50 `{ref, title, username, matchedHost, match, reprompt, hasTotp}` for this URL (section 6); the vault's name once |
-| `secret {ref, url, what: "password" \| "username" \| "totp"}` | session, user gesture (5.2) | one value |
-| `copyTotp {ref, url}` | session, user gesture | `204`; the app copies the code (5.3) |
+| `candidates {scheme, host, port}` | session, user gesture (5.2) | up to 50 `{ref, title, username, matchedHost, match, reprompt, hasTotp}` for this origin (section 6); the vault's name once |
+| `secret {ref, scheme, host, port, what: "password" \| "username" \| "totp"}` | session, user gesture (5.2) | one value |
+| `copyTotp {ref, scheme, host, port}` | session, user gesture | `204`; the app copies the code (5.3) |
 | `unpair` | session | deletes the pairing |
 
-* **`ref`** is a random handle valid for one session and one URL, not the entry's id. A `secret`
-  request is answered only if the app computes the same match again for the URL in the request
-  (same entry, same rules); a `ref` from another session or another URL is refused.
+* **`ref`** is a random handle valid for one session and one origin, not the entry's id. A `secret`
+  request is answered only if the app computes the same match again for the origin in the request
+  (same entry, same rules); a `ref` from another session or another origin is refused.
 * **No listing, no search, no bulk.** There is no request that returns more than the candidates of
-  one URL, and no request that returns more than one secret. There is no write request in the MVP.
+  one origin, and no request that returns more than one secret. There is no write request in the MVP.
 * **The URL is the browser's**, not the page's: the background takes it from the tabs API (the
   active tab's `url`, readable under `activeTab`) and checks it against the origin the document
   itself reports through the probe of 7.2 (`self.origin`); it never takes a URL from page content
-  (section 7.1).
+  (section 7.1), and it sends only the origin (scheme, host, port), as 6.2 describes.
 * **`matchedHost`, not the stored URL:** the extension learns which host of the entry matched,
   never the entry's other websites, paths or notes.
 
@@ -360,14 +396,23 @@ with time):
   `CONFIRM_IN_APP`: the Hatchlock UI shows "The browser `<label>` asks for the password of `<entry>`
   on `<host>`. Allow once / Refuse / Remove the pairing", and each further secret needs its own
   click there. A user who fills more than 20 logins between two unlocks pays one click in the app
-  per extra fill; an extension cannot click in the app.
+  per extra fill; an extension cannot click in the app. *Allow once* becomes clickable only
+  1 second after the request is shown, and only while the Hatchlock tab has had the focus for that
+  second, so a click meant for something else cannot land on it.
+* **Per pairing and day:** the per-unlock budget is per instance and starts again at each unlock.
+  Across unlocks and instances, each pairing has a cap of **60 secrets per calendar day**, counted in
+  a small file beside its pairing file (`pairings/<pairingId>.day`: date and count, owner-only,
+  written with each counted secret; nothing is written into a vault). Beyond it every secret of
+  that pairing needs *Allow once* in the app until the next day, whatever the unlock budget says.
 * **Lookups:** `candidates` at most 10 per minute and **200 per unlock**; beyond that `CONFIRM_IN_APP`
   with "Allow 200 more lookups". This bounds how many sites a compromised extension can probe for
   titles and usernames.
 * **Visible as it happens:** every released secret appears at once in the Hatchlock UI, if a tab is
   open (a notice "Chrome filled `<entry>` on `<host>`", picked up by the state request the tab makes
-  while a bridge session is open, every 5 seconds), and in *Browser activity*, which keeps the last
-  100 releases in memory only (time, pairing label, host, entry title). The app writes no log file.
+  while a bridge session is open, every 5 seconds). The notices stay until the user acknowledges
+  them (*Seen*), also across a lock (in memory, until the app quits), so releases while the user
+  looked away are not lost; a tab opened later shows the unacknowledged ones. *Browser activity* keeps the last 100 releases in
+  memory only (time, pairing label, host, entry title). The app writes no log file.
 
 ### 5.3 One-time codes
 
@@ -385,7 +430,7 @@ password or code answer `REPROMPT`. The two-minute window that a re-entry opens 
 for example, and would release every re-prompt entry to the browser at once. Instead the app shows
 "The browser `<label>` asks for `<entry>` on `<host>`", the user re-enters the master there (one
 Argon2id run, as for any re-entry, API "Re-entry"), and the app records a **grant for this entry,
-this pairing and this URL**, valid for 2 minutes and for one fill (the password, and the code if
+this pairing and this origin**, valid for 2 minutes and for one fill (the password, and the code if
 asked within the same minute). The grant is used up by the fill and ended by any lock. The popup
 offers *Open Hatchlock* for this. The extension never asks for the master (3.4).
 
@@ -402,15 +447,16 @@ next request (`LOCKED`).
 
 ### 6.1 Principles
 
-* Matching runs **in the app**, on the URL the extension sends, against the URL objects of the
-  entries. The extension gets no list of websites to match itself.
+* Matching runs **in the app**, on the origin (scheme, host, port) the extension sends, against the
+  URL objects of the entries. Paths and queries of the page never leave the browser. The extension
+  gets no list of websites to match itself.
 * **No fuzzy matching**, no "similar name", no title matching. A lookalike domain gets no candidate;
   that silence is the main phishing defence, as it is for every manager that fills by origin.
 * The rules are fixed and documented; a deviation for one URL is stored on that URL object
   (6.5), never guessed.
 * **Memory:** under Epsilon GC (DESIGN 7.2) nothing allocated is ever freed, so the app builds a
   **host index** once at unlock (registrable domain → URL objects, parsed and converted to ASCII)
-  and updates it when an entry changes; a lookup then parses one page URL and walks one bucket.
+  and updates it when an entry changes; a lookup then takes one page origin and walks one bucket.
   A test fixes an allocation budget per `candidates` and per `secret` (measured with
   `ThreadMXBean.getThreadAllocatedBytes`), so that the per-unlock limits of 5.2 also bound what
   the bridge can allocate; the heap check of DESIGN 10 runs before every bridge request.
@@ -432,12 +478,19 @@ next request (`LOCKED`).
   `CheckHyphens`, `UseSTD3ASCIIRules` and `VerifyDnsLength` off. The JDK's `java.net.IDN` implements
   IDNA2003, which maps `faß.de` to `fass.de` where browsers produce `xn--fa-hia.de`; an entry for
   one would be offered on the other. The app therefore uses ICU4J's UTS 46 implementation
-  (`IDNA.getUTS46Instance` with `NONTRANSITIONAL_TO_ASCII`, `CHECK_BIDI`, `CHECK_CONTEXTJ`), and a
-  host with any IDNA error matches nothing. If the ICU4J dependency is not accepted (section 14,
-  question 13), the fallback is strict: a stored host that is not pure ASCII matches nothing, and the
-  editor asks for the address as the browser shows it. Test vectors: the web-platform-tests
-  `toascii` cases [39], and in particular `ß` (`faß.de`), final sigma `ς`, ZWJ and ZWNJ, the
-  full-width and ideographic dots (U+FF0E, U+3002, U+FF61), upper case and mixed scripts.
+  (`IDNA.getUTS46Instance` with `NONTRANSITIONAL_TO_ASCII`, `CHECK_BIDI`, `CHECK_CONTEXTJ`, without
+  `USE_STD3_RULES`). ICU always reports some errors that the URL Standard switches off, so exactly
+  these are masked out of `IDNA.Info.getErrors()`: for `CheckHyphens = false` `HYPHEN_3_4`,
+  `LEADING_HYPHEN` and `TRAILING_HYPHEN`; for `VerifyDnsLength = false` `LABEL_TOO_LONG`,
+  `DOMAIN_NAME_TOO_LONG` and `EMPTY_LABEL`. Without the mask a host such as
+  `r3---sn-abc.googlevideo.com` (hyphens in positions 3 and 4) would never match. Any other error
+  makes the host match nothing. If the ICU4J dependency is not accepted (section 14, question 13),
+  the fallback is strict: a stored host that is not pure ASCII matches nothing, and the editor asks
+  for the address as the browser shows it. Test vectors: the web-platform-tests `toascii` cases
+  [39], and in particular `ß` (`faß.de`), final sigma `ς`, ZWJ and ZWNJ, the full-width and
+  ideographic dots (U+FF0E, U+3002, U+FF61), upper case, mixed scripts, and hosts that only the masked
+  checks would refuse: `r3---sn-abc.googlevideo.com`, `-leading.example`, `trailing-.example`, a
+  label of 64 characters, a host of more than 253 characters and a trailing dot.
 * **Registrable domain** (eTLD+1, "site" [25][26]) is computed with the Public Suffix List [24],
   **both sections** (ICANN and PRIVATE): `alice.github.io` and `bob.github.io` are different
   sites, as browsers treat them. The list is a snapshot shipped in the jar and updated with every
@@ -700,16 +753,29 @@ right to modify it, so a `.zip` unpacked to `C:\Hatchlock` is writable by every 
 machine; on Linux a `.tar.gz` unpacked into a group-writable folder is writable by the group.
 Therefore:
 
-* **Setup checks** (in the app and in `hatch browser setup`) the relay binary, the runtime folder,
-  the jar and every folder above them up to the root, with the rules DESIGN 9.4 applies to the
-  instances folder: each must belong to the user, root, or (Windows) SYSTEM, TrustedInstaller or
-  Administrators, and none may be writable by anyone else (Linux and macOS: no other write bit,
-  and a group write bit only for the user's private group or the administrators' group, `admin` on
-  macOS as on `/Applications`, since administrators are trusted anyway; Windows: no allow entry for write, modify, full control, delete or change of
-  permissions for any other principal, inherited entries included). A link or junction on the way
-  is refused. If a check fails, setup refuses and names the folder: "Others can change
-  `C:\Hatchlock`; move Hatchlock to `%LOCALAPPDATA%\Programs\Hatchlock` and set up again". The
-  host manifests and their folders are checked the same way after writing.
+* **Setup checks** (in the app and in `hatch browser setup`) two sets of paths. "Trusted" below
+  means the user, root, or (Windows) SYSTEM, TrustedInstaller and Administrators; on macOS also the
+  group `admin` (as on `/Applications`), on Linux no group at all besides the user's private group
+  (administrators there are root, which is trusted; `sudo` and `wheel` members are not counted).
+  * **The installation itself:** the relay binary, the runtime folder with everything in it, the
+    jar, and the folders that contain them up to the installation's top folder (`Hatchlock.app`,
+    `%LOCALAPPDATA%\Programs\Hatchlock`, `/opt/hatchlock`). Each must belong to a trusted owner,
+    and nobody else may write: Linux and macOS no group (except a trusted group) or other write
+    bit; Windows no allow entry for any untrusted principal that grants write data, append data,
+    create files or folders, write attributes, delete, delete child, change permissions or take
+    ownership, inherited entries included.
+  * **The folders above the top folder,** up to the root: only rights that let someone replace or
+    redirect the path below count, because creating a new file or folder next to it (what
+    *Authenticated Users* may do in `C:\`, or anyone in a sticky `/tmp`) changes nothing in the
+    installation. Refused are: an untrusted owner; on Windows an untrusted principal with
+    `DELETE`, `WRITE_DAC` or `WRITE_OWNER` on the folder, or `FILE_DELETE_CHILD` on its parent
+    (each of which allows renaming or replacing the folder); on Linux and macOS a group (except a
+    trusted group) or other write bit on the parent without the sticky bit (which would allow
+    renaming the folder away and putting another in its place).
+  * A link or junction anywhere on the way is refused. If a check fails, setup refuses and names the
+    path: "Others can change `C:\Hatchlock`; move Hatchlock to `%LOCALAPPDATA%\Programs\Hatchlock`
+    and set up again". The host manifests and their folders are checked the same way after
+    writing.
 * **The app repeats the check at every start** for the registered relay; if the installation has
   become changeable by others, it removes its host registrations and says why. The relay runs the
   same check on itself at start and exits, writing nothing, if it fails (this helps against a
@@ -797,7 +863,7 @@ remains after it.
 | 8 | embedding page | cross-origin or sandboxed iframe receives the top site's login [14][15] | high | no fill in any iframe (MVP); later only with the frame's own origin and named in the popup; opaque origins never, checked with `self.origin` (6.6, 7.2) | none in MVP |
 | 9 | malicious other extension | reads the filled field or the page, or the Hatchlock web UI tab, with its own host permissions | high | not preventable by Hatchlock: an extension with access to all sites can read every page, including what any manager fills, and the web UI itself; the docs say so and recommend few extensions (and `hatch` for the most sensitive use) | **high, accepted** (as for every extension-based manager; outside what an application can control) |
 | 10 | malicious other extension | talks to the native host | high | `allowed_origins`/`allowed_extensions` [19][20]; the relay passes the canonical caller `O` and the app binds pairing and sessions to it (3.2, 4.2) | spoofing our extension id needs an action as the user (an unpacked extension copying the store `key`, a Firefox temporary add-on with our add-on id, developer mode) and then still a pairing confirmed in the app: out of scope (12) |
-| 11 | compromised Hatchlock extension (hijacked store account, malicious update, supply chain) | asks for passwords of arbitrary URLs; probes which sites have entries; keeps the vault unlocked | high | no list or search; per unlock at most 20 secrets and 200 lookups, then a click in the app for each further secret; lookups never count as activity, secrets only within the budget; `matchedHost` only; every release shown live in the app; revocation (5.1, 5.2, 5.5); reproducible builds, 2FA on store accounts (10.1) | up to 20 passwords and the titles and usernames of up to 200 probed sites per unlock, visible in the app as they happen; **medium, accepted**: the same as one ordinary session of use, and the extension cannot extend it |
+| 11 | compromised Hatchlock extension (hijacked store account, malicious update, supply chain) | asks for passwords of arbitrary URLs; probes which sites have entries; keeps the vault unlocked | high | no list or search; per unlock at most 20 secrets and 200 lookups, per pairing at most 60 secrets a day, then a click in the app for each further secret; lookups never count as activity, secrets only within the budget; `matchedHost` only; every release shown live in the app; revocation (5.1, 5.2, 5.5); reproducible builds, 2FA on store accounts (10.1) | up to 20 passwords per unlock and 60 per day, and the titles and usernames of up to 200 probed sites per unlock, visible in the app as they happen; **medium, accepted**: the same as one ordinary session of use, and the extension cannot extend it |
 | 12 | local malware running as the user | reads `K_p` (pairing file, browser profile), the instance folder, the app's or browser's memory; replaces the relay or a host manifest | – | out of scope (DESIGN 1); E2E protection keeps the relay free of secrets (4.3) | everything while unlocked, as today |
 | 13 | another local user | connects to the bridge, reads the instance or pairing data, registers a host in the victim's profile | high | owner-only instance and pairings folders and socket (DESIGN 9.4, 3.2, 4.1); peer-user check where available; per-user manifests in the victim's home are not writable by others | an administrator can do anything (trusted) |
 | 14 | another local user | replaces the relay, its runtime, the jar or a folder above them (a `.zip` unpacked to `C:\`, a `.tar.gz` in a group-writable folder), so the browser runs the attacker's code as the victim | high | setup refuses an installation that anyone but the user or administrators can change, the app re-checks at every start and removes the registration, the relay checks itself; recommended private locations (10.2) | none while the checks pass |
@@ -854,6 +920,18 @@ An independent security review of this concept found the following; each is hand
 | R15. #10 residual "none" overstated: the extension id can be spoofed by the user's own actions | low | residual states it, out of scope as same-user action (#10) |
 | R16. DOM clobbering and synchronous `input`/`change` handlers; a command that fills directly | low | prototype methods only; all checks before any write, events after all writes; the command only opens the popup (7.2) |
 | R17. Browser-supplied pairing label unchecked; how the code reaches the web UI, and with no tab open | low | label cleaned and limited; `pairing` in `GET /api/state`, polled while pending; the app opens its UI if no tab asks (4.1) |
+
+A second review of the revised concept found no open critical or high finding, and these:
+
+| Finding | Sev. | Handling (section) |
+|---|---|---|
+| N1. The installation rule refuses every Windows install, since `C:\` lets *Authenticated Users* create folders; the Linux administrators' group is undefined | medium | two sets: the installation itself (no write of any kind by others) and the folders above it, where only rights that replace or redirect the path count (`DELETE`, `WRITE_DAC`, `WRITE_OWNER` on the folder, `FILE_DELETE_CHILD` on its parent; non-sticky group or other write on the parent); on Linux no group counts as administrators, only root (10.2) |
+| N2. A removal in one instance leaves open sessions of other instances; the consent covers all vaults without saying so | medium | every instance checks the pairing file and its `K_p` before each bridge request and ends failing sessions; the prompt says "for all vaults on this computer"; per-vault setting "No browser access" (4.1) |
+| N3. Budgets are per instance and reset at every unlock; notices can be missed; *Allow once* can be clickjacked by timing | low | a cap of 60 secrets per pairing and calendar day across unlocks and instances; notices stay until acknowledged; *Allow once* enabled after 1 second of focus (5.2) |
+| N4. Temporary-file cleaners can delete the socket; another user can create `/tmp/hatchlock-<uid>` first | low | Linux uses `$XDG_RUNTIME_DIR`, never the shared `/tmp`; the app re-binds a deleted socket; the relay checks the socket's folder, owner and peer user before sending anything, `pair.begin` included (3.2) |
+| N5. ICU's UTS 46 reports errors that the URL Standard ignores (hyphens, lengths), so hosts like `r3---sn-abc.googlevideo.com` never match | low | exactly the errors for `CheckHyphens = false` and `VerifyDnsLength = false` are masked; such hosts added to the vectors (6.2) |
+| N6. `CREATE_BREAKAWAY_FROM_JOB` fails without `JOB_OBJECT_LIMIT_BREAKAWAY_OK`; command-line quoting; `open` by name; the cleaned environment lacks the desktop variables | low | fallback through `ShellExecuteExW`, then a message; `lpApplicationName` and `CommandLineToArgvW` quoting; `open` with the absolute bundle path; `DISPLAY`, `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS` kept, `LD_*`, `DYLD_*`, `JAVA_TOOL_OPTIONS` dropped (3.3) |
+| N7. `candidates` still sent a full URL, against R11 and 6.2 | low | `candidates`, `secret` and `copyTotp` carry only scheme, host and port; refs and grants are per origin (5.1, 5.4, 6.1) |
 
 ## 14. Open questions for the maintainer
 
