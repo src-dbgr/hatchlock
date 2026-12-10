@@ -15,6 +15,22 @@ EFF Large Wordlist for passphrases (used by hatch passphrase and POST /api/passp
   Source:  https://www.eff.org/files/2016/07/18/eff_large_wordlist.txt
   Changes: dice numbers removed; words and order unchanged.
 
+Public Suffix List (registrable domains for matching logins to web pages)
+  File:    src/main/resources/app/hatchlock/vault/public_suffix_list.dat
+           (in the jar: app/hatchlock/vault/public_suffix_list.dat)
+  Mozilla Public License 2.0 (https://mozilla.org/MPL/2.0/); the file is
+  shipped unchanged, in its source form, with its license header.
+  Source:  https://publicsuffix.org/list/public_suffix_list.dat
+  Version: 2026-12-08_20-45-04_UTC (commit 46320cb23b6d1c992705ca025e47ff1ec3e2e3a5),
+           fetched 2026-12-10; refreshed with every release (docs/RELEASING.md).
+
+ICU4J 79.1 (UTS 46 host name conversion; classes and the Unicode data files
+it needs, see pom.xml)
+  © 2016 and later: Unicode, Inc. and others. Unicode License v3
+  (SPDX: Unicode-3.0), https://github.com/unicode-org/icu
+  The ICU4J jar ships no license file; its LICENSE is reproduced in
+  THIRD-PARTY-LICENSES.
+
 Passphrase strength estimate of the web app (in web/dist, loaded only by the
 screens that ask for a new master passphrase)
   @zxcvbn-ts/core 4.3.0                     MIT License, https://github.com/zxcvbn-ts/zxcvbn
@@ -30,5 +46,5 @@ screens that ask for a new master passphrase)
   2024 via OPUS, ODC-BY). Their NOTICE.md files are reproduced verbatim in
   THIRD-PARTY-LICENSES.
 
-The Java libraries in the jar (Jackson, BouncyCastle, SQLite JDBC) are not covered
-here; the license and notice files they ship are under META-INF/ in the jar.
+The other Java libraries in the jar (Jackson, BouncyCastle, SQLite JDBC) are not
+covered here; the license and notice files they ship are under META-INF/ in the jar.

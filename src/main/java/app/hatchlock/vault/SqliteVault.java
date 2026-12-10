@@ -145,6 +145,8 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     private byte[] stateRecord;
     private VaultState state;
     private final Map<UUID, StoredEntry> entries = new HashMap<>();
+    /** while unlocked: the logins by host for the browser bridge, built on first use; null after any change of entries */
+    private HostIndex hostIndex;
     /** sealed secret records by secret id (ciphertext only) */
     private final Map<UUID, byte[]> secretRecords = new HashMap<>();
     /** sealed keyring record and the (public) ids of the keys in it */
@@ -593,6 +595,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         stateRecord = null;
         state = null;
         entries.clear();
+        hostIndex = null;
         secretRecords.clear();
         keyringRecord = null;
         keyringIds.clear();
@@ -615,6 +618,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         this.recordKey = rk;
         this.manifest = loaded.manifest();
         this.entries.putAll(loaded.entries());
+        this.hostIndex = null;
         this.secretRecords.putAll(loaded.secrets());
         this.keyringRecord = loaded.keyring();
         this.keyringIds.addAll(loaded.keyringIds());
@@ -1208,6 +1212,19 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         });
         sorted.sort(ORDER);
         return List.copyOf(sorted);
+    }
+
+    /**
+     * The logins of the vault by the hosts of their websites, for the browser bridge (DESIGN.md 9.17): built
+     * on the first call after an unlock or a change of entries, then reused, so a lookup costs the same
+     * whatever the size of the vault. Trashed entries and other kinds are not in it.
+     */
+    public synchronized HostIndex hostIndex() {
+        requireUnlocked();
+        if (hostIndex == null) {
+            hostIndex = HostIndex.of(entries.values());
+        }
+        return hostIndex;
     }
 
     /** Whether the entry is in the trash (format 7: {@code trashed} is set). */
@@ -2913,6 +2930,9 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             // the transaction is committed: now the memory state follows
             removedEntries.forEach(entries::remove);
             entries.putAll(putEntries);
+            if (!removedEntries.isEmpty() || !putEntries.isEmpty()) {
+                hostIndex = null;
+            }
             removedSecrets.forEach(secretRecords::remove);
             secretRecords.putAll(putSecrets);
             if (newKeyring != null) {

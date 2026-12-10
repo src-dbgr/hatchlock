@@ -55,13 +55,15 @@ the job that attests, `contents` to the job that uploads the files and publishes
    push, so do not edit it by hand; to reword an entry, add a block
    `BEGIN_COMMIT_OVERRIDE` … `END_COMMIT_OVERRIDE` with the corrected message to the
    description of the merged pull request it came from, then push anything to `main`.
-3. **Check locally** (optional), the same steps as the workflow on the release branch:
+3. **Refresh the Public Suffix List** in a pull request of its own before the release pull
+   request is merged (see [below](#refresh-the-public-suffix-list)).
+4. **Check locally** (optional), the same steps as the workflow on the release branch:
    `mvn clean verify`, then `java packaging/Package.java --no-build` (see below) and start
    the package once.
-4. **Merge the release pull request** (squash). Release Please creates the tag `vX.Y.Z`
+5. **Merge the release pull request** (squash). Release Please creates the tag `vX.Y.Z`
    and the GitHub Release with the notes as a draft; the packages follow in the same
    workflow run.
-5. **Watch** the *Release* workflow in the Actions tab. The draft is visible to
+6. **Watch** the *Release* workflow in the Actions tab. The draft is visible to
    maintainers right away; installers, jar, `SHA256SUMS.txt` and attestations appear on
    it as the packaging, attest and upload jobs finish, and the last step publishes it
    (about 15 to 20 minutes in all).
@@ -71,6 +73,24 @@ Between releases `pom.xml` keeps the version of the last release; there are no
 version (`Package.java --print-version`) before it builds. The version field at the top of
 `web/package-lock.json` is not updated by Release Please (its JSON path cannot address the
 root package safely); `npm ci` ignores it, and the next `npm install` brings it in line.
+
+### Refresh the Public Suffix List
+
+Matching logins to web pages uses a snapshot of the [Public Suffix List](https://publicsuffix.org/list/)
+in the jar (`src/main/resources/app/hatchlock/vault/public_suffix_list.dat`, DESIGN.md 9.17); the app
+never fetches it. The list changes several times a week, and a suffix added after the snapshot makes
+two sites look like one until the next release, so every release ships a fresh copy:
+
+```sh
+curl -fsSL -o src/main/resources/app/hatchlock/vault/public_suffix_list.dat \
+  https://publicsuffix.org/list/public_suffix_list.dat
+grep -m2 -E '^// (VERSION|COMMIT):' src/main/resources/app/hatchlock/vault/public_suffix_list.dat
+```
+
+Take it only from that address (the list asks for it), keep the file unchanged, put the new
+`VERSION`, `COMMIT` and date into the *Public Suffix List* entry of `NOTICE`, read the diff of the
+list (a wrong rule merges or splits sites), run `mvn verify` and merge it as
+`build: refresh the Public Suffix List`.
 
 ### Choosing a version yourself
 
