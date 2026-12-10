@@ -2,7 +2,6 @@ package app.hatchlock.web;
 
 import app.hatchlock.bridge.BridgeService;
 import app.hatchlock.bridge.PairingStore;
-import app.hatchlock.bridge.PrivateStore;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;
@@ -66,7 +65,7 @@ class BridgeEndpointTest {
                 "a long master passphrase".toCharArray())) {
             app.hatchlock.vault.TestVaults.create(vault, master);
         }
-        service = new BridgeService(vault, new PairingStore(new MemoryStore()), new SecureRandom(),
+        service = new BridgeService(vault, new PairingStore(new app.hatchlock.bridge.BridgeFixture.MemoryStore()), new SecureRandom(),
                 Clock.systemUTC(), System::nanoTime, new BridgeService.Hooks() {
         });
     }
@@ -83,31 +82,6 @@ class BridgeEndpointTest {
             try (var walk = Files.walk(base)) {
                 walk.sorted(java.util.Comparator.reverseOrder()).forEach(p -> p.toFile().delete());
             }
-        }
-    }
-
-    static final class MemoryStore implements PrivateStore {
-        final Map<String, byte[]> files = new java.util.concurrent.ConcurrentHashMap<>();
-
-        @Override
-        public byte[] read(String name) {
-            byte[] content = files.get(name);
-            return content == null ? null : content.clone();
-        }
-
-        @Override
-        public void write(String name, byte[] content) {
-            files.put(name, content.clone());
-        }
-
-        @Override
-        public boolean delete(String name) {
-            return files.remove(name) != null;
-        }
-
-        @Override
-        public List<String> list() {
-            return new ArrayList<>(files.keySet());
         }
     }
 
@@ -128,6 +102,21 @@ class BridgeEndpointTest {
         while (buffer.hasRemaining()) {
             client.write(buffer);
         }
+    }
+
+    /**
+     * Whether the server answers a status request on this connection: false if it closed the connection, which
+     * shows either as a refused write ("Broken pipe": the server closed it before the client wrote) or as the end
+     * of the stream.
+     */
+    private static boolean answers(SocketChannel client) {
+        try {
+            send(client, CONNECT);
+            send(client, "{\"type\":\"status\"}");
+        } catch (IOException e) {
+            return false;
+        }
+        return receive(client) != null;
     }
 
     /** One frame; null at the end of the stream. */
@@ -229,10 +218,7 @@ class BridgeEndpointTest {
                     "peer credentials (Linux, macOS)");
         }
         endpoint = start(root); // as if the app ran as root: this test's process is "another user"
-        SocketChannel client = client();
-        send(client, CONNECT);
-        send(client, "{\"type\":\"status\"}");
-        assertNull(receive(client), "closed without an answer");
+        assertFalse(answers(client()), "closed without an answer");
     }
 
     @Test
@@ -244,23 +230,51 @@ class BridgeEndpointTest {
             send(client, "{\"type\":\"status\"}");
             assertNotNull(receive(client));
         }
-        SocketChannel fifth = client();
-        send(fifth, CONNECT);
-        send(fifth, "{\"type\":\"status\"}");
-        assertNull(receive(fifth), "a fifth connection is closed at once");
+        assertFalse(answers(client()), "a fifth connection is closed at once");
         clients.getFirst().close();
         SocketChannel again = assertTimeoutPreemptively(Duration.ofSeconds(10), () -> {
             while (true) {
                 SocketChannel client = client();
-                send(client, CONNECT);
-                send(client, "{\"type\":\"status\"}");
-                if (receive(client) != null) {
+                if (answers(client)) {
                     return client;
                 }
                 Thread.sleep(20);
             }
         });
         assertNotNull(again, "a slot is free again once a connection ends");
+    }
+
+    @Test
+    void aFailedRebindRecoversAtTheNextCheck() throws Exception {
+        endpoint = start(BridgeEndpoint.currentUser());
+        Path socket = endpoint.socket();
+        Files.delete(socket);
+        Files.createDirectory(socket); // a folder where the socket was: binding fails
+        Files.writeString(socket.resolve("x"), "x");
+        endpoint.checkSocket();
+        assertFalse(service.uiState().available(), "says that the bridge stopped");
+        Files.delete(socket.resolve("x"));
+        Files.delete(socket);
+        endpoint.checkSocket();
+        assertTrue(service.uiState().available(), "available again once the socket is bound");
+        assertNotNull(service.instance());
+        assertTrue(answers(client()));
+    }
+
+    @Test
+    void idleConnectionsWithoutASessionAreClosed() throws Exception {
+        endpoint = start(BridgeEndpoint.currentUser());
+        SocketChannel quiet = client(); // never even names its caller
+        SocketChannel talking = client();
+        assertTrue(answers(talking));
+        endpoint.closeIdle();
+        send(talking, "{\"type\":\"status\"}");
+        assertNotNull(receive(talking), "not idle yet");
+        endpoint.ageConnectionsForTest(BridgeService.IDLE_NANOS + 1);
+        endpoint.closeIdle();
+        assertNull(receive(quiet), "closed");
+        assertNull(receive(talking), "no session: closed as well");
+        assertTrue(answers(client()), "the slots are free again");
     }
 
     @Test
@@ -291,8 +305,12 @@ class BridgeEndpointTest {
         endpoint = start(BridgeEndpoint.currentUser());
         SocketChannel client = client();
         send(client, "{\"type\":\"connect\",\"proto\":1,\"caller\":\"chrome-extension://x/\"}");
-        send(client, "{\"type\":\"status\"}");
-        assertNull(receive(client));
+        try {
+            send(client, "{\"type\":\"status\"}");
+            assertNull(receive(client));
+        } catch (IOException closed) {
+            // closed before the second frame: as expected
+        }
         assertNull(BridgeEndpoint.connectFrame("{\"type\":\"status\"}".getBytes(UTF_8)));
         assertNull(BridgeEndpoint.connectFrame("{\"type\":\"connect\",\"proto\":2,\"caller\":\"gecko:a@b\"}".getBytes(UTF_8)));
         assertNotNull(BridgeEndpoint.connectFrame("{\"type\":\"connect\",\"proto\":1,\"caller\":\"gecko:a@b\"}".getBytes(UTF_8)));

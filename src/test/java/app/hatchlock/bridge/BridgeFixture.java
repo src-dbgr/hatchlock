@@ -24,7 +24,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 /** A vault with logins and a bridge on it, with clocks the test moves. */
-final class BridgeFixture implements AutoCloseable {
+public final class BridgeFixture implements AutoCloseable {
 
     static final String MASTER = "a long master passphrase";
     static final String CHROME = "chromium:abcdefghijklmnopabcdefghijklmnop";
@@ -32,9 +32,14 @@ final class BridgeFixture implements AutoCloseable {
     static final String INSTANCE = "0123456789abcdef";
     static final String RFC_KEY = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
 
-    /** Files in memory, shared by the bridges of several "instances". */
-    static final class MemoryStore implements PrivateStore {
-        final Map<String, byte[]> files = new ConcurrentHashMap<>();
+    /** Files in memory, shared by the bridges of several "instances"; writes can be made to fail. */
+    public static final class MemoryStore implements PrivateStore {
+        public final Map<String, byte[]> files = new ConcurrentHashMap<>();
+        /** Names whose writes fail (a full disk, say). */
+        public final java.util.Set<String> failing = ConcurrentHashMap.newKeySet();
+        private final Map<String, java.util.concurrent.locks.ReentrantLock> locks = new ConcurrentHashMap<>();
+        /** Locks taken so far. */
+        public final java.util.concurrent.atomic.AtomicInteger locked = new java.util.concurrent.atomic.AtomicInteger();
 
         @Override
         public byte[] read(String name) {
@@ -43,8 +48,20 @@ final class BridgeFixture implements AutoCloseable {
         }
 
         @Override
-        public void write(String name, byte[] content) {
+        public void write(String name, byte[] content) throws IOException {
+            if (failing.contains(name)) {
+                throw new IOException("write failed");
+            }
             files.put(name, content.clone());
+        }
+
+        @Override
+        public Lock lock(String name) {
+            java.util.concurrent.locks.ReentrantLock lock = locks.computeIfAbsent(name,
+                    n -> new java.util.concurrent.locks.ReentrantLock());
+            lock.lock();
+            locked.incrementAndGet();
+            return lock::unlock;
         }
 
         @Override

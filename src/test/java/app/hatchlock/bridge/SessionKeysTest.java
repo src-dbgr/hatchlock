@@ -75,11 +75,21 @@ class SessionKeysTest {
     }
 
     @Test
-    void closingWipesTheKeyAndEndsTheCipher() {
+    void closingWipesTheKeyAndTheHashKeyAndEndsTheCipher() throws Exception {
         SessionCipher cipher = new SessionCipher(range(7));
+        cipher.seal(SessionCipher.TO_EXTENSION, 1, new byte[3]); // keyed
         byte[] key = cipher.keyForTest();
+        byte[][] hashKeys = cipher.hashKeysForTest();
+        assertFalse(java.util.Arrays.equals(new byte[16], hashKeys[0]), "H is E_K(0) while in use");
+        assertArrayEquals(hashKeys[0], hashKeys[1], "the multiplier holds a copy of H");
         cipher.close();
         assertArrayEquals(new byte[32], key, "K_enc wiped through KeyParameter.getKey()");
+        // fails if Bouncy Castle's private fields change: then H would stay in memory unnoticed
+        assertArrayEquals(new byte[16], hashKeys[0], "the cipher's H wiped");
+        assertArrayEquals(new byte[16], hashKeys[1], "the multiplier's H wiped");
+        SessionCipher keyed = new SessionCipher(range(8));
+        keyed.seal(SessionCipher.TO_EXTENSION, 1, new byte[3]);
+        assertTrue(keyed.wipeHashKey(), "every field of the GHASH key found");
         assertThrows(IllegalStateException.class, () -> cipher.seal(SessionCipher.TO_EXTENSION, 1, new byte[1]));
     }
 }

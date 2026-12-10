@@ -2,8 +2,13 @@ package app.hatchlock.web;
 
 import app.hatchlock.bridge.PrivateStore;
 import app.hatchlock.vault.LocalState;
+import app.hatchlock.vault.VaultInUseException;
+import app.hatchlock.vault.VaultLock;
+import app.hatchlock.vault.VaultStorageException;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -27,6 +32,10 @@ final class PairingFolder implements PrivateStore {
 
     static final String FOLDER = "pairings";
     private static final Pattern NAME = Pattern.compile("[0-9a-f]{32}(\\.day)?");
+    private static final Pattern LOCK_NAME = Pattern.compile("[0-9a-f]{32}");
+    static final String LOCK_SUFFIX = ".lock";
+    /** How long {@link #lock} waits for another process (or thread) that holds the lock. */
+    private static final long LOCK_WAIT_MILLIS = 2000;
 
     private final InstanceDirectory directory;
     private Path folder;
@@ -70,7 +79,14 @@ final class PairingFolder implements PrivateStore {
         Path temporary = target.resolveSibling(name + "-" + UUID.randomUUID() + ".tmp");
         try {
             directory.files().createPrivateFile(temporary);
-            Files.write(temporary, content, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING);
+            try (FileChannel channel = FileChannel.open(temporary, StandardOpenOption.WRITE,
+                    StandardOpenOption.TRUNCATE_EXISTING, LinkOption.NOFOLLOW_LINKS)) {
+                ByteBuffer buffer = ByteBuffer.wrap(content);
+                while (buffer.hasRemaining()) {
+                    channel.write(buffer);
+                }
+                channel.force(true); // on the disk before it replaces the old file: a crash leaves old or new
+            }
             Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
         } finally {
             if (Files.exists(temporary, LinkOption.NOFOLLOW_LINKS)) {
@@ -81,6 +97,37 @@ final class PairingFolder implements PrivateStore {
                     // deleted below anyway
                 }
                 Files.deleteIfExists(temporary);
+            }
+        }
+    }
+
+    /**
+     * {@code <name>.lock} in the folder, locked with {@link VaultLock} (an operating-system lock that every
+     * instance of the user honours; the file stays, as lock files always do).
+     */
+    @Override
+    public Lock lock(String name) throws IOException {
+        if (name == null || !LOCK_NAME.matcher(name).matches()) {
+            throw new IOException("invalid name");
+        }
+        Path file = folder().resolve(name + LOCK_SUFFIX);
+        long deadline = System.nanoTime() + LOCK_WAIT_MILLIS * 1_000_000;
+        while (true) {
+            try {
+                VaultLock lock = VaultLock.acquireFile(file);
+                return lock::close;
+            } catch (VaultInUseException e) {
+                if (System.nanoTime() > deadline) {
+                    throw new IOException("the pairing is locked by another instance", e);
+                }
+            } catch (VaultStorageException e) {
+                throw new IOException(e.getMessage(), e);
+            }
+            try {
+                Thread.sleep(5);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IOException("interrupted", e);
             }
         }
     }

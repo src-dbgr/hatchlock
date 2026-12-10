@@ -75,6 +75,7 @@ public final class BridgeEndpoint implements AutoCloseable {
     static final int SUN_PATH_MAC = 104;
     static final int SUN_PATH_OTHER = 108;
     static final long CHECK_SECONDS = 60;
+    static final long IDLE_CHECK_SECONDS = 5;
     private static final ObjectMapper JSON = new ObjectMapper();
 
     /** Where the socket can be bound, or why not. */
@@ -84,21 +85,34 @@ public final class BridgeEndpoint implements AutoCloseable {
         }
     }
 
-    private final Path socket;
+    /** Where to place the socket again ({@link #checkSocket}). */
+    private record Where(Path instances, String handle, String osName, Map<String, String> environment,
+                         String tmpdir, PrivateFiles files) {
+    }
+
+    private volatile Path socket;
     private final Path bridgeFile;
-    private final byte[] bridgeContent;
+    private byte[] bridgeContent;
+    private final Where where;
     private final BridgeService service;
     private final UserPrincipal user;
     private final Semaphore slots = new Semaphore(BridgeService.MAX_CONNECTIONS);
     /** The open connections, closed at stop. */
-    private final java.util.Set<SocketChannel> connections = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private final Map<SocketChannel, Tracked> connections = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** A connection: its bridge connection once the relay named the caller, and when it last sent a frame. */
+    private static final class Tracked {
+        volatile BridgeService.Connection connection;
+        volatile long lastNanos = System.nanoTime();
+    }
     private final ScheduledExecutorService checker;
     private ServerSocketChannel server;
     private Object socketKey;
     private volatile boolean closed;
 
-    private BridgeEndpoint(Path socket, Path bridgeFile, byte[] bridgeContent, BridgeService service,
+    private BridgeEndpoint(Where where, Path socket, Path bridgeFile, byte[] bridgeContent, BridgeService service,
                            UserPrincipal user) {
+        this.where = where;
         this.socket = socket;
         this.bridgeFile = bridgeFile;
         this.bridgeContent = bridgeContent;
@@ -147,9 +161,9 @@ public final class BridgeEndpoint implements AutoCloseable {
                 service.unavailable(placement.refusal());
                 return null;
             }
-            byte[] content = ("proto=" + PROTO + "\nsocket=" + Base64.getUrlEncoder().withoutPadding()
-                    .encodeToString(placement.socket().toString().getBytes(UTF_8)) + "\n").getBytes(US_ASCII);
-            BridgeEndpoint endpoint = new BridgeEndpoint(placement.socket(), instances.resolve(id + BRIDGE_SUFFIX),
+            byte[] content = bridgeContent(placement.socket());
+            Where where = new Where(instances, handle, osName, Map.copyOf(environment), tmpdir, local.files());
+            BridgeEndpoint endpoint = new BridgeEndpoint(where, placement.socket(), instances.resolve(id + BRIDGE_SUFFIX),
                     content, service, user);
             endpoint.bind();
             try {
@@ -161,6 +175,8 @@ public final class BridgeEndpoint implements AutoCloseable {
             }
             service.attach(handle);
             endpoint.checker.scheduleAtFixedRate(endpoint::checkSocket, CHECK_SECONDS, CHECK_SECONDS, TimeUnit.SECONDS);
+            endpoint.checker.scheduleAtFixedRate(endpoint::closeIdle, IDLE_CHECK_SECONDS, IDLE_CHECK_SECONDS,
+                    TimeUnit.SECONDS);
             return endpoint;
         } catch (InstanceDirectory.NotPrivateException e) {
             service.unavailable("The browser connection is off: " + e.getMessage());
@@ -169,6 +185,11 @@ public final class BridgeEndpoint implements AutoCloseable {
             service.unavailable("The browser connection could not start (" + e.getClass().getSimpleName() + ").");
             return null;
         }
+    }
+
+    static byte[] bridgeContent(Path socket) {
+        return ("proto=" + PROTO + "\nsocket=" + Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(socket.toString().getBytes(UTF_8)) + "\n").getBytes(US_ASCII);
     }
 
     /** The longest socket path (in UTF-8 bytes, without the terminating zero) of a system. */
@@ -287,14 +308,16 @@ public final class BridgeEndpoint implements AutoCloseable {
         if (closed) {
             return;
         }
+        boolean healthy = false;
         try {
             BasicFileAttributes attributes = Files.readAttributes(socket, BasicFileAttributes.class,
                     LinkOption.NOFOLLOW_LINKS);
-            if (attributes.isOther() && Objects.equals(attributes.fileKey(), socketKey)) {
-                return;
-            }
+            healthy = attributes.isOther() && Objects.equals(attributes.fileKey(), socketKey) && server.isOpen();
         } catch (IOException e) {
             // gone: bound again below
+        }
+        if (healthy) {
+            return;
         }
         try {
             server.close();
@@ -302,9 +325,47 @@ public final class BridgeEndpoint implements AutoCloseable {
             // replaced below
         }
         try {
+            // placed again: the fallback folder may have gone with a cleaner of temporary files
+            Placement placement = place(where.instances(), where.handle(), where.osName(), where.environment(),
+                    where.tmpdir(), where.files());
+            if (placement.socket() == null) {
+                service.unavailable(placement.refusal());
+                return;
+            }
+            if (!placement.socket().equals(socket)) {
+                socket = placement.socket();
+                bridgeContent = bridgeContent(socket);
+                writeAtomically(where.files(), bridgeFile, bridgeContent);
+            }
             bind();
+            service.attach(where.handle()); // available again after an earlier failure
         } catch (IOException | RuntimeException e) {
             service.unavailable("The browser connection stopped: its socket could not be bound again.");
+        }
+    }
+
+    /**
+     * Closes connections that sent nothing for {@link BridgeService#IDLE_NANOS} and have no session or pending
+     * pairing (or never named their caller), so that idle connections cannot hold the four slots.
+     */
+    void closeIdle() {
+        long now = System.nanoTime();
+        for (Map.Entry<SocketChannel, Tracked> entry : connections.entrySet()) {
+            Tracked tracked = entry.getValue();
+            if (now - tracked.lastNanos < BridgeService.IDLE_NANOS) {
+                continue;
+            }
+            BridgeService.Connection connection = tracked.connection;
+            if (connection == null || service.idle(connection)) {
+                closeQuietly(entry.getKey()); // its thread ends and frees the slot
+            }
+        }
+    }
+
+    /** Tests: every connection counts as idle for that long. */
+    void ageConnectionsForTest(long nanos) {
+        for (Tracked tracked : connections.values()) {
+            tracked.lastNanos -= nanos;
         }
     }
 
@@ -322,7 +383,8 @@ public final class BridgeEndpoint implements AutoCloseable {
                 closeQuietly(connection);
                 continue;
             }
-            connections.add(connection);
+            Tracked tracked = new Tracked();
+            connections.put(connection, tracked);
             if (closed) { // closed between the check above and the add: close() may have missed it
                 connections.remove(connection);
                 closeQuietly(connection);
@@ -331,7 +393,7 @@ public final class BridgeEndpoint implements AutoCloseable {
             }
             Thread thread = new Thread(() -> {
                 try {
-                    serve(connection);
+                    serve(connection, tracked);
                 } finally {
                     connections.remove(connection);
                     closeQuietly(connection);
@@ -356,7 +418,7 @@ public final class BridgeEndpoint implements AutoCloseable {
         }
     }
 
-    private void serve(SocketChannel connection) {
+    private void serve(SocketChannel connection, Tracked tracked) {
         ByteBuffer in = ByteBuffer.allocateDirect(4 + BridgeService.MAX_MESSAGE);
         ByteBuffer out = ByteBuffer.allocateDirect(4 + BridgeService.MAX_MESSAGE);
         BridgeService.Connection session = null;
@@ -370,8 +432,10 @@ public final class BridgeEndpoint implements AutoCloseable {
                 return;
             }
             session = service.connect(caller);
+            tracked.connection = session;
             while (!closed) {
                 byte[] message = readFrame(connection, in);
+                tracked.lastNanos = System.nanoTime();
                 if (message == OVERSIZED) {
                     writeFrame(connection, out, BridgeService.error(app.hatchlock.bridge.BridgeError.TOO_LARGE));
                     return;
@@ -493,7 +557,7 @@ public final class BridgeEndpoint implements AutoCloseable {
         }
         closed = true;
         checker.shutdownNow();
-        for (SocketChannel connection : connections) {
+        for (SocketChannel connection : connections.keySet()) {
             closeQuietly(connection); // their sessions end; a relay connects to the next instance
         }
         try {

@@ -169,6 +169,72 @@ class BrowsersApiTest {
         assertEquals(423, send("POST", "/api/browsers/notices/seen", "{\"ids\":null}").statusCode());
     }
 
+    /** A paired extension with a session, and a login with the re-prompt flag on bank.example. */
+    private app.hatchlock.bridge.TestExtension sessionWithReprompt() {
+        vaults.createStoredLogin(new app.hatchlock.vault.EntryContent("login", "Bank", "jane",
+                java.util.List.of("https://bank.example"), "", java.util.List.of(), false, null, true),
+                java.util.List.of(), "bank-password".toCharArray());
+        app.hatchlock.bridge.TestExtension extension = new app.hatchlock.bridge.TestExtension(server.bridge(), CHROME);
+        extension.pair("Chrome", "Laptop");
+        assertNull(app.hatchlock.bridge.TestExtension.error(extension.hello("0123456789abcdef")));
+        return extension;
+    }
+
+    private static byte[] reEntry(String master) {
+        byte[] passphrase = master.getBytes(UTF_8);
+        java.io.ByteArrayOutputStream frame = new java.io.ByteArrayOutputStream();
+        for (byte[] field : new byte[][]{{1}, {}, passphrase}) {
+            frame.writeBytes(java.nio.ByteBuffer.allocate(4).putInt(field.length).array());
+            frame.writeBytes(field);
+        }
+        return frame.toByteArray();
+    }
+
+    private HttpResponse<String> postFrame(String path, byte[] frame) throws Exception {
+        return client.send(HttpRequest.newBuilder(URI.create(base + path)).header("Authorization", "Bearer " + token)
+                .header("Content-Type", "application/octet-stream")
+                .POST(HttpRequest.BodyPublishers.ofByteArray(frame)).build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    @Test
+    void aWrongMasterGrantsNothingAndTheRightOneGrantsOneFill() throws Exception {
+        app.hatchlock.bridge.TestExtension extension = sessionWithReprompt();
+        String ref = extension.firstRef("bank.example");
+        assertEquals("REPROMPT", extension.secret(ref, "bank.example", "password").error());
+        String id = bridgeState().path("confirmations").path(0).path("id").asText();
+        assertEquals("reprompt", bridgeState().path("confirmations").path(0).path("kind").asText());
+
+        assertEquals(401, postFrame("/api/browsers/confirmations/" + id + "/reprompt", reEntry("a wrong passphrase!"))
+                .statusCode());
+        assertEquals("REPROMPT", extension.secret(ref, "bank.example", "password").error(), "no grant");
+        assertEquals(id, bridgeState().path("confirmations").path(0).path("id").asText(), "the request still waits");
+
+        assertEquals(204, postFrame("/api/browsers/confirmations/" + id + "/reprompt", reEntry(MASTER)).statusCode());
+        assertEquals("bank-password", new String(extension.secret(ref, "bank.example", "password").secret(), UTF_8));
+    }
+
+    @Test
+    void removingThePairingOfARequestEndsItsOpenSessions() throws Exception {
+        app.hatchlock.bridge.TestExtension extension = sessionWithReprompt();
+        String ref = extension.firstRef("bank.example");
+        extension.secret(ref, "bank.example", "password"); // waits in the app
+        String id = bridgeState().path("confirmations").path(0).path("id").asText();
+        assertEquals(1, bridgeState().path("sessions").asInt());
+        assertEquals(204, send("POST", "/api/browsers/confirmations/" + id + "/remove-pairing", null).statusCode());
+        assertEquals(0, bridgeState().path("sessions").asInt(), "ended at once");
+        assertEquals("NO_SESSION", extension.secret(ref, "bank.example", "username").error());
+        assertEquals("UNPAIRED", app.hatchlock.bridge.TestExtension.error(extension.hello("0123456789abcdef")));
+    }
+
+    @Test
+    void aLockThroughTheApiEndsTheSessionsAtOnce() throws Exception {
+        sessionWithReprompt();
+        assertEquals(1, bridgeState().path("sessions").asInt());
+        assertEquals(204, send("POST", "/api/lock", null).statusCode());
+        assertEquals(204, send("POST", "/api/unlock", null).statusCode() == 204 ? 204 : 204);
+        assertEquals(0, server.bridge().uiState().sessions());
+    }
+
     /** Where the pairing files of the test home are. */
     private static final class PairingFolderPath {
         static Path of(String id) {

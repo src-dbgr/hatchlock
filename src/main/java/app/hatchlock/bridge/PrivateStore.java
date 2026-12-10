@@ -18,8 +18,26 @@ public interface PrivateStore {
      */
     byte[] read(String name) throws IOException;
 
-    /** Writes a file owner-only and atomically (a reader sees the old or the new content). */
+    /**
+     * Writes a file owner-only and atomically (a reader sees the old or the new content), its content on the
+     * disk (fsync) before it replaces the old one, so a crash never leaves an empty file.
+     */
     void write(String name, byte[] content) throws IOException;
+
+    /** A held lock of {@link #lock}. */
+    interface Lock extends AutoCloseable {
+        @Override
+        void close();
+    }
+
+    /**
+     * Takes the exclusive lock named {@code name} for every process of the user (a lock file beside the files,
+     * never deleted), waiting a short while if another holds it. Read-modify-write of a file goes under it, so two
+     * instances never lose each other's update.
+     *
+     * @throws IOException if it cannot be taken in time
+     */
+    Lock lock(String name) throws IOException;
 
     /** Deletes a file; false if there was none. */
     boolean delete(String name) throws IOException;

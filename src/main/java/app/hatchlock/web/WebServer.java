@@ -285,6 +285,9 @@ public final class WebServer implements AutoCloseable {
         // server closes by itself allocate memory as well.
         webServer.scheduler.scheduleAtFixedRate(() -> webServer.runMaintenance(webServer::stopIfMemoryBudgetExceeded),
                 1, 1, TimeUnit.SECONDS);
+        // every lock (idle, on wake, from the UI) ends the browser sessions and wipes their keys within a second
+        webServer.scheduler.scheduleAtFixedRate(() -> webServer.runMaintenance(webServer.bridge::sweep),
+                1, 1, TimeUnit.SECONDS);
         return webServer;
     }
 
@@ -359,7 +362,11 @@ public final class WebServer implements AutoCloseable {
         if (!ApiHandler.passive(exchange.getRequestMethod(), path)) {
             recordActivity();
         }
-        api.handle(exchange);
+        try {
+            api.handle(exchange);
+        } finally {
+            bridge.sweep(); // a lock or a vault switch of this request ends the browser sessions at once
+        }
     }
 
     /** Answer to the instance challenge: the proof and the name of the open vault. */

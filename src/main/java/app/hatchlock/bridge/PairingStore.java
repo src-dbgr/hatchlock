@@ -274,26 +274,48 @@ public final class PairingStore {
         return List.copyOf(pairings);
     }
 
-    /** Deletes a pairing and its day count; false if there was none. */
+    /**
+     * Deletes a pairing and its day count, under the pairing's lock (so that no instance writes it back at the same
+     * moment); false if there was none.
+     */
     public boolean remove(String id) throws IOException {
         if (!validId(id)) {
             return false;
         }
-        store.delete(id + DAY_SUFFIX);
-        return store.delete(id);
+        try (PrivateStore.Lock ignored = store.lock(id)) {
+            store.delete(id + DAY_SUFFIX);
+            return store.delete(id);
+        }
     }
 
-    /** Writes {@code lastUsed = today} if it says another day (at most one write a day). */
+    /**
+     * Writes {@code lastUsed = today} if it says another day (at most one write a day). Under the pairing's lock the
+     * file is read again first: if another instance removed the pairing meanwhile, or it holds another key, nothing
+     * is written, so a removal is never undone.
+     */
     void touch(Loaded loaded, LocalDate today) throws IOException {
         Pairing pairing = loaded.pairing();
         if (pairing.lastUsed().equals(today)) {
             return;
         }
-        write(new Pairing(pairing.id(), pairing.label(), pairing.browser(), pairing.caller(), pairing.created(), today),
-                loaded.key());
+        try (PrivateStore.Lock ignored = store.lock(pairing.id());
+             Loaded current = load(pairing.id())) {
+            if (current == null || !java.security.MessageDigest.isEqual(current.key(), loaded.key())) {
+                return;
+            }
+            Pairing now = current.pairing();
+            write(new Pairing(now.id(), now.label(), now.browser(), now.caller(), now.created(), today), current.key());
+        }
     }
 
-    /** The secrets released to a pairing today; 0 if none or the count is unreadable for another day. */
+    private static final java.util.regex.Pattern DAY = java.util.regex.Pattern.compile(
+            "date=(\\d{4}-\\d{2}-\\d{2})\ncount=(\\d{1,6})\n");
+
+    /**
+     * The secrets released to a pairing today. 0 only if there is no count yet, or a well-formed count of another
+     * day; anything else (unreadable, empty, a line missing or extra, a date that does not parse) fails closed with
+     * {@link Integer#MAX_VALUE}: nothing more today without a click in the app.
+     */
     int dayCount(String id, LocalDate today) {
         if (!validId(id)) {
             return Integer.MAX_VALUE;
@@ -302,35 +324,35 @@ public final class PairingStore {
         try {
             content = store.read(id + DAY_SUFFIX);
         } catch (IOException | RuntimeException e) {
-            return Integer.MAX_VALUE; // fails closed: a count that cannot be read allows nothing more today
+            return Integer.MAX_VALUE;
         }
         if (content == null) {
             return 0;
         }
-        String text = new String(content, US_ASCII);
-        String date = null;
-        String count = null;
-        for (String line : text.split("\n")) {
-            if (line.startsWith("date=")) {
-                date = line.substring(5);
-            } else if (line.startsWith("count=")) {
-                count = line.substring(6);
-            }
-        }
-        if (!today.toString().equals(date)) {
-            return 0;
-        }
-        try {
-            return count != null && count.matches("\\d{1,6}") ? Integer.parseInt(count) : Integer.MAX_VALUE;
-        } catch (NumberFormatException e) {
+        java.util.regex.Matcher matcher = DAY.matcher(new String(content, US_ASCII));
+        if (!matcher.matches()) {
             return Integer.MAX_VALUE;
         }
+        LocalDate date;
+        try {
+            date = LocalDate.parse(matcher.group(1));
+        } catch (DateTimeParseException e) {
+            return Integer.MAX_VALUE;
+        }
+        return date.equals(today) ? Integer.parseInt(matcher.group(2)) : 0;
     }
 
-    /** Counts one more secret released to the pairing today. */
+    /**
+     * Counts one more secret released to the pairing today: read, add one and write under the pairing's lock, so two
+     * instances never lose each other's count.
+     *
+     * @throws IOException if the count could not be written (the caller treats the pairing as over its cap)
+     */
     void countSecret(String id, LocalDate today) throws IOException {
-        int current = dayCount(id, today);
-        int next = current == Integer.MAX_VALUE ? 999_999 : Math.min(999_999, current + 1);
-        store.write(id + DAY_SUFFIX, ("date=" + today + "\ncount=" + next + "\n").getBytes(US_ASCII));
+        try (PrivateStore.Lock ignored = store.lock(id)) {
+            int current = dayCount(id, today);
+            int next = current == Integer.MAX_VALUE ? 999_999 : Math.min(999_999, current + 1);
+            store.write(id + DAY_SUFFIX, ("date=" + today + "\ncount=" + next + "\n").getBytes(US_ASCII));
+        }
     }
 }

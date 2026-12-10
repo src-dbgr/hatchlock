@@ -98,6 +98,15 @@ public final class BridgeService {
     static final int MAX_ACTIVITY = 100;
     static final int MAX_CONFIRMATIONS = 20;
     static final int MAX_REF_ORIGINS = 4;
+    /**
+     * The largest plaintext of a sealed answer whose envelope {@code {"s":n,"c":"<base64>"}} still fits one frame
+     * of {@link #MAX_MESSAGE}: base64 of plaintext and tag, plus 64 bytes for the rest.
+     */
+    static final int MAX_PLAINTEXT = (MAX_MESSAGE - 64) / 4 * 3 - SessionCipher.TAG_BYTES;
+    /** Requests in clear ({@code status}, {@code hello}) per second, all connections together. */
+    static final int CLEAR_PER_SECOND = 10;
+    /** A connection without a session (and not pairing) that sent nothing for this long is closed by the socket. */
+    public static final long IDLE_NANOS = Duration.ofSeconds(30).toNanos();
 
     static final String WHAT_PASSWORD = "password";
     static final String WHAT_USERNAME = "username";
@@ -196,6 +205,8 @@ public final class BridgeService {
         private final Caller caller;
         private Session session;
         private boolean closed;
+        /** Why the app ended the session without a request (a lock): told once, at the next sealed message. */
+        private BridgeError ended;
 
         Connection(Caller caller) {
             this.caller = caller;
@@ -367,6 +378,9 @@ public final class BridgeService {
     private long lastSecretNanos;
     private boolean anySecret;
     private final ArrayDeque<Long> lookupTimes = new ArrayDeque<>();
+    private final ArrayDeque<Long> clearTimes = new ArrayDeque<>();
+    /** Pairings whose day count could not be written, and the day: over their cap until the day ends. */
+    private final Map<String, LocalDate> overCap = new HashMap<>();
     private long lastPairBeginNanos;
     private boolean anyPairBegin;
     private long lastOpenNanos;
@@ -472,6 +486,16 @@ public final class BridgeService {
         if (type == null) {
             return error(BridgeError.BAD_REQUEST);
         }
+        if (type.equals("status") || type.equals("hello")) {
+            long now = nanos.getAsLong();
+            while (!clearTimes.isEmpty() && now - clearTimes.peekFirst() >= SECRET_INTERVAL_NANOS) {
+                clearTimes.removeFirst();
+            }
+            if (clearTimes.size() >= CLEAR_PER_SECOND) {
+                return error(BridgeError.RATE_LIMITED);
+            }
+            clearTimes.addLast(now);
+        }
         try {
             return switch (type) {
                 case "status" -> status();
@@ -488,13 +512,36 @@ public final class BridgeService {
 
     // ------------------------------------------------------------------ unlock and per-unlock state
 
-    /** Every lock (and switch of vault) ends the per-unlock budgets, grants, confirmations and the pending pairing. */
+    /**
+     * Checks the vault's unlock at once, without a request: the app calls it right after every request of its own
+     * and once a second, so a lock ends the bridge's sessions (and wipes their keys) within a second, not only at
+     * the next bridge request.
+     */
+    public synchronized void sweep() {
+        observeUnlock();
+    }
+
+    /**
+     * Whether the socket may close a connection that sent nothing for {@link #IDLE_NANOS}: it has no session and
+     * no pending pairing, so four idle connections cannot hold every slot.
+     */
+    public synchronized boolean idle(Connection connection) {
+        return connection.session == null && (pending == null || pending.connection != connection);
+    }
+
+    /** Every lock (and switch of vault) ends the sessions, the per-unlock budgets, grants, confirmations and the pending pairing. */
     private void observeUnlock() {
         long current = vault.unlockSerial();
         if (current == serial) {
             return;
         }
         serial = current;
+        for (Connection connection : connections) {
+            if (connection.session != null && connection.session.serial != current) {
+                endSession(connection); // every lock ends every session, its keys wiped at once
+                connection.ended = current == 0 ? BridgeError.LOCKED : BridgeError.OTHER_VAULT;
+            }
+        }
         secretsThisUnlock = 0;
         lookupsThisUnlock = 0;
         lookupLimit = LOOKUPS_PER_UNLOCK;
@@ -638,6 +685,7 @@ public final class BridgeService {
             return error(BridgeError.BAD_REQUEST);
         }
         endSession(connection); // a new hello replaces the connection's session
+        connection.ended = null;
         if (serial == 0) {
             return error(BridgeError.LOCKED);
         }
@@ -678,7 +726,9 @@ public final class BridgeService {
     private byte[] sealed(Connection connection, JsonNode envelope) {
         Session session = connection.session;
         if (session == null) {
-            return error(BridgeError.NO_SESSION);
+            BridgeError ended = connection.ended;
+            connection.ended = null;
+            return error(ended != null ? ended : BridgeError.NO_SESSION);
         }
         JsonNode s = envelope.get("s");
         String c = text(envelope, "c", MAX_MESSAGE);
@@ -739,6 +789,10 @@ public final class BridgeService {
                     return endWith(connection, BridgeError.LOCKED); // locked meanwhile
                 }
                 answer = error(BridgeError.BAD_REQUEST);
+            }
+            if (answer.length > MAX_PLAINTEXT) {
+                java.util.Arrays.fill(answer, (byte) 0);
+                answer = error(BridgeError.TOO_LARGE); // never a frame the socket cannot send
             }
             return seal(session, answer);
         } finally {
@@ -811,6 +865,8 @@ public final class BridgeService {
         answer.put("type", "candidates");
         answer.put("vault", hooks.vaultName());
         ArrayNode list = answer.putArray("candidates");
+        // room for {"truncated":true} and the list's brackets beside what the empty answer holds
+        int size = bytes(answer).length + 32;
         for (HostIndex.Candidate match : matches) {
             BridgeLogin login;
             try {
@@ -819,8 +875,7 @@ public final class BridgeService {
                 continue;
             }
             String ref = newRef();
-            refs.put(ref, new Ref(match.entry(), origin, match.matchedHost(), match.kind()));
-            ObjectNode item = list.addObject();
+            ObjectNode item = JSON.createObjectNode();
             item.put("ref", ref);
             item.put("title", login.title());
             item.put("username", login.username());
@@ -828,6 +883,14 @@ public final class BridgeService {
             item.put("match", match.kind() == HostIndex.Kind.EXACT ? "exact" : "site");
             item.put("reprompt", login.reprompt());
             item.put("hasTotp", login.hasTotp());
+            int itemSize = bytes(item).length + 1;
+            if (size + itemSize > MAX_PLAINTEXT) {
+                answer.put("truncated", true); // the sealed answer must fit one frame; best candidates come first
+                break;
+            }
+            size += itemSize;
+            list.add(item);
+            refs.put(ref, new Ref(match.entry(), origin, match.matchedHost(), match.kind()));
         }
         session.refs.put(origin, refs);
         while (session.refs.size() > MAX_REF_ORIGINS) {
@@ -882,7 +945,8 @@ public final class BridgeService {
             if (anySecret && now - lastSecretNanos < SECRET_INTERVAL_NANOS) {
                 return error(BridgeError.RATE_LIMITED);
             }
-            boolean daily = store.dayCount(session.pairingId, today()) >= SECRETS_PER_DAY;
+            boolean daily = store.dayCount(session.pairingId, today()) >= SECRETS_PER_DAY
+                    || today().equals(overCap.get(session.pairingId));
             if (daily || secretsThisUnlock >= SECRETS_PER_UNLOCK) {
                 viaAllowance = useAllowance(session.pairingId, ref.entry(), origin, what, now);
                 if (!viaAllowance) {
@@ -977,7 +1041,8 @@ public final class BridgeService {
         try {
             store.countSecret(session.pairingId, today());
         } catch (IOException e) {
-            // the next read fails closed (no more secrets today without a click in the app)
+            // the count could not be written: this instance treats the pairing as over its daily cap for today
+            overCap.put(session.pairingId, today());
         }
         if (grant != null) {
             grant.use(what, now);
@@ -1093,6 +1158,16 @@ public final class BridgeService {
             }
         }
         return count;
+    }
+
+    /** Tests: whether the connection has a session. */
+    synchronized boolean sessionOpenForTest(Connection connection) {
+        return connection.session != null;
+    }
+
+    /** Tests: the session's own copy of K_p (wiped when the session ends). */
+    synchronized byte[] sessionKeyForTest(Connection connection) {
+        return connection.session.key;
     }
 
     /** Every pairing of this computer (all instances share them). */

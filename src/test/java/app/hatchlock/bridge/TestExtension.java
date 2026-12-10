@@ -22,20 +22,20 @@ import static org.junit.jupiter.api.Assertions.*;
  * The extension's side of the protocol for tests, written independently of the app's code: JCE's HMAC, HKDF by
  * hand (RFC 5869) and JCE's AES-GCM, as WebCrypto would do it.
  */
-final class TestExtension {
+public final class TestExtension {
 
     static final ObjectMapper JSON = new ObjectMapper();
     private static final SecureRandom RANDOM = new SecureRandom();
 
     final BridgeService service;
     final BridgeService.Connection connection;
-    String pairingId;
+    public String pairingId;
     byte[] pairingKey;
     byte[] sessionKey;
     long sent;
     long received;
 
-    TestExtension(BridgeService service, String caller) {
+    public TestExtension(BridgeService service, String caller) {
         this.service = service;
         this.connection = service.connect(new Caller(caller));
     }
@@ -54,12 +54,12 @@ final class TestExtension {
         }
     }
 
-    static String error(JsonNode answer) {
+    public static String error(JsonNode answer) {
         return answer.path("type").asText().equals("error") ? answer.path("error").asText() : null;
     }
 
     /** pair.begin, then pair.confirm with the code the app shows; keeps the pairing. */
-    void pair(String browser, String label) {
+    public void pair(String browser, String label) {
         JsonNode begun = clear("{\"type\":\"pair.begin\",\"browser\":\"" + browser + "\",\"label\":" + quote(label) + "}");
         assertEquals("pair.pending", begun.path("type").asText(), begun.toString());
         String code = service.uiState().pairing().code();
@@ -79,7 +79,7 @@ final class TestExtension {
     }
 
     /** hello; verifies the app's MAC and derives the session key. Returns the answer (an error answer as it is). */
-    JsonNode hello(String instance) {
+    public JsonNode hello(String instance) {
         byte[] ne = new byte[32];
         RANDOM.nextBytes(ne);
         JsonNode answer = clear("{\"type\":\"hello\",\"pairingId\":\"" + pairingId + "\",\"instance\":\"" + instance
@@ -162,8 +162,8 @@ final class TestExtension {
     }
 
     /** An answer: a clear error, a sealed JSON answer (parsed) or a sealed secret frame (field 2 as text). */
-    record Answer(JsonNode json, String what, byte[] secret, byte[] raw) {
-        String error() {
+    public record Answer(JsonNode json, String what, byte[] secret, byte[] raw) {
+        public String error() {
             return json == null ? null : TestExtension.error(json);
         }
     }
@@ -209,7 +209,7 @@ final class TestExtension {
                 + "}");
     }
 
-    Answer secret(String ref, String host, String what) {
+    public Answer secret(String ref, String host, String what) {
         return request("{\"type\":\"secret\",\"ref\":\"" + ref + "\",\"scheme\":\"https\",\"host\":\"" + host
                 + "\",\"port\":443,\"what\":\"" + what + "\"}");
     }
@@ -220,7 +220,7 @@ final class TestExtension {
     }
 
     /** The ref of the first candidate for an https origin on 443. */
-    String firstRef(String host) {
+    public String firstRef(String host) {
         Answer answer = candidates("https", host, 443);
         assertNull(answer.error(), () -> String.valueOf(answer.json()));
         JsonNode first = answer.json().path("candidates").path(0);

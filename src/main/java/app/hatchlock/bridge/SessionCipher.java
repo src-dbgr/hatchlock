@@ -4,6 +4,7 @@ import org.bouncycastle.crypto.InvalidCipherTextException;
 import org.bouncycastle.crypto.engines.AESEngine;
 import org.bouncycastle.crypto.modes.GCMBlockCipher;
 import org.bouncycastle.crypto.modes.GCMModeCipher;
+import org.bouncycastle.crypto.modes.gcm.Tables4kGCMMultiplier;
 import org.bouncycastle.crypto.params.KeyParameter;
 import org.bouncycastle.crypto.params.ParametersWithIV;
 
@@ -15,8 +16,11 @@ import java.util.Arrays;
  * direction {@code dir} is {@code dir || s} (one byte, then {@code s} as 11 bytes big-endian), so no nonce repeats
  * under one key. The key lives in one {@link KeyParameter}; the cipher is keyed once and re-initialised with a
  * null key for each message, so no further copy of the key schedule is made. {@link #close()} wipes the key
- * through {@link KeyParameter#getKey()} (Bouncy Castle returns its own array) and keys the engine once more with
- * zeros, which overwrites the AES key schedule and the GHASH tables.
+ * through {@link KeyParameter#getKey()} (Bouncy Castle returns its own array), wipes the GHASH key {@code H}
+ * (in the cipher and in the multiplier, whose table is derived from it) and keys the engine once more with zeros,
+ * which overwrites the AES key schedule (AESEngine clears the old one) and the multiplier's table in place. Bouncy
+ * Castle offers no API for {@code H}: it is reached by reflection on its private fields ({@link #wipeHashKey}),
+ * and {@code SessionKeysTest} fails if those fields change.
  */
 final class SessionCipher implements AutoCloseable {
 
@@ -29,7 +33,8 @@ final class SessionCipher implements AutoCloseable {
     /** The last sequence number of a session (a JavaScript number stays exact far beyond it). */
     static final long MAX_SEQUENCE = (1L << 40) - 1;
 
-    private final GCMModeCipher gcm = GCMBlockCipher.newInstance(AESEngine.newInstance());
+    private final Tables4kGCMMultiplier multiplier = new Tables4kGCMMultiplier();
+    private final GCMModeCipher gcm = GCMBlockCipher.newInstance(AESEngine.newInstance(), multiplier);
     private final KeyParameter key;
     private final byte[] nonce = new byte[NONCE_BYTES];
     private boolean keyed;
@@ -94,6 +99,43 @@ final class SessionCipher implements AutoCloseable {
         }
     }
 
+    /**
+     * Wipes the GHASH key {@code H} of the current key: the cipher's array and the multiplier's copy and table.
+     * Each keyed init allocates new arrays for them, which under the Epsilon GC are never freed, so they are
+     * zeroed here. Returns whether every one was found (false if Bouncy Castle's private fields changed).
+     */
+    boolean wipeHashKey() {
+        boolean all = true;
+        for (Object[] target : new Object[][]{{gcm, "H"}, {multiplier, "H"}, {multiplier, "T"}}) {
+            try {
+                java.lang.reflect.Field field = target[0].getClass().getDeclaredField((String) target[1]);
+                field.setAccessible(true);
+                Object value = field.get(target[0]);
+                if (value instanceof byte[] bytes) {
+                    Arrays.fill(bytes, (byte) 0);
+                } else if (value instanceof long[][] table) {
+                    for (long[] row : table) {
+                        Arrays.fill(row, 0L);
+                    }
+                } else {
+                    all = false;
+                }
+            } catch (ReflectiveOperationException | RuntimeException e) {
+                all = false;
+            }
+        }
+        return all;
+    }
+
+    /** The arrays of the GHASH key (tests: wiped after {@link #close()}). */
+    byte[][] hashKeysForTest() throws ReflectiveOperationException {
+        java.lang.reflect.Field cipherH = gcm.getClass().getDeclaredField("H");
+        cipherH.setAccessible(true);
+        java.lang.reflect.Field multiplierH = multiplier.getClass().getDeclaredField("H");
+        multiplierH.setAccessible(true);
+        return new byte[][]{(byte[]) cipherH.get(gcm), (byte[]) multiplierH.get(multiplier)};
+    }
+
     /** The key's own array (tests: wiped after {@link #close()}). */
     byte[] keyForTest() {
         return key.getKey();
@@ -106,6 +148,7 @@ final class SessionCipher implements AutoCloseable {
         }
         closed = true;
         Arrays.fill(key.getKey(), (byte) 0);
+        wipeHashKey();
         // a second key overwrites the AES key schedule (AESEngine clears the old one) and the GHASH tables
         gcm.init(true, new ParametersWithIV(new KeyParameter(new byte[SessionKeys.KEY_BYTES]), new byte[NONCE_BYTES]));
     }
