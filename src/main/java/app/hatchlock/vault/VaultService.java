@@ -540,6 +540,77 @@ public interface VaultService {
         return true;
     }
 
+    // ---- the browser bridge (docs/concepts/browser-extension.md; DESIGN.md 9.18) ----
+
+    /**
+     * The logins of the unlocked vault by the hosts of their websites (DESIGN.md 9.17), built once per unlock or
+     * change of entries.
+     *
+     * @throws IllegalStateException if the vault is not unlocked
+     */
+    default HostIndex hostIndex() {
+        throw new UnsupportedOperationException("This vault has no host index");
+    }
+
+    /**
+     * A number that names the current unlock: 0 while the vault is not unlocked, and a number never used before in
+     * this process at every unlock (also of another vault after a switch). The bridge compares it to end its
+     * sessions and to start its per-unlock budgets again at every lock.
+     */
+    default long unlockSerial() {
+        return 0;
+    }
+
+    /**
+     * The vault setting "browser access" (section 16, {@code browserAccess}): on unless turned off. Off, the
+     * bridge answers every request for this vault with {@code NO_ACCESS}.
+     */
+    default boolean browserAccess() {
+        return true;
+    }
+
+    /**
+     * Turns browser access on or off.
+     *
+     * @throws VaultReadOnlyException if the vault is read-only
+     */
+    default void setBrowserAccess(boolean enabled) {
+        throw new UnsupportedOperationException("This vault has no browser access setting");
+    }
+
+    /**
+     * What the bridge shows of a login: title, username, the re-prompt flag and whether it has a one-time code.
+     * Never a password, a hidden value or a website.
+     *
+     * @throws java.util.NoSuchElementException if there is no such entry
+     */
+    default BridgeLogin bridgeLogin(UUID id) {
+        throw new UnsupportedOperationException("This vault has no bridge");
+    }
+
+    /**
+     * The current password of a login for the bridge. The bridge does not honour the app's re-prompt window
+     * ({@link #repromptOpenUntil}): an entry with the re-prompt flag gives its password only if the bridge holds
+     * a grant of its own for it (docs/concepts/browser-extension.md 5.4). The caller closes it.
+     *
+     * @param granted whether the bridge holds such a grant
+     * @throws ReEntryRequiredException if the entry has the re-prompt flag and {@code granted} is false
+     */
+    default Password bridgePassword(UUID id, boolean granted) {
+        throw new UnsupportedOperationException("This vault has no bridge");
+    }
+
+    /**
+     * The code of the entry's first one-time code field at {@code at}, as digits in an owned array (never a
+     * {@link String}), with the re-prompt rule of {@link #bridgePassword}. The caller closes it.
+     *
+     * @throws java.util.NoSuchElementException if the entry has no one-time code
+     * @throws ReEntryRequiredException         if the entry has the re-prompt flag and {@code granted} is false
+     */
+    default Password bridgeCode(UUID id, boolean granted, java.time.Instant at) {
+        throw new UnsupportedOperationException("This vault has no bridge");
+    }
+
     /**
      * Turns the card number hint on or off and rewrites the hint of every card number in the same
      * transaction; entries for which the change is refused are skipped and named.

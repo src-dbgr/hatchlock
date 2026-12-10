@@ -380,6 +380,41 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     }
 
     @Override
+    public synchronized HostIndex hostIndex() {
+        return current.hostIndex();
+    }
+
+    @Override
+    public synchronized long unlockSerial() {
+        return current.unlockSerial();
+    }
+
+    @Override
+    public synchronized boolean browserAccess() {
+        return current.browserAccess();
+    }
+
+    @Override
+    public synchronized void setBrowserAccess(boolean enabled) {
+        current.setBrowserAccess(enabled);
+    }
+
+    @Override
+    public synchronized BridgeLogin bridgeLogin(UUID id) {
+        return current.bridgeLogin(id);
+    }
+
+    @Override
+    public synchronized Password bridgePassword(UUID id, boolean granted) {
+        return current.bridgePassword(id, granted);
+    }
+
+    @Override
+    public synchronized Password bridgeCode(UUID id, boolean granted, java.time.Instant at) {
+        return current.bridgeCode(id, granted, at);
+    }
+
+    @Override
     public synchronized boolean cardNumberHint() {
         return current.cardNumberHint();
     }
