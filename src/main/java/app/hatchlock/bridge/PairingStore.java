@@ -351,7 +351,7 @@ public final class PairingStore {
     void countSecret(String id, LocalDate today) throws IOException {
         try (PrivateStore.Lock ignored = store.lock(id)) {
             int current = dayCount(id, today);
-            int next = current == Integer.MAX_VALUE ? 999_999 : Math.min(999_999, current + 1);
+            int next = current >= 999_999 ? 999_999 : current + 1; // also a count that does not parse (MAX_VALUE)
             store.write(id + DAY_SUFFIX, ("date=" + today + "\ncount=" + next + "\n").getBytes(US_ASCII));
         }
     }

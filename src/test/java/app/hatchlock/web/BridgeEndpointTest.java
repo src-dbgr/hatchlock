@@ -116,7 +116,14 @@ class BridgeEndpointTest {
         } catch (IOException e) {
             return false;
         }
-        return receive(client) != null;
+        try {
+            return receive(client) != null;
+        } catch (Exception e) { // Linux answers the closed connection with a reset when reading
+            if (e instanceof IOException) {
+                return false;
+            }
+            throw e;
+        }
     }
 
     /** One frame; null at the end of the stream. */

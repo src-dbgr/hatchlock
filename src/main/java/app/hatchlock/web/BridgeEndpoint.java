@@ -134,11 +134,20 @@ public final class BridgeEndpoint implements AutoCloseable {
         try {
             InstanceDirectory local = InstanceDirectory.forCurrentUser();
             return start(local, vaultFolder, service, System.getProperty("os.name", ""), System.getenv(),
-                    System.getProperty("java.io.tmpdir"), currentUser());
+                    macTemporaryFolder(), currentUser());
         } catch (IOException e) {
             service.unavailable("The browser connection could not start: the instance folder cannot be used.");
             return null;
         }
+    }
+
+    /**
+     * The per-user temporary folder of macOS ({@code java.io.tmpdir}, from {@code confstr}), the only system where
+     * it is a fallback for the socket; {@link #place} still checks that it is private. Null elsewhere.
+     */
+    private static String macTemporaryFolder() {
+        return System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("mac")
+                ? System.getProperty("java.io.tmpdir") : null;
     }
 
     static UserPrincipal currentUser() {
