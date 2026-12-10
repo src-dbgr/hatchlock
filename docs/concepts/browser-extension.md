@@ -1,6 +1,7 @@
 # Concept: browser extension
 
-*Status: draft for review, December 2026. Nothing in this document is implemented. It decides the
+*Status: accepted, December 2026; the questions of section 14 are decided. Nothing in this document
+is implemented yet. It decides the
 architecture before any code is written and is meant to be attacked: every channel, key and rule is
 stated so that a review can check it. Section numbers of the form "DESIGN 10" refer to
 [DESIGN.md](../../DESIGN.md), which describes what the code does; "API" refers to
@@ -933,35 +934,29 @@ A second review of the revised concept found no open critical or high finding, a
 | N6. `CREATE_BREAKAWAY_FROM_JOB` fails without `JOB_OBJECT_LIMIT_BREAKAWAY_OK`; command-line quoting; `open` by name; the cleaned environment lacks the desktop variables | low | fallback through `ShellExecuteExW`, then a message; `lpApplicationName` and `CommandLineToArgvW` quoting; `open` with the absolute bundle path; `DISPLAY`, `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS` kept, `LD_*`, `DYLD_*`, `JAVA_TOOL_OPTIONS` dropped (3.3) |
 | N7. `candidates` still sent a full URL, against R11 and 6.2 | low | `candidates`, `secret` and `copyTotp` carry only scheme, host and port; refs and grants are per origin (5.1, 5.4, 6.1) |
 
-## 14. Open questions for the maintainer
+## 14. Decisions on the open questions
 
-1. **Repository name** of the extension (for example `hatchlock-browser`), and whether it lives in
-   its own repository (proposed) or in this one.
-2. **Browsers first:** Chrome and Firefox (proposed), with Edge from the Chrome build in the same
-   release? Brave and other Chromium browsers: supported by the same build, but only the host
-   registration paths need care.
-3. **Store accounts and fees:** who owns the Chrome Web Store, Edge Partner Center and AMO
-   accounts (registration fee for Chrome, none for Edge and AMO).
-4. **Pairings per installation** (decided in this revision, 4.1, after the review): confirm, or
-   prefer pairings in the vault despite the costs listed there?
-5. **Relay in Java** (proposed for the MVP, one code base) or a small native binary (faster start,
-   second toolchain)?
-6. **Default matching:** registrable domain with a second click for non-exact hosts (proposed, 6.3)
-   or exact host only by default with an opt-in per URL?
-7. **Auto-lock while browsing:** secrets count as activity only within the per-unlock budget (5.5).
-   Should the extension have its own, shorter idle limit?
-8. **Budgets:** 20 secrets and 200 lookups per unlock before the app asks (5.2): right for daily
-   use?
-9. **Safari:** wait for the native macOS app and an Apple Developer Program membership, or not at
-   all?
-10. **macOS unsigned relay:** test whether Gatekeeper blocks a relay that a browser starts from an
-    app that the user allowed with *Open Anyway*; if it does, the MVP on macOS needs signing or a
-    workaround.
-11. **Flatpak/Snap browsers** on Linux: support later through the WebExtensions portal, or document
-    as unsupported?
-12. **Cards and identities** in phase 2: with a re-prompt by default for cards?
-13. **ICU4J** as a dependency for UTS 46 (6.2), or the strict fallback (stored non-ASCII hosts match
-    nothing) for the MVP?
+The maintainer accepted the proposals of this concept:
+
+1. **Repository:** the extension lives in its own repository, `hatchlock-browser`; the app side
+   (bridge, relay, host registration) lives in this one.
+2. **Browsers first:** Chrome and Firefox; Edge from the Chrome build in the same release. Brave and
+   other Chromium browsers are supported by the same build where their host registration paths
+   are known.
+3. **Store accounts:** the maintainer's own Chrome Web Store, Edge Partner Center and AMO
+   accounts; publishing is a separate step.
+4. **Pairings per installation** (4.1).
+5. **Relay in Java**, one code base for the MVP.
+6. **Default matching:** registrable domain, with a second click for a non-exact host (6.3).
+7. **Auto-lock:** no separate idle limit for the extension; secrets count as activity only within
+   the per-unlock budget (5.5).
+8. **Budgets:** 20 secrets and 200 lookups per unlock, 60 secrets per pairing and day (5.2).
+9. **Safari:** later, together with the native macOS app.
+10. **macOS unsigned relay:** tested before the MVP; if Gatekeeper blocks it, the MVP on macOS waits
+    for signing or a workaround.
+11. **Flatpak/Snap browsers:** documented as unsupported for the MVP; the WebExtensions portal later.
+12. **Cards and identities:** phase 2, with a re-prompt by default for cards.
+13. **ICU4J** for UTS 46 (6.2).
 
 ## 15. Sources
 
