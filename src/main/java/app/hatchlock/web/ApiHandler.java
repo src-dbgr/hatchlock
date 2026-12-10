@@ -3,6 +3,7 @@ package app.hatchlock.web;
 import app.hatchlock.Version;
 import app.hatchlock.age.AgeException;
 import app.hatchlock.age.AgeFile;
+import app.hatchlock.bridge.BridgeService;
 import app.hatchlock.crypto.KdfParameters;
 import app.hatchlock.crypto.KeyFile;
 import app.hatchlock.crypto.MasterPassphrase;
@@ -96,6 +97,8 @@ final class ApiHandler implements HttpHandler {
             "/api/entries/([0-9a-fA-F-]{36})(/rotate|/password|/notes|/content|/trash|/restore)?");
     private static final Pattern FIELD_PATH = Pattern.compile(
             "/api/entries/([0-9a-fA-F-]{36})/fields(?:/([0-9a-fA-F-]{36})(/value|/code)?)?");
+    private static final Pattern BROWSER_PATH = Pattern.compile(
+            "/api/browsers/(pairings|confirmations)/([0-9a-f]{16}|[0-9a-f]{32})(/allow|/refuse|/reprompt|/remove-pairing)?");
     private static final Pattern ATTACHMENT_PATH = Pattern.compile(
             "/api/entries/([0-9a-fA-F-]{36})/attachments(?:/([0-9a-fA-F-]{36})(/content)?)?");
 
@@ -134,11 +137,15 @@ final class ApiHandler implements HttpHandler {
     private final Path preloadedKeyFile;
     /** vault selection, if the app manages several vaults; null otherwise */
     private final SwitchableVault vaults;
+    /** the browser bridge: its pairings, notices and confirmations shown in the UI */
+    private final BridgeService bridge;
     /** scrypt work factor of encrypted exports; lower only in tests */
     private volatile int exportLogN = AgeFile.DEFAULT_LOG_N;
 
-    ApiHandler(VaultService vault, int idleLockSeconds, Runnable onQuit, SecureRandom random, Path preloadedKeyFile) {
+    ApiHandler(VaultService vault, int idleLockSeconds, Runnable onQuit, SecureRandom random, Path preloadedKeyFile,
+               BridgeService bridge) {
         this.vault = vault;
+        this.bridge = bridge;
         this.idleLockSeconds = idleLockSeconds;
         this.onQuit = onQuit;
         this.random = random;
@@ -195,7 +202,7 @@ final class ApiHandler implements HttpHandler {
      */
     record StateDto(String state, KdfDto kdf, int idleLockSeconds, int minMasterLength, KeyFileDto keyFile,
                     VaultNameDto vault, String version, TooNewDto tooNew, int format, ReadOnlyDto readOnly,
-                    SlotsDto slots, RecoveryCodeDto recoveryCode) {
+                    SlotsDto slots, RecoveryCodeDto recoveryCode, BridgeService.UiState bridge) {
     }
 
     /**
@@ -360,7 +367,24 @@ final class ApiHandler implements HttpHandler {
         }
     }
 
-    record SettingsDto(boolean cardNumberHint) {
+    record SettingsDto(boolean cardNumberHint, boolean browserAccess) {
+    }
+
+    record BrowserAccessRequest(Boolean enabled) {
+    }
+
+    record BrowserAccessDto(boolean browserAccess) {
+    }
+
+    /** The "Browsers" area: pairings of this computer, the vault's setting, the last released secrets. */
+    record BrowsersDto(boolean available, String unavailable, List<BridgeService.PairingView> pairings,
+                       boolean browserAccess, List<BridgeService.ActivityView> activity) {
+    }
+
+    record SeenRequest(List<String> ids) {
+    }
+
+    record RemovedDto(int removed) {
     }
 
     record CardNumberHintRequest(Boolean enabled) {
@@ -614,9 +638,31 @@ final class ApiHandler implements HttpHandler {
             case "POST /api/entries/login" -> createLogin(exchange);
             case "GET /api/settings" -> {
                 requireUnlocked();
-                Http.sendJson(exchange, 200, new SettingsDto(vault.cardNumberHint()));
+                Http.sendJson(exchange, 200, new SettingsDto(vault.cardNumberHint(), vault.browserAccess()));
             }
             case "PUT /api/settings/card-number-hint" -> setCardNumberHint(exchange);
+            case "PUT /api/settings/browser-access" -> setBrowserAccess(exchange);
+            case "GET /api/browsers" -> {
+                requireUnlocked();
+                BridgeService.UiState state = bridge.uiState();
+                Http.sendJson(exchange, 200, new BrowsersDto(state.available(), state.unavailable(), bridge.pairings(),
+                        vault.browserAccess(), bridge.activity()));
+            }
+            case "POST /api/browsers/pairings/remove-all" -> {
+                requireUnlocked();
+                Http.sendJson(exchange, 200, new RemovedDto(bridge.removeAllPairings()));
+            }
+            case "POST /api/browsers/pairing/cancel" -> {
+                requireUnlocked();
+                bridge.cancelPairing();
+                Http.sendNoContent(exchange);
+            }
+            case "POST /api/browsers/notices/seen" -> {
+                requireUnlocked();
+                SeenRequest request = Http.readJson(exchange, SeenRequest.class);
+                bridge.seen(request.ids());
+                Http.sendNoContent(exchange);
+            }
             case "POST /api/tags/rename" -> renameTag(exchange);
             case "GET /api/health" -> {
                 requireUnlocked();
@@ -650,7 +696,13 @@ final class ApiHandler implements HttpHandler {
         }
     }
 
-    private void routeEntry(HttpExchange exchange, String method, String path) throws IOException {
+    private void routeEntry(HttpExchange exchange, String method, String path)
+            throws IOException, WrongMasterException, WrongKeyFileException {
+        Matcher browser = BROWSER_PATH.matcher(path);
+        if (browser.matches()) {
+            routeBrowser(exchange, method, browser.group(1), browser.group(2), browser.group(3));
+            return;
+        }
         Matcher attachments = ATTACHMENT_PATH.matcher(path);
         if (attachments.matches()) {
             routeAttachment(exchange, method, parseId(attachments.group(1)),
@@ -711,7 +763,8 @@ final class ApiHandler implements HttpHandler {
                 idleLockSeconds, MasterPassphrase.MIN_CHARACTERS,
                 new KeyFileDto(vault.requiresKeyFile(), preloadedKeyFile != null),
                 new VaultNameDto(currentVaultName()), Version.current().orElse(null), tooNew(), vault.format(),
-                vault.readOnly().map(ReadOnlyDto::of).orElse(null), SlotsDto.of(vault.slots()), recoveryCodeDto());
+                vault.readOnly().map(ReadOnlyDto::of).orElse(null), SlotsDto.of(vault.slots()), recoveryCodeDto(),
+                bridge.uiState());
     }
 
     private TooNewDto tooNew() {
@@ -1688,6 +1741,56 @@ final class ApiHandler implements HttpHandler {
         }
         CardNumberHintChange change = vault.setCardNumberHint(request.enabled());
         Http.sendJson(exchange, 200, new CardNumberHintDto(change.enabled(), change.changed(), change.skipped()));
+    }
+
+    private void setBrowserAccess(HttpExchange exchange) throws IOException {
+        requireUnlocked();
+        BrowserAccessRequest request = Http.readJson(exchange, BrowserAccessRequest.class);
+        if (request.enabled() == null) {
+            throw new IllegalArgumentException("enabled is required");
+        }
+        vault.setBrowserAccess(request.enabled());
+        Http.sendJson(exchange, 200, new BrowserAccessDto(vault.browserAccess()));
+    }
+
+    /**
+     * The browser bridge's pairings and the requests that wait for the user (docs/API.md, "Browsers"):
+     * {@code DELETE /api/browsers/pairings/{id}}, {@code POST /api/browsers/confirmations/{id}/allow},
+     * {@code …/refuse}, {@code …/remove-pairing} and {@code …/reprompt} (with a re-entry).
+     */
+    private void routeBrowser(HttpExchange exchange, String method, String collection, String id, String action)
+            throws IOException, WrongMasterException, WrongKeyFileException {
+        requireUnlocked();
+        String route = method + " " + collection + (action == null ? "" : action);
+        BridgeService.Decision decision;
+        switch (route) {
+            case "DELETE pairings" -> decision = bridge.removePairing(id) ? BridgeService.Decision.DONE
+                    : BridgeService.Decision.NOT_FOUND;
+            case "POST confirmations/allow" -> decision = bridge.allow(id);
+            case "POST confirmations/refuse" -> decision = bridge.refuse(id);
+            case "POST confirmations/remove-pairing" -> {
+                String pairing = bridge.pairingOf(id);
+                decision = pairing != null && bridge.removePairing(pairing) ? BridgeService.Decision.DONE
+                        : BridgeService.Decision.NOT_FOUND;
+            }
+            case "POST confirmations/reprompt" -> {
+                if (bridge.pairingOf(id) == null) {
+                    throw new NotFoundException();
+                }
+                try (SecretFrame frame = readFrame(exchange, ReEntryFields.MASTER_FIELDS);
+                     ReEntryFields reEntry = ReEntryFields.read(frame, 0, preloadedKeyFile)) {
+                    vault.verifyReEntry(reEntry.reEntry()); // one Argon2id run in the app, never in the browser
+                }
+                decision = bridge.grantReprompt(id);
+            }
+            default -> throw new NotFoundException();
+        }
+        switch (decision) {
+            case DONE -> Http.sendNoContent(exchange);
+            case NOT_FOUND -> throw new NotFoundException();
+            case TOO_EARLY -> Http.sendError(exchange, 409, "Look at the request for a second before you allow it.",
+                    "TOO_EARLY");
+        }
     }
 
     private void renameTag(HttpExchange exchange) throws IOException {

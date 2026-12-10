@@ -91,15 +91,37 @@ abstract class PrivateFiles {
      * the same after reading as when it was checked, so a file swapped in between is refused.
      */
     final Contents read(Path file) {
+        byte[] bytes;
+        try {
+            bytes = readOwned(file);
+        } catch (IOException e) {
+            return Contents.UNTRUSTED;
+        }
+        if (bytes == null) {
+            return Contents.MISSING;
+        }
+        // The token is kept as a String (it is one in the server as well); the bytes need no wiping.
+        return new Contents(Optional.of(new String(bytes, US_ASCII)), false);
+    }
+
+    /**
+     * Reads a file with the checks of {@link #read} into an owned array the caller wipes, for files that hold a
+     * key (the pairings of the browser bridge). The read buffer is wiped.
+     *
+     * @return null if there is no such file
+     * @throws IOException if the file is not trustworthy or cannot be read
+     */
+    final byte[] readOwned(Path file) throws IOException {
+        ByteBuffer buffer = null;
         try {
             if (!Files.exists(file, LinkOption.NOFOLLOW_LINKS)) {
-                return Contents.MISSING;
+                return null;
             }
             BasicFileAttributes before = Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
             if (!before.isRegularFile() || before.size() > MAX_SIZE || !isPrivateRegularFile(file)) {
-                return Contents.UNTRUSTED;
+                throw new IOException("untrusted file");
             }
-            ByteBuffer buffer = ByteBuffer.allocate(MAX_SIZE + 1);
+            buffer = ByteBuffer.allocate(MAX_SIZE + 1);
             Set<OpenOption> options = Set.of(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS);
             long openSize;
             try (SeekableByteChannel channel = Files.newByteChannel(file, options)) {
@@ -111,12 +133,15 @@ abstract class PrivateFiles {
             BasicFileAttributes after = Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
             if (buffer.position() > MAX_SIZE || openSize != buffer.position() || openSize != before.size()
                     || !sameFile(before, after)) {
-                return Contents.UNTRUSTED;
+                throw new IOException("untrusted file");
             }
-            // The token is kept as a String (it is one in the server as well); the bytes need no wiping.
-            return new Contents(Optional.of(new String(buffer.array(), 0, buffer.position(), US_ASCII)), false);
-        } catch (IOException | RuntimeException e) {
-            return Contents.UNTRUSTED; // also a link where a file was checked (no-follow open)
+            return Arrays.copyOf(buffer.array(), buffer.position());
+        } catch (RuntimeException e) {
+            throw new IOException("untrusted file", e); // also a link where a file was checked (no-follow open)
+        } finally {
+            if (buffer != null) {
+                Arrays.fill(buffer.array(), (byte) 0);
+            }
         }
     }
 

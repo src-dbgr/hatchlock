@@ -1,5 +1,7 @@
 package app.hatchlock.web;
 
+import app.hatchlock.bridge.BridgeService;
+import app.hatchlock.bridge.PairingStore;
 import app.hatchlock.vault.VaultService;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
@@ -17,6 +19,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 
 /**
@@ -85,6 +88,9 @@ public final class WebServer implements AutoCloseable {
     private final SessionToken token;
     private final RequestGuard guard;
     private final ApiHandler api;
+    private final BridgeService bridge;
+    /** Copies a one-time code for the bridge's copyTotp; null: no clipboard */
+    private volatile Consumer<char[]> clipboard;
     private final StaticHandler files;
     private final int idleLockSeconds;
     /** true when the heap is used beyond {@link #MEMORY_BUDGET}; replaceable in tests */
@@ -133,7 +139,9 @@ public final class WebServer implements AutoCloseable {
         this.server = HttpServer.create(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 0);
         this.token = new SessionToken(random);
         this.guard = new RequestGuard(server.getAddress().getPort(), token);
-        this.api = new ApiHandler(vault, idleLockSeconds, this::shutdownSoon, random, preloadedKeyFile);
+        this.bridge = new BridgeService(vault, pairingStore(), random, java.time.Clock.systemDefaultZone(), nanoClock,
+                new BridgeHooks());
+        this.api = new ApiHandler(vault, idleLockSeconds, this::shutdownSoon, random, preloadedKeyFile, bridge);
         this.files = new StaticHandler(staticRoot);
         this.executor = Executors.newFixedThreadPool(THREADS, runnable -> new Thread(runnable, "http"));
         this.clockObserver = Executors.newSingleThreadScheduledExecutor(runnable -> {
@@ -148,6 +156,77 @@ public final class WebServer implements AutoCloseable {
         });
         server.createContext("/", this::handle);
         server.setExecutor(executor);
+    }
+
+    /** The pairings folder of the current user; null if it cannot be used (the bridge then says so). */
+    private static PairingStore pairingStore() {
+        try {
+            return new PairingStore(PairingFolder.forCurrentUser());
+        } catch (java.io.IOException | RuntimeException e) {
+            return null;
+        }
+    }
+
+    /**
+     * What the bridge asks of the server (docs/concepts/browser-extension.md 5.2, 5.5): the auto-lock and the clock
+     * check before every request, the memory budget, a released secret as activity (only within the budget, decided
+     * by the bridge), opening the UI, the clipboard.
+     */
+    private final class BridgeHooks implements BridgeService.Hooks {
+        @Override
+        public void beforeRequest() {
+            lockIfClockJumped();
+            lockIfIdle();
+        }
+
+        @Override
+        public boolean memoryLow() {
+            stopIfMemoryBudgetExceeded();
+            return shuttingDown;
+        }
+
+        @Override
+        public void activity() {
+            recordActivity();
+        }
+
+        @Override
+        public void openUi() {
+            if (!shuttingDown) {
+                BrowserLauncher.open(launchUrl());
+            }
+        }
+
+        @Override
+        public void copy(char[] text) {
+            Consumer<char[]> target = clipboard;
+            if (target == null) {
+                throw new IllegalStateException("No clipboard");
+            }
+            target.accept(text);
+        }
+
+        @Override
+        public String vaultName() {
+            return api.currentVaultName();
+        }
+
+        @Override
+        public void later(Runnable task, java.time.Duration delay) {
+            if (!shuttingDown) {
+                scheduler.schedule(() -> runMaintenance(task), delay.toMillis(), TimeUnit.MILLISECONDS);
+            }
+        }
+    }
+
+    /** The browser bridge of this app (its socket is started by {@link BridgeEndpoint}). */
+    public BridgeService bridge() {
+        return bridge;
+    }
+
+    /** How the bridge's {@code copyTotp} copies a code (the system clipboard, cleared after 20 s). */
+    public void clipboard(Consumer<char[]> target) {
+        this.clipboard = target;
     }
 
     /** For tests: encrypted exports with a lower scrypt work factor (fast, little memory). */

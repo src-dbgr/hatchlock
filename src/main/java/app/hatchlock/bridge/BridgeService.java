@@ -166,9 +166,12 @@ public final class BridgeService {
                                    String what, boolean daily) {
     }
 
-    /** What {@code GET /api/state} tells about the bridge. */
+    /**
+     * What {@code GET /api/state} tells about the bridge; {@code browserAccess} is the open vault's setting (null
+     * while it is not unlocked), shown with a pending pairing.
+     */
     public record UiState(boolean available, String unavailable, int sessions, PendingView pairing,
-                          List<NoticeView> notices, List<ConfirmationView> confirmations) {
+                          List<NoticeView> notices, List<ConfirmationView> confirmations, Boolean browserAccess) {
     }
 
     /** A pairing as the settings list it. */
@@ -1070,7 +1073,15 @@ public final class BridgeService {
             }
             confirmationViews = List.copyOf(views);
         }
-        return new UiState(instance != null, unavailable, sessions(), pairing, noticeViews, confirmationViews);
+        Boolean access = null;
+        if (unlocked) {
+            try {
+                access = vault.browserAccess();
+            } catch (RuntimeException e) {
+                access = null; // locked meanwhile
+            }
+        }
+        return new UiState(instance != null, unavailable, sessions(), pairing, noticeViews, confirmationViews, access);
     }
 
     /** The sessions open in the current unlock. */
@@ -1271,7 +1282,8 @@ public final class BridgeService {
         return node;
     }
 
-    static byte[] error(BridgeError error) {
+    /** The answer {@code {"type":"error","error":"<name>"}} in clear (also for the socket's own refusals). */
+    public static byte[] error(BridgeError error) {
         return bytes(errorNode(error));
     }
 
