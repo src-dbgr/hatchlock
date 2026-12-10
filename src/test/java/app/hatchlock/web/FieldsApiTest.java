@@ -276,7 +276,9 @@ class FieldsApiTest {
                 + "\"role\":\"card.number\"}", "5500 0000 0000 0004");
         assertEquals("0004", field(read(changed), "Card number").get("hint").asText());
         assertEquals("5500 0000 0000 0004", send("POST", base + "/" + number + "/value", null, null).body());
-        assertFalse(changed.body().contains("5500"));
+        // the whole number, not a part of it: ids and revisions are random and may contain "5500"
+        assertFalse(changed.body().contains("5500 0000 0000 0004"));
+        assertFalse(changed.body().contains("5500000000000004"));
 
         JsonNode fields = read(changed).get("fields");
         String order = "{\"order\":[\"" + fields.get(3).get("id").asText() + "\",\"" + fields.get(2).get("id").asText()
