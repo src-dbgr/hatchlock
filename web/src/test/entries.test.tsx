@@ -78,7 +78,7 @@ describe("new entry", () => {
     await user.type(within(dialog).getByLabelText(/^Notes/), "abc");
     expect(within(dialog).getByText("3,997 characters left")).toBeTruthy();
     expect(within(dialog).getByLabelText("Site").getAttribute("maxlength")).toBe("200");
-    expect(within(dialog).getByLabelText(/^URL/).getAttribute("maxlength")).toBe("2000");
+    expect(within(dialog).getByLabelText("Main website").getAttribute("maxlength")).toBe("2000");
     expect(within(dialog).getByLabelText(/^Username/).getAttribute("maxlength")).toBe("200");
     expect(within(dialog).getByLabelText(/^Notes/).getAttribute("maxlength")).toBe("4000");
     await user.click(within(dialog).getByRole("button", { name: "Create entry" }));
