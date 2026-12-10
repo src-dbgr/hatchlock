@@ -1378,6 +1378,7 @@ export class MockVault {
         duplicates: dupCount,
         skipped: parsed.skipped,
         warnings: parsed.warnings,
+        notImported: [], // the real server names what a file holds that it does not take over
         items: rows.map(({ row, duplicate }, i) => ({ site: row.site, username: row.username, url: row.url, duplicate, kind: parsed.kinds[i] ?? "login" })),
       };
     }

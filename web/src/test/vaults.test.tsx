@@ -35,6 +35,52 @@ describe("CSV import", () => {
   });
 });
 
+describe("import preview: not taken over", () => {
+  it("lists what the file holds that is not taken over above the warnings, and nothing when there is none", async () => {
+    const mock = installMock();
+    const user = userEvent.setup();
+    const preview = {
+      format: "Generic CSV",
+      count: 1,
+      duplicates: 0,
+      skipped: 2,
+      warnings: ["Line 3: skipped, no password"],
+      notImported: [
+        { what: "Rows without a password", count: 2, unit: "row" },
+        { what: 'Column "Folder"', count: 1, unit: "row" },
+      ],
+      items: [{ site: "forum", username: "me", url: "", duplicate: false, kind: "login" }],
+    };
+    mock.overrides.push((method, url) =>
+      method === "POST" && url.startsWith("/api/import/csv?mode=preview")
+        ? new Response(JSON.stringify(preview), { status: 200, headers: { "Content-Type": "application/json" } })
+        : null,
+    );
+    renderApp();
+    await waitForVault();
+    await user.click(screen.getByRole("button", { name: /Import/ }));
+    await user.click(await screen.findByRole("menuitem", { name: "Import from a file…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Import from a file" });
+    const csv = "name,password,Folder\nforum,pw1,Work\n";
+    await user.upload(within(dialog).getByLabelText("File to import"), new File([csv], "export.csv", { type: "text/csv" }));
+
+    const block = await within(dialog).findByRole("region", { name: "Not taken over" });
+    expect(within(block).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
+      "Rows without a password: 2 rows",
+      'Column "Folder": 1 row',
+    ]);
+    const warnings = within(dialog).getByText(/^1 warning$/);
+    expect(block.compareDocumentPosition(warnings) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    mock.overrides.length = 0;
+    await user.click(within(dialog).getByRole("button", { name: "Choose another file" }));
+    const plain = "name,url,username,password\nx,,u,p\n";
+    await user.upload(await within(dialog).findByLabelText("File to import"), new File([plain], "plain.csv", { type: "text/csv" }));
+    expect(await within(dialog).findByText("1 entry found")).toBeTruthy();
+    expect(within(dialog).queryByRole("region", { name: "Not taken over" })).toBeNull();
+  });
+});
+
 describe("vault management", () => {
   it("after a failed rename re-reads state and vault list (the server locked the vault meanwhile)", async () => {
     const mock = installMock();

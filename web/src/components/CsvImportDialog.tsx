@@ -13,6 +13,7 @@ import {
   isAgeFile,
   isPasswordProtectedJson,
   JSON_IMPORT_NOTE,
+  notImportedLine,
   previewSummary,
   SUPPORTED_EXPORTS,
 } from "../lib/csvImport";
@@ -48,6 +49,7 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
   const fileId = useId();
   const hintId = useId();
   const dupName = useId();
+  const notImportedId = useId();
   const importRef = useRef<HTMLButtonElement>(null);
 
   // Move focus to the import button once the preview is shown (the file input is gone then).
@@ -270,6 +272,21 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
               {previewSummary(state.preview)}
             </p>
           </div>
+          {state.preview.notImported.length > 0 ? (
+            <section className="csv-not-imported warning small" aria-labelledby={notImportedId}>
+              <AlertIcon />
+              <div>
+                <h3 id={notImportedId} className="csv-not-imported-title">
+                  Not taken over
+                </h3>
+                <ul>
+                  {state.preview.notImported.map((n) => (
+                    <li key={n.what}>{notImportedLine(n)}</li>
+                  ))}
+                </ul>
+              </div>
+            </section>
+          ) : null}
           {state.preview.warnings.length > 0 ? (
             <details className="csv-warnings warning small">
               <summary>

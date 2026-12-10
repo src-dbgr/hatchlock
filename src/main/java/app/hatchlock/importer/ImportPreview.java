@@ -33,6 +33,12 @@ public interface ImportPreview extends AutoCloseable {
     /** Notes on skipped rows and changed values; never containing a value. */
     List<String> warnings();
 
+    /**
+     * What the file holds that the import does not take over, per kind of data with the number of rows or items
+     * that hold it (skipped item types, columns or values the vault does not keep); never containing a value.
+     */
+    List<NotImported> notImported();
+
     Item item(int index);
 
     boolean isDuplicate(int index);

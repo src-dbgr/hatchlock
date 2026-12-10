@@ -1576,6 +1576,17 @@
   display: block;
 }
 
+.csv-not-imported-title {
+  margin: 0;
+  font-size: inherit;
+  font-weight: 600;
+}
+
+.csv-not-imported ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+
 .csv-warnings summary {
   display: flex;
   align-items: center;

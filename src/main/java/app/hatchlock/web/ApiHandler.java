@@ -419,8 +419,12 @@ final class ApiHandler implements HttpHandler {
     record CsvItemDto(String site, String username, String url, boolean duplicate, String kind) {
     }
 
+    /** One kind of data of an import file that is not taken over, with the rows ({@code row}) or items ({@code item}) holding it. */
+    record NotImportedDto(String what, int count, String unit) {
+    }
+
     record CsvPreviewDto(String format, int count, int duplicates, int skipped, List<String> warnings,
-                         List<CsvItemDto> items) {
+                         List<NotImportedDto> notImported, List<CsvItemDto> items) {
     }
 
     record CsvImportDto(int imported, int duplicatesSkipped, int skipped, List<String> warnings, int generated) {
@@ -1184,8 +1188,10 @@ final class ApiHandler implements HttpHandler {
                     ImportPreview.Item item = plan.item(i);
                     items.add(new CsvItemDto(item.title(), item.username(), item.url(), plan.isDuplicate(i), item.kind()));
                 }
+                List<NotImportedDto> notImported = plan.notImported().stream()
+                        .map(n -> new NotImportedDto(n.what(), n.count(), n.unit())).toList();
                 Http.sendJson(exchange, 200, new CsvPreviewDto(plan.format(), plan.count(), plan.duplicates(),
-                        plan.skipped(), plan.warnings(), items));
+                        plan.skipped(), plan.warnings(), notImported, items));
                 return;
             }
             ImportReport report = plan.importInto(vault); // one transaction

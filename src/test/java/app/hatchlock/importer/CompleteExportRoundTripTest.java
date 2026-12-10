@@ -169,6 +169,8 @@ class CompleteExportRoundTripTest {
             try (ImportPreview plan = ImportFile.plan(json, target.entries(), DuplicateMode.SKIP)) {
                 assertEquals(BitwardenJson.HATCHLOCK_FORMAT, plan.format());
                 assertEquals(List.of(), plan.warnings());
+                assertEquals(List.of(new NotImported(BitwardenJson.DATES, 8, NotImported.ITEM)), plan.notImported(),
+                        "only the times: every entry gets the time of the import");
                 assertEquals(8, plan.count());
                 assertEquals(8, plan.importInto(target).imported());
             }

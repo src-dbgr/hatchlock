@@ -11,13 +11,19 @@ import java.util.List;
  * @param warnings human-readable notes with line numbers (skipped rows, truncated
  *                 fields); they never contain field values
  * @param skipped  number of data rows that were not imported
+ * @param notImported what the file holds that is not taken over, per kind of data (never a value)
  */
-public record ImportResult(String format, List<ImportedLogin> logins, List<String> warnings, int skipped)
-        implements AutoCloseable {
+public record ImportResult(String format, List<ImportedLogin> logins, List<String> warnings, int skipped,
+                           List<NotImported> notImported) implements AutoCloseable {
 
     public ImportResult {
         logins = List.copyOf(logins);
         warnings = List.copyOf(warnings);
+        notImported = List.copyOf(notImported);
+    }
+
+    public ImportResult(String format, List<ImportedLogin> logins, List<String> warnings, int skipped) {
+        this(format, logins, warnings, skipped, List.of());
     }
 
     @Override

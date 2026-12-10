@@ -629,12 +629,31 @@ also with a warning. A semicolon-separated file is always reported as
 counts rows that are not logins or have no password; `imported` =
 `count − duplicatesSkipped`.
 - `preview` → `200 { "format": "Bitwarden", "count": 42, "duplicates": 3,
-  "skipped": 1, "warnings": ["line 7: …"], "items": [ { "site", "username", "url", "duplicate": false,
+  "skipped": 1, "warnings": ["line 7: …"], "notImported": [ { "what": "Custom fields (column fields)",
+  "count": 5, "unit": "row" } ], "items": [ { "site", "username", "url", "duplicate": false,
   "kind": "login" } ] }` (`kind`: always `login` for CSV; the entry kind for JSON).
   Contains no passwords. Nothing is stored.
+- `notImported`: what the file holds that the import does not take over, per kind of data, with the
+  number of rows (`unit` `row`, CSV) or items (`item`, JSON) that hold it; only rows or items with a
+  non-empty value count; empty if nothing is lost. `what` never contains a value of the file: for a CSV
+  column it names the column by its header, e.g. `Column "Folder"` or `Creation and change times
+  (columns createTime, modifyTime)`. In this order: skipped rows or items by reason (`Secure notes (not a
+  login)`, `Cards (not a login)`, `Archived items`, `Rows without a password`, `Items in the Bitwarden
+  trash`, …), then columns the import does not read, then values left out or shortened (`One-time codes
+  that are not valid`, `Attachments (not part of an export file)`, `Passkeys`, `Creation and change
+  dates`, `Text shortened to fit the vault (…)`, …).
 - `import` → `200 { "imported": 39, "duplicatesSkipped": 3, "skipped": 1, "warnings": [...], "generated": 0 }`.
   All in one transaction. `generated`: of the imported entries, those restored
   as generated entries (below).
+
+What a CSV export brings besides name, website, username, password, notes and one-time code: Bitwarden's
+`folder` becomes a tag, `favorite` the favourite flag and `reprompt` 1 the re-prompt flag; 1Password's
+`Tags` (separated by commas, semicolons or line breaks) become tags and `Favorite` the favourite flag;
+Proton Pass's `vault` becomes a tag. Tags follow the rules of a tag (no comma, at most 50 characters, at
+most 20 per entry). Not read, and named in `notImported` when a row has a value there: Bitwarden's custom
+fields (`fields`, except the token below), Proton Pass's `autofillUrls`, `createTime` and `modifyTime`,
+Firefox's `httpRealm`, `formActionOrigin` and times (its `guid` is ignored), and every column of a
+generic CSV, or any extra column of a known format, that the import does not use.
 
 A Bitwarden row whose `fields` column has the line
 `hatchlock-token: spm1:…` (written by the export, below) becomes a `GENERATED`

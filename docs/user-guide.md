@@ -68,9 +68,11 @@ the app asks you to type two of its groups before it saves anything.
   are not part of an export file (the preview names them); an "account restricted" encrypted
   export can only be opened by Bitwarden, so export again. CSV exports of Bitwarden, 1Password,
   Apple Passwords/Safari, Proton Pass, Chrome/Edge/Brave and Firefox are recognised too (logins
-  only, with their one-time codes). You see a preview before
-  anything is saved. Afterwards delete an unencrypted export, because it contains your passwords
-  in plain text.
+  only, with their one-time codes, and folders, tags and favourites where the export has them). You see
+  a preview before anything is saved; under *Not taken over* it lists per kind of data what the file
+  holds that Hatchlock does not import (for example custom fields of a Bitwarden CSV, secure notes in a
+  CSV, or attachments), with the number of rows or items. Afterwards delete an unencrypted export,
+  because it contains your passwords in plain text.
 - **By hand:** *New entry*, either with a new generated password (then change
   it on the website) or with *Save an existing password*.
 

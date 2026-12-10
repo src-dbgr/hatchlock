@@ -5,7 +5,9 @@ import app.hatchlock.vault.Entry;
 import app.hatchlock.vault.VaultService;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -77,10 +79,14 @@ public final class CsvImport {
             if (rows.isEmpty()) {
                 throw new IllegalArgumentException("CSV file is empty");
             }
-            ColumnMapping columns = FormatDetector.detect(HeaderColumns.of(rows.getFirst()), reader.delimiter());
+            HeaderColumns header = HeaderColumns.of(rows.getFirst());
+            ColumnMapping columns = FormatDetector.detect(header, reader.delimiter());
             List<String> warnings = new ArrayList<>();
             List<ImportedLogin> logins = new ArrayList<>();
-            LoginMapper mapper = new LoginMapper(columns, rows.getFirst().size(), warnings);
+            String customFields = columns.fields() < 0 ? "Custom fields"
+                    : "Custom fields (column " + HeaderColumns.shown(rows.getFirst(), columns.fields()) + ")";
+            LoginMapper mapper = new LoginMapper(columns, rows.getFirst().size(), warnings,
+                    dropped(columns, header, rows.getFirst()), customFields);
             int skipped = 0;
             try {
                 for (CsvRow row : rows.subList(1, rows.size())) {
@@ -91,11 +97,49 @@ public final class CsvImport {
                         skipped++;
                     }
                 }
-                return new ImportResult(columns.format(), logins, warnings, skipped);
+                return new ImportResult(columns.format(), logins, warnings, skipped, mapper.notImported());
             } catch (RuntimeException e) {
                 logins.forEach(ImportedLogin::close);
                 throw e;
             }
         }
+    }
+
+    /**
+     * Per column of the header: how the summary of the preview names it if the import does not read it, else
+     * null. A column the format knows gets its description and the header names of every column with that
+     * description, e.g. {@code Creation and change times (columns createTime, modifyTime)}; any other column
+     * its header, e.g. {@code Column "Folder"}. The format was recognised, so the first row is a header and
+     * its cells are names, not values.
+     */
+    static String[] dropped(ColumnMapping columns, HeaderColumns header, CsvRow headerRow) {
+        String[] dropped = new String[header.size()];
+        Map<String, List<String>> described = new LinkedHashMap<>();
+        for (int i = 0; i < dropped.length; i++) {
+            String known = header.name(i);
+            if (columns.uses(i) || known != null && columns.silent().contains(known)) {
+                continue;
+            }
+            String description = known == null ? null : columns.dropped().get(known);
+            if (description != null) {
+                described.computeIfAbsent(description, d -> new ArrayList<>()).add(HeaderColumns.shown(headerRow, i));
+            }
+        }
+        for (int i = 0; i < dropped.length; i++) {
+            String known = header.name(i);
+            if (columns.uses(i) || known != null && columns.silent().contains(known)) {
+                continue;
+            }
+            String description = known == null ? null : columns.dropped().get(known);
+            if (description != null) {
+                List<String> names = described.get(description);
+                dropped[i] = description + " (column" + (names.size() == 1 ? " " : "s ") + String.join(", ", names) + ")";
+            } else if (headerRow.field(i).length == 0 || new String(headerRow.field(i)).isBlank()) {
+                dropped[i] = "Column " + (i + 1) + " (no header)";
+            } else {
+                dropped[i] = "Column \"" + HeaderColumns.shown(headerRow, i) + "\"";
+            }
+        }
+        return dropped;
     }
 }

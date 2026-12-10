@@ -90,6 +90,11 @@ public final class ImportPlan implements ImportPreview {
         return result.warnings();
     }
 
+    @Override
+    public List<NotImported> notImported() {
+        return result.notImported();
+    }
+
     /** The logins, in file order; their passwords stay owned by the plan. */
     public List<ImportedLogin> logins() {
         return result.logins();
@@ -125,9 +130,10 @@ public final class ImportPlan implements ImportPreview {
         try {
             for (ImportedLogin login : result.logins()) {
                 char[] password = Arrays.copyOf(login.password(), login.password().length);
-                if (login.totp() != null) {
+                if (login.hasMore()) {
                     items.add(item(login.site(), login.url(), login.username(), login.notes(), password, login.token(),
-                            Arrays.copyOf(login.totp(), login.totp().length), login.line()));
+                            login.totp() == null ? null : Arrays.copyOf(login.totp(), login.totp().length),
+                            login.tags(), login.favorite(), login.reprompt(), login.line()));
                     continue;
                 }
                 EntryDraft draft = new EntryDraft(login.site(), login.url(), login.username(), login.notes());
@@ -142,14 +148,17 @@ public final class ImportPlan implements ImportPreview {
     }
 
     /**
-     * A login with a one-time code as a full import item: the login and one TOTP field. Takes
-     * ownership of {@code password} and {@code totp}.
+     * A login with what an {@link EntryDraft} does not hold as a full import item: the login with its tags and
+     * flags, and its one-time code as a TOTP field. Takes ownership of {@code password} and {@code totp}.
+     *
+     * @param totp the one-time code, null if none
      */
     static ImportItem item(String site, String url, String username, String notes, char[] password, Token token,
-                           char[] totp, int line) {
+                           char[] totp, List<String> tags, boolean favorite, boolean reprompt, int line) {
         EntryContent content = new EntryContent(EntryContent.LOGIN, site, username, url.isEmpty() ? List.of() : List.of(url),
-                notes, List.of(), false, null);
-        return ImportItem.entry(content, password, token, List.of(), List.of(FieldDraft.totp(BitwardenJson.TOTP_LABEL, "", totp)), line);
+                notes, tags, favorite, null, reprompt);
+        List<FieldDraft> fields = totp == null ? List.of() : List.of(FieldDraft.totp(BitwardenJson.TOTP_LABEL, "", totp));
+        return ImportItem.entry(content, password, token, List.of(), fields, line);
     }
 
     /** Wipes every password of the parsed file. */

@@ -156,6 +156,19 @@ class CompleteExportApiTest {
     }
 
     @Test
+    void thePreviewNamesWhatIsNotTakenOverWithoutAValue() throws Exception {
+        String csv = "name;password;Security answer\nforum;pw-1;TOPSECRET\nshop;pw-2;\n";
+        HttpResponse<byte[]> preview = raw("/api/import/csv?mode=preview", csv.getBytes(UTF_8));
+        assertEquals(200, preview.statusCode(), text(preview));
+        JsonNode notImported = read(preview).get("notImported");
+        assertEquals("[{\"what\":\"Column \\\"Security answer\\\"\",\"count\":1,\"unit\":\"row\"}]", notImported.toString());
+        assertFalse(text(preview).contains("TOPSECRET"));
+
+        HttpResponse<byte[]> clean = raw("/api/import/csv?mode=preview", "name,password\nforum,pw\n".getBytes(UTF_8));
+        assertEquals("[]", read(clean).get("notImported").toString());
+    }
+
+    @Test
     void aPasswordProtectedBitwardenExportIsImported() throws Exception {
         byte[] file = BitwardenEncryptedTest.bytes(BitwardenEncryptedTest.pbkdf2Export("bitwarden export pw", 5000));
         HttpResponse<byte[]> plain = raw("/api/import/csv?mode=preview", file);

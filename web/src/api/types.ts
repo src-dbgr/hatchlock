@@ -371,6 +371,16 @@ export interface CsvPreviewItem {
   kind?: string;
 }
 
+/**
+ * One kind of data of an import file that the import does not take over, with the number of rows (CSV) or
+ * items (JSON) holding it, e.g. { what: "Custom fields (column fields)", count: 5, unit: "row" }. Never a value.
+ */
+export interface NotImported {
+  what: string;
+  count: number;
+  unit: "row" | "item";
+}
+
 /** POST /api/import/csv?mode=preview – never contains passwords. */
 export interface CsvPreview {
   format: string;
@@ -378,6 +388,8 @@ export interface CsvPreview {
   duplicates: number;
   skipped: number;
   warnings: string[];
+  /** What the file holds that is not taken over, per kind of data; empty if nothing. */
+  notImported: NotImported[];
   items: CsvPreviewItem[];
 }
 

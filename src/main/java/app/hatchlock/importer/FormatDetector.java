@@ -1,5 +1,8 @@
 package app.hatchlock.importer;
 
+import java.util.Map;
+import java.util.Set;
+
 /**
  * Recognises the exporting password manager from the header row. Names are compared
  * case-insensitively after trimming; column order does not matter. Formats are tried
@@ -60,9 +63,10 @@ final class FormatDetector {
      * login_username,login_password,login_totp}. One row per vault item; only rows with
      * type {@code login} are passwords (others are notes, cards, identities). The site is
      * the item name; {@code login_uri} may list several URLs separated by commas: the first
-     * becomes the URL, the others are appended to the notes. Folders, favourites and custom
-     * fields are not imported, except the custom field {@code hatchlock-token} of a Hatchlock
-     * export (see {@link CsvExport}).
+     * becomes the URL, the others are appended to the notes. The folder becomes a tag, {@code favorite}
+     * the favourite flag and {@code reprompt} 1 the re-prompt flag. Custom fields are not imported (the
+     * preview reports them), except the custom field {@code hatchlock-token} of a Hatchlock export (see
+     * {@link CsvExport}).
      */
     private static boolean isBitwarden(HeaderColumns h) {
         return h.containsAll("type", "name", "login_uri", "login_username", "login_password");
@@ -71,7 +75,8 @@ final class FormatDetector {
     private static ColumnMapping bitwarden(HeaderColumns h) {
         return new ColumnMapping(BITWARDEN, h.indexOf("name"), h.indexOf("login_uri"), h.indexOf("login_username"),
                 h.indexOf("login_password"), h.indexOf("notes"), h.indexOf("login_totp"), h.indexOf("type"), -1, true,
-                h.indexOf("fields"));
+                h.indexOf("fields"))
+                .withExtras(h.indexOf("favorite"), h.indexOf("folder"), false, h.indexOf("reprompt"));
     }
 
     /**
@@ -82,8 +87,8 @@ final class FormatDetector {
      * Wi-Fi). The site is the item name; {@code url} lists URLs separated by {@code ", "}: the
      * first becomes the URL, the others are appended to the notes ({@code autofillUrls} repeats
      * them with their autofill mode and is not read). A login with both a username and an email
-     * gets the username, and the email in the notes. The one-time code becomes a TOTP field; the
-     * times and the vault name are not imported.
+     * gets the username, and the email in the notes. The one-time code becomes a TOTP field, the
+     * vault name a tag; the times and {@code autofillUrls} are not imported (the preview reports them).
      */
     private static boolean isProtonPass(HeaderColumns h) {
         return h.containsAll("type", "name", "url", "username", "password", "note", "totp");
@@ -92,7 +97,12 @@ final class FormatDetector {
     private static ColumnMapping protonPass(HeaderColumns h) {
         return new ColumnMapping(PROTON_PASS, h.indexOf("name"), h.indexOf("url"), h.indexOf("username"),
                 h.indexOf("password"), h.indexOf("note"), h.indexOf("totp"), h.indexOf("type"), -1, true, -1,
-                h.indexOf("email"));
+                h.indexOf("email"))
+                .withExtras(-1, h.indexOf("vault"), false, -1)
+                .withDropped(Map.of(
+                        "autofillurls", "Autofill settings of websites",
+                        "createtime", "Creation and change times",
+                        "modifytime", "Creation and change times"), Set.of());
     }
 
     /**
@@ -114,7 +124,8 @@ final class FormatDetector {
     /**
      * Firefox: {@code url,username,password,httpRealm,formActionOrigin,guid,timeCreated,
      * timeLastUsed,timePasswordChanged}, every cell quoted. There is no name column: the
-     * site is the host of the URL. Realm, form origin, GUID and timestamps are ignored.
+     * site is the host of the URL. Realm, form origin and timestamps are not imported (the
+     * preview reports them); the GUID is Firefox's own id and ignored.
      */
     private static boolean isFirefox(HeaderColumns h) {
         return h.containsAll("url", "username", "password", "httprealm", "formactionorigin");
@@ -122,14 +133,21 @@ final class FormatDetector {
 
     private static ColumnMapping firefox(HeaderColumns h) {
         return new ColumnMapping(FIREFOX, -1, h.indexOf("url"), h.indexOf("username"),
-                h.indexOf("password"), -1, -1, -1, -1, false);
+                h.indexOf("password"), -1, -1, -1, -1, false)
+                .withDropped(Map.of(
+                        "httprealm", "HTTP authentication realms",
+                        "formactionorigin", "Form addresses",
+                        "timecreated", "Creation, use and change times",
+                        "timelastused", "Creation, use and change times",
+                        "timepasswordchanged", "Creation, use and change times"), Set.of("guid"));
     }
 
     /**
      * 1Password: the current export is {@code Title,Url,Username,Password,OTPAuth,Favorite,
      * Archived,Tags,Notes}; older versions write {@code Title,Website,Username,Password,Notes}.
      * The site is the title. Items with {@code Archived = true} are skipped with a warning (they
-     * are hidden in 1Password as well). The one-time code becomes a TOTP field; tags are not imported.
+     * are hidden in 1Password as well). The one-time code becomes a TOTP field, the tags (separated by
+     * commas, semicolons or line breaks) tags of the entry, {@code Favorite} the favourite flag.
      */
     private static boolean isOnePassword(HeaderColumns h) {
         return h.containsAll("title", "username", "password") && h.indexOf("url", "website") >= 0;
@@ -138,7 +156,8 @@ final class FormatDetector {
     private static ColumnMapping onePassword(HeaderColumns h) {
         return new ColumnMapping(ONE_PASSWORD, h.indexOf("title"), h.indexOf("url", "website"),
                 h.indexOf("username"), h.indexOf("password"), h.indexOf("notes"), h.indexOf("otpauth"), -1,
-                h.indexOf("archived"), false);
+                h.indexOf("archived"), false)
+                .withExtras(h.indexOf("favorite"), h.indexOf("tags"), true, -1);
     }
 
     /**
@@ -159,7 +178,8 @@ final class FormatDetector {
      * Any other spreadsheet: a password column (password, pass, passwd, pwd) and a name
      * (name, title, site, account, service) or URL (url, website, uri) column; username
      * (username, user, login, email, ...) and notes (notes, note, comment, ...) are optional.
-     * Where several synonyms are present, the first in these lists wins.
+     * Where several synonyms are present, the first in these lists wins. Every other column is
+     * reported by its header as not imported.
      */
     private static ColumnMapping generic(HeaderColumns h) {
         if (h.indexOf(PASSWORD_SYNONYMS) < 0 || h.indexOf(SITE_SYNONYMS) < 0 && h.indexOf(URL_SYNONYMS) < 0) {
