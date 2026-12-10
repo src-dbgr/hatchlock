@@ -36,6 +36,12 @@ class CsvImportTest {
             assertNull(result.logins().get(2).token());
             assertEquals(List.of("Line 4: the Hatchlock token is not readable; imported as a saved password"), result.warnings());
         }
+        // lines of the cell separated by CRLF; a secret custom field next to it is not imported
+        try (ImportResult result = parse(CsvExport.HEADER + "\r\n"
+                + "\"\",\"\",\"login\",\"d.org\",\"\",\"pin: 1234\r\nhatchlock-token: " + token + "\r\n\",\"0\",\"\",\"\",\"pw4\",\"\"\r\n")) {
+            assertEquals(app.hatchlock.token.TokenCodec.decode(token), result.logins().getFirst().token());
+            assertTrue(result.warnings().stream().noneMatch(w -> w.contains("1234")));
+        }
         // other formats have no custom fields
         try (ImportResult result = parse("name,url,username,password\nx,,,hatchlock-token: " + token + "\n")) {
             assertNull(result.logins().getFirst().token());

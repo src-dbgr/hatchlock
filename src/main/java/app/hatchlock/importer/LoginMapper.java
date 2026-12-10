@@ -312,22 +312,58 @@ final class LoginMapper {
         if (columns.fields() < 0) {
             return null;
         }
+        // The cell may hold secret custom fields ("pin: 1234"): it is read on its char[] and never becomes a
+        // String; only the token, which is not secret, does.
+        char[] cell = row.field(columns.fields());
+        char[] prefix = (CsvExport.TOKEN_FIELD + ": ").toCharArray();
         Token token = null;
         boolean seen = false;
-        for (String field : text(row, columns.fields()).split("\\R")) {
-            if (!seen && field.startsWith(CsvExport.TOKEN_FIELD + ": ")) {
+        int start = 0;
+        while (start <= cell.length) {
+            int end = start;
+            while (end < cell.length && !isLineBreak(cell[end])) {
+                end++;
+            }
+            if (!seen && startsWith(cell, start, end, prefix)) {
                 seen = true;
                 try {
-                    token = TokenCodec.decode(field.substring(CsvExport.TOKEN_FIELD.length() + 2).strip());
+                    token = TokenCodec.decode(new String(cell, start + prefix.length, end - start - prefix.length).strip());
                 } catch (InvalidTokenException | RuntimeException e) {
                     warnings.add("Line " + line + ": the Hatchlock token is not readable; imported as a saved password");
                     lost.add(BAD_TOKEN);
                 }
-            } else if (!field.isBlank()) {
+            } else if (!isBlank(cell, start, end)) {
                 lost.add(customFields); // any other custom field is not imported
             }
+            start = end + 1;
         }
         return token;
+    }
+
+    /** The line breaks of {@code \\R} that a cell can hold. */
+    private static boolean isLineBreak(char c) {
+        return c == '\n' || c == '\r' || c == '\u000B' || c == '\f' || c == '\u0085' || c == '\u2028' || c == '\u2029';
+    }
+
+    private static boolean startsWith(char[] cell, int start, int end, char[] prefix) {
+        if (end - start < prefix.length) {
+            return false;
+        }
+        for (int i = 0; i < prefix.length; i++) {
+            if (cell[start + i] != prefix[i]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean isBlank(char[] cell, int start, int end) {
+        for (int i = start; i < end; i++) {
+            if (!Character.isWhitespace(cell[i])) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** More fields than the header, not counting empty ones at the end (a trailing separator). */
