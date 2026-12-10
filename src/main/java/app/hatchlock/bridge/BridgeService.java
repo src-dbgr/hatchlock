@@ -1,0 +1,1376 @@
+package app.hatchlock.bridge;
+
+import app.hatchlock.crypto.Utf8;
+import app.hatchlock.password.Password;
+import app.hatchlock.vault.BridgeLogin;
+import app.hatchlock.vault.HeapCheck;
+import app.hatchlock.vault.HostIndex;
+import app.hatchlock.vault.Origin;
+import app.hatchlock.vault.ReEntryRequiredException;
+import app.hatchlock.vault.VaultService;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.StreamReadFeature;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.bouncycastle.crypto.InvalidCipherTextException;
+
+import java.io.IOException;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Base64;
+import java.util.HashMap;
+import java.util.HexFormat;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.NoSuchElementException;
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
+import java.util.function.LongSupplier;
+
+import static java.nio.charset.StandardCharsets.US_ASCII;
+
+/**
+ * The app's side of the browser bridge (docs/concepts/browser-extension.md, sections 4 and 5; docs/API.md,
+ * "Browser bridge"): it answers the messages a browser extension sends through the relay over the bridge socket.
+ * The socket itself ({@code web.BridgeEndpoint}) only frames bytes; everything the protocol decides is here.
+ * <p>
+ * <b>Messages in clear</b> (JSON): {@code status}, {@code open}, {@code pair.begin}, {@code pair.confirm} and
+ * {@code hello}. <b>Sealed messages</b> {@code {"s": n, "c": base64}} carry AES-256-GCM under the session key
+ * ({@link SessionCipher}); their plaintext is a JSON request ({@code candidates}, {@code secret},
+ * {@code copyTotp}, {@code unpair}). An answer with a secret is a secret frame, built in an owned
+ * {@code byte[]} from the {@code char[]} of the password or the digits of the code and sealed, every buffer wiped
+ * after use: a password, a code or {@code K_p} never becomes a {@link String} here.
+ * <p>
+ * <b>Rules</b> enforced here: one pending pairing, bound to the connection that began it, a 6-digit code, three
+ * attempts, two minutes, one {@code pair.begin} per 30 seconds; sessions bound to the instance handle {@code I},
+ * the canonical caller {@code O} and the unlock they began in; the pairing's file and {@code K_p} checked before
+ * every sealed request (a removal in any instance ends the session); "No browser access" per vault; at most one
+ * secret a second, 20 per unlock and 60 per pairing and day, then {@code CONFIRM_IN_APP}; at most 10 lookups a
+ * minute and 200 per unlock; lookups never count as activity, secrets only within the per-unlock budget;
+ * re-prompt entries only with a grant of their own; every released secret shown as a notice in the app until it
+ * is marked as seen. Every lock (and vault switch) ends the sessions and starts the per-unlock budgets again.
+ * <p>
+ * Thread-safe: requests of all connections and the app's own calls are serialised on this object.
+ */
+public final class BridgeService {
+
+    /** The largest message in either direction. */
+    public static final int MAX_MESSAGE = 64 * 1024;
+    /** The most bridge connections at a time. */
+    public static final int MAX_CONNECTIONS = 4;
+    /**
+     * What one request may allocate at most ({@code BridgeAllocationTest} measures it); the heap check before every
+     * request makes sure the app's memory has room for it.
+     */
+    public static final long REQUEST_ALLOCATION_BUDGET = 160 * 1024;
+
+    static final int SECRETS_PER_UNLOCK = 20;
+    static final int SECRETS_PER_DAY = 60;
+    static final int LOOKUPS_PER_UNLOCK = 200;
+    static final int LOOKUPS_PER_MINUTE = 10;
+    static final long SECRET_INTERVAL_NANOS = Duration.ofSeconds(1).toNanos();
+    static final Duration PAIRING_TTL = Duration.ofMinutes(2);
+    static final int PAIRING_ATTEMPTS = 3;
+    static final long PAIR_BEGIN_INTERVAL_NANOS = Duration.ofSeconds(30).toNanos();
+    static final long OPEN_INTERVAL_NANOS = Duration.ofSeconds(10).toNanos();
+    /** Without a tab that shows a pending pairing within this time, the app opens its UI. */
+    static final Duration UI_WAIT = Duration.ofSeconds(3);
+    static final long GRANT_NANOS = Duration.ofMinutes(2).toNanos();
+    static final long GRANT_FILL_NANOS = Duration.ofMinutes(1).toNanos();
+    static final long ALLOWANCE_NANOS = Duration.ofMinutes(2).toNanos();
+    /** "Allow once" works only this long after the confirmation was shown. */
+    static final long ALLOW_DELAY_NANOS = Duration.ofSeconds(1).toNanos();
+    static final int MAX_NOTICES = 100;
+    static final int MAX_ACTIVITY = 100;
+    static final int MAX_CONFIRMATIONS = 20;
+    static final int MAX_REF_ORIGINS = 4;
+    /**
+     * The largest plaintext of a sealed answer whose envelope {@code {"s":n,"c":"<base64>"}} still fits one frame
+     * of {@link #MAX_MESSAGE}: base64 of plaintext and tag, plus 64 bytes for the rest.
+     */
+    static final int MAX_PLAINTEXT = (MAX_MESSAGE - 64) / 4 * 3 - SessionCipher.TAG_BYTES;
+    /** Requests in clear ({@code status}, {@code hello}) per second, all connections together. */
+    static final int CLEAR_PER_SECOND = 10;
+    /** A connection without a session (and not pairing) that sent nothing for this long is closed by the socket. */
+    public static final long IDLE_NANOS = Duration.ofSeconds(30).toNanos();
+
+    static final String WHAT_PASSWORD = "password";
+    static final String WHAT_USERNAME = "username";
+    static final String WHAT_TOTP = "totp";
+    /** The first byte of a sealed answer that is a secret frame (a JSON answer begins with {@code '{'}). */
+    static final byte SECRET_FRAME = 0x00;
+
+    private static final ObjectMapper JSON = JsonMapper.builder()
+            .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+            .build();
+    private static final Base64.Encoder BASE64 = Base64.getEncoder();
+    private static final Base64.Decoder BASE64_IN = Base64.getDecoder();
+
+    /** What the bridge needs from the rest of the app. */
+    public interface Hooks {
+        /** Before every request: lock the vault if it was idle too long or the clock jumped, as the HTTP API does. */
+        default void beforeRequest() {
+        }
+
+        /** Whether the app's memory budget is reached (it is stopping): the request is refused. */
+        default boolean memoryLow() {
+            return false;
+        }
+
+        /** A secret was released within the per-unlock budget: it counts as activity for the auto-lock. */
+        default void activity() {
+        }
+
+        /** Brings the app's UI to the front (opens its own address in the default browser). */
+        default void openUi() {
+        }
+
+        /**
+         * Copies a code to the system clipboard and clears it later if it still holds it; the array is not
+         * modified, the caller wipes it.
+         *
+         * @throws IllegalStateException if there is no clipboard
+         */
+        default void copy(char[] text) {
+            throw new IllegalStateException("No clipboard");
+        }
+
+        /** The name of the open vault. */
+        default String vaultName() {
+            return "vault";
+        }
+
+        /** Runs a task once after a delay, on another thread. */
+        default void later(Runnable task, Duration delay) {
+        }
+    }
+
+    // ---- views for the app's UI (serialised as JSON by the web API) ----
+
+    /** A pairing waiting for its code. */
+    public record PendingView(String browser, String label, String caller, String code, String expires) {
+    }
+
+    /** A released secret the user has not marked as seen. */
+    public record NoticeView(String id, String time, String browser, String label, String entry, String host,
+                             String what) {
+    }
+
+    /** A request that waits for the user in the app. */
+    public record ConfirmationView(String id, String kind, String browser, String label, String entry, String host,
+                                   String what, boolean daily) {
+    }
+
+    /**
+     * What {@code GET /api/state} tells about the bridge; {@code browserAccess} is the open vault's setting (null
+     * while it is not unlocked), shown with a pending pairing.
+     */
+    public record UiState(boolean available, String unavailable, int sessions, PendingView pairing,
+                          List<NoticeView> notices, List<ConfirmationView> confirmations, Boolean browserAccess) {
+    }
+
+    /** A pairing as the settings list it. */
+    public record PairingView(String id, String label, String browser, String caller, String created,
+                              String lastUsed) {
+    }
+
+    /** One entry of "Browser activity". */
+    public record ActivityView(String time, String browser, String label, String entry, String host, String what) {
+    }
+
+    /** The outcome of "Allow once" and its siblings. */
+    public enum Decision {
+        DONE,
+        NOT_FOUND,
+        /** "Allow once" was clicked before the confirmation was shown for a second */
+        TOO_EARLY
+    }
+
+    /** One socket connection (one {@code connectNative} port of one browser profile). */
+    public static final class Connection {
+        private final Caller caller;
+        private Session session;
+        private boolean closed;
+        /** Why the app ended the session without a request (a lock): told once, at the next sealed message. */
+        private BridgeError ended;
+
+        Connection(Caller caller) {
+            this.caller = caller;
+        }
+
+        public Caller caller() {
+            return caller;
+        }
+    }
+
+    private record Ref(UUID entry, Origin origin, String matchedHost, HostIndex.Kind kind) {
+    }
+
+    /** A session: its key, its sequence numbers, the refs it handed out. */
+    private static final class Session implements AutoCloseable {
+        final String pairingId;
+        final String label;
+        final String browser;
+        final byte[] key;
+        final SessionCipher cipher;
+        final long serial;
+        long received;
+        long sent;
+        final LinkedHashMap<Origin, Map<String, Ref>> refs = new LinkedHashMap<>(8, 0.75f, true);
+
+        Session(PairingStore.Pairing pairing, byte[] key, SessionCipher cipher, long serial) {
+            this.pairingId = pairing.id();
+            this.label = pairing.label();
+            this.browser = pairing.browser();
+            this.key = key;
+            this.cipher = cipher;
+            this.serial = serial;
+        }
+
+        @Override
+        public void close() {
+            Arrays.fill(key, (byte) 0);
+            cipher.close();
+            refs.clear();
+        }
+    }
+
+    private static final class Pending {
+        final Connection connection;
+        final String code;
+        final String browser;
+        final String label;
+        final Caller caller;
+        final Instant expires;
+        int attempts;
+        boolean shown;
+
+        Pending(Connection connection, String code, String browser, String label, Caller caller, Instant expires) {
+            this.connection = connection;
+            this.code = code;
+            this.browser = browser;
+            this.label = label;
+            this.caller = caller;
+            this.expires = expires;
+        }
+    }
+
+    private enum Kind { SECRET, LOOKUPS, REPROMPT }
+
+    private static final class Confirmation {
+        final String id;
+        final Kind kind;
+        final String pairingId;
+        final String browser;
+        final String label;
+        final UUID entry;
+        final String entryTitle;
+        final Origin origin;
+        final String what;
+        final boolean daily;
+        long shownNanos = -1;
+
+        Confirmation(String id, Kind kind, Session session, UUID entry, String entryTitle, Origin origin, String what,
+                     boolean daily) {
+            this.id = id;
+            this.kind = kind;
+            this.pairingId = session.pairingId;
+            this.browser = session.browser;
+            this.label = session.label;
+            this.entry = entry;
+            this.entryTitle = entryTitle;
+            this.origin = origin;
+            this.what = what;
+            this.daily = daily;
+        }
+
+        boolean sameRequest(Kind kind, String pairingId, UUID entry, Origin origin, String what) {
+            return this.kind == kind && this.pairingId.equals(pairingId) && Objects.equals(this.entry, entry)
+                    && Objects.equals(this.origin, origin) && Objects.equals(this.what, what);
+        }
+    }
+
+    /** "Allow once": one secret of this entry for this pairing and origin. */
+    private record Allowance(String pairingId, UUID entry, Origin origin, String what, long expiresNanos) {
+    }
+
+    /** A re-prompt grant: one fill of this entry for this pairing and origin (concept 5.4). */
+    private static final class Grant {
+        final String pairingId;
+        final UUID entry;
+        final Origin origin;
+        final long createdNanos;
+        long firstUseNanos = -1;
+        boolean passwordUsed;
+        boolean codeUsed;
+
+        Grant(String pairingId, UUID entry, Origin origin, long createdNanos) {
+            this.pairingId = pairingId;
+            this.entry = entry;
+            this.origin = origin;
+            this.createdNanos = createdNanos;
+        }
+
+        boolean allows(String what, long now) {
+            if (now - createdNanos > GRANT_NANOS || firstUseNanos >= 0 && now - firstUseNanos > GRANT_FILL_NANOS) {
+                return false;
+            }
+            return what.equals(WHAT_PASSWORD) ? !passwordUsed : !codeUsed;
+        }
+
+        void use(String what, long now) {
+            if (firstUseNanos < 0) {
+                firstUseNanos = now;
+            }
+            if (what.equals(WHAT_PASSWORD)) {
+                passwordUsed = true;
+            } else {
+                codeUsed = true;
+            }
+        }
+
+        boolean spent(long now) {
+            return passwordUsed && codeUsed || now - createdNanos > GRANT_NANOS
+                    || firstUseNanos >= 0 && now - firstUseNanos > GRANT_FILL_NANOS;
+        }
+    }
+
+    private record Notice(String id, Instant time, String browser, String label, String entry, String host,
+                          String what) {
+        NoticeView view() {
+            return new NoticeView(id, time.toString(), browser, label, entry, host, what);
+        }
+
+        ActivityView activity() {
+            return new ActivityView(time.toString(), browser, label, entry, host, what);
+        }
+    }
+
+    private final VaultService vault;
+    private final PairingStore store;
+    private final SecureRandom random;
+    private final Clock clock;
+    private final LongSupplier nanos;
+    private final Hooks hooks;
+    private final Set<Connection> connections = new LinkedHashSet<>();
+
+    private String instance;
+    private String unavailable = "The browser connection has not started.";
+
+    private long serial;
+    private int secretsThisUnlock;
+    private int lookupsThisUnlock;
+    private int lookupLimit = LOOKUPS_PER_UNLOCK;
+    private long lastSecretNanos;
+    private boolean anySecret;
+    private final ArrayDeque<Long> lookupTimes = new ArrayDeque<>();
+    private final ArrayDeque<Long> clearTimes = new ArrayDeque<>();
+    /** Pairings whose day count could not be written, and the day: over their cap until the day ends. */
+    private final Map<String, LocalDate> overCap = new HashMap<>();
+    private long lastPairBeginNanos;
+    private boolean anyPairBegin;
+    private long lastOpenNanos;
+    private boolean anyOpen;
+    private Pending pending;
+    private final List<Confirmation> confirmations = new ArrayList<>();
+    private final List<Allowance> allowances = new ArrayList<>();
+    private final List<Grant> grants = new ArrayList<>();
+    private final LinkedHashMap<String, Notice> notices = new LinkedHashMap<>();
+    private final ArrayDeque<Notice> activity = new ArrayDeque<>();
+
+    public BridgeService(VaultService vault, PairingStore store, SecureRandom random, Clock clock, LongSupplier nanos,
+                         Hooks hooks) {
+        this.vault = Objects.requireNonNull(vault, "vault");
+        this.store = store;
+        this.random = Objects.requireNonNull(random, "random");
+        this.clock = Objects.requireNonNull(clock, "clock");
+        this.nanos = Objects.requireNonNull(nanos, "nanos");
+        this.hooks = Objects.requireNonNull(hooks, "hooks");
+        if (store == null) {
+            unavailable = "The folder for browser pairings cannot be used.";
+        }
+    }
+
+    // ------------------------------------------------------------------ the endpoint
+
+    /**
+     * The bridge socket is ready for the instance with handle {@code I} (the first 16 hex characters of its id).
+     */
+    public synchronized void attach(String instanceHandle) {
+        if (instanceHandle == null || !instanceHandle.matches("[0-9a-f]{16}")) {
+            throw new IllegalArgumentException("Invalid instance handle");
+        }
+        if (store != null) {
+            this.instance = instanceHandle;
+            this.unavailable = null;
+        }
+    }
+
+    /** The bridge cannot run; {@code reason} is shown in the app. */
+    public synchronized void unavailable(String reason) {
+        this.instance = null;
+        this.unavailable = Objects.requireNonNull(reason, "reason");
+    }
+
+    /** The instance handle, once attached. */
+    public synchronized String instance() {
+        return instance;
+    }
+
+    /** A new connection from the relay, with the canonical caller it reported. */
+    public synchronized Connection connect(Caller caller) {
+        Connection connection = new Connection(Objects.requireNonNull(caller, "caller"));
+        connections.add(connection);
+        return connection;
+    }
+
+    /** The connection was closed: its session ends, and a pairing it began is cancelled. */
+    public synchronized void disconnect(Connection connection) {
+        connection.closed = true;
+        endSession(connection);
+        if (pending != null && pending.connection == connection) {
+            pending = null;
+        }
+        connections.remove(connection);
+    }
+
+    /**
+     * Answers one message of a connection.
+     *
+     * @return the answer, an owned array the caller wipes after sending it
+     */
+    public synchronized byte[] handle(Connection connection, byte[] message) {
+        if (connection.closed) {
+            throw new IllegalStateException("closed");
+        }
+        if (message.length > MAX_MESSAGE) {
+            return error(BridgeError.TOO_LARGE);
+        }
+        hooks.beforeRequest();
+        if (hooks.memoryLow()) {
+            return error(BridgeError.MEMORY_LOW);
+        }
+        try {
+            HeapCheck.require(REQUEST_ALLOCATION_BUDGET);
+        } catch (HeapCheck.Refused e) {
+            return error(BridgeError.MEMORY_LOW);
+        }
+        observeUnlock();
+        JsonNode node;
+        try {
+            node = JSON.readTree(message);
+        } catch (IOException e) {
+            return error(BridgeError.BAD_REQUEST);
+        }
+        if (node == null || !node.isObject()) {
+            return error(BridgeError.BAD_REQUEST);
+        }
+        if (node.has("s") || node.has("c")) {
+            return sealed(connection, node);
+        }
+        String type = text(node, "type", 20);
+        if (type == null) {
+            return error(BridgeError.BAD_REQUEST);
+        }
+        if (type.equals("status") || type.equals("hello")) {
+            long now = nanos.getAsLong();
+            while (!clearTimes.isEmpty() && now - clearTimes.peekFirst() >= SECRET_INTERVAL_NANOS) {
+                clearTimes.removeFirst();
+            }
+            if (clearTimes.size() >= CLEAR_PER_SECOND) {
+                return error(BridgeError.RATE_LIMITED);
+            }
+            clearTimes.addLast(now);
+        }
+        try {
+            return switch (type) {
+                case "status" -> status();
+                case "open" -> open();
+                case "pair.begin" -> pairBegin(connection, node);
+                case "pair.confirm" -> pairConfirm(connection, node);
+                case "hello" -> hello(connection, node);
+                default -> error(BridgeError.BAD_REQUEST);
+            };
+        } catch (IllegalStateException e) {
+            return error(vault.unlockSerial() == 0 ? BridgeError.LOCKED : BridgeError.BAD_REQUEST);
+        }
+    }
+
+    // ------------------------------------------------------------------ unlock and per-unlock state
+
+    /**
+     * Checks the vault's unlock at once, without a request: the app calls it right after every request of its own
+     * and once a second, so a lock ends the bridge's sessions (and wipes their keys) within a second, not only at
+     * the next bridge request.
+     */
+    public synchronized void sweep() {
+        observeUnlock();
+    }
+
+    /**
+     * Whether the socket may close a connection that sent nothing for {@link #IDLE_NANOS}: it has no session and
+     * no pending pairing, so four idle connections cannot hold every slot.
+     */
+    public synchronized boolean idle(Connection connection) {
+        return connection.session == null && (pending == null || pending.connection != connection);
+    }
+
+    /** Every lock (and switch of vault) ends the sessions, the per-unlock budgets, grants, confirmations and the pending pairing. */
+    private void observeUnlock() {
+        long current = vault.unlockSerial();
+        if (current == serial) {
+            return;
+        }
+        serial = current;
+        for (Connection connection : connections) {
+            if (connection.session != null && connection.session.serial != current) {
+                endSession(connection); // every lock ends every session, its keys wiped at once
+                connection.ended = current == 0 ? BridgeError.LOCKED : BridgeError.OTHER_VAULT;
+            }
+        }
+        secretsThisUnlock = 0;
+        lookupsThisUnlock = 0;
+        lookupLimit = LOOKUPS_PER_UNLOCK;
+        lookupTimes.clear();
+        confirmations.clear();
+        allowances.clear();
+        grants.clear();
+        pending = null;
+    }
+
+    // ------------------------------------------------------------------ messages in clear
+
+    private byte[] status() {
+        ObjectNode answer = JSON.createObjectNode();
+        answer.put("type", "status");
+        answer.put("instance", instance);
+        answer.put("state", instance == null ? "UNAVAILABLE" : serial == 0 ? "LOCKED" : "UNLOCKED");
+        return bytes(answer);
+    }
+
+    private byte[] open() {
+        long now = nanos.getAsLong();
+        if (anyOpen && now - lastOpenNanos < OPEN_INTERVAL_NANOS) {
+            return error(BridgeError.RATE_LIMITED);
+        }
+        anyOpen = true;
+        lastOpenNanos = now;
+        hooks.openUi();
+        return ok();
+    }
+
+    private byte[] pairBegin(Connection connection, JsonNode request) {
+        if (instance == null) {
+            return error(BridgeError.UNAVAILABLE);
+        }
+        if (serial == 0) {
+            return error(BridgeError.LOCKED);
+        }
+        Instant nowInstant = clock.instant();
+        if (pending != null && !nowInstant.isBefore(pending.expires)) {
+            pending = null;
+        }
+        if (pending != null && pending.connection != connection) {
+            return error(BridgeError.PAIRING_BUSY);
+        }
+        String browser = Labels.browser(text(request, "browser", 20)).orElse(null);
+        String rawLabel = text(request, "label", 400);
+        if (browser == null || request.has("label") && rawLabel == null) {
+            return error(BridgeError.BAD_REQUEST);
+        }
+        long now = nanos.getAsLong();
+        if (anyPairBegin && now - lastPairBeginNanos < PAIR_BEGIN_INTERVAL_NANOS) {
+            return error(BridgeError.RATE_LIMITED);
+        }
+        anyPairBegin = true;
+        lastPairBeginNanos = now;
+        String code = String.format("%06d", random.nextInt(1_000_000));
+        Pending started = new Pending(connection, code, browser, Labels.clean(rawLabel), connection.caller,
+                nowInstant.plus(PAIRING_TTL));
+        pending = started;
+        hooks.later(() -> {
+            boolean open;
+            synchronized (this) {
+                open = pending == started && !started.shown;
+            }
+            if (open) {
+                hooks.openUi(); // no tab showed the code: open the app's UI, as a second start does
+            }
+        }, UI_WAIT);
+        ObjectNode answer = JSON.createObjectNode();
+        answer.put("type", "pair.pending");
+        answer.put("expires", started.expires.toString());
+        answer.put("attempts", PAIRING_ATTEMPTS);
+        return bytes(answer);
+    }
+
+    private byte[] pairConfirm(Connection connection, JsonNode request) {
+        Pending current = pending;
+        if (current == null || current.connection != connection) {
+            return error(BridgeError.NO_PENDING_PAIRING); // also: another connection's pairing, never confirmed here
+        }
+        if (!clock.instant().isBefore(current.expires)) {
+            pending = null;
+            return error(BridgeError.NO_PENDING_PAIRING);
+        }
+        if (serial == 0) {
+            pending = null;
+            return error(BridgeError.LOCKED);
+        }
+        String code = text(request, "code", 6);
+        if (code == null || !code.matches("\\d{6}")) {
+            return error(BridgeError.BAD_REQUEST);
+        }
+        if (!MessageDigest.isEqual(code.getBytes(US_ASCII), current.code.getBytes(US_ASCII))) {
+            current.attempts++;
+            if (current.attempts >= PAIRING_ATTEMPTS) {
+                pending = null;
+                return error(BridgeError.PAIRING_FAILED);
+            }
+            ObjectNode answer = errorNode(BridgeError.WRONG_CODE);
+            answer.put("attemptsLeft", PAIRING_ATTEMPTS - current.attempts);
+            return bytes(answer);
+        }
+        pending = null;
+        byte[] id = new byte[16];
+        random.nextBytes(id);
+        String pairingId = HexFormat.of().formatHex(id);
+        byte[] key = new byte[PairingStore.KEY_BYTES];
+        random.nextBytes(key);
+        try {
+            store.create(pairingId, current.label, current.browser, current.caller, key, today());
+            return pairedAnswer(pairingId, key);
+        } catch (IOException e) {
+            return error(BridgeError.UNAVAILABLE);
+        } finally {
+            Arrays.fill(key, (byte) 0);
+        }
+    }
+
+    /** {@code {"type":"paired","pairingId":"…","key":"<base64 K_p>"}} built in an owned array, never a String. */
+    private static byte[] pairedAnswer(String pairingId, byte[] key) {
+        byte[] head = ("{\"type\":\"paired\",\"pairingId\":\"" + pairingId + "\",\"key\":\"").getBytes(US_ASCII);
+        byte[] tail = "\"}".getBytes(US_ASCII);
+        byte[] encoded = BASE64.encode(key);
+        byte[] out = new byte[head.length + encoded.length + tail.length];
+        System.arraycopy(head, 0, out, 0, head.length);
+        System.arraycopy(encoded, 0, out, head.length, encoded.length);
+        System.arraycopy(tail, 0, out, head.length + encoded.length, tail.length);
+        Arrays.fill(encoded, (byte) 0);
+        return out;
+    }
+
+    private byte[] hello(Connection connection, JsonNode request) {
+        if (instance == null) {
+            return error(BridgeError.UNAVAILABLE);
+        }
+        String pairingId = text(request, "pairingId", 32);
+        String handle = text(request, "instance", 16);
+        byte[] ne = bytesField(request, "nonce", SessionKeys.NONCE_BYTES);
+        if (pairingId == null || handle == null || ne == null) {
+            return error(BridgeError.BAD_REQUEST);
+        }
+        endSession(connection); // a new hello replaces the connection's session
+        connection.ended = null;
+        if (serial == 0) {
+            return error(BridgeError.LOCKED);
+        }
+        if (!handle.equals(instance)) {
+            return error(BridgeError.WRONG_INSTANCE);
+        }
+        try (PairingStore.Loaded loaded = store.load(pairingId)) {
+            if (loaded == null || !loaded.pairing().caller().equals(connection.caller)) {
+                return error(BridgeError.UNPAIRED);
+            }
+            if (!vault.browserAccess()) {
+                return error(BridgeError.NO_ACCESS);
+            }
+            byte[] na = new byte[SessionKeys.NONCE_BYTES];
+            random.nextBytes(na);
+            byte[] mac = new byte[SessionKeys.MAC_BYTES];
+            byte[] kenc = SessionKeys.derive(loaded.key(), ne, na, instance, connection.caller.value(), pairingId, mac);
+            try {
+                connection.session = new Session(loaded.pairing(), loaded.key().clone(), new SessionCipher(kenc), serial);
+            } finally {
+                Arrays.fill(kenc, (byte) 0);
+            }
+            try {
+                store.touch(loaded, today());
+            } catch (IOException e) {
+                // lastUsed is information only
+            }
+            ObjectNode answer = JSON.createObjectNode();
+            answer.put("type", "hello");
+            answer.put("nonce", BASE64.encodeToString(na));
+            answer.put("mac", BASE64.encodeToString(mac));
+            return bytes(answer);
+        }
+    }
+
+    // ------------------------------------------------------------------ sealed messages
+
+    private byte[] sealed(Connection connection, JsonNode envelope) {
+        Session session = connection.session;
+        if (session == null) {
+            BridgeError ended = connection.ended;
+            connection.ended = null;
+            return error(ended != null ? ended : BridgeError.NO_SESSION);
+        }
+        JsonNode s = envelope.get("s");
+        String c = text(envelope, "c", MAX_MESSAGE);
+        if (envelope.size() != 2 || s == null || !s.canConvertToExactIntegral() || !s.isIntegralNumber() || c == null
+                || s.asLong() != session.received + 1) {
+            return endWith(connection, BridgeError.SESSION_ENDED); // replayed, reordered, dropped or malformed
+        }
+        byte[] ciphertext;
+        try {
+            ciphertext = BASE64_IN.decode(c);
+        } catch (IllegalArgumentException e) {
+            return endWith(connection, BridgeError.SESSION_ENDED);
+        }
+        byte[] plaintext;
+        try {
+            plaintext = session.cipher.open(SessionCipher.TO_APP, s.asLong(), ciphertext);
+        } catch (InvalidCipherTextException | IllegalArgumentException e) {
+            return endWith(connection, BridgeError.SESSION_ENDED); // wrong key, truncated, altered
+        }
+        session.received = s.asLong();
+        try {
+            long current = vault.unlockSerial();
+            if (current == 0) {
+                return endWith(connection, BridgeError.LOCKED);
+            }
+            if (current != session.serial) {
+                return endWith(connection, BridgeError.OTHER_VAULT);
+            }
+            if (!stillPaired(session, connection.caller)) {
+                return endWith(connection, BridgeError.UNPAIRED);
+            }
+            JsonNode request;
+            try {
+                request = JSON.readTree(plaintext);
+            } catch (IOException e) {
+                return seal(session, error(BridgeError.BAD_REQUEST));
+            }
+            String type = request == null || !request.isObject() ? null : text(request, "type", 20);
+            if (type == null) {
+                return seal(session, error(BridgeError.BAD_REQUEST));
+            }
+            if (type.equals("unpair")) {
+                return unpair(connection, session);
+            }
+            if (!vault.browserAccess()) {
+                return seal(session, error(BridgeError.NO_ACCESS));
+            }
+            byte[] answer;
+            try {
+                answer = switch (type) {
+                    case "candidates" -> candidates(session, request);
+                    case "secret" -> secret(session, request, false);
+                    case "copyTotp" -> secret(session, request, true);
+                    default -> error(BridgeError.BAD_REQUEST);
+                };
+            } catch (IllegalStateException e) {
+                if (vault.unlockSerial() == 0) {
+                    return endWith(connection, BridgeError.LOCKED); // locked meanwhile
+                }
+                answer = error(BridgeError.BAD_REQUEST);
+            }
+            if (answer.length > MAX_PLAINTEXT) {
+                java.util.Arrays.fill(answer, (byte) 0);
+                answer = error(BridgeError.TOO_LARGE); // never a frame the socket cannot send
+            }
+            return seal(session, answer);
+        } finally {
+            Arrays.fill(plaintext, (byte) 0);
+        }
+    }
+
+    /**
+     * The pairing's file must still exist and hold the key the session was opened with (compared in constant time),
+     * for the same caller: a removal in any instance ends the session at its next request.
+     */
+    private boolean stillPaired(Session session, Caller caller) {
+        try (PairingStore.Loaded loaded = store.load(session.pairingId)) {
+            return loaded != null && MessageDigest.isEqual(loaded.key(), session.key)
+                    && loaded.pairing().caller().equals(caller);
+        }
+    }
+
+    /** Seals an answer for the extension and wipes the plaintext. */
+    private static byte[] seal(Session session, byte[] plaintext) {
+        try {
+            session.sent++;
+            byte[] ciphertext = session.cipher.seal(SessionCipher.TO_EXTENSION, session.sent, plaintext);
+            byte[] head = ("{\"s\":" + session.sent + ",\"c\":\"").getBytes(US_ASCII);
+            byte[] body = BASE64.encode(ciphertext);
+            byte[] out = new byte[head.length + body.length + 2];
+            System.arraycopy(head, 0, out, 0, head.length);
+            System.arraycopy(body, 0, out, head.length, body.length);
+            out[out.length - 2] = '"';
+            out[out.length - 1] = '}';
+            return out;
+        } finally {
+            Arrays.fill(plaintext, (byte) 0);
+        }
+    }
+
+    private byte[] unpair(Connection connection, Session session) {
+        try {
+            store.remove(session.pairingId);
+        } catch (IOException e) {
+            return seal(session, error(BridgeError.UNAVAILABLE));
+        }
+        forgetPairing(session.pairingId);
+        byte[] answer = seal(session, ok());
+        endSession(connection);
+        return answer;
+    }
+
+    private byte[] candidates(Session session, JsonNode request) {
+        Origin origin = origin(request);
+        if (origin == null) {
+            return error(BridgeError.BAD_REQUEST);
+        }
+        long now = nanos.getAsLong();
+        while (!lookupTimes.isEmpty() && now - lookupTimes.peekFirst() >= Duration.ofMinutes(1).toNanos()) {
+            lookupTimes.removeFirst();
+        }
+        if (lookupTimes.size() >= LOOKUPS_PER_MINUTE) {
+            return error(BridgeError.RATE_LIMITED);
+        }
+        if (lookupsThisUnlock >= lookupLimit) {
+            confirm(Kind.LOOKUPS, session, null, null, null, null, false);
+            return error(BridgeError.CONFIRM_IN_APP);
+        }
+        lookupTimes.addLast(now);
+        lookupsThisUnlock++; // a lookup is never activity: it does not keep the vault unlocked
+        List<HostIndex.Candidate> matches = vault.hostIndex().match(origin);
+        Map<String, Ref> refs = new HashMap<>();
+        ObjectNode answer = JSON.createObjectNode();
+        answer.put("type", "candidates");
+        answer.put("vault", hooks.vaultName());
+        ArrayNode list = answer.putArray("candidates");
+        // room for {"truncated":true} and the list's brackets beside what the empty answer holds
+        int size = bytes(answer).length + 32;
+        for (HostIndex.Candidate match : matches) {
+            BridgeLogin login;
+            try {
+                login = vault.bridgeLogin(match.entry());
+            } catch (NoSuchElementException e) {
+                continue;
+            }
+            String ref = newRef();
+            ObjectNode item = JSON.createObjectNode();
+            item.put("ref", ref);
+            item.put("title", login.title());
+            item.put("username", login.username());
+            item.put("matchedHost", match.matchedHost());
+            item.put("match", match.kind() == HostIndex.Kind.EXACT ? "exact" : "site");
+            item.put("reprompt", login.reprompt());
+            item.put("hasTotp", login.hasTotp());
+            int itemSize = bytes(item).length + 1;
+            if (size + itemSize > MAX_PLAINTEXT) {
+                answer.put("truncated", true); // the sealed answer must fit one frame; best candidates come first
+                break;
+            }
+            size += itemSize;
+            list.add(item);
+            refs.put(ref, new Ref(match.entry(), origin, match.matchedHost(), match.kind()));
+        }
+        session.refs.put(origin, refs);
+        while (session.refs.size() > MAX_REF_ORIGINS) {
+            Iterator<Origin> oldest = session.refs.keySet().iterator();
+            oldest.next();
+            oldest.remove();
+        }
+        return bytes(answer);
+    }
+
+    private String newRef() {
+        byte[] bytes = new byte[16];
+        random.nextBytes(bytes);
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+    }
+
+    /** {@code secret} (one value) or {@code copyTotp} (the code onto the app's clipboard). */
+    private byte[] secret(Session session, JsonNode request, boolean copy) {
+        Origin origin = origin(request);
+        String refText = text(request, "ref", 32);
+        String what = copy ? WHAT_TOTP : text(request, "what", 10);
+        if (origin == null || refText == null || what == null
+                || !(what.equals(WHAT_PASSWORD) || what.equals(WHAT_USERNAME) || what.equals(WHAT_TOTP))) {
+            return error(BridgeError.BAD_REQUEST);
+        }
+        Map<String, Ref> refs = session.refs.get(origin);
+        Ref ref = refs == null ? null : refs.get(refText);
+        if (ref == null || !stillMatches(ref, origin)) {
+            return error(BridgeError.NOT_FOUND); // a ref of another session or origin, or a changed entry
+        }
+        BridgeLogin login;
+        try {
+            login = vault.bridgeLogin(ref.entry());
+        } catch (NoSuchElementException e) {
+            return error(BridgeError.NOT_FOUND);
+        }
+        if (what.equals(WHAT_TOTP) && !login.hasTotp()) {
+            return error(BridgeError.NO_TOTP);
+        }
+        boolean counted = !what.equals(WHAT_USERNAME);
+        long now = nanos.getAsLong();
+        Grant grant = null;
+        if (counted && login.reprompt()) {
+            grant = grant(session.pairingId, ref.entry(), origin, what, now);
+            if (grant == null) {
+                confirm(Kind.REPROMPT, session, ref.entry(), login.title(), origin, what, false);
+                return error(BridgeError.REPROMPT);
+            }
+        }
+        boolean viaAllowance = false;
+        if (counted) {
+            if (anySecret && now - lastSecretNanos < SECRET_INTERVAL_NANOS) {
+                return error(BridgeError.RATE_LIMITED);
+            }
+            boolean daily = store.dayCount(session.pairingId, today()) >= SECRETS_PER_DAY
+                    || today().equals(overCap.get(session.pairingId));
+            if (daily || secretsThisUnlock >= SECRETS_PER_UNLOCK) {
+                viaAllowance = useAllowance(session.pairingId, ref.entry(), origin, what, now);
+                if (!viaAllowance) {
+                    confirm(Kind.SECRET, session, ref.entry(), login.title(), origin, what, daily);
+                    return error(BridgeError.CONFIRM_IN_APP);
+                }
+            }
+        }
+        Password value;
+        try {
+            value = switch (what) {
+                case WHAT_USERNAME -> new Password(login.username().toCharArray()); // shown in the list anyway
+                case WHAT_PASSWORD -> vault.bridgePassword(ref.entry(), grant != null);
+                default -> vault.bridgeCode(ref.entry(), grant != null, clock.instant());
+            };
+        } catch (ReEntryRequiredException e) {
+            return error(BridgeError.REPROMPT);
+        } catch (NoSuchElementException e) {
+            return error(what.equals(WHAT_TOTP) ? BridgeError.NO_TOTP : BridgeError.NOT_FOUND);
+        } catch (IllegalStateException e) {
+            if (vault.unlockSerial() == 0) {
+                throw e;
+            }
+            return error(what.equals(WHAT_PASSWORD) ? BridgeError.NO_PASSWORD : BridgeError.NOT_FOUND);
+        }
+        try (value) {
+            byte[] answer;
+            if (copy) {
+                try {
+                    hooks.copy(value.characters());
+                } catch (RuntimeException e) {
+                    return error(BridgeError.UNAVAILABLE);
+                }
+                answer = ok();
+            } else {
+                answer = secretFrame(what, value.characters());
+            }
+            if (counted) {
+                released(session, login, origin, what, copy, grant, viaAllowance, now);
+            }
+            return answer;
+        }
+    }
+
+    /** Whether the app finds the same match again for the origin: same entry, same host, same rules. */
+    private boolean stillMatches(Ref ref, Origin origin) {
+        if (!ref.origin().equals(origin)) {
+            return false;
+        }
+        for (HostIndex.Candidate candidate : vault.hostIndex().match(origin)) {
+            if (candidate.entry().equals(ref.entry())) {
+                return candidate.matchedHost().equals(ref.matchedHost()) && candidate.kind() == ref.kind();
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The sealed plaintext of a secret: {@code 0x00}, then two fields of a 4-byte big-endian length and their
+     * bytes: {@code what} (ASCII) and the value (UTF-8). Built in one owned array; the UTF-8 copy is wiped.
+     */
+    static byte[] secretFrame(String what, char[] value) {
+        byte[] name = what.getBytes(US_ASCII);
+        byte[] utf8 = Utf8.encode(value);
+        try {
+            byte[] out = new byte[1 + 4 + name.length + 4 + utf8.length];
+            out[0] = SECRET_FRAME;
+            int at = putLength(out, 1, name.length);
+            System.arraycopy(name, 0, out, at, name.length);
+            at = putLength(out, at + name.length, utf8.length);
+            System.arraycopy(utf8, 0, out, at, utf8.length);
+            return out;
+        } finally {
+            Arrays.fill(utf8, (byte) 0);
+        }
+    }
+
+    private static int putLength(byte[] out, int at, int length) {
+        out[at] = (byte) (length >>> 24);
+        out[at + 1] = (byte) (length >>> 16);
+        out[at + 2] = (byte) (length >>> 8);
+        out[at + 3] = (byte) length;
+        return at + 4;
+    }
+
+    /** Counts a released secret, shows it in the app, and records it as activity while within the budget. */
+    private void released(Session session, BridgeLogin login, Origin origin, String what, boolean copied,
+                          Grant grant, boolean viaAllowance, long now) {
+        anySecret = true;
+        lastSecretNanos = now;
+        secretsThisUnlock++;
+        try {
+            store.countSecret(session.pairingId, today());
+        } catch (IOException e) {
+            // the count could not be written: this instance treats the pairing as over its daily cap for today
+            overCap.put(session.pairingId, today());
+        }
+        if (grant != null) {
+            grant.use(what, now);
+            if (grant.spent(now)) {
+                grants.remove(grant);
+            }
+        }
+        if (!viaAllowance && secretsThisUnlock <= SECRETS_PER_UNLOCK) {
+            hooks.activity(); // only within the budget: an extension cannot keep the vault unlocked
+        }
+        byte[] id = new byte[8];
+        random.nextBytes(id);
+        Notice notice = new Notice(HexFormat.of().formatHex(id), clock.instant(), session.browser, session.label,
+                login.title(), origin.host(), copied ? "copiedCode" : what);
+        notices.put(notice.id(), notice);
+        while (notices.size() > MAX_NOTICES) {
+            notices.remove(notices.keySet().iterator().next());
+        }
+        activity.addFirst(notice);
+        while (activity.size() > MAX_ACTIVITY) {
+            activity.removeLast();
+        }
+    }
+
+    private Grant grant(String pairingId, UUID entry, Origin origin, String what, long now) {
+        grants.removeIf(g -> g.spent(now));
+        for (Grant grant : grants) {
+            if (grant.pairingId.equals(pairingId) && grant.entry.equals(entry) && grant.origin.equals(origin)) {
+                return grant.allows(what, now) ? grant : null;
+            }
+        }
+        return null;
+    }
+
+    private boolean useAllowance(String pairingId, UUID entry, Origin origin, String what, long now) {
+        allowances.removeIf(a -> now - a.expiresNanos() > 0);
+        for (Iterator<Allowance> it = allowances.iterator(); it.hasNext(); ) {
+            Allowance allowance = it.next();
+            if (allowance.pairingId().equals(pairingId) && allowance.entry().equals(entry)
+                    && allowance.origin().equals(origin) && allowance.what().equals(what)) {
+                it.remove();
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void confirm(Kind kind, Session session, UUID entry, String title, Origin origin, String what,
+                         boolean daily) {
+        for (Confirmation existing : confirmations) {
+            if (existing.sameRequest(kind, session.pairingId, entry, origin, what)) {
+                return;
+            }
+        }
+        if (confirmations.size() >= MAX_CONFIRMATIONS) {
+            return;
+        }
+        byte[] id = new byte[8];
+        random.nextBytes(id);
+        confirmations.add(new Confirmation(HexFormat.of().formatHex(id), kind, session, entry, title, origin, what,
+                daily));
+    }
+
+    // ------------------------------------------------------------------ the app's UI
+
+    /** What the app's UI shows about the bridge; pairing, notices and confirmations only while unlocked. */
+    public synchronized UiState uiState() {
+        observeUnlock();
+        boolean unlocked = serial != 0;
+        if (pending != null && !clock.instant().isBefore(pending.expires)) {
+            pending = null;
+        }
+        PendingView pairing = null;
+        List<NoticeView> noticeViews = List.of();
+        List<ConfirmationView> confirmationViews = List.of();
+        if (unlocked) {
+            if (pending != null) {
+                pending.shown = true;
+                pairing = new PendingView(pending.browser, pending.label, pending.caller.value(), pending.code,
+                        pending.expires.toString());
+            }
+            noticeViews = notices.values().stream().map(Notice::view).toList();
+            long now = nanos.getAsLong();
+            List<ConfirmationView> views = new ArrayList<>();
+            for (Confirmation confirmation : confirmations) {
+                if (confirmation.shownNanos < 0) {
+                    confirmation.shownNanos = now;
+                }
+                views.add(new ConfirmationView(confirmation.id, confirmation.kind.name().toLowerCase(java.util.Locale.ROOT),
+                        confirmation.browser, confirmation.label, confirmation.entryTitle,
+                        confirmation.origin == null ? null : confirmation.origin.host(), confirmation.what,
+                        confirmation.daily));
+            }
+            confirmationViews = List.copyOf(views);
+        }
+        Boolean access = null;
+        if (unlocked) {
+            try {
+                access = vault.browserAccess();
+            } catch (RuntimeException e) {
+                access = null; // locked meanwhile
+            }
+        }
+        return new UiState(instance != null, unavailable, sessions(), pairing, noticeViews, confirmationViews, access);
+    }
+
+    /** The sessions open in the current unlock. */
+    private int sessions() {
+        int count = 0;
+        for (Connection connection : connections) {
+            if (connection.session != null && connection.session.serial == serial && serial != 0) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    /** Tests: whether the connection has a session. */
+    synchronized boolean sessionOpenForTest(Connection connection) {
+        return connection.session != null;
+    }
+
+    /** Tests: the session's own copy of K_p (wiped when the session ends). */
+    synchronized byte[] sessionKeyForTest(Connection connection) {
+        return connection.session.key;
+    }
+
+    /** Every pairing of this computer (all instances share them). */
+    public List<PairingView> pairings() {
+        if (store == null) {
+            return List.of();
+        }
+        return store.list().stream().map(p -> new PairingView(p.id(), p.label(), p.browser(), p.caller().value(),
+                p.created().toString(), p.lastUsed().toString())).toList();
+    }
+
+    /** The last released secrets, newest first (in memory only). */
+    public synchronized List<ActivityView> activity() {
+        return activity.stream().map(Notice::activity).toList();
+    }
+
+    /** Removes a pairing: its file goes, and its sessions in every instance end at their next request. */
+    public synchronized boolean removePairing(String id) throws IOException {
+        if (store == null || !PairingStore.validId(id)) {
+            return false;
+        }
+        boolean removed = store.remove(id);
+        forgetPairing(id);
+        for (Connection connection : connections) {
+            if (connection.session != null && connection.session.pairingId.equals(id)) {
+                endSession(connection);
+            }
+        }
+        return removed;
+    }
+
+    /** Removes every pairing; returns how many. */
+    public synchronized int removeAllPairings() throws IOException {
+        int removed = 0;
+        for (PairingView pairing : pairings()) {
+            if (removePairing(pairing.id())) {
+                removed++;
+            }
+        }
+        return removed;
+    }
+
+    /** Cancels the pending pairing, if any. */
+    public synchronized void cancelPairing() {
+        pending = null;
+    }
+
+    /** Marks notices as seen: those of {@code ids}, or all if {@code ids} is null. */
+    public synchronized void seen(List<String> ids) {
+        if (ids == null) {
+            notices.clear();
+        } else {
+            ids.forEach(notices::remove);
+        }
+    }
+
+    /**
+     * "Allow once" (a secret beyond a budget, or 200 more lookups). Accepted only once the confirmation was shown
+     * for a second, so that a click meant for something else cannot land on it.
+     */
+    public synchronized Decision allow(String id) {
+        observeUnlock();
+        Confirmation confirmation = find(id);
+        if (confirmation == null || confirmation.kind == Kind.REPROMPT) {
+            return Decision.NOT_FOUND;
+        }
+        long now = nanos.getAsLong();
+        if (confirmation.shownNanos < 0 || now - confirmation.shownNanos < ALLOW_DELAY_NANOS) {
+            return Decision.TOO_EARLY;
+        }
+        confirmations.remove(confirmation);
+        if (confirmation.kind == Kind.LOOKUPS) {
+            lookupLimit = lookupsThisUnlock + LOOKUPS_PER_UNLOCK;
+        } else {
+            allowances.add(new Allowance(confirmation.pairingId, confirmation.entry, confirmation.origin,
+                    confirmation.what, now + ALLOWANCE_NANOS));
+        }
+        return Decision.DONE;
+    }
+
+    /** "Refuse": the request is dropped. */
+    public synchronized Decision refuse(String id) {
+        Confirmation confirmation = find(id);
+        if (confirmation == null) {
+            return Decision.NOT_FOUND;
+        }
+        confirmations.remove(confirmation);
+        return Decision.DONE;
+    }
+
+    /**
+     * The user re-entered the master in the app for a re-prompt request (the caller verified it): a grant for this
+     * entry, this pairing and this origin, valid for two minutes and one fill.
+     */
+    public synchronized Decision grantReprompt(String id) {
+        observeUnlock();
+        Confirmation confirmation = find(id);
+        if (confirmation == null || confirmation.kind != Kind.REPROMPT) {
+            return Decision.NOT_FOUND;
+        }
+        confirmations.remove(confirmation);
+        grants.removeIf(g -> g.pairingId.equals(confirmation.pairingId) && g.entry.equals(confirmation.entry)
+                && g.origin.equals(confirmation.origin));
+        grants.add(new Grant(confirmation.pairingId, confirmation.entry, confirmation.origin, nanos.getAsLong()));
+        return Decision.DONE;
+    }
+
+    /** The pairing a confirmation belongs to (for "Remove the pairing"); null if there is no such confirmation. */
+    public synchronized String pairingOf(String confirmationId) {
+        Confirmation confirmation = find(confirmationId);
+        return confirmation == null ? null : confirmation.pairingId;
+    }
+
+    private Confirmation find(String id) {
+        for (Confirmation confirmation : confirmations) {
+            if (confirmation.id.equals(id)) {
+                return confirmation;
+            }
+        }
+        return null;
+    }
+
+    private void forgetPairing(String id) {
+        confirmations.removeIf(c -> c.pairingId.equals(id));
+        allowances.removeIf(a -> a.pairingId().equals(id));
+        grants.removeIf(g -> g.pairingId.equals(id));
+    }
+
+    // ------------------------------------------------------------------ helpers
+
+    private void endSession(Connection connection) {
+        if (connection.session != null) {
+            connection.session.close();
+            connection.session = null;
+        }
+    }
+
+    private byte[] endWith(Connection connection, BridgeError error) {
+        endSession(connection);
+        return error(error);
+    }
+
+    private LocalDate today() {
+        return LocalDate.ofInstant(clock.instant(), clock.getZone());
+    }
+
+    private static Origin origin(JsonNode request) {
+        String scheme = text(request, "scheme", 5);
+        String host = text(request, "host", 253);
+        JsonNode port = request.get("port");
+        if (scheme == null || host == null || port == null || !port.isInt() || port.asInt() < 1
+                || port.asInt() > 65535) {
+            return null;
+        }
+        try {
+            return Origin.of(scheme, host, port.asInt()).orElse(null);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    private static String text(JsonNode node, String field, int maxLength) {
+        JsonNode value = node.get(field);
+        if (value == null || !value.isTextual() || value.asText().length() > maxLength) {
+            return null;
+        }
+        return value.asText();
+    }
+
+    private static byte[] bytesField(JsonNode node, String field, int length) {
+        String text = text(node, field, 4 * length);
+        if (text == null) {
+            return null;
+        }
+        try {
+            byte[] value = BASE64_IN.decode(text);
+            return value.length == length ? value : null;
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    private static ObjectNode errorNode(BridgeError error) {
+        ObjectNode node = JSON.createObjectNode();
+        node.put("type", "error");
+        node.put("error", error.name());
+        return node;
+    }
+
+    /** The answer {@code {"type":"error","error":"<name>"}} in clear (also for the socket's own refusals). */
+    public static byte[] error(BridgeError error) {
+        return bytes(errorNode(error));
+    }
+
+    private static byte[] ok() {
+        return "{\"type\":\"ok\"}".getBytes(US_ASCII);
+    }
+
+    private static byte[] bytes(JsonNode node) {
+        try {
+            return JSON.writeValueAsBytes(node);
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+}

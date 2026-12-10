@@ -1,8 +1,10 @@
 # Concept: browser extension
 
-*Status: accepted, December 2026; the questions of section 14 are decided. Nothing in this document
-is implemented yet. It decides the
-architecture before any code is written and is meant to be attacked: every channel, key and rule is
+*Status: accepted, December 2026; the questions of section 14 are decided. The app's side of phase 0
+is built (DESIGN 9.17 and 9.18: matcher, bridge socket, pairing, sessions, the bridge API and the
+Browsers area of the web UI); the relay `hatchlock-bridge`, the host registration with
+`hatch browser setup`, the detached start and the extension itself are not. It decides the
+architecture and is meant to be attacked: every channel, key and rule is
 stated so that a review can check it. Section numbers of the form "DESIGN 10" refer to
 [DESIGN.md](../../DESIGN.md), which describes what the code does; "API" refers to
 [docs/API.md](../API.md), "F7 §9.4" to [docs/vault-format-7.md](../vault-format-7.md), "EM2 4.2" to

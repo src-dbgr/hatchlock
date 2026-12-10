@@ -47,6 +47,26 @@ public final class Totp {
         return new Code(text, (int) (period - epochSeconds % period), period);
     }
 
+    /**
+     * The code at {@code epochSeconds} as its digits in an owned array, with leading zeros, never a
+     * {@link String} (for the browser bridge, which sends it in a wiped frame).
+     *
+     * @param epochSeconds whole seconds since 1970-01-01T00:00:00Z, not negative
+     */
+    public static char[] digits(OtpUri.Parameters parameters, long epochSeconds) {
+        if (epochSeconds < 0) {
+            throw new IllegalArgumentException("The time is before 1970");
+        }
+        int digits = parameters.digits();
+        int code = code(parameters.key(), parameters.algorithm(), digits, epochSeconds / parameters.period());
+        char[] out = new char[digits];
+        for (int i = digits - 1; i >= 0; i--) {
+            out[i] = (char) ('0' + code % 10);
+            code /= 10;
+        }
+        return out;
+    }
+
     /** The code of the counter {@code counter} (RFC 4226, section 5.3, with the HMAC of RFC 6238). */
     public static int code(byte[] key, OtpUri.Algorithm algorithm, int digits, long counter) {
         if (digits < 1 || digits >= POWERS.length) {

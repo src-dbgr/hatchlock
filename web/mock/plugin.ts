@@ -17,6 +17,7 @@ import { error, isApiPath, MockServer, type MockResponse } from "./server.ts";
  *   MOCK_KEYFILE  required | preloaded – "vault" is protected with DEV_KEY_FILE
  *               (preloaded = as if started with --keyfile); implies MOCK_STATE=locked if unset
  *   MOCK_READONLY  BACKUP_COPY | NOT_WRITABLE | NEWER_SLOT – "vault" is open read-only for this reason
+ *   MOCK_BRIDGE  demo – paired browsers, a notice and a request of the browser bridge; off – the bridge is not running
  * Further vaults: "work" (locked, key file DEV_KEY_FILE), "busy" (always VAULT_IN_USE),
  *   "unfinished" (rename/delete answer 409 UNFINISHED_TRANSACTION).
  * Token import: tokens this vault never made answer 400 MASTER_REQUIRED ("other salt").
@@ -36,6 +37,7 @@ export function mockApi(): Plugin {
         keyFile: keyFileMode === "required" || keyFileMode === "preloaded" ? keyFileMode : "",
         ...(state === "locked" || state === "unlocked" || state === "uninitialized" ? { initial: state } : {}),
         ...(READ_ONLY_REASONS.includes(readOnly as ReadOnlyReason) ? { readOnly: readOnly as ReadOnlyReason } : {}),
+        ...(process.env.MOCK_BRIDGE === "demo" || process.env.MOCK_BRIDGE === "off" ? { bridge: process.env.MOCK_BRIDGE } : {}),
       });
 
       const printUrls = server.printUrls.bind(server);

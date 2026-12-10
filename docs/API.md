@@ -285,8 +285,12 @@ vectors: `src/test/resources/app/hatchlock/web/challenge-v2-vectors.txt`.
   "format": 7,
   "readOnly": null,
   "slots": { "master": true, "keyFile": false, "passkeys": 0, "recovery": true, "devices": 0, "unknown": 0 },
-  "recoveryCode": { "exists": true, "sequence": 1, "created": "2026-12-06T10:00:00Z" } }
+  "recoveryCode": { "exists": true, "sequence": 1, "created": "2026-12-06T10:00:00Z" },
+  "bridge": { "available": true, "unavailable": null, "sessions": 0, "pairing": null,
+              "notices": [], "confirmations": [], "browserAccess": true } }
 ```
+- `bridge`: the browser bridge (see "Browsers" and "Browser bridge" below). `pairing`, `notices`,
+  `confirmations` and `browserAccess` only while unlocked (empty or `null` otherwise).
 - `RECOVERING`: the recovery code opened the restricted recover flow (`POST /api/recover/start`).
   Every endpoint answers `423 RECOVERING` except `GET /api/state`, `POST /api/recover/finish`,
   `POST /api/lock` (cancels: nothing was written), `POST /api/quit`, `POST /api/ping` and `POST
@@ -1017,7 +1021,12 @@ the name; it never navigates to a `blob:` URL and never shows the content in the
 #### `DELETE /api/entries/{id}/attachments/{attachment}` → `204`
 The header and every chunk are deleted in the same transaction as the reference.
 
-#### `GET /api/settings` → `200 { "cardNumberHint": true }`
+#### `GET /api/settings` → `200 { "cardNumberHint": true, "browserAccess": true }`
+
+#### `PUT /api/settings/browser-access` – the vault setting "No browser access"
+Body: `{ "enabled": false }` → `200 { "browserAccess": false }`. Stored in the vault's state record
+(`browserAccess`, docs/vault-format-7.md section 16). Off, the browser bridge answers every request
+for this vault with `NO_ACCESS`, for every pairing. `409 VAULT_READ_ONLY` on a read-only vault.
 
 #### `PUT /api/settings/card-number-hint` – turn the card number hint on or off
 Body: `{ "enabled": false }` → `200 { "cardNumberHint": false, "changed": 2, "skipped": ["Old card"] }`.
@@ -1066,3 +1075,175 @@ the rules · `409` the vault is read-only.
 ### `POST /api/policy` – strength of a policy (for live display)
 Body: `Policy` → `200 { "entropyBits": 207.7, "groverBits": 103.9, "recommended": true }` · `400` invalid policy
 (`recommended` = at least 128 bits).
+
+## Browsers
+
+What the web UI shows of the browser bridge (DESIGN.md 9.18; the protocol is in "Browser bridge"
+below). Every endpoint needs the session token and an unlocked vault (`423` otherwise).
+
+`GET /api/state` → `bridge`:
+
+```json
+{ "available": true, "unavailable": null, "sessions": 1,
+  "pairing": { "browser": "Chrome", "label": "Work profile",
+               "caller": "chromium:abcdefghijklmnopabcdefghijklmnop", "code": "482913",
+               "expires": "2026-12-10T10:02:00Z" },
+  "notices": [ { "id": "3f9c0a1b2c3d4e5f", "time": "2026-12-10T10:00:05Z", "browser": "Chrome",
+                 "label": "Work profile", "entry": "GitHub", "host": "github.com", "what": "password" } ],
+  "confirmations": [ { "id": "0a1b2c3d4e5f6071", "kind": "secret", "browser": "Chrome", "label": "Work profile",
+                       "entry": "Bank", "host": "bank.example", "what": "password", "daily": false } ],
+  "browserAccess": true }
+```
+
+* `available`: the bridge socket runs; else `unavailable` says why (a folder that is not private,
+  a socket path that fits nowhere).
+* `sessions`: open browser sessions in this unlock. While it is above 0, or a request waits, the
+  tab asks for the state every 5 seconds; while `pairing` is set, every 2 seconds; and whenever it
+  becomes visible or gets the focus. Asking for the state is no activity. A pairing that no tab
+  showed within 3 seconds makes the app open its own address in the browser.
+* `pairing`: the one pending pairing with its code, which the user types into the extension; it
+  is for all vaults on this computer. `label` is cleaned by the server (at most 40 characters, no
+  control, format or bidirectional characters) and always shown as text.
+* `notices`: every secret released to a browser (`what`: `password`, `totp`, `copiedCode`), kept
+  until marked as seen, across locks, until the app quits; shown only while unlocked.
+* `confirmations`: requests that wait for the user. `kind`: `secret` (beyond 20 secrets per unlock,
+  or beyond 60 per pairing and day: `daily`), `lookups` (beyond 200 lookups per unlock), `reprompt`
+  (an entry with the re-prompt flag). Ended by every lock.
+
+| Request | Answer |
+|---|---|
+| `GET /api/browsers` | `200 { "available", "unavailable", "pairings": [ { "id", "label", "browser", "caller", "created": "2026-12-10", "lastUsed": "2026-12-10" } ], "browserAccess": true, "activity": [ { "time", "browser", "label", "entry", "host", "what" } ] }`: every pairing of this computer (oldest first, last use to the day), the open vault's setting, the last 100 releases (memory only, newest first) |
+| `DELETE /api/browsers/pairings/{id}` | `204`; `404` if there is none. Deletes the pairing's file; its sessions in every instance end at their next request (`UNPAIRED`) |
+| `POST /api/browsers/pairings/remove-all` | `200 { "removed": 2 }` |
+| `POST /api/browsers/pairing/cancel` | `204`: the pending pairing ends |
+| `POST /api/browsers/notices/seen` | body `{ "ids": ["…"] }`, or `{ "ids": null }` for all → `204` |
+| `POST /api/browsers/confirmations/{id}/allow` | `204`: "Allow once" (one secret of that entry for that pairing and origin, within 2 minutes) or "Allow 200 more lookups". `409 TOO_EARLY` within the first second after the request was first shown in a state answer; `404` for a re-prompt request |
+| `POST /api/browsers/confirmations/{id}/refuse` | `204` |
+| `POST /api/browsers/confirmations/{id}/remove-pairing` | `204`: removes the pairing that made the request |
+| `POST /api/browsers/confirmations/{id}/reprompt` | secret frame with a re-entry ("Re-entry") → `204`: a grant for this entry, pairing and origin, valid 2 minutes for one fill (the password, and the code within the same minute), ended by any lock. Like every re-entry it also opens the app's own re-prompt window, which the bridge ignores. `401 WRONG_MASTER` |
+
+The UI enables *Allow once* only after the request has been shown for a second while the tab has
+the focus; the server's `TOO_EARLY` holds without the UI.
+
+## Browser bridge
+
+The protocol between the browser extension and the app (docs/concepts/browser-extension.md, sections
+3 to 5; DESIGN.md 9.18). It shares nothing with the HTTP API: no session token, no endpoint, and
+the HTTP API accepts no bridge credential.
+
+### Transport
+
+* **Socket:** a Unix domain socket `b<first 16 hex characters of the instance id>.s` in the
+  private `instances` folder (DESIGN.md 9.4), or in a private folder `hatchlock` of the user's
+  runtime folder (`XDG_RUNTIME_DIR` on Linux, the per-user temporary folder on macOS,
+  `%LOCALAPPDATA%\Temp` on Windows) when that path does not fit `sun_path`. The socket file is
+  `600`; connections whose peer is another user are dropped where the JDK reports the peer
+  (Linux, macOS). At most 4 connections at a time.
+* **`<id>.bridge`** beside `<id>.instance` (owner-only, written atomically, deleted at stop):
+  ```
+  proto=1
+  socket=<base64url of the UTF-8 bytes of the socket path>
+  ```
+  The relay reads this file and never the instance file. The instance handle `I` is the first 16
+  characters of `<id>`.
+* **Frames:** every message in both directions is a 4-byte big-endian length and that many bytes,
+  at most 65 536. A longer frame is answered with `TOO_LARGE` and the connection is closed. A
+  connection without a session or a pending pairing that sends nothing for 30 seconds is closed.
+* **First frame** of a connection, from the relay:
+  `{"type":"connect","proto":1,"caller":"<O>"}`, where `O` is the canonical caller,
+  `chromium:<32 letters a-p>` or `gecko:<add-on id>` (an e-mail-like id or a GUID in braces),
+  which the relay derives from what the browser passed to it. Anything else closes the
+  connection. Then the relay forwards the extension's messages unchanged and the app's answers
+  back: it never sees a password or a code in clear (only `K_p`, once, in the `paired` answer).
+
+### Messages in clear (JSON)
+
+| Request | Answer |
+|---|---|
+| `{"type":"status"}` | `{"type":"status","instance":"<I>","state":"LOCKED" \| "UNLOCKED"}`, nothing else (no vault name, no count). `status` and `hello` together: at most 10 a second, else `RATE_LIMITED` |
+| `{"type":"open"}` | `{"type":"ok"}`; the app opens its address in the default browser. One per 10 s, else `RATE_LIMITED` |
+| `{"type":"pair.begin","browser":"Chrome","label":"…"}` | `{"type":"pair.pending","expires":"<ISO-8601>","attempts":3}`. Needs an unlocked vault. `browser` is one of Chrome, Edge, Brave, Chromium, Opera, Vivaldi, Firefox; the label is cleaned. One pending pairing at a time (`PAIRING_BUSY`), bound to this connection; it expires after 2 minutes and ends with the connection or a lock. One `pair.begin` per 30 s (`RATE_LIMITED`). The 6-digit code is shown only in the app |
+| `{"type":"pair.confirm","code":"482913"}` | `{"type":"paired","pairingId":"<32 hex>","key":"<base64 K_p, 32 bytes>"}`, once. Only on the connection that began the pairing (`NO_PENDING_PAIRING` elsewhere). A wrong code: `{"type":"error","error":"WRONG_CODE","attemptsLeft":2}`; the third ends the pairing (`PAIRING_FAILED`) |
+| `{"type":"hello","pairingId":"…","instance":"<I>","nonce":"<base64 n_e, 32 bytes>"}` | `{"type":"hello","nonce":"<base64 n_a>","mac":"<base64>"}`, and the session starts. `WRONG_INSTANCE` for another `I`; `UNPAIRED` for an unknown pairing or another caller than the pairing's; `NO_ACCESS` if the open vault has no browser access; `LOCKED` |
+
+Session keys and MAC (all strings ASCII, `||` concatenation):
+
+```
+K_h   = HKDF-SHA-256(IKM = K_p, salt = n_e || n_a, info = "hatchlock/bridge/v1/hello"   || 0x00 || I || 0x00 || O, 32 bytes)
+K_enc = HKDF-SHA-256(IKM = K_p, salt = n_e || n_a, info = "hatchlock/bridge/v1/session" || 0x00 || I || 0x00 || O, 32 bytes)
+mac   = HMAC-SHA-256(K_h, "hello" || 0x00 || I || 0x00 || O || 0x00 || pairingId || n_e || n_a)
+```
+
+Known answers (`SessionKeysTest`): with `K_p` = the bytes 0x00 to 0x1f, `n_e` = 0x20 to 0x3f,
+`n_a` = 0x40 to 0x5f, `I = 0123456789abcdef`, `O = chromium:abcdefghijklmnopabcdefghijklmnop` and
+the pairing id `00112233445566778899aabbccddeeff`:
+
+```
+K_h   = d118b6de74c3b58cbde0d570322af283c0bddf473223df80dc18e18952fb284b
+K_enc = f2fbd58be3a1a409b043586b3c055d17ffd7779922dde6d58a15ea39ed670022
+mac   = ebbbf5524070b9f2510dfbfc58ed21980c709d1cbcb83ce95f055f31ec5b51d4
+```
+
+### Sealed messages
+
+Every message after `hello`, in both directions:
+
+```json
+{ "s": 1, "c": "<base64 of AES-256-GCM(K_enc, nonce = dir || s, plaintext)>" }
+```
+
+`dir` is one byte (`0x01` extension to app, `0x02` app to extension), `s` 11 bytes big-endian;
+the 16-byte tag follows the ciphertext; there is no associated data. Each direction counts from 1
+and each side accepts only the next number. A replayed, reordered, dropped, truncated or altered
+message, or one under another key, ends the session: the answer is `SESSION_ENDED` in clear, and
+a sealed message without a session gets `NO_SESSION`; the extension sends a new `hello`.
+
+Plaintext of the extension's requests (JSON):
+
+| Request | Answer (sealed) |
+|---|---|
+| `{"type":"candidates","scheme":"https","host":"example.com","port":443}` | `{"type":"candidates","vault":"<name>","candidates":[{"ref","title","username","matchedHost","match":"exact" \| "site","reprompt","hasTotp"}]}`, at most 50 (DESIGN.md 9.17), best first, and only as many as fit one frame once sealed: then `"truncated": true`. `ref` is a random handle for this session and this origin (the refs of the last 4 origins are kept) |
+| `{"type":"secret","ref":"…","scheme":"https","host":"example.com","port":443,"what":"password" \| "username" \| "totp"}` | a **secret frame** (below). Answered only if the app finds the same match again for this origin |
+| `{"type":"copyTotp","ref":"…","scheme":"https","host":"example.com","port":443}` | `{"type":"ok"}`; the app copies the code to the system clipboard as `hatch totp --copy` does (cleared after 20 s if it still holds it). The code never enters the browser |
+| `{"type":"unpair"}` | `{"type":"ok"}`; the pairing's file is deleted and the session ends |
+
+A sealed answer that begins with `{` is JSON; one that begins with `0x00` is a secret frame:
+`0x00`, then two fields of a 4-byte big-endian length and their bytes: `what` (ASCII) and the
+value (UTF-8). The app builds it in an owned byte array from the password's `char[]` or the
+code's digits and wipes every buffer after sealing; a password, a code or `K_p` never becomes a
+Java `String` in the bridge.
+
+Before every sealed request the app checks that the vault is unlocked (else `LOCKED`, the session
+ends), that it is still the unlock the session began in (after a lock or a vault switch:
+`OTHER_VAULT`, the session ends), that the pairing's file still exists and holds the session's
+`K_p` (compared in constant time; else `UNPAIRED`, the session ends, so a removal in any instance
+ends the sessions of all instances), and the vault's browser access (`NO_ACCESS`; `unpair` still
+works). Before every request of any kind it runs the auto-lock and lock-on-wake checks of the HTTP
+API and the memory checks (`MEMORY_LOW`).
+
+### Limits
+
+| What | Limit | Beyond it |
+|---|---|---|
+| secrets (`password`, `totp`, `copyTotp`; `username` is free) | 1 per second | `RATE_LIMITED` |
+| secrets per unlock (all pairings together) | 20 | `CONFIRM_IN_APP`; *Allow once* in the app for each further secret |
+| secrets per pairing and calendar day (all instances, file `pairings/<id>.day`, updated under a lock; a count that does not parse, or that could not be written, counts as reached) | 60 | `CONFIRM_IN_APP`, whatever the unlock budget says |
+| lookups (`candidates`) | 10 per minute | `RATE_LIMITED` |
+| lookups per unlock | 200 | `CONFIRM_IN_APP`; *Allow 200 more lookups* |
+| an entry with the re-prompt flag (`password`, `totp`, `copyTotp`) | a grant after a re-entry in the app | `REPROMPT` |
+
+`status` and `candidates` never count as activity for the auto-lock; a released secret counts
+only while it is within the per-unlock budget. Every lock ends every session at once (within a
+second; its keys are wiped) and starts the per-unlock budgets, grants and confirmations again; the
+next sealed message of the extension gets `LOCKED` (or `OTHER_VAULT` after a switch), the one after
+it `NO_SESSION`.
+
+### Errors
+
+`{"type":"error","error":"<CODE>"}`, in clear before a session and when a session ends, sealed
+otherwise: `BAD_REQUEST`, `TOO_LARGE`, `LOCKED`, `NO_ACCESS`, `UNPAIRED`, `OTHER_VAULT`,
+`WRONG_INSTANCE`, `SESSION_ENDED`, `NO_SESSION`, `CONFIRM_IN_APP`, `REPROMPT`, `RATE_LIMITED`,
+`NOT_FOUND` (an unknown ref, one of another origin or session, or one that no longer matches),
+`NO_PASSWORD`, `NO_TOTP`, `PAIRING_BUSY`, `NO_PENDING_PAIRING`, `WRONG_CODE`, `PAIRING_FAILED`,
+`MEMORY_LOW`, `UNAVAILABLE`. An error in clear is unauthenticated; the extension never deletes its
+key because of one.

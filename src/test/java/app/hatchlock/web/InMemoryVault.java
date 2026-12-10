@@ -98,6 +98,28 @@ final class InMemoryVault implements VaultService {
         masterBytes = master.bytes().clone();
         keyFileId = keyFile == null ? null : keyFile.id();
         unlockedMaster = Secret.wrap(master.bytes().clone());
+        unlockSerial = UNLOCKS.incrementAndGet();
+    }
+
+    private static final java.util.concurrent.atomic.AtomicLong UNLOCKS = new java.util.concurrent.atomic.AtomicLong();
+    private long unlockSerial;
+    private boolean browserAccess = true;
+
+    @Override
+    public synchronized long unlockSerial() {
+        return unlockedMaster == null ? 0 : unlockSerial;
+    }
+
+    @Override
+    public synchronized boolean browserAccess() {
+        requireUnlocked();
+        return browserAccess;
+    }
+
+    @Override
+    public synchronized void setBrowserAccess(boolean enabled) {
+        requireUnlocked();
+        browserAccess = enabled;
     }
 
     @Override
@@ -114,6 +136,7 @@ final class InMemoryVault implements VaultService {
             throw new WrongMasterException();
         }
         unlockedMaster = Secret.wrap(master.bytes().clone());
+        unlockSerial = UNLOCKS.incrementAndGet();
     }
 
     @Override

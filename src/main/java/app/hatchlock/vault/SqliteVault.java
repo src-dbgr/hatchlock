@@ -147,6 +147,10 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     private final Map<UUID, StoredEntry> entries = new HashMap<>();
     /** while unlocked: the logins by host for the browser bridge, built on first use; null after any change of entries */
     private HostIndex hostIndex;
+    /** Unlock numbers of every vault of this process ({@link #unlockSerial}). */
+    private static final java.util.concurrent.atomic.AtomicLong UNLOCKS = new java.util.concurrent.atomic.AtomicLong();
+    /** the number of the current unlock; 0 while locked */
+    private long unlockSerial;
     /** sealed secret records by secret id (ciphertext only) */
     private final Map<UUID, byte[]> secretRecords = new HashMap<>();
     /** sealed keyring record and the (public) ids of the keys in it */
@@ -585,6 +589,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         unlockReadOnly = null;
         recovering = false; // an unfinished recover flow is abandoned: nothing was written
         repromptOpened = null; // any lock ends the re-prompt window
+        unlockSerial = 0;
         discardPendingCode();
     }
 
@@ -616,6 +621,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     private void install(Secret dk, Secret rk, Loaded loaded) {
         this.dataKey = dk;
         this.recordKey = rk;
+        this.unlockSerial = UNLOCKS.incrementAndGet();
         this.manifest = loaded.manifest();
         this.entries.putAll(loaded.entries());
         this.hostIndex = null;
@@ -1225,6 +1231,88 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             hostIndex = HostIndex.of(entries.values());
         }
         return hostIndex;
+    }
+
+    @Override
+    public synchronized long unlockSerial() {
+        return state() == State.UNLOCKED ? unlockSerial : 0;
+    }
+
+    @Override
+    public synchronized boolean browserAccess() {
+        requireUnlocked();
+        return state == null || state.browserAccess();
+    }
+
+    @Override
+    public synchronized void setBrowserAccess(boolean enabled) {
+        requireUnlocked();
+        requireWritable();
+        Change change = new Change();
+        change.setState((state == null ? VaultState.empty() : state).withBrowserAccess(enabled));
+        change.commit();
+    }
+
+    @Override
+    public synchronized BridgeLogin bridgeLogin(UUID id) {
+        requireUnlocked();
+        StoredEntry entry = existing(id);
+        EntryV2 v2 = entry.v2();
+        return new BridgeLogin(entry.entry().draft().site(), v2.username(), v2.reprompt(), firstTotp(v2) != null);
+    }
+
+    @Override
+    public synchronized Password bridgePassword(UUID id, boolean granted) {
+        requireUnlocked();
+        StoredEntry entry = existing(id);
+        Token token = entry.entry().token();
+        if (token == null && entry.secret() == null) {
+            throw new IllegalStateException("This entry has no password");
+        }
+        requireBridgeGrant(entry, granted);
+        return token != null ? derive(token) : openSecret(id, entry.secret());
+    }
+
+    @Override
+    public synchronized Password bridgeCode(UUID id, boolean granted, Instant at) {
+        requireUnlocked();
+        Objects.requireNonNull(at, "at");
+        StoredEntry entry = existing(id);
+        EntryV2.Field field = firstTotp(entry.v2());
+        if (field == null) {
+            throw new NoSuchElementException("The entry has no one-time code");
+        }
+        requireBridgeGrant(entry, granted);
+        byte[] uri = openTotp(id, field);
+        try (app.hatchlock.otp.OtpUri.Parameters parameters = app.hatchlock.otp.OtpUri.read(uri)) {
+            return new Password(app.hatchlock.otp.Totp.digits(parameters, at.getEpochSecond()));
+        } catch (app.hatchlock.otp.InvalidOtpException e) {
+            throw new IllegalStateException("The one-time code \"" + field.label() + "\" cannot be computed: "
+                    + e.getMessage(), e);
+        } finally {
+            wipe(uri);
+        }
+    }
+
+    /** The first one-time code field of an entry, or null. */
+    private static EntryV2.Field firstTotp(EntryV2 v2) {
+        for (EntryV2.Field field : v2.fields()) {
+            if (field.kind().equals(EntryV2.Field.TOTP)) {
+                return field;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The bridge's re-prompt rule (docs/concepts/browser-extension.md 5.4): the app's window is not honoured, only
+     * the bridge's own grant for this entry.
+     */
+    private static void requireBridgeGrant(StoredEntry entry, boolean granted) {
+        if (entry.v2().reprompt() && !granted) {
+            throw new ReEntryRequiredException("\"" + entry.entry().draft().site() + "\" asks for the master passphrase"
+                    + " in the app before the browser gets it.");
+        }
     }
 
     /** Whether the entry is in the trash (format 7: {@code trashed} is set). */

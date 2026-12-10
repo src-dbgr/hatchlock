@@ -46,7 +46,8 @@ src/main/java/app/hatchlock/
 ├── vault/       encrypted SQLite vault: data key, records, manifest, vaults, file lock
 ├── importer/    CSV import (Bitwarden, 1Password, Apple, Proton Pass, Chrome, Firefox) and export
 ├── age/         age v1 file format (passphrase/scrypt only) for encrypted exports
-├── web/         local HTTP server: request guard, API, static files
+├── bridge/      browser bridge: pairing, sessions, the extension's requests and their limits
+├── web/         local HTTP server: request guard, API, static files; the bridge socket
 └── cli/         hatch commands and token mode
 web/             React + TypeScript frontend (Vite)
 packaging/       native installers (jpackage) and app icons

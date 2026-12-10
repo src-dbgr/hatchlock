@@ -1007,6 +1007,7 @@ its entries and slots. Keys, all optional:
 | `rotation` | object `{"since": instant, "entries": [id, …]}` | the open rotation list of a re-key (used from a later version on) |
 | `formatUpdates` | array of `{"from": integer, "to": integer, "at": instant}` | reserved; `from` and `to` integers from 2 to 2^31 − 1 with `from < to` |
 | `cardNumberHint` | boolean | the vault setting for the card number hint (9.3.1); absent means `true` |
+| `browserAccess` | boolean | the vault setting "browser access" of the app's browser bridge; absent means `true`. It is a rule of the app, not of the format: `false` makes an app answer every request of a browser extension for this vault with a refusal |
 
 * **Reserved keys** (`migratedFrom`, `migratedAt`, `recoveryCode`, `preUpdateBackups`,
   `formatUpdates`): no writer of format 7 sets them. A reader checks their types as the table

@@ -22,6 +22,7 @@ import static java.nio.charset.StandardCharsets.US_ASCII;
  *   rotation          object    {"since": instant, "entries": [entry id, ...]}: open rotation list of a re-key
  *   formatUpdates     array     reserved: [{"from": integer, "to": integer, "at": instant}]
  *   cardNumberHint    boolean   the vault setting for the card number hint; absent means true
+ *   browserAccess     boolean   the vault setting "browser access" of the browser bridge; absent means true
  * </pre>
  * Every key is optional. The reserved keys were set by the updates of earlier formats, which this
  * version no longer does: they are checked for their type and kept as they are, never set. Keys this version does not know (written by a later version of the
@@ -44,8 +45,9 @@ final class VaultState {
     static final String ROTATION = "rotation";
     static final String FORMAT_UPDATES = "formatUpdates";
     static final String CARD_NUMBER_HINT = "cardNumberHint";
+    static final String BROWSER_ACCESS = "browserAccess";
     private static final Set<String> KNOWN = Set.of(MIGRATED_FROM, MIGRATED_AT, RECOVERY_CODE, PRE_UPDATE_BACKUPS,
-            ROTATION, FORMAT_UPDATES, CARD_NUMBER_HINT);
+            ROTATION, FORMAT_UPDATES, CARD_NUMBER_HINT, BROWSER_ACCESS);
 
     /** root (1), preUpdateBackups (2), an item (3), an undefined value in it (4) with 31 more levels */
     private static final int MAX_PARSE_DEPTH = 3 + EntryV2Codec.MAX_EXT_DEPTH;
@@ -120,6 +122,7 @@ final class VaultState {
                     }
                 }
                 case CARD_NUMBER_HINT -> Format7Json.bool(value, CARD_NUMBER_HINT);
+                case BROWSER_ACCESS -> Format7Json.bool(value, BROWSER_ACCESS);
                 default -> Format7Json.undefined(value, "The state key " + member.key());
             }
         }
@@ -167,6 +170,11 @@ final class VaultState {
         return !(json.get(CARD_NUMBER_HINT) instanceof JsonValue.Bool(boolean value)) || value;
     }
 
+    /** The browser access setting of the bridge (section 16): absent means true. */
+    boolean browserAccess() {
+        return !(json.get(BROWSER_ACCESS) instanceof JsonValue.Bool(boolean value)) || value;
+    }
+
     // ---- writing ----
 
     /** This object with {@code key} set: in place if present, else appended. */
@@ -190,6 +198,11 @@ final class VaultState {
     /** The state with the card number hint setting (section 16), in place if present, else appended. */
     VaultState withCardNumberHint(boolean enabled) {
         return new VaultState(with(json, CARD_NUMBER_HINT, new JsonValue.Bool(enabled)));
+    }
+
+    /** The state with the browser access setting (section 16), in place if present, else appended. */
+    VaultState withBrowserAccess(boolean enabled) {
+        return new VaultState(with(json, BROWSER_ACCESS, new JsonValue.Bool(enabled)));
     }
 
     /** The keys this version does not know, in their order; they are kept on every rewrite. */

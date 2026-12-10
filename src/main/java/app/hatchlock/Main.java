@@ -1,6 +1,7 @@
 package app.hatchlock;
 
 import app.hatchlock.cli.Arguments;
+import app.hatchlock.cli.BackgroundCopy;
 import app.hatchlock.cli.Commands;
 import app.hatchlock.cli.ConsoleTerminal;
 import app.hatchlock.cli.NewKeyFile;
@@ -18,6 +19,7 @@ import app.hatchlock.vault.VaultDirectory;
 import app.hatchlock.vault.VaultFormat;
 import app.hatchlock.vault.VaultInUseException;
 import app.hatchlock.vault.VaultService;
+import app.hatchlock.web.BridgeEndpoint;
 import app.hatchlock.web.BrowserLauncher;
 import app.hatchlock.web.InstanceFile;
 import app.hatchlock.web.WebServer;
@@ -404,9 +406,20 @@ public final class Main {
                 System.err.println(e.getMessage());
                 return OptionalInt.of(1);
             }
-            try (InstanceFile instance = published) {
+            server.clipboard(BackgroundCopy::copy);
+            // the bridge socket only while this instance holds the folder's instance lock (stale sockets are
+            // deleted under it); closed before the instance file, so its files go while the lock is held
+            BridgeEndpoint bridge = published != null && published.failure().isEmpty()
+                    ? BridgeEndpoint.start(vault.directory().path(), server.bridge()) : null;
+            if (bridge == null && (published == null || published.failure().isPresent())) {
+                server.bridge().unavailable("The browser connection is off: the instance folder cannot be used.");
+            }
+            try (InstanceFile instance = published; BridgeEndpoint ignored = bridge) {
                 Runtime.getRuntime().addShutdownHook(new Thread(() -> {
                     server.close();
+                    if (bridge != null) {
+                        bridge.close();
+                    }
                     if (instance != null) {
                         instance.close();
                     }
