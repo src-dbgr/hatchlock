@@ -43,29 +43,37 @@ class ReviewFindingsTest {
     void filesWithTheNamesOfCopiesAndFilesInTheTrashAreCopies() {
         assertTrue(VaultDirectory.isCopy(dir.resolve("backups").resolve("vault-20261206T101500Z.db")));
         assertTrue(VaultDirectory.isCopy(dir.resolve("backups").resolve("vault-20261206T101500Z-2.db")));
-        assertTrue(VaultDirectory.isCopy(dir.resolve("Backups").resolve("work-before-format-6-g12-0a1b2c3d.db")));
-        assertTrue(VaultDirectory.isCopy(dir.resolve("backups").resolve("work-before-format-6-g12-0a1b2c3d-2.db")));
+        assertFalse(VaultDirectory.isCopy(dir.resolve("other").resolve("work-before-format-6-g12-0a1b2c3d.db")),
+                "the name pattern of the former pre-update copies means nothing any more");
         assertTrue(VaultDirectory.isCopy(dir.resolve(".trash").resolve("vault-20261206T101500Z.db")));
         assertFalse(VaultDirectory.isCopy(dir.resolve("backups").resolve("work.db")), "a live vault in a folder named backups");
         assertFalse(VaultDirectory.isCopy(dir.resolve("Backups").resolve("vault.db")));
         assertTrue(VaultDirectory.isCopy(dir.resolve("other").resolve("vault-20261206T101500Z.db")), "a backup in a chosen folder");
-        assertTrue(VaultDirectory.isCopy(dir.resolve("chosen").resolve("vault-before-format-6-g6-0a1b2c3d.db")));
         assertTrue(VaultDirectory.isCopy(dir.resolve(".trash").resolve("anything.db")), "everything in the trash");
         assertTrue(VaultDirectory.isCopy(dir.resolve(".Trash").resolve("work.db")));
         assertFalse(VaultDirectory.isCopy(dir.resolve("other").resolve("vault.db")));
         assertFalse(VaultDirectory.isCopy(dir.resolve("other").resolve("vault-before-format-6.db")));
     }
 
-    @ParameterizedTest
-    @ValueSource(strings = {"vault-20261206T101500Z.db", "vault-before-format-6-g7-0a1b2c3d.db"})
-    void aCopyInAFolderOfItsOwnIsNeverUpdatedOrLocked(String name) throws Exception {
-        Path copy = dir.resolve("my backups").resolve(name);
-        NewerFormats.format5(copy, kdf, MASTER);
+    /** A vault of format 7 with two entries, in {@code made/vault.db}. */
+    private Path made() throws Exception {
+        Path made = dir.resolve("made").resolve("vault.db");
+        try (SqliteVault vault = SqliteVault.open(made, kdf, RANDOM); Secret master = master()) {
+            TestVaults.create(vault, master);
+            vault.add(new EntryDraft("a.example", "", "", ""), PasswordPolicy.DEFAULT);
+            vault.addStored(new EntryDraft("b.example", "", "", ""), "stored password".toCharArray());
+        }
+        return made;
+    }
+
+    @Test
+    void aCopyInAFolderOfItsOwnIsNeverChangedOrLocked() throws Exception {
+        Path copy = Files.copy(made(), Files.createDirectories(dir.resolve("my backups")).resolve("vault-20261206T101500Z.db"));
         String before = NewerFormats.sha256(copy);
         try (SqliteVault vault = SqliteVault.open(copy, kdf, RANDOM, true); Secret master = master()) {
             assertEquals(ReadOnly.Reason.BACKUP_COPY, vault.readOnly().orElseThrow().reason());
             vault.unlockVault(master);
-            assertEquals(5, vault.format());
+            assertEquals(2, vault.entries().size());
             assertThrows(VaultReadOnlyException.class, () -> vault.add(new EntryDraft("x", "", "", ""), PasswordPolicy.DEFAULT));
         }
         assertEquals(before, NewerFormats.sha256(copy));
@@ -146,8 +154,8 @@ class ReviewFindingsTest {
             vault.add(new EntryDraft("a.example", "", "", ""), PasswordPolicy.DEFAULT);
         }
         Path backup = new VaultDirectory(dir).backup("vault", dir.resolve("backups"));
-        Path longName = Files.copy(backup, dir.resolve("backups").resolve("averylongvaultname-before-format-6-g12-0a1b2c3d.db"));
-        for (Path copy : List.of(backup, longName)) {
+        Path inTrash = Files.copy(backup, Files.createDirectories(dir.resolve(".trash")).resolve("Old Copy.db"));
+        for (Path copy : List.of(backup, inTrash)) {
             VaultDirectory.Location location = VaultDirectory.locate(copy);
             assertEquals(copy, location.explicitFile());
             assertEquals(copy, location.file());
@@ -161,35 +169,6 @@ class ReviewFindingsTest {
         assertThrows(IllegalArgumentException.class, () -> VaultDirectory.locate(dir.resolve("Missing Name.db")),
                 "a file that is no vault name must exist");
         assertNull(VaultDirectory.locate(dir.resolve("new.db")).explicitFile(), "a vault name stays a vault of its folder");
-    }
-
-    @Test
-    void theBackupBeforeAnUpdateIsNeverWrittenIntoTheVaultFolder() throws Exception {
-        Path file = dir.resolve("vault.db");
-        NewerFormats.format5(file, kdf, MASTER);
-        Files.writeString(dir.resolve("backups"), "a file where the backup folder should be");
-        try (SqliteVault vault = SqliteVault.open(file, kdf, RANDOM, true); Secret master = master()) {
-            assertThrows(IllegalArgumentException.class, () -> vault.backupFolderForUpdate(dir));
-            vault.unlockVault(master);
-            assertEquals(ReadOnly.Reason.UPDATE_FAILED, vault.readOnly().orElseThrow().reason());
-            assertThrows(IllegalArgumentException.class, () -> vault.updateFormat(master, null, dir));
-            assertThrows(IllegalArgumentException.class, () -> vault.updateFormat(master, null, dir.resolve(".").resolve("x").resolve("..")));
-            assertEquals(5, vault.format());
-            vault.updateFormat(master, null, dir.resolve("elsewhere"));
-            assertEquals(7, vault.format());
-        }
-    }
-
-    @Test
-    void theCommandLineCanChooseTheBackupFolderBeforeTheUnlock() throws Exception {
-        Path file = dir.resolve("vault.db");
-        NewerFormats.format5(file, kdf, MASTER);
-        try (SqliteVault vault = SqliteVault.open(file, kdf, RANDOM, true); Secret master = master()) {
-            vault.backupFolderForUpdate(dir.resolve("chosen"));
-            vault.unlockVault(master);
-            assertEquals(dir.resolve("chosen"), vault.formatUpdate().orElseThrow().backup().getParent());
-            assertEquals(List.of(vault.formatUpdate().orElseThrow().backup()), vault.recordedBackups());
-        }
     }
 
     @ParameterizedTest
@@ -217,20 +196,18 @@ class ReviewFindingsTest {
         }
     }
 
-    @Test
-    void aFormat5VaultWithAPlantedTriggerIsNeitherOpenedNorUpdated() throws Exception {
-        Path file = dir.resolve("vault.db");
-        NewerFormats.format5(file, kdf, MASTER);
-        try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + file);
-             Statement ddl = connection.createStatement()) {
-            ddl.execute("CREATE TRIGGER planted BEFORE DELETE ON vault BEGIN SELECT 1; END");
-        }
+    @ParameterizedTest
+    @ValueSource(ints = {2, 3, 4, 5, 6})
+    void aFileOfAnOlderFormatIsRefusedAndLeftUntouched(int format) throws Exception {
+        Path file = NewerFormats.older(format, dir.resolve("vault.db"));
         String before = NewerFormats.sha256(file);
-        try (SqliteVault vault = SqliteVault.open(file, kdf, RANDOM, true); Secret master = master()) {
-            assertThrows(VaultCorruptedException.class, () -> vault.unlockVault(master));
-        }
+        VaultStorageException refused = assertThrows(VaultStorageException.class,
+                () -> SqliteVault.open(file, kdf, RANDOM, true).close());
+        assertTrue(refused.getMessage().contains("vault format " + format + ", which this version does not read"), refused.getMessage());
+        assertThrows(IllegalArgumentException.class, () -> new VaultDirectory(dir.resolve("vaults")).restore(file, "taken"));
         assertEquals(before, NewerFormats.sha256(file));
-        assertEquals(5, NewerFormats.format(file));
+        assertEquals(format, NewerFormats.format(file));
+        assertFalse(Files.exists(file.resolveSibling("vault.db-journal")));
     }
 
     @Test
@@ -251,30 +228,10 @@ class ReviewFindingsTest {
     }
 
     @Test
-    void aFormat3VaultOpenedReadOnlyCostsNoFurtherArgon2idRun() throws Exception {
-        Path file = dir.resolve("vault.db");
-        byte[] salt = new byte[32];
-        RANDOM.nextBytes(salt);
-        try (Secret master = master(); Secret vaultKey = LegacyVaults.write(file, 3, kdf, master, null, salt,
-                KdfParameters.DEFAULT, List.of(), RANDOM)) {
-            assertNotNull(vaultKey);
-        }
-        int before = kdf.calls();
-        try (SqliteVault vault = SqliteVault.open(file, kdf, RANDOM, false); Secret master = master()) {
-            vault.unlockVault(master);
-            assertEquals(ReadOnly.Reason.NOT_INTERACTIVE, vault.readOnly().orElseThrow().reason());
-            assertEquals(before + 1, kdf.calls(), "only the old vault key");
-            vault.verifyReEntry(new ReEntry.Master(master, null)); // the export's check works on the state in memory
-        }
-        assertEquals(3, NewerFormats.format(file));
-    }
-
-    @Test
     void aReadOnlyFileAttributeOnWindowsOpensTheVaultReadOnly() throws Exception {
         assumeTrue(dir.getFileSystem().supportedFileAttributeViews().contains("dos")
                 && System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).startsWith("windows"), "Windows");
-        Path file = dir.resolve("vault.db");
-        NewerFormats.format5(file, kdf, MASTER);
+        Path file = made();
         String before = NewerFormats.sha256(file);
         Files.setAttribute(file, "dos:readonly", true);
         try (SqliteVault vault = SqliteVault.open(file, kdf, RANDOM, true); Secret master = master()) {
@@ -288,56 +245,10 @@ class ReviewFindingsTest {
     }
 
     @Test
-    void newVaultsNeverGetTheNameOfACopy() throws Exception {
-        String copyName = "x-before-format-6-g1-deadbeef";
-        assertEquals(copyName, VaultDirectory.requireValidName(copyName), "a legal vault name ...");
-        assertThrows(IllegalArgumentException.class, () -> VaultDirectory.requireNewName(copyName), "... but not for a new vault");
-        assertThrows(IllegalArgumentException.class, () -> VaultDirectory.requireNewName("work-before-format-6-g12-0a1b2c3d-2"));
-        assertEquals("work", VaultDirectory.requireNewName("work"));
-
-        VaultDirectory directory = new VaultDirectory(dir.resolve("vaults"));
-        Path live = directory.fileOf("work");
-        Files.createDirectories(live.getParent());
-        try (SqliteVault vault = SqliteVault.open(live, kdf, RANDOM); Secret master = master()) {
-            TestVaults.create(vault, master);
-        }
-        assertThrows(IllegalArgumentException.class, () -> directory.rename("work", copyName));
-        assertThrows(IllegalArgumentException.class, () -> directory.restore(live, copyName));
-        try (SwitchableVault vaults = new SwitchableVault(directory, "work", kdf, RANDOM)) {
-            assertThrows(IllegalArgumentException.class, () -> vaults.openNew(copyName));
-            assertThrows(IllegalArgumentException.class, () -> vaults.rename("work", copyName));
-            assertEquals("work", vaults.currentName());
-        }
-        assertTrue(directory.exists("work"));
-        assertFalse(directory.exists(copyName));
-    }
-
-    @Test
     void restoreDerivesTheNameWithoutTheSuffixOfACopy() {
         assertEquals(java.util.Optional.of("vault"), VaultDirectory.suggestedName(Path.of("vault-20261206T101500Z.db")));
         assertEquals(java.util.Optional.of("vault"), VaultDirectory.suggestedName(Path.of("vault-20261206T101500Z-2.db")));
-        assertEquals(java.util.Optional.of("vault"), VaultDirectory.suggestedName(Path.of("vault-before-format-6-g6-f7634ffc.db")));
-        assertEquals(java.util.Optional.of("work"), VaultDirectory.suggestedName(Path.of("work-before-format-6-g6-f7634ffc-3.db")));
         assertEquals(java.util.Optional.of("vault-conflicted-copy-2026-12-24"),
                 VaultDirectory.suggestedName(Path.of("vault (conflicted copy 2026-12-24).db")), "as before");
-    }
-
-    @Test
-    void aVaultThatAlreadyHasSuchANameStillOpensReadOnly() throws Exception {
-        Path made = dir.resolve("made").resolve("vault.db");
-        try (SqliteVault vault = SqliteVault.open(made, kdf, RANDOM); Secret master = master()) {
-            TestVaults.create(vault, master);
-            vault.add(new EntryDraft("a.example", "", "", ""), PasswordPolicy.DEFAULT);
-        }
-        Path named = Files.copy(made, dir.resolve("x-before-format-6-g1-deadbeef.db"));
-        try (SqliteVault vault = SqliteVault.open(named, kdf, RANDOM); Secret master = master()) {
-            assertEquals(ReadOnly.Reason.BACKUP_COPY, vault.readOnly().orElseThrow().reason());
-            vault.unlockVault(master);
-            assertEquals(1, vault.entries().size());
-        }
-        Path restored = new VaultDirectory(dir.resolve("vaults")).restore(named, "x");
-        try (SqliteVault vault = SqliteVault.open(restored, kdf, RANDOM); Secret master = master()) {
-            assertTrue(vault.readOnly().isEmpty(), "taken in under a new name, it is a vault again");
-        }
     }
 }

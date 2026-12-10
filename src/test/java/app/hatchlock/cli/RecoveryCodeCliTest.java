@@ -25,8 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The recovery code on the command line (concept 8, 5.4, 13.5): {@code hatch init} with the code,
- * {@code hatch recover}, {@code hatch recovery-code [new]}, the mandatory step in a terminal, and
- * the grace period with its exit code without one. Interactive runs use the scripted terminal.
+ * {@code hatch recover} and {@code hatch recovery-code [new]}. Interactive runs use the scripted terminal.
  */
 class RecoveryCodeCliTest {
 
@@ -221,78 +220,5 @@ class RecoveryCodeCliTest {
         assertTrue(ok(false, "recovery-code", MASTER).output.getFirst().contains("has recovery code 2"));
         assertEquals(VaultCli.FAILED, run(true, new ScriptedTerminal(code), "recover"), "the old code is replaced");
         ok(true, "recover", next, NEW_MASTER, NEW_MASTER, GROUP, GROUP);
-    }
-
-    /** A vault of format 5 updated by an unlock in a terminal: {M}, the recovery code is due from now on. */
-    private Instant updatedVault() throws Exception {
-        NewerFormats.format5(file(), kdf, MASTER);
-        try (SqliteVault vault = SqliteVault.open(file(), kdf, new SecureRandom(), true);
-             Secret master = Secret.fromPassphrase(MASTER.toCharArray())) {
-            vault.unlockVault(master);
-            return vault.recoveryCodeDue().orElseThrow();
-        }
-    }
-
-    @Test
-    void inATerminalTheCodeIsOfferedAtOnceAndTheCommandStopsIfDeclined() throws Exception {
-        updatedVault();
-        ScriptedTerminal declined = new ScriptedTerminal(MASTER, "n");
-        assertEquals(VaultCli.RECOVERY_CODE_REQUIRED, run(true, declined, "list"));
-        assertTrue(declined.output.stream().noneMatch(line -> line.contains("github.com")), "the command did nothing");
-        assertTrue(declined.errors.getFirst().contains("hatch recovery-code new"), declined.errors.toString());
-        assertEquals(VaultCli.RECOVERY_CODE_REQUIRED, run(true, new ScriptedTerminal(MASTER), "list"), "no answer is no");
-
-        ScriptedTerminal accepted = ok(true, "list", MASTER, "", GROUP, GROUP); // Enter: yes
-        assertTrue(accepted.output.stream().anyMatch(line -> line.contains("this code is the only way back")));
-        assertTrue(accepted.output.stream().anyMatch(line -> line.contains("github.com")), "then the command goes on");
-        ok(false, "list", MASTER); // done: no note, no question
-        ok(true, "recover", accepted.recoveryCode(), NEW_MASTER, NEW_MASTER, GROUP, GROUP);
-    }
-
-    @Test
-    void recoveryCodeNewCreatesTheMandatoryCodeWithoutASecondQuestion() throws Exception {
-        updatedVault();
-        ScriptedTerminal status = ok(false, "recovery-code", MASTER);
-        assertTrue(status.output.getFirst().contains("has no recovery code yet"), status.output.toString());
-        ScriptedTerminal created = ok(true, "recovery-code new", MASTER, GROUP, GROUP);
-        assertTrue(created.prompts.stream().noneMatch(p -> p.startsWith("Create it now?")), created.prompts.toString());
-        assertTrue(created.output.stream().anyMatch(line -> line.startsWith("Recovery code 1 is set up")), created.output.toString());
-    }
-
-    @Test
-    void withoutATerminalTheGracePeriodEndsWithItsOwnExitCode() throws Exception {
-        Instant since = updatedVault();
-        String stopDate = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd").withZone(java.time.ZoneId.systemDefault())
-                .format(since.plus(VaultCli.GRACE_PERIOD));
-
-        clock = Clock.fixed(since.plus(Duration.ofDays(13)), ZoneOffset.UTC);
-        ScriptedTerminal within = ok(false, "add other.example", MASTER);
-        String option = new VaultHint(new VaultDirectory(dir), "vault", false).option();
-        assertTrue(within.output.contains("This vault has no recovery code yet; run hatch recovery-code new" + option
-                + " in a terminal. Scripted use stops on " + stopDate + "."), within.output.toString());
-        assertTrue(within.output.stream().anyMatch(line -> line.startsWith("Added other.example")));
-
-        clock = Clock.fixed(since.plus(VaultCli.GRACE_PERIOD).plusSeconds(1), ZoneOffset.UTC);
-        for (String command : new String[] {"list", "add late.example"}) {
-            ScriptedTerminal after = new ScriptedTerminal(MASTER);
-            assertEquals(VaultCli.RECOVERY_CODE_REQUIRED, run(false, after, command.split(" ")), command);
-            assertEquals("This vault has no recovery code yet; run hatch recovery-code new" + option + " in a terminal."
-                    + " Scripted use stopped on " + stopDate + ". Nothing was changed.", after.errors.getFirst());
-        }
-        // a read-only copy is never stopped: reading works after the grace period
-        Path copy = new VaultDirectory(dir).backup("vault", dir.resolve("backups"));
-        try (SqliteVault vault = SqliteVault.open(copy, kdf, new SecureRandom(), false)) {
-            ScriptedTerminal read = new ScriptedTerminal(MASTER);
-            assertEquals(VaultCli.OK, new VaultCli(read, vault, new SecureRandom(), VaultHint.named("vault")).interactive(false)
-                    .clock(clock).run(Arguments.parse(new String[] {"list"})), read.errors.toString());
-            assertTrue(read.output.stream().anyMatch(line -> line.contains("other.example")));
-        }
-        // in a terminal it is offered, as always
-        ok(true, "list", MASTER, "y", GROUP, GROUP);
-        ok(false, "list", MASTER);
-        try (SqliteVault vault = SqliteVault.open(file(), kdf, new SecureRandom(), false)) {
-            assertEquals(VaultService.State.LOCKED, vault.state());
-            assertTrue(vault.slots().recovery());
-        }
     }
 }

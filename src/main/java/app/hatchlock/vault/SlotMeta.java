@@ -16,8 +16,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * The plaintext of a slot's meta record (docs/vault-format-6.md, 4.5): a JSON object, sealed under
- * the record key with aad {@code "vault-slot-meta/" || hex(slot id)}. Keys of format 6, all
+ * The plaintext of a slot's meta record (docs/vault-format-7.md, 4.5): a JSON object, sealed under
+ * the record key with aad {@code "vault-slot-meta/" || hex(slot id)}. Keys, all
  * optional:
  * <pre>
  *   label       string            what the user calls the slot ("iPhone", "YubiKey blue"); "" if none

@@ -11,7 +11,6 @@ import app.hatchlock.cli.VaultHint;
 import app.hatchlock.cli.VaultsCli;
 import app.hatchlock.crypto.KdfParameters;
 import app.hatchlock.crypto.Randomness;
-import app.hatchlock.legacy.LegacyTokenReader;
 import app.hatchlock.crypto.Argon2idKdf;
 import app.hatchlock.vault.SqliteVault;
 import app.hatchlock.vault.SwitchableVault;
@@ -34,9 +33,7 @@ public final class Main {
 
     /** The vault folder in the home folder. */
     static final String FOLDER_NAME = ".hatchlock";
-    /** The vault folder of the original name (Seed Perm), still used where it is the only one. */
-    static final String OLD_FOLDER_NAME = app.hatchlock.cli.VaultsCli.OLD_FOLDER_NAME;
-    static final Path DEFAULT_DIRECTORY = defaultDirectory(Path.of(System.getProperty("user.home")));
+    static final Path DEFAULT_DIRECTORY = Path.of(System.getProperty("user.home")).resolve(FOLDER_NAME);
 
     static final String USAGE = """
             Usage: hatch [command] [options]        hatch <command> --help shows the details
@@ -109,8 +106,7 @@ public final class Main {
             Without a vault
               hatch passphrase            suggest a master passphrase of random words
                 --words <n>               5 to 10 words (default 6, about 77.5 bits)
-              hatch token                 generate tokens, show the password of a token,
-                                          read legacy tokens (interactive)
+              hatch token                 generate tokens, show the password of a token (interactive)
 
             Only one instance can use a vault at a time. hatch --version shows the version.
             """;
@@ -177,8 +173,7 @@ public final class Main {
     private static int run(Arguments arguments) throws Exception {
         String command = arguments.command();
         if (command.equals("token")) {
-            new TokenTool(ConsoleTerminal.create(), PasswordManager.createDefault(), new LegacyTokenReader(),
-                    KdfParameters.DEFAULT).run();
+            new TokenTool(ConsoleTerminal.create(), PasswordManager.createDefault(), KdfParameters.DEFAULT).run();
             return 0;
         }
         if (command.equals("passphrase")) {
@@ -210,24 +205,18 @@ public final class Main {
                 Path keyFile = arguments.value("--keyfile").map(file -> Path.of(file).toAbsolutePath()).orElse(null);
                 return startWebApp(location, arguments.value("--vault").isPresent(), keyFile, openBrowser);
             }
-            // only an interactive unlock updates an older vault format (a terminal on standard input and output)
+            // only an interactive unlock purges the trash (a terminal on standard input and output)
             boolean interactive = ConsoleTerminal.isInteractive();
             try (SqliteVault vault = SqliteVault.open(location.file(), new Argon2idKdf(),
                     Randomness.drbg(), interactive)) {
-                Optional<String> backupTo = arguments.value("--backup-to");
-                if (backupTo.isPresent()) {
-                    try {
-                        vault.backupFolderForUpdate(Path.of(backupTo.get()));
-                    } catch (IllegalArgumentException e) {
-                        System.err.println(e.getMessage());
-                        return VaultCli.USAGE;
-                    }
-                }
                 return new VaultCli(ConsoleTerminal.create(), vault, Randomness.drbg(),
                         VaultHint.of(location, DEFAULT_DIRECTORY)).interactive(interactive).run(arguments);
             }
         } catch (VaultInUseException e) {
             System.err.println(vaultInUseMessage(location, command.isEmpty()));
+            return 1;
+        } catch (app.hatchlock.vault.VaultStorageException e) {
+            System.err.println(e.getMessage()); // e.g. a vault file of an older format, which is not opened
             return 1;
         } catch (OutOfMemoryError e) {
             System.err.println("Not enough memory for Argon2id.");
@@ -297,19 +286,6 @@ public final class Main {
     static String vaultInUseMessage(VaultDirectory.Location location, boolean browserStart) {
         return "The vault \"" + location.name() + "\" is open in another instance (the browser app or a hatch command). "
                 + "Quit it first" + (browserStart ? "." : ", or use the browser app.");
-    }
-
-    /**
-     * The default vault folder in {@code home}: {@code .hatchlock}, or the folder of the
-     * original name {@code .seed-perm-pw-mgr} if that one is a folder and {@code .hatchlock}
-     * is not (missing, a file or a dangling link). The old folder is used
-     * as it is, never moved, copied or renamed (an instance of an older version may hold it);
-     * to switch, the user quits the app and renames it.
-     */
-    static Path defaultDirectory(Path home) {
-        Path current = home.resolve(FOLDER_NAME);
-        Path old = home.resolve(OLD_FOLDER_NAME);
-        return !Files.isDirectory(current) && Files.isDirectory(old) ? old : current;
     }
 
     /**

@@ -36,7 +36,6 @@ const entry = (d: EntryDetails | null): Entry => ({
   historyCount: 0,
   created: "",
   updated: "",
-  movedNotes: false,
   entryKind: d?.kind ?? "login",
   details: d,
 });

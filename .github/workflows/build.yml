@@ -39,7 +39,7 @@ jobs:
           restore-keys: ${{ runner.os }}-npm
       - name: Build and test
         run: mvn -B verify
-      - name: Recompute the vault format 6 vectors independently (Python)
+      - name: Recompute the slot and record vectors independently (Python)
         # the Java side (Format6VectorsTest) runs in the step above; this is the second implementation
         if: runner.os == 'Linux'
         run: python3 -I src/test/resources/vectors/check_format6_vectors.py

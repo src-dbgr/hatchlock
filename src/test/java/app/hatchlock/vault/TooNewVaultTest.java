@@ -191,16 +191,4 @@ class TooNewVaultTest {
         }
         assertEquals(before, NewerFormats.sha256(file));
     }
-
-    @Test
-    void preUpdateBackupsOfANewerVersionAreFoundByName() throws Exception {
-        VaultDirectory directory = new VaultDirectory(dir);
-        assertEquals(List.of(), VaultFormat.preUpdateBackups(directory, "vault"), "no backups folder yet");
-        Path backups = Files.createDirectories(dir.resolve("backups"));
-        Path first = Files.createFile(backups.resolve("vault-before-format-6-g12-0a1b2c3d.db"));
-        Files.createFile(backups.resolve("vault-20261201T101500Z.db")); // an ordinary backup
-        Files.createFile(backups.resolve("vaults-before-format-6-g1-00000000.db")); // another vault
-        Files.createDirectory(backups.resolve("vault-before-format-6-folder.db"));
-        assertEquals(List.of(first), VaultFormat.preUpdateBackups(directory, "vault"));
-    }
 }

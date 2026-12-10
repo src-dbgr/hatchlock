@@ -1782,7 +1782,7 @@
   text-decoration: underline;
 }
 
-/* Read-only vault (state.readOnly) and the notice of a format update */
+/* Read-only vault (state.readOnly) */
 .read-only-banner {
   margin-bottom: 16px;
   font-size: 14px;
@@ -1808,19 +1808,6 @@
   margin: 6px 0 12px;
 }
 
-.format-update-notice {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  margin-bottom: 16px;
-  font-weight: 450;
-}
-
-.format-update-notice p {
-  flex: 1;
-  margin: 0;
-}
-
 /* Copies that open with an earlier master passphrase (Security dialog) */
 .old-copies-list {
   margin: 8px 0;
@@ -1832,7 +1819,7 @@
   overflow-wrap: anywhere;
 }
 
-/* The recovery code (create, mandatory step, recover, Security dialog) */
+/* The recovery code (create, recover, Security dialog) */
 .auth-card.recovery-card {
   max-width: 560px;
 }

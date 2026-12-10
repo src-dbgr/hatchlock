@@ -20,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  * What an attacker with a copy of the vault file (and a correct guess of the master) can
  * check offline: no salt in the file, nor a salt known from old tokens, may lead to a key that
  * verifies a record. The one deliberate exception (DESIGN.md 9.8): without a key file, the
- * kek salt of the master slot gives the KEK, which opens that slot. Reads a format 6 file.
+ * kek salt of the master slot gives the KEK, which opens that slot. Reads a format 7 file.
  */
 final class Oracles {
 

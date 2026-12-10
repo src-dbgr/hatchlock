@@ -69,27 +69,6 @@ class VaultsCliTest {
     }
 
     @Test
-    void pointsToTheFolderOfTheOriginalNameWhenTheNewOneIsUsed() throws Exception {
-        Path home = dir.resolve("home");
-        Path current = Files.createDirectories(home.resolve(".hatchlock"));
-        ScriptedTerminal withoutOld = new ScriptedTerminal();
-        new VaultsCli(withoutOld, new VaultDirectory(current), true).run(Arguments.parse(new String[]{"vaults"}));
-        assertTrue(withoutOld.output.stream().noneMatch(line -> line.contains("before the rename")), withoutOld.output.toString());
-
-        Path old = Files.createDirectories(home.resolve(".seed-perm-pw-mgr"));
-        ScriptedTerminal withOld = new ScriptedTerminal();
-        assertEquals(VaultCli.OK, new VaultsCli(withOld, new VaultDirectory(current), true).run(Arguments.parse(new String[]{"vaults"})));
-        assertTrue(withOld.errors.isEmpty(), withOld.errors.toString());
-        String note = withOld.output.getLast();
-        assertTrue(note.startsWith("Vaults from before the rename to Hatchlock may be in " + old.toAbsolutePath().normalize()), note);
-        assertTrue(note.contains("--vault " + old.toAbsolutePath().normalize() + java.io.File.separator + "<name>.db"), note);
-
-        ScriptedTerminal outsideDefault = new ScriptedTerminal();
-        new VaultsCli(outsideDefault, new VaultDirectory(current), false).run(Arguments.parse(new String[]{"vaults"}));
-        assertTrue(outsideDefault.output.stream().noneMatch(line -> line.contains("before the rename")), "only for the default folder");
-    }
-
-    @Test
     void anUnfinishedTransactionIsExplained() throws Exception {
         createVault("work");
         Files.writeString(dir.resolve("work.db-journal"), "hot");

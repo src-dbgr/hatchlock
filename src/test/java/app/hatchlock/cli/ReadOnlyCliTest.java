@@ -1,8 +1,12 @@
 package app.hatchlock.cli;
 
 import app.hatchlock.FastTestKdf;
+import app.hatchlock.crypto.Secret;
+import app.hatchlock.password.PasswordPolicy;
+import app.hatchlock.vault.EntryDraft;
 import app.hatchlock.vault.NewerFormats;
 import app.hatchlock.vault.SqliteVault;
+import app.hatchlock.vault.TestVaults;
 import app.hatchlock.vault.VaultDirectory;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -16,9 +20,9 @@ import java.security.SecureRandom;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * {@code hatch} and a vault of the older format 5: without a terminal it is read-only (reading
- * commands work, writing commands are refused before anything is asked, with exit code 4); with
- * a terminal the unlock updates it and says where the backup is (concept 8, 15.3).
+ * {@code hatch} and a vault that is open read-only, here a copy under {@code backups/} (concept 15.4):
+ * reading commands work, writing commands are refused before anything is asked, with exit code 4, in a
+ * terminal as without one.
  */
 class ReadOnlyCliTest {
 
@@ -34,26 +38,44 @@ class ReadOnlyCliTest {
         }
     }
 
+    /** The vault {@code vault} with a generated entry github.com and a stored one shop.example. */
+    private Path vault() {
+        Path file = dir.resolve("vault.db");
+        try (SqliteVault vault = SqliteVault.open(file, new FastTestKdf(), new SecureRandom(), true);
+             Secret master = Secret.fromPassphrase(MASTER.toCharArray())) {
+            TestVaults.create(vault, master);
+            vault.add(new EntryDraft("github.com", "", "octo", ""), PasswordPolicy.DEFAULT);
+            vault.addStored(new EntryDraft("shop.example", "", "", ""), "stored password".toCharArray());
+        }
+        return file;
+    }
+
+    /** A backup of {@link #vault()} under backups/: a copy, opened read-only. */
+    private Path copy() {
+        vault();
+        return new VaultDirectory(dir).backup("vault", dir.resolve("backups"));
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"add site", "rotate github", "rm github", "set-password shop", "import x.example spm1:x",
-            "import-csv in.csv", "master", "keyfile on k.key", "keyfile off", "init"})
+            "import-csv in.csv", "master", "keyfile on k.key", "keyfile off"})
     void writingCommandsAreRefusedBeforeAnythingIsAsked(String command) throws Exception {
-        Path file = dir.resolve("vault.db");
-        NewerFormats.format5(file, new FastTestKdf(), MASTER);
+        Path file = copy();
         String before = NewerFormats.sha256(file);
-        ScriptedTerminal terminal = new ScriptedTerminal(); // any prompt would end the input
-        assertEquals(VaultCli.READ_ONLY, run(file, false, terminal, command.split(" ")));
-        assertEquals(1, terminal.errors.size(), terminal.errors.toString());
-        assertTrue(terminal.errors.getFirst().startsWith("This vault must be updated first; run any hatch command in a"
-                + " terminal, or open it in the app."), terminal.errors.getFirst());
+        for (boolean interactive : new boolean[] {false, true}) {
+            ScriptedTerminal terminal = new ScriptedTerminal(); // any prompt would end the input
+            assertEquals(VaultCli.READ_ONLY, run(file, interactive, terminal, command.split(" ")));
+            assertEquals(1, terminal.errors.size(), terminal.errors.toString());
+            assertTrue(terminal.errors.getFirst().startsWith("The vault is read-only, nothing was changed."),
+                    terminal.errors.getFirst());
+            assertTrue(terminal.errors.getFirst().contains("hatch vaults restore"), terminal.errors.getFirst());
+        }
         assertEquals(before, NewerFormats.sha256(file));
-        assertEquals(5, NewerFormats.format(file));
     }
 
     @Test
     void readingCommandsWorkAndChangeNothing() throws Exception {
-        Path file = dir.resolve("vault.db");
-        NewerFormats.format5(file, new FastTestKdf(), MASTER);
+        Path file = copy();
         String before = NewerFormats.sha256(file);
         ScriptedTerminal list = new ScriptedTerminal(MASTER);
         assertEquals(VaultCli.OK, run(file, false, list, "list"));
@@ -73,70 +95,20 @@ class ReadOnlyCliTest {
         }
         assertTrue(Files.isRegularFile(dir.resolve("out.age")), "the encrypted export works on a read-only vault");
         assertEquals(before, NewerFormats.sha256(file), "byte-identical");
-        assertFalse(Files.exists(dir.resolve("backups")));
-    }
-
-    @Test
-    void anInteractiveUnlockUpdatesAndSaysWhereTheBackupIs() throws Exception {
-        Path file = dir.resolve("vault.db");
-        NewerFormats.format5(file, new FastTestKdf(), MASTER);
-        ScriptedTerminal terminal = new ScriptedTerminal(MASTER, "y", ScriptedTerminal.GROUP, ScriptedTerminal.GROUP); // the mandatory recovery code
-        assertEquals(VaultCli.OK, run(file, true, terminal, "add", "new.example"));
-        assertTrue(terminal.output.stream().anyMatch(line -> line.startsWith("Vault updated to format 7; backup: "
-                + dir.toAbsolutePath().normalize().resolve("backups").resolve("vault-before-format-7-g7-"))), terminal.output.toString());
-        assertEquals(7, NewerFormats.format(file));
-        ScriptedTerminal again = new ScriptedTerminal(MASTER);
-        assertEquals(VaultCli.OK, run(file, false, again, "add", "other.example"), "format 7 needs no terminal to write");
-        assertTrue(again.output.stream().noneMatch(line -> line.startsWith("Vault updated")), again.output.toString());
-    }
-
-    @Test
-    void initRefusesTheNameOfACopy() {
-        Path file = dir.resolve("x-before-format-6-g1-deadbeef.db");
-        ScriptedTerminal terminal = new ScriptedTerminal(MASTER, MASTER);
-        try (SqliteVault vault = SqliteVault.open(file, new FastTestKdf(), new SecureRandom(), true)) {
-            VaultHint hint = new VaultHint(new VaultDirectory(dir), "x-before-format-6-g1-deadbeef", false);
-            assertEquals(VaultCli.FAILED, new VaultCli(terminal, vault, new SecureRandom(), hint).run(Arguments.parse(new String[] {"init"})));
-        }
-        assertTrue(terminal.errors.getFirst().contains("looks like the name of a copy"), terminal.errors.toString());
-        assertFalse(Files.exists(file));
-    }
-
-    @Test
-    void aCopyUnderBackupsIsReadOnlyAlsoInATerminal() throws Exception {
-        Path file = dir.resolve("backups").resolve("vault-20261206T100000Z.db");
-        NewerFormats.format5(file, new FastTestKdf(), MASTER);
-        ScriptedTerminal terminal = new ScriptedTerminal();
-        assertEquals(VaultCli.READ_ONLY, run(file, true, terminal, "add", "site"));
-        assertTrue(terminal.errors.getFirst().contains("hatch vaults restore"), terminal.errors.getFirst());
-    }
-
-    @Test
-    void aWritingCommandStopsRightAfterAFailedUpdateBeforeItAsksForAnythingElse() throws Exception {
-        Path file = dir.resolve("vault.db");
-        NewerFormats.format5(file, new FastTestKdf(), MASTER);
-        Files.writeString(dir.resolve("backups"), "a file where the backup folder should be");
-        ScriptedTerminal terminal = new ScriptedTerminal(MASTER); // the new master would be the next prompt
-        assertEquals(VaultCli.READ_ONLY, run(file, true, terminal, "master"));
-        assertTrue(terminal.errors.getFirst().contains("--backup-to <folder>"), terminal.errors.toString());
-        assertEquals(5, NewerFormats.format(file));
     }
 
     @Test
     void readingCommandsOnAReadOnlyVaultSayWhyBesideTheOutput() throws Exception {
-        Path file = dir.resolve("vault.db");
-        NewerFormats.format5(file, new FastTestKdf(), MASTER);
+        Path file = copy();
         ScriptedTerminal list = new ScriptedTerminal(MASTER);
         assertEquals(VaultCli.OK, run(file, false, list, "list"));
-        assertEquals(1, list.output.stream().filter(line -> line.startsWith("Note: this vault is read-only")).count(),
+        assertEquals(1, list.output.stream().filter(line -> line.startsWith("Note: This file is a copy")).count(),
                 list.output.toString());
     }
 
     @Test
     void afterAMasterChangeTheOldCopiesAreListedAndMovedToTheTrashOnRequest() throws Exception {
-        Path file = dir.resolve("vault.db");
-        NewerFormats.format5(file, new FastTestKdf(), MASTER);
-        assertEquals(VaultCli.OK, run(file, true, new ScriptedTerminal(MASTER, "y", ScriptedTerminal.GROUP, ScriptedTerminal.GROUP), "list")); // updated: a pre-update copy
+        Path file = vault();
         Path backup = new VaultDirectory(dir).backup("vault", dir.resolve("backups"));
         String next = "the new master passphrase";
         ScriptedTerminal declined = new ScriptedTerminal(MASTER, next, next, "n");
@@ -149,7 +121,7 @@ class ReadOnlyCliTest {
         assertEquals(VaultCli.OK, run(file, true, moved, "master", "--trash-backups"));
         assertFalse(Files.exists(backup));
         try (var trash = Files.list(dir.resolve(".trash"))) {
-            assertEquals(2, trash.count(), "the backup and the copy saved before the update");
+            assertEquals(1, trash.count(), "the backup");
         }
     }
 }

@@ -1,16 +1,14 @@
 #!/usr/bin/env bash
 # Downgrade check (docs/concepts/unlock-and-recovery.md, sections 15.6 and 15.11): runs the
-# released jars against the format 6 fixture (../format6/vault.db), the format 7 fixture
-# (../format7/vault.db) and the stand-ins of formats 8 and 9 in this folder and checks that
-# every vault file stays byte-identical. Prints a Markdown table of what each version does.
+# released jars against the format 7 fixture (../format7/vault.db) and the stand-ins of formats
+# 8 and 9 in this folder and checks that every vault file stays byte-identical. Prints a Markdown table of what each version does.
 #
 #   check-old-versions.sh <work folder> <version>...
 #   e.g. check-old-versions.sh /tmp/hatchlock-fixtures 1.0.0 1.4.0
 #
 # A <version> that is the path of a jar runs that jar instead (the build of this checkout:
 # target/hatchlock.jar after mvn package). Jars are taken from
-# <work folder>/jars/<version>/hatchlock-<version>.jar (as downloaded by
-# ../released/make-released-fixtures.sh), or downloaded there with the GitHub CLI; either way
+# <work folder>/jars/<version>/hatchlock-<version>.jar, or downloaded there with the GitHub CLI; either way
 # checked against SHA256SUMS.txt and the release's build provenance attestation. Each run uses a fresh home folder below <work folder> and a copy of
 # the fixture; the master passphrase is piped in on stdin (the input path without a console).
 # The web start (hatch --no-browser) is stopped after 10 seconds if it is still running.
@@ -45,13 +43,13 @@ for version in "$@"; do
     gh attestation verify "$jar" --repo src-dbgr/hatchlock \
       --signer-workflow src-dbgr/hatchlock/.github/workflows/release.yml > /dev/null
   fi
-  for format in 6 7 8 9; do
+  for format in 7 8 9; do
     for command in "${commands[@]}"; do
       run="$work/run-$version-$format"
       rm -rf "$run"
       mkdir -p "$run/home" "$run/vaults"
       fixture="$here/format$format.db"
-      if [ "$format" = 6 ] || [ "$format" = 7 ]; then # the real vaults of formats 6 and 7
+      if [ "$format" = 7 ]; then # the real vault of format 7
         fixture="$here/../format$format/vault.db"
       fi
       cp "$fixture" "$run/vaults/vault.db"

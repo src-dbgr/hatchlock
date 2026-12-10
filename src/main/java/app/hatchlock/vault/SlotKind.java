@@ -3,9 +3,9 @@ package app.hatchlock.vault;
 import java.util.Optional;
 
 /**
- * The kinds of key slot of vault format 6 (docs/vault-format-6.md, section 4). Each slot wraps
+ * The kinds of key slot (docs/vault-format-7.md, section 4). Each slot wraps
  * the same data key DK under a slot key derived from what the user holds. All four kinds are
- * defined from the first version of format 6 on, so that a version that cannot use a kind yet
+ * defined from the first version with key slots (format 6) on, so that a version that cannot use a kind yet
  * still reads, keeps and verifies such slots (concept 15.7, rule 1). This version unlocks with
  * {@link #MASTER} only.
  * <p>
@@ -22,7 +22,7 @@ public enum SlotKind {
     /** A device key kept in the keychain of a native app (0 to 16). */
     DEVICE(4, "device");
 
-    /** The highest code the {@code kind} column may hold in format 6 (one byte in the manifest). */
+    /** The highest code the {@code kind} column may hold (one byte in the manifest). */
     static final int MAX_CODE = 255;
 
     private final int code;

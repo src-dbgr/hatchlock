@@ -11,7 +11,7 @@ import java.util.Objects;
  * bytes the fields take together is decided by the vault when it writes the entry, with the byte
  * limit of format 7 (docs/vault-format-7.md 9.9): a write that changes these values is refused if
  * the entry then counts more than 14 000 bytes <em>and</em> more than before, so that an entry
- * above the limit (from format 6) can still be changed as long as it does not grow. Characters
+ * above the limit can still be changed as long as it does not grow. Characters
  * cost 1 to 6 bytes there (a control character 6, an emoji - two UTF-16 characters, written as two
  * six-byte escapes - 12), see {@link #encodedLength(CharSequence)}.
  * {@link #MAX_ENCODED_LENGTH} is the budget within which four fields always fit a new login.

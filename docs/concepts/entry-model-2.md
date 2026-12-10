@@ -4,8 +4,13 @@
 [docs/vault-format-7.md](../vault-format-7.md); revision 1: owner decisions of section 14 applied; the findings
 of one independent adversarial review folded in, section 12). Implemented in Hatchlock 2.1; DESIGN.md section 9 describes it as built.
 Section numbers of the form "DESIGN 9.1" refer to [DESIGN.md](../../DESIGN.md), "F6 §8" to
-[docs/vault-format-6.md](../vault-format-6.md), and "UR 15.7" to the concept
+the specification of vault format 6 (historical: it has since been removed; vault-format-7.md now
+specifies the whole format and Hatchlock reads no older one), and "UR 15.7" to the concept
 [unlock-and-recovery.md](unlock-and-recovery.md).*
+
+*Historical note: this concept was written while Hatchlock still read and updated format 6 vaults.
+Its passages on the update from format 6 describe that time; the current behaviour is in
+DESIGN.md section 9 and in [docs/vault-format-7.md](../vault-format-7.md).*
 
 Hatchlock knows one kind of entry: a login with a site, one URL, a username, notes, a password
 (generated or saved) and five previous passwords. Every other password manager of note offers

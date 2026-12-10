@@ -21,7 +21,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * The tamper suite of DESIGN.md 9.7, extended to the slots and the state record of format 6:
+ * The tamper suite of DESIGN.md 9.7, extended to the slots and the state record:
  * someone who can edit the file (but has no slot secret) removes, inserts, swaps, rolls back or
  * edits slots, or puts back an old state record or an old wrapped data key. Every case is
  * refused at the next unlock, the vault stays locked and every key is wiped.
@@ -202,7 +202,7 @@ class SlotTamperTest {
         byte[] old = column(file(), "SELECT state_record FROM vault");
         try (SqliteVault vault = new SqliteVault(file(), kdf, RANDOM); Secret master = master()) {
             vault.unlockVault(master);
-            vault.rewriteStateForTest(vault.stateForTest().recoveryCodeDue(java.time.Instant.parse("2027-01-01T00:00:00Z")));
+            vault.rewriteStateForTest(vault.stateForTest().withCardNumberHint(false));
         }
         sql(file(), "UPDATE vault SET state_record = ?", (Object) old);
         assertRefused(VaultCorruptedException.class);
@@ -222,34 +222,19 @@ class SlotTamperTest {
     }
 
     @Test
-    void anOldWrappedDataKeyPutBackIsNeverUsed() throws Exception {
-        // a format 5 vault, updated to 7, then the master changed
-        Path format5 = dir.resolve("vault.db");
-        try (Secret master = master(); Secret dk = Version4Vaults.writeFormat5(format5, kdf, master, null,
-                new byte[32], KdfParameters.DEFAULT, List.of(), RANDOM)) {
-            assertNotNull(dk);
-        }
-        byte[] kekSalt = column(file(), "SELECT kek_salt FROM vault");
-        byte[] wrapped = column(file(), "SELECT wrapped_dk FROM vault");
-        try (SqliteVault vault = new SqliteVault(file(), kdf, RANDOM); Secret master = master();
-             Secret next = Secret.fromPassphrase("the new master passphrase".toCharArray())) {
-            vault.unlockVault(master);
-            assertEquals(7, vault.format());
-            vault.changeMaster(master, next, null);
-        }
-        // someone puts the old columns back, with the old master's wrap
+    void columnsOfAnEarlierFormatPutBackRefuseTheVault() throws Exception {
+        vault(file());
         try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + file());
              Statement ddl = connection.createStatement()) {
             ddl.executeUpdate("ALTER TABLE vault ADD COLUMN kek_salt BLOB");
             ddl.executeUpdate("ALTER TABLE vault ADD COLUMN wrapped_dk BLOB");
             ddl.executeUpdate("ALTER TABLE vault ADD COLUMN key_file_id BLOB");
         }
-        sql(file(), "UPDATE vault SET kek_salt = ?, wrapped_dk = ?", kekSalt, wrapped);
+        sql(file(), "UPDATE vault SET kek_salt = ?, wrapped_dk = ?", new byte[32], new byte[97]);
         // format 7: a column that no vault has refuses the file before anything is read (section 3)
         assertRefused(VaultCorruptedException.class);
-        try (SqliteVault vault = new SqliteVault(file(), kdf, RANDOM);
-             Secret next = Secret.fromPassphrase("the new master passphrase".toCharArray())) {
-            assertThrows(VaultCorruptedException.class, () -> vault.unlockVault(next), "never opened with old columns");
+        try (SqliteVault vault = new SqliteVault(file(), kdf, RANDOM); Secret master = master()) {
+            assertThrows(VaultCorruptedException.class, () -> vault.unlockVault(master), "never opened with old columns");
         }
     }
 }

@@ -29,12 +29,6 @@ public record EntryDetails(UUID id, String kind, String title, String username, 
     static EntryDetails of(StoredEntry stored) {
         EntryV2 v2 = stored.v2();
         Entry entry = stored.entry();
-        if (v2 == null) { // a vault of an older format, open read-only: its entries are logins
-            EntryDraft draft = entry.draft();
-            return new EntryDetails(entry.id(), EntryV2.LOGIN, draft.site(), draft.username(),
-                    draft.url().isEmpty() ? List.of() : List.of(draft.url()), draft.notes(), List.of(), List.of(), false,
-                    null, false, stored.hasPassword(), false, null, 0, entry.created(), entry.updated());
-        }
         return new EntryDetails(entry.id(), v2.kind(), entry.draft().site(), v2.username(),
                 v2.urls().stream().map(EntryV2.Url::url).toList(), v2.notes(),
                 v2.fields().stream().map(EntryField::of).toList(), v2.tags(), v2.favorite(), v2.expires(),

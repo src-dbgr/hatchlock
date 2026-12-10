@@ -150,8 +150,7 @@ class WebServerTest {
         assertEquals("lud", entry.get("policy").get("classes").asText());
         assertTrue(entry.get("token").asText().startsWith("spm1:"));
         assertFalse(created.body().contains("password\""), "an entry never contains a password");
-        assertFalse(entry.get("movedNotes").asBoolean());
-        assertEquals(404, postRaw("/api/entries/" + id + "/notes", "").statusCode(), "no notes moved by an update");
+        assertFalse(entry.has("movedNotes"), "no notes moved by an update of the format any more");
 
         HttpResponse<String> password = postRaw("/api/entries/" + id + "/password", "");
         assertEquals(200, password.statusCode());
@@ -417,25 +416,16 @@ class WebServerTest {
 
     private static final String FIELDS = "{\"site\":\"shop.example\",\"url\":\"https://shop.example\",\"username\":\"alice\",\"notes\":\"\"}";
 
-    @Test
-    void aFormat5VaultIsUpdatedOnTheUnlockAndTheAppIsToldOnce(@org.junit.jupiter.api.io.TempDir Path dir) throws Exception {
-        app.hatchlock.vault.NewerFormats.format5(dir.resolve("vault.db"), new app.hatchlock.FastTestKdf(), MASTER);
-        startRealVault(dir, null);
-        JsonNode locked = json(get("/api/state", true));
-        assertEquals("LOCKED", locked.get("state").asText());
-        assertEquals(5, locked.get("format").asInt());
-        assertTrue(locked.get("readOnly").isNull(), "the app may update it");
-        assertTrue(locked.get("slots").get("master").asBoolean());
-        assertEquals(204, unlock("/api/unlock", null, MASTER).statusCode());
-        JsonNode state = json(get("/api/state", true));
-        assertEquals(7, state.get("format").asInt());
-        assertEquals(5, state.get("formatUpdate").get("fromFormat").asInt());
-        assertTrue(state.get("formatUpdate").get("backup").asText().contains("vault-before-format-7-g7-"));
-        assertEquals(0, state.get("slots").get("passkeys").asInt());
-        assertFalse(state.get("slots").get("recovery").asBoolean());
-        assertEquals(2, json(get("/api/entries", true)).size());
-        postRaw("/api/lock", "");
-        assertTrue(json(get("/api/state", true)).get("formatUpdate").isNull(), "told once");
+    /** A vault of format 7 with the generated entry github.com and the stored entry shop.example. */
+    private static void realVault(Path file) {
+        try (app.hatchlock.vault.SqliteVault vault = app.hatchlock.vault.SqliteVault.open(file, new app.hatchlock.FastTestKdf(),
+                new SecureRandom(), true);
+             app.hatchlock.crypto.Secret master = app.hatchlock.crypto.Secret.fromPassphrase(MASTER.toCharArray())) {
+            TestVaults.create(vault, master);
+            vault.add(new app.hatchlock.vault.EntryDraft("github.com", "", "octo", ""),
+                    app.hatchlock.password.PasswordPolicy.DEFAULT);
+            vault.addStored(new app.hatchlock.vault.EntryDraft("shop.example", "", "", ""), "stored password".toCharArray());
+        }
     }
 
     @Test
@@ -443,7 +433,7 @@ class WebServerTest {
         org.junit.jupiter.api.Assumptions.assumeTrue(dir.getFileSystem().supportedFileAttributeViews().contains("posix"));
         Path folder = dir.resolve("stick"); // a folder that cannot be written: the vault opens read-only
         Path file = folder.resolve("vault.db");
-        app.hatchlock.vault.NewerFormats.format5(file, new app.hatchlock.FastTestKdf(), MASTER);
+        realVault(file);
         String before = app.hatchlock.vault.NewerFormats.sha256(file);
         java.nio.file.Files.setPosixFilePermissions(folder, java.nio.file.attribute.PosixFilePermissions.fromString("r-x------"));
         org.junit.jupiter.api.Assumptions.assumeFalse(java.nio.file.Files.isWritable(folder), "not running as root");
@@ -459,7 +449,7 @@ class WebServerTest {
         server.exportWorkFactor(10);
         JsonNode readOnly = json(get("/api/state", true)).get("readOnly");
         assertEquals("NOT_WRITABLE", readOnly.get("reason").asText(), "known before the unlock");
-        assertFalse(readOnly.get("mayUpdate").asBoolean());
+        assertFalse(readOnly.has("mayUpdate"));
         assertEquals(204, unlock("/api/unlock", null, MASTER).statusCode());
         JsonNode entries = json(get("/api/entries", true));
         assertEquals(2, entries.size());
@@ -478,54 +468,30 @@ class WebServerTest {
             assertEquals("VAULT_READ_ONLY", json(refused).get("reason").asText());
             assertTrue(json(refused).get("error").asText().contains("read-only"));
         }
-        HttpResponse<String> update = postRaw("/api/vault/update", frame(M, "", MASTER, folder.resolveSibling("elsewhere").toString()));
-        assertReason(update, 409, "VAULT_READ_ONLY");
         server.close();
         realVaults.close();
         assertEquals(before, app.hatchlock.vault.NewerFormats.sha256(file), "byte-identical");
     }
 
     @Test
-    void aFailedUpdateCanBeRetriedWithTheBackupInAnotherFolder(@org.junit.jupiter.api.io.TempDir Path dir) throws Exception {
-        app.hatchlock.vault.NewerFormats.format5(dir.resolve("vault.db"), new app.hatchlock.FastTestKdf(), MASTER);
-        Files.writeString(dir.resolve("backups"), "a file where the backup folder should be");
+    void theBackupsOfTheVaultAreListedAndMovedToTheTrash(@org.junit.jupiter.api.io.TempDir Path dir) throws Exception {
+        realVault(dir.resolve("vault.db"));
         startRealVault(dir, null);
         assertEquals(204, unlock("/api/unlock", null, MASTER).statusCode());
-        JsonNode readOnly = json(get("/api/state", true)).get("readOnly");
-        assertEquals("UPDATE_FAILED", readOnly.get("reason").asText());
-        assertTrue(readOnly.get("mayUpdate").asBoolean());
-        assertEquals(5, json(get("/api/state", true)).get("format").asInt());
-
-        assertEquals(400, postRaw("/api/vault/update", frame(M, "", MASTER, "relative/folder")).statusCode());
-        assertEquals(400, postRaw("/api/vault/update", frame(M, "", MASTER, " ")).statusCode());
-        assertReason(postRaw("/api/vault/update", frame(M, "", MASTER + "x", dir.resolve("elsewhere").toString())), 401,
-                "WRONG_MASTER");
-        assertEquals(400, postRaw("/api/vault/update", frame(M, "", MASTER, dir.toString())).statusCode(), "the vault's own folder");
-        HttpResponse<String> updated = postRaw("/api/vault/update", frame(M, "", MASTER, dir.resolve("elsewhere").toString()));
-        assertEquals(200, updated.statusCode(), updated.body());
-        JsonNode state = json(updated);
-        assertTrue(state.get("readOnly").isNull());
-        assertEquals(7, state.get("format").asInt());
-        assertTrue(state.get("formatUpdate").get("backup").asText().startsWith(dir.resolve("elsewhere").toString()));
-        assertEquals("RECOVERY_CODE_REQUIRED", state.get("state").asText(), "updated: the recovery code comes first");
-        assertReason(postJson("/api/entries", "{\"site\":\"x\",\"policy\":{\"length\":20,\"classes\":\"l\"}}"), 423,
-                "RECOVERY_CODE_REQUIRED");
-        createMandatoryRecoveryCode();
-        assertEquals(201, postJson("/api/entries", "{\"site\":\"x\",\"policy\":{\"length\":20,\"classes\":\"l\"}}").statusCode());
-
+        assertEquals(404, postRaw("/api/vault/update", frame(M, "", MASTER, dir.resolve("elsewhere").toString())).statusCode(),
+                "the retry of an update of the format is gone");
         // the copies that open with the master of their time, and moving them to the trash
-        Files.delete(dir.resolve("backups"));
         Path backup = Path.of(json(postJson("/api/vaults/backup", "{\"name\":\"vault\"}")).get("file").asText());
+        Path second = Path.of(json(postJson("/api/vaults/backup", "{\"name\":\"vault\"}")).get("file").asText());
         JsonNode copies = json(get("/api/vault/backups", true)).get("files");
         assertEquals(2, copies.size(), copies.toString());
-        String preUpdate = state.get("formatUpdate").get("backup").asText();
         assertTrue(copies.toString().contains(backup.getFileName().toString()));
         assertEquals(400, postJson("/api/vault/backups/trash", jsonFiles(dir.resolve("vault.db").toString())).statusCode(),
                 "only listed copies");
         assertEquals(400, postJson("/api/vault/backups/trash", "{\"files\":[]}").statusCode());
-        HttpResponse<String> trashed = postJson("/api/vault/backups/trash", jsonFiles(preUpdate));
+        HttpResponse<String> trashed = postJson("/api/vault/backups/trash", jsonFiles(second.toString()));
         assertEquals(200, trashed.statusCode(), trashed.body());
-        assertFalse(Files.exists(Path.of(preUpdate)));
+        assertFalse(Files.exists(second));
         assertTrue(Files.exists(Path.of(json(trashed).get("trashed").get(0).asText())));
         assertEquals(1, json(get("/api/vault/backups", true)).get("files").size());
         postRaw("/api/lock", "");
@@ -547,7 +513,7 @@ class WebServerTest {
         assertEquals(8, state.get("tooNew").get("format").asInt());
         assertTrue(state.get("tooNew").get("requiredVersion").isNull(), "a format this build does not know");
         assertTrue(state.get("tooNew").get("message").asText().contains("Nothing was changed."));
-        assertEquals(0, state.get("tooNew").get("backups").size());
+        assertFalse(state.get("tooNew").has("backups"));
 
         for (HttpResponse<String> refused : List.of(unlock("/api/unlock", null, MASTER), unlock("/api/vault", null, MASTER),
                 get("/api/entries", true), postJson("/api/entries", "{\"site\":\"x\",\"policy\":{\"length\":20,\"classes\":\"l\"}}"))) {
@@ -1035,16 +1001,6 @@ class WebServerTest {
         for (String secret : secrets) {
             assertFalse(response.body().contains(secret), "response contains \"" + secret + "\": " + response.body());
         }
-    }
-
-    /** The mandatory step as the app does it: a new code without re-entry, then its two groups; returns the code. */
-    private String createMandatoryRecoveryCode() throws Exception {
-        HttpResponse<String> offer = postRaw("/api/slots/recovery/new", new byte[0]);
-        assertEquals(200, offer.statusCode(), offer.body());
-        String[] groups = confirmGroups(offer);
-        HttpResponse<String> committed = postRaw("/api/slots/recovery", frame(groups[0], groups[1]));
-        assertEquals(204, committed.statusCode(), committed.body());
-        return offer.body();
     }
 
     /** The two groups an offered recovery code asks for (X-Recovery-Groups), read from the code in the body. */

@@ -23,7 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
 /**
- * Property tests of the slot invariant (concept 5.1; docs/vault-format-6.md, 4.6) against a model
+ * Property tests of the slot invariant (concept 5.1; docs/vault-format-7.md, 4.6) against a model
  * written from the concept's list of allowed sets, not from {@link SlotPolicy}: over random slot
  * sets, and over random sequences of slot operations on a real vault, where every change the
  * invariant refuses must leave the file as it was.
@@ -35,10 +35,9 @@ class SlotPolicyPropertyTest {
 
     /**
      * The concept's rule: {@code {M, R}}, {@code {M, R, P…}}, {@code {R, P…}}, each with any number of
-     * device slots (at most 16 passkeys and 16 devices, at most one master and one recovery slot);
-     * {@code {M}} (with devices) only while the recovery code is due.
+     * device slots (at most 16 passkeys and 16 devices, at most one master and one recovery slot).
      */
-    private static boolean allowed(Map<SlotKind, Integer> count, boolean due) {
+    private static boolean allowed(Map<SlotKind, Integer> count) {
         int m = count.get(SlotKind.MASTER);
         int r = count.get(SlotKind.RECOVERY);
         int p = count.get(SlotKind.PASSKEY);
@@ -47,7 +46,7 @@ class SlotPolicyPropertyTest {
             return false;
         }
         String set = (m == 1 ? "M" : "") + (r == 1 ? "R" : "") + (p > 0 ? "P" : "");
-        return List.of("MR", "MRP", "RP").contains(set) || (due && set.equals("M"));
+        return List.of("MR", "MRP", "RP").contains(set);
     }
 
     private static Map<SlotKind, Integer> counts(List<Slot> slots) {
@@ -91,14 +90,13 @@ class SlotPolicyPropertyTest {
                 }
             }
             java.util.Collections.shuffle(slots, random);
-            boolean due = random.nextBoolean();
-            boolean expected = allowed(counts(slots), due);
+            boolean expected = allowed(counts(slots));
             try {
-                SlotPolicy.check(slots, due);
-                assertTrue(expected, "accepted " + counts(slots) + ", due " + due);
+                SlotPolicy.check(slots);
+                assertTrue(expected, "accepted " + counts(slots));
                 accepted++;
             } catch (SlotPolicyException e) {
-                assertTrue(!expected, "refused " + counts(slots) + ", due " + due + ": " + e.getMessage());
+                assertTrue(!expected, "refused " + counts(slots) + ": " + e.getMessage());
             }
         }
         assertTrue(accepted > 1_000, "the sample covers allowed sets too: " + accepted);
@@ -113,27 +111,19 @@ class SlotPolicyPropertyTest {
     @Test
     void randomSequencesOfSlotOperationsNeverLeaveAForbiddenSet() throws Exception {
         for (long seed = 1; seed <= 6; seed++) {
-            runSequence(seed, seed % 2 == 0);
+            runSequence(seed);
         }
     }
 
-    private void runSequence(long seed, boolean updated) throws Exception {
+    private void runSequence(long seed) throws Exception {
         Random random = new Random(seed);
         Path file = dir.resolve("vault-" + seed + ".db");
         FastTestKdf kdf = new FastTestKdf();
-        if (updated) {
-            NewerFormats.format5(file, kdf, "a long master passphrase"); // {M}: the recovery code is due
-        }
         try (SqliteVault vault = SqliteVault.open(file, kdf, new SecureRandom(), true);
              Secret master = Secret.fromPassphrase("a long master passphrase".toCharArray())) {
-            if (updated) {
-                vault.unlockVault(master);
-            } else {
-                TestVaults.create(vault, master);
-            }
+            TestVaults.create(vault, master);
             for (int step = 0; step < 120; step++) {
                 List<Slot> current = vault.slotsForTest();
-                boolean due = vault.stateForTest().recoveryCodeRequiredSince().isPresent();
                 Operation operation = Operation.values()[random.nextInt(Operation.values().length)];
                 List<Slot> removed = new ArrayList<>();
                 List<Slot> added = new ArrayList<>();
@@ -162,24 +152,24 @@ class SlotPolicyPropertyTest {
                 List<Slot> next = new ArrayList<>(current);
                 next.removeAll(removed);
                 next.addAll(added);
-                boolean expected = allowed(counts(next), due);
+                boolean expected = allowed(counts(next));
                 long generation = vault.generationForTest();
                 try {
                     vault.changeSlotsForTest(removed, added);
                     if (!expected) {
-                        fail(operation + " made " + counts(next) + " (due " + due + ")");
+                        fail(operation + " made " + counts(next));
                     }
                     assertEquals(counts(next), counts(vault.slotsForTest()));
                 } catch (SlotPolicyException e) {
                     if (expected) {
-                        fail(operation + " refused " + counts(next) + " (due " + due + "): " + e.getMessage());
+                        fail(operation + " refused " + counts(next) + ": " + e.getMessage());
                     }
                     assertEquals(counts(current), counts(vault.slotsForTest()), "refused: nothing changed");
                     assertEquals(generation, vault.generationForTest(), "refused: nothing written");
                 }
                 Map<SlotKind, Integer> stored = storedCounts(file);
                 assertEquals(counts(vault.slotsForTest()), stored, "the file has exactly the slots in memory");
-                assertTrue(allowed(stored, due), "the file is always allowed: " + stored);
+                assertTrue(allowed(stored), "the file is always allowed: " + stored);
             }
         }
     }

@@ -45,14 +45,12 @@ export interface MockOptions {
   version?: string | null;
   /** "vault" was written by a newer version with this vault format (state TOO_NEW). */
   tooNewFormat?: number;
+  /** The first version that reads the TOO_NEW vault; unknown if not given. */
+  tooNewVersion?: string;
   /** File names of possible sync conflict copies in the vault folder (GET /api/vaults). */
   conflictCopies?: string[];
   /** "vault" is open read-only for this reason (GET /api/state "readOnly"; writes answer 409 VAULT_READ_ONLY). */
   readOnly?: ReadOnlyReason;
-  /** "vault" was just updated to format 6 by its unlock (GET /api/state "formatUpdate", until it is locked). */
-  formatUpdate?: { fromFormat: number; backup: string; movedNotes?: string[] };
-  /** "missing": "vault" has no recovery code yet ({M}, updated from format 5): the mandatory step is due. */
-  recoveryCode?: "missing";
 }
 
 /** The version the mock reports (a real release, so the release-notes link works in dev). */
@@ -95,9 +93,7 @@ export class MockServer {
       if (withKeyFile) this.dir.current.setSeedKeyFile(DEV_KEY_FILE, keyFileMode === "preloaded");
     }
     if (options.readOnly !== undefined) this.dir.current.makeReadOnly(options.readOnly);
-    if (options.formatUpdate !== undefined) this.dir.current.setFormatUpdate(options.formatUpdate);
-    if (options.recoveryCode === "missing") this.dir.current.makeRecoveryCodeMissing();
-    if (options.tooNewFormat !== undefined) this.dir.current.makeTooNew(options.tooNewFormat);
+    if (options.tooNewFormat !== undefined) this.dir.current.makeTooNew(options.tooNewFormat, options.tooNewVersion ?? null);
     this.dir.conflictCopies = options.conflictCopies ?? [];
     const work = this.dir.make();
     work.seed(SAMPLE_MASTER, false);
@@ -151,16 +147,10 @@ export class MockServer {
     if (REMOVED_ROUTES.has(route)) return error(404, "Not found");
     checkContentType(route, req.headers["content-type"], body.length);
 
-    // The restricted states (docs/API.md): RECOVERING allows only the end of the recover flow,
-    // RECOVERY_CODE_REQUIRED only the steps that create the code; both the state, a suggestion,
-    // the keep-alive, lock and quit.
-    if (!ALWAYS_ROUTES.has(route)) {
-      if (vault.state === "RECOVERING" && route !== "POST /api/recover/finish") {
-        return error(423, "The vault is being recovered: set a new master passphrase and confirm the new recovery code, or cancel.", "RECOVERING");
-      }
-      if (vault.recoveryCodeDue() && route !== "POST /api/slots/recovery/new" && route !== "POST /api/slots/recovery") {
-        return error(423, "Create the recovery code of this vault first; it opens once you have.", "RECOVERY_CODE_REQUIRED");
-      }
+    // The restricted state RECOVERING (docs/API.md) allows only the end of the recover flow, the
+    // state, a suggestion, the keep-alive, lock and quit.
+    if (!ALWAYS_ROUTES.has(route) && vault.state === "RECOVERING" && route !== "POST /api/recover/finish") {
+      return error(423, "The vault is being recovered: set a new master passphrase and confirm the new recovery code, or cancel.", "RECOVERING");
     }
 
     if (route === "GET /api/state") return json(200, dir.info());
@@ -191,15 +181,6 @@ export class MockServer {
       await this.delay(3000); // two Argon2id runs
       vault.setMaster(reEntry.keyFile, reEntry.master, newKeyFile, next);
       return empty();
-    }
-    if (route === "POST /api/vault/update") {
-      vault.requireUnlocked();
-      const fields = frameFields(body, RE_ENTRY_FIELDS + 1);
-      const reEntry = readReEntry(fields, 0);
-      const folder = utf8(fields[RE_ENTRY_FIELDS]!);
-      await this.delay(2500); // Argon2id, backup, update
-      vault.updateFormat(reEntry.keyFile, reEntry.master, folder, dir.currentName, dir.directory);
-      return json(200, dir.info());
     }
     if (route === "GET /api/vault/backups") return json(200, { files: vault.listOldCopies() });
     if (route === "POST /api/vault/backups/trash") {
@@ -358,7 +339,7 @@ export class MockServer {
     const format7 = await this.routeFormat7(method, path, body);
     if (format7 !== null) return format7;
 
-    const m = /^\/api\/entries\/([^/]+)(\/rotate|\/password|\/notes)?$/.exec(path);
+    const m = /^\/api\/entries\/([^/]+)(\/rotate|\/password)?$/.exec(path);
     if (m) {
       const id = decodeURIComponent(m[1]!);
       const sub = m[2] ?? "";
@@ -369,7 +350,6 @@ export class MockServer {
       }
       if (method === "POST" && sub === "/rotate") return json(200, roundEntry(vault.rotate(id, parseJson(body))));
       if (method === "PUT" && sub === "/password") return json(200, roundEntry(vault.changePassword(id, utf8(body))));
-      if (method === "POST" && sub === "/notes") return text(200, vault.movedNotes(id));
       if (method === "POST" && sub === "/password") {
         return text(200, vault.password(id, url.searchParams.get("history")));
       }
@@ -563,7 +543,7 @@ function offerResponse(offer: RecoveryOfferState): MockResponse {
   return res;
 }
 
-/** Allowed in the restricted states RECOVERING and RECOVERY_CODE_REQUIRED. */
+/** Allowed in the restricted state RECOVERING. */
 const ALWAYS_ROUTES = new Set(["GET /api/state", "POST /api/lock", "POST /api/quit", "POST /api/ping", "POST /api/passphrase"]);
 
 /**
@@ -633,7 +613,6 @@ const OCTET_ROUTES = new Set([
   "POST /api/recover/finish",
   "POST /api/unlock",
   "PUT /api/vault/master",
-  "POST /api/vault/update",
   "POST /api/entries/stored",
   "POST /api/entries/import-with-master",
   "POST /api/import/csv",

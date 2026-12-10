@@ -35,40 +35,13 @@ class MainTest {
     void vaultOptionOpensAnyExistingVaultFileByItsPath(@TempDir Path dir) throws Exception {
         Path timestamped = Files.createDirectories(dir.resolve("backups")).resolve("vault-20261206T101500Z.db");
         Files.writeString(timestamped, "");
-        Path preUpdate = Files.writeString(dir.resolve("backups").resolve("averylongvaultname-before-format-6-g12-0a1b2c3d-2.db"), "");
-        for (Path file : java.util.List.of(timestamped, preUpdate)) {
+        Path conflict = Files.writeString(dir.resolve("backups").resolve("vault (conflicted copy).db"), "");
+        for (Path file : java.util.List.of(timestamped, conflict)) {
             VaultDirectory.Location location = Main.vaultLocation(file.toString());
             assertEquals(file.toAbsolutePath().normalize(), location.file());
             assertEquals(file.toAbsolutePath().normalize(), location.explicitFile());
         }
         assertThrows(IllegalArgumentException.class, () -> Main.vaultLocation(dir.resolve("Missing Copy.db").toString()));
-    }
-
-    @Test
-    void defaultDirectoryFallsBackToTheFolderOfTheOriginalName(@TempDir Path home) throws Exception {
-        Path current = home.resolve(".hatchlock");
-        Path old = home.resolve(".seed-perm-pw-mgr");
-        assertEquals(current, Main.defaultDirectory(home), "neither exists: the new folder");
-
-        Files.writeString(old, "not a folder");
-        assertEquals(current, Main.defaultDirectory(home), "the old name is no folder");
-        Files.delete(old);
-
-        Files.createDirectory(old);
-        Files.writeString(old.resolve("vault.db"), "x");
-        assertEquals(old, Main.defaultDirectory(home), "only the old folder: used as it is");
-        assertTrue(Files.isRegularFile(old.resolve("vault.db")) && !Files.exists(current), "nothing moved or created");
-
-        Files.writeString(current, "not a folder");
-        assertEquals(old, Main.defaultDirectory(home), "the new name is no folder: the old folder");
-        Files.delete(current);
-
-        Files.createSymbolicLink(current, home.resolve("missing"));
-        assertEquals(old, Main.defaultDirectory(home), "the new name is a dangling link: the old folder");
-        Files.delete(current);
-
-        Files.createDirectory(current);
-        assertEquals(current, Main.defaultDirectory(home), "both: the new folder wins");
     }
 
     @Test

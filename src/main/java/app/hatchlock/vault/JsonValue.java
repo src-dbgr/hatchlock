@@ -157,7 +157,7 @@ sealed interface JsonValue {
         return 0;
     }
 
-    /** The canonical form (8.4) of this value: no white space, members in their order, F6 §8 escaping. */
+    /** The canonical form (8.4) of this value: no white space, members in their order, the escaping of 8.4. */
     default byte[] canonical() {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         write(this, out);
@@ -294,7 +294,7 @@ sealed interface JsonValue {
     }
 
     /**
-     * A string with the escaping of F6 §8: {@code "} and {@code \} as {@code \"} and {@code \\};
+     * A string with the escaping of 8.4: {@code "} and {@code \} as {@code \"} and {@code \\};
      * the five short escapes; other code points below U+0020 as <code>&#92;u00XX</code>; code points
      * outside the Basic Multilingual Plane as two <code>&#92;uXXXX</code> escapes; everything else,
      * {@code /} and U+007F included, as UTF-8. Hex digits are upper case.

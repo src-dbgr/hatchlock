@@ -210,32 +210,3 @@ describe("token import with the master passphrase", () => {
     expect(toasts()).toContain("Token imported.");
   });
 });
-
-describe("notes moved by the update to format 7", () => {
-  it("are fetched only when the user asks to see them", async () => {
-    const mock = installMock();
-    const user = userEvent.setup();
-    renderApp();
-    await waitForVault();
-    await user.click(await screen.findByRole("button", { name: "Show details for router admin" }));
-    const card = document.getElementById(screen.getByText("router admin", { selector: ".entry-site" }).closest("li")!.id)!;
-    expect(within(card).getByText(/Moved into a hidden field by the update to format 7/)).toBeTruthy();
-    expect(mock.calls.filter((c) => c.url.endsWith("/notes"))).toHaveLength(0);
-
-    await user.click(within(card).getByRole("button", { name: "Show notes of router admin" }));
-    expect(await within(card).findByText(/Factory reset: hold the button for 30 s\./)).toBeTruthy();
-    expect(mock.calls.filter((c) => c.method === "POST" && /^\/api\/entries\/.+\/notes$/.test(c.url))).toHaveLength(1);
-
-    await user.click(within(card).getByRole("button", { name: "Hide notes of router admin" }));
-    expect(within(card).queryByText(/Factory reset/)).toBeNull();
-  });
-
-  it("are not shown for an entry without them", async () => {
-    installMock();
-    const user = userEvent.setup();
-    renderApp();
-    await waitForVault();
-    await user.click(await screen.findByRole("button", { name: "Show details for github.com" }));
-    expect(screen.queryByRole("button", { name: /Show notes of/ })).toBeNull();
-  });
-});

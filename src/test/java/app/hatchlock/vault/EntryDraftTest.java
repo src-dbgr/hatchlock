@@ -41,27 +41,10 @@ class EntryDraftTest {
     }
 
     @Test
-    void theBudgetLeavesRoomForTheLargestRestOfARecord() {
-        byte[] salt = new byte[Token.SALT_LENGTH];
-        Token token = new Token(KdfParameters.DEFAULT, salt, new byte[Token.SEED_LENGTH], PasswordPolicy.DEFAULT);
-        List<Entry.Previous> history = java.util.Collections.nCopies(Entry.MAX_HISTORY, Entry.Previous.of(token));
-        Entry empty = new Entry(UUID.randomUUID(), new EntryDraft("x", "", "", ""), token, history,
-                Instant.parse("+99999-12-31T23:59:59.999999999Z"), Instant.parse("+99999-12-31T23:59:59.999999999Z"));
-        int rest = EntryCodec.encode(StoredEntry.generated(empty)).length - 1;
-        assertTrue(EntryDraft.MAX_ENCODED_LENGTH + rest <= RecordCipher.MAX_PLAINTEXT_LENGTH,
-                "budget " + EntryDraft.MAX_ENCODED_LENGTH + " + rest " + rest);
-    }
-
-    @Test
-    void anEntryOfAnEarlierVersionAboveTheBudgetCanStillBeRead() {
+    void aDraftAboveTheBudgetIsNotRefusedForItsSize() {
         String cjk = "漢";
         EntryDraft old = EntryDraft.stored("ab", cjk.repeat(EntryDraft.MAX_URL_LENGTH), "", cjk.repeat(EntryDraft.MAX_NOTES_LENGTH));
         assertTrue(EntryDraft.encodedLength(old.site(), old.url(), old.username(), old.notes()) > EntryDraft.MAX_ENCODED_LENGTH);
-        Instant now = Instant.now();
-        UUID id = UUID.randomUUID();
-        StoredEntry stored = new StoredEntry(new Entry(id, old, null, List.of(), now, now), UUID.randomUUID(), List.of());
-        byte[] json = EntryCodec.encode(stored);
-        assertEquals(old, EntryCodec.decode(id, json).entry().draft());
         // a draft is not refused for its size: the vault decides with the byte limit of format 7 (9.9)
         assertEquals(old, new EntryDraft(old.site(), old.url(), old.username(), old.notes()));
         assertThrows(IllegalArgumentException.class, () -> new EntryDraft("ab", "", "", "lone \uD800 surrogate"));

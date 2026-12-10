@@ -6,11 +6,10 @@ import { Brand } from "../components/Brand";
 import { ChevronIcon, ShieldIcon } from "../components/Icons";
 import { KeyFileExplainer, KeyFileSetup } from "../components/KeyFile";
 import { NewPassphraseFields, useNewPassphrase } from "../components/NewPassphraseFields";
-import { RecoveryCodeSteps } from "../components/RecoveryCode";
+import { DESTROY_THE_SHEET, RecoveryCodeSteps } from "../components/RecoveryCode";
 import { VaultSwitcher, type SwitcherHandle } from "../components/VaultSwitcher";
 import { useApp } from "../context";
 import { useApiKeepAlive } from "../lib/useKeepAlive";
-import { DESTROY_THE_SHEET } from "./RecoveryCodeRequired";
 import { keyFileBytesFromText } from "../lib/unlockFrame";
 
 export function CreateVault({ onCreated }: { onCreated: () => void }) {

@@ -102,7 +102,6 @@ public final class VaultsCli {
         terminal.info("Manage them with: hatch vaults rename <from> <to> | delete <name> | backup <name> [<folder>]"
                 + " | restore <file> [<name>]" + (defaultFolder ? "" : ", each with" + folderOption(example)));
         conflictCopies();
-        oldFolderNote().ifPresent(terminal::info);
     }
 
     /**
@@ -122,29 +121,6 @@ public final class VaultsCli {
         terminal.info("Changes made in such a copy are not in the vault. To look at one, take it in as a new vault:"
                 + " hatch vaults restore <file> <new name>" + folderOption(VaultDirectory.DEFAULT_NAME)
                 + ". Delete it yourself when you no longer need it.");
-    }
-
-    /** The vault folder of the original name (Seed Perm); see Main.defaultDirectory. */
-    public static final String OLD_FOLDER_NAME = ".seed-perm-pw-mgr";
-
-    /**
-     * Once {@code ~/.hatchlock} exists, the folder of the original name next to it is no longer
-     * used by default. Its vaults are not lost; this says where they are.
-     */
-    private java.util.Optional<String> oldFolderNote() {
-        Path path = directory.path();
-        if (!defaultFolder || path.getFileName() == null || path.getParent() == null
-                || !path.getFileName().toString().equals(".hatchlock")) {
-            return java.util.Optional.empty();
-        }
-        Path old = path.resolveSibling(OLD_FOLDER_NAME);
-        if (!Files.isDirectory(old)) {
-            return java.util.Optional.empty();
-        }
-        return java.util.Optional.of("Vaults from before the rename to Hatchlock may be in " + old
-                // a string, not old.resolve(...): '<' and '>' are not allowed in Windows paths
-                + ". Open one with --vault " + old + java.io.File.separator + "<name>.db"
-                + ", or quit the app and move its .db files into " + path + ".");
     }
 
     /**

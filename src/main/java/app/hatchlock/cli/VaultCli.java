@@ -99,7 +99,7 @@ import java.util.function.Supplier;
  *   hatch recovery-code [new]        whether the vault has a recovery code; a new one that replaces it
  *   hatch list [search]              list entries
  *   hatch get &lt;search&gt;               show a password (masked unless --show; --copy: clipboard)
- *   hatch notes &lt;search&gt;             show the notes of an entry (also those moved by the update to format 7)
+ *   hatch notes &lt;search&gt;             show the notes of an entry
  *   hatch fields &lt;search&gt;            show the fields of an entry (hidden values masked unless --show)
  *   hatch field add|set|rm ...       add, change or remove a field (hidden values asked without echo)
  *   hatch totp &lt;search&gt;              show the current one-time code (--copy: clipboard)
@@ -132,19 +132,11 @@ public final class VaultCli {
     /** The vault has a newer format than this version reads; nothing was changed (docs/cli.md, "Exit codes"). */
     public static final int TOO_NEW = 3;
     /**
-     * A writing command on a vault that is open read-only: an older format that only an interactive
-     * unlock updates ("must be updated first"), a copy under backups/ or .trash/, a read-only medium,
-     * a failed update; nothing was changed (docs/cli.md, "Exit codes").
+     * A writing command on a vault that is open read-only: a copy under backups/ or .trash/, a read-only
+     * medium, a slot only a newer version knows; nothing was changed (docs/cli.md, "Exit codes"). Exit code 5
+     * is no longer used (it was the missing recovery code of vaults from before 2.0).
      */
     public static final int READ_ONLY = 4;
-    /**
-     * The vault has no recovery code yet (concept 5.4): a run without a terminal after the grace period
-     * of {@link #GRACE_PERIOD}, or the user declined to create it in a terminal; nothing was changed
-     * (docs/cli.md, "Exit codes").
-     */
-    public static final int RECOVERY_CODE_REQUIRED = 5;
-    /** How long runs without a terminal keep working on a vault without recovery code (owner decision 7). */
-    public static final Duration GRACE_PERIOD = Duration.ofDays(14);
 
     /** An expiry date is shown as near this many days before its last day (as in the web app). */
     static final int EXPIRES_SOON_DAYS = 30;
@@ -186,9 +178,9 @@ public final class VaultCli {
     private boolean trashBackups;
     /** scrypt work factor of encrypted exports; lower only in tests */
     private int exportLogN = AgeFile.DEFAULT_LOG_N;
-    /** whether standard input and output are a terminal (concept 5.4, 15.3); see {@link #interactive(boolean)} */
+    /** whether standard input and output are a terminal; see {@link #interactive(boolean)} */
     private boolean interactive = true;
-    /** the wall clock of the grace period; injected in tests */
+    /** the wall clock (today's date for expiry dates); injected in tests */
     private Clock clock = Clock.systemUTC();
     /** the command being run */
     private String command = "";
@@ -196,25 +188,17 @@ public final class VaultCli {
     /**
      * Whether this run is interactive: standard input and output are a terminal
      * ({@link ConsoleTerminal#isInteractive()}). Without one, {@code hatch init} needs
-     * {@code --print-recovery-code}, a vault without recovery code works for the grace period only,
-     * and the commands that show a new recovery code refuse.
+     * {@code --print-recovery-code}, and the commands that show a new recovery code refuse.
      */
     public VaultCli interactive(boolean value) {
         this.interactive = value;
         return this;
     }
 
-    /** For tests: the clock of the grace period. */
+    /** For tests: the clock (today's date for expiry dates). */
     VaultCli clock(Clock value) {
         this.clock = value;
         return this;
-    }
-
-    /** The mandatory recovery code is missing and this run may not go on without it (exit code 5). */
-    private static final class RecoveryCodeRequiredException extends RuntimeException {
-        RecoveryCodeRequiredException(String message) {
-            super(message, null, false, false);
-        }
     }
 
     public VaultCli(Terminal terminal, VaultService vault, SecureRandom random) {
@@ -331,9 +315,6 @@ public final class VaultCli {
         } catch (VaultReadOnlyException e) {
             terminal.error(readOnlyMessage(e.readOnly()));
             return READ_ONLY;
-        } catch (RecoveryCodeRequiredException e) {
-            terminal.error(e.getMessage());
-            return RECOVERY_CODE_REQUIRED;
         } catch (UsageException e) {
             terminal.error(e.getMessage());
             return USAGE;
@@ -375,15 +356,7 @@ public final class VaultCli {
 
     /** What a refused writing command prints: why, and how to lift it. */
     private String readOnlyMessage(ReadOnly readOnly) {
-        return switch (readOnly.reason()) {
-            case NOT_INTERACTIVE -> "This vault must be updated first; run any hatch command in a terminal, or open it in"
-                    + " the app. It has an older format, which only an interactive run updates (to format "
-                    + app.hatchlock.vault.VaultFormat.CURRENT + "); until then it is read-only and nothing was changed."
-                    + noConsoleHint();
-            case UPDATE_FAILED -> "The vault is read-only, nothing was changed. " + readOnly.message()
-                    + " To save the copy elsewhere: add --backup-to <folder>, or open the vault in the app.";
-            default -> "The vault is read-only, nothing was changed. " + readOnly.message();
-        };
+        return "The vault is read-only, nothing was changed. " + readOnly.message();
     }
 
     /**
@@ -599,11 +572,6 @@ public final class VaultCli {
         switch (action) {
             case "" -> {
                 unlock();
-                Optional<java.time.Instant> due = vault.recoveryCodeDue();
-                if (due.isPresent()) {
-                    terminal.info(vaultLabel() + " has no recovery code yet. Create it with: hatch recovery-code new" + hint.option());
-                    return;
-                }
                 vault.recoveryCode().ifPresentOrElse(code -> terminal.info(vaultLabel() + " has recovery code " + code.sequence()
                         + (code.created() == null ? "" : ", created " + DATE.format(code.created())) + "."
                         + " A new one replaces it: hatch recovery-code new" + hint.option()),
@@ -617,18 +585,12 @@ public final class VaultCli {
                 requireInteractive("hatch recovery-code new");
                 try (Secret master = unlockWithMaster("Master passphrase:");
                      KeyFile keyFile = vault.requiresKeyFile() ? KeyFile.read(keyFilePath) : null) {
-                    boolean due = vault.recoveryCodeDue().isPresent();
-                    if (!due) {
-                        terminal.info("The new recovery code replaces the current one once you have confirmed it.");
-                    }
-                    try (RecoveryCodeOffer offer = due ? offerMandatory()
-                            : vault.offerRecoveryCode(new ReEntry.Master(master, keyFile))) {
+                    terminal.info("The new recovery code replaces the current one once you have confirmed it.");
+                    try (RecoveryCodeOffer offer = vault.offerRecoveryCode(new ReEntry.Master(master, keyFile))) {
                         commitNewCode(offer);
                     }
-                    if (!due) {
-                        terminal.warning("Backups and copies of the vault file made before still open with the old recovery code.");
-                        offerToTrashOldCopies();
-                    }
+                    terminal.warning("Backups and copies of the vault file made before still open with the old recovery code.");
+                    offerToTrashOldCopies();
                 }
             }
             default -> throw new IllegalArgumentException("Usage: hatch recovery-code [new]");
@@ -646,68 +608,10 @@ public final class VaultCli {
                 + " it: keep the sheet; a code of an earlier number no longer opens this vault file.");
     }
 
-    /**
-     * The mandatory recovery code: without a re-entry right after the unlock; if the unlock was a
-     * while ago (the vault asks for it), with the master typed again.
-     */
-    private RecoveryCodeOffer offerMandatory() throws WrongMasterException, WrongKeyFileException {
-        try {
-            return vault.offerRecoveryCode(null);
-        } catch (ReEntryRequiredException e) {
-            terminal.info(e.getMessage());
-            try (Secret master = Prompts.master(terminal);
-                 KeyFile keyFile = vault.requiresKeyFile() ? KeyFile.read(keyFilePath) : null) {
-                return vault.offerRecoveryCode(new ReEntry.Master(master, keyFile));
-            }
-        }
-    }
-
     private void requireInteractive(String what) {
         if (!interactive) {
             throw new IllegalArgumentException(what + " shows a new recovery code and asks you to confirm it, so it needs a"
                     + " terminal. Nothing was changed." + noConsoleHint());
-        }
-    }
-
-    /**
-     * The mandatory recovery code (concept 5.4) after an unlock of a vault without one: in a terminal it
-     * is offered at once, and the command stops if the user declines; without a terminal the command
-     * goes on for {@link #GRACE_PERIOD} after the date the code became due, with a note, and fails with
-     * {@link #RECOVERY_CODE_REQUIRED} afterwards. A read-only vault is never stopped (it is not due).
-     */
-    private void requireRecoveryCode() throws WrongMasterException, WrongKeyFileException {
-        Optional<java.time.Instant> due = vault.recoveryCodeDue();
-        if (due.isEmpty() || command.equals("recovery-code")) {
-            return;
-        }
-        String create = "hatch recovery-code new" + hint.option();
-        if (!interactive) {
-            java.time.Instant end = due.get().plus(GRACE_PERIOD);
-            if (clock.instant().isBefore(end)) {
-                terminal.note("This vault has no recovery code yet; run " + create + " in a terminal. Scripted use stops on "
-                        + DATE.format(end) + ".");
-                return;
-            }
-            throw new RecoveryCodeRequiredException("This vault has no recovery code yet; run " + create + " in a terminal."
-                    + " Scripted use stopped on " + DATE.format(end) + ". Nothing was changed.");
-        }
-        terminal.warning("This vault has no recovery code yet. Every vault needs one; it takes about two minutes, and you"
-                + " need only paper and a pen.");
-        RECOVERY_CODE_EXPLANATION.forEach(terminal::info);
-        String answer;
-        try {
-            answer = terminal.readLine("Create it now? It takes about two minutes. [Y/n]:");
-        } catch (Terminal.EndOfInputException e) {
-            answer = "n";
-        }
-        if (answer.equalsIgnoreCase("n") || answer.equalsIgnoreCase("no")) {
-            throw new RecoveryCodeRequiredException("Nothing was done: this vault opens once it has a recovery code."
-                    + " Create it with: " + create);
-        }
-        try (RecoveryCodeOffer offer = offerMandatory()) {
-            commitNewCode(offer);
-        } catch (RecoveryCodeNotSavedException e) {
-            terminal.error(e.getMessage()); // the vault is read-only now; reading commands go on
         }
     }
 
@@ -760,7 +664,7 @@ public final class VaultCli {
         }
     }
 
-    /** The details of an entry, empty if the vault has none (an older format opened without an update). */
+    /** The details of an entry, empty if the vault has none (a vault without kinds). */
     private Optional<EntryDetails> detailsOf(Entry entry) {
         try {
             return Optional.of(vault.details(entry.id()));
@@ -1077,10 +981,6 @@ public final class VaultCli {
                     + entry.history().size() + ".");
         }
         terminal.info(siteAndUser(entry.draft().site(), entry.draft().username()));
-        if (vault.hasMovedNotes(entry.id())) {
-            terminal.note("This entry has notes that the update to format 7 moved into a hidden field. Show them with:"
-                    + " hatch notes " + Printable.of(entry.draft().site()));
-        }
         String label = previous == 0 ? "Password" : "Previous password " + previous;
         ClipboardCopy copied = null;
         try (Password password = withReprompt(() -> previous == 0 ? vault.password(entry.id())
@@ -1104,30 +1004,18 @@ public final class VaultCli {
         }
     }
 
-    /**
-     * The notes of an entry, and the notes the update to format 7 moved into a hidden field (a secret
-     * record, read only here, on request).
-     */
+    /** The notes of an entry. */
     private void notes(Arguments args) throws WrongMasterException, WrongKeyFileException {
         String search = requireSearch(args);
         unlock();
         Entry entry = select(search);
         terminal.info(siteAndUser(entry.draft().site(), entry.draft().username()));
-        Optional<Password> moved = withReprompt(() -> vault.movedNotes(entry.id()));
-        if (entry.draft().notes().isEmpty() && moved.isEmpty()) {
+        if (entry.draft().notes().isEmpty()) {
             terminal.info("This entry has no notes.");
             return;
         }
-        if (!entry.draft().notes().isEmpty()) {
-            terminal.info("Notes:");
-            terminal.info(Printable.keepingLineBreaks(entry.draft().notes()));
-        }
-        if (moved.isPresent()) {
-            try (Password text = moved.get()) {
-                terminal.info("Notes moved by the update to format 7 (read-only here):");
-                terminal.info(Printable.keepingLineBreaks(new String(text.characters())));
-            }
-        }
+        terminal.info("Notes:");
+        terminal.info(Printable.keepingLineBreaks(entry.draft().notes()));
     }
 
     // ---- kinds and fields (vault format 7) ----
@@ -2150,37 +2038,18 @@ public final class VaultCli {
         }
     }
 
-    /**
-     * Tells what the unlock did to the format: the update and where its backup is, or why it could
-     * not be done; asks for the mandatory recovery code ({@link #requireRecoveryCode}); a writing command
-     * stops here if the vault stayed read-only.
-     */
-    private void afterUnlock() throws WrongMasterException, WrongKeyFileException {
-        vault.formatUpdate().ifPresent(update -> {
-            terminal.warning("Vault updated to format " + app.hatchlock.vault.VaultFormat.CURRENT + "; backup: "
-                    + Printable.of(update.backup().toString()));
-            terminal.warning("If you use this vault on another computer, update Hatchlock there too: older versions"
-                    + " cannot open the updated vault.");
-            if (!update.movedNotes().isEmpty()) {
-                terminal.warning("The notes of these entries were too long to leave room for later changes and were moved"
-                        + " into a hidden field \"Notes\": " + update.movedNotes().stream().map(Printable::of)
-                        .collect(java.util.stream.Collectors.joining(", ")) + ". Show them with: hatch notes <site>");
-            }
-        });
-        requireRecoveryCode();
+    /** A writing command stops here if the vault is read-only; a reading one notes why. */
+    private void afterUnlock() {
         Optional<ReadOnly> readOnly = vault.readOnly();
         if (readOnly.isPresent() && writing) {
             throw new VaultReadOnlyException(readOnly.get()); // before anything else is asked (a new master, a password)
         }
-        readOnly.ifPresent(reason -> terminal.note(reason.reason() == ReadOnly.Reason.NOT_INTERACTIVE
-                ? "Note: this vault is read-only until it is updated (run hatch in a terminal, or open it in the app)."
-                + noConsoleHint()
-                : "Note: " + reason.message()));
+        readOnly.ifPresent(reason -> terminal.note("Note: " + reason.message()));
     }
 
     /**
-     * After a change of the master or the key file: the copies of the vault made before (backups,
-     * copies saved before an update of the format) still open with the old master and key file,
+     * After a change of the master or the key file: the copies of the vault made before (backups)
+     * still open with the old master and key file,
      * and give the same data key. Lists them and moves them to the trash folder if the user wants
      * ({@code --trash-backups}, or a yes). A leak is only closed by a re-key, which a copy of the
      * old data key survives.
@@ -2190,11 +2059,6 @@ public final class VaultCli {
             return;
         }
         java.util.Set<Path> copies = new java.util.TreeSet<>(hint.directory().backupsOf(hint.name()));
-        for (Path recorded : vault.recordedBackups()) {
-            if (Files.isRegularFile(recorded, LinkOption.NOFOLLOW_LINKS)) {
-                copies.add(recorded.toAbsolutePath().normalize());
-            }
-        }
         if (copies.isEmpty()) {
             return;
         }
@@ -2294,7 +2158,7 @@ public final class VaultCli {
         }
     }
 
-    /** The kind of an entry of format 7 ({@code login} for older formats). */
+    /** The kind of an entry ({@code login} for a vault without kinds). */
     private String kindOf(Entry entry) {
         if (entry.token() != null) {
             return EntryContent.LOGIN; // only logins have generated passwords

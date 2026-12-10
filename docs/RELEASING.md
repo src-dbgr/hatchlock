@@ -65,11 +65,6 @@ the job that attests, `contents` to the job that uploads the files and publishes
    maintainers right away; installers, jar, `SHA256SUMS.txt` and attestations appear on
    it as the packaging, attest and upload jobs finish, and the last step publishes it
    (about 15 to 20 minutes in all).
-6. **Add the release's fixtures** in a `test:` pull request:
-   `src/test/resources/fixtures/released/make-released-fixtures.sh <work folder> X.Y.Z`
-   (see the README there), and add the version to `ReleasedFixturesTest.RELEASES`.
-   The build fails at the next release otherwise (`ReleasedFixturesTest` checks that the
-   newest release before the current version has its fixtures).
 
 Between releases `pom.xml` keeps the version of the last release; there are no
 `-SNAPSHOT` versions any more. The workflow checks that the tag is exactly `v` + the pom

@@ -9,9 +9,9 @@ import java.util.Arrays;
 import java.util.Optional;
 
 /**
- * The public parameters of a key slot (the {@code params} column of format 6) in their
+ * The public parameters of a key slot (the {@code params} column) in their
  * canonical binary encoding: a version byte first, then fixed-length fields, big-endian, a
- * length prefix only where the field has a variable length (docs/vault-format-6.md, 4.2):
+ * length prefix only where the field has a variable length (docs/vault-format-7.md, 4.2):
  * <pre>
  *   master    1 || kek salt (32) || m (4) || t (1) || p (1) || key file (1: 0 none, 1 yes) || key file id (8, if yes)
  *   passkey   1 || credential id length n (2) || credential id (n, 1..1023) || prf salt (32)
@@ -29,7 +29,7 @@ import java.util.Optional;
  */
 public sealed interface SlotParams {
 
-    /** The only parameter version of format 6. */
+    /** The only parameter version of format 7. */
     int VERSION = 1;
     /** Length of a key file id in a master slot. */
     int KEY_FILE_ID_LENGTH = 8;

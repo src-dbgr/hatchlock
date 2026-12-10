@@ -20,7 +20,7 @@ hatch health                                # weak, shared and year-old password
 hatch health --breached pwnedpasswords.txt  # ... and passwords known from leaks (see the user guide)
 hatch get github                            # show the password (masked; --show for plain text)
 hatch get github --copy                     # copy it; the clipboard is cleared after 20 s
-hatch notes github                          # the notes, also long ones kept in a hidden field
+hatch notes github                          # the notes of an entry
 hatch new --kind card Visa                  # an entry without password: note, card, identity or other
 hatch field add Visa --label Number --kind hidden --role card.number   # asks for the value, not echoed
 hatch fields Visa                           # its fields; hidden values closed as ••••, codes not computed
@@ -95,8 +95,8 @@ Exit codes of `hatch`: `0` done, `1` failed (the message says why), `2`
 wrong usage (an unknown command or option, or the wrong number of arguments
 for `hatch vaults`), `3` the vault was written by a newer Hatchlock
 (nothing was changed), `4` a writing command on a vault that is open read-only: a copy in
-`backups/` or `.trash/`, or a read-only medium (nothing was changed), `5` the vault has no
-recovery code yet (nothing was changed; run `hatch recovery-code new` in a terminal).
+`backups/` or `.trash/`, a read-only medium, or a way in that only a newer version knows
+(nothing was changed). A file that is no vault of this format is not opened (exit code `1`).
 
 ## One instance per vault
 

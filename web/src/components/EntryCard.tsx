@@ -150,29 +150,6 @@ export function EntryCard({ entry, expanded, onToggle, onAction, onToggleFavorit
 
   const shown = (key: PasswordKey) => (revealed?.key === `${version}#${key}` ? revealed.value : null);
 
-  // Notes moved by the update to format 7: a secret record, fetched on request, and dropped like any
-  // revealed value: when the tab is hidden, after REVEAL_TEXT_MS (a minute: long text), when the card
-  // closes and on unmount (lock).
-  const notes = useReveal();
-  const hideNotes = notes.hide;
-  const movedNotes = notes.revealed?.value ?? null;
-  const [notesPending, setNotesPending] = useState(false);
-  useEffect(() => {
-    if (!expanded) hideNotes();
-  }, [expanded, hideNotes]);
-  const toggleMovedNotes = async () => {
-    if (notesPending) return;
-    if (movedNotes !== null) return hideNotes();
-    setNotesPending(true);
-    try {
-      notes.show("moved", await confirm(() => api.movedNotes(entry.id)), REVEAL_TEXT_MS);
-    } catch (err) {
-      handleError(err);
-    } finally {
-      setNotesPending(false);
-    }
-  };
-
   return (
     <li id={`entry-${entry.id}`} className={`entry${expanded ? " is-expanded" : ""}`}>
       <div className="entry-row">
@@ -374,31 +351,6 @@ export function EntryCard({ entry, expanded, onToggle, onAction, onToggleFavorit
                   <dt>Notes</dt>
                   <dd>
                     <span className="detail-value notes">{entry.notes}</span>
-                  </dd>
-                </div>
-              ) : null}
-              {entry.movedNotes ? (
-                <div className="detail">
-                  <dt>{entry.notes ? "Earlier notes" : "Notes"}</dt>
-                  <dd>
-                    {movedNotes === null ? (
-                      <span className="detail-value muted">
-                        Moved into a hidden field by the update to format 7. They are not shown in the list or searched.
-                      </span>
-                    ) : (
-                      <span className="detail-value notes">{movedNotes}</span>
-                    )}
-                    <div className="detail-actions">
-                      <button
-                        type="button"
-                        className="button button-sm"
-                        onClick={() => void toggleMovedNotes()}
-                        aria-disabled={notesPending || undefined}
-                        aria-label={movedNotes === null ? `Show notes of ${entry.site}` : `Hide notes of ${entry.site}`}
-                      >
-                        {movedNotes === null ? <EyeIcon /> : <EyeOffIcon />} {movedNotes === null ? "Show" : "Hide"}
-                      </button>
-                    </div>
                   </dd>
                 </div>
               ) : null}

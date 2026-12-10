@@ -33,7 +33,7 @@ import java.util.regex.Pattern;
  *     attachments: [{id}], tags, favorite, expires, reprompt, trashed, rev, created, updated, ext, crit }
  * </pre>
  * Every top-level key is present, in this order in the canonical form (8.4); readers accept any
- * order. The format 6 codec ({@link EntryCodec}) is not affected.
+ * order.
  */
 final class EntryV2Codec {
 
@@ -990,8 +990,7 @@ final class EntryV2Codec {
      *       the message names the largest part;</li>
      *   <li>the record limit, on every write.</li>
      * </ul>
-     * Not for the update from format 6, which neither applies the byte limit nor creates entries
-     * with {@code rev} as a new write (section 20). Read-only entries (section 12, rule 3) are
+     * Read-only entries (section 12, rule 3) are
      * the caller's to refuse.
      *
      * @param before the entry as stored, null for a new entry

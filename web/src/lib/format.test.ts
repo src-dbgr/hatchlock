@@ -46,7 +46,6 @@ describe("filterEntries", () => {
     historyCount: 0,
     created: "",
     updated: "",
-    movedNotes: false,
     entryKind: "login",
     details: null,
   });

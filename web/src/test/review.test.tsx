@@ -68,32 +68,31 @@ describe("changing the kind of a hidden field (F1)", () => {
   });
 });
 
-describe("moved notes (F2)", () => {
+describe("secret notes (F3)", () => {
   it("hide again after a minute and when the tab is hidden", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
-      installMock();
+      const mock = installMock();
+      mock.server.dir.current.createKind({ kind: "note", title: "Diary", fields: [{ kind: "hidden", label: "Note", role: "note.body", value: null }] }, ["Dear diary"]);
       const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
-      const { card } = await openEntry("router admin", user);
-      await user.click(within(card).getByRole("button", { name: "Show notes of router admin" }));
-      expect(await within(card).findByText(/Factory reset/)).toBeTruthy();
+      const { card } = await openEntry("Diary", user);
+      await user.click(within(card).getByRole("button", { name: "Show Note of Diary" }));
+      expect(await within(card).findByText(/Dear diary/)).toBeTruthy();
       act(() => vi.advanceTimersByTime(REVEAL_TEXT_MS - 1000));
-      expect(within(card).getByText(/Factory reset/)).toBeTruthy(); // long text: a minute, not 10 s
+      expect(within(card).getByText(/Dear diary/)).toBeTruthy(); // long text: a minute, not 10 s
       act(() => vi.advanceTimersByTime(1000));
-      expect(within(card).queryByText(/Factory reset/)).toBeNull();
+      expect(within(card).queryByText(/Dear diary/)).toBeNull();
 
-      await user.click(within(card).getByRole("button", { name: "Show notes of router admin" }));
-      expect(await within(card).findByText(/Factory reset/)).toBeTruthy();
+      await user.click(within(card).getByRole("button", { name: "Show Note of Diary" }));
+      expect(await within(card).findByText(/Dear diary/)).toBeTruthy();
       act(() => setVisibility("hidden"));
-      expect(within(card).queryByText(/Factory reset/)).toBeNull();
+      expect(within(card).queryByText(/Dear diary/)).toBeNull();
     } finally {
       setVisibility("visible");
       vi.useRealTimers();
     }
   });
-});
 
-describe("secret notes (F3)", () => {
   it("are created with their text in a note.body field, kept with line breaks and shown on request", async () => {
     const mock = installMock();
     const user = userEvent.setup();

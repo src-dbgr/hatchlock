@@ -1,10 +1,8 @@
 /**
- * RECOVERY_CODE_REQUIRED: unlocked, but the vault has no recovery code yet (updated from format 5):
- * it opens once the code is created; every other endpoint answers 423 RECOVERY_CODE_REQUIRED.
  * RECOVERING: the recovery code opened the restricted recover flow ("Forgot your master
  * passphrase?"); every endpoint but POST /api/recover/finish answers 423 RECOVERING.
  */
-export type VaultState = "UNINITIALIZED" | "LOCKED" | "UNLOCKED" | "TOO_NEW" | "RECOVERY_CODE_REQUIRED" | "RECOVERING";
+export type VaultState = "UNINITIALIZED" | "LOCKED" | "UNLOCKED" | "TOO_NEW" | "RECOVERING";
 
 /** A vault written by a newer Hatchlock (state TOO_NEW): nothing in it can be read or changed here. */
 export interface TooNewInfo {
@@ -14,8 +12,6 @@ export interface TooNewInfo {
   requiredVersion: string | null;
   /** What to tell the user (also printed by hatch). */
   message: string;
-  /** Copies a newer version saved before it updated the vault; they open with this version. */
-  backups: string[];
 }
 
 export interface KdfParams {
@@ -32,13 +28,7 @@ export interface KeyFileState {
 }
 
 /** Why a vault is open read-only (GET /api/state "readOnly"). */
-export type ReadOnlyReason =
-  | "NOT_INTERACTIVE"
-  | "BACKUP_COPY"
-  | "NOT_WRITABLE"
-  | "UPDATE_FAILED"
-  | "NEWER_SLOT"
-  | "RECOVERY_CODE_NOT_SAVED";
+export type ReadOnlyReason = "BACKUP_COPY" | "NOT_WRITABLE" | "NEWER_SLOT";
 
 /**
  * A read-only vault: it can be read, its passwords shown, copied and exported, but every writing
@@ -48,8 +38,6 @@ export interface ReadOnlyInfo {
   reason: ReadOnlyReason;
   /** What to tell the user, with the exact cause. */
   message: string;
-  /** Only for UPDATE_FAILED: the update can be retried with the backup in another folder (POST /api/vault/update). */
-  mayUpdate: boolean;
 }
 
 /** Which ways in the vault has (before the unlock as read from the file). */
@@ -60,15 +48,6 @@ export interface SlotSummary {
   recovery: boolean;
   devices: number;
   unknown: number;
-}
-
-/** The unlock that updated the vault to the current format, told until the vault is locked. */
-export interface FormatUpdate {
-  fromFormat: number;
-  /** Path of the copy of the previous version. */
-  backup: string;
-  /** Titles of the entries whose notes the update to format 7 moved into a hidden field "Notes". */
-  movedNotes?: string[];
 }
 
 export interface StateInfo {
@@ -83,14 +62,12 @@ export interface StateInfo {
   version: string | null;
   /** Set only in the state TOO_NEW. */
   tooNew: TooNewInfo | null;
-  /** The vault's format (2..6); 0 before it exists or when TOO_NEW. */
+  /** The vault's format; 0 before it exists or when TOO_NEW. */
   format: number;
   /** Null, or why nothing can be written to the vault. */
   readOnly: ReadOnlyInfo | null;
   slots: SlotSummary;
-  /** Set after the unlock that updated the vault to the current format, until it is locked. */
-  formatUpdate: FormatUpdate | null;
-  /** While unlocked (or RECOVERY_CODE_REQUIRED): the vault's recovery code, never the code itself; null otherwise. */
+  /** While unlocked: the vault's recovery code, never the code itself; null otherwise. */
   recoveryCode: RecoveryCodeInfo | null;
 }
 
@@ -100,8 +77,6 @@ export interface RecoveryCodeInfo {
   sequence: number | null;
   /** When it was created (ISO-8601); null if unknown or none. */
   created: string | null;
-  /** Since when the mandatory code is due (ISO-8601); null if the vault has one. */
-  requiredSince: string | null;
 }
 
 /**
@@ -172,8 +147,6 @@ export interface Entry {
   historyCount: number;
   created: string;
   updated: string;
-  /** The update to format 7 moved the notes into a hidden field: read them with api.movedNotes when the entry is opened. */
-  movedNotes: boolean;
   /** login, note, card, identity, other (or a kind of a later version). */
   entryKind: string;
   /** Kind, websites, fields, tags and flags; null for a vault without kinds (its entries are logins). */

@@ -320,8 +320,7 @@ public final class WebServer implements AutoCloseable {
     }
 
     /**
-     * Whether the vault holds keys or a recovery code that a lock must wipe: unlocked (also while
-     * the mandatory recovery code is due), in the recover flow ({@code RECOVERING}), or before it
+     * Whether the vault holds keys or a recovery code that a lock must wipe: unlocked, in the recover flow ({@code RECOVERING}), or before it
      * exists with a recovery code offered for its creation. Only {@code LOCKED} and {@code TOO_NEW}
      * hold nothing.
      */

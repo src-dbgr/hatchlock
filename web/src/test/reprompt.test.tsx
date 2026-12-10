@@ -110,18 +110,16 @@ describe("re-prompt", () => {
     expect(mock.server.dir.current.getDetails(id).reprompt).toBe(false);
   });
 
-  it("guards the password of a login and its moved notes", async () => {
+  it("guards the password of a login", async () => {
     const mock = installMock();
     const vault = mock.server.dir.current;
     const id = vault.idOf("router admin");
     vault.editContent(id, { ...vault.getDetails(id), reprompt: true });
     const { user, card } = await openEntry("router admin");
-    await user.click(within(card).getByRole("button", { name: "Show notes of router admin" }));
+    await user.click(within(card).getAllByRole("button", { name: "Show" })[0]!);
     const ask = await screen.findByRole("dialog", { name: "Master passphrase needed" });
     await user.type(within(ask).getByLabelText("Master passphrase"), SAMPLE_MASTER);
     await user.click(within(ask).getByRole("button", { name: "Confirm" }));
-    expect(await within(card).findByText(/Factory reset/)).toBeTruthy();
-    await user.click(within(card).getAllByRole("button", { name: "Show" })[0]!);
     await waitFor(() => expect(card.querySelector("code.password")).not.toBeNull());
     expect(mock.callsTo("POST", "/api/reprompt")).toHaveLength(1);
   });

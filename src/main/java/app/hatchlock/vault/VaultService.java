@@ -14,11 +14,10 @@ import java.util.UUID;
 
 /**
  * The password vault: encrypted entries (site, username, notes, password) in a local
- * database, unlocked with the master passphrase (the master slot of vault format 6).
+ * database, unlocked with the master passphrase (the master slot of vault format 7).
  * <p>
- * A vault can be open <b>read-only</b> ({@link #readOnly()}): an older format that this unlock
- * may not or could not update, a copy under {@code backups/} or {@code .trash/}, a read-only
- * medium, or a slot only a newer version understands. Then every writing operation throws
+ * A vault can be open <b>read-only</b> ({@link #readOnly()}): a copy under {@code backups/} or
+ * {@code .trash/}, a read-only medium, or a slot only a newer version understands. Then every writing operation throws
  * {@link VaultReadOnlyException}, and nothing is written to the file.
  * <p>
  * Life cycle: {@code UNINITIALIZED --create--> UNLOCKED <--unlock/lock--> LOCKED}, and
@@ -62,7 +61,7 @@ public interface VaultService {
         return 0;
     }
 
-    /** The format of the file ({@code PRAGMA user_version}, 2 to 6), 0 before it is created or if it is too new. */
+    /** The format of the file ({@code PRAGMA user_version}, 7), 0 before it is created or if it is too new. */
     default int format() {
         return VaultFormat.CURRENT;
     }
@@ -70,22 +69,9 @@ public interface VaultService {
     /**
      * Why the vault is read-only, or empty if it can be written. Reasons that depend only on the
      * file (where it lies, its format, its slots) are known before the unlock, so that a client
-     * can refuse a writing action before it asks for anything; a failed update is known after it.
+     * can refuse a writing action before it asks for anything.
      */
     default Optional<ReadOnly> readOnly() {
-        return Optional.empty();
-    }
-
-    /**
-     * The copies saved before an update of the format that the vault's state record lists (with
-     * their path, also in a folder the user chose); empty while locked or for older formats.
-     */
-    default List<Path> recordedBackups() {
-        return List.of();
-    }
-
-    /** The update of the format that the last unlock did, until the vault is locked; empty if none. */
-    default Optional<FormatUpdate> formatUpdate() {
         return Optional.empty();
     }
 
@@ -125,15 +111,13 @@ public interface VaultService {
      * the commit:
      * <ul>
      *   <li>before the vault exists, for {@link #create} (no re-entry);</li>
-     *   <li>unlocked, for {@link #commitRecoveryCode}: the mandatory recovery code of a vault that
-     *       has none ({@link #recoveryCodeDue()}; no re-entry, it follows the unlock), or a new code
-     *       that replaces the current one (needs a re-entry: someone at an unattended session must not
-     *       replace it).</li>
+     *   <li>unlocked, for {@link #commitRecoveryCode}: a new code that replaces the current one
+     *       (needs a re-entry: someone at an unattended session must not replace it).</li>
      * </ul>
      * The recovery code is never a re-entry itself.
      *
-     * @param reEntry null for a new vault and for the mandatory recovery code
-     * @throws IllegalArgumentException if a re-entry is needed and missing
+     * @param reEntry null for a new vault
+     * @throws ReEntryRequiredException if a re-entry is needed and missing
      * @throws VaultReadOnlyException   if the vault is read-only
      */
     default RecoveryCodeOffer offerRecoveryCode(ReEntry reEntry) throws WrongMasterException, WrongKeyFileException {
@@ -147,8 +131,7 @@ public interface VaultService {
      *
      * @throws RecoveryCodeExpiredException  if no code is offered (or the vault was locked since)
      * @throws RecoveryConfirmationException if the groups do not match; the code stays offered
-     * @throws RecoveryCodeNotSavedException if the write failed: the code is discarded; after the
-     *                                       mandatory step the vault is read-only from then on
+     * @throws RecoveryCodeNotSavedException if the write failed: the code is discarded, the previous one stays valid
      */
     default void commitRecoveryCode(RecoveryConfirmation confirmation) {
         throw new UnsupportedOperationException("This vault has no recovery codes");
@@ -159,8 +142,7 @@ public interface VaultService {
      * opens the recovery slot, the vault is verified as on an unlock and enters {@link State#RECOVERING},
      * in which nothing but {@link #finishRecovery} and {@link #lockVault} is possible. Answers the new
      * recovery code that will replace this one. Nothing is written: abandoning the flow leaves the vault
-     * and its recovery code as they were. (A vault of an older format is first updated, as by an unlock;
-     * if that update fails, the flow goes on in the older format, so that recovery stays possible.)
+     * and its recovery code as they were.
      *
      * @param code the code as typed; not modified (the caller wipes it)
      * @throws InvalidRecoveryCodeException if it is not a well-formed code (checked before any key derivation)
@@ -184,16 +166,6 @@ public interface VaultService {
         throw new IllegalStateException("The vault is not being recovered");
     }
 
-    /**
-     * Since when the mandatory recovery code is due (concept 5.4), while it applies: the vault is
-     * unlocked, writable and has no recovery slot (a vault updated from format 5, or created before
-     * recovery codes existed). Empty otherwise, in particular on a read-only vault: the gate never
-     * keeps a vault locked that cannot take the slot.
-     */
-    default Optional<java.time.Instant> recoveryCodeDue() {
-        return Optional.empty();
-    }
-
     /** The vault's recovery code (number and date, never the code) while unlocked; empty if it has none. */
     default Optional<RecoveryCodeInfo> recoveryCode() {
         return Optional.empty();
@@ -201,13 +173,7 @@ public interface VaultService {
 
     /**
      * Unlocks the vault. The master passphrase is not kept, nor is any key derived from it: while
-     * unlocked the vault holds its data key and record key only. A vault of an older format is
-     * updated to the current one in the same call, if this unlock may (interactive, not a copy,
-     * not on a read-only medium): after a verified backup, formats 2 to 4 first become format 5
-     * (one transaction; every password stays the same; formats 2 and 3 cost additional Argon2id
-     * runs once, format 4 gets a new random data key, DESIGN.md 9.9), then format 6 (a second
-     * transaction). Otherwise, or if any step fails, the vault is unlocked read-only in its old
-     * format ({@link #readOnly()}) and the next unlock tries again.
+     * unlocked the vault holds its data key and record key only.
      *
      * @param keyFile the vault's key file; ignored if the vault has none, null if not available
      * @throws KeyFileRequiredException if the vault needs a key file and none is given
@@ -295,16 +261,6 @@ public interface VaultService {
     default Optional<java.time.Instant> repromptOpenUntil() {
         return Optional.empty();
     }
-
-    /**
-     * Updates a vault that is open read-only because its update failed, with the backup in a
-     * folder the user chose instead of {@code backups/} next to the vault (concept 15.3, "save the
-     * backup to another folder"). The master and key file are given again, since the vault keeps
-     * nothing derived from them. If it fails again, the vault stays open read-only.
-     *
-     * @throws VaultReadOnlyException if this vault cannot be updated here at all
-     */
-    void updateFormat(Secret master, KeyFile keyFile, Path backupFolder) throws WrongMasterException, WrongKeyFileException;
 
     /** Wipes all keys and decrypted data from memory. Idempotent. */
     void lockVault();
@@ -442,28 +398,8 @@ public interface VaultService {
     Password previousPassword(UUID id, int index);
 
     /**
-     * Whether the update to format 7 moved the notes of this entry into a hidden field "Notes"
-     * (docs/vault-format-7.md, section 20, step 3). Such notes are a secret record: they are not part of
-     * {@link Entry} (the notes there are empty or what was typed since) and are read with
-     * {@link #movedNotes} only when the user opens the entry.
-     */
-    default boolean hasMovedNotes(UUID id) {
-        return false;
-    }
-
-    /**
-     * The notes the update to format 7 moved into a hidden field (see {@link #hasMovedNotes}); empty if none.
-     * The caller closes them.
-     *
-     * @throws ReEntryRequiredException if the entry has the re-prompt flag and no re-entry opened it
-     */
-    default Optional<Password> movedNotes(UUID id) {
-        return Optional.empty();
-    }
-
-    /**
-     * What an export writes of an entry beyond {@link Entry}: its kind, whether it has a password, its moved
-     * notes and its other fields with their values (hidden values opened). The caller closes it.
+     * What an export writes of an entry beyond {@link Entry}: its kind, whether it has a password and its
+     * other fields with their values (hidden values opened). The caller closes it.
      *
      * @throws ReEntryRequiredException if the entry has the re-prompt flag and a password or hidden values, and no
      *                                  re-entry opened it (an export checks a re-entry first, which opens it)

@@ -23,7 +23,7 @@ public final class Commands {
     private static final Needs SEARCH = new Needs("a search term, e.g. github", 1);
 
     /** Selects and opens the vault; every command that works on a vault takes them. */
-    private static final Set<String> VAULT = Set.of("--vault", "--keyfile", "--backup-to");
+    private static final Set<String> VAULT = Set.of("--vault", "--keyfile");
 
     /**
      * One command.
@@ -258,7 +258,7 @@ public final class Commands {
                       --words <n>   5 to 10 words (default 6, about 77.5 bits)"""),
             command("token", Set.of(), """
                     hatch token
-                      Generates tokens, shows the password of a token, reads legacy tokens
+                      Generates tokens, shows the password of a token
                       (interactive, without a vault)."""),
             command("help", Set.of(), """
                     hatch help [<command>]
@@ -278,9 +278,7 @@ public final class Commands {
 
     private static Command vaultCommand(String name, Needs needs, Set<String> options, String usage) {
         return new Command(name, Stream.concat(options.stream(), VAULT.stream()).collect(Collectors.toUnmodifiableSet()),
-                usage + "\n  --vault <name>   another vault (default: vault); --keyfile <file>  its key file"
-                        + "\n  --backup-to <folder>   where to save the copy if this run updates an older vault format"
-                        + " (default: backups/ next to the vault)",
+                usage + "\n  --vault <name>   another vault (default: vault); --keyfile <file>  its key file",
                 needs.what(), needs.minimum());
     }
 

@@ -9,7 +9,7 @@ import java.util.OptionalInt;
 import static java.nio.charset.StandardCharsets.US_ASCII;
 
 /**
- * The recovery code of a vault (docs/vault-format-6.md, 4.4; concept 3.3): 32 random bytes and a
+ * The recovery code of a vault (docs/vault-format-7.md, 4.4; concept 3.3): 32 random bytes and a
  * 19-bit checksum, written as 55 characters of Crockford base32 in 11 groups of 5:
  * <pre>
  *   secret = 32 random bytes                                              256 bits
@@ -300,7 +300,7 @@ public final class RecoveryCode implements AutoCloseable {
 
     /**
      * White space a typed code may contain anywhere: exactly ASCII space, tab, line feed and carriage
-     * return (docs/vault-format-6.md, 4.4.1). Any other space, such as a no-break space, is an invalid
+     * return (docs/vault-format-7.md, 4.4.1). Any other space, such as a no-break space, is an invalid
      * character, so that every implementation reads the same codes.
      */
     static boolean isSeparator(char c) {

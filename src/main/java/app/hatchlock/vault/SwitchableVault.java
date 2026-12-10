@@ -218,11 +218,6 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     }
 
     @Override
-    public synchronized Optional<java.time.Instant> recoveryCodeDue() {
-        return current.recoveryCodeDue();
-    }
-
-    @Override
     public synchronized Optional<RecoveryCodeInfo> recoveryCode() {
         return current.recoveryCode();
     }
@@ -249,12 +244,6 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     }
 
     @Override
-    public synchronized void updateFormat(Secret master, KeyFile keyFile, Path backupFolder)
-            throws WrongMasterException, WrongKeyFileException {
-        current.updateFormat(master, keyFile, backupFolder);
-    }
-
-    @Override
     public synchronized int format() {
         return current.format();
     }
@@ -262,16 +251,6 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     @Override
     public synchronized Optional<ReadOnly> readOnly() {
         return current.readOnly();
-    }
-
-    @Override
-    public synchronized Optional<FormatUpdate> formatUpdate() {
-        return current.formatUpdate();
-    }
-
-    @Override
-    public synchronized List<Path> recordedBackups() {
-        return current.recordedBackups();
     }
 
     @Override
@@ -338,16 +317,6 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     @Override
     public synchronized void delete(UUID id) {
         current.delete(id);
-    }
-
-    @Override
-    public synchronized boolean hasMovedNotes(UUID id) {
-        return current.hasMovedNotes(id);
-    }
-
-    @Override
-    public synchronized Optional<Password> movedNotes(UUID id) {
-        return current.movedNotes(id);
     }
 
     @Override

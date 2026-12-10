@@ -2,8 +2,7 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import { parseSecretFrame } from "../lib/secretFrame";
-import { DEV_KEY_FILE, formError, installMock,renderApp, SAMPLE_MASTER, text, toasts, waitForVault } from "./harness";
+import { formError, installMock, renderApp, toasts, waitForVault } from "./harness";
 
 const READ_ONLY_HINT = "Not available: the vault is read-only.";
 
@@ -19,7 +18,6 @@ describe("read-only vault", () => {
 
     const banner = screen.getByRole("region", { name: "Read-only vault" });
     expect(banner.textContent).toContain(message);
-    expect(within(banner).queryByRole("button", { name: "Save the backup to another folder" })).toBeNull(); // only for UPDATE_FAILED
 
     const newEntry = screen.getByRole("button", { name: /New entry/ });
     expect(disabled(newEntry)).toBe(true);
@@ -167,116 +165,5 @@ describe("read-only vault", () => {
     expect(notes.value).toBe("new notes");
     await user.click(within(dialog).getByRole("button", { name: "Copy Notes" }));
     expect(await navigator.clipboard.readText()).toBe("new notes");
-  });
-});
-
-describe("save the backup to another folder", () => {
-  it("is offered after a failed update and sends POST /api/vault/update with re-entry and folder", async () => {
-    const mock = installMock({ readOnly: "UPDATE_FAILED" });
-    const user = userEvent.setup();
-    renderApp();
-    await waitForVault();
-    expect(mock.server.dir.info().format).toBe(5);
-    const banner = screen.getByRole("region", { name: "Read-only vault" });
-    await user.click(within(banner).getByRole("button", { name: "Save the backup to another folder" }));
-    const dialog = await screen.findByRole("dialog", { name: "Save the backup to another folder" });
-    expect(
-      within(dialog).getByText(
-        "This copy opens with your current master passphrase for as long as it exists, also after you change the master.",
-      ),
-    ).toBeTruthy();
-    expect(within(dialog).queryByLabelText("Key file")).toBeNull();
-
-    await user.type(within(dialog).getByLabelText("Folder for the backup"), "relative/folder");
-    await user.type(within(dialog).getByLabelText("Master passphrase"), SAMPLE_MASTER);
-    await user.click(within(dialog).getByRole("button", { name: "Save backup and update" }));
-    await waitFor(() => expect(formError()).toBe("Give the full path of the folder"));
-
-    await user.clear(within(dialog).getByLabelText("Folder for the backup"));
-    await user.type(within(dialog).getByLabelText("Folder for the backup"), "/media/usb/backup");
-    await user.type(within(dialog).getByLabelText("Master passphrase"), "not the master");
-    await user.click(within(dialog).getByRole("button", { name: "Save backup and update" }));
-    await waitFor(() => expect(formError()).toBe("The master passphrase is wrong."));
-    expect(mock.server.dir.current.readOnly).not.toBeNull();
-
-    await user.type(within(dialog).getByLabelText("Master passphrase"), SAMPLE_MASTER);
-    await user.click(within(dialog).getByRole("button", { name: "Save backup and update" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-
-    const calls = mock.callsTo("POST", "/api/vault/update");
-    expect(calls).toHaveLength(3);
-    expect(parseSecretFrame(calls[2]!.body, 4).map(text)).toEqual(["\u0001", "", SAMPLE_MASTER, "/media/usb/backup"]);
-    expect(screen.queryByRole("region", { name: "Read-only vault" })).toBeNull();
-    expect(disabled(screen.getByRole("button", { name: /New entry/ }))).toBe(false);
-    expect(screen.getByRole("status", { name: "Vault updated" }).textContent).toContain("/media/usb/backup/vault-format5.db");
-  });
-
-  it("refuses the vault's own folder (400) and keeps the dialog open", async () => {
-    const mock = installMock({ readOnly: "UPDATE_FAILED" });
-    const user = userEvent.setup();
-    renderApp();
-    await waitForVault();
-    await user.click(screen.getByRole("button", { name: "Save the backup to another folder" }));
-    const dialog = await screen.findByRole("dialog", { name: "Save the backup to another folder" });
-    await user.type(within(dialog).getByLabelText("Folder for the backup"), `${mock.server.dir.directory}/`);
-    await user.type(within(dialog).getByLabelText("Master passphrase"), SAMPLE_MASTER);
-    await user.click(within(dialog).getByRole("button", { name: "Save backup and update" }));
-    await waitFor(() =>
-      expect(formError()).toBe("Choose another folder than the vault's own: a copy there would be taken for a vault."),
-    );
-    expect(within(dialog).getByLabelText("Folder for the backup").getAttribute("aria-invalid")).toBe("true");
-    expect(mock.server.dir.current.readOnly?.reason).toBe("UPDATE_FAILED");
-  });
-
-  it("asks for the key file of a key file vault", async () => {
-    const mock = installMock({ readOnly: "UPDATE_FAILED", keyFile: "required", initial: "unlocked" });
-    const user = userEvent.setup();
-    renderApp();
-    await waitForVault();
-    await user.click(screen.getByRole("button", { name: "Save the backup to another folder" }));
-    const dialog = await screen.findByRole("dialog", { name: "Save the backup to another folder" });
-    await user.type(within(dialog).getByLabelText("Folder for the backup"), "/media/usb");
-    await user.type(within(dialog).getByLabelText("Master passphrase"), SAMPLE_MASTER);
-    await user.upload(within(dialog).getByLabelText("Key file"), new File([`${DEV_KEY_FILE}\n`], "vault.key"));
-    await user.click(within(dialog).getByRole("button", { name: "Save backup and update" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    const [call] = mock.callsTo("POST", "/api/vault/update");
-    expect(parseSecretFrame(call!.body, 4).map(text)).toEqual(["\u0001", DEV_KEY_FILE, SAMPLE_MASTER, "/media/usb"]);
-  });
-});
-
-describe("format update notice", () => {
-  const NOTICE =
-    "Vault updated to the format of this Hatchlock version. A copy of the previous version was saved in /home/dev/.hatchlock/vault-format5.db. " +
-    "If you use this vault on another computer, update Hatchlock there too: older versions cannot open the updated vault.";
-
-  it("is shown once after the unlock that updated the vault, until dismissed", async () => {
-    const mock = installMock({ initial: "locked" });
-    mock.server.dir.current.setFormatUpdate({ fromFormat: 5, backup: "/home/dev/.hatchlock/vault-format5.db" });
-    const user = userEvent.setup();
-    renderApp();
-    await user.type(await screen.findByLabelText("Master passphrase"), SAMPLE_MASTER);
-    await user.click(screen.getByRole("button", { name: "Unlock" }));
-    await waitForVault();
-    const notice = screen.getByRole("status", { name: "Vault updated" });
-    expect(notice.textContent).toBe(NOTICE);
-
-    await user.click(within(notice).getByRole("button", { name: "Dismiss" }));
-    expect(screen.queryByRole("status", { name: "Vault updated" })).toBeNull();
-    // still in the state (until the lock), but not shown again on later renders
-    await user.type(screen.getByRole("searchbox"), "git");
-    expect(mock.server.dir.info().formatUpdate).not.toBeNull();
-    expect(screen.queryByRole("status", { name: "Vault updated" })).toBeNull();
-
-    // locking ends it
-    await user.click(screen.getByRole("button", { name: /Lock/ }));
-    expect(mock.server.dir.info().formatUpdate).toBeNull();
-  });
-
-  it("is not shown without a format update", async () => {
-    installMock();
-    renderApp();
-    await waitForVault();
-    expect(screen.queryByRole("status", { name: "Vault updated" })).toBeNull();
   });
 });

@@ -3,6 +3,9 @@ import { ApiError, hasReason } from "../api/client";
 import type { RecoveryOffer } from "../api/types";
 import { AlertIcon } from "./Icons";
 
+/** Said when a code shown was discarded before it was saved: the sheet must not be kept. */
+export const DESTROY_THE_SHEET = "Destroy the sheet you just wrote; it does not open the vault.";
+
 /** What the recovery code is for and how to keep it (concept 5.4): shown before every new code. */
 export function RecoveryCodeExplanation() {
   return (

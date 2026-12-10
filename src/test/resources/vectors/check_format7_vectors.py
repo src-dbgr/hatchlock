@@ -2,16 +2,15 @@
 """Recomputes the known-answer vectors of vault format 7 (format7-vectors.json) independently
 of the Java code, from docs/vault-format-7.md, with Python's standard library only (hashlib,
 hmac, json, base64, struct). Format 7 uses no Argon2id of its own, so everything is recomputed:
-the record key and the record encryption (F6 section 7) of entries, secrets, tombstones,
+the record key and the record encryption (section 7) of entries, secrets, tombstones,
 attachment headers, chunks and the manifest with their associated data; the JSON reader rules of
 section 8.1 (duplicate keys after unescaping, depth and number literals of undefined values,
 unpaired surrogates, trailing data) and the reader rules of entries (section 9), tombstones (13.3),
 attachment headers (14.2) and state records (16), each also on the invalid inputs, which must be
-refused; the canonical form (8.4) with the escaping of F6 section 8 and number literals kept as
+refused; the canonical form (8.4) with its escaping and number literals kept as
 written; the byte count and the byte limit (9.9); attachment content, chunking and digest (14);
 the manifest (18.1); TOTP (RFC 6238 with HMAC-SHA-1, -256 and -512), base32 keys (11.2), the
-normalisation of input URIs and the reader rules of a stored one (11.1); and the update of
-format 6 entries and state records (section 20, steps 2, 3 and 5).
+normalisation of input URIs and the reader rules of a stored one (11.1).
 
 Tokens (section 17) are checked for their prefix, length, checksum and version only; the bounds of
 their Argon2id parameters and password policy are pinned by the Java tests.
@@ -29,7 +28,7 @@ import struct
 import sys
 
 
-# ---------------------------------------------------------------------------- record encryption (F6 section 7)
+# ---------------------------------------------------------------------------- record encryption (section 7)
 
 def hkdf_expand(prk, info, length):
     out, block, counter = b"", b"", 1
@@ -174,7 +173,7 @@ def undefined(value):
 
 
 def cstring(text):
-    """A string in the canonical form (8.4): the escaping of F6 section 8, upper-case hex digits."""
+    """A string in the canonical form (8.4): its escaping, upper-case hex digits."""
     out = bytearray(b'"')
     short = {'"': b'\\"', "\\": b"\\\\", "\b": b"\\b", "\f": b"\\f", "\n": b"\\n", "\r": b"\\r", "\t": b"\\t"}
     for c in text:
@@ -769,56 +768,6 @@ def read_state(text):
     return s
 
 
-def appended(state, key, item):
-    items = list(state.get(key, []))
-    items.append(item)
-    state.set(key, items)
-
-
-def format_updated(state, low, high, at, backup):
-    if backup is not None:
-        appended(state, "preUpdateBackups", Obj([("file", backup), ("fromFormat", Num(str(low))), ("created", at)]))
-    appended(state, "formatUpdates", Obj([("from", Num(str(low))), ("to", Num(str(high))), ("at", at)]))
-
-
-# ---------------------------------------------------------------------------- the update from format 6 (section 20)
-
-# Java's String.strip(): the white space of section 1
-WHITE = set(chr(c) for c in list(range(0x09, 0x0E)) + list(range(0x1C, 0x21)) + [0x1680] + list(range(0x2000, 0x2007))
-            + list(range(0x2008, 0x200B)) + [0x2028, 0x2029, 0x205F, 0x3000])
-WORST_TOKEN = "spm1:" + "A" * 103  # every token has 108 characters (77 bytes in base64url)
-
-
-def strip(text):
-    start, end = 0, len(text)
-    while start < end and text[start] in WHITE:
-        start += 1
-    while end > start and text[end - 1] in WHITE:
-        end -= 1
-    return text[start:end]
-
-
-def migrate(format6):
-    """Step 2: the format 7 entry of a format 6 one (F6 section 8), before the notes rule of step 3."""
-    six = json.loads(format6)
-    url = strip(six["url"])
-    return Obj([("kind", "login"), ("title", strip(six["site"])), ("username", strip(six["username"])),
-                ("urls", [] if url == "" else [Obj([("url", url)])]), ("token", six["token"]), ("secret", six["secret"]),
-                ("history", [Obj([("token", h["token"]), ("secret", h["secret"])]) for h in six["history"]]),
-                ("notes", six["notes"]), ("fields", []), ("attachments", []), ("tags", []), ("favorite", False),
-                ("expires", None), ("reprompt", False), ("trashed", None), ("rev", Num("1")), ("created", six["created"]),
-                ("updated", six["updated"]), ("ext", Obj([])), ("crit", [])])
-
-
-def worst_case_length(e):
-    """Step 3: counted with a token as the current password and a full history of five tokens."""
-    worst = Obj(list(e.pairs))
-    worst.set("token", WORST_TOKEN)
-    worst.set("secret", None)
-    worst.set("history", [Obj([("token", WORST_TOKEN), ("secret", None)])] * 5)
-    return len(encode_entry(worst))
-
-
 # ---------------------------------------------------------------------------- main
 
 def main():
@@ -1002,12 +951,8 @@ def main():
         state = read_state(v["json"])
         check([k for k in state.keys() if k not in STATE_KNOWN], v["unknownKeys"], "unknown state keys")
         op = v["rewrite"]
-        if op["op"] == "recoveryCodeDue":
-            state.set("recoveryCode", Obj([("requiredSince", op["at"])]))
-        elif op["op"] == "cardNumberHint":
-            state.set("cardNumberHint", op["value"])
-        else:
-            format_updated(state, op["from"], op["to"], op["at"], op["backup"])
+        check(op["op"], "cardNumberHint", "the only rewrite of a state record: " + v["what"])
+        state.set("cardNumberHint", op["value"])
         rewritten = canonical(state).decode("utf-8")
         check(rewritten, v["rewritten"], "state rewrite: " + v["what"])
         read_state(rewritten)
@@ -1015,38 +960,7 @@ def main():
             check(kept in rewritten and kept in v["json"], True, "kept byte for byte: " + kept)
     for v in vectors["statesInvalid"]:
         check(refused(read_state, v["json"]), True, "refused state: " + v["what"])
-    for v in vectors["stateUpdate"]:
-        state = read_state(v["format6"])
-        format_updated(state, 6, 7, v["at"], v["backup"])
-        check(canonical(state).decode("utf-8"), v["format7"], "state update: " + v["what"])
 
-    check(RECORD_LIMIT - 125, 16195, "the threshold of section 20, step 3")
-    for v in vectors["migration"]:
-        what = v["what"]
-        e = migrate(v["format6"])
-        worst = worst_case_length(e)
-        check(worst, v["worstCaseLength"], "worst-case length: " + what)
-        check(worst > 16195, v["moved"], "notes moved: " + what)
-        if v["moved"]:
-            m = v["movedNotes"]
-            notes = e.get("notes").encode("utf-8")
-            check(len(notes), m["utf8Length"], "moved notes length")
-            check(sha512(notes).hex(), m["utf8Sha512"], "moved notes")
-            check(m["aad"], v["id"] + "/secret/" + m["secretId"], "moved notes aad")
-            e.set("notes", "")
-            e.set("fields", [Obj([("id", m["fieldId"]), ("kind", "hidden"), ("label", "Notes"), ("role", ""),
-                                  ("secret", m["secretId"]), ("hint", ""), ("ext", Obj([])), ("crit", [])])])
-        format7 = encode_entry(e)
-        read_entry(format7)
-        check(format7.decode("utf-8"), v["format7"], "format 7 entry: " + what)
-        check(len(format7), v["length"], "length: " + what)
-        if "worstCaseTrashedLength" in v:
-            check(len(format7), 15672, "the worst moved case")
-            e.set("trashed", "2027-01-08T09:00:00.123456789Z")
-            check(worst_case_length(e), v["worstCaseTrashedLength"], "the worst moved case, trashed")
-            check(v["worstCaseTrashedLength"], 15700, "the worst moved case, trashed (section 20)")
-    check([v["worstCaseLength"] for v in vectors["migration"] if "threshold" in v["what"] or "16 19" in v["what"]],
-          [16195, 16196], "both sides of the threshold")
     print("{} format 7 vectors match".format(checked))
 
 

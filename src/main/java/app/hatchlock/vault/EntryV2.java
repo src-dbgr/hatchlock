@@ -102,7 +102,7 @@ record EntryV2(String kind, String title, String username, List<Url> urls, Strin
     }
 
     /**
-     * A password reference (9.2), the shape of format 6: exactly one of a token in its text form
+     * A password reference (9.2): exactly one of a token in its text form
      * (section 17) and the id of a secret record.
      */
     record PasswordRef(String token, UUID secret) {

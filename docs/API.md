@@ -137,7 +137,7 @@ of the message.
 | 413 | body too large |
 | 422 | an attachment is damaged (`ATTACHMENT_DAMAGED`): nothing of it was sent; the rest of the vault is usable |
 | 415 | wrong `Content-Type` |
-| 423 | vault is locked; or, with a reason, in a restricted state: `RECOVERY_CODE_REQUIRED` (the mandatory recovery code comes first) or `RECOVERING` (the recover flow refuses everything else) |
+| 423 | vault is locked; or, with the reason `RECOVERING`, in the restricted recover flow, which refuses everything else |
 | 429 | too many requests without a valid token (no body, see "Requests without a valid token") |
 | 500 | vault data failed its integrity check, the database cannot be accessed, or an internal error (no details are returned) |
 | 503 | server is shutting down (memory budget exhausted: the vault is locked and no operation starts); the user must restart the app |
@@ -154,12 +154,10 @@ located), `RECOVERY_CODE_CONFIRMATION` (400: the two groups typed do not match t
 offered; the message names the group, or both, by number; it stays offered), `WRONG_RECOVERY_CODE` (401), `NO_RECOVERY_CODE` (409: the vault
 has none yet), `RECOVERY_CODE_EXPIRED` (409: no code is offered any more, e.g. the vault was
 locked meanwhile; nothing was written; the sheet written from it opens nothing),
-`RE_ENTRY_REQUIRED` (400: a new code needs a re-entry with the master, also the mandatory one
-more than 5 minutes after the unlock; or an entry with `reprompt` is not open, see
-`POST /api/reprompt`), `RECOVERY_CODE_REQUIRED` and `RECOVERING` (423),
+`RE_ENTRY_REQUIRED` (400: a new code needs a re-entry with the master; or an entry with
+`reprompt` is not open, see `POST /api/reprompt`), `RECOVERING` (423),
 `RECOVERY_CODE_NOT_SAVED` (500: the commit failed; the code shown was never stored and opens
-nothing; after the mandatory step the vault is then read-only with `readOnly.reason`
-`RECOVERY_CODE_NOT_SAVED`).
+nothing; the previous code stays valid).
 
 `VAULT_READ_ONLY`: the vault is open read-only (see `readOnly` in `GET /api/state`); every
 operation that writes it answers this, with the reason in `error`. Nothing was written.
@@ -200,8 +198,6 @@ Responses that the JDK HTTP server generates by itself, before our code runs
   "historyCount": 1,                     // number of previous passwords (0..5), stored or generated
   "created": "2026-11-30T21:00:00Z",
   "updated": "2026-11-30T21:00:00Z",
-  "movedNotes": false,                   // true: the update to format 7 moved the notes into a hidden
-                                         // field; read them with POST /api/entries/{id}/notes
   "entryKind": "login",                  // login, note, card, identity, other, or a kind of a later version
   "details": {                           // null for a vault without kinds (its entries are logins)
     "kind": "card", "urls": ["…"], "fields": [Field, …], "tags": [], "favorite": false,
@@ -278,7 +274,7 @@ vectors: `src/test/resources/app/hatchlock/web/challenge-v2-vectors.txt`.
 
 ### `GET /api/state`
 ```json
-{ "state": "UNINITIALIZED" | "LOCKED" | "UNLOCKED" | "TOO_NEW" | "RECOVERY_CODE_REQUIRED" | "RECOVERING",
+{ "state": "UNINITIALIZED" | "LOCKED" | "UNLOCKED" | "TOO_NEW" | "RECOVERING",
   "kdf": { "memoryMiB": 1024, "iterations": 2, "parallelism": 4 },
   "idleLockSeconds": 300,
   "minMasterLength": 12,
@@ -286,18 +282,11 @@ vectors: `src/test/resources/app/hatchlock/web/challenge-v2-vectors.txt`.
   "vault": { "name": "vault" },
   "version": "2.0.0",
   "tooNew": null,
-  "format": 6,
+  "format": 7,
   "readOnly": null,
   "slots": { "master": true, "keyFile": false, "passkeys": 0, "recovery": true, "devices": 0, "unknown": 0 },
-  "formatUpdate": null,
-  "recoveryCode": { "exists": true, "sequence": 1, "created": "2026-12-06T10:00:00Z", "requiredSince": null } }
+  "recoveryCode": { "exists": true, "sequence": 1, "created": "2026-12-06T10:00:00Z" } }
 ```
-- `RECOVERY_CODE_REQUIRED`: the vault is unlocked but has no recovery code yet (updated from
-  format 5; DESIGN.md 9.12), and it is writable. It does not open until the code is created:
-  every endpoint answers `423 RECOVERY_CODE_REQUIRED` except `GET /api/state`, `POST
-  /api/slots/recovery/new` (without a body), `POST /api/slots/recovery`, `POST /api/lock` (the
-  frontend's "Cancel"), `POST /api/quit`, `POST /api/ping` and `POST /api/passphrase`. A
-  read-only vault is never in this state: it is `UNLOCKED` with `readOnly` set.
 - `RECOVERING`: the recovery code opened the restricted recover flow (`POST /api/recover/start`).
   Every endpoint answers `423 RECOVERING` except `GET /api/state`, `POST /api/recover/finish`,
   `POST /api/lock` (cancels: nothing was written), `POST /api/quit`, `POST /api/ping` and `POST
@@ -305,10 +294,9 @@ vectors: `src/test/resources/app/hatchlock/web/challenge-v2-vectors.txt`.
   state that holds keys or an offered code); the frontend sends the keep-alive ping on user
   activity while a code is shown. After a reload the frontend no longer has
   the new code, so it offers to start again (lock, then the code again).
-- `recoveryCode`: while unlocked or `RECOVERY_CODE_REQUIRED`, `null` otherwise: whether the vault
-  has a recovery code, its number (1 for the first, one more for each new one), when it was
-  created, and since when the mandatory code is due (`requiredSince`, only without a code). Never
-  the code.
+- `recoveryCode`: while unlocked, `null` otherwise: whether the vault has a recovery code (every
+  vault gets one when it is created), its number (1 for the first, one more for each new one) and
+  when it was created. Never the code.
 - Does not count as activity for the auto-lock (see "Auto-lock").
 - `version`: the version of the running app (`hatch --version`), or `null` for
   a build without one (e.g. compiled by an IDE without Maven resource
@@ -327,18 +315,14 @@ vectors: `src/test/resources/app/hatchlock/web/challenge-v2-vectors.txt`.
   then uses that file whenever a request does not bring its own, so the
   frontend does not need to ask for it.
 - `kdf`: the Argon2id parameters an unlock with the master costs (those of the master slot).
-- `format`: the vault's format (`PRAGMA user_version`: 2 to 6), `0` before the vault exists
-  and in the state `TOO_NEW`.
+- `format`: the vault's format (`PRAGMA user_version`: 7), `0` before the vault exists
+  and in the state `TOO_NEW`. A file of an earlier format is not opened
+  at all: the app does not start with it, and switching to it answers `500`.
 - `readOnly`: `null`, or why the vault is open read-only:
-  `{ "reason": "NOT_INTERACTIVE" | "BACKUP_COPY" | "NOT_WRITABLE" | "UPDATE_FAILED" | "NEWER_SLOT"
-  | "RECOVERY_CODE_NOT_SAVED", "message": "…", "mayUpdate": false }`. `RECOVERY_CODE_NOT_SAVED`:
-  committing the mandatory recovery code failed; the vault stays read-only until it is locked. Set in `LOCKED` already where the reason depends only
-  on the file: a copy under `backups/` or `.trash/` (`BACKUP_COPY`), a file or folder that cannot
-  be written (`NOT_WRITABLE`), a slot that only a newer version understands (`NEWER_SLOT`).
-  `UPDATE_FAILED`: the unlock could not update the older format (DESIGN.md 9.9); `mayUpdate` is
-  then `true`, and `POST /api/vault/update` retries with the backup in another folder.
-  (`NOT_INTERACTIVE` does not occur in the web app, whose unlocks are interactive.) The
-  frontend shows `message` and disables every action that writes the vault from the start: new
+  `{ "reason": "BACKUP_COPY" | "NOT_WRITABLE" | "NEWER_SLOT", "message": "…" }`. Set in `LOCKED`
+  already, as every reason depends only on the file: a copy under `backups/` or `.trash/`
+  (`BACKUP_COPY`), a file or folder that cannot be written (`NOT_WRITABLE`), a slot that only a
+  newer version understands (`NEWER_SLOT`). The frontend shows `message` and disables every action that writes the vault from the start: new
   entry, edit, new password, set or replace a stored password, import, delete entry, master and
   key file changes, rename of the open vault. Reading, showing, copying and the export work.
   If a save is refused anyway (`409 VAULT_READ_ONLY`), the form keeps its content and offers
@@ -348,12 +332,6 @@ vectors: `src/test/resources/app/hatchlock/web/challenge-v2-vectors.txt`.
   slots, a recovery slot, and slots of a kind only a newer version knows. This version
   unlocks with the master only; the recovery slot opens the recover flow ("Forgot your master
   passphrase?", shown only when `recovery` is true and the vault is not read-only).
-- `formatUpdate`: `null`, or `{ "fromFormat": 6, "backup": "/…/backups/vault-before-format-7-g12-0a1b2c3d.db",
-  "movedNotes": [] }` after the unlock that updated the vault to the current format (7), until it is
-  locked: the frontend tells the user once where the copy of the previous version is, and that
-  other computers that use the vault need the new version too. `movedNotes` lists the titles of
-  the entries whose notes the update moved into a hidden field "Notes" (very long notes with
-  many special characters; docs/vault-format-7.md, section 20); usually empty.
 - `TOO_NEW`: the open vault was created or updated by a newer Hatchlock (its
   format is higher than this version reads; DESIGN.md 9.11). Nothing was
   written to it, and nothing can be: creating, unlocking and every entry or key
@@ -361,14 +339,11 @@ vectors: `src/test/resources/app/hatchlock/web/challenge-v2-vectors.txt`.
   endpoints (switch, new, rename, delete, backup) work as usual, so the user can
   switch to another vault. `tooNew` is set only in this state, otherwise `null`:
   ```json
-  { "format": 7, "requiredVersion": null,
-    "message": "This vault was created or updated by a newer Hatchlock (vault format 7); …",
-    "backups": ["/home/me/.hatchlock/backups/vault-before-format-7-g12-0a1b2c3d.db"] }
+  { "format": 8, "requiredVersion": null,
+    "message": "This vault was created or updated by a newer Hatchlock (vault format 8); …" }
   ```
   `requiredVersion` is the first version that reads the format, `null` if
-  this version does not know it; `backups` are the copies a newer version saved
-  before it updated this vault (they open with this version), found by name in
-  the vault folder's `backups/`.
+  this version does not know it.
 
 ### Unlock body (used by `POST /api/unlock`)
 
@@ -417,10 +392,8 @@ two groups to type back, ascending, 1 to 11) and `X-Recovery-Sequence: 1` (its n
 on the sheet). The frontend drops every reference to it once the code is committed.
 
 #### `POST /api/slots/recovery/new` – a new code to show
-- **Without a body**: before the vault exists (for `POST /api/vault`), and while the state is
-  `RECOVERY_CODE_REQUIRED` within 5 minutes of the unlock (the mandatory step follows the unlock,
-  so it needs no re-entry); later `400 RE_ENTRY_REQUIRED`, and the request is repeated with a
-  re-entry.
+- **Without a body**: before the vault exists (for `POST /api/vault`); on an unlocked vault
+  `400 RE_ENTRY_REQUIRED`.
 - **With a re-entry** (secret frame of three fields, "Re-entry"): to replace the current code
   (*Security → Create a new recovery code*); someone at an unattended session must not.
 → an offered code · `400 RE_ENTRY_REQUIRED` a re-entry is needed · `401 WRONG_MASTER` / `WRONG_KEY_FILE` ·
@@ -431,8 +404,7 @@ Secret frame: (1) and (2) the two groups as typed. One transaction writes the ne
 (Argon2id, about 1.5 s) and removes the old one; from then on only the new code opens the file
 (copies made before still open with the old one: `GET /api/vault/backups`).
 → `204` · `400 RECOVERY_CODE_CONFIRMATION` · `409 RECOVERY_CODE_EXPIRED` ·
-`500 RECOVERY_CODE_NOT_SAVED` (the code shown opens nothing; after the mandatory step the vault
-is now read-only, `readOnly.reason` `RECOVERY_CODE_NOT_SAVED`; otherwise the old code stays).
+`500 RECOVERY_CODE_NOT_SAVED` (the code shown opens nothing; the old code stays).
 
 #### `POST /api/recover/start` – "Forgot your master passphrase?"
 Only on a `LOCKED` vault. Secret frame: (1) the recovery code as typed (prefix optional, any
@@ -455,11 +427,8 @@ chooses it) unless the user explicitly removes it.
 master still work.
 
 ### `POST /api/unlock`
-Body: unlock body. A vault of an older format (2 to 5) is updated to format 6 by this
-unlock, after a verified backup next to it (DESIGN.md 9.9); if that cannot be done, the vault
-is unlocked read-only in its old format (`readOnly.reason` `UPDATE_FAILED`, or `BACKUP_COPY`,
-`NOT_WRITABLE`), which costs nothing extra and changes nothing. A writable vault without a
-recovery code (updated now, or before) is then in the state `RECOVERY_CODE_REQUIRED`.
+Body: unlock body. A vault that is read-only (`readOnly` in `GET /api/state`) is unlocked
+read-only; nothing is written.
 → `204`
 · `400 {"error": "This vault needs its key file", "reason": "KEY_FILE_REQUIRED"}`
 · `401 {"error": "Wrong key file", "reason": "WRONG_KEY_FILE"}`
@@ -533,10 +502,8 @@ the same, only the master slot is new (one transaction). → `204` · `409 VAULT
 command line (`hatch master`, `hatch keyfile on|off`) does the same.
 
 ### `GET /api/vault/backups` – copies that open with an earlier master passphrase
-Vault must be unlocked. → `200 {"files": ["/…/backups/vault-20261201T101500Z.db",
-"/…/backups/vault-before-format-6-g12-0a1b2c3d.db"]}`: the backups of the open vault in
-`backups/` and the copies saved before an update of the format, also those in a folder the user
-chose (listed in the vault's state record), that exist. Each opens with the master passphrase
+Vault must be unlocked. → `200 {"files": ["/…/backups/vault-20261201T101500Z.db"]}`: the
+backups of the open vault in `backups/` that exist. Each opens with the master passphrase
 (and key file) the vault had when it was made, and gives everything in it. The frontend lists
 them in *Security* and right after a change of the master or the key file, and says that
 moving them away does not close a leak (other copies may exist; only a new data key does).
@@ -549,25 +516,10 @@ Each file is moved into `<vault folder>/.trash/` (a counter if the name exists t
 is deleted. Also on a read-only vault: it does not write the vault. → `200 {"trashed": ["…"]}`
 · `400` · `423`.
 
-### `POST /api/vault/update` – update with the backup in another folder
-After an unlock could not update an older vault format (`readOnly.reason` `UPDATE_FAILED`, for
-example because `backups/` cannot be written): writes the verified backup into a folder the
-user chose and updates the vault, exactly as the unlock does (DESIGN.md 9.9). Body: secret
-frame with four fields: a re-entry (three fields; the vault keeps nothing derived from the
-master, which the update needs) and (4) the absolute path of the folder, UTF-8. The frontend
-warns: "This copy opens with your current master passphrase for as long as it exists, also
-after you change the master." The folder is recorded in the vault's state record.
-→ `200` with the state (as `GET /api/state`; `readOnly` is `null` again on success, still
-`UPDATE_FAILED` with the new reason if it failed once more) · `400` empty or relative folder,
-or the vault's own folder (a copy there would be taken for a vault) ·
-`401` · `409 VAULT_READ_ONLY` for a vault that cannot be updated here (a copy, a read-only
-medium) · `409` if the vault has the current format already · `423` locked.
-
 ### Vaults
 
 Each vault is one file `<name>.db` in the vault directory (default
-`~/.hatchlock/`, or `~/.seed-perm-pw-mgr/` from before the rename if only that
-one exists), with its own master passphrase and optional key file.
+`~/.hatchlock/`), with its own master passphrase and optional key file.
 The app has exactly one vault open at a time. Names are 1–40 characters from
 `a-z`, `0-9`, `-` and `_`, and start with a letter or digit. The first vault
 is called `vault`.
@@ -787,8 +739,7 @@ field quoted, CRLF, UTF-8 without BOM). `type` is `note` for an entry of the kin
 else `login`; an entry without a password has an empty `login_password`. `fields` holds, one
 per line, `hatchlock-token: <token>` for a `GENERATED` entry and every field of the entry as
 `<label>: <value>`, hidden values included; a field that cannot be written on one
-line (a line break, or `": "` in the value) goes into `notes` instead, as do the notes that the
-update to format 7 moved into a hidden field. Previous passwords are not exported. The vault
+line (a line break, or `": "` in the value) goes into `notes` instead. Previous passwords are not exported. The vault
 must be unlocked (also a read-only one), and the request carries a re-entry with the master
 passphrase, checked first (one Argon2id run): someone at an unlocked, unattended vault must
 not get every password.
@@ -874,13 +825,6 @@ request it only on an explicit click ("Copy" / "Show"), copy it with
 `navigator.clipboard.writeText`, and drop every reference right away.
 Hide a shown password again after 10 s. Clear the clipboard after 20 s, but only
 if it still holds that password.
-
-### `POST /api/entries/{id}/notes` – notes moved by the update to format 7
-For an entry with `"movedNotes": true`: the notes that the update to format 7 moved into a hidden
-field "Notes" because the entry was too large to leave room for later changes. They are a secret
-record and never part of the entry list; the frontend requests them only when the user opens the
-entry. → `200`, `Content-Type: text/plain; charset=utf-8`, body = the notes · `404` the entry has
-none. Read-only here: editing the entry's notes does not change them.
 
 ### Entry kinds and fields (vault format 7)
 

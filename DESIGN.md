@@ -331,7 +331,6 @@ garbage collector.** What remains is listed at the end of this section.
 | export: wrap key, file key, payload key, CSV | `byte[]`, Bouncy Castle `KeyParameter` (its own array, wiped through `getKey()`) | after the file is written / read |
 | complete export (JSON), JSON import: passwords, hidden values, one-time code keys (9.10) | the export in a wiping `byte[]` buffer; the import's string values as owned `char[]` of the parsed tree, then of the import items | after the file is written / after the import |
 | password-protected Bitwarden export: key, enc and MAC keys, plaintext (9.10) | `byte[]`, `KeyParameter` (wiped through `getKey()`), the AES key schedule overwritten by a second init | right after decryption |
-| legacy password, PIN, plaintext | `char[]` / `byte[]` | after reading |
 
 ### 7.2 Measures
 
@@ -344,7 +343,6 @@ garbage collector.** What remains is listed at the end of this section.
   * UTF-8 encoding and decoding use `CharsetEncoder`/`CharsetDecoder` on owned
     buffers.
   * The minimum passphrase length is counted on the normalised UTF-8 bytes.
-  * The legacy PIN is parsed straight from the `char[]`.
 * **Unicode normalisation without a copy.** ASCII and NFC input (which is what
   keyboards produce) is encoded directly. Only decomposed input passes through
   `java.text.Normalizer`, whose result is a `String`.
@@ -394,9 +392,6 @@ garbage collector.** What remains is listed at the end of this section.
   the browser holds the same secrets as unwipeable JavaScript strings anyway
   (section 10), this is documented rather than fixed. The `hatch` commands in
   the terminal are the fully hardened path.
-* **Legacy tokens:** the JCE keeps internal copies of the AES and PBKDF2 key.
-  These protect only the obfuscated legacy indexes, on a path meant for
-  one-time migration.
 * **Outside the process:** the terminal emulator (screen content, scrollback),
   the operating system's terminal buffers, and the clipboard if you copy the
   password (`hatch get --copy` hands it to the platform's clipboard tool through
@@ -408,34 +403,26 @@ garbage collector.** What remains is listed at the end of this section.
 * **An attacker already running code as you while the program runs** can read
   keystrokes or the screen. No program in any language can prevent that.
 
-## 8. Legacy tokens
+## 8. One token format
 
-Tokens of the previous format (AES-GCM over obfuscated alphabet indexes,
-separate PIN) can still be **read** (`LegacyTokenReader`), so their passwords
-can be migrated. The reader reproduces the old algorithm bit for bit, verified
-by tokens created with the old code. Replace those passwords with new ones;
-the legacy format is not developed further.
+Hatchlock reads exactly one token format, `spm1:` with version 1 (section 5); any other text is
+refused as invalid, never guessed at. A changed construction would need a new version byte or
+prefix, so that an existing token never yields a different password.
 
 ## 9. Vault (persistence)
 
 The vault stores entries (logins with their current and previous passwords, notes, cards,
 identities and other entries with fields, one-time codes and small attachments, 9.13 to 9.15)
 in a local SQLite database, by default
-`~/.hatchlock/vault.db` (if `~/.hatchlock` is not a folder but the folder of
-the original name `~/.seed-perm-pw-mgr` is, that one is used as it is; nothing
-is moved, and once both exist `hatch vaults` points to the old one). The directory gets permissions `700` and the
+`~/.hatchlock/vault.db`. The directory gets permissions `700` and the
 file `600`. Every query is a prepared statement. `secure_delete` overwrites
-deleted rows. This section describes format 7 (`PRAGMA user_version = 7`), the format of
-Hatchlock 2.1 and later; [docs/vault-format-7.md](docs/vault-format-7.md) specifies it byte
-for byte, independently of the code, and known-answer vectors and fixtures pin it
-(`format7-vectors.json`, `fixtures/format7/`). Why the entries look as they do is in the concept
-[docs/concepts/entry-model-2.md](docs/concepts/entry-model-2.md). Format 7 keeps the key slots,
-the record encryption, the keyring and the tokens of format 6 byte for byte and changes the
-entries, the manifest and the tables around them. Format 6 (Hatchlock 2.0,
-[docs/vault-format-6.md](docs/vault-format-6.md)) had one kind of entry, a login, and no trash
-or attachments; format 5 (Hatchlock 1.0 to 1.5) had one wrapped data key instead of key slots.
-Both are still read, and updated to 7 on an unlock that may do so (9.9). The history of formats
-2 to 5 is in 9.9 too.
+deleted rows. This section describes the vault format, format 7 (`PRAGMA user_version = 7`);
+[docs/vault-format-7.md](docs/vault-format-7.md) specifies it byte for byte, independently of
+the code, and known-answer vectors and fixtures pin it (`format7-vectors.json`,
+`format6-vectors.json` for the key slots and the record encryption, `fixtures/format7/`). Why the
+entries look as they do is in the concept
+[docs/concepts/entry-model-2.md](docs/concepts/entry-model-2.md). A file of another format is not
+opened as a vault (9.11).
 
 ### 9.1 Keys
 
@@ -455,23 +442,21 @@ recovery slot: SK_R = HKDF-Expand(Argon2id(32 secret bytes, recovery salt, slot 
 
 `seal` is the record encryption of section 9.2. Each **key slot** (a row of the `slots`
 table) wraps the same `DK` under the key of one way in: the master passphrase (with its
-optional key file), the recovery code (9.12), and, defined from the start of format 6 but used
-by later versions, passkeys (WebAuthn PRF) and the device keys of native apps
-(docs/vault-format-6.md, section 4; unchanged in format 7). This version unlocks with the master slot; the recovery
+optional key file), the recovery code (9.12), and, defined in the format but used by later
+versions, passkeys (WebAuthn PRF) and the device keys of native apps
+(docs/vault-format-7.md, section 4). This version unlocks with the master slot; the recovery
 slot opens nothing but the restricted recover flow (9.12). Opening a slot is the check of its
 secret: a wrong master fails the tag. The slot's associated data
 names its kind, id and the hash of every public parameter (salt, Argon2id parameters, key
 file flag and id), so a wrap moved to another slot, or a changed parameter, fails the tag as
-well. `SK_M` is exactly the unlock key `UK` of format 5, so the update to format 6 wraps `DK`
-anew without another Argon2id run (9.9).
+well.
 
 Slots of the other kinds are read, verified by the manifest and kept as they are; a slot this
 version does not understand (a kind or parameters of a later version) opens the vault
 read-only (9.9). The slot set must stay one this design allows: exactly one recovery code
 and a master or at least one passkey besides it (`{M, R}`, `{M, R, P…}`, `{R, P…}`, device
-slots on top), `{M}` only while the state record says the recovery code is due (a vault updated
-from format 5, or created by a build of format 6 before recovery codes); every change of the
-slots is checked in the same transaction (`SlotPolicy`), and a refused change writes nothing.
+slots on top); every change of the slots is checked in the same transaction (`SlotPolicy`), and
+a refused change writes nothing.
 New vaults are created as `{M, R}` in one transaction (9.12); property tests run random
 sequences of slot operations against a model of these sets (`SlotPolicyPropertyTest`).
 
@@ -481,15 +466,18 @@ sequences of slot operations against a model of these sets (`SlotPolicyPropertyT
   construction of section 2 with `DK` in place of `K`. The salt and parameters
   in such a token are only format fields. HKDF labels keep the uses of `DK`
   apart (`…/v1/password` versus `…/v1/vault/record-key`).
-* **Consequence: vault tokens need the vault file.** `DK` is random (for
-  every vault, migrated ones included, 9.9), so the master passphrase alone
+* **Why a random data key.** A data key derived from the master (Argon2id over a salt kept in
+  the file) would let anyone with the file compute `Argon2id(guess, salt)`, derive `RK` and
+  check it against any record: an offline oracle for the master even with a key file, and one
+  that survives master changes. With a random `DK`, no salt in the file leads to a key that
+  verifies a record; the only check of a guess is the master slot itself (9.3, 9.8).
+* **Consequence: vault tokens need the vault file.** `DK` is random, so the master passphrase alone
   no longer derives the password of a vault-generated token, as
   `hatch token` does (section 2). Tokens made with `hatch token`
   outside the vault keep that property. Keep backups of the vault (9.4).
 * **Nothing derived from the master is kept.** After unlocking, the vault holds only `DK`
   and `RK` in wipeable `Secret`s; the master passphrase and `KEK` are wiped right after the
-  slot is opened. On lock, both are overwritten. (Format 5 kept `KEK` as well, to re-wrap `DK`
-  for a key file change and to check the master.)
+  slot is opened. On lock, both are overwritten.
 * **Re-entry for sensitive operations.** Every operation that needs the master again brings
   it in its own request, a *re-entry*: an export (9.10), the import of a foreign token (9.5),
   and every change of the master or the key file. The vault derives `KEK` (one Argon2id run),
@@ -542,12 +530,8 @@ record     = version || nonce || ciphertext || tag
 | attachment header | `attachment/` entry id `/` attachment id | JSON: name, size, number of chunks, SHA-512 of the content (9.15) |
 | chunk | `chunk/` attachment id `/` n `/` chunks | up to 16 000 bytes of an attachment (9.15) |
 | keyring | `vault-keyring` | binary keys of imported tokens (9.5) |
-| state | `vault-state` | JSON: what the vault remembers besides entries and slots (the updates of the format, the copies saved before them, the due recovery code, the card number hint setting; later the rotation list of a re-key). Keys this version does not know are kept when it rewrites the record, with the literal text of their numbers |
+| state | `vault-state` | JSON: what the vault remembers besides entries and slots (the card number hint setting, reserved keys this version only checks and keeps; later the rotation list of a re-key). Keys this version does not know are kept when it rewrites the record, with the literal text of their numbers |
 | manifest | `vault-manifest` | 9.7 |
-
-Format 6 had entry JSON version 1 (site, URL, username, notes, password, history, times),
-secrets for passwords only, and no tombstones, headers or chunks. Format 5 had a
-wrapped data key (`vault-dk`, sealed under `UK`) instead of the slots, and no state record.
 
 * **Unique keys:** every record has its own encryption and MAC key, so no
   keystream is ever reused.
@@ -566,7 +550,7 @@ wrapped data key (`vault-dk`, sealed under `UK`) instead of the slots, and no st
   14 000 (`EntryV2Codec.MAX_BYTE_COUNT`): a write that changes its descriptive values is
   refused if the count then passes 14 000 *and* grew, and the message names the largest part.
   Changes of the password, the kind, the flags or the trash are never refused for it, so an
-  entry above it (from the update, 9.9) can still be trashed or get a new password. The rest of
+  entry above it can still be trashed or get a new password. The rest of
   the record (a full history of tokens, ids, times) always fits: at most 14 837 bytes in all
   (docs/vault-format-7.md 9.9; tested). Raising the record size instead would have changed the
   record format. A reader does not check the byte limit. A new login through the login API has
@@ -615,33 +599,36 @@ master passphrase, data key and optional key file. Names are restricted to
 
 The web app and the command line (`hatch get`, `hatch add`, …) are clients of the
 same vaults. While a process uses a vault file, it holds an exclusive
-operating-system lock on `<name>.db.lock`, and a second instance gets a clear
+operating-system lock on that vault's lock file, and a second instance gets a clear
 message instead. Two writers would each keep their own manifest generation and
-overwrite each other's manifest, and the next unlock would report tampering. The lock file is
-this application's convention, not part of the format; the format has its own guard, which
-also holds against a program that ignores the lock file (another implementation, a sync client
-writing the file back): every write transaction of format 7 begins with `BEGIN IMMEDIATE`,
-reads the manifest record again and writes nothing unless it is byte-identical to the one this
-process last verified or wrote ("The vault … was changed by another program since it was
-unlocked; nothing was written. Lock it and unlock it again"; docs/vault-format-7.md, section 19).
-The update from format 6 and the recover flow's format 6 write (9.9) check the same way.
+overwrite each other's manifest, and the next unlock would report tampering. Lock files live
+only in a **per-user, local folder that is never synced**: `locks/<sha256>.lock`, next to the
+`instances` folder described below, where `<sha256>` is the hex SHA-256 of the UTF-8 string
+`<real path of the vault's folder>/<vault file name>.lock`. Nothing is created next to the vault:
+the vault folder gets no lock or instance file of any kind, and files that older versions left
+there are neither read nor deleted. The local folder is created owner-only. If it cannot be used,
+taking the lock fails closed ("Could not lock the vault: …"): the vault is not opened without
+its lock. A vault folder may lie in a cloud drive or another
+synced folder, where a sync client or a peer device could delete a held lock file (on Linux and
+macOS the holder keeps its lock on the deleted file, and the next process would lock a new file
+of the same name) or copy it to other devices. The lock files are this application's convention,
+not part of the format; the format has its own guard, which also holds against a program that
+ignores them (another implementation, a sync client writing the file back): every write
+transaction begins with `BEGIN IMMEDIATE`, reads the manifest record again and writes nothing
+unless it is byte-identical to the one this process last verified or wrote ("The vault … was
+changed by another program since it was unlocked; nothing was written. Lock it and unlock it
+again"; docs/vault-format-7.md, section 19).
 Only the open vault is locked, so different vaults can be used at the same
 time. The operating system releases the lock when the process ends, including
 after a crash, so the lock is the truth, not the file: a lock file left
-behind is simply locked again, and lock files are never listed as vaults.
-Because the vault folder may be synced, a sync client or a peer device may delete a held
-`<name>.db.lock`; on Linux and macOS the holder keeps its lock on the deleted file, and the next
-process would lock a new file. So the same lock is also held on a file in the per-user, local
-folder (`locks`, next to the `instances` folder described below), named after the SHA-256 of the lock file's real path;
-that one counts. The file next to the vault stays, so that versions up to 2.1 and this one see
-each other's locks.
+behind is simply locked again. Two spellings of one folder that `Path.toRealPath()` cannot unify
+(bind mounts, two mounts of one share) get two lock files, so the lock does not keep them apart;
+the format's write guard above still stops the second writer.
 
-The web app runs once per vault folder. It holds the lock of
-`<vault folder>/.instance.lock` for its whole life (the file stays empty), and
-writes its port and session token into a **per-user, local folder that is
-never synced**, not into the vault folder: a vault folder may lie in a cloud
-drive or another synced folder, and a token in it would be copied to every
-device and every person sharing the folder.
+The web app runs once per vault folder; that is held by the local instance lock alone (below).
+It writes its port and session token into the same
+per-user, local folder, not into the vault folder: a token in a synced folder would be copied to
+every device and every person sharing the folder.
 
 | System | Instance folder |
 |---|---|
@@ -649,13 +636,13 @@ device and every person sharing the folder.
 | macOS | `~/Library/Application Support/Hatchlock/instances/` |
 | Windows | `%LOCALAPPDATA%\Hatchlock\instances\` |
 
-The files are named `<id>.instance` and `<id>.lock`, where `<id>` is the hex
+The vault locks are in the folder `locks` beside it (`~/.local/state/hatchlock/locks/` on
+Linux). The instance files are named `<id>.instance` and `<id>.lock`, where `<id>` is the hex
 SHA-256 of the UTF-8 bytes of the vault folder's real path
 (`Path.toRealPath()`, links resolved). A folder that has several spellings
 that the real path does not unify (hard links, bind mounts, `subst` drives,
-a mapped drive and its UNC path) gets several names; two starts then do not
-find each other's file, meet at the folder's locks, and the second reports the
-folder in use. That fails safe. Each missing folder below the home folder
+a mapped drive and its UNC path) gets several names; the `folder=` check below catches the
+spellings that `Files.isSameFile` recognises. Each missing folder below the home folder
 (Windows: below `%LOCALAPPDATA%`) is created owner-only, with mode `700` given
 at creation rather than left to the umask (Windows: an owner-only ACL). An
 existing folder on the way that is a symbolic link or a junction is refused,
@@ -693,54 +680,26 @@ folder=<base64url of the UTF-8 bytes of the vault folder's real path>
 `proto` names the hand-off protocol (`1`: the app listens on `127.0.0.1` only,
 the challenge below). It is written owner-only (`600`; on Windows a protected
 owner-only DACL), atomically, and deleted when the app stops (compared and
-deleted while the locks are still held, so it never deletes a newer instance's
+deleted while the lock is still held, so it never deletes a newer instance's
 file). Temporary files a crash left while writing it are deleted at the next
-start. The instance holds three locks for its whole life, taken in this order:
-`<vault folder>/.instance-p1.lock`, `<id>.lock`, `<vault folder>/.instance.lock`;
-then it writes the file. When it stops it deletes the file and releases
-`.instance.lock`, `<id>.lock` and `.instance-p1.lock`. So whenever it holds the
-folder's lock it also holds its local lock. Each lock is taken with a few short
-retries, because a starter that looks at a lock takes a free one for a moment.
-Lock files are empty and never deleted (section 9.4 above). A local file whose
-lock is free is stale (a crash) and ignored, even if the folder's lock is held,
-for example by a version up to 1.3 started afterwards. If only the local file
-cannot be written, the instance keeps the folder's locks (no second instance
-starts for the folder) and its local lock, and says that a second start will
-not find it. A second start for the folder then gets no answer and reports the
-folder in use; a live local lock without a file also holds back the fallback
-of starters for other folders (below) while it runs. Only if the local folder
-cannot be created or locked at all is there no local lock; then
-`.instance-p1.lock` is the only sign of the instance.
+start. The instance holds `<id>.lock` for its whole life: it takes the lock, then writes the
+file; when it stops it deletes the file and releases the lock. The lock is taken with a few
+short retries, because a starter that looks at a lock takes a free one for a moment.
+Lock files are empty and never deleted (below). A local file whose
+lock is free is stale (a crash) and ignored. After writing its own file, the instance also scans
+the instances folder: if another live instance serves the same folder under another id, it
+deletes its own file, releases its lock and reports that Hatchlock is already running for the
+folder. If the local instance folder cannot be used, the app runs without an instance file (a
+second start then cannot hand off to it); a folder that is not private still stops web mode
+(above).
 
-A second start first looks for signs of an instance of this version: whether
-`.instance-p1.lock` is held, and every live `<id>.lock` in the local folder
-(the user's own, never synced). It does nothing unless the folder's lock is
-held. It then reads the local file of its own name if that is live, or else
-the live local file whose `folder=` line names the same folder
-(the same real path, or else `Files.isSameFile`: another spelling of it; the
+A second start looks for a live instance in the local folder (the user's own, never synced):
+the file of its folder's id if its lock is held, or else, scanning the folder, a live instance
+whose `folder=` line names the same folder (an instance whose folder cannot be told is treated
+as possibly this folder's; the same real path, or else `Files.isSameFile`: another spelling of it; the
 path is compared first, since file ids are not stable on every network or FAT
-volume and asking a share can block). Only if neither exists, no live
-local instance could be this folder's (one without a file yet or any more, or
-without a `folder=` line that can be compared, could be), and
-`.instance-p1.lock` is free, does it read `<vault folder>/.instance`, the file
-of versions up to 1.3, and only in its old two-line form (`port=…`,
-`token=…`); it never writes that file. The vault folder's file is never read
-while an instance of this version holds the folder: in a synced folder it may
-have been planted, and on Windows the user's own sync client writes it with the
-user as owner. The lock file in the vault folder is only one sign, since a sync
-peer can delete it while it is held; the local folder decides. The old file is
-also read only from a vault folder that nobody else may write, since a file can
-be replaced while it is read (on Windows the JDK opens it for reading with
-`FILE_SHARE_WRITE` and `FILE_SHARE_DELETE`): on Linux and macOS as above, on
-Windows no entry of the folder's DACL lets anyone but the user, SYSTEM and
-Administrators write in it. On Windows the read file is not compared with the
-path through its open handle; the folder rule and the file's own owner and ACL
-stand in for that. After reading it the starter checks again that the
-folder's lock is still held and that no instance of this version has appeared;
-otherwise it opens nothing. A new instance deletes a stale `.instance` when it takes the
-folder; if the folder is synced, the sync client deletes it on the other
-devices too, where it is just as dead (its token belongs to a process of this
-device). A starter trusts either file only if it is a regular file, opened
+volume and asking a share can block). A starter trusts the
+file only if it is a regular file, opened
 without following links, at most 4 KiB, owned by the user, and writable by
 nobody else, and if it is still the same file (file key, times, size) after
 reading and the open file's size matches the bytes read: on Linux and macOS
@@ -755,8 +714,8 @@ skipped, any other entry type than a plain allow entry is a refusal, and every
 right except reading counts as write, generic and unknown bits included. The
 check fails closed; any failure of the native call counts as untrustworthy. An
 untrustworthy file ends the start with "Hatchlock is running but cannot be
-reached safely". Without these checks, someone who can
-write the vault folder could plant a file with their own port and token and
+reached safely". Without these checks, anyone who could write a file there (another
+account given access by mistake) could plant a file with their own port and token and
 have a lookalike page opened.
 
 Lines the starter does not know are ignored. A `proto` it does not know means
@@ -769,14 +728,11 @@ old port meanwhile gets nothing. Even then
 the second start never sends the token: it sends a random nonce
 (`POST /api/instance`) and expects `HMAC-SHA-256(token, nonce)` together with
 the name of the open vault. Only then does it open the browser at the running
-app and exit; closing the tab never locks the user out. If the running app is
-a version up to 1.3 (found through the old file), the terminal says so.
-Starters up to 1.3 look only for the old file: they find the folder's lock held
-and no file, and report the folder in use without opening anything. The token
+app and exit; closing the tab never locks the user out. The token
 in the file gives no more than the address the browser was opened with, and
 only the user can read it.
 
-**Starters for the next protocol.** From version 1.5 on a starter also knows
+**Starters for the next protocol.** A starter also knows
 `proto=2`, which instances write once the app moves to `http://localhost`
 (docs/concepts/unlock-and-recovery.md, section 6); instances of this version
 still write `proto=1`. A `proto=2` file adds `hosts=127.0.0.1,::1` (or
@@ -851,7 +807,7 @@ the Epsilon GC.
 **Managing vault files.**
 
 * *Rename* holds the locks of the old and the new name while it moves the file
-  (atomic move); the old lock file stays. A vault open in another
+  (atomic move); the old name's lock file stays in the local folder. A vault open in another
   instance cannot be renamed. For the open vault, the new name is checked
   and its lock taken first; only if that works is the vault locked (its keys
   wiped), and it stays open under the new name. Its lock is never released
@@ -867,18 +823,17 @@ the Epsilon GC.
   commands that need a vault name, the browser app among them, then refuse and point to
   `hatch vaults restore`), with the master passphrase and key file it had at that time. A
   copy that Hatchlock made — a file whose name is that of a backup or a vault in the trash
-  (`<name>-<UTC time>[-k].db`, never a vault name) or of a copy saved before an update of the
-  format (`<name>-before-format-<n>-g…-…[-k].db`), in any folder (also one the user chose for
-  it), and every file in a folder named `.trash` (in any case) — is opened read-only, never
-  updated, and without a lock file beside it. A live vault that merely lies in a folder called
-  `backups` is an ordinary vault. The schema check (9.9) allows the statistics tables
+  (`<name>-<UTC time>[-k].db`, never a vault name), in any folder (also one the user chose for
+  it), and every file in a folder named `.trash` (in any case) — is opened read-only (9.9). A
+  live vault that merely lies in a folder called `backups` is an ordinary vault. The schema
+  check (9.7) allows the statistics tables
   `sqlite_stat1` and `sqlite_stat4` that `ANALYZE` of outside tools may add; it runs on every
   unlock and in every write transaction.
-* *Restore* (`hatch vaults restore <file> [<name>]`, from version 1.5) takes a
+* *Restore* (`hatch vaults restore <file> [<name>]`) takes a
   vault file from anywhere (a backup, a file from `.trash/`, a sync conflict
   copy) in as the vault `<name>` of the folder, as a copy: the file's format is
   read first through a read-only connection (a newer format is refused with
-  the `TOO_NEW` message of 9.11, an unknown one as "not a vault"); under the new
+  the `TOO_NEW` message of 9.11, any other as "not a vault"); under the new
   name's lock, `VACUUM INTO` on a read-only connection writes an owner-only
   temporary file in the folder, which must pass `PRAGMA integrity_check`, have
   the same format, a schema with nothing but the vault tables and their
@@ -892,12 +847,8 @@ the Epsilon GC.
   refused, since SQLite would have to change it to read it. Every connection
   sets `trusted_schema = OFF`. Without a name, the file name is turned into one
   (`vault (conflicted copy 2026-12-24).db` → `vault-conflicted-copy-2026-12-24`); a copy's
-  suffix is dropped first (`vault-20261206T101500Z.db` and `vault-before-format-6-g6-f7634ffc.db`
-  → `vault`), and if that vault exists the command asks for a name. A new vault (create, rename,
-  restore, the app's *New vault*) never gets a name that looks like a copy's
-  (`<name>-before-format-<n>-g…-…`): it would open read-only. A vault that already has such a name
-  (only possible by renaming the file by hand) keeps opening, read-only; restore it under
-  another name to change it.
+  suffix is dropped first (`vault-20261206T101500Z.db` → `vault`), and if that vault exists the
+  command asks for a name.
 * *Possible sync conflict copies.* Sync services write copies such as
   `vault (conflicted copy 2026-12-24).db` (Dropbox), `vault 2.db` (iCloud
   Drive), `vault-LAPTOP.db` (OneDrive) or
@@ -924,14 +875,14 @@ the Epsilon GC.
 ### 9.5 Imported tokens and the keyring
 
 The keyring holds the keys of tokens that `DK` does not derive. These are
-imported tokens and, after a re-keying (9.9), the tokens of the former data
-key.
+imported tokens and, after a re-key (a later phase of
+docs/concepts/unlock-and-recovery.md), the tokens of the former data key.
 
 A token imported into the vault, for example one made with `hatch token`, has
 its own salt and parameters. Its password needs
 `K = Argon2id(master, its salt, its parameters)` (section 2), which `DK`
-cannot replace. Earlier versions kept the master passphrase in memory for
-this. Now `K` is derived once, when the token is imported:
+cannot replace. The vault keeps nothing derived from the master, so `K` is
+derived once, when the token is imported:
 
 1. The import is given the master passphrase (and the key file, if the vault has one) as a
    re-entry (9.1): it must open the master slot to the data key the vault holds, so a
@@ -941,8 +892,7 @@ this. Now `K` is derived once, when the token is imported:
    `(salt (32) || m (4) || t (1) || p (1) || K (64))*`, at most 160 keys.
    Imports stop at 159 keys of imported tokens (keys no entry needs any more
    are dropped first), so one place stays free for the former data key that
-   a re-key (9.9) adds; a migration with more salts is refused before its
-   first Argon2id run, and a re-key keeps only the keys some token needs.
+   a re-key adds, and a re-key keeps only the keys some token needs.
 3. Further tokens with the same salt and parameters (one `hatch token` run)
    need no master any more.
 
@@ -1014,8 +964,12 @@ It is sealed under `RK` (aad `vault-manifest`) and covers every record of the fi
 (docs/vault-format-7.md, section 18). Every write updates it in the same SQLite transaction.
 Chunks are covered by their id only: their content is pinned by the SHA-512 in the attachment
 header, which the manifest covers, and is checked when the file is downloaded (9.15), so an
-unlock never reads attachment content. The label differs from format 6 (`manifest-slots`), so a
-manifest of one format never verifies as one of the other.
+unlock never reads attachment content.
+
+**The schema.** On every unlock, in the same read transaction, and in every write transaction,
+the schema must have nothing but the vault's tables and their primary-key indexes (and the
+statistics tables that `ANALYZE` adds): a planted trigger, view or index refuses the vault
+(`trusted_schema = OFF` stops functions in the schema, not triggers).
 
 **Bounds before anything is read** (step 0 of 18.2). A crafted file could hold rows of any size
 or number, and reading them would cost memory that the Epsilon GC never gives back (section 7).
@@ -1039,12 +993,7 @@ rolling back one record, deleting, inserting or swapping entries, stored passwor
 headers and chunk rows, a row from another vault, an old keyring, a tampered manifest, rows
 beyond the bounds, and for the slots and the state record: a removed, inserted, swapped,
 rolled-back or edited slot (parameters, kind, id, meta), a slot or state record from another
-vault, an old state record, and the old `wrapped_dk` column put back after an update
-(`SlotTamperTest`, `Format7TamperTest`, `ManifestCoverageTest`; the slots are read only, so the
-old master opens nothing). Format 6 had the same manifest without tombstones, attachments and
-chunks (three counts, label `…/vault/manifest-slots`); format 5 had it without slots
-and state, with a header digest over kek salt, parameters, token salt, `wrapped_dk` and key file
-id, under the label `…/vault/manifest`.
+vault and an old state record (`SlotTamperTest`, `Format7TamperTest`, `ManifestCoverageTest`).
 
 Rolling back the **whole file** (records and manifest together) cannot be
 detected without state stored outside the file, which is out of scope. Keep
@@ -1066,196 +1015,33 @@ key file the master slot cannot be checked. The other kinds of slot rest on 256-
 and give no oracle for the master: the recovery code (9.12, with Argon2id on top), and
 passkeys and device keys (later versions).
 
-### 9.9 Updating older formats
+### 9.9 Read-only vaults and copies
 
-**When a vault is updated.** A vault of format 2 to 6 is updated to format 7 only by an
-unlock that may do so:
+**Read-only.** A vault is unlocked **read-only** when
 
-* the unlock is **interactive**: in the web app, or by `hatch` with standard input and output
-  on a terminal. A script, cron job or `hatch` with piped output never updates: on a vault
-  synced between two computers, a scheduled command on one would otherwise update a file
-  that the other, still on an older version, then cannot open;
-* the file is **not** a copy that Hatchlock made (9.4: the name of a backup or of a copy saved
-  before an update, in any folder, or a file in `.trash/`; those open read-only, also interactively; `hatch vaults restore` takes one in as
-  a vault);
-* the file and its folder can be written;
-* this version understands every slot of the vault (a slot of a later version makes it
-  read-only, and a newer version's vault is never updated by an older one).
+* the file is a copy that Hatchlock made (9.4: the name of a backup or of a vault in the trash, in
+  any folder, or a file in `.trash/`); `hatch vaults restore` takes one in as a vault;
+* the file or its folder cannot be written (a read-only medium or folder);
+* this version does not understand every slot of the vault (a slot of a later version,
+  docs/vault-format-7.md, section 19 rule 2).
 
-Then, all while the vault lock is held: the old vault is unlocked and fully verified with its
-own rules (below), the journal is settled with a write transaction (`BEGIN IMMEDIATE;
-COMMIT`, so no hot journal is left for the copy), and a **verified backup** is written:
-`<folder of the vault>/backups/<vault>-before-format-7-g<generation>-<digest>.db`, with the
-manifest generation of the verified vault and the first 8 hex digits of the SHA-256 of its
-manifest record, through `VACUUM INTO` on a read-only connection (owner-only, folder `700`).
-Before anything is changed, the copy is written to the disk (`fsync` of file and folder),
-reopened read-only, and must pass `PRAGMA integrity_check`, have the old `user_version` and a
-schema with nothing but the vault tables, a byte-identical manifest record, and with the keys
-in hand its manifest must verify, and its wrapped data key (formats 4 and 5) or its check record
-(2 and 3) must open. An existing file of that name is reused, and nothing written, only if it
-passes the same checks with a byte-identical manifest record; any other file of that name (a
-broken copy, another vault's) is left alone and the backup gets a counter (`…-2.db`). A copy
-that fails its verification is deleted. Backups are never deleted automatically; they open
-with the version and the master passphrase of their time (`--vault <file>`).
+Entries, passwords and the export then work, and every writing operation is refused
+(`VaultReadOnlyException`, API `409 VAULT_READ_ONLY`, `hatch` exit code 4). The reason is known
+before the unlock, since it depends only on the file, so the web app disables every writing action
+from the start and `hatch` refuses a writing command before it asks for anything. Nothing is
+written to the file, not even the journal settlement (9.4) on a read-only medium: such a vault is
+opened only through read-only connections. A read-only vault is never purged (9.14) and cannot be
+recovered (9.12).
 
-Then the formats are updated as a chain, each step in a transaction of its own: formats 2 to 4
-to 5 with the existing code below, 5 to 6, and 6 to 7. One verified backup of the original file
-is made before the first step; the file of format 6 in between is made from it by this version
-and verified again before the last step, so it gets no copy of its own, and the state record
-lists the original copy with its original format.
-
-*5 to 6* (docs/vault-format-6.md, section 15): the `slots` table with the master
-slot (the old kek salt and parameters, `DK` wrapped under the `UK` just derived: no record
-re-encrypted, no password changed), a new `vault` table with the state record (the update's
-time and source format, the backup's path, the recovery code due from now on), the old
-`kek_salt` and `wrapped_dk` overwritten and their table dropped (`secure_delete` zeroes its
-pages), the format 6 manifest with generation + 1, `user_version = 6`. The new row gets the
-token salt, parameters and keyring that were verified, bound as values, not copied from the
-old row. Overwriting `wrapped_dk` is no guarantee that it is gone: the rollback journal of the
-transaction held the old page until it was deleted (its blocks are freed, not zeroed), the
-file system may keep older blocks, and the verified backup holds it on purpose. It opens with
-the master of its time only, like the backup itself. Before the update and on every unlock, the
-schema must have nothing but the vault's tables and their primary-key indexes: a planted trigger,
-view or index refuses the vault (`trusted_schema = OFF` stops functions in the schema, not
-triggers). A vault updated from format 5 is `{M}`: it has no recovery code yet, and the
-mandatory step of 9.12 follows at once, after the update to 7.
-
-*6 to 7* (docs/vault-format-7.md, section 20), in one transaction that begins with `BEGIN
-IMMEDIATE` and first checks that the file still has the schema of format 6 and the manifest
-record and row counts that were verified (another writer in between aborts it, 9.4):
-
-1. the tables `tombstones`, `attachments` and `chunks` are created;
-2. every entry is sealed again under the same `RK` and id (a new nonce) as entry JSON version 2:
-   kind `login`, the site as title, the URL as the only website (none if it was empty), the
-   username, notes, passwords and history unchanged, no fields, tags or attachments, `rev` 1,
-   `created` and `updated` as they were, empty `ext` and `crit`. No secret record, slot, keyring
-   or token changes, so **every password stays the same**;
-3. the byte limit (9.2) does not apply to the update, but every entry must leave room for the
-   changes that are never refused: if its JSON, counted with a token as current password and a
-   full history of tokens, would have more than 16 195 bytes (the record limit less the 125 bytes
-   that trashing, a long `rev` and a token instead of a secret id can add), its notes move into a
-   new hidden field labelled "Notes" (a new secret record), and `notes` becomes empty. The worst
-   format 6 entry then has 15 672 bytes, so the move always fits. The user is told which entries
-   were changed this way (the web app, and `hatch`, which also shows such notes with
-   `hatch notes`);
-4. the state record keeps every key, unknown keys with the literal text of their numbers, and
-   gets the backup appended to `preUpdateBackups` and `{"from": 6, "to": 7, "at": …}` to
-   `formatUpdates`; a state record whose `formatUpdates` or `cardNumberHint` already has another
-   type refuses the update;
-5. the manifest of format 7 with the generation of format 6 + 1, then `user_version = 7`;
-6. before the commit, everything written is read back in the same transaction and checked as an
-   unlock of format 7 checks it (9.7); a failure rolls everything back and names the entry by its
-   title.
-
-A crash in any of the transactions leaves a valid older file, which the next unlock updates:
-SQLite keeps the changed pages until the commit, and a crash during the commit leaves a hot
-journal that the next opening rolls back. `Format7UpdateKillTest` runs the update in a separate
-JVM and kills it (`SIGKILL`) after the backup, after every part of the transaction, after the
-commit and at staggered moments during the commit; every time the file opens either as the
-byte-identical format 6 vault or as the verified format 7 vault with a valid backup, and every
-password is unchanged. The user is told once: the web app shows where the backup is; `hatch`
-prints "Vault updated to format 7; backup: …" and that older versions cannot open the updated
-vault.
-
-**The recover flow on a format 6 vault** updates it first, as an unlock would. If the update
-cannot run or fails, the recovery still completes in format 6: it writes the new master and
-recovery slots as format 6 does, under the same manifest check, the one case in which this
-version writes format 6, because locking someone out of their vault is worse than postponing
-the update. The vault stays read-only in format 6 for that session; the next interactive unlock
-tries the update again (docs/vault-format-7.md, section 22, choice 33).
-
-**If it cannot be done.** If the unlock may not update the vault, or any step fails (the
-backup folder cannot be written, the disk is full, the copy does not verify, a transaction
-fails, the check before the commit finds an entry that format 7 cannot hold), the vault is
-unlocked **read-only in its old format**: entries, passwords and the export work, and every
-writing operation is refused (`VaultReadOnlyException`, API
-`409 VAULT_READ_ONLY`, `hatch` exit code 4). The reason is known before the unlock where it
-depends only on the file (a copy, a read-only medium, a non-interactive run, a slot of a later
-version), so the web app disables every writing action from the start and `hatch` refuses a
-writing command before it asks for anything. Nothing is written to the file, not even the
-journal settlement on a read-only medium; a vault in a folder that cannot be written is opened
-without a lock file (nobody can write it there) and only through read-only connections. The
-next interactive unlock tries again. After a failed attempt the web app offers to save the
-backup to **another folder** the user chooses (with the master given again, since the vault
-keeps nothing derived from it), and `hatch` takes `--backup-to <folder>`; the vault's own folder
-is refused (a copy there would be taken for a vault); the path is recorded in the state record.
-There is no way to update without a verified backup. Formats 2 and 3 opened read-only are read
-through their migrated state in memory, of which nothing is written; that state keeps the old
-salt as its kek salt (it is never written, so it adds no oracle), which spares the second
-Argon2id run, but the keys of imported tokens are derived again on every such unlock.
-
-**Copies after a change of the master.** The verified backup, like every backup, opens with
-the master passphrase, key file and recovery code of its time and gives the same data key as
-the current vault. After a change of the master or of the key file, after the recover flow and
-after a new recovery code (9.12), the web app (*Security*, the end of the recover flow) and
-`hatch master` / `hatch keyfile on|off` / `hatch recover` / `hatch recovery-code new` therefore
-list the copies of the vault that Hatchlock knows —
-its backups in `backups/` and the copies saved before an update, also in a folder the user
-chose (from the state record) — and offer to move them to `.trash/` (`--trash-backups` on the
-command line; API `GET /api/vault/backups`, `POST /api/vault/backups/trash`, which accepts
-only listed files). They say that this does not close a leak: other copies (sync history,
-backups elsewhere) may exist, and only a new data key with new passwords (a re-key) does.
-
-#### Formats 2, 3 and 4
-
-Formats 2 and 3 had no data key: `VK = Argon2id(master, salt, parameters)`
-was both the password key of vault tokens and the record key (with a key
-file: `HKDF(key file, VK)`), plus a check record. They are migrated on the
-first unlock, in **one** SQLite transaction, and only after everything has
-been verified:
-
-1. Derive `VK`, open the old check record (with the key-file record key if the
-   vault had one) and verify the old manifest and every entry. A wrong master
-   or a tampered file stops here, with nothing written.
-2. A **new random** `DK` and a new random token salt. `VK` goes into the
-   keyring (9.5) under the old salt and parameters, so **every password stays
-   identical**: the old vault tokens now count as foreign tokens, and
-   `passwordFromKey(VK, token)` is what the old version computed.
-3. A fresh kek salt (one additional Argon2id run, once), then `UK` (with the
-   key file, if the vault had one) and `wrapped_dk`.
-4. The keys of imported tokens (current and previous) are derived from the
-   master into the keyring, one Argon2id run per salt and parameter set.
-5. All entries are sealed again under the new `RK`, the new manifest is
-   written, the old check record is overwritten and its column dropped, and
-   `user_version` becomes 5; then the update to 6 follows (above).
-
-**Why a new data key.** The first version of this migration (format 4) kept
-`DK := VK` and stored the old salt in plain text as the token salt. Anyone
-with the vault file could then compute `Argon2id(guess, token salt)`, derive
-`RK` and check it against any record: an offline oracle for the old master,
-even with a key file, and it survived master changes. With a random `DK`, no
-salt in the file leads to a key that verifies a record. The old salt is
-only inside encrypted tokens and the encrypted keyring.
-
-**Re-keying format 4.** Whether a format 4 vault's `DK` came from that
-migration (possibly before a master change) cannot be told from the file
-without the old master. Every format 4 vault is therefore re-keyed once, on
-its next successful unlock, after the full verification. It gets a new
-random `DK` and token salt; the old `DK` goes into the keyring under the old
-token salt, if a token still needs it. All entries, stored passwords and the
-keyring are sealed again under the new `RK`, `wrapped_dk` is wrapped anew
-under the current `UK`, and the manifest generation increases. This needs
-no Argon2id run. It all happens in one SQLite transaction: after a crash,
-SQLite rolls the journal back and the vault is the old format 4 vault, which
-is re-keyed again on the next unlock. Since format 6, the update writes a verified backup
-first (above), also of a format 2, 3 or 4 vault: the safety of a copy to go back to outweighs
-the oracle that such a copy keeps (the old salt and data key of formats 2 to 4, readable with
-the old master), which the copy shares with every other copy of the file from before. The
-user can move the copy to the trash, and is offered to after a change of the master.
-
-Tests create vaults in the old formats: 2 and 3 verified once against files
-written by the previous version, and 4 as the first migration left it,
-also after a master change. They compare every current and previous
-password before and after, with and without key file, and check that the
-old salt is nowhere in the file and that no salt in it opens a record.
-
-**What re-keying cannot undo.** Copies and backups of the file from before
-the re-keying still contain the oracle, and so may freed disk blocks of the
-file system (SQLite's `secure_delete` overwrites freed pages inside the
-file, not the deleted journal). Tokens of the old construction (the former
-vault tokens and imported tokens) are still derivable with `hatch token`
-from the master of their time, as described in section 2. New tokens are
-not. Whoever needs a clean break replaces those passwords by rotating them.
+**Copies after a change of the master.** A backup opens with the master passphrase, key file and
+recovery code of its time and gives the same data key as the current vault. After a change of the
+master or of the key file, after the recover flow and after a new recovery code (9.12), the web
+app (*Security*, the end of the recover flow) and `hatch master` / `hatch keyfile on|off` /
+`hatch recover` / `hatch recovery-code new` therefore list the copies of the vault that Hatchlock
+knows, its backups in `backups/`, and offer to move them to `.trash/` (`--trash-backups` on the
+command line; API `GET /api/vault/backups`, `POST /api/vault/backups/trash`, which accepts only
+listed files). They say that this does not close a leak: other copies (sync history, backups
+elsewhere) may exist, and only a new data key with new passwords (a re-key) does.
 
 ### 9.10 Export and import
 
@@ -1289,8 +1075,7 @@ generated entry, `fields` holds one Bitwarden custom field, `hatchlock-token: sp
 (tokens are not secret, section 1); after it, every field of the entry as `label: value`, hidden
 values and one-time code URIs included (the export asked for the master). A field that this line
 format cannot carry intact (a line break, or `": "` in its value, where Bitwarden splits) goes to
-the notes instead, and notes that the update to format 7 moved into a hidden field (9.9) are
-written to the notes again. Bitwarden keeps the fields as text fields; other managers ignore the
+the notes instead. Bitwarden keeps the fields as text fields; other managers ignore the
 column. A value that cannot be opened (a damaged secret record) is left out and named; it never
 stops the export. **Not** exported: previous passwords (Bitwarden's CSV has no place for them;
 only its JSON export has a password history), further websites, tags, flags, attachments and
@@ -1309,7 +1094,7 @@ Bitwarden has no place for: `hatchlock-token` (as in the CSV), `hatchlock-tags`,
 kind, label, role and source of every field in its order. With it the import gives back the same entry:
 kinds, fields (order, labels, kinds, roles, values), websites, notes, tags, favourite, expiry, re-prompt,
 previous passwords (as saved ones) and, in the same vault, the token (tested for every kind and field
-kind). Moved notes (9.9) are a hidden field "Notes". The JSON is built in a wiping byte buffer with its own
+kind). The JSON is built in a wiping byte buffer with its own
 escaping, so no password or hidden value becomes a `String`. Not in it: attachments, entries in the trash,
 values that cannot be opened (named, as in the CSV).
 
@@ -1548,14 +1333,13 @@ sends the passphrase and the file in one secret frame; preview and import
 decrypt again (no decrypted CSV is kept between the two requests). A file has
 at most 5 MiB of CSV, as for the CSV import, plus the age overhead.
 
-### 9.11 Vaults of a newer format
+### 9.11 Vaults of another format
 
-A vault file whose format (`PRAGMA user_version`) is higher than this version
-reads (7) was created or updated by a newer Hatchlock. Versions up to 1.4
-threw an error while opening such a file: the web app did not start at all
-when it was the default vault, and `hatch` ended with an uncaught error. From
-version 1.5 on it is a **vault state**, `TOO_NEW`
-(`VaultService.State`, `VaultFormat`), not an error while opening it:
+This version reads and writes format 7 only (docs/vault-format-7.md, section 20). A file with a
+lower `user_version` is not a vault of this version: it is refused as "not a vault", and nothing
+is written to it. A vault file whose format is higher (8 or later) was created or updated by a
+newer Hatchlock. It is a **vault state**, `TOO_NEW` (`VaultService.State`, `VaultFormat`), not an
+error while opening it, so the web app still starts and `hatch` explains instead of failing:
 
 * **Read only the version, before SQLite.** `VaultRepository` reads the
   database header directly from the file, opened for reading: the 16-byte
@@ -1569,24 +1353,21 @@ version 1.5 on it is a **vault state**, `TOO_NEW`
   be in a `-wal` file the header does not show. The ordinary connection's
   version check still refuses a newer format as a second line.
 * **Nothing is written.** In this state the vault can be neither created,
-  unlocked nor changed (`VaultTooNewException`). The lock file next to it
-  (`<name>.db.lock`) is the only file that opening it creates. A test asserts
+  unlocked nor changed (`VaultTooNewException`). Opening it creates no file in the vault
+  folder (its lock is in the local folder, 9.4). A test asserts
   that the file stays byte-identical through every web app request and every
   `hatch` command (`TooNewVaultTest`, `TooNewCliTest`, `WebServerTest`).
 * **The web app starts** and shows: the vault needs a newer Hatchlock (with the
   version if this build knows the format), nothing was changed, a link to the
-  latest release, and the copies that the newer version saved before it
-  updated the vault (`backups/<name>-before-format-<n>-….db`), which this
-  version opens. The vault menu stays usable for the other vaults. `GET
+  latest release. The vault menu stays usable for the other vaults. `GET
   /api/state` says `TOO_NEW`, every vault operation answers `409 VAULT_TOO_NEW`.
 * **`hatch`** prints the same message on standard error before it asks for
   anything and exits with code 3 ([docs/cli.md](docs/cli.md#exit-codes), *Exit codes*).
 * **Which version reads which format** is a table in the code
-  (`VaultFormat.FIRST_VERSION`): format 6 is read from version 2.0 on, format 7
-  from 2.1 on. A released build keeps its table, so a format must never ship in a
+  (`VaultFormat.FIRST_VERSION`), which names the first Hatchlock version that reads each
+  format. A released build keeps its table, so a format must never ship in a
   version below the one it names; a format the table does not know gets "install
-  the latest Hatchlock" (2.0 says so for format 7). Format 6 needed a new
-  `user_version` for any new entry key; format 7 does not: later versions may add
+  the latest Hatchlock". Not every change needs a new `user_version`: later versions may add
   entry kinds, field kinds, roles, state keys and keys of `ext` (9.13) without a new
   format, and a format 7 reader keeps what it does not know and makes an entry
   read-only where `crit` says it must understand it. A new `user_version` (format 8)
@@ -1595,12 +1376,9 @@ version 1.5 on it is a **vault state**, `TOO_NEW`
   the keyring, tokens), a new key outside `ext`, a changed reader rule
   (docs/vault-format-7.md, section 19).
 
-Constraint for every later format: it keeps `journal_mode = DELETE`. Versions
-up to 1.4 run `PRAGMA journal_mode = DELETE` before their version check, which
-would convert a WAL file. Format 6 and later do not use WAL, so these versions
-leave such a file byte-identical as well (they only fail to start); the
-fixture harness checks this with the released jars
-(`src/test/resources/fixtures/README.md`).
+Constraint for every later format: it keeps `journal_mode = DELETE`. This version refuses a
+file in write-ahead-logging mode before it opens a connection (its latest state could be in a
+`-wal` file), so a later format in WAL mode would be reported as damaged instead of as newer.
 
 ### 9.12 The recovery code
 
@@ -1609,7 +1387,7 @@ when the master passphrase is forgotten. It does one thing: start the recover fl
 unlocks the vault for daily use and is never accepted as a re-entry (9.1), not even by a request
 that carries it where a master is expected.
 
-**The code** (`RecoveryCode`; docs/vault-format-6.md, 4.4.1):
+**The code** (`RecoveryCode`; docs/vault-format-7.md, 4.4.1):
 
 ```
 secret = 32 random bytes (the DRBG of the vault)                     256 bits
@@ -1645,40 +1423,12 @@ standard error. The print view of the web app shows the sheet alone and warns th
 would put the code on the disk.
 
 **While a code is shown.** The vault holds keys or an offered code in every state but `LOCKED`
-and `TOO_NEW`: unlocked (also while the mandatory code is due), `RECOVERING`, and before a new
+and `TOO_NEW`: unlocked, `RECOVERING`, and before a new
 vault exists with a code offered for it. The idle lock and the lock on wake (section 10) lock it
 in all of them; an offered code is then discarded and the user told to destroy the sheet, as it
 opens nothing. So that the idle lock does not strike while someone writes the code down, the
 screens that show a code send the keep-alive of the vault list on real activity in the tab (at
 most one ping a minute, never from a hidden tab).
-
-**The mandatory step** for vaults without a code (`{M}`: updated from format 5, or created by
-an early build of format 6). The state record holds `recoveryCode.requiredSince` (the time of the
-update, UTC, sealed and covered by the manifest); `recoveryCodeDue()` is set while the vault is
-unlocked, writable and without recovery slot. Committing the code writes the slot and removes
-the key in one transaction. A vault that cannot take the slot (read-only for any reason, 9.9) is
-never kept locked: it opens read-only, and the banner says that no code can be created there.
-
-* **Web app.** The unlock succeeds, but the state is `RECOVERY_CODE_REQUIRED` and every endpoint
-  except the steps that create the code (and the state, lock, quit, ping, a passphrase
-  suggestion) answers `423 RECOVERY_CODE_REQUIRED`; the app shows a full screen with the
-  explanation (it takes about two minutes; paper and a pen are all that is needed), the code and
-  the two groups. *Cancel* locks the vault ("You can open the vault once you have created its
-  recovery code"); there is no "Not now". Right after the unlock the code needs no re-entry (the
-  master was just typed); more than 5 minutes after it, a re-entry with the master is required
-  (`400 RE_ENTRY_REQUIRED`; the app and `hatch` then ask for it), so that someone at an unattended
-  session cannot create a code they keep.
-* **Failed commit.** If writing the slot fails (a full disk, a medium that became read-only),
-  the code shown was never stored and opens nothing: it is discarded, the user is told so, and
-  the vault stays open **read-only** for this session (`RECOVERY_CODE_NOT_SAVED`); the next
-  unlock asks again.
-* **`hatch` with a terminal** shows the explanation and asks "Create it now? [Y/n]" right after
-  the unlock; yes creates it (code, two groups) and the command goes on, no stops it with exit
-  code 5 and nothing done. `hatch recovery-code new` creates it without the question.
-* **`hatch` without a terminal** keeps working for **14 days** after `requiredSince`, compared
-  with the local wall clock, with one line on standard error ("Scripted use stops on <date>");
-  afterwards it fails with **exit code 5** and the same message, reading commands included. A
-  read-only vault is never stopped. Tests use an injected clock.
 
 **The recover flow** (`startRecovery`, `finishRecovery`; web app: "Forgot your master
 passphrase?" on the unlock screen; `hatch recover`). The code is read like a master (raw bytes
@@ -1733,7 +1483,7 @@ that a reader never has to guess what a key means.
   history: a changed value replaces its record.
 * **`rev` and `updated`** change whenever the content of the entry changes (any key, a secret it
   refers to, an attachment added or removed; `rev` by exactly one); re-sealing the same content
-  (the update from format 6, a later re-key) changes neither. They are for the planned sync
+  (a later re-key) changes neither. They are for the planned sync
   between devices, which must merge by id and revision.
 
 **One-time codes** (`totp` fields; spec section 11). The secret record holds an
@@ -1763,7 +1513,7 @@ largest `rev`, above the byte limit or with a damaged value) are skipped and nam
 **Re-prompt** (`reprompt` flag; concept 4.2). An entry with the flag asks for the master
 passphrase again, as a re-entry (9.1: one Argon2id run, compared in constant time), before its
 password (current or previous), a hidden value, the key of a one-time code, a code or an
-attachment is shown, copied, downloaded or exported, before notes the update moved are shown, and before the flag is cleared, a
+attachment is shown, copied, downloaded or exported, and before the flag is cleared, a
 hidden field is turned into text or the kind is changed (`ReEntryRequiredException`, API `400
 RE_ENTRY_REQUIRED`). A successful re-entry opens every entry with the flag for **two minutes** on
 the wall clock (`VaultService.REPROMPT_WINDOW`), so that copying a card number and its CVV costs
@@ -1774,8 +1524,8 @@ and `RK` are in memory either way, and the file is the same with or without the 
 protects against someone at an unattended, unlocked session, not against malware in the process
 or anyone who knows the master. Downloading an attachment of such an entry needs the re-entry too.
 
-**`ext` and `crit`** (spec sections 8.3 and 12). Format 6 needed a new format for any new key of
-an entry; format 7 does not. The entry, every field and every URL object have an `ext` object
+**`ext` and `crit`** (spec sections 8.3 and 12). A new property of an entry needs no new
+format. The entry, every field and every URL object have an `ext` object
 for properties of later versions (attachment headers and tombstones too) and a `crit` list that
 names the keys of the same object's `ext` that a reader must understand. A writer keeps every
 `ext` exactly as read (the same keys in the same order, numbers with their literal text: `1e2`
@@ -1785,8 +1535,9 @@ removes a key it does not understand, and counts `ext` in the byte limit. A key 
 whose kind is unknown, or whose `crit` (or a field's or a URL object's) names a key the reader
 does not understand, is **read-only** for that reader (`EntryReadOnlyException`): it is shown and
 its values can be copied, but it is not edited, trashed, restored or purged, and its hint is not
-changed; the rest of the vault stays writable. Format 7 defines no key of `ext`, so for this
-version every entry with a non-empty `crit` is read-only. Nothing inside `ext` refers to a
+changed; the rest of the vault stays writable. Format 7 defines one key of `ext`, `passwordSet`
+(9.16), which is never named in `crit`, so for this version every entry with a non-empty `crit`
+is read-only. Nothing inside `ext` refers to a
 record, so every reader can check every reference. Fields of an unknown kind are kept unchanged,
 with their secret records, and shown as "a field of a newer Hatchlock". This is the
 critical-extension rule of X.509 (RFC 5280, 4.2) applied to entries.
@@ -1890,12 +1641,12 @@ is asked for and never stored:
   even when strong and unshared, and come first.
 * **Old passwords.** Each write that sets a password records when, in the entry's `ext`
   (`passwordSet`, docs/vault-format-7.md 12.1), with a short hash of the password reference it was
-  written for, so that a time kept by Hatchlock 2.1 while it changed the password is recognised as
-  stale. A password set more than **a year** ago is listed as old. A year, not 90 days: forced
+  written for, so that a time kept by a writer that does not know the key while it changed the
+  password is recognised as stale. A password set more than **a year** ago is listed as old. A year, not 90 days: forced
   regular changes make people pick weaker, patterned passwords (NIST SP 800-63B no longer asks for
   them), so age is not a weakness by itself and the report says so; but a password older than a
-  year predates that year's leaks and is worth a look. Entries from before this change, the update
-  from format 6 and imports have no known time and are not listed: `created` would claim an age
+  year predates that year's leaks and is worth a look. Entries written without the key (by such a
+  writer, or by an import) have no known time and are not listed: `created` would claim an age
   nobody knows.
 
 ## 10. Local web app

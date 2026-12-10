@@ -32,18 +32,20 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Language-neutral known-answer vectors of everything vault format 6 adds
- * ({@code src/test/resources/vectors/format6-vectors.json}; docs/vault-format-6.md, section 16):
+ * Language-neutral known-answer vectors of the key slots, the recovery code, the record key and the
+ * record encryption ({@code src/test/resources/vectors/format6-vectors.json}; docs/vault-format-7.md,
+ * sections 2, 4, 6, 7 and 21). Format 6 fixed these constructions first, hence the name; format 7 uses
+ * them unchanged:
  * Argon2id with the program's associated data and NFC, slot parameter encodings, associated
  * data, the slot keys of every kind, the recovery code (text, checksum, typed forms with aliases,
  * typos and the group they are in) and a whole recovery slot key from its code, the record key,
- * the record encryption, the state record and the manifest. This test recomputes every output from the inputs in the file; the file was
+ * the record encryption, and a state record with the reserved keys and an unknown one. This test recomputes every output from the inputs in the file; the file was
  * written by {@link #write} and is recomputed independently (except Argon2id) by
  * {@code src/test/resources/vectors/check_format6_vectors.py}. A second implementation must
  * produce exactly these values.
  * <p>
- * To write the file anew (only while format 6 is unreleased): {@code mvn test
- * -Dtest=Format6VectorsTest -Dhatchlock.writeVectors=<path of the json file>}.
+ * The file is not written anew: the constructions are released and must never change. {@link #write}
+ * shows how it was made.
  */
 class Format6VectorsTest {
 
@@ -142,15 +144,6 @@ class Format6VectorsTest {
         Map<String, byte[]> records = new LinkedHashMap<>();
         node.fields().forEachRemaining(field -> records.put(field.getKey(), unhex(field.getValue())));
         return records;
-    }
-
-    private static byte[] manifest(JsonNode v) {
-        List<Slot> slots = new ArrayList<>();
-        v.get("slots").forEach(node -> slots.add(slot(node)));
-        Manifest manifest = Manifest.ofSlots(v.get("generation").asLong(),
-                Manifest.tokenHeaderDigest(unhex(v.get("tokenSalt")), kdf(v.get("tokenKdf"))), unhex(v.get("keyring")),
-                unhex(v.get("state")), slots, records(v.get("entries")), records(v.get("secrets")));
-        return manifest.encode();
     }
 
     // ------------------------------------------------------------------ check
@@ -274,11 +267,10 @@ class Format6VectorsTest {
             assertEquals(v.get("unknownKeys").size(), state.unknownKeys().size());
             checked++;
         }
-        for (JsonNode v : all.get("state")) {
-            String rewritten = new String(VaultState.parse(v.get("json").asText().getBytes(UTF_8))
-                    .recoveryCodeDue(java.time.Instant.parse("2027-01-01T00:00:00Z")).encode(), UTF_8);
-            assertEquals(v.get("rewritten").asText(), rewritten);
-            assertTrue(rewritten.contains("\"zFuture\":{\"kept\":true}"), rewritten);
+        for (JsonNode v : all.get("state")) { // kept byte for byte when the record is rewritten
+            String rewritten = new String(VaultState.parse(v.get("json").asText().getBytes(UTF_8)).withCardNumberHint(true)
+                    .encode(), UTF_8);
+            assertEquals(v.get("json").asText().replaceFirst("}$", ",\"cardNumberHint\":true}"), rewritten);
             checked++;
         }
         for (JsonNode v : all.get("negative")) {
@@ -287,12 +279,6 @@ class Format6VectorsTest {
                         () -> RecordCipher.open(key, v.get("aad").asText().getBytes(US_ASCII), unhex(v.get("record"))),
                         v.get("what").asText());
             }
-            checked++;
-        }
-        for (JsonNode v : all.get("manifest")) {
-            assertEquals(v.get("plaintext").asText(), hex(manifest(v)));
-            byte[] sealed = seal(unhex(v.get("rk")), Manifest.AAD, manifest(v), unhex(v.get("nonce")));
-            assertEquals(v.get("record").asText(), hex(sealed));
             checked++;
         }
         assertTrue(checked >= 35, "every group has vectors: " + checked);
@@ -304,7 +290,9 @@ class Format6VectorsTest {
     static ObjectNode write() {
         JsonNodeFactory f = JsonNodeFactory.instance;
         ObjectNode root = f.objectNode();
-        root.put("about", "Known-answer vectors of vault format 6 (docs/vault-format-6.md). All byte values are"
+        root.put("about", "Known-answer vectors of the key slots, the recovery code, the record key and the record"
+                + " encryption, which format 6 fixed and format 7 uses unchanged (docs/vault-format-7.md, sections 2, 4, 6,"
+                + " 7, 21). All byte values are"
                 + " lower-case hex; text values are given as they are. Written by Format6VectorsTest (Java), recomputed by"
                 + " check_format6_vectors.py (Python, all but Argon2id).");
 
@@ -465,9 +453,6 @@ class Format6VectorsTest {
 
         ObjectNode state = root.putArray("state").addObject().put("json", stateText);
         state.putArray("unknownKeys").add("zFuture");
-        // rewritten by this version (the recovery code due from another time): the unknown key stays byte for byte
-        state.put("rewrittenWith", "recoveryCodeDue 2027-01-01T00:00:00Z").put("rewritten", new String(VaultState
-                .parse(stateText.getBytes(UTF_8)).recoveryCodeDue(java.time.Instant.parse("2027-01-01T00:00:00Z")).encode(), UTF_8));
 
         // negative vectors: the master slot's wrap with one byte of the parameters changed (the aad then
         // names another hash) and with one byte of the record changed: both must fail the tag
@@ -483,23 +468,6 @@ class Format6VectorsTest {
         negative.addObject().put("what", "the wrap under a key file it was not sealed with").put("key", hex(masterKey(kek, keyFileKey)))
                 .put("aad", masterAad).put("record", hex(wrapped));
 
-        ObjectNode manifest = root.putArray("manifest").addObject();
-        manifest.put("generation", 8).put("tokenSalt", hex(bytes("token salt", 32)));
-        manifest.set("tokenKdf", kdfNode(KdfParameters.DEFAULT));
-        manifest.put("keyring", hex(keyring)).put("state", hex(stateRecord));
-        ArrayNode slots = manifest.putArray("slots");
-        slots.addObject().put("id", hex(masterId)).put("kind", 1).put("params", hex(masterParams)).put("wrapped", hex(wrapped))
-                .put("meta", hex(meta));
-        byte[] deviceParams = unhex(params.get(4).get("params"));
-        slots.addObject().put("id", hex(deviceSlot)).put("kind", 4).put("params", hex(deviceParams))
-                .put("wrapped", hex(bytes("a device wrap", 161))).put("meta", hex(bytes("a device meta", 130)));
-        slots.addObject().put("id", hex(bytes("a slot of kind 9", 16))).put("kind", 9).put("params", hex(bytes("kind 9 params", 5)))
-                .put("wrapped", hex(bytes("kind 9 wrap", 40))).put("meta", hex(bytes("kind 9 meta", 40)));
-        manifest.putObject("entries").put(entryId, hex(entry));
-        manifest.putObject("secrets").put(secretId, hex(secret));
-        manifest.put("plaintext", hex(manifest(manifest)));
-        manifest.put("rk", hex(rk)).put("nonce", hex(bytes("nonce manifest", 32)));
-        manifest.put("record", hex(seal(rk, Manifest.AAD, manifest(manifest), bytes("nonce manifest", 32))));
         return root;
     }
 }

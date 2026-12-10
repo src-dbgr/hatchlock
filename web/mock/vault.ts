@@ -41,7 +41,6 @@ export interface Entry {
   historyCount: number;
   created: string;
   updated: string;
-  movedNotes: boolean;
   entryKind: string;
   details: Omit<EntryDetails, "id" | "title" | "username" | "notes" | "created" | "updated">;
 }
@@ -113,8 +112,6 @@ interface StoredEntry extends Fields {
   history: Secret[]; // most recent first
   /** when the current password was set (ext.passwordSet); undefined or null: not known */
   passwordSetAt?: string | null;
-  /** notes the update to format 7 moved into a hidden field (read with POST /api/entries/{id}/notes) */
-  movedNotes?: string;
   // format 7; `site` is the title, `url` the first website
   kind: string;
   urls: string[];
@@ -195,36 +192,24 @@ function storedPassword(password: string): string {
   return password;
 }
 
-/** The server's message for a vault of a newer format (VaultFormat.tooNewMessage). */
-function tooNewMessage(format: number): string {
-  const install = format === 6 ? "Install Hatchlock 2.0 or newer to open it." : "Install the latest Hatchlock to open it.";
-  return `This vault was created or updated by a newer Hatchlock (vault format ${format}); this version reads vault formats up to 5. ${install} Nothing was changed.`;
-}
-
 /** The vault format this version writes. */
 export const CURRENT_FORMAT = 7;
 
-export type ReadOnlyReason =
-  | "NOT_INTERACTIVE"
-  | "BACKUP_COPY"
-  | "NOT_WRITABLE"
-  | "UPDATE_FAILED"
-  | "NEWER_SLOT"
-  | "RECOVERY_CODE_NOT_SAVED";
+/** The server's message for a vault of a newer format (VaultFormat.tooNewMessage). */
+function tooNewMessage(format: number, requiredVersion: string | null): string {
+  const install = requiredVersion !== null ? `Install Hatchlock ${requiredVersion} or newer to open it.` : "Install the latest Hatchlock to open it.";
+  return `This vault was created or updated by a newer Hatchlock (vault format ${format}); this version reads vault format ${CURRENT_FORMAT}. ${install} Nothing was changed.`;
+}
 
-/** Messages like the server's (SqliteVault), for a vault of the older format 5 where it matters. */
+export type ReadOnlyReason = "BACKUP_COPY" | "NOT_WRITABLE" | "NEWER_SLOT";
+
+/** Messages like the server's (SqliteVault). */
 const READ_ONLY_MESSAGES: Record<ReadOnlyReason, string> = {
-  NOT_INTERACTIVE:
-    "This vault has the older format 5, and only an interactive unlock updates it to format 6: open it once in the app, or run any hatch command in a terminal. Until then it opens read-only.",
   BACKUP_COPY:
     "This file is a copy in backups/, which is opened read-only and never updated. To use it as a vault, take it in under a new name: hatch vaults restore /home/dev/.hatchlock/backups/vault.db <name>",
   NOT_WRITABLE: "The vault folder cannot be written (a read-only medium or folder), so the vault is opened read-only.",
-  UPDATE_FAILED:
-    "This vault could not be updated to format 6, so it is open read-only in its format 5: No space left on device Nothing was changed; the next unlock tries again.",
   NEWER_SLOT:
     "This vault has a way to unlock it that only a newer Hatchlock knows, so this version opens it read-only. Install the latest Hatchlock to change it.",
-  RECOVERY_CODE_NOT_SAVED:
-    "The recovery code of this vault could not be saved (No space left on device), so it is open read-only for now. Lock it and unlock it again to create its recovery code.",
 };
 
 /** Crockford's base32 alphabet of recovery codes. */
@@ -266,21 +251,12 @@ export interface RecoveryOfferState {
   code: string;
   groups: [number, number];
   sequence: number;
-  purpose: "CREATE" | "MANDATORY" | "REGENERATE" | "RECOVER";
+  purpose: "CREATE" | "REGENERATE" | "RECOVER";
 }
 
 export interface ReadOnlyState {
   reason: ReadOnlyReason;
   message: string;
-  mayUpdate: boolean;
-}
-
-/** An absolute folder path (POSIX or Windows), like the server's check; 400 otherwise. */
-function backupFolder(text: string): string {
-  const folder = text.trim();
-  if (folder === "") throw new HttpError(400, "Choose a folder for the backup");
-  if (!folder.startsWith("/") && !/^[A-Za-z]:[\\/]/.test(folder)) throw new HttpError(400, "Give the full path of the folder");
-  return folder.length > 1 ? folder.replace(/[\\/]+$/, "") : folder;
 }
 
 function newToken(): string {
@@ -293,14 +269,14 @@ export type DuplicateMode = "skip" | "add";
 
 export class MockVault {
   state: "UNINITIALIZED" | "LOCKED" | "UNLOCKED" | "TOO_NEW" | "RECOVERING" = "UNINITIALIZED";
-  /** The vault's recovery code (canonical text), its number and date; null: none (an updated vault, see makeRecoveryCodeMissing). */
+  /** The vault's recovery code (canonical text), its number and date; null before the vault exists. */
   private recovery: { code: string; sequence: number; created: string } | null = null;
-  /** Since when the mandatory recovery code is due (a vault without one). */
-  private recoveryRequiredSince: string | null = null;
   /** The code offered last, until committed or the vault is locked. */
   private pending: RecoveryOfferState | null = null;
   /** Vault format of a TOO_NEW vault (written by a newer version), else 0. */
   private tooNewFormat = 0;
+  /** The first version that reads a TOO_NEW vault; null if unknown. */
+  private tooNewVersion: string | null = null;
   private master: string | null = null;
   /** Derivation secret, fixed at creation: changing the master keeps every password. */
   private seedSecret = randomBytes(32).toString("hex");
@@ -311,12 +287,8 @@ export class MockVault {
   private entries = new Map<string, StoredEntry>();
   /** Tokens made by this vault ("same salt"); any other token needs the master (MASTER_REQUIRED). */
   private knownTokens = new Set<string>();
-  /** Vault format of an existing vault (an older one only with makeReadOnly("UPDATE_FAILED" | "NOT_INTERACTIVE")). */
-  private format = CURRENT_FORMAT;
   /** Why nothing can be written (GET /api/state "readOnly"); null: writable. */
   readOnly: ReadOnlyState | null = null;
-  /** The unlock that updated the format, told until the vault is locked. */
-  formatUpdate: { fromFormat: number; backup: string; movedNotes?: string[] } | null = null;
 
   constructor(
     readonly idleLockSeconds: number,
@@ -334,9 +306,6 @@ export class MockVault {
     add("github.com", "https://github.com/login", "octocat", "", { length: 32, classes: "luds" }, 2);
     add("Bank", "https://bank.example", "jane.doe", "Customer number on the card.", { length: 20, classes: "lud" });
     add("router admin", "http://192.168.1.1", "admin", "", { length: 16, classes: "ld" });
-    // an entry whose long notes the update to format 7 moved into a hidden field
-    const router = [...this.entries.values()].find((e) => e.site === "router admin")!;
-    router.movedNotes = "Factory reset: hold the button for 30 s.\nSerial number on the back.";
     add("mail.example.org", "", "jane@example.org", "", { length: 64, classes: "luds" }, 1);
     add("Wi-Fi", "javascript:alert(1)", "", "URL is not http(s), so it is not shown as a link.", {
       length: 24,
@@ -397,17 +366,6 @@ export class MockVault {
     return this.recovery?.code ?? null;
   }
 
-  /** Like a vault updated from format 5 (or created before recovery codes): {M}, the code is due. */
-  makeRecoveryCodeMissing(since = "2026-12-01T09:00:00Z"): void {
-    this.recovery = null;
-    this.recoveryRequiredSince = since;
-  }
-
-  /** The mandatory recovery code applies: unlocked, writable and without a code (concept 5.4). */
-  recoveryCodeDue(): boolean {
-    return this.state === "UNLOCKED" && this.readOnly === null && this.format === CURRENT_FORMAT && this.recovery === null;
-  }
-
   private offer(purpose: RecoveryOfferState["purpose"], sequence: number): RecoveryOfferState {
     const first = 1 + Math.floor(Math.random() * 11);
     let second = first;
@@ -432,42 +390,30 @@ export class MockVault {
     return pending;
   }
 
-  /** POST /api/slots/recovery/new: before the vault exists, the mandatory code (no re-entry), or a new one (re-entry). */
+  /** POST /api/slots/recovery/new: before the vault exists (no re-entry), or a new one (re-entry). */
   offerRecoveryCode(reEntry: { keyFile: string; master: string } | null): RecoveryOfferState {
     if (this.state === "TOO_NEW") throw this.tooNewError();
     if (this.state === "UNINITIALIZED") return this.offer("CREATE", 1);
-    this.requireUnlockedOrDue();
+    this.requireUnlocked();
     this.requireWritable();
-    const due = this.recoveryCodeDue();
-    if (reEntry !== null) this.checkCredentials(reEntry.master, reEntry.keyFile);
-    else if (!due) throw new HttpError(400, "A new recovery code replaces the current one: confirm it with your master passphrase.", "RE_ENTRY_REQUIRED");
-    else if (Date.now() - this.unlockedAt > 5 * 60_000) {
-      throw new HttpError(400, "The vault was unlocked a while ago: confirm with your master passphrase to create its recovery code.", "RE_ENTRY_REQUIRED");
-    }
-    return this.offer(due ? "MANDATORY" : "REGENERATE", (this.recovery?.sequence ?? 0) + 1);
+    if (reEntry === null) throw new HttpError(400, "A new recovery code replaces the current one: confirm it with your master passphrase.", "RE_ENTRY_REQUIRED");
+    this.checkCredentials(reEntry.master, reEntry.keyFile);
+    return this.offer("REGENERATE", (this.recovery?.sequence ?? 0) + 1);
   }
 
   /** POST /api/slots/recovery */
   commitRecoveryCode(first: string, second: string): void {
-    this.requireUnlockedOrDue();
+    this.requireUnlocked();
     this.requireWritable();
-    const pending = this.confirmed(first, second, "MANDATORY", "REGENERATE");
+    const pending = this.confirmed(first, second, "REGENERATE");
     if (this.failNextRecoveryCommit) {
       this.failNextRecoveryCommit = false;
       this.pending = null;
-      if (pending.purpose === "MANDATORY") {
-        this.readOnly = { reason: "RECOVERY_CODE_NOT_SAVED", message: READ_ONLY_MESSAGES.RECOVERY_CODE_NOT_SAVED, mayUpdate: false };
-        throw new HttpError(500, "The recovery code could not be saved (No space left on device). The code shown was not stored and opens nothing: do not keep it. The vault is open read-only for now; unlock it again to create its recovery code.", "RECOVERY_CODE_NOT_SAVED");
-      }
       throw new HttpError(500, "The new recovery code could not be saved (No space left on device). The code shown was not stored and opens nothing; your previous recovery code stays valid.", "RECOVERY_CODE_NOT_SAVED");
     }
     this.recovery = { code: pending.code, sequence: pending.sequence, created: new Date().toISOString() };
-    this.recoveryRequiredSince = null;
     this.pending = null;
   }
-
-  /** When the vault was last unlocked (the mandatory code needs a re-entry 5 minutes later); tests set it. */
-  unlockedAt = Date.now();
 
   /** Tests: the next commit of a recovery code fails like a full disk. */
   failNextRecoveryCommit = false;
@@ -478,9 +424,7 @@ export class MockVault {
     if (this.state === "UNINITIALIZED") throw new HttpError(409, "The vault does not exist yet");
     if (this.state !== "LOCKED") throw new HttpError(409, "Lock the vault before you recover it");
     if (this.readOnly !== null) throw new HttpError(409, this.readOnly.message, "VAULT_READ_ONLY");
-    if (this.recovery === null) {
-      throw new HttpError(409, "This vault has no recovery code yet, so it cannot be recovered with one. Open it with the master passphrase; Hatchlock then asks you to create the recovery code.", "NO_RECOVERY_CODE");
-    }
+    if (this.recovery === null) throw new HttpError(409, "This vault has no recovery code.", "NO_RECOVERY_CODE");
     const digits = recoveryDigits(typed);
     if (digits !== this.recovery.code.slice(6).replaceAll("-", "")) {
       throw new HttpError(401, "This recovery code does not open this vault. If you have several sheets, use the newest one.", "WRONG_RECOVERY_CODE");
@@ -497,42 +441,30 @@ export class MockVault {
     this.master = master.normalize("NFC");
     this.keyFile = newKeyFile;
     this.recovery = { code: pending.code, sequence: pending.sequence, created: new Date().toISOString() };
-    this.recoveryRequiredSince = null;
     this.pending = null;
     this.state = "UNLOCKED";
   }
 
-  private requireUnlockedOrDue(): void {
+  requireUnlocked(): void {
     if (this.state === "TOO_NEW") throw this.tooNewError();
     if (this.state === "UNINITIALIZED") throw new HttpError(409, "vault does not exist yet");
     if (this.state === "RECOVERING") throw new HttpError(423, "The vault is being recovered", "RECOVERING");
     if (this.state !== "UNLOCKED") throw new HttpError(423, "vault is locked");
   }
 
-  /** Turns this vault into one a newer version wrote (format 6 is read from version 2.0 on). */
-  makeTooNew(format: number): void {
+  /** Turns this vault into one a newer version wrote; `requiredVersion`: the first version that reads it, if known. */
+  makeTooNew(format: number, requiredVersion: string | null = null): void {
     this.state = "TOO_NEW";
     this.tooNewFormat = format;
+    this.tooNewVersion = requiredVersion;
   }
 
   /**
    * Opens the vault read-only (tests and dev): every writing request answers 409 VAULT_READ_ONLY
-   * with the message. UPDATE_FAILED and NOT_INTERACTIVE leave it in the older format 5; only
-   * UPDATE_FAILED may be retried (POST /api/vault/update). null makes it writable again.
+   * with the message. null makes it writable again.
    */
   makeReadOnly(reason: ReadOnlyReason | null, message?: string): void {
-    if (reason === null) {
-      this.readOnly = null;
-      this.format = CURRENT_FORMAT;
-      return;
-    }
-    this.readOnly = { reason, message: message ?? READ_ONLY_MESSAGES[reason], mayUpdate: reason === "UPDATE_FAILED" };
-    this.format = reason === "UPDATE_FAILED" || reason === "NOT_INTERACTIVE" ? 5 : CURRENT_FORMAT;
-  }
-
-  /** Like an unlock that updated the vault to format 6 (tests and dev); cleared by lock(). */
-  setFormatUpdate(update: { fromFormat: number; backup: string; movedNotes?: string[] } | null): void {
-    this.formatUpdate = update;
+    this.readOnly = reason === null ? null : { reason, message: message ?? READ_ONLY_MESSAGES[reason] };
   }
 
   private requireWritable(): void {
@@ -540,7 +472,7 @@ export class MockVault {
   }
 
   private tooNewError(): HttpError {
-    return new HttpError(409, tooNewMessage(this.tooNewFormat), "VAULT_TOO_NEW");
+    return new HttpError(409, tooNewMessage(this.tooNewFormat, this.tooNewVersion), "VAULT_TOO_NEW");
   }
 
   info() {
@@ -549,17 +481,16 @@ export class MockVault {
         this.state === "TOO_NEW"
           ? {
               format: this.tooNewFormat,
-              requiredVersion: this.tooNewFormat === 6 ? "2.0" : null,
-              message: tooNewMessage(this.tooNewFormat),
-              backups: [] as string[],
+              requiredVersion: this.tooNewVersion,
+              message: tooNewMessage(this.tooNewFormat, this.tooNewVersion),
             }
           : null,
-      state: this.recoveryCodeDue() ? "RECOVERY_CODE_REQUIRED" : this.state,
+      state: this.state,
       kdf: { memoryMiB: 1024, iterations: 2, parallelism: 4 },
       idleLockSeconds: this.idleLockSeconds,
       minMasterLength: this.minMasterLength,
       keyFile: { required: this.keyFile !== null, preloaded: this.preloadedKeyFile !== null },
-      format: this.state === "UNINITIALIZED" || this.state === "TOO_NEW" ? 0 : this.format,
+      format: this.state === "UNINITIALIZED" || this.state === "TOO_NEW" ? 0 : CURRENT_FORMAT,
       readOnly: this.state === "UNINITIALIZED" || this.state === "TOO_NEW" ? null : this.readOnly,
       slots: {
         master: this.master !== null && this.state !== "TOO_NEW",
@@ -569,15 +500,10 @@ export class MockVault {
         devices: 0,
         unknown: 0,
       },
-      formatUpdate: this.state === "UNLOCKED" ? this.formatUpdate : null,
       recoveryCode:
-        this.state !== "UNLOCKED"
+        this.state !== "UNLOCKED" || this.recovery === null
           ? null
-          : this.recoveryCodeDue()
-            ? { exists: false, sequence: null, created: null, requiredSince: this.recoveryRequiredSince ?? "1970-01-01T00:00:00Z" }
-            : this.recovery === null
-              ? null
-              : { exists: true, sequence: this.recovery.sequence, created: this.recovery.created, requiredSince: null },
+          : { exists: true, sequence: this.recovery.sequence, created: this.recovery.created },
     };
   }
 
@@ -622,7 +548,6 @@ export class MockVault {
     if (this.state === "UNINITIALIZED") throw new HttpError(409, "vault does not exist yet");
     this.checkCredentials(master, keyFileFromRequest);
     this.state = "UNLOCKED";
-    this.unlockedAt = Date.now();
   }
 
   /**
@@ -674,28 +599,6 @@ export class MockVault {
     this.repromptUntil = Date.now() + 120_000; // every successful re-entry opens the re-prompt entries (docs/API.md)
   }
 
-  /**
-   * POST /api/vault/update: retries the failed update of the older format with the backup in
-   * `folder` (absolute). Only for UPDATE_FAILED; another read-only reason answers 409
-   * VAULT_READ_ONLY, a vault of the current format 409. Returns nothing; the state tells the update.
-   */
-  updateFormat(keyFile: string, master: string, folder: string, vaultName: string, vaultFolder: string): void {
-    this.requireUnlocked();
-    const target = backupFolder(folder);
-    if (target === vaultFolder) {
-      throw new HttpError(400, "Choose another folder than the vault's own: a copy there would be taken for a vault.");
-    }
-    if (this.readOnly === null && this.format === CURRENT_FORMAT) throw new HttpError(409, "The vault has the current format already");
-    if (this.readOnly !== null && !this.readOnly.mayUpdate) throw new HttpError(409, this.readOnly.message, "VAULT_READ_ONLY");
-    this.checkCredentials(master, keyFile);
-    const fromFormat = this.format;
-    this.format = CURRENT_FORMAT;
-    this.readOnly = null;
-    const separator = /^[A-Za-z]:/.test(target) ? "\\" : "/";
-    this.formatUpdate = { fromFormat, backup: `${target === "/" ? "" : target}${separator}${vaultName}-format${fromFormat}.db` };
-    this.oldCopies = [...this.oldCopies, this.formatUpdate.backup].sort();
-  }
-
   /** Copies of this vault that open with an earlier master (GET /api/vault/backups); tests set them. */
   private oldCopies: string[] = [];
 
@@ -728,16 +631,7 @@ export class MockVault {
   lock(): void {
     if (this.state === "UNLOCKED" || this.state === "RECOVERING") this.state = "LOCKED"; // RECOVERING: abandoned
     this.repromptUntil = 0;
-    this.formatUpdate = null;
     this.pending = null;
-    if (this.readOnly?.reason === "RECOVERY_CODE_NOT_SAVED") this.readOnly = null;
-  }
-
-  requireUnlocked(): void {
-    this.requireUnlockedOrDue();
-    if (this.recoveryCodeDue()) {
-      throw new HttpError(423, "Create the recovery code of this vault first; it opens once you have.", "RECOVERY_CODE_REQUIRED");
-    }
   }
 
   private get(id: string): StoredEntry {
@@ -756,7 +650,6 @@ export class MockVault {
       historyCount: e.history.length,
       created: e.created,
       updated: e.updated,
-      movedNotes: e.movedNotes !== undefined,
       entryKind: e.kind,
       details: this.listDetails(e),
     };
@@ -1325,16 +1218,6 @@ export class MockVault {
     this.requireWritable();
     this.get(id);
     this.entries.delete(id);
-  }
-
-  /** The notes the update to format 7 moved into a hidden field; 404 if the entry has none. */
-  movedNotes(id: string): string {
-    this.requireUnlocked();
-    const e = this.get(id);
-    const notes = e.movedNotes;
-    if (notes === undefined) throw new HttpError(404, "the entry has no moved notes");
-    this.requireReprompt(e, "its notes are shown");
-    return notes;
   }
 
   password(id: string, historyParam: string | null): string {

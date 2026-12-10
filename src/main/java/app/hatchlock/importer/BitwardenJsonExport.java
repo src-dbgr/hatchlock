@@ -45,8 +45,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
  * comes back exactly, also where Bitwarden has no field kind for it).
  * <p>
  * Not exported, as in the CSV export: entries in the trash, attachments, and values the vault cannot open
- * (a damaged secret record), which are named in {@code skipped}. The notes that the update to format 7 moved
- * into a hidden field are a hidden custom field "Notes". Re-prompt entries need the export's re-entry first.
+ * (a damaged secret record), which are named in {@code skipped}. Re-prompt entries need the export's re-entry first.
  * Passwords and hidden values never become Strings: the JSON is built in a {@code byte[]} that the caller
  * wipes, and every intermediate buffer is wiped.
  */
@@ -130,7 +129,7 @@ public final class BitwardenJsonExport {
     private static EntryDetails detailsOf(VaultService vault, Entry entry) {
         try {
             return vault.details(entry.id());
-        } catch (UnsupportedOperationException e) { // a vault of an older format: logins only
+        } catch (UnsupportedOperationException e) { // a vault without kinds (a test double): logins only
             var draft = entry.draft();
             return new EntryDetails(entry.id(), EntryContent.LOGIN, draft.site(), draft.username(),
                     draft.url().isEmpty() ? List.of() : List.of(draft.url()), draft.notes(), List.of(), List.of(), false,
@@ -262,10 +261,6 @@ public final class BitwardenJsonExport {
         List<Placed> layout = new ArrayList<>();
         for (Placed p : placed) {
             layout.add(p.from().equals("field") ? new Placed(p.field(), "field", parts.get(p.field())) : p);
-        }
-        if (export.movedNotes() != null) {
-            int n = splitField(out, first, "Notes", 1, export.movedNotes().characters());
-            layout.add(new Placed(new EntryExport.Field("Notes", FieldDraft.HIDDEN, "", export.movedNotes()), "field", n));
         }
         if (notesInFields) {
             char[] notes = d.notes().toCharArray();
