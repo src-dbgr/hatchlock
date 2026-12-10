@@ -1764,6 +1764,10 @@ public final class VaultCli {
                 terminal.info(plan.count() + (rows ? " login(s); " : " entr" + (plan.count() == 1 ? "y; " : "ies; "))
                         + plan.duplicates() + " already in the vault (same account); " + plan.skipped()
                         + (rows ? " row(s) skipped." : " item(s) skipped."));
+                if (!plan.notImported().isEmpty()) {
+                    terminal.info("Not taken over:");
+                    plan.notImported().forEach(n -> terminal.info("  " + n));
+                }
                 plan.warnings().forEach(terminal::warning);
                 if (plan instanceof app.hatchlock.importer.EntryImportPlan) {
                     terminal.note("Attachments are not part of an export file: they come back only from a vault backup.");

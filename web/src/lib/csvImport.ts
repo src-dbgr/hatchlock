@@ -1,5 +1,5 @@
 // State and text logic of the CSV import dialog. Pure functions, no DOM.
-import type { CsvImportResult, CsvPreview, DuplicateMode } from "../api/types";
+import type { CsvImportResult, CsvPreview, DuplicateMode, NotImported } from "../api/types";
 
 export const MAX_CSV_BYTES = 5 * 1024 * 1024;
 /**
@@ -141,6 +141,11 @@ export function previewSummary(preview: CsvPreview): string {
   if (preview.duplicates > 0) parts.push(`${preview.duplicates} already in the vault`);
   if (preview.skipped > 0) parts.push(`${plural(preview.skipped, "row", "rows")} skipped`);
   return parts.join(" · ");
+}
+
+/** One line of the "Not taken over" block: "Custom fields (column fields): 5 rows". */
+export function notImportedLine(n: NotImported): string {
+  return `${n.what}: ${plural(n.count, n.unit, `${n.unit}s`)}`;
 }
 
 export function importButtonLabel(preview: CsvPreview, duplicates: DuplicateMode): string {

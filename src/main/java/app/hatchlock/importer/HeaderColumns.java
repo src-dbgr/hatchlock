@@ -69,6 +69,21 @@ final class HeaderColumns {
         return names.size();
     }
 
+    /** The known name of column {@code index}, null if the header cell is not a known name. */
+    String name(int index) {
+        return names.get(index);
+    }
+
+    /**
+     * Column {@code index} of {@code header} as the import summary names it: the header cell as written (control
+     * characters removed, at most 40 characters), or its position if the cell is empty. Only for the header of a
+     * file whose format was recognised (so that the row is a header, not data).
+     */
+    static String shown(CsvRow header, int index) {
+        String text = BitwardenJson.shown(new String(header.field(index)).strip().replace("﻿", ""), 40).strip();
+        return text.isEmpty() ? "column " + (index + 1) + " (no header)" : text;
+    }
+
     private static String recognise(char[] cell) {
         int start = 0;
         int end = cell.length;

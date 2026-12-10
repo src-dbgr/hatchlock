@@ -13,6 +13,7 @@ import {
   MAX_CSV_BYTES,
   MAX_ENCRYPTED_JSON_BYTES,
   isPasswordProtectedJson,
+  notImportedLine,
   previewSummary,
   type CsvState,
 } from "./csvImport";
@@ -23,6 +24,7 @@ const preview = (over: Partial<CsvPreview> = {}): CsvPreview => ({
   duplicates: 3,
   skipped: 1,
   warnings: ["line 7: no password – skipped"],
+  notImported: [],
   items: [],
   ...over,
 });
@@ -130,6 +132,11 @@ describe("csv texts", () => {
     expect(previewSummary(preview())).toBe("42 entries found · 3 already in the vault · 1 row skipped");
     expect(previewSummary(preview({ count: 1, duplicates: 0, skipped: 0 }))).toBe("1 entry found");
     expect(previewSummary(preview({ skipped: 2, duplicates: 0 }))).toBe("42 entries found · 2 rows skipped");
+  });
+
+  it("names what is not taken over with the rows or items affected", () => {
+    expect(notImportedLine({ what: "Custom fields (column fields)", count: 5, unit: "row" })).toBe("Custom fields (column fields): 5 rows");
+    expect(notImportedLine({ what: "Passkeys", count: 1, unit: "item" })).toBe("Passkeys: 1 item");
   });
 
   it("marks duplicates according to the mode", () => {

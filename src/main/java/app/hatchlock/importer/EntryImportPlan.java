@@ -79,6 +79,11 @@ public final class EntryImportPlan implements ImportPreview {
         return result.warnings();
     }
 
+    @Override
+    public List<NotImported> notImported() {
+        return result.notImported();
+    }
+
     /** The items, in file order; their secrets stay owned by the plan. */
     public List<ImportItem> items() {
         return result.items();

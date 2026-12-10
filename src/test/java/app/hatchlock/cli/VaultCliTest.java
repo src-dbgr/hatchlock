@@ -332,6 +332,9 @@ class VaultCliTest {
         assertTrue(dry.output.contains("Format: Chrome/Edge/Brave"), dry.output.toString());
         assertTrue(dry.output.contains("2 login(s); 1 already in the vault (same account); 1 row(s) skipped."), dry.output.toString());
         assertTrue(dry.output.contains("  github.com  ·  ALICE  (duplicate, skipped)"), dry.output.toString());
+        int notTakenOver = dry.output.indexOf("Not taken over:");
+        assertTrue(notTakenOver >= 0, dry.output.toString());
+        assertEquals("  Rows without a password: 1 row", dry.output.get(notTakenOver + 1));
         assertTrue(dry.output.contains("Dry run: 1 entry would be imported. Nothing changed."));
         assertTrue(dry.output.stream().noneMatch(line -> line.contains("csv pw")), "never a password");
         assertEquals(2, hatch("list", MASTER).output.size());

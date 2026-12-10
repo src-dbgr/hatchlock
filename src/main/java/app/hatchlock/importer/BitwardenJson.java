@@ -103,6 +103,26 @@ public final class BitwardenJson {
 
     static final String TOTP_LABEL = "One-time code";
 
+    // what the summary of the preview names (NotImported), per item
+    static final String NOT_AN_OBJECT = "Items that are not a JSON object";
+    static final String IN_TRASH = "Items in the Bitwarden trash";
+    static final String UNKNOWN_TYPE = "Items of a type this version does not know";
+    static final String BREAKS_RULE = "Items that break a rule of the vault (e.g. too large)";
+    static final String ATTACHMENTS = "Attachments (not part of an export file)";
+    static final String PASSKEYS = "Passkeys";
+    static final String HISTORY_NOT_LOGIN = "Previous passwords of entries that are not logins";
+    static final String OLD_HISTORY = "Previous passwords beyond the newest " + app.hatchlock.vault.Entry.MAX_HISTORY;
+    static final String MANY_FIELDS = "Fields beyond " + MAX_FIELDS + " per entry";
+    static final String LONG_URL = "Websites longer than " + MAX_URL + " characters";
+    static final String MANY_URLS = "Websites beyond " + MAX_URLS + " per entry";
+    static final String MANY_TAGS = "Tags beyond " + MAX_TAGS + " per entry";
+    static final String SHORTENED = "Text shortened to fit the vault (title, username, tag or field label)";
+    static final String INVALID_TOTP = "One-time codes that are not valid";
+    static final String BAD_TOKEN = "Hatchlock tokens that are not valid (imported as saved passwords)";
+    static final String BAD_EXPIRY = "Expiry dates that are not dates (" + EXPIRES_FIELD + ")";
+    static final String DATES = "Creation and change dates";
+    static final String MATCH_RULES = "Website match rules";
+
     private static final Pattern DATE = Pattern.compile("[0-9]{4}-[0-9]{2}(-[0-9]{2})?");
     private static final Pattern MONTH = Pattern.compile("[0-9]{1,2}");
     private static final Pattern YEAR = Pattern.compile("[0-9]{2}|[0-9]{4}");
@@ -195,6 +215,8 @@ public final class BitwardenJson {
         private final Map<String, String> collections = new HashMap<>();
         private final List<String> warnings = new ArrayList<>();
         private final List<ImportItem> items = new ArrayList<>();
+        private final NotImported.Counter skippedItems = new NotImported.Counter();
+        private final NotImported.Counter values = new NotImported.Counter();
         private int skipped;
         private boolean hatchlock;
 
@@ -217,26 +239,35 @@ public final class BitwardenJson {
                     }
                     if (!(list.get(i) instanceof Obj item)) {
                         warnings.add("Item " + (i + 1) + ": not an object, skipped");
+                        skippedItems.add(NOT_AN_OBJECT);
                         skipped++;
                         continue;
                     }
-                    ImportItem imported = new ItemReader(this, item, i + 1).read();
+                    ItemReader reader = new ItemReader(this, item, i + 1);
+                    ImportItem imported = reader.read();
                     if (imported == null) {
+                        skippedItems.add(reader.skippedAs);
                         skipped++;
                         continue;
                     }
                     try {
                         imported.check();
                         items.add(imported);
+                        values.addAll(reader.lost);
                     } catch (IllegalArgumentException e) {
                         imported.close();
                         warnings.add(where(i + 1, imported.draft().site()) + ": not imported, "
                                 + lower(shown(e.getMessage(), 200)));
+                        skippedItems.add(BREAKS_RULE);
                         skipped++;
                     }
                 }
                 done = true;
-                return new EntryImportResult(hatchlock ? HATCHLOCK_FORMAT : FORMAT, items, warnings, skipped);
+                NotImported.Counter all = new NotImported.Counter();
+                all.addAll(skippedItems);
+                all.addAll(values);
+                return new EntryImportResult(hatchlock ? HATCHLOCK_FORMAT : FORMAT, items, warnings, skipped,
+                        all.list(NotImported.ITEM));
             } finally {
                 if (!done) {
                     items.forEach(ImportItem::close);
@@ -257,6 +288,23 @@ public final class BitwardenJson {
 
     private static String lower(String message) {
         return message.isEmpty() ? message : Character.toLowerCase(message.charAt(0)) + message.substring(1);
+    }
+
+    /**
+     * A name (a folder, collection or vault) as the text of a tag, not yet shortened: control and format characters
+     * and commas (which separate tags) become spaces, runs of spaces one space, trimmed.
+     */
+    static String tagText(String name) {
+        StringBuilder tag = new StringBuilder();
+        name.codePoints().forEach(c -> {
+            if (c == ',' || Character.isISOControl(c)) {
+                tag.append(' ');
+            } else if (Character.getType(c) != Character.FORMAT) {
+                tag.appendCodePoint(c);
+            }
+        });
+        String result = tag.toString().strip();
+        return result.contains("  ") ? result.replaceAll(" {2,}", " ") : result;
     }
 
     static String where(int index, String title) {
@@ -293,6 +341,10 @@ public final class BitwardenJson {
         private final List<String> warnings;
         /** Notes that this app's export moved into hidden fields because Bitwarden limits notes; null if none. */
         private char[] layoutNotes;
+        /** What the import summary counts the item as if it is skipped. */
+        private String skippedAs;
+        /** What of the item is not taken over (for the summary), each kind once. */
+        private final Set<String> lost = new java.util.LinkedHashSet<>();
 
         ItemReader(Reader file, Obj item, int index) {
             this.file = file;
@@ -325,10 +377,12 @@ public final class BitwardenJson {
             int type = integer(item.get("type"));
             if (item.get("deletedDate") instanceof Str) {
                 warn("in the Bitwarden trash, skipped");
+                skippedAs = IN_TRASH;
                 return null;
             }
             if (type < 1 || type > 8) {
                 warn("an item type this version does not know (" + type + "), skipped");
+                skippedAs = UNKNOWN_TYPE;
                 return null;
             }
             Obj login = object(item.get("login"));
@@ -339,9 +393,18 @@ public final class BitwardenJson {
             }
             if (item.get("attachments") instanceof Arr(List<Node> attachments) && !attachments.isEmpty()) {
                 warn(attachments.size() + " attachment(s) not imported (a JSON export does not contain them)");
+                lost.add(ATTACHMENTS);
             }
             if (login != null && login.get("fido2Credentials") instanceof Arr(List<Node> passkeys) && !passkeys.isEmpty()) {
                 warn("passkey not imported (Hatchlock does not keep passkeys yet)");
+                lost.add(PASSKEYS);
+            }
+            if (item.get("creationDate") instanceof Str || item.get("revisionDate") instanceof Str) {
+                lost.add(DATES); // every entry gets the time of the import
+            }
+            if (login != null && login.get("uris") instanceof Arr(List<Node> uris)
+                    && uris.stream().anyMatch(uri -> uri instanceof Obj o && o.get("match") instanceof Num)) {
+                lost.add(MATCH_RULES);
             }
 
             char[] password = type == 1 && login != null ? secret(login.get("password")) : null;
@@ -412,6 +475,7 @@ public final class BitwardenJson {
             List<char[]> history = kind.equals(EntryContent.LOGIN) ? history() : List.of();
             if (!kind.equals(EntryContent.LOGIN) && item.get("passwordHistory") instanceof Arr(List<Node> old) && !old.isEmpty()) {
                 warn(old.size() + " previous password(s) not imported (only a login keeps them)");
+                lost.add(HISTORY_NOT_LOGIN);
             }
 
             Token token = null;
@@ -424,6 +488,7 @@ public final class BitwardenJson {
                         token = TokenCodec.decode(tokenText.strip());
                     } catch (InvalidTokenException | IllegalArgumentException e) {
                         warn(TOKEN_FIELD + " is not a valid token, the password is imported as a saved one");
+                        lost.add(BAD_TOKEN);
                     }
                 }
             }
@@ -434,6 +499,7 @@ public final class BitwardenJson {
 
             if (fields.size() > MAX_FIELDS) {
                 warn((fields.size() - MAX_FIELDS) + " field(s) beyond the " + MAX_FIELDS + " an entry may have not imported");
+                lost.add(MANY_FIELDS);
                 for (FieldDraft dropped : fields.subList(MAX_FIELDS, fields.size())) {
                     if (dropped.secret() != null) {
                         Arrays.fill(dropped.secret(), '\0');
@@ -488,6 +554,7 @@ public final class BitwardenJson {
                 return value;
             }
             warn(what + " shortened to " + max + " characters");
+            lost.add(SHORTENED);
             return truncate(value, max).strip();
         }
 
@@ -510,8 +577,10 @@ public final class BitwardenJson {
                     }
                     if (uri.length() > MAX_URL) {
                         warn("a website longer than " + MAX_URL + " characters not imported");
+                        lost.add(LONG_URL);
                     } else if (urls.size() == MAX_URLS) {
                         warn("websites beyond " + MAX_URLS + " not imported");
+                        lost.add(MANY_URLS);
                         break;
                     } else {
                         urls.add(uri);
@@ -532,6 +601,7 @@ public final class BitwardenJson {
                     if (history.size() == app.hatchlock.vault.Entry.MAX_HISTORY) {
                         warn("previous passwords beyond the newest " + app.hatchlock.vault.Entry.MAX_HISTORY
                                 + " not imported");
+                        lost.add(OLD_HISTORY);
                         break;
                     }
                     history.add(previous);
@@ -549,6 +619,7 @@ public final class BitwardenJson {
                 return date;
             }
             warn(EXPIRES_FIELD + " is not a date (YYYY-MM-DD or YYYY-MM), ignored");
+            lost.add(BAD_EXPIRY);
             return null;
         }
 
@@ -580,6 +651,7 @@ public final class BitwardenJson {
                 }
                 if (tags.size() == MAX_TAGS) {
                     warn("tags beyond " + MAX_TAGS + " not imported");
+                    lost.add(MANY_TAGS);
                     break;
                 }
                 tags.add(tag);
@@ -589,23 +661,13 @@ public final class BitwardenJson {
 
         /** A folder or collection name as a tag: no control or format characters, no comma, at most 50 characters. */
         private String tag(String name) {
-            StringBuilder tag = new StringBuilder();
-            name.codePoints().forEach(c -> {
-                if (c == ',' || Character.isISOControl(c)) {
-                    tag.append(' ');
-                } else if (Character.getType(c) != Character.FORMAT) {
-                    tag.appendCodePoint(c);
-                }
-            });
-            String result = tag.toString().strip();
-            if (result.contains("  ")) {
-                result = result.replaceAll(" {2,}", " ");
-            }
+            String result = tagText(name);
             if (!result.equals(name.strip())) {
                 warn("a tag was changed to fit the rules of a tag");
             }
             if (result.length() > MAX_TAG) {
                 warn("a tag shortened to " + MAX_TAG + " characters");
+                lost.add(SHORTENED);
                 result = truncate(result, MAX_TAG).strip();
             }
             return result;
@@ -900,6 +962,7 @@ public final class BitwardenJson {
             String stripped = label == null ? "" : label.strip();
             if (stripped.length() > MAX_LABEL) {
                 warn("a field label shortened to " + MAX_LABEL + " characters");
+                lost.add(SHORTENED);
                 return truncate(stripped, MAX_LABEL).strip();
             }
             return stripped;
@@ -964,8 +1027,10 @@ public final class BitwardenJson {
                 fields.add(FieldDraft.totp(name, role, chars));
             } catch (InvalidOtpException e) {
                 warn("the one-time code \"" + shown(name, 40) + "\" not imported: " + lower(e.getMessage()));
+                lost.add(INVALID_TOTP);
             } catch (Utf8.InvalidUtf8Exception e) {
                 warn("the one-time code \"" + shown(name, 40) + "\" not imported");
+                lost.add(INVALID_TOTP);
             } finally {
                 Arrays.fill(utf8, (byte) 0);
                 if (uri != null) {
