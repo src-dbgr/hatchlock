@@ -1649,6 +1649,48 @@ is asked for and never stored:
   writer, or by an import) have no known time and are not listed: `created` would claim an age
   nobody knows.
 
+### 9.17 Logins by origin
+
+The browser extension of the concept docs/concepts/browser-extension.md (section 6) will ask the app
+for the logins of a page's origin. The matcher in `vault/` is built; no socket or API uses it yet.
+
+* **Parsing.** The page's origin (`Origin`: `http` or `https`, host, port) and each stored website
+  are parsed as the WHATWG URL Standard parses `http`/`https` URLs (`WebUrl`, `HostNames`): the
+  host as the browser serialises it (IPv4 in any accepted form to dotted decimal, IPv6 compressed
+  in brackets, domains in ASCII). A website without `://` before its first `/`, `?` or `#` has no
+  scheme and is read as `https://` (`example.com:8443` is host and port). Paths, queries,
+  fragments and userinfo play no part. Websites that do not parse or have another scheme
+  (`android://`) match nothing. `Hosts.siteOf` (titles, import duplicates) is not used.
+* **IDNA.** Domains go through UTS 46 with the URL Standard's switches: non-transitional,
+  `CheckBidi` and `CheckJoiners` on, `CheckHyphens`, `UseSTD3ASCIIRules` and `VerifyDnsLength`
+  off, with ICU4J (`IDNA.getUTS46Instance`), so `faß.de` is `xn--fa-hia.de` as in browsers
+  (`java.net.IDN` is IDNA2003 and would give `fass.de`). ICU reports the hyphen and length errors
+  regardless; exactly those six are ignored (`HostNames.IGNORED`), any other error makes the host
+  invalid. ASCII hosts without an `xn--` label skip ICU (lower case only), as the standard allows.
+  The shaded jar keeps only the ICU data files UTS 46 needs (pom.xml); `ShadedJarIT` checks the
+  conversion in the jar itself.
+* **Sites.** The registrable domain comes from a snapshot of the Public Suffix List in the jar
+  (`vault/public_suffix_list.dat`, ICANN and PRIVATE sections, refreshed each release:
+  docs/RELEASING.md), read once into one open-addressing table (`PublicSuffixList`, `HostTable`)
+  that is looked up by string regions, without allocating. `alice.github.io` and `bob.github.io`
+  are different sites; a trailing dot is part of the site.
+* **Rules** (`HostIndex`, concept 6.3 and 6.5). Only logins outside the trash. The scheme and the
+  port must fit first: an `https` page takes `https` websites, websites without a scheme and `http`
+  websites (the upgrade), an `http` page only `http` websites and only the exact host; a website
+  with a port needs the page on that port, one without needs the page scheme's default. Then: the
+  same host is an `exact` match; no other match for IP addresses, `localhost` (and names below
+  it), websites on a public suffix, websites with `ext.match = "host"` or an `http` page;
+  otherwise the same registrable domain is a `site` match. `ext.match = "never"` and any value
+  this version does not know match nothing. Each entry appears once with its best match, ordered
+  exact before site, main website first, then favourites, then title, at most 50; a candidate
+  carries the entry's id, the matched host and the kind, never the stored URL.
+* **Memory.** `SqliteVault.hostIndex()` builds the index on its first call after an unlock or a
+  change of entries and reuses it (about 1 KiB per website, entry objects included, allocated once).
+  A lookup walks one bucket of exact hosts and one of registrable domains and allocates only its
+  result: 88 to 192 bytes for zero or one candidate, about 2.2 KiB for 50, about 0.7 KiB when ICU
+  converts the page's host, the same for a vault of 20 and of 40 000 websites
+  (`HostIndexMemoryTest` fixes 4 KiB, and 8 KiB with ICU, per lookup).
+
 ## 10. Local web app
 
 The frontend is a static React app inside the jar. The browser talks only to
