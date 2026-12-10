@@ -398,6 +398,32 @@ class FieldsApiTest {
     }
 
     @Test
+    void thePasswordReportListsPossibleDuplicatesWithoutAPassword() throws Exception {
+        java.util.UUID first = vaults.addStored(new app.hatchlock.vault.EntryDraft("GitHub", "https://github.com", "ann", ""),
+                "t7#Kq9!zR2@mW4$xLp".toCharArray()).id();
+        java.util.UUID second = vaults.addStored(
+                new app.hatchlock.vault.EntryDraft("github.com", "https://www.github.com/login", "Ann", ""),
+                "t7#Kq9!zR2@mW4$xLp".toCharArray()).id();
+        vaults.addStored(new app.hatchlock.vault.EntryDraft("GitHub", "", "bob", ""), "Vb8$qN3!xZ6@pL1#".toCharArray());
+        HttpResponse<String> response = get("/api/health");
+        assertEquals(200, response.statusCode(), response.body());
+        JsonNode duplicates = read(response).get("duplicates");
+        assertEquals(1, duplicates.size(), response.body());
+        JsonNode group = duplicates.get(0);
+        assertTrue(group.get("samePassword").asBoolean());
+        assertEquals(java.util.Set.of(first.toString(), second.toString()), java.util.Set.of(
+                group.get("entries").get(0).get("id").asText(), group.get("entries").get(1).get("id").asText()));
+        JsonNode entry = group.get("entries").get(0);
+        assertEquals("STORED", entry.get("kind").asText());
+        assertTrue(entry.has("updated") && entry.has("url") && entry.has("title") && entry.has("username"));
+        assertFalse(response.body().contains("t7#Kq9") || response.body().contains("Vb8$"), response.body());
+        assertFalse(entry.has("password") || entry.has("hash") || group.has("hash"), response.body());
+
+        assertEquals(200, send("POST", "/api/entries/" + second + "/trash", null, null).statusCode());
+        assertEquals(0, read(get("/api/health")).get("duplicates").size(), "the trash never counts");
+    }
+
+    @Test
     void aTagIsRenamedOnEveryEntry() throws Exception {
         String id = createCard().get("id").asText();
         HttpResponse<String> renamed = json("POST", "/api/tags/rename", "{\"from\":\"BANK\",\"to\":\" finance \"}");

@@ -77,4 +77,65 @@ describe("password health", () => {
     expect(within(old).getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual(["Show netflix.com"]);
     expect(within(old).getByText(/^set /)).toBeTruthy();
   });
+
+  it("lists duplicates of a read-only vault but offers no trash", async () => {
+    const mock = installMock({ readOnly: "NOT_WRITABLE" });
+    const user = userEvent.setup();
+    renderApp();
+    await waitForVault();
+    await user.click(await screen.findByRole("button", { name: /Check passwords/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Password health" });
+    const section = await within(dialog).findByRole("region", { name: /^Possible duplicates/ });
+    const trash = within(section).getAllByRole("button", { name: /to the trash$/ })[0]!;
+    expect(trash.getAttribute("aria-disabled")).toBe("true");
+    await user.click(trash);
+    expect(screen.queryByRole("dialog", { name: /to the trash\?$/ })).toBeNull();
+    expect(mock.calls.filter((c) => c.url.split("?")[0]!.endsWith("/trash"))).toHaveLength(0);
+  });
+
+  it("lists possible duplicates and moves one to the trash after a confirmation", async () => {
+    const mock = installMock();
+    const user = userEvent.setup();
+    renderApp();
+    await waitForVault();
+    await screen.findByText("Visa");
+    const vault = mock.server.dir.current;
+    const ids = vault.list().filter((e) => e.username.toLowerCase() === "jane@example.org" && /store/i.test(e.site)).map((e) => e.id);
+    expect(ids).toHaveLength(2);
+    // a third login for the same account joins the group; the trash never counts
+    const third = vault.createStored({ site: "STORE.EXAMPLE", url: "", username: "jane@example.org", notes: "" }, "Other-Long-Passphrase-31");
+
+    await user.click(screen.getByRole("button", { name: /Check passwords/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Password health" });
+    const section = await within(dialog).findByRole("region", { name: "Possible duplicates (1)" });
+    const groupOf = () => within(within(dialog).getByRole("region", { name: /^Possible duplicates/ })).getByRole("list", { name: /^Possible duplicates: / });
+    const group = groupOf();
+    expect(within(group).getAllByRole("listitem")).toHaveLength(3);
+    expect(within(section).getByText("Different passwords")).toBeTruthy();
+    expect(within(group).getByRole("button", { name: "Show Example Store" })).toBeTruthy();
+    expect(dialog.textContent).not.toContain("Tidy-Lantern-Orbit-58");
+
+    await user.click(within(group).getByRole("button", { name: "Move STORE.EXAMPLE to the trash" }));
+    const confirm = await screen.findByRole("dialog", { name: "Move STORE.EXAMPLE to the trash?" });
+    expect(confirm.textContent).toMatch(/restore it from there for 30 days/);
+    await user.click(within(confirm).getByRole("button", { name: "Cancel" }));
+    expect(mock.callsTo("POST", `/api/entries/${third.id}/trash`)).toHaveLength(0);
+
+    await user.click(within(group).getByRole("button", { name: "Move STORE.EXAMPLE to the trash" }));
+    await user.click(within(await screen.findByRole("dialog", { name: "Move STORE.EXAMPLE to the trash?" })).getByRole("button", { name: "Move to trash" }));
+    await waitFor(() => expect(mock.callsTo("POST", `/api/entries/${third.id}/trash`)).toHaveLength(1));
+    await waitFor(() => expect(within(groupOf()).getAllByRole("listitem")).toHaveLength(2));
+    expect(within(groupOf()).queryByText("STORE.EXAMPLE")).toBeNull();
+
+    // the last but one: the group of one is gone, and with it the section
+    await user.click(within(groupOf()).getByRole("button", { name: "Move store.example to the trash" }));
+    await user.click(within(await screen.findByRole("dialog", { name: "Move store.example to the trash?" })).getByRole("button", { name: "Move to trash" }));
+    await waitFor(() => expect(within(dialog).queryByRole("region", { name: /^Possible duplicates/ })).toBeNull());
+    expect(mock.callsTo("POST", "/api/health")).toHaveLength(0);
+    expect(mock.callsTo("GET", "/api/health")).toHaveLength(1);
+    const store = vault.trash().find((e) => e.site === "store.example");
+    expect(store && ids.includes(store.id)).toBe(true);
+    expect(vault.trash().some((e) => e.id === third.id)).toBe(true);
+    expect(screen.queryByText("store.example", { selector: ".entry-site" })).toBeNull();
+  });
 });

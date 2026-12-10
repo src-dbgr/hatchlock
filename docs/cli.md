@@ -16,7 +16,7 @@ hatch tag add github --tag work,code         # tags (hatch tags lists them; hatc
 hatch favorite github on                    # favourites come first in hatch list
 hatch expires Visa 2029-03                  # an expiry date; hatch list --expiring: expired or within 30 days
 hatch list --tag work                       # only entries with a tag (also --favorites)
-hatch health                                # weak, shared and year-old passwords
+hatch health                                # weak, shared and year-old passwords, possible duplicate logins
 hatch health --breached pwnedpasswords.txt  # ... and passwords known from leaks (see the user guide)
 hatch get github                            # show the password (masked; --show for plain text)
 hatch get github --copy                     # copy it; the clipboard is cleared after 20 s

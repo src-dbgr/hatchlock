@@ -315,6 +315,9 @@ export class MockVault {
     this.changePassword(library.id, "0815");
     const netflix = this.createStored({ site: "netflix.com", url: "https://www.netflix.com/login", username: "jane@example.org", notes: "" }, "Summer2019!");
     this.entries.get(netflix.id)!.passwordSetAt = new Date(Date.now() - 2 * 365 * 86_400_000).toISOString();
+    // the same account twice, as an import from two password managers leaves it ("Possible duplicates")
+    this.createStored({ site: "Example Store", url: "https://www.store.example/account", username: "jane@example.org", notes: "" }, "Tidy-Lantern-Orbit-58");
+    add("store.example", "", "Jane@example.org", "Imported from the old password manager.", { length: 24, classes: "luds" });
     this.seedFormat7();
     this.state = unlocked ? "UNLOCKED" : "LOCKED";
   }
@@ -895,7 +898,7 @@ export class MockVault {
    * GET /api/health: a rough estimate like the server's (length × character set; a few common passwords).
    * POST /api/health with a file: a path ending in .txt stands for a Pwned Passwords file that knows MOCK_LEAKED.
    */
-  passwordHealth(breachFile?: string): { checked: number; issues: unknown[]; skipped: string[]; breachChecked: boolean } {
+  passwordHealth(breachFile?: string): { checked: number; issues: unknown[]; skipped: string[]; breachChecked: boolean; duplicates: unknown[] } {
     this.requireUnlocked();
     if (breachFile !== undefined && !breachFile.endsWith(".txt")) {
       throw new HttpError(400, `${breachFile.split(/[\\/]/).pop()} is not a Pwned Passwords file (SHA-1, ordered by hash)`);
@@ -923,7 +926,58 @@ export class MockVault {
       if (count > 1 && !groups.has(r.password)) groups.set(r.password, groups.size + 1);
       issues.push({ id: r.e.id, title: r.e.site, username: r.e.username, generated: r.e.current!.kind === "GENERATED", bits: r.bits, weak, reuseGroup: count > 1 ? groups.get(r.password)! : 0, reuseCount: count, breached, setAt, old });
     }
-    return { checked: rated.length, issues, skipped: [], breachChecked: breachFile !== undefined };
+    return { checked: rated.length, issues, skipped: [], breachChecked: breachFile !== undefined, duplicates: this.duplicates() };
+  }
+
+  /**
+   * "duplicates" of the password report, by the server's rule: logins outside the trash with a username, the same
+   * site and username (ignoring case), or the same username and the host of one's URL equal to the other's site or
+   * URL host; grouped transitively, ordered by site, the most recently changed first.
+   */
+  private duplicates(): { entries: unknown[]; samePassword: boolean }[] {
+    const logins = [...this.entries.values()].filter((e) => e.trashed === null && e.kind === "login" && e.username.trim() !== "");
+    const key = (a: string, b: string) => `${a.trim().toLowerCase()}\u0000${b.trim().toLowerCase()}`;
+    const parent = logins.map((_, i) => i);
+    const root = (i: number): number => (parent[i] === i ? i : (parent[i] = root(parent[i]!)));
+    const union = (a: number, b: number) => {
+      const [ra, rb] = [root(a), root(b)];
+      if (ra !== rb) parent[Math.max(ra, rb)] = Math.min(ra, rb);
+    };
+    const accounts = new Map<string, number>();
+    const urlHosts = new Map<string, number>();
+    logins.forEach((e, i) => {
+      const k = key(e.site, e.username);
+      if (accounts.has(k)) union(accounts.get(k)!, i);
+      else accounts.set(k, i);
+      const host = hostOf(e.url);
+      if (host === "") return;
+      const h = key(host, e.username);
+      if (urlHosts.has(h)) union(urlHosts.get(h)!, i);
+      else urlHosts.set(h, i);
+    });
+    logins.forEach((e, i) => {
+      const byUrl = urlHosts.get(key(hostOf(e.site), e.username));
+      if (byUrl !== undefined) union(byUrl, i);
+    });
+    const groups = new Map<number, StoredEntry[]>();
+    logins.forEach((e, i) => groups.set(root(i), [...(groups.get(root(i)) ?? []), e]));
+    const passwordOf = (e: StoredEntry) => {
+      const c = e.current;
+      return c === null ? null : c.kind === "STORED" ? c.password : derive(this.seedSecret, c.token, c.policy);
+    };
+    const firstTitle = (g: StoredEntry[]) => g.map((e) => e.site).sort((a, b) => a.localeCompare(b, "en", { sensitivity: "base" }))[0]!;
+    return [...groups.values()]
+      .filter((g) => g.length > 1)
+      .sort((a, b) => firstTitle(a).localeCompare(firstTitle(b), "en", { sensitivity: "base" }))
+      .map((g) => {
+        const first = passwordOf(g[0]!);
+        return {
+          entries: [...g]
+            .sort((a, b) => b.updated.localeCompare(a.updated))
+            .map((e) => ({ id: e.id, title: e.site, username: e.username, url: e.url, kind: e.current?.kind ?? "STORED", updated: e.updated })),
+          samePassword: first !== null && g.every((e) => passwordOf(e) === first),
+        };
+      });
   }
 
   /** POST /api/tags/rename: the tag, ignoring case, on every entry (the trash too); read-only entries are skipped. */
@@ -1394,6 +1448,18 @@ function parseBitwardenJson(bytes: Uint8Array) {
 /** The mock's strength estimate: a few common passwords, otherwise length × character set. */
 /** What the mock's Pwned Passwords file knows: password → times seen. */
 const MOCK_LEAKED: Record<string, number> = { "0815": 48_211, "Summer2019!": 3_712, "Leaked-But-Long-Passphrase-7": 2 };
+
+/** Like the server's Hosts.siteOf: lower-case host of a URL without "www.", or "". */
+function hostOf(url: string): string {
+  let s = url.trim();
+  const scheme = s.indexOf("://");
+  if (scheme >= 0) s = s.slice(scheme + 3);
+  s = s.split(/[/?#]/)[0]!;
+  s = s.slice(s.lastIndexOf("@") + 1);
+  if (!s.startsWith("[")) s = s.split(":")[0]!;
+  s = s.toLowerCase();
+  return s.startsWith("www.") ? s.slice(4) : s;
+}
 
 function mockBits(password: string): number {
   if (["123456", "password", "qwerty", "letmein"].includes(password.toLowerCase())) return 2;

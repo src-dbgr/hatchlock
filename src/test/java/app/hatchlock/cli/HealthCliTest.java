@@ -91,6 +91,33 @@ class HealthCliTest {
     }
 
     @Test
+    void possibleDuplicatesAreListedByGroup() throws Exception {
+        try (Secret master = Secret.fromPassphrase(MASTER.toCharArray())) {
+            vault.unlockVault(master);
+        }
+        try {
+            vault.addStored(new EntryDraft("GitHub", "https://github.com", "ann", ""), "t7#Kq9!zR2@mW4$xLp".toCharArray());
+            vault.addStored(new EntryDraft("github.com", "", "Ann", ""), "t7#Kq9!zR2@mW4$xLp".toCharArray());
+        } finally {
+            vault.lockVault();
+        }
+        hatch("add Alpha.example --user ANN --yes", MASTER);
+        List<String> output = hatch("health", MASTER).output;
+        int duplicates = output.indexOf("Possible duplicates (2), the most recently changed first:");
+        assertTrue(duplicates > 0, output.toString());
+        String today = java.time.LocalDate.now().toString();
+        // ordered by site: alpha.example before GitHub; within a group the most recently changed first
+        assertTrue(output.get(duplicates + 1).toLowerCase(java.util.Locale.ROOT).startsWith("  alpha.example (ann)") && output.get(duplicates + 1)
+                .endsWith("), different passwords"), output.get(duplicates + 1));
+        assertEquals(List.of("    " + today + "  generated  Alpha.example (ANN)", "    " + today + "  generated  alpha.example (ann)"),
+                output.subList(duplicates + 2, duplicates + 4).stream().sorted().toList());
+        assertTrue(output.get(duplicates + 4).endsWith(", same password"), output.get(duplicates + 4));
+        assertEquals(List.of("    " + today + "  saved      GitHub (ann)  https://github.com", "    " + today + "  saved      github.com (Ann)"),
+                output.subList(duplicates + 5, duplicates + 7).stream().sorted().toList());
+        assertFalse(String.join("\n", output).contains("t7#Kq9"), "no password in the output");
+    }
+
+    @Test
     void aWrongFileIsNamedBeforeTheMasterIsAskedFor() throws Exception {
         Path file = dir.resolve("notes.txt");
         java.nio.file.Files.writeString(file, "hello\n");

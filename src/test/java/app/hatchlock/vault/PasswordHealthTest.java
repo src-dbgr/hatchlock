@@ -120,4 +120,114 @@ class PasswordHealthTest {
             assertNull(vault.passwordSetForTest(unknown));
         }
     }
+
+    private static java.util.Set<java.util.Set<UUID>> groups(PasswordHealth health) {
+        return health.duplicates().stream()
+                .map(d -> d.entries().stream().map(PasswordHealth.Member::id).collect(Collectors.toSet()))
+                .collect(Collectors.toSet());
+    }
+
+    @Test
+    void duplicatesHaveTheSameSiteAndUsernameIgnoringCaseAndSpace() throws Exception {
+        try (SqliteVault vault = created()) {
+            UUID a = vault.addStored(new EntryDraft("Shop", "", "Ann", ""), "t7#Kq9!zR2@mW4$xLp".toCharArray()).id();
+            UUID b = vault.add(new EntryDraft(" shop ", "", "ann ", ""), PasswordPolicy.DEFAULT).id();
+            vault.addStored(new EntryDraft("Shop", "", "bob", ""), "t7#Kq9!zR2@mW4$xLp".toCharArray());
+            vault.addStored(new EntryDraft("Forum", "", "ann", ""), "t7#Kq9!zR2@mW4$xLp".toCharArray());
+
+            PasswordHealth health = vault.passwordHealth();
+
+            assertEquals(java.util.Set.of(java.util.Set.of(a, b)), groups(health));
+            PasswordHealth.Duplicate group = health.duplicates().getFirst();
+            assertFalse(group.samePassword(), "a generated and a saved password");
+            assertEquals(java.util.Set.of(Entry.Kind.GENERATED, Entry.Kind.STORED),
+                    group.entries().stream().map(PasswordHealth.Member::kind).collect(Collectors.toSet()));
+        }
+    }
+
+    @Test
+    void theHostOfAUrlMatchesTheSiteOrUrlHostOfAnother() throws Exception {
+        try (SqliteVault vault = created()) {
+            UUID named = vault.addStored(new EntryDraft("GitHub", "https://github.com", "ann", ""),
+                    "t7#Kq9!zR2@mW4$xLp".toCharArray()).id();
+            UUID bySite = vault.addStored(new EntryDraft("github.com", "", "ann", ""),
+                    "t7#Kq9!zR2@mW4$xLp".toCharArray()).id();
+            UUID byUrl = vault.addStored(new EntryDraft("Code", "https://www.GitHub.com/login", "ANN", ""),
+                    "t7#Kq9!zR2@mW4$xLp".toCharArray()).id();
+            vault.addStored(new EntryDraft("Git", "https://github.com", "bob", ""), "t7#Kq9!zR2@mW4$xLp".toCharArray());
+            // the same site host without a URL on either side is not the rule of the import
+            vault.addStored(new EntryDraft("www.forum.example", "", "ann", ""), "Vb8$qN3!xZ6@pL1#".toCharArray());
+            vault.addStored(new EntryDraft("forum.example", "", "ann", ""), "Vb8$qN3!xZ6@pL1#".toCharArray());
+
+            PasswordHealth health = vault.passwordHealth();
+
+            assertEquals(java.util.Set.of(java.util.Set.of(named, bySite, byUrl)), groups(health));
+            assertTrue(health.duplicates().getFirst().samePassword());
+        }
+    }
+
+    @Test
+    void groupsAreTransitiveOrderedBySiteAndTheirEntriesByLastChange() throws Exception {
+        try (SqliteVault vault = created()) {
+            // a and c have nothing in common, but both match b
+            UUID a = vault.addStored(new EntryDraft("Zeta", "https://zeta.example", "ann", ""),
+                    "t7#Kq9!zR2@mW4$xLp".toCharArray()).id();
+            UUID b = vault.addStored(new EntryDraft("zeta.example", "https://login.zeta.example", "ann", ""),
+                    "t7#Kq9!zR2@mW4$xLp".toCharArray()).id();
+            UUID c = vault.addStored(new EntryDraft("Zeta login", "https://login.zeta.example/x", "ann", ""),
+                    "t7#Kq9!zR2@mW4$xLp".toCharArray()).id();
+            UUID d = vault.addStored(new EntryDraft("Alpha", "", "ann", ""), "t7#Kq9!zR2@mW4$xLp".toCharArray()).id();
+            UUID e = vault.addStored(new EntryDraft("alpha", "", "ann", ""), "Vb8$qN3!xZ6@pL1#".toCharArray()).id();
+            vault.update(a, new EntryDraft("Zeta", "https://zeta.example", "ann", "changed last"));
+
+            PasswordHealth health = vault.passwordHealth();
+
+            assertEquals(2, health.duplicates().size());
+            assertEquals(java.util.Set.of(d, e), groups(health).stream().filter(g -> g.contains(d)).findFirst().orElseThrow());
+            assertTrue(health.duplicates().getFirst().entries().stream().anyMatch(m -> m.id().equals(d)), "Alpha first");
+            assertFalse(health.duplicates().getFirst().samePassword());
+            PasswordHealth.Duplicate zeta = health.duplicates().get(1);
+            assertEquals(java.util.Set.of(a, b, c), zeta.entries().stream().map(PasswordHealth.Member::id)
+                    .collect(Collectors.toSet()));
+            assertEquals(a, zeta.entries().getFirst().id(), "the most recently changed first");
+            List<Instant> updated = zeta.entries().stream().map(PasswordHealth.Member::updated).toList();
+            assertEquals(updated.stream().sorted(java.util.Comparator.reverseOrder()).toList(), updated);
+            assertTrue(zeta.samePassword());
+            assertEquals("https://zeta.example", zeta.entries().getFirst().url());
+        }
+    }
+
+    @Test
+    void theTrashAndEntriesOfOtherKindsOrWithoutAUsernameNeverCount() throws Exception {
+        try (SqliteVault vault = created()) {
+            UUID kept = vault.addStored(new EntryDraft("Shop", "", "ann", ""), "t7#Kq9!zR2@mW4$xLp".toCharArray()).id();
+            UUID trashed = vault.addStored(new EntryDraft("Shop", "", "ann", ""), "t7#Kq9!zR2@mW4$xLp".toCharArray()).id();
+            vault.moveToTrash(trashed);
+            vault.addStored(new EntryDraft("Bank", "", "", ""), "t7#Kq9!zR2@mW4$xLp".toCharArray());
+            vault.addStored(new EntryDraft("Bank", "", "", ""), "t7#Kq9!zR2@mW4$xLp".toCharArray());
+            vault.createEntry(new EntryContent(EntryContent.NOTE, "Shop", "", List.of(), "", List.of(), false, null, null),
+                    List.of());
+
+            PasswordHealth health = vault.passwordHealth();
+
+            assertEquals(List.of(), health.duplicates(), "only " + kept + " is left of the Shop logins");
+        }
+    }
+
+    @Test
+    void theReportNamesNoPasswordOrHashOfADuplicate() throws Exception {
+        try (SqliteVault vault = created()) {
+            vault.addStored(new EntryDraft("Shop", "", "ann", ""), "t7#Kq9!zR2@mW4$xLp".toCharArray());
+            vault.addStored(new EntryDraft("shop", "", "ann", ""), "t7#Kq9!zR2@mW4$xLp".toCharArray());
+
+            String report = vault.passwordHealth().toString();
+
+            assertTrue(report.contains("samePassword=true"), report);
+            assertFalse(report.contains("t7#Kq9"), report);
+            for (java.lang.reflect.RecordComponent component : PasswordHealth.Member.class.getRecordComponents()) {
+                assertNotEquals(byte[].class, component.getType());
+                assertNotEquals(char[].class, component.getType());
+            }
+        }
+    }
 }

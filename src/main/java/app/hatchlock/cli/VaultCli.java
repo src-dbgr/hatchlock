@@ -743,7 +743,7 @@ public final class VaultCli {
 
     /**
      * {@code hatch health [--breached <file>]}: weak and reused passwords, and with a Pwned Passwords file the
-     * leaked ones, computed in memory; nothing is written.
+     * leaked ones, and possible duplicate logins, computed in memory; nothing is written.
      */
     private void health(Arguments args) throws WrongMasterException, WrongKeyFileException {
         Optional<String> file = args.value("--breached");
@@ -811,6 +811,22 @@ public final class VaultCli {
         if (!breached.isEmpty() || !weak.isEmpty() || !reused.isEmpty() || !old.isEmpty()) {
             terminal.info("");
             terminal.info("Change them on the website first, then here: hatch rotate <search> (or hatch set-password).");
+        }
+        if (!health.duplicates().isEmpty()) {
+            terminal.info("");
+            terminal.info("Possible duplicates (" + health.duplicates().size() + "), the most recently changed first:");
+            for (PasswordHealth.Duplicate group : health.duplicates()) {
+                PasswordHealth.Member first = group.entries().getFirst();
+                terminal.info("  " + Printable.of(first.title()) + " (" + Printable.of(first.username()) + ")"
+                        + (group.samePassword() ? ", same password" : ", different passwords"));
+                for (PasswordHealth.Member member : group.entries()) {
+                    terminal.info("    " + member.updated().atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+                            + "  " + (member.kind() == app.hatchlock.vault.Entry.Kind.GENERATED ? "generated" : "saved    ")
+                            + "  " + Printable.of(member.title()) + " (" + Printable.of(member.username()) + ")"
+                            + (member.url().isEmpty() ? "" : "  " + Printable.of(member.url())));
+                }
+            }
+            terminal.info("Keep one: move the others to the trash in the app (Check passwords), or delete them: hatch rm <search>.");
         }
         if (!health.skipped().isEmpty()) {
             terminal.note("Not checked, the password could not be opened: "

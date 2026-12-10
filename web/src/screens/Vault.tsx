@@ -466,7 +466,7 @@ export function Vault() {
           </ConfirmDialog>
         ) : null}
         {dialog?.kind === "security" ? <SecurityDialog onClose={closeDialog} /> : null}
-        {dialog?.kind === "health" ? <HealthDialog onClose={closeDialog} onShow={showEntry} /> : null}
+        {dialog?.kind === "health" ? <HealthDialog onClose={closeDialog} onShow={showEntry} onTrashed={(trashed) => setEntries((list) => (list ?? []).filter((e) => e.id !== trashed.id))} /> : null}
         {dialog?.kind === "renameTag" ? <RenameTagDialog tag={dialog.tag} count={dialog.count} onClose={closeDialog} onRenamed={tagRenamed} /> : null}
         {dialog?.kind === "quit" ? (
           <ConfirmDialog title="Quit the app?" confirmLabel="Quit" onClose={closeDialog} onConfirm={quit}>
