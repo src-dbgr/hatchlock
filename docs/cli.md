@@ -28,6 +28,7 @@ hatch fields Visa --show                    # ... with the hidden values in plai
 hatch reprompt Visa on                      # ask for the master again before its passwords, hidden values, codes
 hatch field add github --label 2FA --kind totp   # a one-time code: paste the otpauth:// URI or its key
 hatch totp github                           # the current code (--copy: clipboard, cleared after 20 s)
+hatch browser setup                         # let the browser extension connect (see below; no vault needed)
 hatch attach github recovery-codes.pdf      # attach a file (at most 1 MiB); hatch attachments github lists them
 hatch save github recovery-codes.pdf ~/codes.pdf   # save it to exactly that path (never overwrites; mode 600)
 hatch detach github recovery-codes.pdf      # remove it for good (asks first; --yes does not)
@@ -122,6 +123,42 @@ symbolic link (for example into a synced dotfiles folder), belongs to another
 user, or others may write to it; the browser app does not start until that is
 fixed, the `hatch` commands work. "A newer Hatchlock is running" means that a newer version has the vault
 folder open: update this one, or quit the running one.
+
+## The browser connection: `hatch browser`
+
+The Hatchlock browser extension reaches the running app through a small part of Hatchlock that the
+browser starts itself, the relay `hatchlock-bridge` (a native messaging host). The browser starts it
+only if it is registered for your user account:
+
+```sh
+hatch browser            # the same as hatch browser status
+hatch browser status     # the browsers of your user account and whether each may connect
+hatch browser setup      # register the browser connection for every browser found
+hatch browser remove     # remove the registration from every browser
+```
+
+* **Which browsers:** Chrome, Edge, Brave, Chromium and Firefox, each when it has run as your user
+  (its profile folder exists). Start a browser once before setting it up. Flatpak and Snap browsers
+  cannot start a program outside their sandbox and are not supported.
+* **What it writes:** one small file per browser that names the relay of this installation and the
+  extension allowed to start it, owner-only, in the browser's folder of your user account
+  (`~/Library/Application Support/<browser>/NativeMessagingHosts/` on macOS, for example
+  `~/.config/google-chrome/NativeMessagingHosts/` on Linux), and on Windows a file in
+  `%LOCALAPPDATA%\Hatchlock\NativeMessagingHosts\` named by a key under
+  `HKEY_CURRENT_USER\Software\<browser>\NativeMessagingHosts`. No administrator rights, nothing
+  outside your account.
+* **Only from an installed package:** setup works from the `.dmg`, `.msi`, `.zip`, `.deb` or `.tar.gz`
+  installation, not from the jar or a development build, and only if no other account can change the
+  installation: the relay, its runtime, the jar and every folder above them (the user guide says
+  where to put Hatchlock). On macOS Hatchlock must be in `/Applications` or `~/Applications`.
+  Otherwise setup refuses, names the path and says what to do; the exit code is `1`.
+* **Checked again:** every start of the app checks each registration again and removes one whose
+  installation others could now change (or that names no installation any more), and says so. The
+  relay checks its own installation at every start and does nothing if the check fails.
+* **Another copy:** `status` shows a registration of another copy of Hatchlock (an older folder, a
+  moved one) as such; `setup` replaces it with this one.
+
+Pairing a browser profile (the code) happens in the app, under *Browsers*.
 
 ## Without a vault: `hatch token`
 

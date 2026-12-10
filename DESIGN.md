@@ -1697,8 +1697,8 @@ for the logins of a page's origin through the bridge of 9.18, which uses this ma
 The app's side of the browser extension of docs/concepts/browser-extension.md (sections 3 to 5,
 8): a socket, pairings, sessions and the requests a paired extension may make. The relay
 `hatchlock-bridge` that the browser starts, the registration of the native messaging host and the
-detached start of the app from the relay are not part of this version; the socket protocol is made
-for a relay that only forwards bytes. docs/API.md ("Browser bridge", "Browsers") is the protocol.
+detached start of the app are section 9.19; the socket protocol is made for a relay that only
+forwards bytes. docs/API.md ("Browser bridge", "Browsers") is the protocol.
 
 **Socket** (`web/BridgeEndpoint`). A Unix domain socket `b<first 16 hex characters of the instance
 id>.s` in the `instances` folder of 9.4 (19 bytes of name). If the path does not fit `sun_path`
@@ -1823,6 +1823,149 @@ and `K_enc` live in owned arrays until the session ends (at the latest a second 
 GHASH wipe depends on Bouncy Castle's private fields; a change there fails a test rather than
 leaving `H` silently. The relay, the extension's
 storage and the browser's memory are outside this process (concept 8, 12).
+
+### 9.19 The relay and the host registration
+
+The other half of the transport of docs/concepts/browser-extension.md (sections 3.2, 3.3, 10.2;
+review findings R2, R10, N1, N4, N6): the program the browser starts, how the browser learns where it
+is, and why it may run it.
+
+**Relay** (`bridge/relay/Relay`, launcher `hatchlock-bridge`). A third jpackage launcher of the same
+jar with its own main class and JVM options (`Relay.JVM_FLAGS`: serial collector, client compiler
+only, 64 MiB heap, no attach, no core dump, no performance-data file, and the JVM's own log on
+standard error, since standard output is the browser's pipe; packaging/Package.java reads them from
+the jar). It is not hardened like the app (7.2): it holds no key and no vault, and the only secret it
+ever carries in clear is `K_p` in the one `paired` answer. Steps:
+
+1. The canonical caller `O` from the browser's arguments (`chrome-extension://<id>/`, Firefox's
+   manifest path and add-on id); any other form ends it with exit code 2.
+2. Started from an installation, the installation check below on itself; if it fails, a line on
+   standard error and exit code 1, nothing sent.
+3. Before an attach it answers `status`, `attach` and `open` itself (docs/API.md "The relay"),
+   reading them with a strict reader of flat JSON objects (`FlatJson`) so that no JSON library is
+   loaded; everything else is `NOT_ATTACHED`.
+4. `web/BridgeDirectory` finds the live instances: `<id>.bridge` files in the instances folder
+   (checked with `InstanceDirectory.existing`, which never creates or repairs anything) whose
+   `<id>.lock` is held; each file must pass `PrivateFiles.read` (owner-only, owned by the user, no
+   link, unchanged while read), hold `proto=1` and name a socket `b<I>.s` in the instances folder or
+   in a folder `hatchlock`; only `proto=` and `socket=` are read, never the instance file. Before it
+   connects: the socket's folder is private again (the instances folder, or the fallback folder
+   owned by the user and `700` in a folder nobody else may change), the socket file belongs to the
+   user (Linux, macOS), and after the connect the peer is the user (`SO_PEERCRED`). Then the connect
+   frame `{"type":"connect","proto":1,"caller":"<O>"}`.
+5. After `attached` two threads forward: native messages to frames and frames to native messages,
+   unread, each array wiped after it was written. A browser message over 64 KiB is answered with
+   `TOO_LARGE` and its bytes skipped; a length below 0 or over 1 MiB, or input that ends inside a
+   message, ends the relay (exit code 3); a frame of the app over 64 KiB ends the attach. When the
+   app closes the connection the relay says `detached`.
+
+Measured on an Apple M-series Mac (macOS 27, the packaged app image, median of 9 runs of one
+`status` with no instance running): about 130 ms from start to exit with the installation check of
+its 134 entries, about 55 ms when the check stops at its first step; the same main class on the full
+JDK without the launcher's options takes about 100 ms without the check. With an AOT cache of JDK 25
+(`-XX:AOTCache`) the start without the check went down to about 45 ms; the package does not ship one
+yet (it must be made with the jlinked runtime of the image and match the jar exactly). The start is
+paid once per browser session, since the extension keeps the port open.
+
+**Detached start** (`bridge/relay/DetachedStart`, `WindowsStart`). `open` without a live instance
+starts the installed app without arguments, at most once per 10 seconds per relay and across relays
+(a stamp file `relay-start`, owner-only, in the instances folder). macOS: `/usr/bin/open` with the
+absolute bundle path. Linux: `setsid` (`/usr/bin/setsid` or `/bin/setsid`) with the absolute path
+of the launcher. Windows: `CreateProcessW` through the Foreign Function API with
+`lpApplicationName` set to the launcher, the command line quoted by the rules of
+`CommandLineToArgvW`, `CREATE_BREAKAWAY_FROM_JOB | DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP |
+CREATE_UNICODE_ENVIRONMENT`, no inherited handles and no standard handles; if the browser's Job
+object refuses the breakaway (access denied), `ShellExecuteExW` on the launcher. Everywhere the
+standard streams are the null device, the working folder is the home folder, and the environment
+keeps only `HOME`, `USER`, `LOGNAME`, `PATH`, `LANG`, `LC_*` and `TMPDIR` (Linux also `DISPLAY`,
+`WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`; Windows the session's standard
+variables, among them `SystemRoot` and `LOCALAPPDATA`, without which the JVM or the instance folder
+would not work), so no `LD_*`, `DYLD_*`, `JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS` or `JDK_JAVA_OPTIONS`
+reaches the app.
+
+**Host registration** (`bridge/host/BrowserHosts`, `HostManifests`, `ExtensionIds`, `Registry`).
+`hatch browser setup|remove|status` and *Browsers → Set up browsers* (`/api/browsers/hosts`). The
+manifest is `{"name":"app.hatchlock.bridge","description","path":<the relay>,"type":"stdio"}` with
+`allowed_origins` (Chrome Web Store and Edge Add-ons ids) for Chrome, Edge, Brave and Chromium and
+`allowed_extensions` (the Firefox add-on id) for Firefox; the ids are placeholders, in
+`ExtensionIds` only, until the store listings exist. Per user, no administrator rights:
+
+| Browser | macOS (`~/Library/Application Support/…`) | Linux (`$XDG_CONFIG_HOME` or `~/.config/…`) | Windows key under `HKEY_CURRENT_USER` |
+|---|---|---|---|
+| Chrome | `Google/Chrome/NativeMessagingHosts/` | `google-chrome/NativeMessagingHosts/` | `Software\Google\Chrome\NativeMessagingHosts\app.hatchlock.bridge` |
+| Edge | `Microsoft Edge/NativeMessagingHosts/` | `microsoft-edge/NativeMessagingHosts/` | `Software\Microsoft\Edge\NativeMessagingHosts\…` |
+| Brave | `BraveSoftware/Brave-Browser/NativeMessagingHosts/` | `BraveSoftware/Brave-Browser/NativeMessagingHosts/` | `Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\…` |
+| Chromium | `Chromium/NativeMessagingHosts/` | `chromium/NativeMessagingHosts/` | `Software\Chromium\NativeMessagingHosts\…` |
+| Firefox | `Mozilla/NativeMessagingHosts/` | `~/.mozilla/native-messaging-hosts/` | `Software\Mozilla\NativeMessagingHosts\…` |
+
+The file is `app.hatchlock.bridge.json`; on Windows each key's default value names
+`%LOCALAPPDATA%\Hatchlock\NativeMessagingHosts\app.hatchlock.bridge.<browser>.json` (the folder
+with a protected DACL for the user, each file with one of its own). A browser is set up only if its
+profile folder exists (it has run as this user). On Linux and macOS missing folders are created
+`700` and the manifest `600`, written to a temporary file and moved. Setup works only from an
+installation (`Installation.current()`, from the property `jpackage.app-path` that every jpackage
+launcher sets) and only if the installation check passes; each written manifest and its folders are
+then checked as well (the manifest and its folder like the installation, the folders above like the
+folders above an installation), and a registration that fails is taken back. *Remove* deletes every
+manifest of the host name and every key, also those of another copy. At every start of the web app
+(`BrowserHosts.recheck`, from `Main`) each registration is checked again: one whose manifest cannot
+be read, whose relay is not the relay of an installation, whose installation fails the check or
+whose manifest others could change is removed, and the app prints why and shows it in the Browsers
+dialog. The `.deb` installs no system-wide manifests.
+
+**Installation check** (`bridge/host/InstallationCheck`, concept 10.2 with review N1). Trusted
+owners: the user and root; on Windows also SYSTEM, Administrators and TrustedInstaller. Trusted
+groups: the owner's private group (named as the owner, as in 9.4) and on macOS `admin`; on Linux
+nothing else (members of `sudo` or `wheel` do not count, root does). On macOS the top folder must be
+directly in `/Applications` or `~/Applications`. Then:
+
+* *The installation* (the top folder, `Hatchlock.app`, `/opt/hatchlock` or the unpacked folder, and
+  every entry in it, walked without following links, at most 20 000): a trusted owner; POSIX no
+  write bit for others and none for an untrusted group; Windows no allow entry for an untrusted
+  principal with write data, append data, write extended attributes, delete child, write
+  attributes, delete, write DAC, write owner, generic write or all, or maximum allowed (entries
+  that apply only to children are skipped, deny entries only take rights away, any other entry
+  type and a NULL DACL refuse). A symbolic link inside must resolve inside the top folder (jlink
+  makes some for the legal notices); a junction or special file is refused; the relay must exist.
+* *The folders above it* up to the root: each a real folder (no link, no junction) of a trusted
+  owner; POSIX: the folder that holds the next one down has no write bit for others or an untrusted
+  group, unless its sticky bit is set (`unix:mode`); Windows: no untrusted `DELETE`, `WRITE_DAC`,
+  `WRITE_OWNER`, generic all or maximum allowed on a folder of the path, and no untrusted
+  `FILE_DELETE_CHILD` on the folder that holds it. So `C:\`, where Authenticated Users may create
+  folders, and a sticky `/tmp` pass, while a `.zip` unpacked to `C:\Hatchlock` (which inherits
+  Modify for Authenticated Users) or a `.tar.gz` in a group-writable folder is refused.
+
+The refusal names the path and what is wrong, with what to do (macOS: move to Applications;
+Windows: `%LOCALAPPDATA%\Programs\Hatchlock` or the `.msi`; Linux: the `.deb` or
+`~/.local/opt/hatchlock`). Limits: POSIX access control lists (`setfacl`, `chmod +a`) are not
+visible through the JDK and not checked; an administrator can change anything; a relay that was
+already replaced checks nothing, which is why setup and every start of the app check first.
+
+**Unsigned on macOS** (concept decision 10). Tested on macOS 27.2 (Apple silicon) with the app
+image of packaging/Package.java, which jpackage signs ad hoc, in a temporary folder; nothing was
+installed and no setting changed. `spctl --assess --type execute` rejects the bundle and the relay
+with or without quarantine, as for any app that is not notarised. The relay launcher was started by
+a parent process with stdin and arguments, as a browser starts it, after giving every file the
+quarantine attribute (`com.apple.quarantine`, flags `0083`, as Safari sets it for a download); to
+avoid a cached decision, every case used a copy whose relay and bundle were re-signed ad hoc under a
+new identifier:
+
+| Quarantine | Relay started by a parent process |
+|---|---|
+| none | runs |
+| every file, not approved | killed at once (`SIGKILL`) |
+| bundle folder marked as approved by the user (flag `0x40`, `00c3`), its files not | runs |
+| only the relay executable marked as approved, the bundle not | killed |
+| every file approved | runs |
+
+So a quarantined relay is blocked until the bundle is approved, and runs once it is, also when the
+relay's own file still carries an unapproved quarantine attribute. Setup needs the app or `hatch`
+from the same bundle to run first, which needs the same approval (or `xattr -dr
+com.apple.quarantine`, docs/install.md), so a relay that setup registered runs. Limits: "approved"
+was set by writing the flag, not through *Open Anyway* in System Settings, which may also record the
+decision elsewhere; macOS keeps decisions per code identity, so an earlier run of the same ad-hoc
+signature can let a later quarantined copy run; only an Apple silicon Mac and the parent being a
+plain process (not a browser) were tested.
 
 ## 10. Local web app
 

@@ -1,9 +1,11 @@
 # Concept: browser extension
 
 *Status: accepted, December 2026; the questions of section 14 are decided. The app's side of phase 0
-is built (DESIGN 9.17 and 9.18: matcher, bridge socket, pairing, sessions, the bridge API and the
-Browsers area of the web UI); the relay `hatchlock-bridge`, the host registration with
-`hatch browser setup`, the detached start and the extension itself are not. It decides the
+is built (DESIGN 9.17, 9.18 and 9.19: matcher, bridge socket, pairing, sessions, the bridge API, the
+Browsers area of the web UI, the relay `hatchlock-bridge`, the host registration with
+`hatch browser setup` and *Set up browsers*, the installation check and the detached start); the
+extension itself is not, and the extension ids in the host manifests are placeholders until the
+store listings exist. It decides the
 architecture and is meant to be attacked: every channel, key and rule is
 stated so that a review can check it. Section numbers of the form "DESIGN 10" refer to
 [DESIGN.md](../../DESIGN.md), which describes what the code does; "API" refers to
@@ -955,7 +957,12 @@ The maintainer accepted the proposals of this concept:
 8. **Budgets:** 20 secrets and 200 lookups per unlock, 60 secrets per pairing and day (5.2).
 9. **Safari:** later, together with the native macOS app.
 10. **macOS unsigned relay:** tested before the MVP; if Gatekeeper blocks it, the MVP on macOS waits
-    for signing or a workaround.
+    for signing or a workaround. *Result (DESIGN 9.19):* a quarantined, ad-hoc signed relay started
+    by a parent process is killed until the bundle is approved, and runs once the bundle carries the
+    user's approval, even with the relay's own file still quarantined. Since setup needs the app from
+    the same bundle to run first, the registered relay runs. The approval was simulated by the
+    quarantine flag rather than through *Open Anyway*, and the parent was a plain process, not a
+    browser; a check with a real download and a real browser before the MVP remains.
 11. **Flatpak/Snap browsers:** documented as unsupported for the MVP; the WebExtensions portal later.
 12. **Cards and identities:** phase 2, with a re-prompt by default for cards.
 13. **ICU4J** for UTS 46 (6.2).
