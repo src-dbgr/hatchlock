@@ -5,7 +5,7 @@ import java.util.UUID;
 
 /**
  * The password report (DESIGN.md 9.16): the login passwords outside the trash that are weak, used by more than
- * one entry, (when a Pwned Passwords file was given) known from leaks, or not changed for over a year. Computed in memory when asked for; nothing of it is stored, and no password or hash of one leaves
+ * one entry, (when a Pwned Passwords file was given) known from leaks, or not changed for over a year; and logins that are possibly duplicates of each other. Computed in memory when asked for; nothing of it is stored, and no password or hash of one leaves
  * the vault.
  *
  * @param checked       how many passwords were checked
@@ -13,12 +13,36 @@ import java.util.UUID;
  *                      then by title
  * @param skipped       titles of entries whose password could not be opened (a damaged record)
  * @param breachChecked whether the passwords were also looked up in a Pwned Passwords file
+ * @param duplicates    groups of logins outside the trash that are possibly for the same account, ordered by
+ *                      site (the alphabetically first title of a group)
  */
-public record PasswordHealth(int checked, List<Issue> issues, List<String> skipped, boolean breachChecked) {
+public record PasswordHealth(int checked, List<Issue> issues, List<String> skipped, boolean breachChecked,
+                             List<Duplicate> duplicates) {
 
     public PasswordHealth {
         issues = List.copyOf(issues);
         skipped = List.copyOf(skipped);
+        duplicates = List.copyOf(duplicates);
+    }
+
+    /**
+     * Logins that are possibly for the same account: the same site and username, or the same username and the
+     * host of one's URL equal to the other's site or URL host.
+     *
+     * @param entries      two or more, the most recently changed first
+     * @param samePassword whether all of them have a password and it is the same (compared in memory; neither the
+     *                     password nor a hash of it is part of the report)
+     */
+    public record Duplicate(List<Member> entries, boolean samePassword) {
+
+        public Duplicate {
+            entries = List.copyOf(entries);
+        }
+    }
+
+    /** An entry of a {@link Duplicate} group: what tells it apart from the others. */
+    public record Member(UUID id, String title, String username, String url, Entry.Kind kind,
+                         java.time.Instant updated) {
     }
 
     /**

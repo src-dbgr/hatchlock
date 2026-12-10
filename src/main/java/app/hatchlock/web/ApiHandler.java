@@ -382,14 +382,27 @@ final class ApiHandler implements HttpHandler {
                           int reuseGroup, int reuseCount, long breached, String setAt, boolean old) {
     }
 
-    record HealthDto(int checked, List<HealthIssueDto> issues, List<String> skipped, boolean breachChecked) {
+    /** An entry of a group of possible duplicates; kind is GENERATED or STORED. */
+    record DuplicateEntryDto(String id, String title, String username, String url, String kind, String updated) {
+    }
+
+    record DuplicateDto(List<DuplicateEntryDto> entries, boolean samePassword) {
+    }
+
+    record HealthDto(int checked, List<HealthIssueDto> issues, List<String> skipped, boolean breachChecked,
+                     List<DuplicateDto> duplicates) {
 
         static HealthDto of(PasswordHealth health) {
             return new HealthDto(health.checked(), health.issues().stream()
                     .map(i -> new HealthIssueDto(i.id().toString(), i.title(), i.username(), i.generated(), i.bits(),
                             i.weak(), i.reuseGroup(), i.reuseCount(), i.breached(),
                             i.setAt() == null ? null : i.setAt().toString(), i.old()))
-                    .toList(), health.skipped(), health.breachChecked());
+                    .toList(), health.skipped(), health.breachChecked(), health.duplicates().stream()
+                    .map(d -> new DuplicateDto(d.entries().stream()
+                            .map(m -> new DuplicateEntryDto(m.id().toString(), m.title(), m.username(), m.url(),
+                                    m.kind().name(), m.updated().toString()))
+                            .toList(), d.samePassword()))
+                    .toList());
         }
     }
 

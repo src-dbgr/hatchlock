@@ -40,7 +40,7 @@ describe("tags", () => {
     const user = await start();
     const nav = screen.getByRole("navigation", { name: "Filter entries" });
     expect(within(nav).getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual([
-      "All entries, 11",
+      "All entries, 13",
       "Favourites, 1",
       "Expired or expiring within 30 days, 2",
       "Tag dev, 1",
@@ -57,8 +57,8 @@ describe("tags", () => {
     await user.type(screen.getByLabelText("Search entries"), "nothing");
     expect(screen.getByText("No entries tagged finance match “nothing”.")).toBeTruthy();
     await user.clear(screen.getByLabelText("Search entries"));
-    await user.click(within(nav).getByRole("button", { name: "All entries, 11" }));
-    expect(titles()).toHaveLength(11);
+    await user.click(within(nav).getByRole("button", { name: "All entries, 13" }));
+    expect(titles()).toHaveLength(13);
 
     // a tag on an open entry applies its filter
     await user.click(screen.getByRole("button", { name: "Show details for github.com" }));

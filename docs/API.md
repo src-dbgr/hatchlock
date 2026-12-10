@@ -1015,6 +1015,17 @@ one), weakest first. Never a password or a hash of one; nothing is written (DESI
 `skipped`: titles of entries whose password could not be opened. `breached` is 0 and `breachChecked`
 false here. `setAt`: when the password was set, `null` if not known (vault-format-7.md 12.1); `old`:
 set more than a year ago, and such an entry is listed even if its password is fine otherwise.
+`duplicates`: logins outside the trash that are possibly for the same account, e.g. after importing
+from several password managers: `[ { "entries": [ { "id": "…", "title": "GitHub", "username": "ann",
+"url": "https://github.com", "kind": "STORED", "updated": "2025-01-10T08:00:00Z" }, … ],
+"samePassword": true } ]`. Two logins belong together if they have the same site and username
+(trimmed, ignoring case), or the same username and the host of one's URL equals the other's site or
+URL host (without `www.`) – the rule of the import; groups are formed transitively, have two or more
+entries, and are ordered by site; within a group the most recently changed entry comes first. Logins
+without a username and entries of other kinds take no part. `kind` is `GENERATED` or `STORED`;
+`samePassword` is true if every entry of the group has a password and they are all the same (compared
+in memory, neither password nor hash in the answer). To remove one, move it to the trash
+(`POST /api/entries/{id}/trash`).
 
 #### `POST /api/health` – the password report with leaked passwords
 Body: `{ "breachFile": "/path/to/pwnedpasswords.txt" }` → `200`, as `GET /api/health`, with

@@ -202,6 +202,26 @@ export interface PasswordHealth {
   skipped: string[];
   /** Whether the passwords were also looked up in a Pwned Passwords file. */
   breachChecked: boolean;
+  /** Logins that are possibly for the same account, ordered by site. */
+  duplicates: DuplicateGroup[];
+}
+
+/** An entry of a group of possible duplicates: what tells it apart from the others, never a password. */
+export interface DuplicateEntry {
+  id: string;
+  title: string;
+  username: string;
+  url: string;
+  kind: "GENERATED" | "STORED";
+  /** ISO-8601 time of the last change. */
+  updated: string;
+}
+
+/** Two or more logins with the same site (by name or URL host) and username; the most recently changed first. */
+export interface DuplicateGroup {
+  entries: DuplicateEntry[];
+  /** Every entry has a password and it is the same. */
+  samePassword: boolean;
 }
 
 export interface TagRename {

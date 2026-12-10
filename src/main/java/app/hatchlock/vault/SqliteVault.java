@@ -1970,10 +1970,26 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         List<Rated> rated = new ArrayList<>();
         List<String> skipped = new ArrayList<>();
         Map<String, Integer> counts = new HashMap<>();
+        List<StoredEntry> logins = new ArrayList<>();
+        for (StoredEntry entry : all) {
+            // possible duplicates: logins outside the trash with a username
+            if (!inTrash(entry) && entry.v2().kind().equals(EntryV2.LOGIN) && !entry.entry().draft().username().isEmpty()) {
+                logins.add(entry);
+            }
+        }
+        List<List<Integer>> duplicateGroups = DuplicateGroups.of(logins.stream()
+                .map(e -> new DuplicateGroups.Candidate(e.entry().draft().site(), e.entry().draft().url(),
+                        e.entry().draft().username()))
+                .toList());
+        Set<UUID> duplicateIds = new HashSet<>();
+        duplicateGroups.forEach(group -> group.forEach(i -> duplicateIds.add(logins.get(i).id())));
+        // the MACs of the passwords of possible duplicates, to tell whether a group shares one; wiped below
+        Map<UUID, byte[]> duplicateMacs = new HashMap<>();
         byte[] key = new byte[64];
         Randomness.drbg().nextBytes(key);
         // equal passwords have equal MACs under a key that exists only for this call: compared in memory, never
         // stored, and of no use once the key is gone
+        List<PasswordHealth.Duplicate> duplicates = new ArrayList<>();
         try (app.hatchlock.crypto.Hmac mac = new app.hatchlock.crypto.Hmac(
                 new org.bouncycastle.crypto.digests.SHA512Digest(), key)) {
             Arrays.fill(key, (byte) 0);
@@ -1997,6 +2013,9 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                         Arrays.fill(utf8, (byte) 0);
                     }
                     String sameAs = java.util.HexFormat.of().formatHex(digest, 0, 16);
+                    if (duplicateIds.contains(entry.id())) {
+                        duplicateMacs.put(entry.id(), digest.clone());
+                    }
                     Arrays.fill(digest, (byte) 0);
                     counts.merge(sameAs, 1, Integer::sum);
                     rated.add(new Rated(entry, token != null, (int) Math.floor(bits), sameAs, breached));
@@ -2004,7 +2023,15 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                     skipped.add(entry.entry().draft().site());
                 }
             }
+            for (List<Integer> group : duplicateGroups) {
+                duplicates.add(duplicate(group.stream().map(logins::get).toList(), duplicateMacs));
+            }
+        } finally {
+            duplicateMacs.values().forEach(m -> Arrays.fill(m, (byte) 0));
         }
+        duplicates.sort(Comparator.comparing((PasswordHealth.Duplicate d) -> d.entries().stream()
+                .map(PasswordHealth.Member::title).min(String.CASE_INSENSITIVE_ORDER).orElse(""),
+                String.CASE_INSENSITIVE_ORDER));
         Map<String, Integer> groups = new HashMap<>();
         List<PasswordHealth.Issue> issues = new ArrayList<>();
         // leaked first (the most often first), then weakest first; the sort is stable, so ties keep ORDER
@@ -2024,7 +2051,28 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             issues.add(new PasswordHealth.Issue(r.entry().id(), draft.site(), draft.username(), r.generated(),
                     r.bits(), weak, group, count, r.breached(), setAt, old));
         }
-        return new PasswordHealth(rated.size(), issues, skipped, breaches != null);
+        return new PasswordHealth(rated.size(), issues, skipped, breaches != null, duplicates);
+    }
+
+    /**
+     * A group of possible duplicates for the report: the most recently changed first, and whether all of them have
+     * the same password (their MACs compared in constant time).
+     */
+    private static PasswordHealth.Duplicate duplicate(List<StoredEntry> group, Map<UUID, byte[]> macs) {
+        List<PasswordHealth.Member> members = new ArrayList<>();
+        for (StoredEntry entry : group) {
+            EntryDraft draft = entry.entry().draft();
+            members.add(new PasswordHealth.Member(entry.id(), draft.site(), draft.username(), draft.url(),
+                    entry.entry().kind(), entry.entry().updated()));
+        }
+        members.sort(Comparator.comparing(PasswordHealth.Member::updated).reversed());
+        byte[] first = macs.get(group.getFirst().id());
+        boolean same = first != null;
+        for (StoredEntry entry : group) {
+            byte[] other = macs.get(entry.id());
+            same &= other != null && first != null && java.security.MessageDigest.isEqual(first, other);
+        }
+        return new PasswordHealth.Duplicate(members, same);
     }
 
     @Override

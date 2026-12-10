@@ -420,6 +420,18 @@ span.tag {
   font-variant-numeric: tabular-nums;
 }
 
+.health-actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: 4px;
+}
+
+.health-group-note {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
 .health-breach {
   margin-top: 18px;
   padding-top: 14px;
