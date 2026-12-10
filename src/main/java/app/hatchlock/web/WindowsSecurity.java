@@ -28,19 +28,19 @@ import static java.nio.charset.StandardCharsets.UTF_16LE;
  * The decision itself ({@link #onlyTrustedMayWrite}) is plain Java and tested on every system;
  * reading the descriptor is tested on Windows.
  */
-final class WindowsSecurity {
+public final class WindowsSecurity {
 
     /** {@code S-1-5-18}, LocalSystem. */
-    static final byte[] SYSTEM = {1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0};
+    public static final byte[] SYSTEM = {1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0};
     /** {@code S-1-5-32-544}, BUILTIN\Administrators. */
-    static final byte[] ADMINISTRATORS = {1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 0x20, 2, 0, 0};
+    public static final byte[] ADMINISTRATORS = {1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 0x20, 2, 0, 0};
 
-    static final int ACCESS_ALLOWED_ACE_TYPE = 0;
-    static final int ACCESS_DENIED_ACE_TYPE = 1;
-    static final int ACCESS_DENIED_OBJECT_ACE_TYPE = 6;
-    static final int ACCESS_DENIED_CALLBACK_ACE_TYPE = 10;
-    static final int ACCESS_DENIED_CALLBACK_OBJECT_ACE_TYPE = 12;
-    static final int INHERIT_ONLY_ACE = 0x08;
+    public static final int ACCESS_ALLOWED_ACE_TYPE = 0;
+    public static final int ACCESS_DENIED_ACE_TYPE = 1;
+    public static final int ACCESS_DENIED_OBJECT_ACE_TYPE = 6;
+    public static final int ACCESS_DENIED_CALLBACK_ACE_TYPE = 10;
+    public static final int ACCESS_DENIED_CALLBACK_OBJECT_ACE_TYPE = 12;
+    public static final int INHERIT_ONLY_ACE = 0x08;
 
     /**
      * The only rights that do not count as write: read data, read extended attributes,
@@ -54,11 +54,11 @@ final class WindowsSecurity {
     }
 
     /** One access control entry as stored; {@code sid} is null for entry types without a plain SID. */
-    record Ace(int type, int flags, int mask, byte[] sid) {
+    public record Ace(int type, int flags, int mask, byte[] sid) {
     }
 
     /** Owner SID and the entries of the DACL; {@code aces} is null for a NULL DACL (full access for everyone). */
-    record Descriptor(byte[] owner, List<Ace> aces) {
+    public record Descriptor(byte[] owner, List<Ace> aces) {
     }
 
     /**
@@ -179,7 +179,7 @@ final class WindowsSecurity {
     }
 
     /** The SID of the user this process runs as (from its access token). */
-    static byte[] currentUser() throws IOException {
+    public static byte[] currentUser() throws IOException {
         return tokenSid(TOKEN_USER);
     }
 
@@ -222,7 +222,7 @@ final class WindowsSecurity {
      * inherited by every file and folder created in it, so a new file is private from its first
      * moment.
      */
-    static void setPrivate(Path path, boolean folder, List<byte[]> sids) throws IOException {
+    public static void setPrivate(Path path, boolean folder, List<byte[]> sids) throws IOException {
         try (Arena arena = Arena.ofConfined()) {
             long size = 8;
             for (byte[] sid : sids) {
@@ -270,7 +270,7 @@ final class WindowsSecurity {
     }
 
     /** Owner and DACL of a file or folder (links are not followed by callers: they refuse links first). */
-    static Descriptor read(Path path) throws IOException {
+    public static Descriptor read(Path path) throws IOException {
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment name = arena.allocateFrom(path.toAbsolutePath().toString(), UTF_16LE);
             MemorySegment ownerOut = arena.allocate(ADDRESS);
