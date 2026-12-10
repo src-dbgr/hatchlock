@@ -90,6 +90,8 @@ public final class BridgeEndpoint implements AutoCloseable {
     private final BridgeService service;
     private final UserPrincipal user;
     private final Semaphore slots = new Semaphore(BridgeService.MAX_CONNECTIONS);
+    /** The open connections, closed at stop. */
+    private final java.util.Set<SocketChannel> connections = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private final ScheduledExecutorService checker;
     private ServerSocketChannel server;
     private Object socketKey;
@@ -320,10 +322,18 @@ public final class BridgeEndpoint implements AutoCloseable {
                 closeQuietly(connection);
                 continue;
             }
+            connections.add(connection);
+            if (closed) { // closed between the check above and the add: close() may have missed it
+                connections.remove(connection);
+                closeQuietly(connection);
+                slots.release();
+                return;
+            }
             Thread thread = new Thread(() -> {
                 try {
                     serve(connection);
                 } finally {
+                    connections.remove(connection);
                     closeQuietly(connection);
                     slots.release();
                 }
@@ -483,6 +493,9 @@ public final class BridgeEndpoint implements AutoCloseable {
         }
         closed = true;
         checker.shutdownNow();
+        for (SocketChannel connection : connections) {
+            closeQuietly(connection); // their sessions end; a relay connects to the next instance
+        }
         try {
             if (server != null) {
                 server.close();

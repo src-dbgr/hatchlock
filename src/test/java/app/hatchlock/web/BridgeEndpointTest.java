@@ -264,6 +264,18 @@ class BridgeEndpointTest {
     }
 
     @Test
+    void stoppingClosesTheOpenConnections() throws Exception {
+        endpoint = start(BridgeEndpoint.currentUser());
+        SocketChannel client = client();
+        send(client, CONNECT);
+        send(client, "{\"type\":\"status\"}");
+        assertNotNull(receive(client));
+        endpoint.close();
+        endpoint = null;
+        assertNull(receive(client), "the connection ends with the instance");
+    }
+
+    @Test
     void aFrameBeyond64KiBEndsTheConnection() throws Exception {
         endpoint = start(BridgeEndpoint.currentUser());
         SocketChannel client = client();
