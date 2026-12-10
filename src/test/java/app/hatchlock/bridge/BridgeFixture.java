@@ -1,0 +1,205 @@
+package app.hatchlock.bridge;
+
+import app.hatchlock.FastTestKdf;
+import app.hatchlock.crypto.Secret;
+import app.hatchlock.vault.EntryContent;
+import app.hatchlock.vault.FieldDraft;
+import app.hatchlock.vault.SqliteVault;
+import app.hatchlock.vault.TestVaults;
+
+import java.io.IOException;
+import java.nio.file.Path;
+import java.security.SecureRandom;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+
+/** A vault with logins and a bridge on it, with clocks the test moves. */
+final class BridgeFixture implements AutoCloseable {
+
+    static final String MASTER = "a long master passphrase";
+    static final String CHROME = "chromium:abcdefghijklmnopabcdefghijklmnop";
+    static final String FIREFOX = "gecko:hatchlock@example.org";
+    static final String INSTANCE = "0123456789abcdef";
+    static final String RFC_KEY = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+
+    /** Files in memory, shared by the bridges of several "instances". */
+    static final class MemoryStore implements PrivateStore {
+        final Map<String, byte[]> files = new ConcurrentHashMap<>();
+
+        @Override
+        public byte[] read(String name) {
+            byte[] content = files.get(name);
+            return content == null ? null : content.clone();
+        }
+
+        @Override
+        public void write(String name, byte[] content) {
+            files.put(name, content.clone());
+        }
+
+        @Override
+        public boolean delete(String name) {
+            return files.remove(name) != null;
+        }
+
+        @Override
+        public List<String> list() {
+            return new ArrayList<>(new TreeMap<>(files).keySet());
+        }
+    }
+
+    /** A clock the test sets. */
+    static final class TestClock extends Clock {
+        Instant now = Instant.parse("2026-12-10T10:00:00Z");
+
+        @Override
+        public ZoneId getZone() {
+            return ZoneOffset.UTC;
+        }
+
+        @Override
+        public Clock withZone(ZoneId zone) {
+            return this;
+        }
+
+        @Override
+        public Instant instant() {
+            return now;
+        }
+    }
+
+    /** Records what the bridge asked of the app. */
+    static final class RecordingHooks implements BridgeService.Hooks {
+        int activity;
+        int opened;
+        final List<String> copied = new ArrayList<>();
+        final List<Runnable> later = new ArrayList<>();
+
+        @Override
+        public void activity() {
+            activity++;
+        }
+
+        @Override
+        public void openUi() {
+            opened++;
+        }
+
+        @Override
+        public void copy(char[] text) {
+            copied.add(new String(text));
+        }
+
+        @Override
+        public String vaultName() {
+            return "work";
+        }
+
+        @Override
+        public void later(Runnable task, Duration delay) {
+            later.add(task);
+        }
+    }
+
+    final SqliteVault vault;
+    final MemoryStore files;
+    final PairingStore store;
+    final TestClock clock = new TestClock();
+    long nanos = 1_000_000_000L;
+    final RecordingHooks hooks = new RecordingHooks();
+    final BridgeService service;
+    final UUID github;
+    final UUID bank;
+    final UUID shop;
+
+    BridgeFixture(Path dir) {
+        this(dir, new MemoryStore());
+    }
+
+    BridgeFixture(Path dir, MemoryStore files) {
+        this.files = files;
+        this.store = new PairingStore(files);
+        vault = new SqliteVault(dir.resolve("vault.db"), new FastTestKdf(), new SecureRandom());
+        try (Secret master = Secret.fromPassphrase(MASTER.toCharArray())) {
+            TestVaults.create(vault, master);
+        }
+        github = login("GitHub", "octo", "github-password", false, List.of("https://github.com/login"), List.of());
+        bank = login("Bank", "jane", "bank-password", true, List.of("https://bank.example"),
+                List.of(FieldDraft.totp("Code", "", RFC_KEY.toCharArray())));
+        shop = login("Shop", "joe", "shop-password", false, List.of("https://accounts.shop.example"),
+                List.of(FieldDraft.totp("Code", "", RFC_KEY.toCharArray())));
+        service = new BridgeService(vault, store, new SecureRandom(), clock, () -> nanos, hooks);
+        service.attach(INSTANCE);
+    }
+
+    UUID login(String title, String username, String password, boolean reprompt, List<String> urls,
+               List<FieldDraft> fields) {
+        return vault.createStoredLogin(new EntryContent("login", title, username, urls, "", List.of(), false, null,
+                reprompt), fields, password.toCharArray()).id();
+    }
+
+    void advance(Duration duration) {
+        nanos += duration.toNanos();
+        clock.now = clock.now.plus(duration);
+    }
+
+    void relock() {
+        vault.lockVault();
+        unlock();
+    }
+
+    void unlock() {
+        try (Secret master = Secret.fromPassphrase(MASTER.toCharArray())) {
+            vault.unlockVault(master);
+        } catch (Exception e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    /** A paired extension with an open session. */
+    TestExtension paired(String caller) {
+        TestExtension extension = new TestExtension(service, caller);
+        extension.pair(caller.startsWith("gecko") ? "Firefox" : "Chrome", "Work profile");
+        advance(Duration.ofSeconds(31)); // past the limit of one pair.begin per 30 seconds
+        extension.hello(INSTANCE);
+        return extension;
+    }
+
+    static String text(byte[] bytes) {
+        return new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
+    }
+
+    static boolean contains(byte[] haystack, byte[] needle) {
+        outer:
+        for (int i = 0; i + needle.length <= haystack.length; i++) {
+            for (int j = 0; j < needle.length; j++) {
+                if (haystack[i + j] != needle[j]) {
+                    continue outer;
+                }
+            }
+            return true;
+        }
+        return false;
+    }
+
+    static byte[] withByte(byte[] bytes, int index, int delta) {
+        byte[] copy = Arrays.copyOf(bytes, bytes.length);
+        copy[index] += (byte) delta;
+        return copy;
+    }
+
+    @Override
+    public void close() throws IOException {
+        vault.close();
+    }
+}

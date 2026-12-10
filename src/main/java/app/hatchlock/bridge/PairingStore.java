@@ -1,0 +1,336 @@
+package app.hatchlock.bridge;
+
+import java.io.IOException;
+import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Base64;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Objects;
+import java.util.regex.Pattern;
+
+import static java.nio.charset.StandardCharsets.US_ASCII;
+import static java.nio.charset.StandardCharsets.UTF_8;
+
+/**
+ * The pairings of the browser bridge (docs/concepts/browser-extension.md 4.1): one owner-only file per pairing in
+ * the per-user, local {@code pairings} folder, so that every instance of the user, for every vault folder and
+ * every vault, knows them; nothing of a pairing is ever written into a vault. A file {@code <pairingId>} holds
+ * ASCII lines:
+ * <pre>
+ *   proto=1
+ *   id=&lt;32 hex characters&gt;
+ *   browser=Chrome
+ *   caller=chromium:abcdefghijklmnopabcdefghijklmnop
+ *   label=&lt;base64url of the cleaned label's UTF-8&gt;
+ *   created=2026-12-10
+ *   lastUsed=2026-12-10
+ *   key=&lt;base64url of K_p, 32 bytes&gt;
+ * </pre>
+ * {@code K_p} is read and written as bytes only: decoded from the file's bytes into an owned array and encoded
+ * into the file's bytes, never a {@link String}; every buffer that held it is wiped. {@code lastUsed} is written
+ * at most once a day. Beside it, {@code <pairingId>.day} counts the secrets released to the pairing on one
+ * calendar day ({@code date=…} and {@code count=…}), for the daily cap of 5.2.
+ */
+public final class PairingStore {
+
+    /** The length of {@code K_p}. */
+    public static final int KEY_BYTES = 32;
+    static final String PROTO = "1";
+    static final String DAY_SUFFIX = ".day";
+    private static final Pattern ID = Pattern.compile("[0-9a-f]{32}");
+    private static final int MAX_LINES = 16;
+
+    /** A pairing as the app lists it; its key is never part of it. */
+    public record Pairing(String id, String label, String browser, Caller caller, LocalDate created,
+                          LocalDate lastUsed) {
+        public Pairing {
+            Objects.requireNonNull(id, "id");
+            Objects.requireNonNull(label, "label");
+            Objects.requireNonNull(browser, "browser");
+            Objects.requireNonNull(caller, "caller");
+            Objects.requireNonNull(created, "created");
+            Objects.requireNonNull(lastUsed, "lastUsed");
+        }
+    }
+
+    /** A pairing with its key, an owned array that {@link #close()} wipes. */
+    public static final class Loaded implements AutoCloseable {
+        private final Pairing pairing;
+        private final byte[] key;
+
+        Loaded(Pairing pairing, byte[] key) {
+            this.pairing = pairing;
+            this.key = key;
+        }
+
+        public Pairing pairing() {
+            return pairing;
+        }
+
+        /** The key itself, not a copy; valid until {@link #close()}. */
+        byte[] key() {
+            return key;
+        }
+
+        @Override
+        public void close() {
+            Arrays.fill(key, (byte) 0);
+        }
+    }
+
+    private final PrivateStore store;
+
+    public PairingStore(PrivateStore store) {
+        this.store = Objects.requireNonNull(store, "store");
+    }
+
+    /** Whether {@code id} has the form of a pairing id (so that it can never name another file). */
+    public static boolean validId(String id) {
+        return id != null && ID.matcher(id).matches();
+    }
+
+    /**
+     * Writes a new pairing.
+     *
+     * @param id  a fresh id ({@link #validId})
+     * @param key {@code K_p}; copied into the file's bytes, the caller wipes its array
+     */
+    Pairing create(String id, String label, String browser, Caller caller, byte[] key, LocalDate today)
+            throws IOException {
+        if (!validId(id) || key.length != KEY_BYTES) {
+            throw new IllegalArgumentException("Invalid pairing");
+        }
+        Pairing pairing = new Pairing(id, label, browser, caller, today, today);
+        write(pairing, key);
+        return pairing;
+    }
+
+    private void write(Pairing pairing, byte[] key) throws IOException {
+        byte[] head = ("proto=" + PROTO + "\nid=" + pairing.id() + "\nbrowser=" + pairing.browser() + "\ncaller="
+                + pairing.caller().value() + "\nlabel="
+                + Base64.getUrlEncoder().withoutPadding().encodeToString(pairing.label().getBytes(UTF_8))
+                + "\ncreated=" + pairing.created() + "\nlastUsed=" + pairing.lastUsed() + "\nkey=").getBytes(US_ASCII);
+        byte[] encodedKey = Base64.getUrlEncoder().withoutPadding().encode(key);
+        byte[] content = new byte[head.length + encodedKey.length + 1];
+        try {
+            System.arraycopy(head, 0, content, 0, head.length);
+            System.arraycopy(encodedKey, 0, content, head.length, encodedKey.length);
+            content[content.length - 1] = '\n';
+            store.write(pairing.id(), content);
+        } finally {
+            Arrays.fill(encodedKey, (byte) 0);
+            Arrays.fill(content, (byte) 0);
+        }
+    }
+
+    /**
+     * The pairing with its key; null if there is none of this id, or its file is not trustworthy or malformed
+     * (such a pairing does not exist for the bridge: its sessions end with {@code UNPAIRED}).
+     */
+    public Loaded load(String id) {
+        if (!validId(id)) {
+            return null;
+        }
+        byte[] content;
+        try {
+            content = store.read(id);
+        } catch (IOException | RuntimeException e) {
+            return null;
+        }
+        if (content == null) {
+            return null;
+        }
+        try {
+            return parse(id, content);
+        } finally {
+            Arrays.fill(content, (byte) 0);
+        }
+    }
+
+    private static Loaded parse(String id, byte[] content) {
+        String proto = null;
+        String fileId = null;
+        String browser = null;
+        String caller = null;
+        String label = null;
+        String created = null;
+        String lastUsed = null;
+        byte[] key = null;
+        int lines = 0;
+        int start = 0;
+        try {
+            while (start < content.length) {
+                int end = start;
+                while (end < content.length && content[end] != '\n') {
+                    end++;
+                }
+                if (end == content.length || ++lines > MAX_LINES) {
+                    return discard(key); // every line ends with a newline
+                }
+                int equals = start;
+                while (equals < end && content[equals] != '=') {
+                    equals++;
+                }
+                if (equals == end) {
+                    return discard(key);
+                }
+                String name = new String(content, start, equals - start, US_ASCII);
+                if (name.equals("key")) {
+                    if (key != null) {
+                        return discard(key);
+                    }
+                    key = decodeKey(content, equals + 1, end);
+                    if (key == null) {
+                        return null;
+                    }
+                } else {
+                    String value = new String(content, equals + 1, end - equals - 1, US_ASCII);
+                    switch (name) {
+                        case "proto" -> proto = proto == null ? value : "";
+                        case "id" -> fileId = fileId == null ? value : "";
+                        case "browser" -> browser = browser == null ? value : "";
+                        case "caller" -> caller = caller == null ? value : "";
+                        case "label" -> label = label == null ? value : "";
+                        case "created" -> created = created == null ? value : "";
+                        case "lastUsed" -> lastUsed = lastUsed == null ? value : "";
+                        default -> {
+                            // a line a later version added: ignored
+                        }
+                    }
+                }
+                start = end + 1;
+            }
+            if (!PROTO.equals(proto) || !id.equals(fileId) || key == null || Labels.browser(browser).isEmpty()
+                    || label == null || created == null || lastUsed == null) {
+                return discard(key);
+            }
+            Caller parsedCaller = Caller.parse(caller).orElse(null);
+            String decodedLabel = Labels.clean(new String(Base64.getUrlDecoder().decode(label), UTF_8));
+            if (parsedCaller == null) {
+                return discard(key);
+            }
+            Pairing pairing = new Pairing(id, decodedLabel, browser, parsedCaller, LocalDate.parse(created),
+                    LocalDate.parse(lastUsed));
+            Loaded loaded = new Loaded(pairing, key);
+            key = null;
+            return loaded;
+        } catch (IllegalArgumentException | DateTimeParseException e) {
+            return discard(key);
+        }
+    }
+
+    private static Loaded discard(byte[] key) {
+        if (key != null) {
+            Arrays.fill(key, (byte) 0);
+        }
+        return null;
+    }
+
+    /** {@code K_p} from its base64url characters in the file's bytes; null unless exactly 32 bytes. */
+    private static byte[] decodeKey(byte[] content, int from, int to) {
+        if (to - from != 43) { // 32 bytes, base64url without padding
+            return null;
+        }
+        byte[] encoded = Arrays.copyOfRange(content, from, to);
+        byte[] key = new byte[KEY_BYTES];
+        try {
+            int length = Base64.getUrlDecoder().decode(encoded, key);
+            if (length != KEY_BYTES) {
+                Arrays.fill(key, (byte) 0);
+                return null;
+            }
+            return key;
+        } catch (IllegalArgumentException e) {
+            Arrays.fill(key, (byte) 0);
+            return null;
+        } finally {
+            Arrays.fill(encoded, (byte) 0);
+        }
+    }
+
+    /** Every pairing whose file is trustworthy and well-formed, oldest first; keys are wiped at once. */
+    public List<Pairing> list() {
+        List<Pairing> pairings = new ArrayList<>();
+        List<String> names;
+        try {
+            names = store.list();
+        } catch (IOException e) {
+            return List.of();
+        }
+        for (String name : names) {
+            if (!validId(name)) {
+                continue;
+            }
+            try (Loaded loaded = load(name)) {
+                if (loaded != null) {
+                    pairings.add(loaded.pairing());
+                }
+            }
+        }
+        pairings.sort(Comparator.comparing(Pairing::created).thenComparing(Pairing::id));
+        return List.copyOf(pairings);
+    }
+
+    /** Deletes a pairing and its day count; false if there was none. */
+    public boolean remove(String id) throws IOException {
+        if (!validId(id)) {
+            return false;
+        }
+        store.delete(id + DAY_SUFFIX);
+        return store.delete(id);
+    }
+
+    /** Writes {@code lastUsed = today} if it says another day (at most one write a day). */
+    void touch(Loaded loaded, LocalDate today) throws IOException {
+        Pairing pairing = loaded.pairing();
+        if (pairing.lastUsed().equals(today)) {
+            return;
+        }
+        write(new Pairing(pairing.id(), pairing.label(), pairing.browser(), pairing.caller(), pairing.created(), today),
+                loaded.key());
+    }
+
+    /** The secrets released to a pairing today; 0 if none or the count is unreadable for another day. */
+    int dayCount(String id, LocalDate today) {
+        if (!validId(id)) {
+            return Integer.MAX_VALUE;
+        }
+        byte[] content;
+        try {
+            content = store.read(id + DAY_SUFFIX);
+        } catch (IOException | RuntimeException e) {
+            return Integer.MAX_VALUE; // fails closed: a count that cannot be read allows nothing more today
+        }
+        if (content == null) {
+            return 0;
+        }
+        String text = new String(content, US_ASCII);
+        String date = null;
+        String count = null;
+        for (String line : text.split("\n")) {
+            if (line.startsWith("date=")) {
+                date = line.substring(5);
+            } else if (line.startsWith("count=")) {
+                count = line.substring(6);
+            }
+        }
+        if (!today.toString().equals(date)) {
+            return 0;
+        }
+        try {
+            return count != null && count.matches("\\d{1,6}") ? Integer.parseInt(count) : Integer.MAX_VALUE;
+        } catch (NumberFormatException e) {
+            return Integer.MAX_VALUE;
+        }
+    }
+
+    /** Counts one more secret released to the pairing today. */
+    void countSecret(String id, LocalDate today) throws IOException {
+        int current = dayCount(id, today);
+        int next = current == Integer.MAX_VALUE ? 999_999 : Math.min(999_999, current + 1);
+        store.write(id + DAY_SUFFIX, ("date=" + today + "\ncount=" + next + "\n").getBytes(US_ASCII));
+    }
+}

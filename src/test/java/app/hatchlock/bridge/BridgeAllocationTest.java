@@ -1,0 +1,133 @@
+package app.hatchlock.bridge;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.lang.management.ManagementFactory;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
+import static app.hatchlock.bridge.BridgeFixture.CHROME;
+import static app.hatchlock.bridge.BridgeFixture.INSTANCE;
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * What one bridge request allocates (docs/concepts/browser-extension.md 6.1, 8; R8). Under the Epsilon GC of the
+ * app nothing is freed, so the per-unlock limits bound the bridge's memory only if every request has a fixed,
+ * small cost: measured with the thread's allocated bytes (HotSpot's per-thread counter) around
+ * {@link BridgeService#handle}, after a warm-up, against {@link BridgeService#REQUEST_ALLOCATION_BUDGET}.
+ */
+class BridgeAllocationTest {
+
+    /** A secret answers one value: far below the budget of a lookup with 50 candidates. */
+    static final long SECRET_BUDGET = 32 * 1024;
+
+    @TempDir
+    Path dir;
+
+    private BridgeFixture fixture;
+    private TestExtension extension;
+
+    @BeforeEach
+    void setUp() {
+        fixture = new BridgeFixture(dir);
+        for (int i = 0; i < 2000; i++) { // a vault of some size: the cost must not grow with it
+            fixture.login("Site " + i, "user" + i, "password-" + i, false, List.of("https://login.site-" + i + ".test"),
+                    List.of());
+        }
+        for (int i = 0; i < 60; i++) { // a large bucket: more candidates than one answer holds
+            fixture.login("Example " + i, "user" + i, "password-" + i, false,
+                    List.of("https://host-" + i + ".example.com"), List.of());
+        }
+        extension = fixture.paired(CHROME);
+    }
+
+    @AfterEach
+    void tearDown() throws Exception {
+        fixture.close();
+    }
+
+    static long allocated() {
+        return ((com.sun.management.ThreadMXBean) ManagementFactory.getThreadMXBean()).getCurrentThreadAllocatedBytes();
+    }
+
+    private long measure(byte[] message) {
+        long before = allocated();
+        byte[] answer = fixture.service.handle(extension.connection, message);
+        long cost = allocated() - before;
+        assertFalse(new String(answer, java.nio.charset.StandardCharsets.US_ASCII).contains("\"error\""));
+        extension.read(answer);
+        return cost;
+    }
+
+    private void freshSession() {
+        fixture.advance(Duration.ofDays(1)); // past the daily cap of the pairing
+        fixture.relock();
+        extension.hello(INSTANCE);
+    }
+
+    /** The largest cost of the last {@code measured} of {@code rounds} lookups for {@code host}. */
+    private long lookups(String host, int rounds, int measured) {
+        List<Long> costs = new ArrayList<>();
+        for (int i = 0; i < rounds; i++) {
+            if (i > 0 && i % 150 == 0) {
+                freshSession();
+            }
+            fixture.advance(Duration.ofSeconds(7)); // below 10 a minute
+            byte[] message = extension.next("{\"type\":\"candidates\",\"scheme\":\"https\",\"host\":\"" + host
+                    + "\",\"port\":443}");
+            long cost = measure(message);
+            if (i >= rounds - measured) {
+                costs.add(cost);
+            }
+        }
+        return Collections.max(costs);
+    }
+
+    @Test
+    void aLookupStaysWithinTheBudget() {
+        long one = lookups("github.com", 400, 50);
+        freshSession();
+        long fifty = lookups("example.com", 400, 50);
+        System.out.println("bridge allocation: lookup with 1 candidate " + one + " bytes, with 50 candidates " + fifty
+                + " bytes");
+        assertTrue(one < BridgeService.REQUEST_ALLOCATION_BUDGET, one + " bytes");
+        assertTrue(fifty < BridgeService.REQUEST_ALLOCATION_BUDGET, fifty + " bytes");
+    }
+
+    @Test
+    void aSecretStaysWithinTheBudget() {
+        List<Long> costs = new ArrayList<>();
+        for (int i = 0; i < 300; i++) {
+            if (i % 15 == 0) {
+                freshSession();
+            }
+            String ref = extension.firstRef("github.com");
+            fixture.advance(Duration.ofSeconds(7));
+            byte[] message = extension.next("{\"type\":\"secret\",\"ref\":\"" + ref + "\",\"scheme\":\"https\","
+                    + "\"host\":\"github.com\",\"port\":443,\"what\":\"password\"}");
+            long cost = measure(message);
+            if (i >= 250) {
+                costs.add(cost);
+            }
+        }
+        long max = Collections.max(costs);
+        System.out.println("bridge allocation: secret " + max + " bytes");
+        assertTrue(max < SECRET_BUDGET, max + " bytes");
+    }
+
+    @Test
+    void theHeapCheckRefusesARequestWithoutRoomForIt() {
+        app.hatchlock.vault.HeapCheck.setForTest(() -> 80L * 1024 * 1024 - 100 * 1024, () -> 100L * 1024 * 1024);
+        try {
+            assertEquals("MEMORY_LOW", extension.candidates("https", "github.com", 443).error());
+        } finally {
+            app.hatchlock.vault.HeapCheck.resetForTest();
+        }
+    }
+}
