@@ -364,6 +364,10 @@ garbage collector.** What remains is listed at the end of this section.
     processes of the same user (tested: attaching fails).
   * `-XX:-CreateCoredumpOnCrash` and `-XX:-UsePerfData`: no core dump, no
     shared performance file.
+  * `-XX:+SuppressFatalErrorMessage`: no fatal-error report after a JVM crash,
+    neither the `hs_err_pid*.log` file (registers and stack contents of a
+    process that may hold keys, written to the working or temporary folder)
+    nor its banner (tested with a forced crash).
 
   The flags are defined only in `HardenedJvm`, so `java -jar` is hardened as
   well.
@@ -1832,9 +1836,11 @@ is, and why it may run it.
 
 **Relay** (`bridge/relay/Relay`, launcher `hatchlock-bridge`). A third jpackage launcher of the same
 jar with its own main class and JVM options (`Relay.JVM_FLAGS`: serial collector, client compiler
-only, 64 MiB heap, no attach, no core dump, no performance-data file, and the JVM's own log on
-standard error, since standard output is the browser's pipe; packaging/Package.java reads them from
-the jar). It is not hardened like the app (7.2): it holds no key and no vault, and the only secret it
+only, 64 MiB heap, no attach, no core dump, no fatal-error report (`-XX:+SuppressFatalErrorMessage`:
+neither the `hs_err_pid*.log` with registers and stack of a process that may just hold `K_p` nor its
+banner, which would go to standard output), no performance-data file, and the JVM's own output and
+log on standard error (`-XX:+DisplayVMOutputToStderr`, `-Xlog:all=warning:stderr`), since standard
+output is the browser's pipe; packaging/Package.java reads them from the jar). It is not hardened like the app (7.2): it holds no key and no vault, and the only secret it
 ever carries in clear is `K_p` in the one `paired` answer. Steps:
 
 1. The canonical caller `O` from the browser's arguments (`chrome-extension://<id>/`, Firefox's
@@ -1869,13 +1875,19 @@ paid once per browser session, since the extension keeps the port open.
 
 **Detached start** (`bridge/relay/DetachedStart`, `WindowsStart`). `open` without a live instance
 starts the installed app without arguments, at most once per 10 seconds per relay and across relays
-(a stamp file `relay-start`, owner-only, in the instances folder). macOS: `/usr/bin/open` with the
+(a stamp file `relay-start`, owner-only, in the instances folder, written only after a start that
+happened; if the app has never run, the relay creates the instances folder for it by the rules of
+9.4, as the app would). Connecting to an instance is bounded by 2 seconds (a watchdog closes a
+connect that blocks, for example on a socket whose process never accepts), the `status` exchange
+after it by 2 seconds more. macOS: `/usr/bin/open` with the
 absolute bundle path. Linux: `setsid` (`/usr/bin/setsid` or `/bin/setsid`) with the absolute path
 of the launcher. Windows: `CreateProcessW` through the Foreign Function API with
 `lpApplicationName` set to the launcher, the command line quoted by the rules of
 `CommandLineToArgvW`, `CREATE_BREAKAWAY_FROM_JOB | DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP |
 CREATE_UNICODE_ENVIRONMENT`, no inherited handles and no standard handles; if the browser's Job
-object refuses the breakaway (access denied), `ShellExecuteExW` on the launcher. Everywhere the
+object refuses the breakaway (access denied), the start fails (`START_FAILED`, the extension says to
+start Hatchlock from the Start menu): `ShellExecuteExW` would create the process inside the relay, in
+the browser's Job and with the relay's environment unfiltered. Everywhere the
 standard streams are the null device, the working folder is the home folder, and the environment
 keeps only `HOME`, `USER`, `LOGNAME`, `PATH`, `LANG`, `LC_*` and `TMPDIR` (Linux also `DISPLAY`,
 `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`; Windows the session's standard
@@ -1888,7 +1900,10 @@ reaches the app.
 manifest is `{"name":"app.hatchlock.bridge","description","path":<the relay>,"type":"stdio"}` with
 `allowed_origins` (Chrome Web Store and Edge Add-ons ids) for Chrome, Edge, Brave and Chromium and
 `allowed_extensions` (the Firefox add-on id) for Firefox; the ids are placeholders, in
-`ExtensionIds` only, until the store listings exist. Per user, no administrator rights:
+`ExtensionIds` only, until the store listings exist. While they are (`ExtensionIds.PLACEHOLDERS`),
+setup registers no browser and the status says why: a Firefox add-on id is a free string that anyone
+could claim on AMO for an add-on that would then be the canonical caller. *Remove* and the check at
+start work as below. Per user, no administrator rights:
 
 | Browser | macOS (`~/Library/Application Support/…`) | Linux (`$XDG_CONFIG_HOME` or `~/.config/…`) | Windows key under `HKEY_CURRENT_USER` |
 |---|---|---|---|
@@ -1900,7 +1915,8 @@ manifest is `{"name":"app.hatchlock.bridge","description","path":<the relay>,"ty
 
 The file is `app.hatchlock.bridge.json`; on Windows each key's default value names
 `%LOCALAPPDATA%\Hatchlock\NativeMessagingHosts\app.hatchlock.bridge.<browser>.json` (the folder
-with a protected DACL for the user, each file with one of its own). A browser is set up only if its
+with a protected DACL for the user, each file with one of its own; the folder and the one that
+holds it must be real folders, not junctions, before the DACL is set). A browser is set up only if its
 profile folder exists (it has run as this user). On Linux and macOS missing folders are created
 `700` and the manifest `600`, written to a temporary file and moved. Setup works only from an
 installation (`Installation.current()`, from the property `jpackage.app-path` that every jpackage
@@ -1915,8 +1931,11 @@ dialog. The `.deb` installs no system-wide manifests.
 
 **Installation check** (`bridge/host/InstallationCheck`, concept 10.2 with review N1). Trusted
 owners: the user and root; on Windows also SYSTEM, Administrators and TrustedInstaller. Trusted
-groups: the owner's private group (named as the owner, as in 9.4) and on macOS `admin`; on Linux
-nothing else (members of `sudo` or `wheel` do not count, root does). On macOS the top folder must be
+groups: the user's private group (named as the user) and on macOS `admin`; on Linux nothing else
+(not `root`, `sudo` or `wheel`; root itself is trusted as owner). On Linux an entry whose group
+write bit is accepted must have no POSIX ACL (`system.posix_acl_access` or
+`system.posix_acl_default`, read with `lgetxattr` through the Foreign Function API, failing closed),
+since with one the group bits are only the ACL's mask. On macOS the top folder must be
 directly in `/Applications` or `~/Applications`. Then:
 
 * *The installation* (the top folder, `Hatchlock.app`, `/opt/hatchlock` or the unpacked folder, and
@@ -1937,8 +1956,8 @@ directly in `/Applications` or `~/Applications`. Then:
 
 The refusal names the path and what is wrong, with what to do (macOS: move to Applications;
 Windows: `%LOCALAPPDATA%\Programs\Hatchlock` or the `.msi`; Linux: the `.deb` or
-`~/.local/opt/hatchlock`). Limits: POSIX access control lists (`setfacl`, `chmod +a`) are not
-visible through the JDK and not checked; an administrator can change anything; a relay that was
+`~/.local/opt/hatchlock`). Limits: the access control lists of macOS (`chmod +a`) are not visible
+through the JDK and not checked; an administrator can change anything; a relay that was
 already replaced checks nothing, which is why setup and every start of the app check first.
 
 **Unsigned on macOS** (concept decision 10). Tested on macOS 27.2 (Apple silicon) with the app

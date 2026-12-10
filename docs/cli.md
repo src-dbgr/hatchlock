@@ -155,6 +155,9 @@ hatch browser remove     # remove the registration from every browser
 * **Checked again:** every start of the app checks each registration again and removes one whose
   installation others could now change (or that names no installation any more), and says so. The
   relay checks its own installation at every start and does nothing if the check fails.
+* **Not yet:** while the extension is not published, its ids in this version are placeholders and
+  `setup` registers no browser (it says so, exit code `1`): a placeholder Firefox add-on id could be
+  claimed by someone else's add-on. `status` and `remove` work.
 * **Another copy:** `status` shows a registration of another copy of Hatchlock (an older folder, a
   moved one) as such; `setup` replaces it with this one.
 

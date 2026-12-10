@@ -24,6 +24,7 @@ class HardenedJvmTest {
         assertTrue(HardenedJvm.FLAGS.contains("-XX:+UseEpsilonGC"));
         assertTrue(HardenedJvm.FLAGS.contains("-XX:+DisableAttachMechanism"));
         assertTrue(HardenedJvm.FLAGS.contains("-XX:-CreateCoredumpOnCrash"));
+        assertTrue(HardenedJvm.FLAGS.contains("-XX:+SuppressFatalErrorMessage"), "no hs_err file with memory contents");
         // the unlock flag must precede the experimental option
         assertTrue(HardenedJvm.FLAGS.indexOf("-XX:+UnlockExperimentalVMOptions") < HardenedJvm.FLAGS.indexOf("-XX:+UseEpsilonGC"));
     }

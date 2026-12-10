@@ -1148,7 +1148,8 @@ the focus; the server's `TOO_EARLY` holds without the UI.
 * `installation`: the top folder of the installation the app runs from; `null` if it was not started
   from a package (then `refusal` says that setup needs one).
 * `refusal`: why setup is not possible: the path that others could change and what to do.
-* `placeholderIds`: the extension ids in the manifests are still placeholders.
+* `placeholderIds`: the extension ids are still placeholders; then setup registers nothing and
+  `refusal` says that the extension is not published yet.
 * `browsers`: Chrome, Edge, Brave, Chromium, Firefox. `found`: the browser's profile folder exists.
   `state`: `NOT_FOUND`, `NOT_SET_UP`, `SET_UP` (registered for this installation) or `OTHER` (a
   registration of the host name for another copy or older ids; `relay` names it).
@@ -1199,7 +1200,7 @@ in clear; everything else gets `NOT_ATTACHED`, a message it cannot read `BAD_REQ
 |---|---|
 | `{"type":"status"}` | `{"type":"status","state":"NOT_RUNNING"}`, or `{"type":"status","state":"RUNNING","instances":[{"instance":"<I>","state":"LOCKED" \| "UNLOCKED" \| "UNAVAILABLE"}]}`: every live instance (a `<id>.bridge` whose `<id>.lock` is held), each asked for its `status` on a connection of its own |
 | `{"type":"attach","instance":"<I>"}` | `{"type":"attached","instance":"<I>"}` after the connect frame was sent; `NOT_RUNNING` if that instance is not live or fails the checks below |
-| `{"type":"open"}` | starts the installed app, detached, when no instance is live: `{"type":"ok"}`; `RUNNING` if one is, `RATE_LIMITED` within 10 s of the last start by any relay of the user, `NOT_INSTALLED` for a relay that does not run from an installation, `START_FAILED` if no way to start it worked |
+| `{"type":"open"}` | starts the installed app, detached, when no instance is live: `{"type":"ok"}`; `RUNNING` if one is, `RATE_LIMITED` within 10 s of the last start that happened by any relay of the user, `NOT_INSTALLED` for a relay that does not run from an installation, `START_FAILED` if no way to start it worked |
 
 After `attached` every message of the extension is one frame to the app and every frame of the app
 one message to the extension, unread and unchanged; `{"type":"open"}` is then the app's request.

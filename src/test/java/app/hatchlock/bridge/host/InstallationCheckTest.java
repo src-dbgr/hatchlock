@@ -40,7 +40,7 @@ class InstallationCheckTest {
         final Map<Path, Info> infos = new HashMap<>();
 
         Tree put(String path, Info info) {
-            infos.put(Path.of(path), info);
+            infos.put(p(path), info);
             return this;
         }
 
@@ -59,6 +59,20 @@ class InstallationCheckTest {
             }
             return children;
         }
+    }
+
+    /**
+     * The root of the file system the test runs on ({@code /}, or the current drive on Windows): the made-up trees
+     * are built below it, so that absolute paths are absolute on every system.
+     */
+    static final Path ROOT = Path.of("/").toAbsolutePath();
+
+    /** A made-up absolute path such as {@code /opt/hatchlock} below {@link #ROOT}; a real absolute path as it is. */
+    static Path p(String path) {
+        if (Path.of(path).isAbsolute()) {
+            return Path.of(path);
+        }
+        return path.equals("/") ? ROOT : ROOT.resolve(path.substring(1));
     }
 
     static Info dir(String owner, String group, int mode) {
@@ -85,15 +99,15 @@ class InstallationCheckTest {
     }
 
     static final Installation OPT = Installation.ofLauncher(Installation.Os.LINUX,
-            Path.of("/opt/hatchlock/bin/hatchlock-bridge")).orElseThrow();
+            p("/opt/hatchlock/bin/hatchlock-bridge")).orElseThrow();
 
     static Optional<InstallationCheck.Refusal> check(Installation.Os os, Tree tree, Installation installation) {
-        return new InstallationCheck(os, "me", null, Path.of("/Users/me"), tree).check(installation);
+        return new InstallationCheck(os, "me", null, p("/Users/me"), tree).check(installation);
     }
 
     static void assertRefused(Optional<InstallationCheck.Refusal> refusal, String path, String reason) {
         assertTrue(refusal.isPresent(), "refused: " + path);
-        assertEquals(Path.of(path), refusal.get().path());
+        assertEquals(p(path), refusal.get().path());
         assertTrue(refusal.get().reason().contains(reason), refusal.get().reason());
     }
 
@@ -114,7 +128,7 @@ class InstallationCheckTest {
                 .put("/home/me/.local/opt/hatchlock/bin", dir("me", "me", 0755))
                 .put("/home/me/.local/opt/hatchlock/bin/hatchlock-bridge", file("me", "me", 0775));
         Installation home = Installation.ofLauncher(Installation.Os.LINUX,
-                Path.of("/home/me/.local/opt/hatchlock/bin/hatchlock-bridge")).orElseThrow();
+                p("/home/me/.local/opt/hatchlock/bin/hatchlock-bridge")).orElseThrow();
         assertEquals(Optional.empty(), check(Installation.Os.LINUX, tree, home));
     }
 
@@ -133,12 +147,80 @@ class InstallationCheckTest {
     }
 
     @Test
+    void onLinuxOnlyTheUsersPrivateGroupIsTrusted() {
+        // review N1: no group counts as administrators on Linux, not even root's
+        assertRefused(check(Installation.Os.LINUX, linux().put("/opt", dir("root", "root", 0775)), OPT), "/opt",
+                "rename");
+        assertRefused(check(Installation.Os.LINUX, linux().put("/opt/hatchlock/lib/app/hatchlock.jar",
+                file("root", "root", 0664)), OPT), "/opt/hatchlock/lib/app/hatchlock.jar", "group root");
+        // a group named as another user is that user's private group, not ours
+        assertRefused(check(Installation.Os.LINUX, linux().put("/opt/hatchlock/lib",
+                dir("root", "bob", 0775)), OPT), "/opt/hatchlock/lib", "group bob");
+    }
+
+    @Test
+    void aLinuxAccessControlListMakesTheGroupBitsUntrustworthy() {
+        // with a POSIX ACL the group bits are the mask: g:devs:rwx shows as group write of the private group
+        Tree tree = new Tree()
+                .put("/", dir("root", "root", 0755))
+                .put("/home", dir("root", "root", 0755))
+                .put("/home/me", dir("me", "me", 0750))
+                .put("/home/me/opt", dir("me", "me", 0775))
+                .put("/home/me/opt/hatchlock", dir("me", "me", 0755))
+                .put("/home/me/opt/hatchlock/bin", dir("me", "me", 0755))
+                .put("/home/me/opt/hatchlock/bin/hatchlock-bridge", file("me", "me", 0775));
+        Installation home = Installation.ofLauncher(Installation.Os.LINUX,
+                p("/home/me/opt/hatchlock/bin/hatchlock-bridge")).orElseThrow();
+        assertEquals(Optional.empty(), check(Installation.Os.LINUX, tree, home));
+        tree.put("/home/me/opt/hatchlock/bin/hatchlock-bridge", file("me", "me", 0775).withAccessControlList(true));
+        assertRefused(check(Installation.Os.LINUX, tree, home), "/home/me/opt/hatchlock/bin/hatchlock-bridge",
+                "access control list");
+        tree.put("/home/me/opt/hatchlock/bin/hatchlock-bridge", file("me", "me", 0755).withAccessControlList(true));
+        assertEquals(Optional.empty(), check(Installation.Os.LINUX, tree, home), "no group write: the mask grants none");
+        tree.put("/home/me/opt", dir("me", "me", 0775).withAccessControlList(true));
+        assertRefused(check(Installation.Os.LINUX, tree, home), "/home/me/opt", "rename");
+    }
+
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    void thePosixProbeAsksForAnAccessControlListOnlyWhereTheGroupMayWrite(@TempDir Path temp) throws IOException {
+        Path file = Files.createFile(temp.resolve("f"));
+        List<Path> asked = new ArrayList<>();
+        InstallationCheck.PosixProbe probe = new InstallationCheck.PosixProbe(path -> {
+            asked.add(path);
+            return true;
+        });
+        Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-r--r--"));
+        assertFalse(probe.info(file).accessControlList());
+        assertEquals(List.of(), asked);
+        Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-rw-r--"));
+        assertTrue(probe.info(file).accessControlList());
+        assertEquals(List.of(file), asked);
+    }
+
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void readsARealLinuxAccessControlList(@TempDir Path temp) throws Exception {
+        Path file = Files.createFile(temp.resolve("f"));
+        assertFalse(LinuxAcl.present(file), "a new file has no ACL");
+        Process setfacl;
+        try {
+            setfacl = new ProcessBuilder("setfacl", "-m", "u:root:rw", file.toString()).redirectErrorStream(true).start();
+        } catch (IOException e) {
+            assumeTrue(false, "no setfacl on this system");
+            return;
+        }
+        assumeTrue(setfacl.waitFor() == 0, "the file system has no ACLs");
+        assertTrue(LinuxAcl.present(file));
+    }
+
+    @Test
     void linksInsideMustStayInside() {
         Tree inside = linux().put("/opt/hatchlock/lib/legal",
-                Info.posix(Kind.LINK, "root", "root", 0777).withLinkTarget(Path.of("/opt/hatchlock/lib/app")));
+                Info.posix(Kind.LINK, "root", "root", 0777).withLinkTarget(p("/opt/hatchlock/lib/app")));
         assertEquals(Optional.empty(), check(Installation.Os.LINUX, inside, OPT));
         Tree outside = linux().put("/opt/hatchlock/lib/libjli.so",
-                Info.posix(Kind.LINK, "root", "root", 0777).withLinkTarget(Path.of("/tmp/libjli.so")));
+                Info.posix(Kind.LINK, "root", "root", 0777).withLinkTarget(p("/tmp/libjli.so")));
         assertRefused(check(Installation.Os.LINUX, outside, OPT), "/opt/hatchlock/lib/libjli.so", "leaves");
         Tree dangling = linux().put("/opt/hatchlock/lib/x", Info.posix(Kind.LINK, "root", "root", 0777));
         assertRefused(check(Installation.Os.LINUX, dangling, OPT), "/opt/hatchlock/lib/x", "leaves");
@@ -164,7 +246,7 @@ class InstallationCheckTest {
     @Test
     void theRelayMustExist() {
         Tree tree = linux();
-        tree.infos.remove(Path.of("/opt/hatchlock/bin/hatchlock-bridge"));
+        tree.infos.remove(p("/opt/hatchlock/bin/hatchlock-bridge"));
         assertRefused(check(Installation.Os.LINUX, tree, OPT), "/opt/hatchlock/bin/hatchlock-bridge", "missing");
     }
 
@@ -186,7 +268,7 @@ class InstallationCheckTest {
 
     static Installation macApp(String applications) {
         return Installation.ofLauncher(Installation.Os.MAC,
-                Path.of(applications + "/Hatchlock.app/Contents/MacOS/hatchlock-bridge")).orElseThrow();
+                p(applications + "/Hatchlock.app/Contents/MacOS/hatchlock-bridge")).orElseThrow();
     }
 
     @Test
@@ -250,11 +332,11 @@ class InstallationCheckTest {
         return tree.put("/Hatchlock/Hatchlock.exe", file).put("/Hatchlock/hatchlock-bridge.exe", file);
     }
 
-    static final Installation C_HATCHLOCK = new Installation(Installation.Os.WINDOWS, Path.of("/Hatchlock"),
-            Path.of("/Hatchlock/hatchlock-bridge.exe"), Path.of("/Hatchlock/Hatchlock.exe"));
+    static final Installation C_HATCHLOCK = new Installation(Installation.Os.WINDOWS, p("/Hatchlock"),
+            p("/Hatchlock/hatchlock-bridge.exe"), p("/Hatchlock/Hatchlock.exe"));
 
     static Optional<InstallationCheck.Refusal> checkWindows(Tree tree) {
-        return new InstallationCheck(Installation.Os.WINDOWS, null, USER, Path.of("/Users/me"), tree).check(C_HATCHLOCK);
+        return new InstallationCheck(Installation.Os.WINDOWS, null, USER, p("/Users/me"), tree).check(C_HATCHLOCK);
     }
 
     @Test
@@ -344,7 +426,7 @@ class InstallationCheckTest {
         }
         Files.setPosixFilePermissions(relay, PosixFilePermissions.fromString("rwxr-xr-x"));
         InstallationCheck check = new InstallationCheck(Installation.Os.LINUX, System.getProperty("user.name"), null,
-                base, new InstallationCheck.PosixProbe());
+                base, new InstallationCheck.PosixProbe(path -> false));
         // the folders above the temporary folder belong to the machine: this test needs them to pass
         assumeTrue(check.checkAbove(top).isEmpty(), "the temporary folder's parents let others replace it");
         Installation installation = Installation.ofLauncher(Installation.Os.LINUX, relay).orElseThrow();

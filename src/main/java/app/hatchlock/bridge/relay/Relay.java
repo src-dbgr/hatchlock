@@ -20,7 +20,6 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
@@ -61,6 +60,8 @@ public final class Relay {
     /**
      * The JVM options of the {@code hatchlock-bridge} launcher (packaging/Package.java reads them from the jar): a
      * small heap with the serial collector and the client compiler only, for a short start; no attach, no core dump,
+     * no fatal-error report (its banner would go to standard output and its {@code hs_err_pid*.log}, with registers
+     * and stack of a process that may just hold {@code K_p}, to the browser's working or temporary folder),
      * no performance-data file; native access for the Windows start and the installation check; and the JVM's own
      * log on standard error, never on standard output, which is the browser's pipe.
      */
@@ -71,6 +72,8 @@ public final class Relay {
             "-Xss512k",
             "-XX:+DisableAttachMechanism",
             "-XX:-CreateCoredumpOnCrash",
+            "-XX:+SuppressFatalErrorMessage",
+            "-XX:+DisplayVMOutputToStderr",
             "-XX:-UsePerfData",
             "-Xlog:disable",
             "-Xlog:all=warning:stderr",
@@ -78,6 +81,18 @@ public final class Relay {
 
     static final long STATUS_TIMEOUT_MILLIS = 2000;
     private static final Pattern HANDLE = Pattern.compile("[0-9a-f]{16}");
+
+    /**
+     * The last start of the app by any relay of the user ({@link BridgeDirectory#startedRecently},
+     * {@link BridgeDirectory#recordStart}; a fake in tests).
+     */
+    public interface StartStamp {
+        /** Whether a relay started the app less than {@link DetachedStart#INTERVAL_SECONDS} ago. */
+        boolean recent();
+
+        /** Records a start that happened. */
+        void record();
+    }
 
     /** The live instances and connections to them ({@link BridgeDirectory}; a fake in tests). */
     public interface Instances {
@@ -92,7 +107,7 @@ public final class Relay {
     private final Caller caller;
     private final Instances instances;
     private final Supplier<DetachedStart.Outcome> starter;
-    private final BooleanSupplier startedRecentlyElsewhere;
+    private final StartStamp stamp;
     private final LongSupplier nanos;
     private final Object writeLock = new Object();
     private volatile Attached attached;
@@ -100,14 +115,14 @@ public final class Relay {
     private boolean started;
 
     public Relay(InputStream in, OutputStream out, ByteOrder order, Caller caller, Instances instances,
-          Supplier<DetachedStart.Outcome> starter, BooleanSupplier startedRecentlyElsewhere, LongSupplier nanos) {
+          Supplier<DetachedStart.Outcome> starter, StartStamp stamp, LongSupplier nanos) {
         this.in = in;
         this.out = out;
         this.order = order;
         this.caller = caller;
         this.instances = instances;
         this.starter = starter;
-        this.startedRecentlyElsewhere = startedRecentlyElsewhere;
+        this.stamp = stamp;
         this.nanos = nanos;
     }
 
@@ -176,10 +191,21 @@ public final class Relay {
         Supplier<DetachedStart.Outcome> starter = () -> installation
                 .map(i -> DetachedStart.start(i, System.getenv(), home))
                 .orElse(DetachedStart.Outcome.NOT_INSTALLED);
-        BooleanSupplier elsewhere = () -> found != null
-                && found.startedRecently(DetachedStart.INTERVAL_SECONDS, System.currentTimeMillis());
+        StartStamp stamp = new StartStamp() {
+            @Override
+            public boolean recent() {
+                return found != null && found.startedRecently(DetachedStart.INTERVAL_SECONDS, System.currentTimeMillis());
+            }
+
+            @Override
+            public void record() {
+                if (found != null) {
+                    found.recordStart(System.currentTimeMillis());
+                }
+            }
+        };
         Relay relay = new Relay(new FileInputStream(FileDescriptor.in), browser, ByteOrder.nativeOrder(), caller.get(),
-                instances, starter, elsewhere, System::nanoTime);
+                instances, starter, stamp, System::nanoTime);
         System.exit(relay.run());
     }
 
@@ -254,7 +280,10 @@ public final class Relay {
         return ascii("{\"type\":\"status\",\"state\":\"RUNNING\",\"instances\":[" + String.join(",", entries) + "]}");
     }
 
-    /** Asks one instance for its state on a connection of its own: LOCKED, UNLOCKED or UNAVAILABLE. */
+    /**
+     * Asks one instance for its state on a connection of its own: LOCKED, UNLOCKED or UNAVAILABLE. The connect is
+     * bounded by {@link BridgeDirectory#connect}; the exchange after it by {@link #STATUS_TIMEOUT_MILLIS}.
+     */
     private String stateOf(BridgeDirectory.Live instance) {
         Optional<SocketChannel> connection = instances.connect(instance);
         if (connection.isEmpty()) {
@@ -320,13 +349,16 @@ public final class Relay {
         }
         long now = nanos.getAsLong();
         if (started && now - lastStartNanos < DetachedStart.INTERVAL_SECONDS * 1_000_000_000L
-                || startedRecentlyElsewhere.getAsBoolean()) {
+                || stamp.recent()) {
             send(error("RATE_LIMITED"));
             return;
         }
-        started = true;
-        lastStartNanos = now;
         DetachedStart.Outcome outcome = starter.get();
+        if (outcome == DetachedStart.Outcome.STARTED) { // only a start that happened counts against the limit
+            started = true;
+            lastStartNanos = now;
+            stamp.record();
+        }
         send(switch (outcome) {
             case STARTED -> ascii("{\"type\":\"ok\"}");
             case NOT_INSTALLED -> error("NOT_INSTALLED");

@@ -28,8 +28,8 @@ import static java.nio.charset.StandardCharsets.UTF_8;
  * The relay's view of the instances folder (docs/concepts/browser-extension.md 3.2, 3.3): the live instances that
  * offer the bridge, and a checked connection to one of them. It reads only {@code <id>.bridge} files, never an
  * {@code <id>.instance} file with the web UI's session token, and it never creates or repairs anything in the
- * folder (the app does; the one exception is the start stamp, {@link #startedRecently}): a folder that is not
- * private is no instance at all.
+ * folder (the app does; the one exception is the start stamp, {@link #recordStart}): a folder that is not private
+ * is no instance at all.
  * <ul>
  *   <li><b>Live:</b> {@code <id>.bridge} whose {@code <id>.lock} is held ({@link VaultLock#isFileHeld}), as the app's
  *       own scan decides it.</li>
@@ -152,11 +152,18 @@ public final class BridgeDirectory {
         return Optional.of(path);
     }
 
+    /** How long a connect may take (a process that binds the socket and never accepts fills its backlog). */
+    static final long CONNECT_TIMEOUT_MILLIS = 2000;
+
     /**
-     * Connects to a live instance after the checks of the class comment; empty if a check fails or nobody listens.
-     * The caller sends the connect frame.
+     * Connects to a live instance after the checks of the class comment; empty if a check fails, nobody listens or
+     * the connect does not complete within {@link #CONNECT_TIMEOUT_MILLIS}. The caller sends the connect frame.
      */
     public Optional<SocketChannel> connect(Live live) {
+        return connect(live, CONNECT_TIMEOUT_MILLIS);
+    }
+
+    Optional<SocketChannel> connect(Live live, long timeoutMillis) {
         try {
             if (!socketFolderIsPrivate(live.socket().getParent()) || !socketBelongsToUser(live.socket())) {
                 return Optional.empty();
@@ -165,15 +172,37 @@ public final class BridgeDirectory {
             return Optional.empty();
         }
         SocketChannel channel = null;
+        Thread watchdog = null;
         try {
             channel = SocketChannel.open(StandardProtocolFamily.UNIX);
+            SocketChannel connecting = channel;
+            // started before the connect: closing the channel ends a connect that blocks (a full backlog)
+            watchdog = Thread.ofPlatform().daemon().name("bridge-connect").start(() -> {
+                try {
+                    Thread.sleep(timeoutMillis);
+                    connecting.close();
+                } catch (InterruptedException | IOException e) {
+                    // connected in time
+                }
+            });
             channel.connect(UnixDomainSocketAddress.of(live.socket()));
+            watchdog.interrupt();
+            watchdog.join();
+            if (!channel.isOpen()) {
+                return Optional.empty(); // the watchdog closed it just as the connect completed
+            }
             if (!peerIsUser(channel)) {
                 channel.close();
                 return Optional.empty();
             }
             return Optional.of(channel);
-        } catch (IOException | RuntimeException e) {
+        } catch (IOException | RuntimeException | InterruptedException e) {
+            if (e instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
+            if (watchdog != null) {
+                watchdog.interrupt();
+            }
             if (channel != null) {
                 try {
                     channel.close();
@@ -224,9 +253,9 @@ public final class BridgeDirectory {
 
     /**
      * Whether a relay of this user started the app less than {@code seconds} ago, across relay processes (each
-     * browser port has its own relay). Records this start if not. The stamp is an owner-only file in the instances
-     * folder, the one file a relay ever writes there; if the folder does not exist yet (the app has never run) or
-     * the stamp cannot be used, the answer is "not recently" and the relay's own limit still applies.
+     * browser port has its own relay): the stamp {@link #START_STAMP} in the instances folder, written only by
+     * {@link #recordStart}. If there is no instances folder yet or the stamp cannot be trusted, the answer is "not
+     * recently" and the relay's own limit still applies.
      */
     public boolean startedRecently(long seconds, long nowMillis) {
         try {
@@ -235,21 +264,33 @@ public final class BridgeDirectory {
                 return false;
             }
             Path stamp = folder.get().resolve(START_STAMP);
-            if (Files.exists(stamp, LinkOption.NOFOLLOW_LINKS)) {
-                if (!local.files().isPrivateRegularFile(stamp)) {
-                    return false;
-                }
-                long last = Files.getLastModifiedTime(stamp, LinkOption.NOFOLLOW_LINKS).toMillis();
-                if (nowMillis - last >= 0 && nowMillis - last < seconds * 1000) {
-                    return true;
-                }
-            } else {
-                local.files().createPrivateFile(stamp);
+            if (!Files.exists(stamp, LinkOption.NOFOLLOW_LINKS) || !local.files().isPrivateRegularFile(stamp)) {
+                return false;
             }
-            Files.setLastModifiedTime(stamp, FileTime.fromMillis(nowMillis));
-            return false;
+            long last = Files.getLastModifiedTime(stamp, LinkOption.NOFOLLOW_LINKS).toMillis();
+            return nowMillis - last >= 0 && nowMillis - last < seconds * 1000;
         } catch (IOException | RuntimeException e) {
             return false;
+        }
+    }
+
+    /**
+     * Records a start of the app that happened: the stamp's time is set to {@code nowMillis}. The instances folder
+     * is created by the rules of DESIGN.md 9.4 if the app has never run (it creates the same folder when it starts),
+     * so that the limit also holds for the very first start. This is the only thing a relay ever writes.
+     */
+    public void recordStart(long nowMillis) {
+        try {
+            Path folder = local.create();
+            Path stamp = folder.resolve(START_STAMP);
+            if (!Files.exists(stamp, LinkOption.NOFOLLOW_LINKS)) {
+                local.files().createPrivateFile(stamp);
+            } else if (!local.files().isPrivateRegularFile(stamp)) {
+                return;
+            }
+            Files.setLastModifiedTime(stamp, FileTime.fromMillis(nowMillis));
+        } catch (IOException | RuntimeException e) {
+            // the relay's own limit still applies
         }
     }
 }

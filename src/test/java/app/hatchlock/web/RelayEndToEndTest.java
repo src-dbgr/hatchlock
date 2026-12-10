@@ -31,7 +31,6 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 
-import static java.nio.charset.StandardCharsets.US_ASCII;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -128,7 +127,16 @@ class RelayEndToEndTest {
                 }
             };
             Relay relay = new Relay(in, out, ORDER, new Caller("chromium:abcdefghijklmnopabcdefghijklmnop"), instances,
-                    () -> DetachedStart.Outcome.STARTED, () -> false, System::nanoTime);
+                    () -> DetachedStart.Outcome.STARTED, new Relay.StartStamp() {
+                        @Override
+                        public boolean recent() {
+                            return false;
+                        }
+
+                        @Override
+                        public void record() {
+                        }
+                    }, System::nanoTime);
             thread = Thread.ofPlatform().daemon().start(() -> exit.set(relay.run()));
         }
 
@@ -244,16 +252,59 @@ class RelayEndToEndTest {
     @Test
     void theStartStampLimitsStartsAcrossRelays() throws Exception {
         BridgeDirectory directory = directory();
-        assertFalse(directory.startedRecently(10, System.currentTimeMillis()), "no instances folder yet: no stamp");
-        assertFalse(Files.exists(base.resolve("i")), "the relay creates no folder");
-        local.create();
         long now = System.currentTimeMillis();
-        assertFalse(directory.startedRecently(10, now));
+        assertFalse(directory.startedRecently(10, now), "no instances folder yet");
+        assertFalse(Files.exists(base.resolve("i")), "asking creates nothing");
+        directory.recordStart(now); // the app has never run: the folder is made as the app would make it
+        assertEquals("rwx------", PosixFilePermissions.toString(Files.getPosixFilePermissions(base.resolve("i"))));
+        Path stamp = base.resolve("i").resolve(BridgeDirectory.START_STAMP);
+        assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(stamp)));
+        assertEquals(0, Files.size(stamp), "nothing in it");
         assertTrue(directory().startedRecently(10, now + 9_000), "another relay process sees the stamp");
         assertFalse(directory.startedRecently(10, now + 10_000));
-        assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(
-                base.resolve("i").resolve(BridgeDirectory.START_STAMP))));
-        assertTrue(new String(Files.readAllBytes(base.resolve("i").resolve(BridgeDirectory.START_STAMP)), US_ASCII)
-                .isEmpty(), "nothing in it");
+        assertTrue(directory.startedRecently(10, now + 9_000), "asking does not move the stamp");
+        directory.recordStart(now + 20_000);
+        assertTrue(directory.startedRecently(10, now + 25_000));
+        Files.setPosixFilePermissions(stamp, PosixFilePermissions.fromString("rw-rw-rw-"));
+        assertFalse(directory.startedRecently(10, now + 25_000), "a stamp others could set is not trusted");
+    }
+
+    @Test
+    void aConnectThatNeverCompletesEndsAfterTheTimeout() throws Exception {
+        // a process of the user binds the socket name and never accepts; once its backlog is full, a connect blocks
+        Path instances = local.create();
+        Path socket = instances.resolve("b0123456789abcde.s");
+        try (java.nio.channels.ServerSocketChannel squatter = java.nio.channels.ServerSocketChannel.open(
+                java.net.StandardProtocolFamily.UNIX)) {
+            squatter.bind(java.net.UnixDomainSocketAddress.of(socket), 1);
+            List<SocketChannel> fillers = new java.util.concurrent.CopyOnWriteArrayList<>();
+            for (int i = 0; i < 8; i++) {
+                Thread.ofPlatform().daemon().start(() -> {
+                    try {
+                        SocketChannel c = SocketChannel.open(java.net.StandardProtocolFamily.UNIX);
+                        fillers.add(c);
+                        c.connect(java.net.UnixDomainSocketAddress.of(socket));
+                    } catch (IOException e) {
+                        // refused (macOS) or closed below
+                    }
+                });
+            }
+            Thread.sleep(300);
+            long start = System.nanoTime();
+            Optional<SocketChannel> connected = directory().connect(new BridgeDirectory.Live("0123456789abcde", socket), 500);
+            long millis = (System.nanoTime() - start) / 1_000_000;
+            connected.ifPresent(c -> {
+                try {
+                    c.close();
+                } catch (IOException ignored) {
+                    // closed
+                }
+            });
+            assertTrue(connected.isEmpty() || millis < 500, "either refused at once or connected: never hangs");
+            assertTrue(millis < 3000, "took " + millis + " ms");
+            for (SocketChannel c : fillers) {
+                c.close();
+            }
+        }
     }
 }

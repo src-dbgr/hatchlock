@@ -183,9 +183,9 @@ with `CREATE_BREAKAWAY_FROM_JOB` [20]), so the relay starts the app **detached**
   built with the quoting rules of `CommandLineToArgvW` (the path quoted, no arguments), with
   `CREATE_BREAKAWAY_FROM_JOB | DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP`. If the browser's Job
   object does not allow breakaway (`JOB_OBJECT_LIMIT_BREAKAWAY_OK` missing, the call fails with
-  access denied), the relay asks the shell to start it instead (`ShellExecuteExW` on the launcher's
-  path), which runs it from Explorer, outside the Job; if that fails too, the popup says "Start
-  Hatchlock from the Start menu".
+  access denied), the start fails and the popup says "Start Hatchlock from the Start menu".
+  (`ShellExecuteExW` is no way out: it creates the process inside the relay, so the app would stay in
+  the Job and get the relay's environment unfiltered.)
 * **Everywhere:** standard input, output and error on the null device; the working directory is the
   home folder; the environment is cleaned to the user's standard variables (`HOME`/`USERPROFILE`,
   `PATH`, `LANG` and `LC_*`, `TMPDIR`/`TEMP`) plus, on Linux, what a desktop app needs to open the
@@ -935,7 +935,7 @@ A second review of the revised concept found no open critical or high finding, a
 | N3. Budgets are per instance and reset at every unlock; notices can be missed; *Allow once* can be clickjacked by timing | low | a cap of 60 secrets per pairing and calendar day across unlocks and instances; notices stay until acknowledged; *Allow once* enabled after 1 second of focus (5.2) |
 | N4. Temporary-file cleaners can delete the socket; another user can create `/tmp/hatchlock-<uid>` first | low | Linux uses `$XDG_RUNTIME_DIR`, never the shared `/tmp`; the app re-binds a deleted socket; the relay checks the socket's folder, owner and peer user before sending anything, `pair.begin` included (3.2) |
 | N5. ICU's UTS 46 reports errors that the URL Standard ignores (hyphens, lengths), so hosts like `r3---sn-abc.googlevideo.com` never match | low | exactly the errors for `CheckHyphens = false` and `VerifyDnsLength = false` are masked; such hosts added to the vectors (6.2) |
-| N6. `CREATE_BREAKAWAY_FROM_JOB` fails without `JOB_OBJECT_LIMIT_BREAKAWAY_OK`; command-line quoting; `open` by name; the cleaned environment lacks the desktop variables | low | fallback through `ShellExecuteExW`, then a message; `lpApplicationName` and `CommandLineToArgvW` quoting; `open` with the absolute bundle path; `DISPLAY`, `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS` kept, `LD_*`, `DYLD_*`, `JAVA_TOOL_OPTIONS` dropped (3.3) |
+| N6. `CREATE_BREAKAWAY_FROM_JOB` fails without `JOB_OBJECT_LIMIT_BREAKAWAY_OK`; command-line quoting; `open` by name; the cleaned environment lacks the desktop variables | low | no breakaway: a message to start Hatchlock from the Start menu (not `ShellExecuteExW`, which starts the app inside the Job); `lpApplicationName` and `CommandLineToArgvW` quoting; `open` with the absolute bundle path; `DISPLAY`, `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS` kept, `LD_*`, `DYLD_*`, `JAVA_TOOL_OPTIONS` dropped (3.3) |
 | N7. `candidates` still sent a full URL, against R11 and 6.2 | low | `candidates`, `secret` and `copyTotp` carry only scheme, host and port; refs and grants are per origin (5.1, 5.4, 6.1) |
 
 ## 14. Decisions on the open questions

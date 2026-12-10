@@ -189,11 +189,11 @@ class BrowsersApiTest {
             public void delete(Path manifest) throws java.io.IOException {
                 Files.deleteIfExists(manifest);
             }
-        }));
+        }, false));
         JsonNode status = JSON.readTree(send("GET", "/api/browsers/hosts", null).body());
         assertEquals(installation.top().toString(), status.path("installation").asText());
         assertTrue(status.path("refusal").isNull());
-        assertTrue(status.path("placeholderIds").asBoolean());
+        assertFalse(status.path("placeholderIds").asBoolean());
         assertEquals("NOT_SET_UP", status.path("browsers").get(0).path("state").asText());
         assertEquals("Chrome", status.path("browsers").get(0).path("browser").asText());
 
@@ -214,7 +214,9 @@ class BrowsersApiTest {
         // the test JVM was not started by a jpackage launcher: no installation, nothing written
         JsonNode setUp = JSON.readTree(send("POST", "/api/browsers/hosts/setup", null).body());
         assertTrue(setUp.path("installation").isNull());
-        assertTrue(setUp.path("refusal").asText().contains("only from an installed Hatchlock"));
+        // this version ships placeholder extension ids: setup refuses before it looks at the installation
+        assertTrue(setUp.path("refusal").asText().contains("not published yet"), setUp.toString());
+        assertTrue(setUp.path("placeholderIds").asBoolean());
         assertEquals(0, setUp.path("changes").size());
     }
 

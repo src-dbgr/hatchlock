@@ -17,6 +17,11 @@ class HostManifestsTest {
 
     private static final ObjectMapper JSON = new ObjectMapper();
 
+    /** A made-up absolute path below the root of the file system the test runs on (a drive on Windows). */
+    static Path p(String path) {
+        return Path.of("/").toAbsolutePath().resolve(path.substring(1));
+    }
+
     private static Map<HostManifests.Browser, HostManifests.Location> byBrowser(List<HostManifests.Location> list) {
         Map<HostManifests.Browser, HostManifests.Location> map = new java.util.EnumMap<>(HostManifests.Browser.class);
         for (HostManifests.Location location : list) {
@@ -28,55 +33,55 @@ class HostManifestsTest {
 
     @Test
     void macOsPaths() {
-        Path home = Path.of("/Users/me");
+        Path home = p("/Users/me");
         var l = byBrowser(HostManifests.locations(Installation.Os.MAC, home, Map.of()));
         String s = "/Users/me/Library/Application Support/";
-        assertEquals(Path.of(s + "Google/Chrome/NativeMessagingHosts/app.hatchlock.bridge.json"),
+        assertEquals(p(s + "Google/Chrome/NativeMessagingHosts/app.hatchlock.bridge.json"),
                 l.get(HostManifests.Browser.CHROME).manifest());
-        assertEquals(Path.of(s + "Microsoft Edge/NativeMessagingHosts/app.hatchlock.bridge.json"),
+        assertEquals(p(s + "Microsoft Edge/NativeMessagingHosts/app.hatchlock.bridge.json"),
                 l.get(HostManifests.Browser.EDGE).manifest());
-        assertEquals(Path.of(s + "BraveSoftware/Brave-Browser/NativeMessagingHosts/app.hatchlock.bridge.json"),
+        assertEquals(p(s + "BraveSoftware/Brave-Browser/NativeMessagingHosts/app.hatchlock.bridge.json"),
                 l.get(HostManifests.Browser.BRAVE).manifest());
-        assertEquals(Path.of(s + "Chromium/NativeMessagingHosts/app.hatchlock.bridge.json"),
+        assertEquals(p(s + "Chromium/NativeMessagingHosts/app.hatchlock.bridge.json"),
                 l.get(HostManifests.Browser.CHROMIUM).manifest());
-        assertEquals(Path.of(s + "Mozilla/NativeMessagingHosts/app.hatchlock.bridge.json"),
+        assertEquals(p(s + "Mozilla/NativeMessagingHosts/app.hatchlock.bridge.json"),
                 l.get(HostManifests.Browser.FIREFOX).manifest());
-        assertEquals(Path.of(s + "Google/Chrome"), l.get(HostManifests.Browser.CHROME).profile());
-        assertEquals(Path.of(s + "Firefox"), l.get(HostManifests.Browser.FIREFOX).profile());
+        assertEquals(p(s + "Google/Chrome"), l.get(HostManifests.Browser.CHROME).profile());
+        assertEquals(p(s + "Firefox"), l.get(HostManifests.Browser.FIREFOX).profile());
         l.values().forEach(location -> assertNull(location.registryKey()));
     }
 
     @Test
     void linuxPaths() {
-        Path home = Path.of("/home/me");
+        Path home = p("/home/me");
         var l = byBrowser(HostManifests.locations(Installation.Os.LINUX, home, Map.of()));
-        assertEquals(Path.of("/home/me/.config/google-chrome/NativeMessagingHosts/app.hatchlock.bridge.json"),
+        assertEquals(p("/home/me/.config/google-chrome/NativeMessagingHosts/app.hatchlock.bridge.json"),
                 l.get(HostManifests.Browser.CHROME).manifest());
-        assertEquals(Path.of("/home/me/.config/microsoft-edge/NativeMessagingHosts/app.hatchlock.bridge.json"),
+        assertEquals(p("/home/me/.config/microsoft-edge/NativeMessagingHosts/app.hatchlock.bridge.json"),
                 l.get(HostManifests.Browser.EDGE).manifest());
-        assertEquals(Path.of("/home/me/.config/BraveSoftware/Brave-Browser/NativeMessagingHosts/app.hatchlock.bridge.json"),
+        assertEquals(p("/home/me/.config/BraveSoftware/Brave-Browser/NativeMessagingHosts/app.hatchlock.bridge.json"),
                 l.get(HostManifests.Browser.BRAVE).manifest());
-        assertEquals(Path.of("/home/me/.config/chromium/NativeMessagingHosts/app.hatchlock.bridge.json"),
+        assertEquals(p("/home/me/.config/chromium/NativeMessagingHosts/app.hatchlock.bridge.json"),
                 l.get(HostManifests.Browser.CHROMIUM).manifest());
-        assertEquals(Path.of("/home/me/.mozilla/native-messaging-hosts/app.hatchlock.bridge.json"),
+        assertEquals(p("/home/me/.mozilla/native-messaging-hosts/app.hatchlock.bridge.json"),
                 l.get(HostManifests.Browser.FIREFOX).manifest());
-        assertEquals(Path.of("/home/me/.mozilla/firefox"), l.get(HostManifests.Browser.FIREFOX).profile());
+        assertEquals(p("/home/me/.mozilla/firefox"), l.get(HostManifests.Browser.FIREFOX).profile());
 
-        var xdg = byBrowser(HostManifests.locations(Installation.Os.LINUX, home, Map.of("XDG_CONFIG_HOME", "/data/cfg")));
-        assertEquals(Path.of("/data/cfg/google-chrome/NativeMessagingHosts/app.hatchlock.bridge.json"),
+        var xdg = byBrowser(HostManifests.locations(Installation.Os.LINUX, home, Map.of("XDG_CONFIG_HOME", p("/data/cfg").toString())));
+        assertEquals(p("/data/cfg/google-chrome/NativeMessagingHosts/app.hatchlock.bridge.json"),
                 xdg.get(HostManifests.Browser.CHROME).manifest());
-        assertEquals(Path.of("/home/me/.mozilla/native-messaging-hosts/app.hatchlock.bridge.json"),
+        assertEquals(p("/home/me/.mozilla/native-messaging-hosts/app.hatchlock.bridge.json"),
                 xdg.get(HostManifests.Browser.FIREFOX).manifest(), "Firefox does not follow XDG_CONFIG_HOME");
         var relative = byBrowser(HostManifests.locations(Installation.Os.LINUX, home, Map.of("XDG_CONFIG_HOME", "cfg")));
-        assertEquals(Path.of("/home/me/.config/google-chrome/NativeMessagingHosts/app.hatchlock.bridge.json"),
+        assertEquals(p("/home/me/.config/google-chrome/NativeMessagingHosts/app.hatchlock.bridge.json"),
                 relative.get(HostManifests.Browser.CHROME).manifest(), "a relative XDG_CONFIG_HOME is ignored");
     }
 
     @Test
     void windowsManifestsAndRegistryKeys() {
         // the home path is only joined; the separators are those of the system the test runs on
-        Path home = Path.of("/Users/me");
-        Path local = Path.of("/Users/me/AppData/Local");
+        Path home = p("/Users/me");
+        Path local = p("/Users/me/AppData/Local");
         var l = byBrowser(HostManifests.locations(Installation.Os.WINDOWS, home, Map.of("LOCALAPPDATA", local.toAbsolutePath().toString())));
         Path hosts = local.toAbsolutePath().resolve("Hatchlock").resolve("NativeMessagingHosts");
         assertEquals(hosts.resolve("app.hatchlock.bridge.chrome.json"), l.get(HostManifests.Browser.CHROME).manifest());
@@ -100,7 +105,7 @@ class HostManifestsTest {
 
     @Test
     void chromiumManifestAllowsBothStoreOrigins() throws Exception {
-        Path relay = Path.of("/Applications/Hatchlock.app/Contents/MacOS/hatchlock-bridge");
+        Path relay = p("/Applications/Hatchlock.app/Contents/MacOS/hatchlock-bridge");
         JsonNode m = JSON.readTree(HostManifests.manifest(HostManifests.Browser.CHROME, relay));
         assertEquals("app.hatchlock.bridge", m.path("name").asText());
         assertEquals(relay.toString(), m.path("path").asText());
@@ -125,12 +130,12 @@ class HostManifestsTest {
 
     @Test
     void readsBackTheRelayOfOurManifestsOnly() {
-        Path relay = Path.of("/opt/hatchlock/bin/hatchlock-bridge");
+        Path relay = p("/opt/hatchlock/bin/hatchlock-bridge");
         byte[] ours = HostManifests.manifest(HostManifests.Browser.CHROME, relay);
         assertEquals(relay, HostManifests.relayOf(ours).orElseThrow());
         assertTrue(HostManifests.isCurrent(ours, HostManifests.Browser.CHROME, relay));
         assertFalse(HostManifests.isCurrent(ours, HostManifests.Browser.FIREFOX, relay));
-        assertFalse(HostManifests.isCurrent(ours, HostManifests.Browser.CHROME, Path.of("/elsewhere/hatchlock-bridge")));
+        assertFalse(HostManifests.isCurrent(ours, HostManifests.Browser.CHROME, p("/elsewhere/hatchlock-bridge")));
         assertTrue(HostManifests.relayOf("{\"name\":\"other.host\",\"path\":\"/x\"}".getBytes(UTF_8)).isEmpty());
         assertTrue(HostManifests.relayOf("{\"name\":\"app.hatchlock.bridge\",\"path\":\"rel\"}".getBytes(UTF_8)).isEmpty());
         assertTrue(HostManifests.relayOf("not json".getBytes(UTF_8)).isEmpty());

@@ -9,8 +9,9 @@ import java.util.List;
  * <p>
  * <b>PLACEHOLDERS.</b> The store listings do not exist yet, so the ids below are placeholders of the right syntax
  * and no published extension has them. They are replaced by the ids of the Chrome Web Store, Microsoft Edge Add-ons
- * and Firefox AMO listings before the extension is released; {@code hatch browser status} says so while
- * {@link #PLACEHOLDERS} is true.
+ * and Firefox AMO listings before the extension is released. While {@link #PLACEHOLDERS} is true, setup
+ * registers no browser at all ({@code BrowserHosts}): a Firefox add-on id is a free string that anyone could claim
+ * for an add-on of their own, which would then become the canonical caller.
  */
 public final class ExtensionIds {
 

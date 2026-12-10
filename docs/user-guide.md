@@ -187,7 +187,8 @@ browser must be told where that part is, once:
    the computer may change); on Linux with the `.deb`, or unpack the `.tar.gz` to
    `~/.local/opt/hatchlock`.
 2. Start each browser you want to use once.
-3. In the app: *Browsers* → *Set up browsers*, or `hatch browser setup` in a terminal. The dialog
+3. In the app: *Browsers* → *Set up browsers*, or `hatch browser setup` in a terminal (refused
+   until the extension is published: this version knows only placeholder extension ids). The dialog
    lists the browsers it found (Chrome, Edge, Brave, Chromium, Firefox) and whether each is set up.
 4. Pair the browser profile: the code to type into the extension shows at the top of the vault.
 

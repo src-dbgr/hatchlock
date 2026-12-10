@@ -25,8 +25,9 @@ import static java.nio.charset.StandardCharsets.UTF_16LE;
  * rules of CommandLineToArgvW, no arguments)} and {@code CREATE_BREAKAWAY_FROM_JOB | DETACHED_PROCESS |
  * CREATE_NEW_PROCESS_GROUP | CREATE_UNICODE_ENVIRONMENT}, no handles inherited, no standard handles, the home folder
  * as working folder and the cleaned environment. If the Job object does not allow a breakaway (the call fails with
- * access denied), {@code ShellExecuteExW} on the launcher's path asks the shell to start it, outside the Job. If that
- * fails too, the extension says "Start Hatchlock from the Start menu". Windows x64 only (the packages are x64).
+ * access denied), there is no second way: {@code ShellExecuteExW} would create the process inside the relay, so the
+ * app would stay in the browser's Job and get the relay's environment unfiltered. The start fails and the extension
+ * says "Start Hatchlock from the Start menu". Windows x64 only (the packages are x64).
  */
 final class WindowsStart {
 
@@ -38,14 +39,10 @@ final class WindowsStart {
             | CREATE_UNICODE_ENVIRONMENT;
     static final int ERROR_ACCESS_DENIED = 5;
     static final int STARTF_USESTDHANDLES = 0x100;
-    static final int SEE_MASK_NOASYNC = 0x100;
-    static final int SEE_MASK_FLAG_NO_UI = 0x400;
-    static final int SW_SHOWNORMAL = 1;
 
-    /** sizeof(STARTUPINFOW), sizeof(PROCESS_INFORMATION), sizeof(SHELLEXECUTEINFOW) on x64. */
+    /** sizeof(STARTUPINFOW), sizeof(PROCESS_INFORMATION) on x64. */
     static final int STARTUPINFO_SIZE = 104;
     static final int PROCESS_INFORMATION_SIZE = 24;
-    static final int SHELLEXECUTEINFO_SIZE = 112;
 
     private WindowsStart() {
     }
@@ -101,33 +98,22 @@ final class WindowsStart {
         static final VarHandle LAST_ERROR = CAPTURED.varHandle(MemoryLayout.PathElement.groupElement("GetLastError"));
         static final MethodHandle CREATE_PROCESS;
         static final MethodHandle CLOSE_HANDLE;
-        static final MethodHandle SHELL_EXECUTE_EX;
 
         static {
             Linker linker = Linker.nativeLinker();
             SymbolLookup kernel = SymbolLookup.libraryLookup("kernel32", Arena.global());
-            SymbolLookup shell = SymbolLookup.libraryLookup("shell32", Arena.global());
             CREATE_PROCESS = linker.downcallHandle(kernel.findOrThrow("CreateProcessW"),
                     FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS, ADDRESS, JAVA_INT, JAVA_INT, ADDRESS,
                             ADDRESS, ADDRESS, ADDRESS),
                     Linker.Option.captureCallState("GetLastError"));
             CLOSE_HANDLE = linker.downcallHandle(kernel.findOrThrow("CloseHandle"), FunctionDescriptor.of(JAVA_INT, ADDRESS));
-            SHELL_EXECUTE_EX = linker.downcallHandle(shell.findOrThrow("ShellExecuteExW"),
-                    FunctionDescriptor.of(JAVA_INT, ADDRESS));
         }
     }
 
-    /** Starts {@code launcher} detached; false if neither way worked. */
+    /** Starts {@code launcher} detached; false if it could not be started that way (also when the Job refuses). */
     static boolean start(Path launcher, Map<String, String> environment, Path home) {
         try {
-            int error = createProcess(launcher, environment, home);
-            if (error == 0) {
-                return true;
-            }
-            if (error != ERROR_ACCESS_DENIED) {
-                return false;
-            }
-            return shellExecute(launcher, home); // the Job object does not allow a breakaway
+            return createProcess(launcher, environment, home) == 0;
         } catch (Throwable e) {
             if (e instanceof VirtualMachineError fatal && !(e instanceof StackOverflowError)) {
                 throw fatal;
@@ -137,7 +123,7 @@ final class WindowsStart {
     }
 
     /** @return 0 on success, else the error of {@code CreateProcessW} */
-    private static int createProcess(Path launcher, Map<String, String> environment, Path home) throws Throwable {
+    static int createProcess(Path launcher, Map<String, String> environment, Path home) throws Throwable {
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment application = arena.allocateFrom(launcher.toString(), UTF_16LE);
             MemorySegment commandLine = arena.allocateFrom(quote(launcher.toString()), UTF_16LE); // writable copy
@@ -157,24 +143,6 @@ final class WindowsStart {
             closeHandle(information.get(ADDRESS, 0));
             closeHandle(information.get(ADDRESS, 8));
             return 0;
-        }
-    }
-
-    private static boolean shellExecute(Path launcher, Path home) throws Throwable {
-        try (Arena arena = Arena.ofConfined()) {
-            MemorySegment info = arena.allocate(SHELLEXECUTEINFO_SIZE, 8);
-            info.set(JAVA_INT, 0, SHELLEXECUTEINFO_SIZE);
-            info.set(JAVA_INT, 4, SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI);
-            info.set(ADDRESS, 16, arena.allocateFrom("open", UTF_16LE));
-            info.set(ADDRESS, 24, arena.allocateFrom(launcher.toString(), UTF_16LE));
-            info.set(ADDRESS, 40, arena.allocateFrom(home.toString(), UTF_16LE));
-            info.set(JAVA_INT, 48, SW_SHOWNORMAL);
-            int ok = (int) Native.SHELL_EXECUTE_EX.invokeExact(info);
-            MemorySegment process = info.get(ADDRESS, 104);
-            if (!process.equals(MemorySegment.NULL)) {
-                closeHandle(process);
-            }
-            return ok != 0;
         }
     }
 

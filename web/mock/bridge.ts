@@ -138,7 +138,7 @@ export class MockBridge {
     return {
       installation: this.installation,
       refusal,
-      placeholderIds: true,
+      placeholderIds: false,
       browsers: [...this.hosts].map(([browser, h]) => ({
         browser,
         found: h.found,

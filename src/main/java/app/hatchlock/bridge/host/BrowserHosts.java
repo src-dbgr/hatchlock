@@ -77,14 +77,21 @@ public final class BrowserHosts {
     private final Function<Path, Optional<InstallationCheck.Refusal>> manifestCheck;
     private final Registry registry;
     private final ManifestFiles files;
+    private final boolean placeholderIds;
     private volatile String notice;
 
+    /**
+     * @param placeholderIds whether the extension ids are still placeholders ({@link ExtensionIds#PLACEHOLDERS}):
+     *                       then setup refuses, since an add-on id of Firefox is a free string that anyone could
+     *                       claim, and its add-on would become the canonical caller
+     */
     public BrowserHosts(Installation.Os os, Path home, Map<String, String> environment,
                         Optional<Installation> installation,
                         Function<Installation, Optional<InstallationCheck.Refusal>> installationCheck,
                         Function<Path, Optional<InstallationCheck.Refusal>> manifestCheck, Registry registry,
-                        ManifestFiles files) {
+                        ManifestFiles files, boolean placeholderIds) {
         this.os = os;
+        this.placeholderIds = placeholderIds;
         this.locations = HostManifests.locations(os, home, environment);
         this.installation = installation;
         this.installationCheck = installationCheck;
@@ -110,16 +117,25 @@ public final class BrowserHosts {
                 ? Optional.of(new InstallationCheck.Refusal(m, "cannot be checked")) : checker.checkManifest(m);
         return new BrowserHosts(os, home, System.getenv(), Installation.current(), installationCheck, manifestCheck,
                 os == Installation.Os.WINDOWS ? Registry.windows() : null,
-                os == Installation.Os.WINDOWS ? new WindowsFiles() : new PosixFiles());
+                os == Installation.Os.WINDOWS ? new WindowsFiles() : new PosixFiles(), ExtensionIds.PLACEHOLDERS);
     }
+
+    /** Why setup is refused while the extension ids are placeholders. */
+    static final String NOT_PUBLISHED = "The Hatchlock browser extension is not published yet, so this version"
+            + " registers no browser: its extension ids are still placeholders, and a placeholder add-on id could be"
+            + " claimed by someone else's add-on.";
 
     /** The state of every browser. */
     public synchronized Report status() {
-        return report(installation.flatMap(installationCheck).map(this::advice).orElse(null), List.of());
+        return report(placeholderIds ? NOT_PUBLISHED
+                : installation.flatMap(installationCheck).map(this::advice).orElse(null), List.of());
     }
 
     /** Registers the host for every browser found; refuses as a whole if the installation fails its check. */
     public synchronized Report setup() {
+        if (placeholderIds) {
+            return report(NOT_PUBLISHED, List.of());
+        }
         if (installation.isEmpty()) {
             return report(notInstalled(), List.of());
         }
@@ -178,7 +194,8 @@ public final class BrowserHosts {
         if (changes.isEmpty()) {
             changes.add("Nothing was registered.");
         }
-        return report(installation.flatMap(installationCheck).map(this::advice).orElse(null), changes);
+        return report(placeholderIds ? NOT_PUBLISHED
+                : installation.flatMap(installationCheck).map(this::advice).orElse(null), changes);
     }
 
     /**
@@ -254,7 +271,8 @@ public final class BrowserHosts {
                     manifestPath(location).toString(), named));
         }
         return new Report(installation.map(i -> i.top().toString()).orElse(null),
-                installation.isEmpty() ? notInstalled() : refusal, ExtensionIds.PLACEHOLDERS, List.copyOf(browsers),
+                placeholderIds || installation.isPresent() ? refusal : notInstalled(), placeholderIds,
+                List.copyOf(browsers),
                 List.copyOf(changes), notice);
     }
 
@@ -366,15 +384,31 @@ public final class BrowserHosts {
      * Windows: the folder {@code %LOCALAPPDATA%\Hatchlock\NativeMessagingHosts} gets a protected DACL for the user
      * only, which its files inherit; each manifest gets one of its own as well.
      */
+    /**
+     * Refuses a path that is not a real folder: a symbolic link, a junction (which the JDK reports as "other"), a
+     * file or nothing.
+     */
+    static void requireRealFolder(Path folder) throws IOException {
+        BasicFileAttributes attributes = Files.readAttributes(folder, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        if (!attributes.isDirectory() || attributes.isOther() || attributes.isSymbolicLink()) {
+            throw new IOException(folder + " is not a real folder (a link or junction)");
+        }
+    }
+
     public static final class WindowsFiles implements ManifestFiles {
         @Override
         public void write(Path manifest, byte[] content) throws IOException {
             Path folder = manifest.getParent();
             byte[] user = WindowsSecurity.currentUser();
-            if (!Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) {
+            if (!Files.exists(folder, LinkOption.NOFOLLOW_LINKS)) {
                 Files.createDirectories(folder);
             }
+            // SetNamedSecurityInfoW follows junctions: the folder and the one that holds it must be real folders
+            // before a DACL is set, or it would land on whatever a junction points to
+            requireRealFolder(folder.getParent());
+            requireRealFolder(folder);
             WindowsSecurity.setPrivate(folder, true, List.of(user));
+            requireRealFolder(folder);
             Path temporary = folder.resolve(manifest.getFileName() + "-" + UUID.randomUUID() + ".tmp");
             try {
                 Files.write(temporary, content, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);

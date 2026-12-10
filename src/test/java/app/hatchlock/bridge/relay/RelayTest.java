@@ -100,14 +100,14 @@ class RelayTest {
         final AtomicInteger exit = new AtomicInteger(-1);
 
         Running(Relay.Instances instances, java.util.function.Supplier<DetachedStart.Outcome> starter,
-                java.util.function.BooleanSupplier elsewhere, AtomicLong clock) throws IOException {
+                Relay.StartStamp stamp, AtomicLong clock) throws IOException {
             Pipe toRelay = Pipe.open();
             Pipe fromRelay = Pipe.open();
             browserOut = Channels.newOutputStream(toRelay.sink());
             relayIn = Channels.newInputStream(toRelay.source());
             browserIn = Channels.newInputStream(fromRelay.source());
             OutputStream relayOut = Channels.newOutputStream(fromRelay.sink());
-            Relay relay = new Relay(relayIn, relayOut, ORDER, CALLER, instances, starter, elsewhere, clock::get);
+            Relay relay = new Relay(relayIn, relayOut, ORDER, CALLER, instances, starter, stamp, clock::get);
             thread = Thread.ofPlatform().daemon().start(() -> {
                 exit.set(relay.run());
                 try {
@@ -153,8 +153,24 @@ class RelayTest {
         };
     }
 
+    /** The cross-relay stamp in memory: {@code recent} as set, the starts it recorded counted. */
+    static final class Stamp implements Relay.StartStamp {
+        boolean recent;
+        int recorded;
+
+        @Override
+        public boolean recent() {
+            return recent;
+        }
+
+        @Override
+        public void record() {
+            recorded++;
+        }
+    }
+
     private Running relay(Relay.Instances instances) throws IOException {
-        return new Running(instances, () -> DetachedStart.Outcome.STARTED, () -> false, new AtomicLong());
+        return new Running(instances, () -> DetachedStart.Outcome.STARTED, new Stamp(), new AtomicLong());
     }
 
     @Test
@@ -190,24 +206,26 @@ class RelayTest {
     void startsTheAppOncePerTenSecondsAndOnlyWhenNoneRuns() throws Exception {
         AtomicInteger starts = new AtomicInteger();
         AtomicLong clock = new AtomicLong(1_000_000_000L);
-        boolean[] elsewhere = {false};
+        Stamp stamp = new Stamp();
         Running relay = new Running(none(), () -> {
             starts.incrementAndGet();
             return DetachedStart.Outcome.STARTED;
-        }, () -> elsewhere[0], clock);
+        }, stamp, clock);
         relay.send("{\"type\":\"open\"}");
         assertEquals("{\"type\":\"ok\"}", relay.receive());
         clock.addAndGet(9_999_000_000L);
         relay.send("{\"type\":\"open\"}");
         assertEquals("{\"type\":\"error\",\"error\":\"RATE_LIMITED\"}", relay.receive());
         clock.addAndGet(2_000_000L);
-        elsewhere[0] = true; // another relay (another browser port) started it a moment ago
+        assertEquals(1, stamp.recorded, "the start is recorded for the other relays");
+        stamp.recent = true; // another relay (another browser port) started it a moment ago
         relay.send("{\"type\":\"open\"}");
         assertEquals("{\"type\":\"error\",\"error\":\"RATE_LIMITED\"}", relay.receive());
-        elsewhere[0] = false;
+        stamp.recent = false;
         relay.send("{\"type\":\"open\"}");
         assertEquals("{\"type\":\"ok\"}", relay.receive());
         assertEquals(2, starts.get());
+        assertEquals(2, stamp.recorded);
         relay.close();
     }
 
@@ -215,12 +233,27 @@ class RelayTest {
     void saysWhyTheAppCouldNotBeStarted() throws Exception {
         for (DetachedStart.Outcome outcome : new DetachedStart.Outcome[] {DetachedStart.Outcome.NOT_INSTALLED,
                 DetachedStart.Outcome.FAILED}) {
-            Running relay = new Running(none(), () -> outcome, () -> false, new AtomicLong());
+            Stamp stamp = new Stamp();
+            Running relay = new Running(none(), () -> outcome, stamp, new AtomicLong());
+            String expected = "{\"type\":\"error\",\"error\":\"" + (outcome == DetachedStart.Outcome.FAILED
+                    ? "START_FAILED" : "NOT_INSTALLED") + "\"}";
             relay.send("{\"type\":\"open\"}");
-            assertEquals("{\"type\":\"error\",\"error\":\"" + (outcome == DetachedStart.Outcome.FAILED ? "START_FAILED"
-                    : "NOT_INSTALLED") + "\"}", relay.receive());
+            assertEquals(expected, relay.receive());
+            relay.send("{\"type\":\"open\"}");
+            assertEquals(expected, relay.receive(), "a start that did not happen does not count against the limit");
+            assertEquals(0, stamp.recorded, "nor is it recorded for the other relays");
             relay.close();
         }
+    }
+
+    @Test
+    void theJvmNeverWritesToTheBrowsersPipeNorLeavesACrashReport() {
+        assertTrue(Relay.JVM_FLAGS.contains("-XX:+SuppressFatalErrorMessage"), "no hs_err file, no banner on stdout");
+        assertTrue(Relay.JVM_FLAGS.contains("-XX:+DisplayVMOutputToStderr"));
+        assertTrue(Relay.JVM_FLAGS.contains("-Xlog:all=warning:stderr"));
+        assertTrue(Relay.JVM_FLAGS.indexOf("-Xlog:disable") < Relay.JVM_FLAGS.indexOf("-Xlog:all=warning:stderr"));
+        assertTrue(Relay.JVM_FLAGS.contains("-XX:-CreateCoredumpOnCrash"));
+        assertTrue(Relay.JVM_FLAGS.contains("-XX:+DisableAttachMechanism"));
     }
 
     // ---- with an instance ----

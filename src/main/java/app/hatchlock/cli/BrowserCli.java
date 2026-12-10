@@ -54,10 +54,6 @@ public final class BrowserCli {
         if (report.refusal() != null) {
             out.println(report.refusal());
         }
-        if (report.placeholderIds()) {
-            out.println("Note: this version allows placeholder extension ids; the published extension cannot"
-                    + " connect yet.");
-        }
     }
 
     static String describe(BrowserHosts.BrowserStatus browser) {

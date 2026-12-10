@@ -33,6 +33,11 @@ class DetachedStartTest {
             Map.entry("_JAVA_OPTIONS", "-Xmx1m"), Map.entry("JDK_JAVA_OPTIONS", "-Xmx1m"),
             Map.entry("CHROME_DESKTOP", "google-chrome.desktop"), Map.entry("MOZ_CRASHREPORTER_EVENTS_DIRECTORY", "/x"));
 
+    /** A made-up absolute path below the root of the file system the test runs on (a drive on Windows). */
+    static Path p(String path) {
+        return Path.of("/").toAbsolutePath().resolve(path.substring(1));
+    }
+
     @Test
     void linuxKeepsTheUsersAndTheDesktopsVariablesOnly() {
         assertEquals(Map.ofEntries(Map.entry("HOME", "/home/me"), Map.entry("USER", "me"),
@@ -61,25 +66,25 @@ class DetachedStartTest {
     @Test
     void macOsOpensTheBundleByItsAbsolutePath() {
         Installation mac = Installation.ofLauncher(Installation.Os.MAC,
-                Path.of("/Applications/Hatchlock.app/Contents/MacOS/hatchlock-bridge")).orElseThrow();
-        DetachedStart.Plan plan = DetachedStart.plan(mac, BROWSER_ENVIRONMENT, Path.of("/Users/me"), List.of())
+                p("/Applications/Hatchlock.app/Contents/MacOS/hatchlock-bridge")).orElseThrow();
+        DetachedStart.Plan plan = DetachedStart.plan(mac, BROWSER_ENVIRONMENT, p("/Users/me"), List.of())
                 .orElseThrow();
-        assertEquals(List.of("/usr/bin/open", "/Applications/Hatchlock.app"), plan.command());
-        assertEquals(Path.of("/Users/me"), plan.directory());
+        assertEquals(List.of("/usr/bin/open", p("/Applications/Hatchlock.app").toString()), plan.command());
+        assertEquals(p("/Users/me"), plan.directory());
         assertFalse(plan.environment().containsKey("DYLD_INSERT_LIBRARIES"));
     }
 
     @Test
     void linuxStartsTheLauncherInANewSession(@TempDir Path tools) throws Exception {
         Installation linux = Installation.ofLauncher(Installation.Os.LINUX,
-                Path.of("/opt/hatchlock/bin/hatchlock-bridge")).orElseThrow();
-        assertEquals(Optional.empty(), DetachedStart.plan(linux, BROWSER_ENVIRONMENT, Path.of("/home/me"),
+                p("/opt/hatchlock/bin/hatchlock-bridge")).orElseThrow();
+        assertEquals(Optional.empty(), DetachedStart.plan(linux, BROWSER_ENVIRONMENT, p("/home/me"),
                 List.of(tools.resolve("setsid"))), "no setsid: no start (the extension says how to start it)");
         Path setsid = Files.createFile(tools.resolve("setsid"));
         assertTrue(setsid.toFile().setExecutable(true));
-        DetachedStart.Plan plan = DetachedStart.plan(linux, BROWSER_ENVIRONMENT, Path.of("/home/me"),
+        DetachedStart.Plan plan = DetachedStart.plan(linux, BROWSER_ENVIRONMENT, p("/home/me"),
                 List.of(tools.resolve("missing"), setsid)).orElseThrow();
-        assertEquals(List.of(setsid.toString(), "/opt/hatchlock/bin/Hatchlock"), plan.command());
+        assertEquals(List.of(setsid.toString(), p("/opt/hatchlock/bin/Hatchlock").toString()), plan.command());
         assertEquals(":0", plan.environment().get("DISPLAY"));
         assertFalse(plan.environment().containsKey("LD_PRELOAD"));
     }
@@ -128,9 +133,15 @@ class DetachedStartTest {
 
     @Test
     @EnabledOnOs(OS.WINDOWS)
-    void aRealWindowsStartBreaksAwayOrUsesTheShell(@TempDir Path home) {
-        // a harmless system program that prints one line (to no handle) and exits
+    void aRealWindowsStartBreaksAwayFromTheJob() throws Throwable {
+        // a harmless system program that prints one line (to no handle) and exits; its working folder is the
+        // system's temporary folder, not a test folder that JUnit deletes while the process may still run in it
         Path whoami = Path.of(System.getenv("SystemRoot"), "System32", "whoami.exe");
-        assertTrue(WindowsStart.start(whoami, DetachedStart.environment(Installation.Os.WINDOWS, System.getenv()), home));
+        int error = WindowsStart.createProcess(whoami, DetachedStart.environment(Installation.Os.WINDOWS,
+                System.getenv()), Path.of(System.getProperty("java.io.tmpdir")));
+        // only "access denied" (a Job of the test runner without breakaway) may stop it; then start() reports it
+        org.junit.jupiter.api.Assumptions.assumeTrue(error != WindowsStart.ERROR_ACCESS_DENIED,
+                "the test runner's Job object does not allow breakaway");
+        assertEquals(0, error, "CreateProcessW failed with " + error);
     }
 }

@@ -40,13 +40,15 @@ import java.util.Optional;
  *       Authenticated Users may in {@code C:\} or anyone in a sticky {@code /tmp}, changes nothing.</li>
  * </ul>
  * "Trusted" is the user and root; on Windows the user, SYSTEM, Administrators and TrustedInstaller. A group is
- * trusted if it is the owner's private group (its name is the owner's name, as {@code PrivateFiles} decides it),
- * and on macOS also {@code admin} (as on {@code /Applications}); on Linux no other group counts. On macOS the top
+ * trusted if it is the user's private group (its name is the user's name), and on macOS also {@code admin} (as on
+ * {@code /Applications}); on Linux no other group counts, not even root's. On macOS the top
  * folder must be in {@code /Applications} or {@code ~/Applications}, so that Gatekeeper's path randomisation can
  * never leave a manifest pointing at a temporary copy.
  * <p>
- * Limits: POSIX access control lists (Linux {@code setfacl}, macOS {@code chmod +a}) are not visible through the
- * JDK and are not checked; an administrator can change anything (trusted).
+ * On Linux an entry whose group write bit is accepted must have no POSIX access control list ({@code setfacl}):
+ * with one, the group bits are only the ACL's mask and may stand for other users or groups ({@link LinuxAcl}).
+ * Limits: the access control lists of macOS ({@code chmod +a}) are not visible through the JDK and are not checked;
+ * an administrator can change anything (trusted).
  */
 public final class InstallationCheck {
 
@@ -100,17 +102,22 @@ public final class InstallationCheck {
      * DACL; for a link, its target as a real path (null if it does not resolve).
      */
     public record Info(Kind kind, String owner, String group, int mode, WindowsSecurity.Descriptor descriptor,
-                       Path linkTarget) {
+                       Path linkTarget, boolean accessControlList) {
         public static Info posix(Kind kind, String owner, String group, int mode) {
-            return new Info(kind, owner, group, mode, null, null);
+            return new Info(kind, owner, group, mode, null, null, false);
         }
 
         public static Info windows(Kind kind, WindowsSecurity.Descriptor descriptor) {
-            return new Info(kind, null, null, 0, descriptor, null);
+            return new Info(kind, null, null, 0, descriptor, null, false);
         }
 
         public Info withLinkTarget(Path target) {
-            return new Info(kind, owner, group, mode, descriptor, target);
+            return new Info(kind, owner, group, mode, descriptor, target, accessControlList);
+        }
+
+        /** Linux: the entry has a POSIX ACL, so its group bits are the ACL's mask ({@link LinuxAcl}). */
+        public Info withAccessControlList(boolean present) {
+            return new Info(kind, owner, group, mode, descriptor, linkTarget, present);
         }
     }
 
@@ -147,7 +154,7 @@ public final class InstallationCheck {
         if (os == Installation.Os.WINDOWS) {
             return new InstallationCheck(os, null, WindowsSecurity.currentUser(), home, new WindowsProbe());
         }
-        return new InstallationCheck(os, System.getProperty("user.name"), null, home, new PosixProbe());
+        return new InstallationCheck(os, System.getProperty("user.name"), null, home, PosixProbe.forThisSystem());
     }
 
     /** Checks an installation: empty if the browser may run its relay. */
@@ -208,7 +215,8 @@ public final class InstallationCheck {
 
     private boolean inApplications(Path top) {
         Path parent = top.getParent();
-        return parent != null && (parent.equals(Path.of("/Applications"))
+        // the root of the path itself, not "/": the same decision whatever system the tests run on
+        return parent != null && top.getRoot() != null && (parent.equals(top.getRoot().resolve("Applications"))
                 || home != null && parent.equals(home.resolve("Applications")));
     }
 
@@ -295,8 +303,11 @@ public final class InstallationCheck {
         if ((info.mode() & OTHERS_WRITE) != 0) {
             return Optional.of("is writable by everyone");
         }
-        if ((info.mode() & GROUP_WRITE) != 0 && !trustedGroup(info.group(), info.owner())) {
+        if ((info.mode() & GROUP_WRITE) != 0 && !trustedGroup(info.group())) {
             return Optional.of("is writable by the group " + info.group());
+        }
+        if ((info.mode() & GROUP_WRITE) != 0 && info.accessControlList()) {
+            return Optional.of("has an access control list (setfacl) that may let others write");
         }
         return Optional.empty();
     }
@@ -310,7 +321,8 @@ public final class InstallationCheck {
             return Optional.of("is owned by " + folder.owner());
         }
         boolean othersMayWrite = (folder.mode() & OTHERS_WRITE) != 0
-                || (folder.mode() & GROUP_WRITE) != 0 && !trustedGroup(folder.group(), folder.owner());
+                || (folder.mode() & GROUP_WRITE) != 0
+                && (!trustedGroup(folder.group()) || folder.accessControlList());
         if (othersMayWrite && (folder.mode() & STICKY) == 0) {
             return Optional.of("lets others rename what it contains");
         }
@@ -321,11 +333,15 @@ public final class InstallationCheck {
         return owner != null && (owner.equals(user) || owner.equals("root"));
     }
 
-    private boolean trustedGroup(String group, String owner) {
+    /**
+     * The user's private group (named as the user, review N1: no other group counts on Linux, not even root's) and
+     * on macOS {@code admin}.
+     */
+    private boolean trustedGroup(String group) {
         if (group == null) {
             return false;
         }
-        return group.equals(owner) || os == Installation.Os.MAC && group.equals("admin");
+        return group.equals(user) || os == Installation.Os.MAC && group.equals("admin");
     }
 
     static boolean trustedSid(byte[] sid, byte[] user) {
@@ -401,6 +417,18 @@ public final class InstallationCheck {
 
     /** Linux and macOS: owner and group names and the mode ({@code unix:mode}, which has the sticky bit). */
     static final class PosixProbe implements Probe {
+        /** Whether an entry has a POSIX ACL; asked only on Linux, for entries with the group write bit. */
+        private final java.util.function.Predicate<Path> accessControlList;
+
+        PosixProbe(java.util.function.Predicate<Path> accessControlList) {
+            this.accessControlList = accessControlList;
+        }
+
+        /** For this system: Linux reads ACLs ({@link LinuxAcl}); macOS ACLs are not visible (class comment). */
+        static PosixProbe forThisSystem() {
+            return new PosixProbe(Installation.Os.current() == Installation.Os.LINUX ? LinuxAcl::present : path -> false);
+        }
+
         @Override
         public Info info(Path path) throws IOException {
             Map<String, Object> attributes;
@@ -424,6 +452,9 @@ public final class InstallationCheck {
                     target = null;
                 }
                 return info.withLinkTarget(target);
+            }
+            if ((info.mode() & GROUP_WRITE) != 0) {
+                return info.withAccessControlList(accessControlList.test(path));
             }
             return info;
         }

@@ -85,7 +85,7 @@ class BrowserHostsTest {
     private BrowserHosts hosts(Installation.Os os, Optional<Installation> installation, Registry registry,
                                BrowserHosts.ManifestFiles files) {
         return new BrowserHosts(os, home, Map.of("LOCALAPPDATA", home.resolve("AppData").resolve("Local").toString()),
-                installation, installationCheck(), manifestCheck(), registry, files);
+                installation, installationCheck(), manifestCheck(), registry, files, false);
     }
 
     private BrowserHosts linux(Installation installation) {
@@ -119,7 +119,7 @@ class BrowserHostsTest {
         assertEquals(BrowserHosts.State.NOT_SET_UP, status(before, "Chrome").state());
         assertEquals(BrowserHosts.State.NOT_FOUND, status(before, "Edge").state());
         assertNull(before.refusal());
-        assertTrue(before.placeholderIds());
+        assertFalse(before.placeholderIds());
 
         BrowserHosts.Report after = hosts.setup();
         assertNull(after.refusal());
@@ -139,6 +139,27 @@ class BrowserHostsTest {
         assertFalse(Files.exists(chrome));
         assertFalse(Files.exists(firefox));
         assertEquals(List.of("Nothing was registered."), hosts.remove().changes());
+    }
+
+    @Test
+    void whileTheExtensionIdsArePlaceholdersSetupRegistersNothing() throws IOException {
+        Files.createDirectories(home.resolve(".config").resolve("google-chrome"));
+        Files.createDirectories(home.resolve(".mozilla").resolve("firefox"));
+        BrowserHosts hosts = new BrowserHosts(Installation.Os.LINUX, home, Map.of(),
+                Optional.of(linuxInstallation("hatchlock")), installationCheck(), manifestCheck(), null, new PlainFiles(),
+                true);
+        BrowserHosts.Report report = hosts.setup();
+        assertEquals(BrowserHosts.NOT_PUBLISHED, report.refusal());
+        assertTrue(report.placeholderIds());
+        assertEquals(List.of(), report.changes());
+        assertFalse(Files.exists(home.resolve(".config/google-chrome/NativeMessagingHosts")));
+        assertFalse(Files.exists(home.resolve(".mozilla/native-messaging-hosts")));
+        assertEquals(BrowserHosts.NOT_PUBLISHED, hosts.status().refusal(), "the status says so");
+        assertEquals(BrowserHosts.State.NOT_SET_UP, status(hosts.status(), "Firefox").state());
+        CliResult cli = cli(List.of("setup"), hosts);
+        assertEquals(1, cli.exit());
+        assertTrue(cli.err().contains("not published yet"), cli.err());
+        assertTrue(ExtensionIds.PLACEHOLDERS, "this version ships placeholders: setup must refuse (see above)");
     }
 
     @Test
@@ -225,7 +246,7 @@ class BrowserHostsTest {
                 top.resolve("Hatchlock.exe"));
         BrowserHosts hosts = new BrowserHosts(Installation.Os.WINDOWS, home, Map.of("LOCALAPPDATA", local.toString(),
                 "APPDATA", home.resolve("AppData").resolve("Roaming").toString()), Optional.of(installation),
-                installationCheck(), manifestCheck(), registry, new PlainFiles());
+                installationCheck(), manifestCheck(), registry, new PlainFiles(), false);
 
         BrowserHosts.Report report = hosts.setup();
         assertEquals(BrowserHosts.State.SET_UP, status(report, "Chrome").state());
@@ -261,7 +282,6 @@ class BrowserHostsTest {
         assertEquals(0, status.exit());
         assertTrue(status.out().contains("Chrome    not set up"), status.out());
         assertTrue(status.out().contains("Edge      not found"), status.out());
-        assertTrue(status.out().contains("placeholder extension ids"), status.out());
         CliResult setup = cli(List.of("setup"), linux(installation));
         assertEquals(0, setup.exit());
         assertTrue(setup.out().contains("Chrome: set up ("), setup.out());
@@ -273,6 +293,19 @@ class BrowserHostsTest {
         assertTrue(refused.err().contains("Not set up: " + installation.top() + " is writable by everyone."), refused.err());
         assertNotEquals(0, cli(List.of("install"), linux(installation)).exit());
         assertNotEquals(0, cli(List.of("setup", "now"), linux(installation)).exit());
+    }
+
+    @Test
+    @DisabledOnOs(OS.WINDOWS) // a symbolic link needs a privilege on Windows; a junction is "other", refused the same way
+    void aManifestFolderThatIsALinkIsRefusedBeforeItsPermissionsAreSet() throws IOException {
+        Path target = Files.createDirectories(home.resolve("elsewhere"));
+        Path link = Files.createSymbolicLink(home.resolve("NativeMessagingHosts"), target);
+        IOException e = assertThrows(IOException.class, () -> BrowserHosts.requireRealFolder(link));
+        assertTrue(e.getMessage().contains("not a real folder"));
+        assertThrows(IOException.class, () -> BrowserHosts.requireRealFolder(home.resolve("missing")));
+        Path file = Files.writeString(home.resolve("file"), "x");
+        assertThrows(IOException.class, () -> BrowserHosts.requireRealFolder(file));
+        BrowserHosts.requireRealFolder(target); // a real folder passes
     }
 
     @Test

@@ -22,7 +22,7 @@ import java.util.TreeMap;
  *       tree.</li>
  *   <li><b>Linux:</b> {@code setsid} (a new session) with the absolute path of the installation's launcher.</li>
  *   <li><b>Windows:</b> {@code CreateProcessW} with {@code CREATE_BREAKAWAY_FROM_JOB | DETACHED_PROCESS |
- *       CREATE_NEW_PROCESS_GROUP}; if the browser's Job object refuses the breakaway, {@code ShellExecuteExW}
+ *       CREATE_NEW_PROCESS_GROUP}; if the browser's Job object refuses the breakaway, the start fails
  *       ({@link WindowsStart}).</li>
  *   <li><b>Everywhere:</b> standard input, output and error on the null device, the home folder as working folder,
  *       no arguments, and a cleaned environment ({@link #environment}).</li>
