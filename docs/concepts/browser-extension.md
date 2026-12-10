@@ -6,7 +6,7 @@ stated so that a review can check it. Section numbers of the form "DESIGN 10" re
 [DESIGN.md](../../DESIGN.md), which describes what the code does; "API" refers to
 [docs/API.md](../API.md), "F7 §9.4" to [docs/vault-format-7.md](../vault-format-7.md), "EM2 4.2" to
 the concept [entry-model-2.md](entry-model-2.md) and "UR 6" to the concept
-[unlock-and-recovery.md](unlock-and-recovery.md). Sources are listed in section 14; `[n]` cites
+[unlock-and-recovery.md](unlock-and-recovery.md). Sources are listed in section 15; `[n]` cites
 them.*
 
 Hatchlock has no way to fill a login into a web page. The user searches the vault in the
@@ -108,36 +108,62 @@ extension (background) ── native messaging (stdio, JSON) ──▶ hatchlock
 * **The relay** (`hatchlock-bridge`) is a native messaging host [19][20][21]: the browser starts it
   with `connectNative` and keeps it running while the port is open. It is part of the Hatchlock
   installation (section 10.2). It holds no key and no vault; it forwards opaque, end-to-end
-  protected frames (section 4.3) between the extension and the app, and adds one fact the extension
-  cannot forge: the caller's origin as the browser passed it (Chrome and Edge: first argument
-  `chrome-extension://<id>/`; Firefox: the add-on ID as second argument [19][20]).
-* **The bridge socket** is `b-<first 32 hex characters of the instance id>.sock` in the
-  `instances` folder, created by the app at start beside `<id>.instance`, deleted when it stops.
-  The short name keeps the path within the `sun_path` limit (104 bytes on macOS, 108 on Linux and
-  Windows); if the full path is still too long (a very long home path), the app starts without the
-  bridge and the UI says why. The instance file gets one more line, `bridge=1`, so a relay knows the
-  instance offers it; readers ignore unknown keys (API "One instance per vault directory").
+  protected frames (section 4.3) between the extension and the app (the pairing key passes through
+  it once, 4.1), and adds one fact the extension cannot forge: the caller's identity as the browser
+  passed it (Chrome and Edge: first argument `chrome-extension://<id>/`; Firefox: the add-on ID as
+  second argument [19][20]). The relay turns it into the **canonical caller** `O`:
+  `chromium:<32-letter id>` or `gecko:<add-on id>` (ASCII, the id checked against its syntax); any
+  other form ends the relay.
+* **The bridge socket** is `b<first 16 hex characters of the instance id>.s` (19 bytes) in the
+  `instances` folder. A socket path must fit `sun_path`: 104 bytes including the terminating zero on
+  macOS, 108 on Linux and Windows. With the instances folders of DESIGN 9.4 the path is
+  `len(home) + 68` bytes on macOS (`/Users/<name>` allows names of up to 28 bytes),
+  `len(home) + 53` on Linux and `len(home) + 54` on Windows. If it does not fit (a long or network
+  home path), the app uses a private folder `hatchlock-<user id>` in the per-user temporary folder
+  (macOS: `confstr(_CS_DARWIN_USER_TEMP_DIR)`, which is per user and `700`; Linux: `/tmp`, the folder
+  created `700`; Windows: `%LOCALAPPDATA%\Temp`), checked with the rules of DESIGN 9.4 for
+  `instances` (owner, mode or DACL, no link). If that does not fit or is not private either, the app
+  runs without the bridge and its UI says why.
+* **The bridge file** `<id>.bridge` beside `<id>.instance` (owner-only, written atomically, deleted
+  at stop like the instance file) holds `proto=1` and `socket=<base64url of the socket path>`. The
+  relay reads only this file, never `<id>.instance`, so it never touches the web UI's session token.
+* **Stale sockets:** a socket file left by a crash is deleted by the next instance only while it
+  holds `<id>.lock` (DESIGN 9.4), and then bound again; nothing else ever deletes a socket.
 * **Access control** is the folder: owner-only, checked and repaired at every start (DESIGN 9.4).
-  The socket file inherits it (Windows: the protected DACL of `instances`). The app additionally
-  refuses to serve the bridge if `instances` is not private, exactly as web mode does today.
+  The socket file inherits it (Windows: the protected DACL of `instances`; a test checks that another
+  account cannot connect). The app refuses to serve the bridge if the folder is not private, exactly
+  as web mode does today. As defence in depth, where the JDK offers peer credentials
+  (`ExtendedSocketOptions.SO_PEERCRED`, Linux and macOS) the app drops a connection whose peer user
+  is not its own.
+* **Limits:** at most 4 bridge connections at a time, messages of up to 64 KiB, and the heap check
+  of DESIGN 10 before every request, as for the HTTP API.
 * **Message size:** native messaging allows 1 MB from host to browser [19][20]; bridge messages are
   small (a candidate list is capped at 50 entries), so this never binds.
 
 ### 3.3 Finding the app
 
-The relay lists the live instances in the instances folder (a `.instance` whose `.lock` is held,
-DESIGN 9.4) that announce `bridge=1`:
+The relay lists the live instances in the instances folder (a `<id>.bridge` whose `<id>.lock` is
+held, DESIGN 9.4):
 
-* **Exactly one:** it connects to that one.
-* **Several** (several vault folders open at once): a paired extension sends the instance id it
-  was paired with (section 4.1), and the relay picks that one. For pairing, the relay sends
-  `pair.begin` to every live instance; each unlocked one shows its own code in its own UI, and the
-  code the user types selects the vault. A status reply never lists the instances.
+* **One or more:** `status` returns, per live instance, an opaque handle `I` (the first 16 hex
+  characters of its id) and `LOCKED` or `UNLOCKED`. The extension opens one session per unlocked
+  instance (4.2; pairings belong to the installation, so every instance knows them) and shows the
+  candidates grouped by vault; the vault's name travels inside the session, never in `status`.
 * **None:** the relay answers `NOT_RUNNING`. The popup shows "Hatchlock is not running" and a
   button *Start Hatchlock*. On that click (a user gesture in the extension's own UI) the relay starts
   the installed app without arguments, exactly as the user would (default vault folder); the app
   opens its UI in the browser for the unlock. The relay never starts it on its own, never passes
   arguments from the extension, and allows one start per 10 seconds.
+
+The started app must outlive the relay and must not share its pipes. Browsers end a native host
+together with its children (Firefox on Windows kills the host's Job object; children survive only
+with `CREATE_BREAKAWAY_FROM_JOB` [20]), so the relay starts the app **detached**: on macOS through
+LaunchServices (`open -a`), on Linux in a new session (`setsid`), on Windows with
+`CREATE_BREAKAWAY_FROM_JOB | DETACHED_PROCESS` through the Foreign Function API (as `WindowsSecurity`
+already calls Windows). Standard input, output and error go to the null device, the environment is
+cleaned (nothing inherited from the browser beyond the user's standard variables) and the working
+directory is the home folder. Tests cover Chrome and Firefox on all three systems, including closing
+the browser right after the start.
 
 ### 3.4 The app is locked
 
@@ -155,12 +181,13 @@ The same applies to re-prompt (section 5.4) and to approving a pairing (section 
 
 The relay is a process per browser profile while the extension's port is open. Implemented in
 Java it is a second, small JVM (the packaged runtime, without the hardened restart of DESIGN 7.2,
-because it never sees plaintext secrets: section 4.3). Its start time (a few hundred milliseconds)
+because it never sees a password, hidden value or code in clear, section 4.3; the pairing key
+passes it once, 4.1). Its start time (a few hundred milliseconds)
 is paid once per browser session, since the port stays open; Chrome keeps the extension's service
 worker alive while a `connectNative` port is open and messages flow (Chrome 105 and later [22]), and
 the extension reconnects in `onDisconnect`. A native relay (Rust, Go) would start faster and be
 smaller, but adds a toolchain and a second implementation of the instance-file rules; see the open
-questions (section 13).
+questions (section 14).
 
 ## 4. Pairing and message protection
 
@@ -171,16 +198,25 @@ its own extension storage). Pairing needs an unlocked vault and the user at both
 extension:
 
 1. The user clicks *Connect to Hatchlock* in the extension popup. The extension sends
-   `pair.begin {browser: "Chrome", label: "<profile name the user may edit>", version}` in clear.
-2. The relay adds the caller origin from its arguments. The app (unlocked; otherwise `LOCKED`)
-   creates a pending pairing with a fresh random 6-digit code and shows it **in the Hatchlock UI**,
-   together with the browser, the label and the extension origin: "A browser asks to connect.
-   Chrome, extension `chrome-extension://…/`. Code 482 913". Only one pairing can be pending; it
-   expires after 2 minutes. `pair.begin` is limited to one per 30 seconds.
-3. The user types the code into the extension popup. The extension sends `pair.confirm {code}`.
-   The app compares in constant time; three wrong codes end the pending pairing.
-4. On success the app creates the pairing record and returns `{pairingId, instanceId, K_p}`
-   once, where `K_p` is 32 bytes from the app's DRBG (`Randomness.drbg()`).
+   `pair.begin {browser: "Chrome", label: "<profile name the user may edit>"}` in clear. The relay
+   sends it to one unlocked instance (the first in its list; none: `LOCKED`) over one socket
+   connection, and keeps that connection for step 3.
+2. The app takes the caller `O` from the relay (3.2). It cleans the label: at most 40 characters,
+   every control, format and bidirectional character (Unicode categories `Cc`, `Cf`, `Zl`, `Zp`)
+   removed, shown as text, never as markup; `browser` must be one of a fixed list. It creates a
+   pending pairing with a fresh random 6-digit code, **bound to that socket connection**, and shows
+   it in the Hatchlock UI with the browser, the label and `O`: "A browser asks to connect. Chrome,
+   extension `chromium:abc…`. Code 482 913". The web UI learns of it from `GET /api/state` (a field
+   `pairing` with these values and the expiry), which it already asks for when its tab becomes
+   visible or gets the focus (DESIGN 10); while a pairing is pending, an open Hatchlock tab asks
+   every 2 seconds. If no tab asks within 3 seconds, the app opens its address in the browser, as a
+   second start does. Only one pairing can be pending; it expires after 2 minutes. `pair.begin` is
+   limited to one per 30 seconds.
+3. The user types the code into the extension popup. The extension sends `pair.confirm {code}`; it
+   is accepted only on the connection that began the pairing. The app compares in constant time;
+   three wrong codes end the pending pairing.
+4. On success the app creates the pairing record and returns `{pairingId, K_p}` once, where `K_p` is
+   32 bytes from the app's DRBG (`Randomness.drbg()`).
 
 The code flows from the app to the user to the extension (as the iCloud Passwords extension does
 with its six-digit code [9]), not the other way: what the user approves in the app is bound to the
@@ -193,45 +229,56 @@ memory (same-user malware, out of scope). A key agreement (X25519, ML-KEM) would
 against that excluded attacker and would bring public-key cryptography into a design that has none
 (SECURITY.md); it was rejected.
 
-**The pairing record** is stored **in the vault** as an encrypted, authenticated vault setting
-(like the card number hint setting, API `/api/settings`): `{pairingId, label, browser,
-extensionOrigin, created, lastUsed, K_p}`. In the vault the keys are protected by the master like
-every secret, covered by the manifest (rollback of a revocation is detected as tampering), and a
-stolen copy of the user's home folder does not contain usable pairing keys. Consequences: a pairing
-belongs to one vault (switching vaults needs one pairing per vault), and pairing requests can only
-be checked while the vault is unlocked, which is the only time they could be answered anyway.
-Whether pairings should rather be per installation is an open question (section 13).
+**The pairing record belongs to the installation**, not to a vault: one file per pairing,
+`pairings/<pairingId>` in the per-user, local, never-synced folder beside `instances` and `locks`
+(DESIGN 9.4), created and checked owner-only by the same rules, written atomically:
+`{pairingId, label, browser, O, created, lastUsed, K_p}`. Every instance of the user reads it, so
+one pairing serves every vault folder and every vault, and switching vaults needs nothing. The file
+holds `K_p` in clear, as `<id>.instance` holds the session token: both are protected by the
+owner-only folder and are usable only by code running as the user on this machine (finding 12).
+Nothing of a pairing is written into a vault: no manifest write per use, nothing synced, and
+read-only vaults work. `lastUsed` is written at most once a day.
 
-**The extension** keeps `K_p` as a non-extractable WebCrypto key (HKDF base key) in the
-extension's IndexedDB, so extension code can use it but cannot read its bytes back (CryptoKey
-objects are structured-cloneable [31]); `pairingId` and `instanceId` go to `storage.local`. Nothing
-is stored with `storage.sync`, so a pairing never follows the browser account to another machine.
+Pairings were also considered as a record **in the vault** (keys protected by the master, revocation
+covered by the manifest). That was rejected: a pairing per vault breaks on every vault switch,
+needs a write into the vault (and a sync upload) for every change, and cannot be used with a
+read-only vault, while the protection gained is against an attacker who already runs code as the
+user.
 
-**Revocation:** the app's settings list every pairing with its label, browser, extension origin,
-creation and last use; *Remove* deletes the record, and the next request of that extension fails
-with `UNPAIRED`. *Disconnect* in the extension deletes its key and tells the app, which removes the
-record. Uninstalling the extension deletes its storage; the record stays until the user removes it
-(the list shows "last used" for that reason). Changing the master or a re-key (UR 9) keeps
-pairings; *Remove all browser pairings* is offered next to them.
+**The extension** keeps `K_p` as a non-extractable WebCrypto key (HKDF base key) in the extension's
+IndexedDB, so the extension's own code cannot read its bytes back (CryptoKey objects are
+structured-cloneable [31]). This is not protection at rest: the browser stores the key's bytes in
+the profile's IndexedDB files, so a copy of the profile contains `K_p` (finding 14). `pairingId` goes
+to `storage.local`. Nothing is stored with `storage.sync`, so a pairing never follows the browser
+account to another machine.
+
+**Revocation:** the app's settings list every pairing with its label, browser, `O`, creation and
+last use (to the day); *Remove* deletes the file, and the next `hello` of that extension fails with
+`UNPAIRED`. The extension does **not** delete its key on `UNPAIRED` (an unauthenticated answer,
+which a rogue host could send to cut it off); it shows "This browser is no longer connected to
+Hatchlock" with *Connect again* and *Forget*. *Disconnect* in the extension deletes its key and
+tells the app (`unpair`, inside a session), which deletes the file. Uninstalling the extension
+deletes its storage; the file stays until the user removes it. Changing a master or a re-key
+(UR 9) keeps pairings; *Remove all browser pairings* is offered next to them.
 
 ### 4.2 Sessions
 
-Each `connectNative` port opens a session:
+Each `connectNative` port opens one session per unlocked instance `I` (3.3):
 
 ```
-extension → app   hello  {pairingId, n_e}                     n_e: 32 random bytes
-app → extension   hello  {n_a, mac = HMAC-SHA-256(K_h, n_e || n_a || O)}
-K_h               = HKDF-SHA-256(IKM = K_p, salt = n_e || n_a,
-                                 info = "hatchlock/bridge/v1/hello" || 0x00 || O, 32 bytes)
-K_enc             = HKDF-SHA-256(IKM = K_p, salt = n_e || n_a,
-                                 info = "hatchlock/bridge/v1/session" || 0x00 || O, 32 bytes)
+extension → app   hello  {pairingId, I, n_e}                  n_e: 32 random bytes
+app → extension   hello  {n_a, mac = HMAC-SHA-256(K_h, T)}
+T                 = "hello" || 0x00 || I || 0x00 || O || 0x00 || pairingId || n_e || n_a
+K_h               = HKDF-SHA-256(IKM = K_p, salt = n_e || n_a, info = "hatchlock/bridge/v1/hello"   || 0x00 || I || 0x00 || O, 32 bytes)
+K_enc             = HKDF-SHA-256(IKM = K_p, salt = n_e || n_a, info = "hatchlock/bridge/v1/session" || 0x00 || I || 0x00 || O, 32 bytes)
 ```
 
-`O` is the extension origin the relay reported for this connection; the app compares it with the
-pairing record's `extensionOrigin` and refuses a mismatch. The `hello` MAC lets the extension check
-that it talks to the app that holds its pairing, not to some other program behind the host name.
-`O` is encoded as its ASCII bytes; the exact encoding and labels are fixed with known-answer vectors
-when implemented, as for the other derivations (DESIGN 2.2).
+`O` is the canonical caller the relay reported for this connection (3.2); the app compares it with
+the pairing record's `O` and refuses a mismatch. `I` binds the session to the instance that
+answers: a session key of one instance is useless at another. The `hello` MAC lets the extension
+check that it talks to a Hatchlock that holds its pairing, not to some other program behind the
+host name. All strings are ASCII; the exact encoding is fixed with known-answer vectors when
+implemented, as for the other derivations (DESIGN 2.2). `K_h` and `K_enc` are the only session keys.
 
 ### 4.3 Messages
 
@@ -261,6 +308,15 @@ Why encrypt a channel that is a local pipe:
 Only AES-GCM, HKDF and HMAC with SHA-256: symmetric primitives already used in the vault
 (SECURITY.md), available in WebCrypto in every target browser.
 
+**In the app, the rules of DESIGN 7 apply to the bridge.** The plaintext of a message is a JSON
+object only for requests and answers without secrets (`candidates`, errors). An answer with a
+secret (`secret`) is a secret frame (API "Secret frames": length-prefixed bytes), built in an owned
+`byte[]` from the `char[]` of the password or the digits of the code, encrypted in place, and wiped
+after sending; the password never becomes a `String`. `K_p` is read from its file into a `byte[]`
+that is wiped after the HKDF runs; HKDF and HMAC use the wipeable `Hmac` of DESIGN 7.2, AES-GCM
+runs on Bouncy Castle's engine with a `KeyParameter` (wiped through `getKey()` at the end of the
+session), never on JCE `Cipher` or `Mac`, which copy keys where they cannot be wiped.
+
 ## 5. What the extension may ask for
 
 ### 5.1 The bridge API
@@ -271,36 +327,47 @@ and the HTTP API does not accept bridge credentials.
 
 | Request | Needs | Answer |
 |---|---|---|
-| `status` | nothing (clear text) | `NOT_RUNNING` (from the relay), `LOCKED`, `UNLOCKED`; nothing else (no vault name, no entry count) |
+| `status` | nothing (clear text) | `NOT_RUNNING` (from the relay), or per instance its handle `I` and `LOCKED`/`UNLOCKED`; nothing else (no vault name, no entry count) |
 | `open` | nothing; one per 10 s | the app brings its UI to the front (3.4) |
 | `pair.begin`, `pair.confirm` | unlocked; limits of 4.1 | 4.1 |
-| `candidates {url}` | session | up to 50 `{ref, title, username, matchedUrl, match, reprompt, hasTotp}` for this URL (section 6) |
+| `candidates {url}` | session, user gesture (5.2) | up to 50 `{ref, title, username, matchedHost, match, reprompt, hasTotp}` for this URL (section 6); the vault's name once |
 | `secret {ref, url, what: "password" \| "username" \| "totp"}` | session, user gesture (5.2) | one value |
 | `copyTotp {ref, url}` | session, user gesture | `204`; the app copies the code (5.3) |
-| `unpair` | session | removes the record |
+| `unpair` | session | deletes the pairing |
 
 * **`ref`** is a random handle valid for one session and one URL, not the entry's id. A `secret`
   request is answered only if the app computes the same match again for the URL in the request
   (same entry, same rules); a `ref` from another session or another URL is refused.
 * **No listing, no search, no bulk.** There is no request that returns more than the candidates of
   one URL, and no request that returns more than one secret. There is no write request in the MVP.
-* **The URL is the browser's**, not the page's: the background takes it from the sender information
-  the browser attaches to messages (`sender.url`, `sender.origin`, `sender.frameId`, `documentId`)
-  and from the tabs API, never from a value the content script reports (section 7.1).
+* **The URL is the browser's**, not the page's: the background takes it from the tabs API (the
+  active tab's `url`, readable under `activeTab`) and checks it against the origin the document
+  itself reports through the probe of 7.2 (`self.origin`); it never takes a URL from page content
+  (section 7.1).
+* **`matchedHost`, not the stored URL:** the extension learns which host of the entry matched,
+  never the entry's other websites, paths or notes.
 
 ### 5.2 User gesture
 
-A `secret` or `copyTotp` request is sent only in response to a click in the extension's own UI
-(the toolbar popup or a keyboard command, section 7.2). The app cannot verify this; it is a rule of
-the extension, and its enforcement is in the extension's code. The app adds what it can enforce:
+`candidates` is sent when the user opens the popup; `secret` and `copyTotp` only in response to a
+click in the popup (section 7.2). The app cannot verify a gesture; it is a rule of the extension,
+enforced in the extension's code. The app adds limits that hold even against a compromised
+extension, counted **per unlock** (all pairings together; every lock resets them, nothing refills
+with time):
 
-* **Rate limits per pairing:** `candidates` 60 per minute; `secret` and `copyTotp` together 1 per
-  second and 20 per 10 minutes. Beyond that the app answers `CONFIRM_IN_APP` and shows in its UI
-  "The browser `<label>` asked for 21 passwords in 10 minutes. Allow for 10 more minutes /
-  Remove the pairing". This bounds what a compromised extension can drain unnoticed (section 12).
-* **A visible record:** the app keeps, in memory only, the last 100 bridge requests that returned a
-  secret (time, pairing label, URL host, entry title) and shows them under *Browser activity*. It
-  writes no log file.
+* **Secrets:** at most 1 per second and **20 per unlock** (`secret` with `password` or `totp`, and
+  `copyTotp`; `username` alone is not counted). The 21st and every later one answer
+  `CONFIRM_IN_APP`: the Hatchlock UI shows "The browser `<label>` asks for the password of `<entry>`
+  on `<host>`. Allow once / Refuse / Remove the pairing", and each further secret needs its own
+  click there. A user who fills more than 20 logins between two unlocks pays one click in the app
+  per extra fill; an extension cannot click in the app.
+* **Lookups:** `candidates` at most 10 per minute and **200 per unlock**; beyond that `CONFIRM_IN_APP`
+  with "Allow 200 more lookups". This bounds how many sites a compromised extension can probe for
+  titles and usernames.
+* **Visible as it happens:** every released secret appears at once in the Hatchlock UI, if a tab is
+  open (a notice "Chrome filled `<entry>` on `<host>`", picked up by the state request the tab makes
+  while a bridge session is open, every 5 seconds), and in *Browser activity*, which keeps the last
+  100 releases in memory only (time, pairing label, host, entry title). The app writes no log file.
 
 ### 5.3 One-time codes
 
@@ -312,17 +379,24 @@ allowed with the same gesture; a code is worth one period.
 
 ### 5.4 Re-prompt
 
-An entry with `reprompt` is listed (title, username, the flag), but `secret` and `copyTotp` for it
-answer `REPROMPT` unless the app's two-minute re-prompt window is open (EM2 4.2). The popup then
-offers *Open Hatchlock*: the user re-enters the master in the app (as for any re-prompt), and can
-fill within the window. The extension never asks for the master (3.4).
+An entry with `reprompt` is listed (title, username, the flag), but `secret` and `copyTotp` for its
+password or code answer `REPROMPT`. The two-minute window that a re-entry opens in the app
+(EM2 4.2) does **not** apply to the bridge: that window can be opened by any re-entry, an export
+for example, and would release every re-prompt entry to the browser at once. Instead the app shows
+"The browser `<label>` asks for `<entry>` on `<host>`", the user re-enters the master there (one
+Argon2id run, as for any re-entry, API "Re-entry"), and the app records a **grant for this entry,
+this pairing and this URL**, valid for 2 minutes and for one fill (the password, and the code if
+asked within the same minute). The grant is used up by the fill and ended by any lock. The popup
+offers *Open Hatchlock* for this. The extension never asks for the master (3.4).
 
 ### 5.5 Activity and auto-lock
 
-`candidates` and `status` **do not count as activity**: opening pages must not keep the vault
-unlocked (the same rule as `GET /api/state` and the code view, DESIGN 10). A successful `secret`
-counts, because it is a deliberate act of the user. Every lock ends every bridge session; the
-extension learns it with its next request (`LOCKED`).
+`status` and `candidates` **do not count as activity**: opening the popup must not keep the vault
+unlocked (the same rule as `GET /api/state` and the code view, DESIGN 10). A released secret counts
+only while it is within the per-unlock budget of 5.2: at most 20 times, so filling from the browser
+can keep a working session alive for a while but never indefinitely, and a compromised extension
+cannot keep the vault open. Every lock ends every bridge session; the extension learns it with its
+next request (`LOCKED`).
 
 ## 6. Domain matching
 
@@ -334,6 +408,12 @@ extension learns it with its next request (`LOCKED`).
   that silence is the main phishing defence, as it is for every manager that fills by origin.
 * The rules are fixed and documented; a deviation for one URL is stored on that URL object
   (6.5), never guessed.
+* **Memory:** under Epsilon GC (DESIGN 7.2) nothing allocated is ever freed, so the app builds a
+  **host index** once at unlock (registrable domain → URL objects, parsed and converted to ASCII)
+  and updates it when an entry changes; a lookup then parses one page URL and walks one bucket.
+  A test fixes an allocation budget per `candidates` and per `secret` (measured with
+  `ThreadMXBean.getThreadAllocatedBytes`), so that the per-unlock limits of 5.2 also bound what
+  the bridge can allocate; the heap check of DESIGN 10 runs before every bridge request.
 
 ### 6.2 Parsing
 
@@ -341,11 +421,23 @@ extension learns it with its next request (`LOCKED`).
   (ASCII, punycode A-labels as the URL parser produces them) and `port` (explicit or the scheme's
   default). Only `https:` and `http:` pages are considered; `file:`, `data:`, `blob:`, `about:`,
   extension and browser pages, and every opaque origin (sandboxed documents) get no candidates.
-* **Stored URL:** parsed by the app with the same rules: a URL without a scheme (`example.com/login`,
-  as importers produce them) is read as `https://`; the host is converted to ASCII with IDNA
-  (UTS 46, non-transitional) and lower case; userinfo, path, query and fragment are ignored for
-  matching; a URL that does not parse, or has another scheme (`android://`, `iosapp://`), matches
-  nothing. `Hosts.siteOf` (prefix `www.` removed) is not used for matching.
+* **Stored URL:** parsed by the app with the same rules. A URL without `://` before its first `/`,
+  `?` or `#` has no scheme (`example.com/login`, `example.com:8443/x`, as importers produce them)
+  and is read with `https://` put in front, so `example.com:8443` is never taken for a scheme.
+  Userinfo, path, query and fragment are ignored for matching; a URL that does not parse, or has
+  another scheme (`android://`, `iosapp://`), matches nothing. `Hosts.siteOf` (prefix `www.`
+  removed) is not used for matching.
+* **IDNA:** the host is converted to ASCII exactly as the URL Standard's "domain to ASCII" does
+  [25]: UTS 46 [38] with non-transitional processing, `CheckBidi` and `CheckJoiners` on,
+  `CheckHyphens`, `UseSTD3ASCIIRules` and `VerifyDnsLength` off. The JDK's `java.net.IDN` implements
+  IDNA2003, which maps `faß.de` to `fass.de` where browsers produce `xn--fa-hia.de`; an entry for
+  one would be offered on the other. The app therefore uses ICU4J's UTS 46 implementation
+  (`IDNA.getUTS46Instance` with `NONTRANSITIONAL_TO_ASCII`, `CHECK_BIDI`, `CHECK_CONTEXTJ`), and a
+  host with any IDNA error matches nothing. If the ICU4J dependency is not accepted (section 14,
+  question 13), the fallback is strict: a stored host that is not pure ASCII matches nothing, and the
+  editor asks for the address as the browser shows it. Test vectors: the web-platform-tests
+  `toascii` cases [39], and in particular `ß` (`faß.de`), final sigma `ς`, ZWJ and ZWNJ, the
+  full-width and ideographic dots (U+FF0E, U+3002, U+FF61), upper case and mixed scripts.
 * **Registrable domain** (eTLD+1, "site" [25][26]) is computed with the Public Suffix List [24],
   **both sections** (ICANN and PRIVATE): `alice.github.io` and `bob.github.io` are different
   sites, as browsers treat them. The list is a snapshot shipped in the jar and updated with every
@@ -357,21 +449,32 @@ extension learns it with its next request (`LOCKED`).
 
 For a page with scheme `S`, host `H`, port `P` and stored URL with scheme `S'`, host `H'`, port `P'`:
 
-| Case | Matches when | Kind shown |
-|---|---|---|
-| `H` and `H'` are equal | `S`/`S'` rule below and port rule below | `exact` |
-| `H` is a subdomain of `H'` or the reverse, or both have the same registrable domain | `H'` has a registrable domain (not an IP, not a bare public suffix), the URL object does not say `host` (6.5), scheme and port rules | `site` |
-| `H` or `H'` is an IP address (v4 or v6) or `localhost` | only exact host and exact port | `exact` |
-| `H'` is itself a public suffix (`github.io`, `co.uk`) | never | – |
+The scheme and port rules below must hold first. Then the first row that applies decides:
 
-* **Scheme:** an `https:` page matches stored `https:` URLs (and stored URLs without a scheme). An
-  `http:` page matches only stored URLs that say `http:` explicitly, and only `exact`; the popup then
-  marks the fill "not encrypted". Credentials saved for `https:` are never offered on `http:`, so an
-  attacker who controls an unencrypted page (or injects into one) cannot harvest them; this is the
-  downgrade of Silver et al. [10].
+| # | Case | Result | Kind |
+|---|---|---|---|
+| 1 | `H` and `H'` are equal | match | `exact` |
+| 2 | `H` or `H'` is an IP address (v4 or v6) or `localhost`, or `H'` is itself a public suffix (`github.io`, `co.uk`), or the URL object says `match: host` (6.5) | no match | – |
+| 3 | `H` and `H'` have the same registrable domain | match | `site` |
+| 4 | otherwise | no match | – |
+
+* **Scheme:** an `https:` page matches stored `https:` URLs, stored URLs without a scheme, and
+  stored `http:` URLs (an upgrade: a login once used without encryption is safe to offer on the
+  encrypted page of the same site; LastPass and older Bitwarden exports contain many `http:` URLs).
+  An `http:` page matches only stored `http:` URLs, and only `exact`; the popup then marks the fill
+  "not encrypted". Credentials stored for `https:` (or without a scheme) are never offered on
+  `http:`, so an attacker who controls an unencrypted page (or injects into one) cannot harvest
+  them; this is the downgrade of Silver et al. [10].
 * **Port:** with an explicit port in the stored URL, the page's port must be equal. Without one, the
-  page must be on the scheme's default port (443 or 80). A service on `example.com:8443` is a
-  different thing from `example.com` and must be stored with its port.
+  page must be on its scheme's default port (443 or 80; a stored `http:` URL without a port matches
+  an `https:` page on 443). A service on `example.com:8443` is a different thing from `example.com`
+  and must be stored with its port.
+* **`site` matches need a second click.** One click fills only an `exact` candidate. A `site`
+  candidate is listed under "Other addresses of `example.com`" with its matched host, and its click
+  opens a confirmation in the popup that names both hosts: "Fill the login of `accounts.example.com`
+  into `sites.example.com`?". A multi-tenant host or a subdomain taken over through a dangling DNS
+  record that shares the registrable domain cannot get the login with the single click the user
+  makes out of habit.
 * **Order:** `exact` before `site`; within each, the main website (first URL object) before the
   others; then favourites; then title. The popup shows the matched host next to each candidate when
   it differs from the page's host ("from `accounts.example.com`").
@@ -403,8 +506,9 @@ one login backend, such as Apple's `shared-credentials.json` [29]) are a later p
 ### 6.6 Frames
 
 * **Default:** the top-level document only. Candidates are computed for the top frame's URL.
-* **Same-origin iframes** (same scheme, host and port as the top frame) are treated as the top
-  frame: a login form in such a frame can be filled.
+* **Same-origin iframes** (same scheme, host and port as the top frame): not in the MVP, which
+  injects into the top document only (7.2). Later they are treated like the top frame, with their
+  own probe (`self.origin` equal to the top's origin).
 * **Cross-origin iframes** (a login widget of an identity provider embedded in a shop) are not filled
   in the MVP. Later (11): candidates are computed for the **frame's own** URL, never the top's, and
   the popup names both origins ("Fill into `login.idp.example` inside `shop.example`?"). This
@@ -421,29 +525,49 @@ one login backend, such as Apple's `shared-credentials.json` [29]) are a later p
 * **Background** (service worker in Chrome, event page in Firefox MV3 [23]): holds the session with
   the app, decides, and is the only part that sees a secret.
 * **Popup** (`action` popup, an extension page): lists candidates and takes the click.
-* **Fill script:** injected with `scripting.executeScript` into exactly one document, addressed by
-  `documentId` (Chrome 106 and later [22]) or by tab and frame id, at the moment of the fill, with
-  the value as an argument. There is **no permanent content script** in the MVP and no message
-  channel a page could talk to (no `externally_connectable`, no `window.postMessage` listener).
-* **Permissions (MVP):** `nativeMessaging`, `activeTab`, `scripting`. `activeTab` grants access to
-  the active tab only after the user invokes the extension (toolbar click or command) and only for
-  that site [22]; no `<all_urls>` host permission, no install warning about reading all sites. No
-  `clipboardWrite`, `storage` only for the pairing ids.
+* **Probe and fill scripts:** injected with `scripting.executeScript` into the top document only,
+  the fill addressed by `documentId` (Chrome 106 and later [22]) where the browser supports it, by
+  tab and frame id otherwise (Firefox), with the values as arguments. There is **no permanent
+  content script** in the MVP and no message channel a page could talk to (no
+  `externally_connectable`, no `runtime.onMessage` handler for content scripts, no
+  `window.postMessage` listener).
+* **Permissions (MVP):** `nativeMessaging`, `activeTab`, `scripting`, `storage`. `activeTab` grants
+  access to the active tab only after the user invokes the extension (toolbar click or command) and
+  only for that site [22]; no `<all_urls>` host permission, no install warning about reading all
+  sites. No `clipboardWrite`, no `webNavigation`. `storage` holds only the pairing id and settings.
 
 ### 7.2 The fill, step by step
 
-1. The user clicks the toolbar button (or presses the extension's keyboard command).
-2. The background reads the active tab's URL and top document id from the tabs API, and sends
-   `candidates`.
+1. The user clicks the toolbar button, or presses the extension's keyboard command, which only
+   opens the popup (`_execute_action`); no command fills directly.
+2. The background reads the active tab's `url` from the tabs API (`tabs.Tab` has no document id)
+   and injects a **probe** into the tab's top frame. The probe returns `self.origin`, the origin of
+   the document as the browser enforces it: `"null"` for a document with an opaque origin (CSP
+   `sandbox`), where `location.origin` would still show the URL's origin. The injection result
+   carries the `documentId` (Chrome) and `frameId`. If `self.origin` is not the origin of the tab's
+   URL, there are no candidates. Otherwise the background sends `candidates`.
 3. The popup shows the candidates (title, username, matched host, re-prompt and TOTP marks).
-4. The user clicks one. The background sends `secret` for the username and the password.
-5. The background injects the fill script into the same `documentId`. Before writing, the script
-   checks again that the document's origin is the one the candidates were computed for (a
-   navigation in between aborts), finds the login form (the focused field's form, else the single
-   visible form with one password field), and checks every target field (7.3).
-6. It sets the values through the native value setter and dispatches `input` and `change`, so
-   frameworks see them. It never submits the form.
+4. The user clicks one (a `site` candidate needs the confirmation of 6.3). The background sends
+   `secret` for the username and the password.
+5. The background injects the fill script into the same `documentId` (Firefox: the same tab and
+   frame id). Before writing, the script checks that `self.origin` still equals the expected origin
+   (a navigation or a swapped document in between aborts), finds the login form and checks every
+   target field (7.3), **all of them before writing any**.
+6. It writes the username, then the password, through the `value` setter taken from
+   `HTMLInputElement.prototype`, and only then dispatches `input` and `change` on each, so a page's
+   synchronous event handler cannot move or hide the second field between the checks and the
+   writes. It never submits the form.
 7. The background and the script drop every reference to the values. The popup closes.
+
+**Finding fields without trusting the page's DOM shape.** Content scripts run in an isolated world,
+so the page cannot change the prototypes they see, but it can still clobber named properties:
+`<input name="elements">` replaces `form.elements`, an element with `id="forms"` can shadow
+`document.forms`. The scripts therefore use only methods and getters taken from the prototypes
+(`Document.prototype.querySelectorAll`, `Element.prototype.getAttribute`,
+`Node.prototype.contains`, the `type`, `form` and `value` accessors of
+`HTMLInputElement.prototype`, called with `.call`), never a named property of a form or the
+document. The login form is the focused field's form, else the single visible form with exactly
+one password field; anything else asks the user to click into the username field first.
 
 The popup is a surface of the browser, not of the page: a page cannot cover it, change its opacity
 or move it under the cursor, which is why the MVP has **no inline menu in the page** (7.4).
@@ -482,13 +606,14 @@ injected UI transparent or covered it and let the user click it unknowingly [12]
 
 ## 8. Secrets in the extension
 
-* **Nothing secret at rest** except `K_p` (non-extractable, 4.1). Passwords, codes and candidate
+* **Nothing secret at rest** except `K_p` (non-extractable for the extension's code, but stored as
+  bytes in the profile, 4.1). Passwords, codes and candidate
   lists are never written to `storage.local`, `storage.session`, IndexedDB, the cache or a file.
 * **Lifetime in memory:** a password exists as a JavaScript string in the background and in the fill
   script for the duration of one fill (step 4 to 7 of 7.2). JavaScript strings cannot be wiped; the
   browser's process memory is outside the hardening of DESIGN 7, as it already is for the web UI
   (DESIGN 10, "What the web UI costs"). Candidate lists live while the popup is open.
-* **The session key** `K_s` is a non-extractable CryptoKey in the background's memory; when the
+* **The session keys** `K_h` and `K_enc` are non-extractable CryptoKeys in the background's memory; when the
   service worker is stopped it is gone and the next request opens a new session (4.2).
 * **DOM:** the only secrets that reach a page are the values written into the chosen fields. The
   popup never puts a password into its own DOM (no "show password" in the MVP).
@@ -520,7 +645,7 @@ injected UI transparent or covered it and let the user click it unknowingly [12]
 
 ### 10.1 The extension
 
-* **Its own repository** (name open, 13): a TypeScript MV3 extension, GPL-3.0 like Hatchlock, one
+* **Its own repository** (name open, 14): a TypeScript MV3 extension, GPL-3.0 like Hatchlock, one
   code base with a Chrome build (also Edge, Brave and other Chromium browsers) and a Firefox build
   (`browser_specific_settings.gecko.id` fixed; MV3 `background.scripts` for Firefox,
   `background.service_worker` for Chrome [23][32]).
@@ -567,13 +692,41 @@ point to the relay inside the installed app:
   folder breaks the bridge until setup runs again (the popup says "Hatchlock's browser connection
   is not set up").
 
+**The installation must be private before the browser may run it.** The browser runs the relay as
+the user, so whoever can replace the relay, its Java runtime, the jar or any folder above them
+(renaming a folder replaces everything below it) gets code running as the user the next time the
+browser connects. On Windows a folder created directly under `C:\` gives *Authenticated Users* the
+right to modify it, so a `.zip` unpacked to `C:\Hatchlock` is writable by every account of the
+machine; on Linux a `.tar.gz` unpacked into a group-writable folder is writable by the group.
+Therefore:
+
+* **Setup checks** (in the app and in `hatch browser setup`) the relay binary, the runtime folder,
+  the jar and every folder above them up to the root, with the rules DESIGN 9.4 applies to the
+  instances folder: each must belong to the user, root, or (Windows) SYSTEM, TrustedInstaller or
+  Administrators, and none may be writable by anyone else (Linux and macOS: no other write bit,
+  and a group write bit only for the user's private group or the administrators' group, `admin` on
+  macOS as on `/Applications`, since administrators are trusted anyway; Windows: no allow entry for write, modify, full control, delete or change of
+  permissions for any other principal, inherited entries included). A link or junction on the way
+  is refused. If a check fails, setup refuses and names the folder: "Others can change
+  `C:\Hatchlock`; move Hatchlock to `%LOCALAPPDATA%\Programs\Hatchlock` and set up again". The
+  host manifests and their folders are checked the same way after writing.
+* **The app repeats the check at every start** for the registered relay; if the installation has
+  become changeable by others, it removes its host registrations and says why. The relay runs the
+  same check on itself at start and exits, writing nothing, if it fails (this helps against a
+  folder that became writable later; a relay that was already replaced does not check anything,
+  which is why setup and the app check first).
+* **Recommended locations:** on Windows `%LOCALAPPDATA%\Programs\Hatchlock` (private to the user) or
+  `C:\Program Files\Hatchlock` (administrators only), for the `.zip` in its documentation and for
+  the `.msi` as its install folder (the phase 0 work checks the current installer against the rule); the `.deb` installs under `/opt` or `/usr` (root only); the `.tar.gz`
+  documentation names `~/.local/opt/hatchlock`; macOS uses `/Applications` (above).
+
 **Unsigned app.** Hatchlock is not code-signed (README). Browsers do not verify the native host
 binary; they start whatever the manifest's path names [19][20]. The integrity of the relay
 therefore rests on the file permissions of the installation and of the manifest, exactly as the
 integrity of the app itself does. Signing would not change this for the browser; it matters for
 Gatekeeper and SmartScreen when the browser starts the relay. Whether macOS blocks a quarantined
 relay started by a browser, after the user allowed the app once, must be tested before the MVP
-(open question, 13). 1Password, which is signed, additionally verifies the browser's code
+(open question, 14). 1Password, which is signed, additionally verifies the browser's code
 signature from the host and still documents that it cannot detect a browser controlled by malware
 [7][8]; the DEF CON 2024 bypass of its parent-process check shows the limit of that measure [8].
 Hatchlock does not attempt it (same-user malware is out of scope, DESIGN 1).
@@ -605,19 +758,20 @@ to native apps (the AutoSpill findings [17] show that mobile autofill has its ow
 
 * bridge socket, relay (`hatchlock-bridge`), bridge API (5.1) with sessions (4.2, 4.3), pairing
   (4.1) and its settings screen, *Browser activity* (5.2);
-* URL parser, IDNA and Public Suffix List matcher in `vault/` with test vectors (6), including
-  the `ext.match` editor (6.5);
-* host registration (10.2) and `hatch browser setup/remove`;
+* URL parser, UTS 46 IDNA and Public Suffix List matcher with the host index in `vault/`, with
+  test vectors and the allocation budget test (6), including the `ext.match` editor (6.5);
+* host registration with the installation checks (10.2) and `hatch browser setup/remove`;
+* the detached start of the app from the relay, tested per browser and system (3.3);
 * DESIGN.md gets a section on the bridge, API.md the bridge protocol, this concept its review.
 
 **Phase 1, MVP extension:** Chrome (and Edge from the same build) and Firefox, desktop; toolbar
-popup and keyboard command; fill username and password into the top frame (same-origin frames
-included); copy TOTP through the app; fill a code into a one-time-code field; status, *Start
+popup and keyboard command (opening the popup); fill username and password into the top
+document; copy TOTP through the app; fill a code into a one-time-code field; status, *Start
 Hatchlock*, *Open Hatchlock*; pairing and disconnect. Permissions `nativeMessaging`, `activeTab`,
-`scripting`.
+`scripting`, `storage`.
 
 **Phase 2:** inline menu under the rules of 7.4; generate and fill; save a login (9);
-cross-origin iframe filling with the frame's origin (6.6); shared-credential groups (6.5);
+same-origin and cross-origin iframe filling with the frame's origin (6.6); shared-credential groups (6.5);
 cards and identities into payment and address forms (with their own field checks and a re-prompt
 default for cards).
 
@@ -633,44 +787,75 @@ remains after it.
 
 | # | Attacker | Attack | Sev. | Mitigation (section) | Residual |
 |---|---|---|---|---|---|
-| 1 | malicious web page | hidden or invisible login form in the page or an iframe, filled on page load: harvest every visited site's password ("sweep attack") [10][11] | critical | no fill without a click in the extension's UI; top frame only; field visibility checks (5.2, 6.6, 7.2, 7.3) | none for automatic harvesting |
+| 1 | malicious web page | hidden or invisible login form in the page or an iframe, filled on page load: harvest every visited site's password ("sweep attack") [10][11] | critical | no fill without a click in the extension's UI; top document only; field visibility checks (5.2, 6.6, 7.2, 7.3) | none for automatic harvesting |
 | 2 | malicious web page | clickjacking of injected UI (opacity 0, overlays, top-layer popover) [12] | high | MVP has no in-page UI; later inline UI never fills and runs the checks (7.4) | the user can be tricked into opening the popup; it still fills only matching candidates into visible fields |
 | 3 | malicious web page | calls the app directly (`fetch` to loopback, WebSocket) | high | no TCP listener for the extension; bridge on an owner-only Unix socket; the HTTP API keeps its token, `Host`/`Origin` and no-CORS rules (3.1, 3.2) | none new |
-| 4 | malicious web page | talks to the extension: `postMessage`, fake events, DOM content that the extension trusts | high | no permanent content script, no `externally_connectable`, no message listener; URL from the browser's sender data, not from the page (5.1, 7.1) | a page can make filling fail (availability) |
-| 5 | malicious web page on an `http:` origin, or a network attacker injecting into one | downgrade: get credentials saved for `https:` | high | `http:` pages match only explicit `http:` URLs, `exact` only, and are marked (6.3) | users who store `http:` URLs get the risk they chose |
+| 4 | malicious web page | talks to the extension: `postMessage`, fake events, DOM clobbering, synchronous event handlers during the fill | high | no permanent content script, no `externally_connectable`, no message listener; URL from the tabs API and `self.origin`; prototype methods only; all checks before any write, events after all writes (5.1, 7.1, 7.2) | a page can make filling fail (availability) |
+| 5 | malicious web page on an `http:` origin, or a network attacker injecting into one | downgrade: get credentials saved for `https:` | high | `http:` pages match only stored `http:` URLs, `exact` only, and are marked; the upgrade direction (`http:` stored, `https:` page) is allowed (6.3) | users who store `http:` URLs get the risk they chose |
 | 6 | phishing lookalike domain (`paypa1.com`, IDN homograph) | user expects a fill | high | exact registrable-domain match on A-labels, no fuzzy matching, punycode shown (6.1, 6.4) | the user copies the password from the app by hand; no tool stops that |
-| 7 | hostile or compromised subdomain of a trusted site, or a user-content host | gets the parent site's login offered | medium | PSL with the PRIVATE section (`github.io` users separated), `exact` ranked first and labelled, per-URL `match: host` (6.2, 6.3, 6.5); a click is still needed | on sites without separate PSL entries a subdomain is part of the site, as in every browser |
-| 8 | embedding page | cross-origin or sandboxed iframe receives the top site's login [14][15] | high | no fill in cross-origin frames (MVP); later only with the frame's own origin and named in the popup; opaque origins never (6.6) | none in MVP |
-| 9 | malicious other extension | reads the filled field or the page, or the Hatchlock web UI tab, with its own host permissions | high | not preventable by Hatchlock: an extension with access to all sites can read every page, including what any manager fills, and the web UI itself; the docs say so and recommend few extensions (and `hatch` for the most sensitive use) | **high, accepted** (as for every extension-based manager) |
-| 10 | malicious other extension | talks to the native host | high | `allowed_origins`/`allowed_extensions` [19][20]; the relay passes the browser-provided caller origin and the app binds sessions to the paired origin (4.2) | none |
-| 11 | compromised Hatchlock extension (hijacked store account, malicious update, supply chain) | asks for passwords of arbitrary URLs | high | no list or search; one secret per request after a match for a URL; rate limits with confirmation in the app; *Browser activity*; revocation (5.1, 5.2); reproducible builds, 2FA on store accounts (10.1) | it can drain about 20 passwords per 10 minutes before the app asks; **medium**, accepted |
-| 12 | local malware running as the user | reads `K_p`, the instance folder, the app's or browser's memory; replaces the relay or a host manifest | – | out of scope (DESIGN 1); E2E protection keeps the relay free of secrets (4.3) | everything while unlocked, as today |
-| 13 | another local user | connects to the bridge, reads the instance or pairing data, registers a host in the victim's profile | high | owner-only instance folder and socket (DESIGN 9.4, 3.2); pairing keys only in the vault (4.1); per-user manifests in the victim's home are not writable by others | an administrator can do anything (trusted) |
-| 14 | stolen copy of the browser profile (backup, sync of the profile folder) | uses `K_p` | medium | `K_p` alone needs the user's bridge socket, i.e. code on the machine as the user (12); revocation in the app; no `storage.sync` (4.1) | none beyond 12 |
-| 15 | rogue native host (another program registered under our name, or a planted manifest) | phishes the extension: fakes candidates, collects nothing useful | medium | registering in the user's profile needs the user's rights (12); the `hello` MAC fails without `K_p`, the extension shows "This is not your Hatchlock" (4.2) | a rogue host before pairing can show a fake pairing; the code is entered in the real app's UI only if the real app runs |
-| 16 | MITM of loopback | read or alter bridge traffic | – | no loopback network traffic for the bridge (3.2); the web UI's own loopback risks are unchanged (UR 6) | none new |
-| 17 | someone at an unlocked, unattended computer | fills logins one by one | medium | the same as the open web UI today; re-prompt entries need the master in the app (5.4); lookups do not keep the vault unlocked (5.5) | as today |
-| 18 | pairing confusion | a second extension or profile is approved in place of the one the user sees | high | the code goes from app to user to the popup; one pending pairing; three attempts; 2 minutes (4.1) | none |
-| 19 | replay or reordering of bridge messages | repeat a `secret` request seen earlier | medium | per-session keys from fresh nonces, sequence numbers, GCM; sessions end on lock and port close (4.2, 4.3) | none |
-| 20 | race between candidate lookup and fill (navigation, frame swap) | value written into another document | high | fill addressed by `documentId`, origin checked again in the document before writing (7.2) | none |
-| 21 | denial of service | flood `status`, `open`, `pair.begin`; spam starts of the app | low | rate limits (3.3, 3.4, 4.1); the app's memory budget and clean stop (DESIGN 10) | availability only |
-| 22 | supply chain of the PSL snapshot | a wrong list merges two sites | medium | the list comes from publicsuffix.org with the release, its diff is reviewed in the release PR | a stale list until the next release |
+| 7 | hostile or taken-over subdomain of a trusted site (dangling DNS record), or a multi-tenant host | gets the parent site's login with one click | medium | PSL with the PRIVATE section; a `site` match needs a second click on a confirmation naming both hosts; per-URL `match: host` (6.2, 6.3, 6.5) | a user who confirms the named foreign host; **accepted**: the confirmation states it, and exact-host-only would break the common login on `www.` or `accounts.` hosts |
+| 8 | embedding page | cross-origin or sandboxed iframe receives the top site's login [14][15] | high | no fill in any iframe (MVP); later only with the frame's own origin and named in the popup; opaque origins never, checked with `self.origin` (6.6, 7.2) | none in MVP |
+| 9 | malicious other extension | reads the filled field or the page, or the Hatchlock web UI tab, with its own host permissions | high | not preventable by Hatchlock: an extension with access to all sites can read every page, including what any manager fills, and the web UI itself; the docs say so and recommend few extensions (and `hatch` for the most sensitive use) | **high, accepted** (as for every extension-based manager; outside what an application can control) |
+| 10 | malicious other extension | talks to the native host | high | `allowed_origins`/`allowed_extensions` [19][20]; the relay passes the canonical caller `O` and the app binds pairing and sessions to it (3.2, 4.2) | spoofing our extension id needs an action as the user (an unpacked extension copying the store `key`, a Firefox temporary add-on with our add-on id, developer mode) and then still a pairing confirmed in the app: out of scope (12) |
+| 11 | compromised Hatchlock extension (hijacked store account, malicious update, supply chain) | asks for passwords of arbitrary URLs; probes which sites have entries; keeps the vault unlocked | high | no list or search; per unlock at most 20 secrets and 200 lookups, then a click in the app for each further secret; lookups never count as activity, secrets only within the budget; `matchedHost` only; every release shown live in the app; revocation (5.1, 5.2, 5.5); reproducible builds, 2FA on store accounts (10.1) | up to 20 passwords and the titles and usernames of up to 200 probed sites per unlock, visible in the app as they happen; **medium, accepted**: the same as one ordinary session of use, and the extension cannot extend it |
+| 12 | local malware running as the user | reads `K_p` (pairing file, browser profile), the instance folder, the app's or browser's memory; replaces the relay or a host manifest | – | out of scope (DESIGN 1); E2E protection keeps the relay free of secrets (4.3) | everything while unlocked, as today |
+| 13 | another local user | connects to the bridge, reads the instance or pairing data, registers a host in the victim's profile | high | owner-only instance and pairings folders and socket (DESIGN 9.4, 3.2, 4.1); peer-user check where available; per-user manifests in the victim's home are not writable by others | an administrator can do anything (trusted) |
+| 14 | another local user | replaces the relay, its runtime, the jar or a folder above them (a `.zip` unpacked to `C:\`, a `.tar.gz` in a group-writable folder), so the browser runs the attacker's code as the victim | high | setup refuses an installation that anyone but the user or administrators can change, the app re-checks at every start and removes the registration, the relay checks itself; recommended private locations (10.2) | none while the checks pass |
+| 15 | stolen copy of the home folder or browser profile (backup, profile sync) | uses `K_p` from the profile's IndexedDB or the pairing file | medium | `K_p` works only through the user's bridge socket, i.e. with code running as the user on that machine (12); revocation in the app; no `storage.sync` (4.1) | none beyond 12 |
+| 16 | rogue native host (another program registered under our name, or a planted manifest) | phishes the extension, or sends `UNPAIRED` to cut it off | medium | registering in the user's profile needs the user's rights (12); the `hello` MAC fails without `K_p` and the extension shows "This is not your Hatchlock"; `UNPAIRED` never deletes the key (4.1, 4.2) | a rogue host before pairing can show a fake pairing; the code is shown only by the real app |
+| 17 | MITM of loopback | read or alter bridge traffic | – | no loopback network traffic for the bridge (3.2); the web UI's own loopback risks are unchanged (UR 6) | none new |
+| 18 | someone at an unlocked, unattended computer | fills logins one by one | medium | as with the open web UI today; re-prompt entries need the master in the app, per entry (5.4); lookups do not keep the vault unlocked (5.5); **accepted**, the same exposure as the open web UI | as today |
+| 19 | re-prompt bypass | the browser gets every re-prompt entry because the user re-entered the master for something else (an export) | medium | the bridge ignores the app's re-prompt window; a per-entry, per-pairing, single-use grant after a re-entry in the app (5.4) | none |
+| 20 | pairing confusion | a second extension or profile is approved in place of the one the user sees | high | the code goes from app to user to the popup; the pending pairing is bound to the socket connection that began it; one pending pairing; three attempts; 2 minutes; the label is cleaned (4.1) | none |
+| 21 | replay or reordering of bridge messages | repeat a `secret` request seen earlier | medium | per-session keys from fresh nonces, bound to the instance and caller; sequence numbers; GCM; sessions end on lock and port close (4.2, 4.3) | none |
+| 22 | race between candidate lookup and fill (navigation, frame swap) | value written into another document | high | probe and fill addressed by `documentId` (Firefox: frame id), `self.origin` checked again before writing (7.2) | none |
+| 23 | IDNA mismatch | an entry for `faß.de` offered on `fass.de` because the app and the browser convert differently | medium | UTS 46 non-transitional as the URL Standard, with ICU4J, any error matches nothing; strict fallback without ICU4J; test vectors (6.2) | none |
+| 24 | bridge flood or a looping extension | pushes the app's never-freed heap to the clean stop | medium | host index built at unlock, allocation budget per request with a test, per-unlock limits, 4 connections, 64 KiB messages, the heap check before each request (3.2, 5.2, 6.1) | the clean stop of DESIGN 10 (availability only) |
+| 25 | denial of service | flood `status`, `open`, `pair.begin`; spam starts of the app | low | rate limits (3.3, 3.4, 4.1); the app's memory budget and clean stop (DESIGN 10) | availability only |
+| 26 | the started app dies with the relay, or holds the browser's pipe | availability | low | detached start with null stdio and a clean environment (3.3) | none |
+| 27 | supply chain of the PSL snapshot | a wrong list merges two sites | medium | the list comes from publicsuffix.org with the release, its diff is reviewed in the release PR; **accepted**: the stale-list window is one release | a stale list until the next release |
 
-The four critical and high findings that would be open in a naive design, and how this one closes
-them:
+The critical and high findings that a naive design would leave open, and how this one closes them:
 
-* **#1 Autofill harvesting:** no fill without a user gesture in the extension's own UI, top frame
-  only, and fields must be visible and on top.
+* **#1 Autofill harvesting:** no fill without a user gesture in the extension's own UI, top
+  document only, and fields must be visible and on top.
 * **#2 Clickjacking:** no in-page UI in the MVP; the later inline UI never fills by itself.
 * **#3 A loopback API reachable by pages and other users:** native messaging plus an owner-only
   Unix socket; the bridge has its own credential and API, separate from the web UI's token.
-* **#5/#6/#8 Wrong origin:** strict matching on registrable domains computed with the Public Suffix
-  List, no `https:` credentials on `http:` pages, no cross-origin or sandboxed frames.
+* **#5, #6, #8 Wrong origin:** strict matching on registrable domains computed with the Public
+  Suffix List, no `https:` credentials on `http:` pages, no iframes and no opaque origins.
+* **#11 Compromised extension:** a hard per-unlock budget with a click in the app for every further
+  secret, lookups that never keep the vault open, live display; remaining exposure medium.
+* **#14 Replaceable relay:** the installation must be private before the browser may run it.
 
-Two high risks are accepted and documented rather than solved: another extension with access to
-all sites (#9) and a compromised Hatchlock extension, bounded by the rate limit (#11).
+One high risk is accepted and documented rather than solved, because no application can solve it:
+another extension with access to all sites (#9).
 
-## 13. Open questions for the maintainer
+## 13. Review
+
+An independent security review of this concept found the following; each is handled as stated.
+
+| Finding | Sev. | Handling (section) |
+|---|---|---|
+| R1. The rolling limit (20 per 10 minutes) and fills counting as activity let a compromised extension drain thousands of secrets per unlock; 60 lookups per minute enumerate sites and leak `matchedUrl` | high | per-unlock budget of 20 secrets, each further one confirmed in the app; lookups 10 per minute and 200 per unlock; lookups never count as activity, secrets only within the budget; `matchedHost` instead of the URL; live display (5.1, 5.2, 5.5); #11 re-rated medium and accepted |
+| R2. Other local users can replace the relay (`.zip` under `C:\`, `.tar.gz` in group-writable folders) | high | setup checks relay, runtime, jar and every folder above them and refuses; the app re-checks at start, the relay checks itself; private install locations (10.2); #14 |
+| R3. One re-entry (even for an export) opens all re-prompt entries to the bridge for 2 minutes | medium | the bridge ignores that window; per-entry, per-pairing, single-use grant after a re-entry in the app (5.4); #19 |
+| R4. `java.net.IDN` is IDNA2003 and differs from browsers (`faß.de`) | medium | UTS 46 non-transitional with the URL Standard's flags through ICU4J; errors match nothing; strict fallback; test vectors (6.2); #23 |
+| R5. The socket path exceeds `sun_path` for user names over 8 characters; stale sockets; no peer check | medium | 19-byte socket name (macOS names up to 28 bytes), a private temporary folder otherwise; stale sockets deleted only under `<id>.lock`; peer-user check where the JDK offers it; Windows DACL test (3.2) |
+| R6. Pairings per vault break on a vault switch; `hello` lacks the instance; `pair.confirm` routing open | medium | pairings belong to the installation (local, owner-only folder); `I` in `hello`, transcript and key derivation; the pending pairing is bound to its socket connection; `UNPAIRED` never deletes the extension's key (4.1, 4.2, 3.3) |
+| R7. `lastUsed` written into the vault on every fill | medium | nothing of a pairing is in the vault; `lastUsed` in the local file, at most daily (4.1) |
+| R8. JSON plaintext turns passwords into `String`s; JCE copies keys; per-request allocation on the Epsilon heap | medium | secret answers as secret frames in owned `byte[]`; wipeable `Hmac` and Bouncy Castle GCM with `KeyParameter`; host index at unlock; allocation budget test; limits (4.3, 6.1); #24 |
+| R9. `location.origin` ignores CSP `sandbox`; `tabs.Tab` has no `documentId` | medium | `self.origin` checked in probe and fill; `documentId` from the probe's injection result, frame id on Firefox (7.2) |
+| R10. "Start Hatchlock" from the relay dies with the browser's Job object or holds its pipes | medium | detached start per system, null stdio, clean environment, home as working directory; tests per browser and system (3.3); #26 |
+| R11. Imported `http:` URLs never match on `https:` pages; `host:port` without a scheme parses as a scheme | medium | upgrade allowed (stored `http:` on an `https:` page), never the downgrade; "no scheme" detected by the absence of `://` before parsing (6.2, 6.3) |
+| R12. `site` matches fill a multi-tenant or taken-over subdomain with one click | medium | `site` candidates need a second click on a confirmation naming both hosts (6.3); #7 accepted with that confirmation |
+| R13. Inconsistencies: relay "never sees secrets" but carries `K_p` and reads the session token; `sender.url` without messages; `storage` missing in the permissions; `K_s`/`K_enc`; 6.3 rows in conflict; origin form per browser | low | relay text states the one-time `K_p` pass; separate `<id>.bridge` file; URL from tabs API and probe; `storage` listed; `K_h` and `K_enc` only; 6.3 as ordered rules; canonical caller `O` (3.2, 3.5, 4.1, 4.2, 5.1, 6.3, 7.1) |
+| R14. A stolen home folder does contain usable pairing keys (IndexedDB stores CryptoKey bytes) | low | corrected: non-extractable protects only against the extension's own code; a copy is usable only with code running as the user (4.1); #15 |
+| R15. #10 residual "none" overstated: the extension id can be spoofed by the user's own actions | low | residual states it, out of scope as same-user action (#10) |
+| R16. DOM clobbering and synchronous `input`/`change` handlers; a command that fills directly | low | prototype methods only; all checks before any write, events after all writes; the command only opens the popup (7.2) |
+| R17. Browser-supplied pairing label unchecked; how the code reaches the web UI, and with no tab open | low | label cleaned and limited; `pairing` in `GET /api/state`, polled while pending; the app opens its UI if no tab asks (4.1) |
+
+## 14. Open questions for the maintainer
 
 1. **Repository name** of the extension (for example `hatchlock-browser`), and whether it lives in
    its own repository (proposed) or in this one.
@@ -679,16 +864,16 @@ all sites (#9) and a compromised Hatchlock extension, bounded by the rate limit 
    registration paths need care.
 3. **Store accounts and fees:** who owns the Chrome Web Store, Edge Partner Center and AMO
    accounts (registration fee for Chrome, none for Edge and AMO).
-4. **Pairings per vault** (proposed, 4.1) or per installation (one pairing for all vaults, stored
-   in the local state folder)?
+4. **Pairings per installation** (decided in this revision, 4.1, after the review): confirm, or
+   prefer pairings in the vault despite the costs listed there?
 5. **Relay in Java** (proposed for the MVP, one code base) or a small native binary (faster start,
    second toolchain)?
-6. **Default matching:** registrable domain with `exact` first (proposed, the common default) or
-   exact host by default with an opt-in for the site?
-7. **Auto-lock while browsing:** a fill counts as activity, lookups do not (proposed, 5.5). Should
-   the extension have its own, shorter idle limit?
-8. **Rate limits:** 20 secrets per 10 minutes before the app asks (5.2): too strict for a morning of
-   logins, too loose for a compromised extension?
+6. **Default matching:** registrable domain with a second click for non-exact hosts (proposed, 6.3)
+   or exact host only by default with an opt-in per URL?
+7. **Auto-lock while browsing:** secrets count as activity only within the per-unlock budget (5.5).
+   Should the extension have its own, shorter idle limit?
+8. **Budgets:** 20 secrets and 200 lookups per unlock before the app asks (5.2): right for daily
+   use?
 9. **Safari:** wait for the native macOS app and an Apple Developer Program membership, or not at
    all?
 10. **macOS unsigned relay:** test whether Gatekeeper blocks a relay that a browser starts from an
@@ -697,8 +882,10 @@ all sites (#9) and a compromised Hatchlock extension, bounded by the rate limit 
 11. **Flatpak/Snap browsers** on Linux: support later through the WebExtensions portal, or document
     as unsupported?
 12. **Cards and identities** in phase 2: with a re-prompt by default for cards?
+13. **ICU4J** as a dependency for UTS 46 (6.2), or the strict fallback (stored non-ASCII hosts match
+    nothing) for the MVP?
 
-## 14. Sources
+## 15. Sources
 
 Password managers: connection and pairing
 
@@ -751,3 +938,5 @@ Distribution
 35. Apple, packaging a web extension for Safari and messaging with the app: https://developer.apple.com/documentation/safariservices/packaging-a-web-extension-for-safari , https://developer.apple.com/documentation/safariservices/messaging-between-the-app-and-javascript-in-a-safari-web-extension
 36. Apple, distributing a Safari web extension: https://developer.apple.com/documentation/safariservices/distributing-your-safari-web-extension
 37. Apple, running a Safari web extension (unsigned extensions): https://developer.apple.com/documentation/safariservices/running-your-safari-web-extension
+38. Unicode Technical Standard #46, IDNA compatibility processing: https://www.unicode.org/reports/tr46/
+39. web-platform-tests, IDNA ToASCII cases of the URL tests: https://github.com/web-platform-tests/wpt/blob/master/url/resources/toascii.json
