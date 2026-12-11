@@ -86,7 +86,7 @@ class BridgeProtocolTest {
     @Test
     void aPageWithoutCandidatesThatImitatesASavedSiteNamesThatSiteOnly() {
         TestExtension extension = fixture.paired(CHROME);
-        String[][] pages = {{"g1thub.com", "weak"}, {"github.co", "weak"}, {"github.com.evil.example", "strong"},
+        String[][] pages = {{"g1thub.com", "strong"}, {"githb.com", "weak"}, {"github.co", "weak"}, {"github.com.evil.example", "strong"},
                 {"github-login.example", "weak"}, {"login.github.evil.com", "strong"}, {"xn--gthub-n2e.com", "strong"},
                 {"a-.xn--gthub-n2e.com", "strong"}};
         for (String[] page : pages) {

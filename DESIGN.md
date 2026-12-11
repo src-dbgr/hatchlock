@@ -1706,28 +1706,33 @@ for the logins of a page's origin through the bridge of 9.18, which uses this ma
   saved never gets one. "Labels" are those in front of the page's public suffix; the last is the registrable
   label. Each rule looks only at fixed places: (1) **strong** homograph: the registrable domain has the
   skeleton of a saved one (`paypa1.com`, `github.com` with a Cyrillic i); (2) **strong** embedded domain: the
-  first label and the following ones (up to 4 labels, the last whole or up to its first hyphen) are a saved
-  domain (`github.com.evil.example`, `github.com-login.example`); (3) **strong** brand label: the first or
+  first or the second label and the following ones (up to 4 labels, the last whole or up to its first hyphen)
+  are a saved domain (`github.com.evil.example`, `apple.github.com.evil.example`, `github.com-login.example`); (3) **strong** brand label: the first or
   second label, if not the registrable one, is a saved label of at least 5 characters
   (`paypal.secure-login.com`, `login.github.evil.com`); (4) **weak** other suffix: the registrable label is a
   saved label of at least 4 characters (`github.co`, `amazon.de` for `amazon.com`); (5) **weak** hyphen part:
   up to 4 hyphen parts from the start or from the end of the registrable label or of the first label are a saved
   label of at least 4 characters (`github-login.example`); (6) **weak** one edit: the registrable label is one
   substitution, insertion, deletion or neighbour transposition from a saved label of at least 6 characters.
-  If the rules together find **more than one** saved domain, the answer has no lookalike; else it is strong
-  if a strong rule found it. **What a probe learns:** a compromised extension learns at most one saved domain
-  per lookup, and only one that stands in these few places of the host it sent: a long host stuffed with
-  brands (`github.com.paypal.com.chase.com.evil.example`, `x-paypal-chase-apple.example`) tests only its
-  first labels and the two ends of its labels, and gets nothing if two of them are saved. That is at most a few
-  candidate domains per lookup, under the same 10 a minute and 200 per unlock as every lookup, and no more than
-  a direct lookup of the domain itself would reveal (with titles and usernames). **Cost:** built with the host
-  index, once per saved registrable domain: its skeleton and its label's skeleton (two `HostTable`s whose
-  value is the domain or "several"), and for rule 6 the 64-bit hashes of the label skeleton and of its
+  Rules 4 to 6 count as **strong** when the page has the saved label only through a confusable: rules 4 and 5
+  when the saved label does not stand in the host as it is (`gmail-paypa1.com`), rule 6 when the edit is a
+  digit for the letter it looks like (0 for o, 1 for l or i, 3 for e, 5 for s: `g1thub.com`). If several saved
+  domains are found, the best one is named: strong before weak, then the rules in this order, then the
+  shortest domain and ASCII order. So a common brand added to a phishing host does not hide the warning:
+  `google.paypa1.com` still names `paypal.com`, `apple.github.com.evil.example` names `github.com`.
+  **What a probe learns:** a compromised extension learns at most one saved domain per lookup, and only one
+  that stands in these few places of the host it sent: a long host stuffed with brands
+  (`github.com.paypal.com.chase.com.evil.example`, `x-paypal-chase-apple.example`) tests only its first two
+  labels and the two ends of its labels. That is at most a few candidate domains per lookup, of which one is
+  named, under the same 10 a minute and 200 per unlock as every lookup, and no more than a direct lookup of
+  the domain itself would reveal (with titles and usernames). **Cost:** built with the host index, once per
+  saved registrable domain: its skeleton and its label's skeleton (two `HostTable`s whose value is the first
+  domain in that order), its ASCII label, and for rule 6 the 64-bit hashes of the label skeleton and of its
   one-character deletions, packed with the domain's index into one sorted `long[]` (symmetric deletion; a hit
   is verified with an exact one-edit check). About 0.8 KiB more per saved domain while building. A check
   computes one skeleton of the page's host and then about 20 table lookups at most, plus (label length + 1)
-  binary searches for rule 6, whose walk through the index stops after 32 entries (a page in so crowded a
-  neighbourhood gets nothing): no scan of the vault. It runs only when a lookup found nothing: 40 to 520
+  binary searches for rule 6, whose walk through the index stops after 32 entries (the rest of so crowded a
+  neighbourhood is not checked): no scan of the vault. It runs only when a lookup found nothing: 40 to 520
   bytes, about 1.9 KiB when ICU converts an A-label, the same for 20 and for 40 000 websites
   (`HostIndexMemoryTest`, same budgets as a lookup). The shaded jar keeps `confusables.cfu` for it
   (`ShadedJarIT`).

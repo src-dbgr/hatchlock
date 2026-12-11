@@ -1265,14 +1265,15 @@ Plaintext of the extension's requests (JSON):
 | `{"type":"unpair"}` | `{"type":"ok"}`; the pairing's file is deleted and the session ends |
 
 **`lookalike`** (an optional field added within `proto=1`; an extension that does not know it ignores it):
-a page that gets no candidate but resembles exactly one saved site gets
+a page that gets no candidate but resembles a saved site gets
 `"lookalike":{"host":"<registrable domain>","kind":"strong" | "weak"}`, e.g.
 `{"type":"candidates","vault":"work","candidates":[],"lookalike":{"host":"github.com","kind":"strong"}}`
 for `github.com.evil.example`. `host` is ASCII (A-labels), without a trailing dot. Never with candidates,
 never a title, username or anything else of an entry, never more than one domain: if the page resembles
-several saved sites, there is no field. Never for a page whose registrable domain is saved (on any scheme or
+several saved sites, the best is named (strong before weak, then the rule order of DESIGN.md 9.17). Never for a page whose registrable domain is saved (on any scheme or
 port), for IP addresses, `localhost` or public suffixes. `strong` (a homograph, the saved domain at the start
-of the host, or its label as the host's first or second label) is a phishing warning; `weak` (the same label
+of the host, its label as the host's first or second label, or its label only through a confusable such as a
+digit for a letter) is a phishing warning; `weak` (the same label
 under another suffix, a hyphen part, one edit) may be a sister site of the saved one. The rules and the places
 of the host they look at are in DESIGN.md 9.17. The extension shows `strong` as a warning and `weak` as a
 notice, both naming the hosts, and offers nothing to fill; it ignores a value that is not an object of exactly

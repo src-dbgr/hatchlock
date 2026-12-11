@@ -92,8 +92,8 @@ class LookalikesTest {
         login("https://github.com");
         login("https://ebay.com");
         login("https://amazon.de");
-        assertWeak("github.com", "github.co", "github.de", "www.github.co.uk", "login.github.net", "g\u0456thub.co",
-                "x-.github.co");
+        assertWeak("github.com", "github.co", "github.de", "www.github.co.uk", "login.github.net", "x-.github.co");
+        assertStrong("github.com", "g\u0456thub.co"); // the label only through a confusable
         assertWeak("ebay.com", "ebay.de", "signin.ebay.co.uk");
         assertWeak("amazon.de", "amazon.com");
     }
@@ -133,13 +133,22 @@ class LookalikesTest {
         login("https://github.com");
         assertWeak("github.com",
                 "githuc.com",   // substitution
-                "g1thub.com",   // substitution (the skeleton of 1 is l)
                 "githb.com",    // deletion
                 "githubb.com",  // insertion
                 "gihtub.com",   // transposition
                 "githb.net",    // and another suffix
                 "www.gthub.com");
         assertNone("gitlab.com", "githubbb.com", "gthb.com", "hgitub.com", "githubstatus.com");
+        // a digit for the letter it looks like is strong
+        assertStrong("github.com", "g1thub.com");
+        login("https://dropbox.com");
+        login("https://website.com");
+        assertStrong("dropbox.com", "dr0pbox.com");
+        assertStrong("website.com", "w3bsite.com", "web5ite.com");
+        assertWeak("dropbox.com", "dr9pbox.com", "drpbox.com");
+        assertTrue(Lookalikes.digitForLetter("g1thub.com", 0, "github"));
+        assertFalse(Lookalikes.digitForLetter("g1thuc.com", 0, "github"));
+        assertFalse(Lookalikes.digitForLetter("gxthub.com", 0, "github"));
     }
 
     @Test
@@ -196,15 +205,27 @@ class LookalikesTest {
     }
 
     @Test
-    void moreThanOneSavedSiteFoundMeansNothing() {
+    void theBestFindWinsStrongBeforeWeakThenTheRuleThenTheShortestAndFirstDomain() {
         login("https://github.com");
         login("https://githuc.com");
         login("https://github.de");
         login("https://paypal.com");
-        assertNone("github.co",          // two domains with the label
-                "githuc.co",             // the label of one, one edit from the other
-                "paypal.github.evil.com", // two brands
-                "paypal-github.example"); // two hyphen parts
+        assertWeak("github.de", "github.co");             // two domains with the label: the shorter
+        assertWeak("githuc.com", "githuc.co");            // the other suffix before one edit
+        assertStrong("github.de", "paypal.github.evil.com"); // two brands: the shorter domain
+        assertWeak("github.de", "paypal-github.example"); // two hyphen parts: the shorter domain
+    }
+
+    @Test
+    void aCommonBrandAddedToTheHostCannotHideTheWarning() {
+        for (String site : List.of("google.com", "gmail.com", "paypal.com", "github.com", "apple.com")) {
+            login("https://" + site);
+        }
+        String pypal = Origin.of("https", "p\u0430ypal.com", -1).orElseThrow().host(); // Cyrillic a
+        assertStrong("paypal.com", "google.paypa1.com", "google." + pypal, "google.xn--pypal-4ve.com",
+                "gmail-paypa1.com");
+        assertStrong("github.com", "google-login.xn--gthub-n4a.com", "apple.github.com.evil.example");
+        assertWeak("google.com", "paypal-google.example"); // two plain hyphen parts: the first in ASCII order
     }
 
     @Test
@@ -224,7 +245,7 @@ class LookalikesTest {
     }
 
     @Test
-    void aCrowdedEditNeighbourhoodGetsNothing() {
+    void aCrowdedEditNeighbourhoodIsWalkedOnlyInPart() {
         for (char c = 'a'; c <= 'z'; c++) {
             if (c != 'q') {
                 login("https://brand" + c + ".example");
@@ -233,7 +254,8 @@ class LookalikesTest {
         for (char c = '0'; c <= '9'; c++) {
             login("https://brand" + c + ".example");
         }
-        assertNone("brandq.example"); // 35 saved labels one edit away: more than MAX_EDIT_CHECKS entries
+        // 35 saved labels one edit away: only the first MAX_EDIT_CHECKS entries of the index are checked
+        assertWeak("brand0.example", "brandq.example");
     }
 
     @Test

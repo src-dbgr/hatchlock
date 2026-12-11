@@ -30,9 +30,10 @@ import java.util.TreeSet;
  * public suffix; the registrable label is the last of them):
  * <ol>
  *   <li><b>homograph</b> (strong): the page's registrable domain has the skeleton of a saved one;</li>
- *   <li><b>embedded domain</b> (strong): the first label and the following ones, up to {@value #MAX_LABELS}
- *       labels, the last of them whole or up to its first hyphen, are a saved registrable domain
- *       ({@code github.com.evil.example}, {@code github.com-login.example});</li>
+ *   <li><b>embedded domain</b> (strong): the first or the second label and the following ones, up to
+ *       {@value #MAX_LABELS} labels, the last of them whole or up to its first hyphen, are a saved registrable
+ *       domain ({@code github.com.evil.example}, {@code apple.github.com.evil.example},
+ *       {@code github.com-login.example});</li>
  *   <li><b>brand label</b> (strong): the first or the second label, if it is not the registrable label, is a saved
  *       registrable label of at least {@value #MIN_BRAND} characters ({@code paypal.secure-login.com},
  *       {@code login.github.evil.com});</li>
@@ -43,12 +44,15 @@ import java.util.TreeSet;
  *       ({@code github-login.example}, {@code login-github.example});</li>
  *   <li><b>one edit</b> (weak): the registrable label is one substitution, insertion, deletion or transposition of
  *       two neighbours away from a saved registrable label of at least {@value #MIN_EDIT_LABEL} characters
- *       ({@code githb}, {@code githubb}, {@code gihtub}); at most {@value #MAX_EDIT_CHECKS} index entries are
- *       checked, and a page that reaches that many gets nothing.</li>
+ *       ({@code githb}, {@code githubb}, {@code gihtub}); the walk through the index stops after
+ *       {@value #MAX_EDIT_CHECKS} entries.</li>
  * </ol>
- * If the rules find more than one distinct saved registrable domain, the page gets nothing: one check names at
- * most one domain and tests only the fixed places above, so a probing extension cannot test many sites with one
- * long host. The resemblance is strong if a strong rule found the domain. IP addresses, {@code localhost}, hosts
+ * Rules 4 to 6 are strong too when the page has the saved label only through a confusable: rules 4 and 5 when the
+ * saved label does not stand in the host as it is ({@code gmail-paypa1.com}), rule 6 when the edit is a digit for
+ * the letter it looks like ({@code g1thub.com}). One check names at most one domain, the best: strong before
+ * weak, then the rules in this order, then the shortest domain and ASCII order. A brand added to a phishing host
+ * cannot hide the warning ({@code google.paypa1.com} still names {@code paypal.com}), and since every rule looks
+ * only at a few fixed places, one long host cannot test many saved sites. IP addresses, {@code localhost}, hosts
  * that are a public suffix and hosts over {@value #MAX_HOST} characters have no lookalike.
  */
 final class Lookalikes {
@@ -75,8 +79,6 @@ final class Lookalikes {
             IDNA.NONTRANSITIONAL_TO_UNICODE | IDNA.CHECK_BIDI | IDNA.CHECK_CONTEXTJ);
     /** Stands for a dot that a skeleton made of another character (U+0660 has the skeleton {@code .}). */
     private static final char NOT_A_DOT = '\uFFFD';
-    /** The value of a table key that more than one saved registrable domain has. */
-    private static final int SEVERAL = -2;
 
     /** The bits of an index into the saved domains in {@link #edits}; more domains are left out of rule 6. */
     private static final int SITE_BITS = 24;
@@ -94,12 +96,14 @@ final class Lookalikes {
     /** The saved registrable domains (ASCII, no trailing dot); the value of every table is an index here. */
     private final String[] sites;
     private final HostTable siteTable;
-    /** skeleton of a registrable domain → its index, or {@link #SEVERAL} */
+    /** skeleton of a registrable domain → the first domain with it (shortest, then ASCII order) */
     private final HostTable skeletonTable;
-    /** skeleton of a registrable label of at least {@link #MIN_LABEL} characters → its domain, or SEVERAL */
+    /** skeleton of a registrable label of at least {@link #MIN_LABEL} characters → the first domain with it */
     private final HostTable labelTable;
     /** the skeleton of each domain's registrable label */
     private final String[] labelSkeletons;
+    /** each domain's registrable label as it is (ASCII) */
+    private final String[] asciiLabels;
     /**
      * Rule 6: for each label skeleton of at least {@link #MIN_EDIT_LABEL} characters and for it with one character
      * deleted, its hash in the upper {@code 64 - SITE_BITS} bits and the domain's index in the lower ones, sorted.
@@ -109,12 +113,13 @@ final class Lookalikes {
     private final int maxLabels;
 
     private Lookalikes(String[] sites, HostTable siteTable, HostTable skeletonTable, HostTable labelTable,
-                       String[] labelSkeletons, long[] edits, int maxLabels) {
+                       String[] labelSkeletons, String[] asciiLabels, long[] edits, int maxLabels) {
         this.sites = sites;
         this.siteTable = siteTable;
         this.skeletonTable = skeletonTable;
         this.labelTable = labelTable;
         this.labelSkeletons = labelSkeletons;
+        this.asciiLabels = asciiLabels;
         this.edits = edits;
         this.maxLabels = maxLabels;
     }
@@ -139,6 +144,7 @@ final class Lookalikes {
         Map<String, Integer> skeletons = new LinkedHashMap<>();
         Map<String, Integer> labels = new LinkedHashMap<>();
         String[] labelSkeletons = new String[sites.length];
+        String[] asciiLabels = new String[sites.length];
         long[] edits = new long[16];
         int editCount = 0;
         int maxLabels = 2;
@@ -147,10 +153,11 @@ final class Lookalikes {
             int dot = skeleton.indexOf('.');
             String label = dot < 0 ? skeleton : skeleton.substring(0, dot);
             labelSkeletons[i] = label;
-            skeletons.merge(skeleton, i, (a, b) -> SEVERAL);
+            asciiLabels[i] = sites[i].substring(0, Math.max(0, sites[i].indexOf('.')));
+            skeletons.putIfAbsent(skeleton, i);
             maxLabels = Math.max(maxLabels, Math.min(MAX_LABELS, count(skeleton, '.') + 1));
             if (label.length() >= MIN_LABEL) {
-                labels.merge(label, i, (a, b) -> SEVERAL);
+                labels.putIfAbsent(label, i);
             }
             if (label.length() >= MIN_EDIT_LABEL && label.length() <= MAX_EDIT_LABEL && i < 1 << SITE_BITS) {
                 if (editCount + label.length() + 1 > edits.length) {
@@ -169,7 +176,7 @@ final class Lookalikes {
             }
         }
         return new Lookalikes(sites, table(Arrays.asList(sites)), table(skeletons), table(labels), labelSkeletons,
-                Arrays.copyOf(edits, count), maxLabels);
+                asciiLabels, Arrays.copyOf(edits, count), maxLabels);
     }
 
     private static HostTable table(List<String> keys) {
@@ -194,23 +201,27 @@ final class Lookalikes {
         return sites.length;
     }
 
-    /** What the rules found: one domain, or several (then the page gets nothing). */
+    /** The ranks of the rules, best first; ranks below {@link #WEAK} are strong. */
+    private static final int HOMOGRAPH = 0;
+    private static final int EMBEDDED = 1;
+    private static final int BRAND = 2;
+    /** rules 4 to 6 when the page has the saved label only through a confusable (a digit for a letter, Unicode) */
+    private static final int CONFUSABLE = 3;
+    private static final int WEAK = 4;
+    private static final int OTHER_SUFFIX = 4;
+    private static final int HYPHEN_PART = 5;
+    private static final int ONE_EDIT = 6;
+
+    /** The best domain the rules found: the lowest rank, then the first domain (shortest, then ASCII order). */
     private static final class Hits {
         int site = -1;
-        boolean strong;
-        boolean several;
+        int rank = Integer.MAX_VALUE;
 
-        /** Adds the value of a table lookup (an index, -1 for none, {@link #SEVERAL}). */
-        void add(int value, boolean strongRule) {
-            if (value == -1) {
-                return;
+        void add(int value, int ruleRank) {
+            if (value >= 0 && (ruleRank < rank || (ruleRank == rank && value < site))) {
+                site = value;
+                rank = ruleRank;
             }
-            if (value == SEVERAL || (site >= 0 && site != value)) {
-                several = true;
-                return;
-            }
-            site = value;
-            strong |= strongRule;
         }
     }
 
@@ -235,7 +246,12 @@ final class Lookalikes {
         if (siteTable.get(host, siteStart, end) >= 0) {
             return null; // a saved site: on another scheme or port it is no lookalike either
         }
-        int suffixLabels = count(host.substring(list.publicSuffixStart(host, end), end), '.') + 1;
+        int suffixLabels = 1;
+        for (int i = list.publicSuffixStart(host, end); i < end; i++) {
+            if (host.charAt(i) == '.') {
+                suffixLabels++;
+            }
+        }
         String s = skeleton(host, end);
         // the same labels in the skeleton: find the page's public suffix and registrable label from the right
         int suffix = s.length();
@@ -249,54 +265,80 @@ final class Lookalikes {
         int labelStart = s.lastIndexOf('.', labelEnd - 1) + 1;
         int firstEnd = labelEnd(s, 0, labelEnd);
         boolean firstIsRegistrable = labelStart == 0;
+        int secondEnd = firstIsRegistrable ? labelEnd : labelEnd(s, firstEnd + 1, labelEnd);
+        boolean secondIsRegistrable = firstIsRegistrable || firstEnd + 1 == labelStart;
 
         Hits hits = new Hits();
         // 1. homograph
-        hits.add(skeletonTable.get(s, labelStart, s.length()), true);
-        // 2. a saved domain made of the first labels, the last of them whole or up to its first hyphen
+        hits.add(skeletonTable.get(s, labelStart, s.length()), HOMOGRAPH);
+        // 2. a saved domain from the first or the second label on
         if (!firstIsRegistrable) {
-            int to = firstEnd;
-            for (int labels = 2; labels <= maxLabels && to < labelEnd; labels++) {
-                int next = labelEnd(s, to + 1, labelEnd);
-                int hyphen = s.indexOf('-', to + 1);
-                if (hyphen > to + 1 && hyphen < next) {
-                    hits.add(skeletonTable.get(s, 0, hyphen), true);
-                }
-                hits.add(skeletonTable.get(s, 0, next), true);
-                to = next;
+            embedded(s, 0, firstEnd, labelEnd, hits);
+            if (!secondIsRegistrable) {
+                embedded(s, firstEnd + 1, secondEnd, labelEnd, hits);
             }
         }
         // 3. the first or the second label, if it is not the registrable label, is a saved brand
         if (!firstIsRegistrable) {
-            brand(s, 0, firstEnd, hits);
-            if (firstEnd + 1 < labelStart) {
-                brand(s, firstEnd + 1, labelEnd(s, firstEnd + 1, labelEnd), hits);
+            if (firstEnd >= MIN_BRAND) {
+                hits.add(labelTable.get(s, 0, firstEnd), BRAND);
+            }
+            if (!secondIsRegistrable && secondEnd - firstEnd - 1 >= MIN_BRAND) {
+                hits.add(labelTable.get(s, firstEnd + 1, secondEnd), BRAND);
             }
         }
         // 4. the registrable label under another public suffix
         if (labelEnd - labelStart >= MIN_LABEL) {
-            hits.add(labelTable.get(s, labelStart, labelEnd), false);
+            labelHit(labelTable.get(s, labelStart, labelEnd), OTHER_SUFFIX, host, end, hits);
         }
         // 5. hyphen parts at either end of the registrable label and of the first label
-        hyphenParts(s, labelStart, labelEnd, hits);
+        hyphenParts(s, labelStart, labelEnd, host, end, hits);
         if (!firstIsRegistrable) {
-            hyphenParts(s, 0, firstEnd, hits);
+            hyphenParts(s, 0, firstEnd, host, end, hits);
         }
         // 6. one edit away
-        if (!hits.several) {
-            oneEdit(s, labelStart, labelEnd, hits);
-        }
-        return hits.several || hits.site < 0 ? null : new Match(sites[hits.site], hits.strong);
+        oneEdit(s, labelStart, labelEnd, host, siteStart, hits);
+        return hits.site < 0 ? null : new Match(sites[hits.site], hits.rank < WEAK);
     }
 
-    private void brand(String s, int from, int to, Hits hits) {
-        if (to - from >= MIN_BRAND) {
-            hits.add(labelTable.get(s, from, to), true);
+    /** Rule 2 from the label {@code s[from, firstEnd)}: up to maxLabels labels, the last whole or to its hyphen. */
+    private void embedded(String s, int from, int firstEnd, int labelEnd, Hits hits) {
+        int to = firstEnd;
+        for (int labels = 2; labels <= maxLabels && to < labelEnd; labels++) {
+            int next = labelEnd(s, to + 1, labelEnd);
+            int hyphen = s.indexOf('-', to + 1);
+            if (hyphen > to + 1 && hyphen < next) {
+                hits.add(skeletonTable.get(s, from, hyphen), EMBEDDED);
+            }
+            hits.add(skeletonTable.get(s, from, next), EMBEDDED);
+            to = next;
         }
+    }
+
+    /**
+     * A hit of rule 4 or 5: weak if the saved label stands in the page's host as it is (a whole label or hyphen
+     * part), else the page has it only through a confusable ({@code g\u0131thub.co}, {@code gmail-paypa1.com}).
+     */
+    private void labelHit(int site, int rank, String host, int end, Hits hits) {
+        if (site >= 0) {
+            hits.add(site, literal(host, end, asciiLabels[site]) ? rank : CONFUSABLE);
+        }
+    }
+
+    /** Whether {@code label} is a whole label or hyphen part of {@code host[0, end)}. */
+    private static boolean literal(String host, int end, String label) {
+        for (int i = host.indexOf(label); i >= 0 && i + label.length() <= end; i = host.indexOf(label, i + 1)) {
+            boolean before = i == 0 || host.charAt(i - 1) == '.' || host.charAt(i - 1) == '-';
+            int after = i + label.length();
+            if (before && (after == end || host.charAt(after) == '.' || host.charAt(after) == '-')) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Rule 5 on the label {@code s[from, to)}: up to MAX_PARTS parts from its start and from its end. */
-    private void hyphenParts(String s, int from, int to, Hits hits) {
+    private void hyphenParts(String s, int from, int to, String host, int end, Hits hits) {
         int cut = from;
         for (int n = 0; n < MAX_PARTS; n++) {
             cut = s.indexOf('-', cut + (n == 0 ? 0 : 1));
@@ -304,7 +346,7 @@ final class Lookalikes {
                 break;
             }
             if (cut - from >= MIN_LABEL) {
-                hits.add(labelTable.get(s, from, cut), false);
+                labelHit(labelTable.get(s, from, cut), HYPHEN_PART, host, end, hits);
             }
         }
         cut = to;
@@ -314,7 +356,7 @@ final class Lookalikes {
                 break;
             }
             if (to - cut - 1 >= MIN_LABEL) {
-                hits.add(labelTable.get(s, cut + 1, to), false);
+                labelHit(labelTable.get(s, cut + 1, to), HYPHEN_PART, host, end, hits);
             }
         }
     }
@@ -335,8 +377,12 @@ final class Lookalikes {
         return count;
     }
 
-    /** Rule 6 on the registrable label {@code s[from, to)}: every saved domain one edit away, at most a few checks. */
-    private void oneEdit(String s, int from, int to, Hits hits) {
+    /**
+     * Rule 6 on the registrable label {@code s[from, to)}: the saved domains one edit away; the walk through the
+     * index stops after {@link #MAX_EDIT_CHECKS} entries. Strong if the edit is a digit for the letter it looks
+     * like in the ASCII label ({@code g1thub} for {@code github}).
+     */
+    private void oneEdit(String s, int from, int to, String host, int siteStart, Hits hits) {
         int length = to - from;
         if (length < MIN_EDIT_LABEL - 1 || length > MAX_EDIT_LABEL) {
             return;
@@ -346,15 +392,42 @@ final class Lookalikes {
             long h = hash(s, from, to, skip) & HASH_MASK;
             for (int i = lowerBound(edits, h); i < edits.length && (edits[i] & HASH_MASK) == h; i++) {
                 if (++checks > MAX_EDIT_CHECKS) {
-                    hits.several = true; // a crowded neighbourhood: no single answer
                     return;
                 }
                 int site = (int) (edits[i] & ~HASH_MASK);
                 if (oneEditApart(s, from, to, labelSkeletons[site])) {
-                    hits.add(site, false);
+                    hits.add(site, digitForLetter(host, siteStart, asciiLabels[site]) ? CONFUSABLE : ONE_EDIT);
                 }
             }
         }
+    }
+
+    /**
+     * Whether the page's ASCII registrable label (from {@code siteStart}) is {@code label} with exactly one letter
+     * replaced by a digit that looks like it: 0 for o, 1 for l or i, 3 for e, 5 for s.
+     */
+    static boolean digitForLetter(String host, int siteStart, String label) {
+        int dot = host.indexOf('.', siteStart);
+        if (dot - siteStart != label.length()) {
+            return false;
+        }
+        int differences = 0;
+        boolean digit = false;
+        for (int i = 0; i < label.length(); i++) {
+            char page = host.charAt(siteStart + i);
+            char saved = label.charAt(i);
+            if (page != saved) {
+                differences++;
+                digit = switch (page) {
+                    case '0' -> saved == 'o';
+                    case '1' -> saved == 'l' || saved == 'i';
+                    case '3' -> saved == 'e';
+                    case '5' -> saved == 's';
+                    default -> false;
+                };
+            }
+        }
+        return differences == 1 && digit;
     }
 
     private static int lowerBound(long[] sorted, long key) {
