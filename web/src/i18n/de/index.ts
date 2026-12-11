@@ -7,7 +7,8 @@ import { entries } from "./entries";
 import { fields } from "./fields";
 import { io } from "./io";
 import { security } from "./security";
+import { server } from "./server";
 import { vault } from "./vault";
 
 /** German (Swiss spelling: "ss", never "ß"). */
-export const de: Translation<typeof en> = { ...common, ...app, ...auth, ...vault, ...entries, ...fields, ...io, ...security };
+export const de: Translation<typeof en> = { ...common, ...app, ...auth, ...vault, ...entries, ...fields, ...io, ...security, ...server };

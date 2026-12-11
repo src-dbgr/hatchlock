@@ -59,21 +59,21 @@ public final class TokenCodec {
     public static Token decode(String text) throws InvalidTokenException {
         String compact = text == null ? "" : text.replaceAll("\\s+", "");
         if (!compact.startsWith(PREFIX)) {
-            throw new InvalidTokenException("Token must start with \"" + PREFIX + "\"");
+            throw new InvalidTokenException("prefix", "Token must start with \"" + PREFIX + "\"");
         }
         byte[] bytes;
         try {
             bytes = Base64.getUrlDecoder().decode(compact.substring(PREFIX.length()));
         } catch (IllegalArgumentException e) {
-            throw new InvalidTokenException("Token contains invalid characters", e);
+            throw new InvalidTokenException("characters", "Token contains invalid characters", e);
         }
         if (bytes.length != BODY_LENGTH + CHECKSUM_LENGTH) {
-            throw new InvalidTokenException("Token has the wrong length - incomplete copy?");
+            throw new InvalidTokenException("length", "Token has the wrong length - incomplete copy?");
         }
         byte[] body = Arrays.copyOf(bytes, BODY_LENGTH);
         byte[] checksum = Arrays.copyOfRange(bytes, BODY_LENGTH, bytes.length);
         if (!MessageDigest.isEqual(checksum, checksum(body))) {
-            throw new InvalidTokenException("Token checksum does not match - typo in the token?");
+            throw new InvalidTokenException("checksum", "Token checksum does not match - typo in the token?");
         }
         return parseBody(body);
     }
@@ -100,7 +100,7 @@ public final class TokenCodec {
         ByteBuffer buffer = ByteBuffer.wrap(body);
         int version = Byte.toUnsignedInt(buffer.get());
         if (version != VERSION) {
-            throw new InvalidTokenException("Unsupported token version " + version);
+            throw new InvalidTokenException("version", "Unsupported token version " + version);
         }
         int memoryKiB = buffer.getInt();
         int iterations = Byte.toUnsignedInt(buffer.get());
@@ -116,7 +116,7 @@ public final class TokenCodec {
             PasswordPolicy policy = new PasswordPolicy(length, bitsToClasses(classBits));
             return new Token(kdf, salt, seed, policy);
         } catch (IllegalArgumentException e) {
-            throw new InvalidTokenException("Token contains unsupported parameters: " + e.getMessage(), e);
+            throw new InvalidTokenException("parameters", "Token contains unsupported parameters: " + e.getMessage(), e);
         }
     }
 

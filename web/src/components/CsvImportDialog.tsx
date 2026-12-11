@@ -13,7 +13,9 @@ import {
   isAgeFile,
   isPasswordProtectedJson,
   jsonImportNote,
+  formatName,
   notImportedLine,
+  warningTexts,
   previewSummary,
   supportedExports,
 } from "../lib/csvImport";
@@ -263,7 +265,7 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
         <div className="form" aria-busy={busy}>
           <div className="csv-summary">
             <p>
-              <span className="badge badge-neutral">{state.preview.format}</span>{" "}
+              <span className="badge badge-neutral">{formatName(state.preview.format)}</span>{" "}
               <span className="mono small csv-file">{state.fileName}</span>
             </p>
             <p className="small" role="status">
@@ -291,7 +293,7 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
                 <AlertIcon /> {t("io.warnings", { count: state.preview.warnings.length })}
               </summary>
               <ul>
-                {state.preview.warnings.map((w, i) => (
+                {warningTexts(state.preview).map((w, i) => (
                   <li key={i}>{w}</li>
                 ))}
               </ul>

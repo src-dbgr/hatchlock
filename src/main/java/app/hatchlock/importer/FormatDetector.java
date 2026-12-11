@@ -183,7 +183,7 @@ final class FormatDetector {
      */
     private static ColumnMapping generic(HeaderColumns h) {
         if (h.indexOf(PASSWORD_SYNONYMS) < 0 || h.indexOf(SITE_SYNONYMS) < 0 && h.indexOf(URL_SYNONYMS) < 0) {
-            throw new IllegalArgumentException("Unrecognised CSV format: the first line must be a header with a "
+            throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.CSV_UNKNOWN_FORMAT, "Unrecognised CSV format: the first line must be a header with a "
                     + "password column and a name, title, site, URL or website column");
         }
         return new ColumnMapping(GENERIC, h.indexOf(SITE_SYNONYMS), h.indexOf(URL_SYNONYMS),

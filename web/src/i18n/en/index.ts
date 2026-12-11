@@ -5,10 +5,11 @@ import { entries } from "./entries";
 import { fields } from "./fields";
 import { io } from "./io";
 import { security } from "./security";
+import { server } from "./server";
 import { vault } from "./vault";
 
 /** The parts of the catalog; their keys must not overlap (checked by a test). */
-export const enParts = { common, app, auth, vault, entries, fields, io, security };
+export const enParts = { common, app, auth, vault, entries, fields, io, security, server };
 
 /** English: the source catalog. */
-export const en = { ...common, ...app, ...auth, ...vault, ...entries, ...fields, ...io, ...security };
+export const en = { ...common, ...app, ...auth, ...vault, ...entries, ...fields, ...io, ...security, ...server };

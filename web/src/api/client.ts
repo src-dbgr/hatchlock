@@ -1,4 +1,5 @@
 import { t } from "../i18n";
+import { noticeText, serverText, type MessageData, type ServerNotice } from "./serverMessages";
 import type {
   Attachment,
   BrowserHostsReport,
@@ -47,13 +48,23 @@ export class ApiError extends Error {
   readonly kind: ErrorKind;
   /** Machine-readable `reason` from the error body, if any (e.g. "WRONG_KEY_FILE"). */
   readonly reason: string | null;
+  /** The values the error names (the other fields of the body, e.g. `{ "group": 3 }`). */
+  readonly data: MessageData;
+  /** The server's English message, as sent. */
+  readonly serverMessage: string;
 
-  constructor(status: number, message: string, reason: string | null = null) {
-    super(message);
+  /**
+   * `message` is the text of the `reason` in the current language (api/serverMessages.ts); the server's
+   * English message only for a reason this version does not know, or none.
+   */
+  constructor(status: number, message: string, reason: string | null = null, data: MessageData = {}) {
+    super(serverText(reason, data) ?? message);
     this.name = "ApiError";
     this.status = status;
     this.kind = kindForStatus(status);
     this.reason = reason;
+    this.data = data;
+    this.serverMessage = message;
   }
 }
 
@@ -157,21 +168,23 @@ function fallbackMessage(status: number): string {
     : t("app.http.other", { status: String(status) });
 }
 
-/** Reads `{"error": "..."}` from an error response; never throws. */
+/** Reads `{"error": "...", "reason": "...", ...data}` from an error response; never throws. */
 async function errorFromResponse(res: Response): Promise<ApiError> {
   let message = "";
   let reason: string | null = null;
+  let data: MessageData = {};
   try {
     const body: unknown = await res.json();
-    if (body !== null && typeof body === "object") {
-      const { error, reason: r } = body as { error?: unknown; reason?: unknown };
+    if (body !== null && typeof body === "object" && !Array.isArray(body)) {
+      const { error, reason: r, ...rest } = body as { error?: unknown; reason?: unknown } & Record<string, unknown>;
       if (typeof error === "string") message = error;
       if (typeof r === "string") reason = r;
+      data = rest;
     }
   } catch {
     // not JSON: use the fallback below
   }
-  return new ApiError(res.status, message.trim() || fallbackMessage(res.status), reason);
+  return new ApiError(res.status, message.trim() || fallbackMessage(res.status), reason, data);
 }
 
 let sessionToken: string | null = null;
@@ -237,8 +250,34 @@ async function exportFile(res: Response): Promise<ExportFile> {
     bytes,
     entries: Number.isFinite(entries) ? entries : 0,
     skipped: skippedValues(res.headers.get("X-Export-Skipped")),
-    warnings: skippedValues(res.headers.get("X-Export-Warnings")),
+    warnings: exportWarnings(res.headers.get("X-Export-Notices"), res.headers.get("X-Export-Warnings")),
   };
+}
+
+/**
+ * The warnings of a complete export in the current language: from X-Export-Notices (with their codes), else
+ * the English texts of X-Export-Warnings.
+ */
+export function exportWarnings(notices: string | null, warnings: string | null): string[] {
+  const parsed = notices ? noticeList(notices) : null;
+  return parsed !== null ? parsed.map(noticeText) : skippedValues(warnings);
+}
+
+function noticeList(header: string): ServerNotice[] | null {
+  try {
+    const parsed: unknown = JSON.parse(decodeURIComponent(header));
+    return Array.isArray(parsed) ? parsed.filter(isNotice) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A warning or "not taken over" line as the server sends it (`reason`, `data`, `message`). */
+export function isNotice(value: unknown): value is ServerNotice {
+  if (value === null || typeof value !== "object") return false;
+  const { reason, message, data } = value as Record<string, unknown>;
+  return typeof reason === "string" && typeof message === "string"
+    && (data === undefined || (data !== null && typeof data === "object" && !Array.isArray(data)));
 }
 
 /** X-Export-Skipped: a percent-encoded JSON array of strings (docs/API.md, "Export"); anything else counts as none. */

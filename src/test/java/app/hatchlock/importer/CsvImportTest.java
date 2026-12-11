@@ -34,13 +34,14 @@ class CsvImportTest {
             assertEquals(app.hatchlock.token.TokenCodec.decode(token), result.logins().get(0).token());
             assertNull(result.logins().get(1).token());
             assertNull(result.logins().get(2).token());
-            assertEquals(List.of("Line 4: the Hatchlock token is not readable; imported as a saved password"), result.warnings());
+            assertEquals(List.of("Line 4: the Hatchlock token is not readable; imported as a saved password"),
+                    messages(result.warnings()));
         }
         // lines of the cell separated by CRLF; a secret custom field next to it is not imported
         try (ImportResult result = parse(CsvExport.HEADER + "\r\n"
                 + "\"\",\"\",\"login\",\"d.org\",\"\",\"pin: 1234\r\nhatchlock-token: " + token + "\r\n\",\"0\",\"\",\"\",\"pw4\",\"\"\r\n")) {
             assertEquals(app.hatchlock.token.TokenCodec.decode(token), result.logins().getFirst().token());
-            assertTrue(result.warnings().stream().noneMatch(w -> w.contains("1234")));
+            assertTrue(result.warnings().stream().noneMatch(w -> w.message().contains("1234")));
         }
         // other formats have no custom fields
         try (ImportResult result = parse("name,url,username,password\nx,,,hatchlock-token: " + token + "\n")) {
@@ -71,7 +72,7 @@ class CsvImportTest {
                     "Line 3: skipped, not a login item",
                     "Line 5: 1 further URL(s) moved to the notes",
                     "Line 5: one-time code not imported: the key must have 16 to 128 base32 characters (A-Z, 2-7), not 3",
-                    "Line 7: skipped, not a login item"), result.warnings());
+                    "Line 7: skipped, not a login item"), messages(result.warnings()));
             assertNull(result.logins().get(1).totp(), "a refused code is left out, the login is imported");
         }
     }
@@ -89,7 +90,7 @@ class CsvImportTest {
             assertLogin(result.logins().get(0), "Amazon", "https://www.amazon.de/ap/signin", "shopper@example.com",
                     "Prime\nrenews in May", "Amaz0n!");
             assertLogin(result.logins().get(1), "Bank", "https://bank.example", "12345678", "", "s3cr3t");
-            assertEquals(List.of(), result.warnings());
+            assertEquals(List.of(), messages(result.warnings()));
         }
     }
 
@@ -114,7 +115,7 @@ class CsvImportTest {
             assertLogin(result.logins().get(0), "example.com (alice)", "https://example.com/", "alice", "two\nlines", "pa,ss");
             assertLogin(result.logins().get(1), "shop.example (bob@example.org)", "https://shop.example/login",
                     "bob@example.org", "", "s3cr3t");
-            assertEquals(List.of(), result.warnings());
+            assertEquals(List.of(), messages(result.warnings()));
             assertArrayEquals("otpauth://totp/example.com%3Aalice?secret=JBSWY3DPEHPK3PXP&issuer=example.com&algorithm=SHA1&digits=6&period=30"
                     .toCharArray(), result.logins().get(0).totp(), "the code, normalised as the vault keeps it");
             assertNull(result.logins().get(1).totp());
@@ -149,7 +150,7 @@ class CsvImportTest {
                     "Line 2: 1 further URL(s) moved to the notes",
                     "Line 6: skipped, not a login item", // the note of line 2 spans two lines
                     "Line 7: skipped, not a login item",
-                    "Line 8: skipped, not a login item"), result.warnings());
+                    "Line 8: skipped, not a login item"), messages(result.warnings()));
         }
         assertNotNull(parse(csv).logins().getFirst().totp());
         // an old export: no email column, the username column holds the email
@@ -177,8 +178,9 @@ class CsvImportTest {
                     .toCharArray(), result.logins().get(0).totp());
             assertNull(result.logins().get(1).totp());
             assertEquals(1, result.warnings().size());
-            assertTrue(result.warnings().getFirst().startsWith("Line 3: one-time code not imported: "), result.warnings().getFirst());
-            assertFalse(result.warnings().getFirst().contains("GEZDGNBVGY3TQOJQ"), "never the key");
+            assertTrue(result.warnings().getFirst().message().startsWith("Line 3: one-time code not imported: "),
+                    result.warnings().getFirst().message());
+            assertFalse(result.warnings().getFirst().toString().contains("GEZDGNBVGY3TQOJQ"), "never the key");
             assertFalse(result.logins().get(0).toString().contains("GEZD"), "toString hides the code");
             result.close();
             assertArrayEquals(new char[result.logins().get(0).totp().length], result.logins().get(0).totp(), "close wipes the code");
@@ -247,7 +249,7 @@ class CsvImportTest {
         try (ImportResult result = parse("name,url,username,password\na.com,,u,\nb.com,,u,p\nc.com\n")) {
             assertEquals(1, result.logins().size());
             assertEquals(2, result.skipped());
-            assertEquals(List.of("Line 2: skipped, no password", "Line 4: skipped, no password"), result.warnings());
+            assertEquals(List.of("Line 2: skipped, no password", "Line 4: skipped, no password"), messages(result.warnings()));
         }
     }
 
@@ -261,7 +263,7 @@ class CsvImportTest {
             assertEquals(2000, login.url().length());
             assertEquals(4000, login.notes().length());
             assertEquals(List.of("Line 2: site truncated to 200 characters", "Line 2: URL truncated to 2000 characters",
-                    "Line 2: notes truncated to 4000 characters"), result.warnings());
+                    "Line 2: notes truncated to 4000 characters"), messages(result.warnings()));
         }
     }
 
@@ -276,7 +278,7 @@ class CsvImportTest {
             assertTrue(login.notes().length() > 2000, "only as much as needed is cut");
             assertFalse(Character.isHighSurrogate(login.notes().charAt(login.notes().length() - 1)), "no split emoji");
             assertDoesNotThrow(() -> new app.hatchlock.vault.EntryDraft(login.site(), login.url(), login.username(), login.notes()));
-            assertEquals(List.of("Line 2: notes shortened to fit the vault (too many special characters)"), result.warnings());
+            assertEquals(List.of("Line 2: notes shortened to fit the vault (too many special characters)"), messages(result.warnings()));
         }
     }
 
@@ -291,7 +293,7 @@ class CsvImportTest {
             assertEquals(1, result.logins().size());
             assertEquals("New", result.logins().getFirst().site());
             assertEquals(1, result.skipped());
-            assertEquals(List.of("Line 2: skipped, archived item"), result.warnings());
+            assertEquals(List.of("Line 2: skipped, archived item"), messages(result.warnings()));
         }
     }
 
@@ -315,7 +317,7 @@ class CsvImportTest {
             assertEquals(1, result.skipped());
             assertEquals(List.of(
                     "Line 2: skipped, 6 fields but the header has 5 (a separator inside a value that is not quoted?)",
-                    "Line 4: 4 fields but the header has 5; the missing ones are taken as empty"), result.warnings());
+                    "Line 4: 4 fields but the header has 5; the missing ones are taken as empty"), messages(result.warnings()));
         }
     }
 
@@ -336,7 +338,7 @@ class CsvImportTest {
     void aBlankOneTimeSecretIsNoWarning() {
         String csv = "name,url,username,password,otpauth\na,https://a.example,u,pw,   \n";
         try (ImportResult result = parse(csv)) {
-            assertEquals(List.of(), result.warnings());
+            assertEquals(List.of(), messages(result.warnings()));
         }
     }
 
@@ -375,7 +377,7 @@ class CsvImportTest {
         String secret = "correct-horse";
         try (ImportResult result = parse("type,name,login_uri,login_username,login_password,login_totp\n"
                 + "login,a,,u," + secret + ",TOTPSECRET\nnote,b,,u," + secret + ",\n")) {
-            String text = String.join("|", result.warnings()) + result + result.logins().getFirst();
+            String text = result.warnings().stream().map(w -> w.message() + w.data()).toList() + "" + result + result.logins().getFirst();
             assertFalse(text.contains(secret), text);
             assertFalse(text.contains("TOTPSECRET"), text);
         }
@@ -409,5 +411,9 @@ class CsvImportTest {
         assertEquals("com.app", Hosts.siteOf("android://hash@com.app/"));
         assertEquals("[::1]", Hosts.siteOf("http://[::1]:8080/"));
         assertEquals("", Hosts.siteOf(""));
+    }
+
+    private static List<String> messages(List<app.hatchlock.message.Notice> notices) {
+        return notices.stream().map(app.hatchlock.message.Notice::message).toList();
     }
 }

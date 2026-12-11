@@ -112,7 +112,8 @@ final class LoginView {
             return old;
         }
         if (old.rev() >= EntryV2Codec.MAX_REV) {
-            throw new IllegalArgumentException("The entry has been changed too often to be changed again");
+            throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.ENTRY_CHANGED_TOO_OFTEN,
+                    "The entry has been changed too often to be changed again");
         }
         Instant updated = now.isAfter(old.updated()) ? now : old.updated();
         return new EntryV2(next.kind(), next.title(), next.username(), next.urls(), next.token(), next.secret(),
@@ -137,9 +138,10 @@ final class LoginView {
             }
         } else if (url.isEmpty()) {
             if (urls.size() > 1) {
-                throw new IllegalArgumentException("This entry has " + urls.size() + " websites, so its URL cannot be"
-                        + " removed here: the next website would take its place. Change the URL instead, or edit the"
-                        + " websites in a version of Hatchlock that shows all of them.");
+                throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.URL_NOT_REMOVABLE,
+                        "This entry has " + urls.size() + " websites, so its URL cannot be removed here: the next website"
+                        + " would take its place. Change the URL instead, or edit the websites in a version of Hatchlock"
+                        + " that shows all of them.", java.util.Map.of("count", urls.size()));
             }
             urls.removeFirst();
         } else if (!urls.getFirst().url().equals(url)) {

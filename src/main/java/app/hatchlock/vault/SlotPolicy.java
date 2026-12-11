@@ -37,15 +37,15 @@ final class SlotPolicy {
                 case PASSKEY -> passkeys++;
                 case RECOVERY -> recovery++;
                 case DEVICE -> devices++;
-                case null -> throw new SlotPolicyException("The vault has a slot of a kind this version does not know");
+                case null -> throw new SlotPolicyException("unknownSlot", "The vault has a slot of a kind this version does not know");
             }
         }
         if (master > 1 || recovery > 1 || passkeys > MAX_PASSKEYS || devices > MAX_DEVICES) {
-            throw new SlotPolicyException("Too many slots of one kind (master " + master + ", recovery " + recovery
+            throw new SlotPolicyException("tooMany", "Too many slots of one kind (master " + master + ", recovery " + recovery
                     + ", passkeys " + passkeys + ", devices " + devices + ")");
         }
         if (recovery != 1 || (master == 0 && passkeys == 0)) {
-            throw new SlotPolicyException(recovery == 0
+            throw new SlotPolicyException(recovery == 0 ? "noRecovery" : "noMaster", recovery == 0
                     ? "The vault needs a recovery code and a master passphrase or a passkey"
                     : "The vault needs a master passphrase or a passkey besides its recovery code");
         }

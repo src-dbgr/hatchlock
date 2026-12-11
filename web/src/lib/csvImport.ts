@@ -1,5 +1,6 @@
 // State and text logic of the CSV import dialog. Pure functions, no DOM.
 import type { CsvImportResult, CsvPreview, DuplicateMode, NotImported } from "../api/types";
+import { noticeText, serverText, type ServerNotice } from "../api/serverMessages";
 import { t } from "../i18n";
 
 export const MAX_CSV_BYTES = 5 * 1024 * 1024;
@@ -144,9 +145,27 @@ export function previewSummary(preview: CsvPreview): string {
   return parts.join(" · ");
 }
 
-/** One line of the "Not taken over" block: "Custom fields (column fields): 5 rows" (what and unit come from the server). */
+/** One line of the "Not taken over" block: "Custom fields (column fields): 5 rows", in the current language. */
 export function notImportedLine(n: NotImported): string {
-  return t("io.import.notImportedLine", { what: n.what, count: n.count, unit: n.unit });
+  const what = serverText(n.reason, n.data ?? {}) ?? n.what;
+  return n.unit === "item"
+    ? t("io.import.notImportedLine.item", { what, count: n.count })
+    : t("io.import.notImportedLine.row", { what, count: n.count });
+}
+
+/**
+ * The name of the recognised format in the current language: the formats the server names in words of its own
+ * (docs/API.md, "Import") are translated, the names of other apps stay as they are.
+ */
+export function formatName(format: string): string {
+  if (format === "Generic CSV") return t("io.import.format.generic");
+  if (format === "Hatchlock (complete export)") return t("io.import.format.hatchlock");
+  return format;
+}
+
+/** The warnings of a preview or an import in the current language (the English ones for unknown codes). */
+export function warningTexts(result: { warnings: string[]; warningDetails?: ServerNotice[] }): string[] {
+  return result.warningDetails?.map(noticeText) ?? result.warnings;
 }
 
 export function importButtonLabel(preview: CsvPreview, duplicates: DuplicateMode): string {

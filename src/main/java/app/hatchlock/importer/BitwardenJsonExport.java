@@ -1,5 +1,7 @@
 package app.hatchlock.importer;
 
+import app.hatchlock.message.Code;
+import app.hatchlock.message.Notice;
 import app.hatchlock.password.Password;
 import app.hatchlock.token.TokenCodec;
 import app.hatchlock.vault.Entry;
@@ -76,17 +78,18 @@ public final class BitwardenJsonExport {
      * a value longer than Bitwarden takes that cannot be split, a password above all) and a note if the file is
      * larger than this app's import reads ({@link BitwardenJson#MAX_OWN_EXPORT_BYTES}).
      */
-    public static byte[] build(VaultService vault, List<Entry> entries, List<String> skipped, List<String> warnings) {
+    public static byte[] build(VaultService vault, List<Entry> entries, List<String> skipped, List<Notice> warnings) {
         byte[] file = buildFile(vault, entries, skipped, warnings);
         if (file.length > BitwardenJson.MAX_OWN_EXPORT_BYTES) {
-            warnings.add("The export has " + (file.length >> 20) + " MiB, more than Hatchlock imports ("
-                    + (BitwardenJson.MAX_OWN_EXPORT_BYTES >> 20) + " MiB): it cannot be imported into Hatchlock as one"
-                    + " file. Keep a backup of the vault file to restore it.");
+            warnings.add(Notice.of(Code.EXPORT_TOO_LARGE_TO_IMPORT, "The export has " + (file.length >> 20)
+                    + " MiB, more than Hatchlock imports (" + (BitwardenJson.MAX_OWN_EXPORT_BYTES >> 20) + " MiB): it cannot"
+                    + " be imported into Hatchlock as one file. Keep a backup of the vault file to restore it.",
+                    Map.of("size", file.length >> 20, "max", BitwardenJson.MAX_OWN_EXPORT_BYTES >> 20)));
         }
         return file;
     }
 
-    private static byte[] buildFile(VaultService vault, List<Entry> entries, List<String> skipped, List<String> warnings) {
+    private static byte[] buildFile(VaultService vault, List<Entry> entries, List<String> skipped, List<Notice> warnings) {
         try (JsonBuffer out = new JsonBuffer()) {
             Map<String, String> folders = new LinkedHashMap<>();
             List<EntryDetails> details = new ArrayList<>(entries.size());
@@ -208,7 +211,7 @@ public final class BitwardenJsonExport {
     }
 
     private static void item(JsonBuffer out, VaultService vault, Entry entry, EntryDetails d, EntryExport export,
-                             Map<String, String> folders, List<String> skipped, List<String> warnings) {
+                             Map<String, String> folders, List<String> skipped, List<Notice> warnings) {
         String kind = export.kind();
         int type = switch (kind) {
             case EntryContent.LOGIN -> 1;
@@ -269,7 +272,8 @@ public final class BitwardenJsonExport {
                     new Password(notes)), "field", n));
         }
         if (d.title().getBytes(UTF_8).length > plainBytes(BW_NAME)) {
-            warnings.add(BitwardenJson.shown(d.title(), 60) + ": the title is longer than Bitwarden imports");
+            warnings.add(Notice.of(Code.EXPORT_TITLE_TOO_LONG, BitwardenJson.shown(d.title(), 60)
+                    + ": the title is longer than Bitwarden imports", Map.of("title", BitwardenJson.shown(d.title(), 60))));
         }
         if (entry.token() != null) {
             first[0] = customField(out, first[0], BitwardenJson.TOKEN_FIELD, 0, TokenCodec.encode(entry.token()));
@@ -363,10 +367,12 @@ public final class BitwardenJsonExport {
     }
 
     /** Adds a warning if a value that cannot be split is longer than Bitwarden's server takes. */
-    private static void tooLongForBitwarden(char[] value, int limit, EntryDetails d, String what, List<String> warnings) {
+    private static void tooLongForBitwarden(char[] value, int limit, EntryDetails d, String what, List<Notice> warnings) {
         if (BitwardenJson.utf8Length(value) > plainBytes(limit)) {
-            warnings.add(BitwardenJson.shown(d.title(), 60) + ": " + what + " is longer than Bitwarden imports ("
-                    + plainBytes(limit) + " bytes); Bitwarden refuses the whole file, Hatchlock imports it");
+            warnings.add(Notice.of(Code.EXPORT_VALUE_TOO_LONG, BitwardenJson.shown(d.title(), 60) + ": " + what
+                    + " is longer than Bitwarden imports (" + plainBytes(limit) + " bytes); Bitwarden refuses the whole"
+                    + " file, Hatchlock imports it", Map.of("title", BitwardenJson.shown(d.title(), 60),
+                    "what", what.equals("the password") ? "password" : "previousPassword", "max", plainBytes(limit))));
         }
     }
 
@@ -392,7 +398,7 @@ public final class BitwardenJsonExport {
     }
 
     private static void history(JsonBuffer out, VaultService vault, Entry entry, EntryDetails d, List<String> skipped,
-                                List<String> warnings) {
+                                List<Notice> warnings) {
         if (entry.history().isEmpty()) {
             out.ascii("null");
             return;
@@ -425,7 +431,7 @@ public final class BitwardenJsonExport {
     }
 
     private static void login(JsonBuffer out, VaultService vault, Entry entry, EntryDetails d, EntryExport export,
-                              EntryExport.Field totp, List<String> skipped, List<String> warnings) {
+                              EntryExport.Field totp, List<String> skipped, List<Notice> warnings) {
         out.ascii(",\"login\":{\"fido2Credentials\":[],\"uris\":[");
         for (int i = 0; i < d.urls().size(); i++) {
             out.ascii(i == 0 ? "{\"match\":null,\"uri\":" : ",{\"match\":null,\"uri\":");

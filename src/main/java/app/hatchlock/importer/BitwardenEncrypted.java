@@ -78,13 +78,13 @@ public final class BitwardenEncrypted {
      */
     public static byte[] decrypt(byte[] file, Secret password) {
         if (file.length > MAX_FILE_BYTES) {
-            throw new IllegalArgumentException("The file is larger than " + MAX_FILE_BYTES / (1024 * 1024) + " MiB");
+            throw BitwardenJson.fileTooLarge(MAX_FILE_BYTES / (1024 * 1024));
         }
         HeapCheck.require((long) file.length * DECRYPT_BYTES_PER_BYTE / HeapCheck.COST_FACTOR + 1);
         TopLevel top = TopLevel.scan(file);
         if (!top.encrypted() || !top.passwordProtected()) {
             BitwardenJson.type(top); // the message for an account-restricted export
-            throw new IllegalArgumentException("This Bitwarden export is not password-protected");
+            throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.EXPORT_NOT_PASSWORD_PROTECTED, "This Bitwarden export is not password-protected");
         }
         Parsed parsed = parse(top, file);
         return decrypt(parsed, file, password);
@@ -106,16 +106,16 @@ public final class BitwardenEncrypted {
     static Parsed parse(TopLevel top, byte[] file) {
         String salt = top.salt();
         if (salt == null || salt.isEmpty()) {
-            throw new IllegalArgumentException("The encrypted export has no valid \"salt\"");
+            throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.EXPORT_DAMAGED, "The encrypted export has no valid \"salt\"");
         }
         if (top.validation() == null) {
-            throw new IllegalArgumentException("The encrypted export has no \"encKeyValidation_DO_NOT_EDIT\"");
+            throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.EXPORT_DAMAGED, "The encrypted export has no \"encKeyValidation_DO_NOT_EDIT\"");
         }
         if (top.data() == null) {
-            throw new IllegalArgumentException("The encrypted export has no \"data\"");
+            throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.EXPORT_DAMAGED, "The encrypted export has no \"data\"");
         }
         if (top.validation().length() > MAX_VALIDATION_CHARS) {
-            throw new IllegalArgumentException("The encKeyValidation_DO_NOT_EDIT of the export is too long");
+            throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.EXPORT_DAMAGED, "The encKeyValidation_DO_NOT_EDIT of the export is too long");
         }
         Shape validationShape = shape(file, top.validation(), "encKeyValidation_DO_NOT_EDIT", MAX_VALIDATION_CHARS);
         Shape dataShape = shape(file, top.data(), "data", MAX_PLAINTEXT_BYTES + 16);
@@ -161,7 +161,7 @@ public final class BitwardenEncrypted {
             }
             EncString data = decode(file, parsed.data(), "data");
             if (!macMatches(macKey, data)) {
-                throw new IllegalArgumentException("The encrypted data of the export is damaged (its MAC does not match)");
+                throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.EXPORT_DAMAGED, "The encrypted data of the export is damaged (its MAC does not match)");
             }
             return aesCbcDecrypt(encKey, data);
         } finally {
@@ -193,11 +193,12 @@ public final class BitwardenEncrypted {
             int length = cipher.processBytes(value.ciphertext(), 0, value.ciphertext().length, out, 0);
             length += cipher.doFinal(out, length);
             if (length > MAX_PLAINTEXT_BYTES) {
-                throw new IllegalArgumentException("The export is larger than " + MAX_PLAINTEXT_BYTES / (1024 * 1024) + " MiB");
+                throw BitwardenJson.fileTooLarge(MAX_PLAINTEXT_BYTES / (1024 * 1024));
             }
             return Arrays.copyOf(out, length);
         } catch (InvalidCipherTextException e) {
-            throw new IllegalArgumentException("The encrypted data of the export is damaged (padding)", e);
+            throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.EXPORT_DAMAGED, "The encrypted data of the export is damaged (padding)",
+                    java.util.Map.of(), e);
         } finally {
             wipe(out);
             wipe(keyParameter.getKey());
@@ -215,13 +216,13 @@ public final class BitwardenEncrypted {
         int from = range.from();
         int to = range.to();
         if (to - from < 2 || file[from] != '2' || file[from + 1] != '.') {
-            throw new IllegalArgumentException("The " + what + " of the export is not an EncString of type 2"
+            throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.EXPORT_DAMAGED, "The " + what + " of the export is not an EncString of type 2"
                     + " (AES-256-CBC with HMAC-SHA-256)");
         }
         int first = indexOf(file, from + 2, to, (byte) '|');
         int second = first < 0 ? -1 : indexOf(file, first + 1, to, (byte) '|');
         if (second < 0 || indexOf(file, second + 1, to, (byte) '|') >= 0) {
-            throw new IllegalArgumentException("The " + what + " of the export is damaged (truncated?)");
+            throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.EXPORT_DAMAGED, "The " + what + " of the export is damaged (truncated?)");
         }
         TopLevel.Range iv = new TopLevel.Range(from + 2, first);
         TopLevel.Range ciphertext = new TopLevel.Range(first + 1, second);
@@ -231,7 +232,7 @@ public final class BitwardenEncrypted {
         int macLength = decodedLength(file, mac, what);
         if (ivLength != 16 || macLength != 32 || ciphertextLength == 0 || ciphertextLength % 16 != 0
                 || ciphertextLength > maxCiphertext) {
-            throw new IllegalArgumentException("The " + what + " of the export is damaged (truncated?)");
+            throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.EXPORT_DAMAGED, "The " + what + " of the export is damaged (truncated?)");
         }
         return new Shape(iv, ciphertext, mac, ciphertextLength);
     }
@@ -287,7 +288,7 @@ public final class BitwardenEncrypted {
     }
 
     private static IllegalArgumentException invalidBase64(String what) {
-        return new IllegalArgumentException("The " + what + " of the export is damaged (invalid base64)");
+        return new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.EXPORT_DAMAGED, "The " + what + " of the export is damaged (invalid base64)");
     }
 
     private static int indexOf(byte[] bytes, int from, int to, byte b) {
@@ -301,19 +302,20 @@ public final class BitwardenEncrypted {
 
     private static int integer(Long value, String key, int min, int max) {
         if (value == null) {
-            throw new IllegalArgumentException("The encrypted export has no valid \"" + key + "\"");
+            throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.EXPORT_DAMAGED, "The encrypted export has no valid \"" + key + "\"");
         }
         if (value < min || value > max) {
-            throw new IllegalArgumentException("The \"" + key + "\" of the encrypted export is not supported ("
-                    + value + ")");
+            throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.KDF_PARAMETER, "The \"" + key + "\" of the encrypted export is not"
+                    + " supported (" + value + ")", java.util.Map.of("parameter", key, "value", value, "min", min, "max", max));
         }
         return value.intValue();
     }
 
     private static void bound(int value, int min, int max, String what) {
         if (value < min || value > max) {
-            throw new IllegalArgumentException("The export's " + what + " (" + value + ") is outside what Hatchlock"
-                    + " accepts (" + min + " to " + max + "). Export again in Bitwarden with its default settings.");
+            throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.KDF_PARAMETER, "The export's " + what + " (" + value + ") is outside what"
+                    + " Hatchlock accepts (" + min + " to " + max + "). Export again in Bitwarden with its default settings.",
+                    java.util.Map.of("parameter", what, "value", value, "min", min, "max", max));
         }
     }
 

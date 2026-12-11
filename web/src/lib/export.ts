@@ -38,10 +38,8 @@ export function confirmsVaultName(typed: string, vault: string): boolean {
 
 /**
  * Whether a 400 of the export is about the export passphrase (shown under its field) or about
- * something else (shown as a general form error). The server's 400s carry no reason code
- * here; its passphrase messages name it ("The export passphrase is required", "The export
- * passphrase needs at least 12 characters…"). They are English server text, not UI text: match them as they come.
+ * something else (shown as a general form error), by its reason (docs/API.md, "Message codes").
  */
-export function isExportPassphraseError(message: string): boolean {
-  return /\bexport passphrase\b/i.test(message);
+export function isExportPassphraseError(err: { reason: string | null; data: Readonly<Record<string, unknown>> }): boolean {
+  return err.reason === "EXPORT_PASSPHRASE_TOO_SHORT" || (err.reason === "VALUE_REQUIRED" && err.data["what"] === "exportPassphrase");
 }

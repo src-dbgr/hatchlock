@@ -1,5 +1,6 @@
 package app.hatchlock.importer;
 
+import app.hatchlock.message.Notice;
 import app.hatchlock.vault.EntryContent;
 import app.hatchlock.vault.FieldDraft;
 import app.hatchlock.vault.ImportItem;
@@ -152,7 +153,7 @@ class BitwardenJsonTest {
                     "date|Issue date||2021-06-01",
                     "text|Expiry date||not a date"), fields(passport));
 
-            String warnings = String.join("\n", result.warnings());
+            String warnings = String.join("\n", result.warnings().stream().map(Notice::message).toList());
             assertTrue(warnings.contains("Item 2 (Bare key and passkey): passkey not imported"), warnings);
             assertTrue(warnings.contains("Item 3 (Steam): the one-time code \"One-time code\" not imported"), warnings);
             assertTrue(warnings.contains("Item 4 (No password): a login without a password"), warnings);
@@ -173,7 +174,7 @@ class BitwardenJsonTest {
                  {"type":1,"name":"%s","login":{"password":"pw","totp":"otpauth://hotp/x?secret=JBSWY3DPEHPK3PXP"}}]}
                 """.formatted("t".repeat(300));
         try (EntryImportResult result = BitwardenJson.parse(json.getBytes(UTF_8))) {
-            String warnings = String.join("\n", result.warnings());
+            String warnings = String.join("\n", result.warnings().stream().map(Notice::message).toList());
             assertFalse(warnings.contains("kind-value"), warnings);
             assertFalse(warnings.contains("Secret") || warnings.contains("folder"), warnings);
             assertFalse(warnings.contains("\u202E") || warnings.contains("\u0007"), warnings);
@@ -194,7 +195,7 @@ class BitwardenJsonTest {
             assertEquals(1, result.items().size());
             assertEquals("ok", result.items().getFirst().content().title());
             assertEquals(1, result.skipped());
-            assertTrue(result.warnings().getFirst().startsWith("Item 1 (big): not imported, the entry is too large"),
+            assertTrue(result.warnings().getFirst().message().startsWith("Item 1 (big): not imported, the entry is too large"),
                     result.warnings().toString());
         }
     }

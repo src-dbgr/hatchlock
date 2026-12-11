@@ -1,5 +1,6 @@
 package app.hatchlock.importer;
 
+import app.hatchlock.message.Notice;
 import app.hatchlock.vault.DuplicateMode;
 import app.hatchlock.vault.VaultService;
 
@@ -31,7 +32,7 @@ public interface ImportPreview extends AutoCloseable {
     int skipped();
 
     /** Notes on skipped rows and changed values; never containing a value. */
-    List<String> warnings();
+    List<Notice> warnings();
 
     /**
      * What the file holds that the import does not take over, per kind of data with the number of rows or items

@@ -15,6 +15,7 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.regex.Pattern;
 
 /**
@@ -89,7 +90,9 @@ public final class VaultDirectory {
      */
     public static String requireValidName(String name) {
         if (name == null || !NAME.matcher(name).matches()) {
-            throw new IllegalArgumentException("A vault name has 1-40 characters: a-z, 0-9, - and _, starting with a letter or digit");
+            throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.VAULT_NAME_INVALID,
+                    "A vault name has 1-40 characters: a-z, 0-9, - and _, starting with a letter or digit",
+                    name == null ? Map.of() : Map.of("name", name));
         }
         return name;
     }
@@ -136,7 +139,8 @@ public final class VaultDirectory {
      */
     public void rename(String from, String to) {
         if (requireValidName(to).equals(from)) {
-            throw new IllegalArgumentException("The new name is the old name");
+            throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.SAME_NAME,
+                    "The new name is the old name");
         }
         requireExists(from); // checked before taking the lock
         // the source first: if it is in use, the new name is not locked at all
@@ -173,7 +177,8 @@ public final class VaultDirectory {
         requireValidName(from);
         requireValidName(to);
         if (from.equals(to)) {
-            throw new IllegalArgumentException("The new name is the old name");
+            throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.SAME_NAME,
+                    "The new name is the old name");
         }
         Path source = fileOf(from);
         if (!Files.isRegularFile(source)) {
@@ -563,8 +568,9 @@ public final class VaultDirectory {
     public static String requireNewName(String name) {
         requireValidName(name);
         if (TIMESTAMPED_COPY.matcher(name + SUFFIX).matches()) {
-            throw new IllegalArgumentException("\"" + name + "\" looks like the name of a copy that Hatchlock saves,"
-                    + " which opens read-only. Choose another name.");
+            throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.VAULT_NAME_OF_COPY,
+                    "\"" + name + "\" looks like the name of a copy that Hatchlock saves, which opens read-only. Choose"
+                    + " another name.", Map.of("name", name));
         }
         return name;
     }

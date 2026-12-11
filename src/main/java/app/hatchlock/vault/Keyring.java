@@ -108,7 +108,8 @@ final class Keyring {
      */
     static byte[] append(byte[] keys, KeyId id, Secret key) {
         if (keys.length / ENTRY_LENGTH >= MAX_KEYS) {
-            throw new IllegalStateException(fullMessage());
+            throw new app.hatchlock.message.RefusedException(app.hatchlock.message.Code.KEYRING_FULL, fullMessage(),
+                    java.util.Map.of("max", MAX_IMPORTED_KEYS));
         }
         byte[] extended = Arrays.copyOf(keys, keys.length + ENTRY_LENGTH);
         ByteBuffer.wrap(extended, keys.length, ENTRY_LENGTH)

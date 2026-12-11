@@ -1,5 +1,9 @@
 package app.hatchlock.importer;
 
+import app.hatchlock.importer.NotImported.What;
+import app.hatchlock.message.Code;
+import app.hatchlock.message.InvalidInputException;
+import app.hatchlock.message.Notice;
 import app.hatchlock.vault.DuplicateMode;
 import app.hatchlock.vault.Entry;
 import app.hatchlock.vault.VaultService;
@@ -77,14 +81,14 @@ public final class CsvImport {
         try (CsvReader reader = CsvReader.read(csv)) {
             List<CsvRow> rows = reader.rows();
             if (rows.isEmpty()) {
-                throw new IllegalArgumentException("CSV file is empty");
+                throw new InvalidInputException(Code.CSV_EMPTY, "CSV file is empty");
             }
             HeaderColumns header = HeaderColumns.of(rows.getFirst());
             ColumnMapping columns = FormatDetector.detect(header, reader.delimiter());
-            List<String> warnings = new ArrayList<>();
+            List<Notice> warnings = new ArrayList<>();
             List<ImportedLogin> logins = new ArrayList<>();
-            String customFields = columns.fields() < 0 ? "Custom fields"
-                    : "Custom fields (column " + HeaderColumns.shown(rows.getFirst(), columns.fields()) + ")";
+            What customFields = customFields(columns.fields() < 0 ? null
+                    : HeaderColumns.shown(rows.getFirst(), columns.fields()));
             LoginMapper mapper = new LoginMapper(columns, rows.getFirst().size(), warnings,
                     dropped(columns, header, rows.getFirst()), customFields);
             int skipped = 0;
@@ -112,8 +116,8 @@ public final class CsvImport {
      * its header, e.g. {@code Column "Folder"}. The format was recognised, so the first row is a header and
      * its cells are names, not values.
      */
-    static String[] dropped(ColumnMapping columns, HeaderColumns header, CsvRow headerRow) {
-        String[] dropped = new String[header.size()];
+    static What[] dropped(ColumnMapping columns, HeaderColumns header, CsvRow headerRow) {
+        What[] dropped = new What[header.size()];
         Map<String, List<String>> described = new LinkedHashMap<>();
         for (int i = 0; i < dropped.length; i++) {
             String known = header.name(i);
@@ -133,13 +137,31 @@ public final class CsvImport {
             String description = known == null ? null : columns.dropped().get(known);
             if (description != null) {
                 List<String> names = described.get(description);
-                dropped[i] = description + " (column" + (names.size() == 1 ? " " : "s ") + String.join(", ", names) + ")";
+                dropped[i] = What.of(Code.LOST_KNOWN_COLUMNS, description + " (column" + (names.size() == 1 ? " " : "s ")
+                        + String.join(", ", names) + ")", Map.of("kind", DESCRIPTION_KINDS.getOrDefault(description, "other"),
+                        "columns", List.copyOf(names)));
             } else if (headerRow.field(i).length == 0 || new String(headerRow.field(i)).isBlank()) {
-                dropped[i] = "Column " + (i + 1) + " (no header)";
+                dropped[i] = What.of(Code.LOST_COLUMN_NO_HEADER, "Column " + (i + 1) + " (no header)",
+                        Map.of("column", i + 1));
             } else {
-                dropped[i] = "Column \"" + HeaderColumns.shown(headerRow, i) + "\"";
+                String name = HeaderColumns.shown(headerRow, i);
+                dropped[i] = What.of(Code.LOST_COLUMN, "Column \"" + name + "\"", Map.of("column", name));
             }
         }
         return dropped;
+    }
+
+    /** The {@code kind} of {@code LOST_KNOWN_COLUMNS} for each description of {@link ColumnMapping#dropped()}. */
+    private static final Map<String, String> DESCRIPTION_KINDS = Map.of(
+            "Autofill settings of websites", "autofill",
+            "Creation and change times", "times",
+            "HTTP authentication realms", "realms",
+            "Form addresses", "formAddresses",
+            "Creation, use and change times", "usageTimes");
+
+    /** What the summary calls the custom fields of the column {@code column} (null if the format has none). */
+    static What customFields(String column) {
+        return column == null ? What.of(Code.LOST_CUSTOM_FIELDS, "Custom fields")
+                : What.of(Code.LOST_CUSTOM_FIELDS, "Custom fields (column " + column + ")", Map.of("column", column));
     }
 }

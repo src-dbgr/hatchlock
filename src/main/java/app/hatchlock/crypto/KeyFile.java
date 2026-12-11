@@ -72,7 +72,8 @@ public final class KeyFile implements AutoCloseable {
             }
             if (length < PREFIX_BYTES.length
                     || !Arrays.equals(compact, 0, PREFIX_BYTES.length, PREFIX_BYTES, 0, PREFIX_BYTES.length)) {
-                throw new IllegalArgumentException("This is not a Hatchlock key file");
+                throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.KEY_FILE_INVALID, "This is not a Hatchlock key file",
+                        java.util.Map.of("problem", "notKeyFile"));
             }
             try {
                 ByteBuffer out = Base64.getUrlDecoder().decode(
@@ -81,15 +82,18 @@ public final class KeyFile implements AutoCloseable {
                 out.get(decoded);
                 Arrays.fill(out.array(), (byte) 0);
             } catch (IllegalArgumentException e) {
-                throw new IllegalArgumentException("The key file contains invalid characters", e);
+                throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.KEY_FILE_INVALID, "The key file contains invalid characters",
+                        java.util.Map.of("problem", "characters"), e);
             }
             if (decoded.length != KEY_LENGTH + CHECKSUM_LENGTH) {
-                throw new IllegalArgumentException("The key file is incomplete");
+                throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.KEY_FILE_INVALID, "The key file is incomplete",
+                        java.util.Map.of("problem", "incomplete"));
             }
             byte[] key = Arrays.copyOf(decoded, KEY_LENGTH);
             if (!MessageDigest.isEqual(checksum(key), Arrays.copyOfRange(decoded, KEY_LENGTH, decoded.length))) {
                 Arrays.fill(key, (byte) 0);
-                throw new IllegalArgumentException("The key file is damaged (checksum mismatch)");
+                throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.KEY_FILE_INVALID, "The key file is damaged (checksum mismatch)",
+                        java.util.Map.of("problem", "checksum"));
             }
             return new KeyFile(Secret.wrap(key));
         } finally {
@@ -109,11 +113,13 @@ public final class KeyFile implements AutoCloseable {
         byte[] content;
         try {
             if (Files.size(file) > 1024) {
-                throw new IllegalArgumentException("This is not a Hatchlock key file: " + file);
+                throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.KEY_FILE_INVALID, "This is not a Hatchlock key file: " + file,
+                        java.util.Map.of("problem", "notKeyFile", "file", file.toString()));
             }
             content = Files.readAllBytes(file);
         } catch (IOException e) {
-            throw new IllegalArgumentException("Cannot read the key file " + file + ": " + e.getMessage(), e);
+            throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.KEY_FILE_UNREADABLE, "Cannot read the key file " + file + ": "
+                    + e.getMessage(), java.util.Map.of("file", file.toString()), e);
         }
         try {
             return parse(content);

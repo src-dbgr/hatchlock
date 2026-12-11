@@ -2,6 +2,9 @@ package app.hatchlock.importer;
 
 import app.hatchlock.crypto.Secret;
 import app.hatchlock.crypto.Utf8;
+import app.hatchlock.importer.NotImported.What;
+import app.hatchlock.message.Code;
+import app.hatchlock.message.Notice;
 import app.hatchlock.otp.InvalidOtpException;
 import app.hatchlock.otp.OtpUri;
 import app.hatchlock.token.InvalidTokenException;
@@ -18,6 +21,7 @@ import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
@@ -47,32 +51,35 @@ final class LoginMapper {
     static final String OTHER_URLS = "Other URLs:";
     static final String EMAIL = "Email:";
 
-    static final String EXTRA_FIELDS = "Rows with more fields than the header";
-    static final String ARCHIVED = "Archived items";
-    static final String NO_PASSWORD = "Rows without a password";
-    static final String INVALID_TOTP = "One-time codes that are not valid";
-    static final String TOTP_TOO_LARGE = "One-time codes (the entry would be too large)";
-    static final String TAGS_TOO_LARGE = "Tags (the entry would be too large)";
-    static final String TOO_MANY_TAGS = "Tags beyond " + BitwardenJson.MAX_TAGS + " per entry";
-    static final String SHORTENED = "Text shortened to fit the vault (name, website, username, notes or tag)";
-    static final String BAD_TOKEN = "Hatchlock tokens that are not readable (imported as saved passwords)";
+    static final What EXTRA_FIELDS = What.of(Code.LOST_EXTRA_FIELDS, "Rows with more fields than the header");
+    static final What ARCHIVED = What.of(Code.LOST_ARCHIVED, "Archived items");
+    static final What NO_PASSWORD = What.of(Code.LOST_NO_PASSWORD, "Rows without a password");
+    static final What INVALID_TOTP = What.of(Code.LOST_INVALID_OTP, "One-time codes that are not valid");
+    static final What TOTP_TOO_LARGE = What.of(Code.LOST_OTP_TOO_LARGE, "One-time codes (the entry would be too large)");
+    static final What TAGS_TOO_LARGE = What.of(Code.LOST_TAGS_TOO_LARGE, "Tags (the entry would be too large)");
+    static final What TOO_MANY_TAGS = What.of(Code.LOST_TAGS_BEYOND, "Tags beyond " + BitwardenJson.MAX_TAGS + " per entry",
+            Map.of("max", BitwardenJson.MAX_TAGS));
+    static final What SHORTENED = What.of(Code.LOST_SHORTENED_ROW,
+            "Text shortened to fit the vault (name, website, username, notes or tag)");
+    static final What BAD_TOKEN = What.of(Code.LOST_BAD_TOKEN,
+            "Hatchlock tokens that are not readable (imported as saved passwords)");
 
     private final ColumnMapping columns;
     private final int headerSize;
-    private final List<String> warnings;
+    private final List<Notice> warnings;
     /** per column: what it holds if the import does not read it, null if it does (or it is not reported) */
-    private final String[] dropped;
+    private final What[] dropped;
     /** what the custom fields of the {@code fields} column are called in the summary */
-    private final String customFields;
+    private final What customFields;
     private final NotImported.Counter skippedRows = new NotImported.Counter();
     private final NotImported.Counter columnValues = new NotImported.Counter();
     private final NotImported.Counter values = new NotImported.Counter();
     /** what the current row loses, each kind once */
-    private final Set<String> lost = new LinkedHashSet<>();
+    private final Set<What> lost = new LinkedHashSet<>();
 
     /** @param headerSize the number of fields of the header row */
-    LoginMapper(ColumnMapping columns, int headerSize, List<String> warnings) {
-        this(columns, headerSize, warnings, new String[0], "Custom fields");
+    LoginMapper(ColumnMapping columns, int headerSize, List<Notice> warnings) {
+        this(columns, headerSize, warnings, new What[0], CsvImport.customFields(null));
     }
 
     /**
@@ -80,14 +87,14 @@ final class LoginMapper {
      *                     for a column that is read or not reported
      * @param customFields how the summary names the custom fields of the {@code fields} column (Bitwarden)
      */
-    LoginMapper(ColumnMapping columns, int headerSize, List<String> warnings, String[] dropped, String customFields) {
+    LoginMapper(ColumnMapping columns, int headerSize, List<Notice> warnings, What[] dropped, What customFields) {
         this.columns = columns;
         this.headerSize = headerSize;
         this.warnings = warnings;
         this.dropped = dropped.clone();
         this.customFields = customFields;
         columnValues.declare(customFields);
-        for (String what : this.dropped) {
+        for (What what : this.dropped) {
             if (what != null) {
                 columnValues.declare(what);
             }
@@ -116,14 +123,14 @@ final class LoginMapper {
                     lost.add(dropped[i]);
                 }
             }
-            for (String what : lost) {
+            for (What what : lost) {
                 (isColumn(what) ? columnValues : values).add(what);
             }
         }
         return login;
     }
 
-    private boolean isColumn(String what) {
+    private boolean isColumn(What what) {
         return what.equals(customFields) || Arrays.asList(dropped).contains(what);
     }
 
@@ -132,30 +139,31 @@ final class LoginMapper {
         if (hasExtraFields(row)) {
             // e.g. an unquoted separator inside a value: every field after it would be shifted,
             // and a username or note could end up as the password
-            warnings.add("Line " + line + ": skipped, " + row.size() + " fields but the header has " + headerSize
-                    + " (a separator inside a value that is not quoted?)");
+            warn(Code.ROW_EXTRA_FIELDS, "Line " + line + ": skipped, " + row.size() + " fields but the header has "
+                    + headerSize + " (a separator inside a value that is not quoted?)",
+                    Map.of("line", line, "fields", row.size(), "header", headerSize));
             skippedRows.add(EXTRA_FIELDS);
             return Optional.empty();
         }
         if (columns.type() >= 0 && !"login".equalsIgnoreCase(text(row, columns.type()))) {
-            warnings.add("Line " + line + ": skipped, not a login item");
+            warn(Code.ROW_NOT_LOGIN, "Line " + line + ": skipped, not a login item", Map.of("line", line));
             skippedRows.add(itemType(text(row, columns.type())));
             return Optional.empty();
         }
         if (columns.archived() >= 0 && isTrue(text(row, columns.archived()))) {
-            warnings.add("Line " + line + ": skipped, archived item");
+            warn(Code.ROW_ARCHIVED, "Line " + line + ": skipped, archived item", Map.of("line", line));
             skippedRows.add(ARCHIVED);
             return Optional.empty();
         }
         char[] password = row.field(columns.password());
         if (password.length == 0) {
-            warnings.add("Line " + line + ": skipped, no password");
+            warn(Code.ROW_NO_PASSWORD, "Line " + line + ": skipped, no password", Map.of("line", line));
             skippedRows.add(NO_PASSWORD);
             return Optional.empty();
         }
         if (row.size() < headerSize) {
-            warnings.add("Line " + line + ": " + row.size() + " fields but the header has " + headerSize
-                    + "; the missing ones are taken as empty");
+            warn(Code.ROW_FEW_FIELDS, "Line " + line + ": " + row.size() + " fields but the header has " + headerSize
+                    + "; the missing ones are taken as empty", Map.of("line", line, "fields", row.size(), "header", headerSize));
         }
         String notes = text(row, columns.notes());
         String url = text(row, columns.url());
@@ -165,7 +173,8 @@ final class LoginMapper {
             if (urls.size() > 1) {
                 String others = OTHER_URLS + "\n" + String.join("\n", urls.subList(1, urls.size()));
                 notes = notes.isEmpty() ? others : notes + "\n\n" + others;
-                warnings.add("Line " + line + ": " + (urls.size() - 1) + " further URL(s) moved to the notes");
+                warn(Code.ROW_URLS_TO_NOTES, "Line " + line + ": " + (urls.size() - 1) + " further URL(s) moved to the notes",
+                        Map.of("line", line, "count", urls.size() - 1));
             }
         }
         String username = text(row, columns.username());
@@ -198,12 +207,14 @@ final class LoginMapper {
         if (totp != null && !fits(fields, password, token, totp, tags, favorite, reprompt)) {
             Arrays.fill(totp, '\0');
             totp = null;
-            warnings.add("Line " + line + ": one-time code not imported, the entry would be too large");
+            warn(Code.ROW_OTP_TOO_LARGE, "Line " + line + ": one-time code not imported, the entry would be too large",
+                    Map.of("line", line));
             lost.add(TOTP_TOO_LARGE);
         }
         if (!tags.isEmpty() && !fits(fields, password, token, totp, tags, favorite, reprompt)) {
             tags = List.of();
-            warnings.add("Line " + line + ": tags not imported, the entry would be too large");
+            warn(Code.ROW_TAGS_TOO_LARGE, "Line " + line + ": tags not imported, the entry would be too large",
+                    Map.of("line", line));
             lost.add(TAGS_TOO_LARGE);
         }
         return Optional.of(new ImportedLogin(line, fields.site, fields.url, fields.username, fields.notes,
@@ -211,17 +222,26 @@ final class LoginMapper {
     }
 
     /** What the summary calls a skipped row of a type other than login; never the value itself. */
-    static String itemType(String type) {
-        String what = switch (type.toLowerCase(Locale.ROOT).replaceAll("[ _-]", "")) {
-            case "note", "securenote" -> "Secure notes";
-            case "card", "creditcard" -> "Cards";
+    static What itemType(String type) {
+        String kind = switch (type.toLowerCase(Locale.ROOT).replaceAll("[ _-]", "")) {
+            case "note", "securenote" -> "note";
+            case "card", "creditcard" -> "card";
+            case "identity" -> "identity";
+            case "alias" -> "alias";
+            case "sshkey" -> "sshKey";
+            case "wifi" -> "wifi";
+            default -> "other";
+        };
+        String what = switch (kind) {
+            case "note" -> "Secure notes";
+            case "card" -> "Cards";
             case "identity" -> "Identities";
             case "alias" -> "Email aliases";
-            case "sshkey" -> "SSH keys";
+            case "sshKey" -> "SSH keys";
             case "wifi" -> "Wi-Fi networks";
             default -> "Other items";
         };
-        return what + " (not a login)";
+        return What.of(Code.LOST_ITEM_TYPE, what + " (not a login)", Map.of("type", kind));
     }
 
     /**
@@ -240,7 +260,8 @@ final class LoginMapper {
         for (String name : names) {
             String tag = BitwardenJson.tagText(name);
             if (tag.length() > BitwardenJson.MAX_TAG) {
-                warnings.add("Line " + line + ": a tag shortened to " + BitwardenJson.MAX_TAG + " characters");
+                warn(Code.ROW_TAG_SHORTENED, "Line " + line + ": a tag shortened to " + BitwardenJson.MAX_TAG + " characters",
+                        Map.of("line", line, "max", BitwardenJson.MAX_TAG));
                 lost.add(SHORTENED);
                 tag = BitwardenJson.truncate(tag, BitwardenJson.MAX_TAG).strip();
             }
@@ -248,7 +269,8 @@ final class LoginMapper {
                 continue;
             }
             if (tags.size() == BitwardenJson.MAX_TAGS) {
-                warnings.add("Line " + line + ": tags beyond " + BitwardenJson.MAX_TAGS + " not imported");
+                warn(Code.ROW_TAGS_BEYOND, "Line " + line + ": tags beyond " + BitwardenJson.MAX_TAGS + " not imported",
+                        Map.of("line", line, "max", BitwardenJson.MAX_TAGS));
                 lost.add(TOO_MANY_TAGS);
                 break;
             }
@@ -268,11 +290,12 @@ final class LoginMapper {
             uri = OtpUri.normalise(utf8);
             return Utf8.decode(uri);
         } catch (InvalidOtpException e) {
-            warnings.add("Line " + line + ": one-time code not imported: " + lower(e.getMessage()));
+            warn(Code.ROW_OTP_INVALID, "Line " + line + ": one-time code not imported: " + lower(e.getMessage()),
+                    Map.of("line", line, "cause", app.hatchlock.message.Coded.nested(e)));
             lost.add(INVALID_TOTP);
             return null;
         } catch (Utf8.InvalidUtf8Exception e) {
-            warnings.add("Line " + line + ": one-time code not imported");
+            warn(Code.ROW_OTP_INVALID, "Line " + line + ": one-time code not imported", Map.of("line", line));
             lost.add(INVALID_TOTP);
             return null;
         } finally {
@@ -297,6 +320,15 @@ final class LoginMapper {
         } catch (IllegalArgumentException e) {
             return false;
         }
+    }
+
+    private void warn(Code code, String message, Map<String, Object> data) {
+        warnings.add(Notice.of(code, message, data));
+    }
+
+    /** The part of a login a warning names: {@code site}, {@code url}, {@code username} or {@code notes}. */
+    private static String partKey(String label) {
+        return label.equals("URL") ? "url" : label;
     }
 
     private static String lower(String message) {
@@ -329,7 +361,8 @@ final class LoginMapper {
                 try {
                     token = TokenCodec.decode(new String(cell, start + prefix.length, end - start - prefix.length).strip());
                 } catch (InvalidTokenException | RuntimeException e) {
-                    warnings.add("Line " + line + ": the Hatchlock token is not readable; imported as a saved password");
+                    warn(Code.ROW_BAD_TOKEN, "Line " + line + ": the Hatchlock token is not readable; imported as a saved"
+                            + " password", Map.of("line", line));
                     lost.add(BAD_TOKEN);
                 }
             } else if (!isBlank(cell, start, end)) {
@@ -413,7 +446,8 @@ final class LoginMapper {
         if (value.length() <= max) {
             return value;
         }
-        warnings.add("Line " + line + ": " + label + " truncated to " + max + " characters");
+        warn(Code.ROW_TRUNCATED, "Line " + line + ": " + label + " truncated to " + max + " characters",
+                Map.of("line", line, "what", partKey(label), "max", max));
         lost.add(SHORTENED);
         return cut(value, max).strip();
     }
@@ -471,7 +505,8 @@ final class LoginMapper {
                 freed += EntryDraft.encodedLength(codePoint);
                 end -= Character.charCount(codePoint);
             }
-            warnings.add("Line " + line + ": " + label + " shortened to fit the vault (too many special characters)");
+            warn(Code.ROW_SHORTENED, "Line " + line + ": " + label + " shortened to fit the vault (too many special"
+                    + " characters)", Map.of("line", line, "what", partKey(label)));
             lost.add(SHORTENED);
             return value.substring(0, end).strip();
         }

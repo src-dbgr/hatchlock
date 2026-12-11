@@ -235,7 +235,7 @@ class CompleteExportRoundTripTest {
             fillLong(source);
             TreeSet<String> before = snapshot(source);
             List<String> skipped = new ArrayList<>();
-            List<String> warnings = new ArrayList<>();
+            List<app.hatchlock.message.Notice> warnings = new ArrayList<>();
             byte[] json = BitwardenJsonExport.build(source, source.entries(), skipped, warnings);
             assertEquals(List.of(), skipped);
             assertEquals(List.of(), warnings, "everything could be made importable");
@@ -252,11 +252,11 @@ class CompleteExportRoundTripTest {
     void aPasswordBitwardenCannotTakeIsNamedAtTheExport() {
         try (SqliteVault vault = created("a.db")) {
             vault.addStored(new EntryDraft("Huge password", "", "", ""), c("漢".repeat(4096)));
-            List<String> warnings = new ArrayList<>();
+            List<app.hatchlock.message.Notice> warnings = new ArrayList<>();
             BitwardenJsonExport.build(vault, vault.entries(), new ArrayList<>(), warnings);
             assertEquals(1, warnings.size(), warnings.toString());
-            assertTrue(warnings.getFirst().startsWith("Huge password: the password is longer than Bitwarden imports"));
-            assertFalse(warnings.getFirst().contains("漢"));
+            assertTrue(warnings.getFirst().message().startsWith("Huge password: the password is longer than Bitwarden imports"));
+            assertFalse(warnings.getFirst().message().contains("漢"));
         }
     }
 

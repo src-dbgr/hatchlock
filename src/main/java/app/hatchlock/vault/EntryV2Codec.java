@@ -377,7 +377,7 @@ final class EntryV2Codec {
                 throw new IllegalArgumentException("a " + entry.kind() + " has a username");
             }
         }
-        require(entry.urls().size() <= MAX_URLS, "more than " + MAX_URLS + " websites");
+        requireAtMost(entry.urls().size(), MAX_URLS, "urls", "more than " + MAX_URLS + " websites");
         for (EntryV2.Url url : entry.urls()) {
             length(url.url(), 1, MAX_URL, "a URL");
             checkExt(url.ext(), url.crit());
@@ -386,7 +386,7 @@ final class EntryV2Codec {
         if (entry.token() != null) {
             token(entry.token());
         }
-        require(entry.history().size() <= MAX_HISTORY, "more than " + MAX_HISTORY + " previous passwords");
+        requireAtMost(entry.history().size(), MAX_HISTORY, "history", "more than " + MAX_HISTORY + " previous passwords");
         for (EntryV2.PasswordRef ref : entry.history()) {
             if (ref.token() != null) {
                 token(ref.token());
@@ -401,7 +401,7 @@ final class EntryV2Codec {
             }
         }
         length(entry.notes(), 0, MAX_NOTES, "the notes");
-        require(entry.fields().size() <= MAX_FIELDS, "more than " + MAX_FIELDS + " fields");
+        requireAtMost(entry.fields().size(), MAX_FIELDS, "fields", "more than " + MAX_FIELDS + " fields");
         List<EntryV2.Field> fields = entry.fields();
         for (int i = 0; i < fields.size(); i++) {
             for (int j = 0; j < i; j++) { // at most 50 fields: pairwise, no set per entry
@@ -409,15 +409,21 @@ final class EntryV2Codec {
             }
             checkField(fields.get(i));
         }
-        require(entry.attachments().size() <= MAX_ATTACHMENTS, "more than " + MAX_ATTACHMENTS + " attachments");
+        requireAtMost(entry.attachments().size(), MAX_ATTACHMENTS, "attachments", "more than " + MAX_ATTACHMENTS
+                + " attachments");
         require(distinct(entry.attachments()), "an attachment is referenced twice");
-        require(entry.tags().size() <= MAX_TAGS, "more than " + MAX_TAGS + " tags");
+        requireAtMost(entry.tags().size(), MAX_TAGS, "tags", "more than " + MAX_TAGS + " tags");
         for (String tag : entry.tags()) {
             length(tag, 1, MAX_TAG, "a tag");
-            require(tag.indexOf(',') < 0 && tag.chars().noneMatch(EntryV2Codec::control),
-                    "a tag contains a comma or a control character");
+            if (tag.indexOf(',') >= 0 || tag.chars().anyMatch(EntryV2Codec::control)) {
+                throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.TAG_INVALID_CHARACTER,
+                        "a tag contains a comma or a control character");
+            }
         }
-        require(entry.expires() == null || validDate(entry.expires()), "the expiry is not a valid date");
+        if (entry.expires() != null && !validDate(entry.expires())) {
+            throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.DATE_INVALID,
+                    "the expiry is not a valid date", Map.of("what", "expiry"));
+        }
         require(entry.trashed() == null || validInstant(entry.trashed()), "the trash time is out of range");
         require(entry.rev() >= 1 && entry.rev() <= MAX_REV, "the revision is out of range");
         require(validInstant(entry.created()) && validInstant(entry.updated()), "a time is out of range");
@@ -523,7 +529,10 @@ final class EntryV2Codec {
             }
             case EntryV2.Field.DATE -> {
                 require(hasValue && !hasSecret && field.secrets() == null && !hasHint, "a date field has the wrong keys");
-                require(validDate(field.value()), "the value of a date field is not a valid date");
+                if (!validDate(field.value())) {
+                    throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.DATE_INVALID,
+                            "the value of a date field is not a valid date", Map.of("what", "field"));
+                }
             }
             case EntryV2.Field.HIDDEN -> {
                 require(!hasValue && hasSecret && field.secrets() == null && hasHint, "a hidden field has the wrong keys");
@@ -584,7 +593,31 @@ final class EntryV2Codec {
 
     private static void length(String text, int min, int max, String what) {
         if (text.length() < min || text.length() > max) { // the message only on failure: checks run per entry
-            throw new IllegalArgumentException(what + " must have " + min + " to " + max + " characters");
+            throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.TEXT_LENGTH,
+                    what + " must have " + min + " to " + max + " characters",
+                    Map.of("what", WHAT_KEYS.getOrDefault(what, "value"), "min", min, "max", max));
+        }
+    }
+
+    /** The {@code what} of {@code TEXT_LENGTH} and {@code TOO_MANY} (docs/API.md) for the names of the rules. */
+    private static final Map<String, String> WHAT_KEYS = Map.ofEntries(Map.entry("the title", "title"),
+            Map.entry("the username", "username"), Map.entry("a URL", "url"), Map.entry("the notes", "notes"),
+            Map.entry("a field label", "label"), Map.entry("the value of a text field", "textValue"),
+            Map.entry("a hint", "hint"), Map.entry("the value of a field", "value"), Map.entry("a tag", "tag"));
+
+    /** At most {@code max} of a kind ({@code urls}, {@code history}, {@code fields}, {@code attachments}, {@code tags}). */
+    private static void requireAtMost(int count, int max, String what, String message) {
+        if (count > max) {
+            throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.TOO_MANY, message,
+                    Map.of("what", what, "max", max));
+        }
+    }
+
+    /** A title, username, website or tag as typed must be trimmed ({@code WHITE_SPACE_AROUND}, docs/API.md). */
+    private static void requireTrimmed(String text, String what, String message) {
+        if (!trimmed(text)) {
+            throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.WHITE_SPACE_AROUND, message,
+                    Map.of("what", what));
         }
     }
 
@@ -1002,16 +1035,20 @@ final class EntryV2Codec {
         checkByteLimit(before, after); // first: a user's text that is far too large gets the message naming its largest part
         checkReaderRules(after);
         if (!after.knownKind()) {
-            throw new IllegalArgumentException("An entry of kind \"" + after.kind() + "\" cannot be written by this version");
+            throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.UNKNOWN_KIND,
+                    "An entry of kind \"" + after.kind() + "\" cannot be written by this version", Map.of("kind", after.kind()));
         }
         if (before != null && !before.kind().equals(after.kind())) {
-            require(CHANGEABLE_KINDS.contains(before.kind()) && CHANGEABLE_KINDS.contains(after.kind()),
-                    "The kind of a " + before.kind() + " entry cannot be changed to " + after.kind());
+            if (!CHANGEABLE_KINDS.contains(before.kind()) || !CHANGEABLE_KINDS.contains(after.kind())) {
+                throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.KIND_NOT_CHANGEABLE,
+                        "The kind of a " + before.kind() + " entry cannot be changed to " + after.kind(),
+                        Map.of("from", before.kind(), "to", after.kind()));
+            }
         }
-        require(trimmed(after.title()), "The title must not begin or end with white space");
-        require(trimmed(after.username()), "The username must not begin or end with white space");
+        requireTrimmed(after.title(), "title", "The title must not begin or end with white space");
+        requireTrimmed(after.username(), "username", "The username must not begin or end with white space");
         for (EntryV2.Url url : after.urls()) {
-            require(trimmed(url.url()), "A website must not begin or end with white space");
+            requireTrimmed(url.url(), "url", "A website must not begin or end with white space");
         }
         checkTags(after.tags());
         checkWrittenFields(before, after);
@@ -1021,7 +1058,10 @@ final class EntryV2Codec {
         } else if (sameContent(before, after)) {
             require(after.rev() == before.rev(), "An unchanged entry keeps its revision");
         } else {
-            require(before.rev() < MAX_REV, "The entry has been changed too often to be changed again");
+            if (before.rev() >= MAX_REV) {
+                throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.ENTRY_CHANGED_TOO_OFTEN,
+                        "The entry has been changed too often to be changed again");
+            }
             require(after.rev() == before.rev() + 1, "A changed entry has the next revision");
         }
     }
@@ -1036,11 +1076,16 @@ final class EntryV2Codec {
         }
         Set<String> seen = new HashSet<>();
         for (String tag : tags) {
-            require(trimmed(tag), "A tag must not begin or end with white space");
-            require(Normalizer.isNormalized(tag, Normalizer.Form.NFC), "A tag must be in Unicode normalisation form C");
-            require(tag.codePoints().noneMatch(c -> Character.getType(c) == Character.FORMAT),
-                    "A tag must not contain invisible format characters");
-            require(seen.add(tag.toLowerCase(Locale.ROOT)), "The tag \"" + tag + "\" is there twice");
+            requireTrimmed(tag, "tag", "A tag must not begin or end with white space");
+            if (!Normalizer.isNormalized(tag, Normalizer.Form.NFC)
+                    || tag.codePoints().anyMatch(c -> Character.getType(c) == Character.FORMAT)) {
+                throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.TAG_INVALID_CHARACTER,
+                        "A tag must be in Unicode normalisation form C, without invisible format characters");
+            }
+            if (!seen.add(tag.toLowerCase(Locale.ROOT))) {
+                throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.TAG_TWICE,
+                        "The tag \"" + tag + "\" is there twice", Map.of("tag", tag));
+            }
         }
     }
 
@@ -1177,11 +1222,18 @@ final class EntryV2Codec {
         int count = byteCount(after);
         if (count > MAX_BYTE_COUNT && (before == null || count > byteCount(before))) {
             Map.Entry<String, Integer> largest = largestPart(after);
-            throw new IllegalArgumentException("The entry is too large to be stored (" + count + " bytes, at most "
-                    + MAX_BYTE_COUNT + "; emoji take 12 bytes, other special characters up to 6): the largest part is "
-                    + largest.getKey() + " (" + largest.getValue() + " bytes)");
+            throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.ENTRY_TOO_LARGE,
+                    "The entry is too large to be stored (" + count + " bytes, at most " + MAX_BYTE_COUNT
+                    + "; emoji take 12 bytes, other special characters up to 6): the largest part is "
+                    + largest.getKey() + " (" + largest.getValue() + " bytes)", Map.of("bytes", count, "max", MAX_BYTE_COUNT,
+                    "part", PART_KEYS.get(largest.getKey()), "partBytes", largest.getValue()));
         }
     }
+
+    /** The parts of {@link #largestPart} as named in {@code ENTRY_TOO_LARGE} (docs/API.md). */
+    private static final Map<String, String> PART_KEYS = Map.of("the notes", "notes", "the fields", "fields",
+            "the websites", "urls", "the tags", "tags", "the title", "title", "the username", "username",
+            "the attachments", "attachments", "the properties of a newer Hatchlock (ext)", "ext");
 
     /** The part of the byte count a user can shorten that takes the most bytes. */
     private static Map.Entry<String, Integer> largestPart(EntryV2 entry) {

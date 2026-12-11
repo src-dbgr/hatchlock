@@ -1,3 +1,5 @@
+import type { MessageData, ServerNotice } from "./serverMessages";
+
 /**
  * RECOVERING: the recovery code opened the restricted recover flow ("Forgot your master
  * passphrase?"); every endpoint but POST /api/recover/finish answers 423 RECOVERING.
@@ -36,8 +38,10 @@ export type ReadOnlyReason = "BACKUP_COPY" | "NOT_WRITABLE" | "NEWER_SLOT";
  */
 export interface ReadOnlyInfo {
   reason: ReadOnlyReason;
-  /** What to tell the user, with the exact cause. */
+  /** What to tell the user, with the exact cause, in English (the app shows its own text, api/serverMessages.ts). */
   message: string;
+  /** The values the message names (VAULT_READ_ONLY in docs/API.md). */
+  data?: MessageData;
 }
 
 /** Which ways in the vault has (before the unlock as read from the file). */
@@ -488,9 +492,12 @@ export interface CsvPreviewItem {
  * items (JSON) holding it, e.g. { what: "Custom fields (column fields)", count: 5, unit: "row" }. Never a value.
  */
 export interface NotImported {
+  /** In English; the app shows the text of `reason` (a LOST_… code) with `data`. */
   what: string;
   count: number;
   unit: "row" | "item";
+  reason?: string;
+  data?: MessageData;
 }
 
 /** POST /api/import/csv?mode=preview – never contains passwords. */
@@ -499,7 +506,9 @@ export interface CsvPreview {
   count: number;
   duplicates: number;
   skipped: number;
+  /** In English; the app shows `warningDetails` (the same warnings with their codes). */
   warnings: string[];
+  warningDetails?: ServerNotice[];
   /** What the file holds that is not taken over, per kind of data; empty if nothing. */
   notImported: NotImported[];
   items: CsvPreviewItem[];
@@ -511,6 +520,7 @@ export interface CsvImportResult {
   duplicatesSkipped: number;
   skipped: number;
   warnings: string[];
+  warningDetails?: ServerNotice[];
   /** Of the imported entries, those restored as generated entries from the token in a Hatchlock export. */
   generated: number;
 }
@@ -521,6 +531,9 @@ export interface ExportFile {
   entries: number;
   /** Values left out because they could not be opened (damaged), as "<title>: <label>"; empty if none. */
   skipped: string[];
-  /** The complete export: what Bitwarden would refuse, or a file larger than Hatchlock imports (X-Export-Warnings). */
+  /**
+   * The complete export: what Bitwarden would refuse, or a file larger than Hatchlock imports, in the current
+   * language (X-Export-Notices, else X-Export-Warnings).
+   */
   warnings: string[];
 }

@@ -137,7 +137,7 @@ describe("recovery code: forgot the master passphrase", () => {
 
     await user.type(screen.getByLabelText("Recovery code"), `${old.slice(0, 20)}U${old.slice(21)}`);
     await user.click(screen.getByRole("button", { name: "Continue" }));
-    await waitFor(() => expect(formError()).toMatch(/U is not used in recovery codes; check group \d+\./));
+    await waitFor(() => expect(formError()).toMatch(/^U is not used in recovery codes\. Check group \d+\.$/));
     await user.clear(screen.getByLabelText("Recovery code"));
     await user.type(screen.getByLabelText("Recovery code"), "spmr1:" + "0".repeat(55));
     await user.click(screen.getByRole("button", { name: "Continue" }));
@@ -248,7 +248,7 @@ describe("recovery code: the Security dialog", () => {
     await user.type(within(recovery).getByLabelText("Current master passphrase"), SAMPLE_MASTER);
     await user.click(within(recovery).getByRole("button", { name: "Show the new code" }));
     await confirmRecoveryCode(user);
-    await waitFor(() => expect(formError()).toContain("your previous recovery code stays valid"));
+    await waitFor(() => expect(formError()).toContain("Your previous recovery code stays valid"));
     expect(mock.server.dir.current.currentRecoveryCode()).toBe(old);
   });
 

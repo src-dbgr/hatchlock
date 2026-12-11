@@ -26,13 +26,16 @@ export const io: Translation<typeof source> = {
   "io.import.summary.duplicates": "{count} bereits im Tresor",
   "io.import.summary.skipped": { one: "{count} Zeile übersprungen", other: "{count} Zeilen übersprungen" },
   // {what} and {unit} are English text from the server
-  "io.import.notImportedLine": { one: "{what}: {count} {unit}", other: "{what}: {count} {unit}s" },
+  "io.import.notImportedLine.row": { one: "{what}: {count} Zeile", other: "{what}: {count} Zeilen" },
+  "io.import.notImportedLine.item": { one: "{what}: {count} Eintrag", other: "{what}: {count} Einträge" },
   "io.import.nothing": "Nichts zu importieren",
   "io.import.button": { one: "{count} Eintrag importieren", other: "{count} Einträge importieren" },
   "io.import.result.imported": { one: "{count} Eintrag importiert{restored}.", other: "{count} Einträge importiert{restored}." },
   "io.import.result.restored": " (davon {count} wieder als generiert)",
   "io.import.result.duplicatesSkipped": { one: "{count} Duplikat übersprungen", other: "{count} Duplikate übersprungen" },
   "io.import.result.rowsSkipped": { one: "{count} unbrauchbare Zeile übersprungen", other: "{count} unbrauchbare Zeilen übersprungen" },
+  "io.import.format.generic": "Allgemeines CSV",
+  "io.import.format.hatchlock": "Hatchlock (vollständiger Export)",
   "io.import.duplicateSkipped": "Duplikat – übersprungen",
   "io.import.duplicateAdded": "Duplikat – erneut hinzugefügt",
 

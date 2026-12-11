@@ -30,14 +30,16 @@ public record PasswordPolicy(int length, Set<CharacterClass> classes) {
 
     public PasswordPolicy {
         if (classes == null || classes.isEmpty()) {
-            throw new IllegalArgumentException("At least one character class is required");
+            throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.CHARACTER_CLASS_REQUIRED, "At least one character class is required");
         }
         classes = Collections.unmodifiableSet(EnumSet.copyOf(classes));
         if (length < MIN_LENGTH || length > MAX_LENGTH) {
-            throw new IllegalArgumentException("Length must be between " + MIN_LENGTH + " and " + MAX_LENGTH + ", was " + length);
+            throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.POLICY_LENGTH, "Length must be between " + MIN_LENGTH + " and "
+                    + MAX_LENGTH + ", was " + length, java.util.Map.of("min", MIN_LENGTH, "max", MAX_LENGTH, "length", length));
         }
         if (entropyBits(length, classes) < MIN_ENTROPY_BITS) {
-            throw new IllegalArgumentException("Policy is too weak (< " + (int) MIN_ENTROPY_BITS + " bits), use more characters or classes");
+            throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.POLICY_TOO_WEAK, "Policy is too weak (< " + (int) MIN_ENTROPY_BITS
+                    + " bits), use more characters or classes", java.util.Map.of("bits", (int) MIN_ENTROPY_BITS));
         }
     }
 

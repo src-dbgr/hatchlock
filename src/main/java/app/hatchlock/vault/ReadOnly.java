@@ -1,5 +1,6 @@
 package app.hatchlock.vault;
 
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -8,9 +9,10 @@ import java.util.Objects;
  * {@link VaultReadOnlyException} with the same message; clients disable writing actions up front.
  *
  * @param reason  the machine-readable reason
- * @param message what the user is told, with the exact cause
+ * @param message what the user is told, with the exact cause (English, for the command line)
+ * @param data    the values the message names, for the web app's own text (docs/API.md, "Message codes")
  */
-public record ReadOnly(Reason reason, String message) {
+public record ReadOnly(Reason reason, String message, Map<String, Object> data) {
 
     public enum Reason {
         /** A file under {@code backups/} or {@code .trash/}: copies are never changed. */
@@ -24,5 +26,6 @@ public record ReadOnly(Reason reason, String message) {
     public ReadOnly {
         Objects.requireNonNull(reason, "reason");
         Objects.requireNonNull(message, "message");
+        data = Map.copyOf(data);
     }
 }

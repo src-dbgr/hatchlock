@@ -2,8 +2,11 @@ package app.hatchlock.web;
 
 import app.hatchlock.crypto.Secret;
 import app.hatchlock.crypto.Utf8;
+import app.hatchlock.message.Code;
+import app.hatchlock.message.InvalidInputException;
 
 import java.util.Arrays;
+import java.util.Map;
 
 /**
  * The "secret frame" of docs/API.md: a request body of length-prefixed fields, so that
@@ -107,7 +110,8 @@ final class SecretFrame implements AutoCloseable {
      */
     Secret passphrase(int index, String name) {
         if (isEmpty(index)) {
-            throw new IllegalArgumentException("The " + name + " is required");
+            throw new InvalidInputException(Code.VALUE_REQUIRED, "The " + name + " is required",
+                    Map.of("what", whatOf(name)));
         }
         return Secret.fromUtf8Passphrase(fields[index].clone()); // wipes the copy
     }
@@ -144,8 +148,17 @@ final class SecretFrame implements AutoCloseable {
         }
     }
 
+    /** The name of a required value as the {@code what} of {@code VALUE_REQUIRED} (docs/API.md). */
+    static String whatOf(String name) {
+        return switch (name) {
+            case "master passphrase" -> "master";
+            case "new master passphrase" -> "newMaster";
+            default -> name;
+        };
+    }
+
     private static IllegalArgumentException malformed() {
-        return new IllegalArgumentException("Malformed request");
+        return new InvalidInputException(Code.MALFORMED_REQUEST, "Malformed request");
     }
 
     /** Never prints field contents. */

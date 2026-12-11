@@ -1,5 +1,8 @@
 package app.hatchlock.importer;
 
+import app.hatchlock.message.Code;
+import app.hatchlock.message.Coded;
+
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
@@ -17,7 +20,7 @@ import java.util.Objects;
  * @param count rows or items affected, at least 1
  * @param unit  {@link #ROW} for a CSV file, {@link #ITEM} for a JSON file
  */
-public record NotImported(String what, int count, String unit) {
+public record NotImported(What what, int count, String unit) {
 
     public static final String ROW = "row";
     public static final String ITEM = "item";
@@ -27,19 +30,45 @@ public record NotImported(String what, int count, String unit) {
         Objects.requireNonNull(unit, "unit");
     }
 
+    /**
+     * A kind of data that is not taken over: a {@code LOST_...} code of docs/API.md with the values it names (a
+     * column header, a limit; never a value of the file) and the English text.
+     */
+    public record What(Code code, Map<String, Object> data, String text) implements Coded {
+
+        public What {
+            Objects.requireNonNull(code, "code");
+            data = Map.copyOf(data);
+            Objects.requireNonNull(text, "text");
+        }
+
+        static What of(Code code, String text) {
+            return new What(code, Map.of(), text);
+        }
+
+        static What of(Code code, String text, Map<String, Object> data) {
+            return new What(code, data, text);
+        }
+
+        @Override
+        public String toString() {
+            return text;
+        }
+    }
+
     /** The summary as one line, e.g. {@code "Custom fields (column fields): 5 rows"}. */
     @Override
     public String toString() {
-        return what + ": " + count + " " + unit + (count == 1 ? "" : "s");
+        return what.text() + ": " + count + " " + unit + (count == 1 ? "" : "s");
     }
 
     /** Counts rows or items per kind of data, in the order the kinds first occur. */
     static final class Counter {
-        private final Map<String, Integer> counts = new LinkedHashMap<>();
+        private final Map<What, Integer> counts = new LinkedHashMap<>();
 
         /** One more row or item for each of {@code whats} (the caller passes each kind once per row or item). */
-        void addAll(Collection<String> whats) {
-            for (String what : whats) {
+        void addAll(Collection<What> whats) {
+            for (What what : whats) {
                 add(what, 1);
             }
         }
@@ -52,18 +81,18 @@ public record NotImported(String what, int count, String unit) {
             });
         }
 
-        void add(String what) {
+        void add(What what) {
             add(what, 1);
         }
 
-        void add(String what, int count) {
+        void add(What what, int count) {
             if (count > 0) {
                 counts.merge(what, count, Integer::sum);
             }
         }
 
         /** Fixes the place of a kind in the list without counting it (it is listed only once counted). */
-        void declare(String what) {
+        void declare(What what) {
             counts.putIfAbsent(what, 0);
         }
 

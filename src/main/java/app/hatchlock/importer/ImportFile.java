@@ -60,8 +60,7 @@ public final class ImportFile {
      */
     public static Type typeOf(byte[] file) {
         if (file.length > MAX_FILE_BYTES) {
-            throw new IllegalArgumentException("The file is larger than " + BitwardenJson.MAX_OWN_EXPORT_BYTES / (1024 * 1024)
-                    + " MiB");
+            throw BitwardenJson.fileTooLarge(BitwardenJson.MAX_OWN_EXPORT_BYTES / (1024 * 1024));
         }
         if (AgeFile.looksLikeAge(file)) {
             return Type.AGE;
@@ -100,7 +99,7 @@ public final class ImportFile {
      */
     public static ImportPreview plan(byte[] content, List<Entry> existing, DuplicateMode mode) {
         if (AgeFile.looksLikeAge(content)) {
-            throw new IllegalArgumentException("This is an encrypted export: give its passphrase");
+            throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.EXPORT_NEEDS_PASSWORD, "This is an encrypted export: give its passphrase");
         }
         if (BitwardenJson.looksLikeJson(content)) {
             EntryImportResult result = BitwardenJson.parse(content);

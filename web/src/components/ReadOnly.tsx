@@ -1,4 +1,5 @@
 import { useId } from "react";
+import { serverText } from "../api/serverMessages";
 import type { ReadOnlyInfo, StateInfo } from "../api/types";
 import { useApp } from "../context";
 import { t, useI18n } from "../i18n";
@@ -9,6 +10,11 @@ export function readOnlyHint(): string {
   return t("app.readOnly.hint");
 }
 
+
+/** Why the vault is read-only, in the current language (the server's English text for an unknown reason). */
+export function readOnlyText(readOnly: ReadOnlyInfo): string {
+  return serverText("VAULT_READ_ONLY", { ...readOnly.data, readOnly: readOnly.reason }) ?? readOnly.message;
+}
 
 /** The title for a writing action: {@link readOnlyHint} on a read-only vault, else `otherwise`. */
 export function writeTitle(info: StateInfo, otherwise?: string): string | undefined {
@@ -28,7 +34,7 @@ export function useReadOnlyControl() {
   const a11y: { "aria-disabled"?: true; "aria-describedby"?: string } = readOnly ? { "aria-disabled": true, "aria-describedby": id } : {};
   const reason = info.readOnly !== null ? (
     <span id={id} className="sr-only">
-      {readOnlyHint()} {info.readOnly.message}
+      {readOnlyHint()} {readOnlyText(info.readOnly)}
     </span>
   ) : null;
   return { readOnly, a11y, reason, id: readOnly ? id : undefined };
@@ -43,7 +49,7 @@ export function ReadOnlyBanner({ readOnly }: { readOnly: ReadOnlyInfo | null }) 
       <AlertIcon />
       <div>
         <p>
-          <strong>{t("app.readOnly.bannerTitle")}</strong> {readOnly.message}
+          <strong>{t("app.readOnly.bannerTitle")}</strong> {readOnlyText(readOnly)}
         </p>
         <p className="small">{t("app.readOnly.bannerText")}</p>
       </div>

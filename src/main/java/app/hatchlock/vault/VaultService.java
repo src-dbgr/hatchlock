@@ -163,7 +163,8 @@ public interface VaultService {
      * @throws RecoveryConfirmationException if the groups do not match the new code; nothing was written
      */
     default void finishRecovery(Secret newMaster, KeyFile newKeyFile, RecoveryConfirmation confirmation) {
-        throw new IllegalStateException("The vault is not being recovered");
+        throw new app.hatchlock.message.RefusedException(app.hatchlock.message.Code.NOT_RECOVERING,
+                "The vault is not being recovered");
     }
 
     /** The vault's recovery code (number and date, never the code) while unlocked; empty if it has none. */
@@ -224,7 +225,8 @@ public interface VaultService {
     default void changeMaster(Secret currentMaster, Secret newMaster, KeyFile keyFile)
             throws WrongMasterException, WrongKeyFileException {
         if (state() != State.UNLOCKED) {
-            throw new IllegalStateException("The vault is " + state().name().toLowerCase(java.util.Locale.ROOT));
+            throw new app.hatchlock.message.RefusedException(app.hatchlock.message.Code.VAULT_STATE, "The vault is "
+                    + state().name().toLowerCase(java.util.Locale.ROOT), java.util.Map.of("state", state().name()));
         }
         // the key file stays: the same passphrase would change nothing, refused before any Argon2id run
         if (app.hatchlock.crypto.MasterPassphrase.same(currentMaster, newMaster)) {
@@ -366,7 +368,7 @@ public interface VaultService {
      * @throws IllegalStateException if the entry is in the trash already, or the vault has no trash
      */
     default Entry moveToTrash(UUID id) {
-        throw new IllegalStateException("This vault has no trash");
+        throw new app.hatchlock.message.RefusedException(app.hatchlock.message.Code.NO_TRASH, "This vault has no trash");
     }
 
     /**
@@ -375,7 +377,7 @@ public interface VaultService {
      * @throws IllegalStateException if the entry is not in the trash, or the vault has no trash
      */
     default Entry restore(UUID id) {
-        throw new IllegalStateException("This vault has no trash");
+        throw new app.hatchlock.message.RefusedException(app.hatchlock.message.Code.NO_TRASH, "This vault has no trash");
     }
 
     /** The entries in the trash, ordered like {@link #entries()}. */

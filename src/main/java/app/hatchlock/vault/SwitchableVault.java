@@ -107,7 +107,8 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
         VaultDirectory.requireValidName(from);
         VaultDirectory.requireNewName(to);
         if (from.equals(to)) {
-            throw new IllegalArgumentException("The new name is the old name");
+            throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.SAME_NAME,
+                    "The new name is the old name");
         }
         if (to.equals(currentName)) {
             throw new VaultExistsException(to);

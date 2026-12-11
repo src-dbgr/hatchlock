@@ -73,7 +73,8 @@ public final class AgeFile {
     public static Secret passphrase(char[] typed) {
         try {
             if (typed.length == 0) {
-                throw new IllegalArgumentException("The export passphrase must not be empty.");
+                throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.VALUE_REQUIRED, "The export passphrase must not be empty.",
+                        java.util.Map.of("what", "exportPassphrase"));
             }
             return Secret.wrap(Utf8.encode(typed));
         } finally {
@@ -90,7 +91,8 @@ public final class AgeFile {
     public static Secret passphraseFromUtf8(byte[] utf8) {
         try {
             if (utf8.length == 0) {
-                throw new IllegalArgumentException("The export passphrase must not be empty.");
+                throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.VALUE_REQUIRED, "The export passphrase must not be empty.",
+                        java.util.Map.of("what", "exportPassphrase"));
             }
             char[] check = Utf8.decode(utf8);
             Arrays.fill(check, '\0');
@@ -107,8 +109,9 @@ public final class AgeFile {
      */
     public static void requireStrongEnough(Secret passphrase) {
         if (passphrase.characterCount() < MIN_PASSPHRASE_CHARACTERS) {
-            throw new IllegalArgumentException("The export passphrase needs at least " + MIN_PASSPHRASE_CHARACTERS
-                    + " characters; several random words are best (for a suggestion: hatch passphrase).");
+            throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.EXPORT_PASSPHRASE_TOO_SHORT, "The export passphrase needs at least "
+                    + MIN_PASSPHRASE_CHARACTERS + " characters; several random words are best (for a suggestion: hatch"
+                    + " passphrase).", java.util.Map.of("min", MIN_PASSPHRASE_CHARACTERS));
         }
     }
 

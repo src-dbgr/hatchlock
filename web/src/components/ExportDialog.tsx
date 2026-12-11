@@ -128,7 +128,7 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
         keyFile.force();
         fail("keyFile", UNLOCK_FAILURE_MESSAGES[failure]);
       } else if (err instanceof ApiError && err.kind === "invalid") {
-        fail(format === "encrypted" && isExportPassphraseError(err.message) ? "passphrase" : null, err.message);
+        fail(format === "encrypted" && isExportPassphraseError(err) ? "passphrase" : null, err.message);
       } else {
         clearAll();
         handleError(err);

@@ -12,18 +12,88 @@
  * file. The verdict comes from {@link STRENGTH_BANDS} instead. Only the verdict is shown, no
  * time to crack: that would depend on assumptions about the attacker's hardware.
  *
- * zxcvbn's own warning and suggestion texts come from its English language pack and stay English
- * in every UI language.
+ * zxcvbn's warning and suggestions are its keys (e.g. "commonNames"): zxcvbn gets the keys themselves as its
+ * "translations", and {@link hintText} shows each in the UI language from our catalog (`auth.zxcvbn.*`). zxcvbn's
+ * own German pack (@zxcvbn-ts/language-de) is not used for this: it bundles German dictionaries (about 3.8 MB
+ * unpacked) to translate some thirty sentences, and its texts would only arrive with them. The catalog keeps
+ * the German hints in the lazily loaded German chunk, a few kilobytes, and switches with the language.
  */
 
-import { t } from "../i18n";
+import { en } from "../i18n/en";
+import { t, type MessageKey } from "../i18n";
 
-/** Derived numbers and texts only, never the passphrase itself. */
+/** Derived numbers and keys only, never the passphrase itself. */
 export interface StrengthEstimate {
   /** log10 of zxcvbn's estimated number of guesses. */
   guessesLog10: number;
+  /** zxcvbn's warning key (e.g. "commonNames"), shown with {@link hintText}. */
   warning: string | null;
+  /** zxcvbn's suggestion keys, shown with {@link hintText}. */
   suggestions: string[];
+}
+
+/** The keys of zxcvbn's feedback (its English pack has a sentence for each). */
+export const ZXCVBN_WARNINGS = [
+  "straightRow",
+  "keyPattern",
+  "simpleRepeat",
+  "extendedRepeat",
+  "sequences",
+  "recentYears",
+  "dates",
+  "topTen",
+  "topHundred",
+  "common",
+  "similarToCommon",
+  "wordByItself",
+  "namesByThemselves",
+  "commonNames",
+  "userInputs",
+  "pwned",
+] as const;
+export const ZXCVBN_SUGGESTIONS = [
+  "l33t",
+  "reverseWords",
+  "allUppercase",
+  "capitalization",
+  "dates",
+  "recentYears",
+  "associatedYears",
+  "sequences",
+  "repeated",
+  "longerKeyboardPattern",
+  "anotherWord",
+  "useWords",
+  "noNeed",
+  "pwned",
+] as const;
+const ZXCVBN_TIMES = [
+  "ltSecond",
+  "second",
+  "seconds",
+  "minute",
+  "minutes",
+  "hour",
+  "hours",
+  "day",
+  "days",
+  "month",
+  "months",
+  "year",
+  "years",
+  "centuries",
+] as const;
+
+/** zxcvbn's "translations" that make it answer with its keys. */
+function keysAsTranslations() {
+  const same = <K extends string>(keys: readonly K[]) => Object.fromEntries(keys.map((k): [K, string] => [k, k])) as Record<K, string>;
+  return { warnings: same(ZXCVBN_WARNINGS), suggestions: same(ZXCVBN_SUGGESTIONS), timeEstimation: same(ZXCVBN_TIMES) };
+}
+
+/** A warning or suggestion of zxcvbn in the current language; a key this version does not know as it is. */
+export function hintText(kind: "warning" | "suggestion", key: string): string {
+  const id = `auth.zxcvbn.${kind}.${key}`;
+  return Object.hasOwn(en, id) ? t(id as MessageKey & `auth.zxcvbn.${string}`) : key;
 }
 
 export type Verdict = "tooWeak" | "fair" | "strong" | "veryStrong";
@@ -88,15 +158,15 @@ let loading: Promise<Estimator | null> | null = null;
 export function loadEstimator(): Promise<Estimator | null> {
   loading ??= (async () => {
     try {
-      const [{ ZxcvbnFactory }, common, en] = await Promise.all([
+      const [{ ZxcvbnFactory }, common, english] = await Promise.all([
         import("@zxcvbn-ts/core"),
         import("@zxcvbn-ts/language-common"),
         import("@zxcvbn-ts/language-en"),
       ]);
       const zxcvbn = new ZxcvbnFactory({
-        translations: en.translations,
+        translations: keysAsTranslations(),
         graphs: common.adjacencyGraphs,
-        dictionary: { ...common.dictionary, ...en.dictionary },
+        dictionary: { ...common.dictionary, ...english.dictionary },
       });
       return (passphrase: string): StrengthEstimate => {
         const result = zxcvbn.check(passphrase);

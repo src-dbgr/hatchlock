@@ -1768,7 +1768,7 @@ public final class VaultCli {
                     terminal.info("Not taken over:");
                     plan.notImported().forEach(n -> terminal.info("  " + n));
                 }
-                plan.warnings().forEach(terminal::warning);
+                plan.warnings().forEach(warning -> terminal.warning(warning.message()));
                 if (plan instanceof app.hatchlock.importer.EntryImportPlan) {
                     terminal.note("Attachments are not part of an export file: they come back only from a vault backup.");
                 }
@@ -1850,7 +1850,7 @@ public final class VaultCli {
         unlock();
         List<Entry> entries = vault.entries();
         List<String> skipped = new java.util.ArrayList<>();
-        List<String> warnings = new java.util.ArrayList<>();
+        List<app.hatchlock.message.Notice> warnings = new java.util.ArrayList<>();
         byte[] content;
         if (plain) {
             content = withReprompt(() -> {
@@ -1895,7 +1895,7 @@ public final class VaultCli {
             terminal.info("Import it with: hatch import " + file + "   Or decrypt it with the age tool: age -d -o export."
                     + (json ? "json " : "csv ") + file);
         }
-        warnings.forEach(terminal::warning);
+        warnings.forEach(warning -> terminal.warning(warning.message()));
         if (!skipped.isEmpty()) {
             terminal.note("Left out of the export, because the vault could not open them (damaged): "
                     + skipped.stream().map(Printable::of).collect(java.util.stream.Collectors.joining(", ")) + ".");

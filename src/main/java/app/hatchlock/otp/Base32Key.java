@@ -39,8 +39,9 @@ public final class Base32Key {
      */
     public static byte[] decode(byte[] text, int offset, int length) {
         if (length < MIN_CHARS || length > MAX_CHARS) {
-            throw new InvalidOtpException("The key must have " + MIN_CHARS + " to " + MAX_CHARS
-                    + " base32 characters (A-Z, 2-7), not " + length);
+            throw new InvalidOtpException(app.hatchlock.message.Code.OTP_KEY_LENGTH, "The key must have " + MIN_CHARS
+                    + " to " + MAX_CHARS + " base32 characters (A-Z, 2-7), not " + length,
+                    java.util.Map.of("min", MIN_CHARS, "max", MAX_CHARS, "length", length));
         }
         byte[] key = new byte[length * 5 / 8];
         boolean done = false;
@@ -51,7 +52,8 @@ public final class Base32Key {
             for (int i = 0; i < length; i++) {
                 int v = value(text[offset + i]);
                 if (v < 0) {
-                    throw new InvalidOtpException("The key may contain only the base32 characters A-Z and 2-7");
+                    throw new InvalidOtpException(app.hatchlock.message.Code.OTP_KEY_CHARACTERS,
+                            "The key may contain only the base32 characters A-Z and 2-7");
                 }
                 buffer = (buffer << 5) | v;
                 bits += 5;
@@ -62,7 +64,7 @@ public final class Base32Key {
                 }
             }
             if (buffer != 0) { // the remaining 5n mod 8 bits
-                throw new InvalidOtpException("The key is not valid base32: its last character has bits set that"
+                throw new InvalidOtpException(app.hatchlock.message.Code.OTP_KEY_CHARACTERS, "The key is not valid base32: its last character has bits set that"
                         + " belong to no byte");
             }
             done = true;

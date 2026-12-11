@@ -46,7 +46,7 @@ public final class EntryDraft {
         this.username = normalize(username);
         this.notes = notes == null ? "" : notes;
         if (this.site.isEmpty()) {
-            throw new IllegalArgumentException("Site is required");
+            throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.TITLE_REQUIRED, "Site is required");
         }
         requireMax("Site", this.site, MAX_SITE_LENGTH);
         requireMax("URL", this.url, MAX_URL_LENGTH);
@@ -98,7 +98,8 @@ public final class EntryDraft {
                 total += 12; // Jackson escapes a surrogate pair as two backslash-u sequences
                 i++;
             } else if (Character.isSurrogate(c)) {
-                throw new IllegalArgumentException("The text contains an invalid character");
+                throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.VALUE_INVALID_CHARACTER,
+                        "The text contains an invalid character");
             } else {
                 total += encodedLength(c);
             }
@@ -135,7 +136,9 @@ public final class EntryDraft {
 
     private static void requireMax(String field, String value, int max) {
         if (value.length() > max) {
-            throw new IllegalArgumentException(field + " must not be longer than " + max + " characters");
+            throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.TEXT_TOO_LONG,
+                    field + " must not be longer than " + max + " characters",
+                    java.util.Map.of("what", field.toLowerCase(java.util.Locale.ROOT), "max", max));
         }
     }
 
