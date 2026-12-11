@@ -88,7 +88,8 @@ class BridgeProtocolTest {
         String ref = extension.firstRef("github.com");
         extension.firstRef("shop.example");
         assertEquals("NOT_FOUND", extension.secret(ref, "shop.example", "password").error(), "another origin");
-        assertEquals("NOT_FOUND", extension.secret("x" + ref.substring(1), "github.com", "password").error());
+        String altered = (ref.charAt(0) == 'x' ? "y" : "x") + ref.substring(1); // always another ref
+        assertEquals("NOT_FOUND", extension.secret(altered, "github.com", "password").error());
 
         TestExtension other = new TestExtension(fixture.service, CHROME);
         other.pairingId = extension.pairingId;
