@@ -1696,30 +1696,41 @@ for the logins of a page's origin through the bridge of 9.18, which uses this ma
   converts the page's host, the same for a vault of 20 and of 40 000 websites
   (`HostIndexMemoryTest` fixes 4 KiB, and 8 KiB with ICU, per lookup).
 * **Lookalikes** (`Lookalikes`, concept 6.4). A page that gets no candidate may imitate a saved site; the
-  `candidates` answer then names that site's registrable domain (`lookalike`, docs/API.md), and the popup
-  warns instead of saying "No logins". It never becomes a candidate. The saved registrable domains are those of
-  every indexed website (`match: host` included; `never`, unknown rules, the trash, IP addresses, `localhost`
-  and public suffixes not). Hosts are compared by their confusable skeleton (UTS 39, ICU4J's `SpoofChecker`,
-  A-labels converted to Unicode first, `rn` folded back to `m` so an edit beside an `m` stays one edit; a
-  character whose skeleton is a dot keeps the labels in place). A page whose registrable domain is saved never
-  gets one. Otherwise the first rule that finds a saved domain decides: (1) the page's registrable domain has
-  the skeleton of a saved one (`github.com` with a Cyrillic i, `paypa1.com`); (2) its registrable label has
-  the skeleton of a saved label of at least 4 characters (`github.co`); (3) a saved registrable domain stands as
-  whole labels or between hyphens in front of the page's public suffix (`github.com.evil.example`); (4) a saved
-  label of at least 4 characters is a proper hyphen-separated part of the page's registrable label
-  (`github-login.example`, `login-github.example`); (5) the page's registrable label is one substitution,
-  insertion, deletion or neighbour transposition away from a saved label of at least 5 characters
-  (`g1thub.com`, `githb.com`, `gihtub.com`). Within rules 3 and 4 the longest match wins; then, in every rule,
-  the shortest saved domain and then the first in ASCII order: the answer is deterministic. **Cost:** built with
-  the host index, once per saved registrable domain: its skeleton, its label's skeleton (two `HostTable`s), and
-  for rule 5 the 64-bit hashes of the label skeleton and of its one-character deletions, packed with the
-  domain's index into one sorted `long[]` (symmetric deletion; a hit is verified with an exact one-edit check,
-  so a hash collision cannot produce a false warning). About 0.8 KiB more per saved domain while building. A
-  check computes one skeleton of the page's host, then rule 1 and 2 are one table lookup each, rules 3 and 4 at
-  most (parts of the host) × 8 region lookups, rule 5 (label length + 1) binary searches: no scan of the
-  vault, no allocation but the skeleton. It runs only when a lookup found nothing: 40 to 400 bytes, about
-  1.6 KiB when ICU converts an A-label, the same for 20 and for 40 000 websites (`HostIndexMemoryTest`, same
-  budgets as a lookup). The shaded jar keeps `confusables.cfu` for it (`ShadedJarIT`).
+  `candidates` answer then names that site's registrable domain and how strong the resemblance is
+  (`lookalike`, docs/API.md), and the popup warns instead of saying "No logins". It never becomes a candidate.
+  The saved registrable domains are those of every indexed website (`match: host` included; `never`, unknown
+  rules, the trash, IP addresses, `localhost` and public suffixes not). Hosts are compared by their confusable
+  skeleton (UTS 39, ICU4J's `SpoofChecker`; each A-label converted to Unicode on its own, so an error that ICU
+  reports for another label, or one the URL Standard ignores, cannot keep a homograph in ASCII; `rn` folded back
+  to `m`; a character whose skeleton is a dot keeps the labels in place). A page whose registrable domain is
+  saved never gets one. "Labels" are those in front of the page's public suffix; the last is the registrable
+  label. Each rule looks only at fixed places: (1) **strong** homograph: the registrable domain has the
+  skeleton of a saved one (`paypa1.com`, `github.com` with a Cyrillic i); (2) **strong** embedded domain: the
+  first label and the following ones (up to 4 labels, the last whole or up to its first hyphen) are a saved
+  domain (`github.com.evil.example`, `github.com-login.example`); (3) **strong** brand label: the first or
+  second label, if not the registrable one, is a saved label of at least 5 characters
+  (`paypal.secure-login.com`, `login.github.evil.com`); (4) **weak** other suffix: the registrable label is a
+  saved label of at least 4 characters (`github.co`, `amazon.de` for `amazon.com`); (5) **weak** hyphen part:
+  up to 4 hyphen parts from the start or from the end of the registrable label or of the first label are a saved
+  label of at least 4 characters (`github-login.example`); (6) **weak** one edit: the registrable label is one
+  substitution, insertion, deletion or neighbour transposition from a saved label of at least 6 characters.
+  If the rules together find **more than one** saved domain, the answer has no lookalike; else it is strong
+  if a strong rule found it. **What a probe learns:** a compromised extension learns at most one saved domain
+  per lookup, and only one that stands in these few places of the host it sent: a long host stuffed with
+  brands (`github.com.paypal.com.chase.com.evil.example`, `x-paypal-chase-apple.example`) tests only its
+  first labels and the two ends of its labels, and gets nothing if two of them are saved. That is at most a few
+  candidate domains per lookup, under the same 10 a minute and 200 per unlock as every lookup, and no more than
+  a direct lookup of the domain itself would reveal (with titles and usernames). **Cost:** built with the host
+  index, once per saved registrable domain: its skeleton and its label's skeleton (two `HostTable`s whose
+  value is the domain or "several"), and for rule 6 the 64-bit hashes of the label skeleton and of its
+  one-character deletions, packed with the domain's index into one sorted `long[]` (symmetric deletion; a hit
+  is verified with an exact one-edit check). About 0.8 KiB more per saved domain while building. A check
+  computes one skeleton of the page's host and then about 20 table lookups at most, plus (label length + 1)
+  binary searches for rule 6, whose walk through the index stops after 32 entries (a page in so crowded a
+  neighbourhood gets nothing): no scan of the vault. It runs only when a lookup found nothing: 40 to 520
+  bytes, about 1.9 KiB when ICU converts an A-label, the same for 20 and for 40 000 websites
+  (`HostIndexMemoryTest`, same budgets as a lookup). The shaded jar keeps `confusables.cfu` for it
+  (`ShadedJarIT`).
 
 ### 9.18 The browser bridge
 

@@ -123,7 +123,7 @@ class HostIndexMemoryTest {
         Origin origin = Origin.of("https", host, -1).orElseThrow();
         for (int i = 0; i < ROUNDS; i++) {
             assertEquals(java.util.Optional.ofNullable(expected), index.lookalike(Origin.of("https", host, -1)
-                    .orElseThrow()), host);
+                    .orElseThrow()).map(HostIndex.Lookalike::site), host);
         }
         long start = allocated();
         int found = 0;
@@ -137,7 +137,7 @@ class HostIndexMemoryTest {
 
     /**
      * The lookalike check runs only when a page gets no candidate, beside the lookup: a bounded amount of work on the
-     * page's host (one skeleton, table lookups), the same in a small and a large vault.
+     * page's host (one skeleton, a fixed number of table lookups), the same in a small and a large vault.
      */
     @Test
     void aLookalikeCheckCostsTheSameInASmallAndALargeVault() {
@@ -147,7 +147,8 @@ class HostIndexMemoryTest {
                 {"examp1e.com", "example.com"},                // homograph
                 {"example.co.uk", "example.com"},              // another suffix
                 {"example.com.login.evil.test", "example.com"}, // embedded domain
-                {"secure-example-login.test", "example.com"},  // embedded label
+                {"secure-example.test", "example.com"},        // hyphen part
+                {"example.secure-login.test", "example.com"},  // brand label
                 {"exmaple.com", "example.com"},                // one transposition
                 {"nothing-alike.org", null},
                 {"site-7.test", null},

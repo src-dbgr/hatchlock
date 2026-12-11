@@ -228,13 +228,28 @@ public final class HostIndex {
 
     /**
      * The registrable domain of a saved website that the page's host strongly resembles, for a page that got no
-     * candidates ({@link Lookalikes}: homograph, the same label under another suffix, a saved domain or label
-     * embedded in the host, one edit away). Never a site the page belongs to; never anything of an entry.
+     * candidates ({@link Lookalikes}); never a site the page belongs to, never anything of an entry, and nothing if
+     * the page resembles more than one saved site.
      *
-     * @return the saved registrable domain (ASCII), or empty
+     * @return the saved registrable domain (ASCII) and whether the resemblance is strong, or empty
      */
-    public Optional<String> lookalike(Origin page) {
-        return Optional.ofNullable(lookalikes.find(page.host()));
+    public Optional<Lookalike> lookalike(Origin page) {
+        Lookalikes.Match match = lookalikes.find(page.host());
+        return match == null ? Optional.empty() : Optional.of(new Lookalike(match.site(), match.strong()));
+    }
+
+    /**
+     * A saved registrable domain that a page imitates.
+     *
+     * @param site   the registrable domain (ASCII, no trailing dot)
+     * @param strong a homograph, the domain embedded in the host, or its label as one of the host's first labels;
+     *               otherwise (another suffix, a hyphen part, one edit) a weaker resemblance that may be a sister site
+     */
+    public record Lookalike(String site, boolean strong) {
+
+        public Lookalike {
+            Objects.requireNonNull(site, "site");
+        }
     }
 
     private static void collect(Target[] bucket, Origin page, Kind kind, List<Candidate> out) {

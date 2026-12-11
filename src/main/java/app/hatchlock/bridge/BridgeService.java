@@ -895,7 +895,8 @@ public final class BridgeService {
         }
         if (matches.isEmpty()) {
             // one saved registrable domain the page imitates, for the popup's warning; never an entry's data
-            index.lookalike(origin).ifPresent(site -> answer.put("lookalike", site));
+            index.lookalike(origin).ifPresent(lookalike -> answer.putObject("lookalike")
+                    .put("host", lookalike.site()).put("kind", lookalike.strong() ? "strong" : "weak"));
         }
         session.refs.put(origin, refs);
         while (session.refs.size() > MAX_REF_ORIGINS) {

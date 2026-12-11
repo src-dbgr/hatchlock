@@ -40,17 +40,23 @@ class LookalikesTest {
     }
 
     /** The lookalike of a page given as scheme and host (Unicode allowed, as a browser may pass it). */
-    private Optional<String> lookalike(String scheme, String host) {
+    private Optional<HostIndex.Lookalike> lookalike(String scheme, String host) {
         return HostIndex.of(entries).lookalike(Origin.of(scheme, host, -1).orElseThrow());
     }
 
-    private Optional<String> lookalike(String host) {
+    private Optional<HostIndex.Lookalike> lookalike(String host) {
         return lookalike("https", host);
     }
 
-    private void assertLookalike(String expected, String... pages) {
+    private void assertStrong(String expected, String... pages) {
         for (String page : pages) {
-            assertEquals(Optional.of(expected), lookalike(page), page);
+            assertEquals(Optional.of(new HostIndex.Lookalike(expected, true)), lookalike(page), page);
+        }
+    }
+
+    private void assertWeak(String expected, String... pages) {
+        for (String page : pages) {
+            assertEquals(Optional.of(new HostIndex.Lookalike(expected, false)), lookalike(page), page);
         }
     }
 
@@ -61,42 +67,71 @@ class LookalikesTest {
     }
 
     @Test
-    void homographsHaveTheSkeletonOfASavedSite() {
+    void homographsHaveTheSkeletonOfASavedSiteAndAreStrong() {
         login("https://github.com/login");
         login("https://paypal.com");
         login("https://microsoft.com");
-        // Cyrillic i (U+0456) and o (U+043E), Greek o (U+03BF): the browser sends their A-labels
-        assertLookalike("github.com", "g\u0456thub.com", "github.c\u043em");
-        assertLookalike("paypal.com", "paypa1.com", "p\u0430ypal.com", "payp\u03bfl.com");
-        assertLookalike("microsoft.com", "rnicrosoft.com");
-        String ace = Origin.of("https", "g\u0456thub.com", -1).orElseThrow().host();
-        assertTrue(ace.startsWith("xn--"), ace);
-        assertLookalike("github.com", ace);
+        // Cyrillic i (U+0456), o (U+043E) and a (U+0430), dotless i (U+0131): the browser sends A-labels
+        assertStrong("github.com", "g\u0456thub.com", "github.c\u043em", "g\u0131thub.com", "xn--gthub-n2e.com",
+                "xn--gthub-n4a.com");
+        assertStrong("paypal.com", "paypa1.com", "p\u0430ypal.com", "payp\u0430l.com");
+        assertStrong("microsoft.com", "rnicrosoft.com");
     }
 
     @Test
-    void theSameLabelUnderAnotherPublicSuffix() {
+    void anALabelIsConvertedEvenWhenAnotherLabelHasAnErrorThatTheUrlStandardIgnores() {
+        login("https://github.com");
+        // a leading or trailing hyphen, hyphens in positions 3 and 4: ICU reports them, the URL Standard does not
+        assertStrong("github.com", "a-.xn--gthub-n2e.com", "-a.xn--gthub-n2e.com", "ab--cd.xn--gthub-n2e.com",
+                "a-.xn--gthub-n4a.com", "-a.xn--gthub-n4a.com", "ab--cd.xn--gthub-n4a.com");
+        assertEquals(Lookalikes.skeleton("a-.github.com", 13), Lookalikes.skeleton("a-.xn--gthub-n2e.com", 20));
+    }
+
+    @Test
+    void theSameLabelUnderAnotherPublicSuffixIsWeak() {
         login("https://github.com");
         login("https://ebay.com");
-        assertLookalike("github.com", "github.co", "github.de", "www.github.co.uk", "login.github.net",
-                "g\u0456thub.co");
-        assertLookalike("ebay.com", "ebay.de", "signin.ebay.co.uk");
+        login("https://amazon.de");
+        assertWeak("github.com", "github.co", "github.de", "www.github.co.uk", "login.github.net", "g\u0456thub.co",
+                "x-.github.co");
+        assertWeak("ebay.com", "ebay.de", "signin.ebay.co.uk");
+        assertWeak("amazon.de", "amazon.com");
     }
 
     @Test
-    void aSavedDomainOrLabelEmbeddedInTheHost() {
+    void aSavedDomainAtTheStartOfTheHostIsStrong() {
         login("https://github.com");
         login("https://ebay.com");
-        assertLookalike("github.com", "github.com.evil.example", "login.github.com.evil.example",
-                "github.com-login.example", "www.github.com.example.co.uk", "github-login.example",
-                "login-github.example", "my-github-account.example", "secure.github-verify.example");
-        assertLookalike("ebay.com", "ebay-login.example", "ebay.com.signin.example");
+        assertStrong("github.com", "github.com.evil.example", "github.com-login.example", "github.com.evil.co.uk");
+        assertStrong("ebay.com", "ebay.com.signin.example");
     }
 
     @Test
-    void oneEditOnTheRegistrableLabel() {
+    void aSavedBrandAsTheFirstOrSecondLabelIsStrong() {
+        login("https://paypal.com");
         login("https://github.com");
-        assertLookalike("github.com",
+        assertStrong("paypal.com", "paypal.secure-login.com");
+        assertStrong("github.com", "login.github.evil.com", "login.github.com.evil.example",
+                "www.github.com.example.co.uk");
+        assertNone("a.b.github.evil.com"); // the third label is not looked at
+    }
+
+    @Test
+    void hyphenPartsAtEitherEndOfALabelAreWeak() {
+        login("https://github.com");
+        login("https://ebay.com");
+        login("https://bank-example.com");
+        assertWeak("github.com", "github-login.example", "login-github.example", "secure.github-verify.example",
+                "secure-github.evil.example");
+        assertWeak("ebay.com", "ebay-login.example");
+        assertWeak("bank-example.com", "bank-example-login.test");
+        assertNone("my-github-account.example"); // a part in the middle is not looked at
+    }
+
+    @Test
+    void oneEditOnTheRegistrableLabelIsWeak() {
+        login("https://github.com");
+        assertWeak("github.com",
                 "githuc.com",   // substitution
                 "g1thub.com",   // substitution (the skeleton of 1 is l)
                 "githb.com",    // deletion
@@ -111,17 +146,21 @@ class LookalikesTest {
     void anEditNextToAnMIsOneEditThoughTheSkeletonOfMIsRn() {
         login("https://example.com");
         login("https://amazon.com");
-        assertLookalike("example.com", "exmaple.com", "exarnple.com", "exampel.com");
-        assertLookalike("amazon.com", "arnazon.com", "amazom.com", "amzaon.com");
+        assertWeak("example.com", "exmaple.com", "exampel.com");
+        assertWeak("amazon.com", "amazom.com", "amzaon.com");
+        assertStrong("example.com", "exarnple.com");
+        assertStrong("amazon.com", "arnazon.com");
     }
 
     @Test
     void shortLabelsAreSparedTheFuzzierRules() {
-        login("https://ebay.com"); // 4 characters: other suffixes and embedding, but no edits
-        login("https://abc.com");  // 3 characters: homographs only
-        assertNone("ebey.com", "eba.com", "abc.de", "abc-login.example", "abd.com");
-        assertLookalike("ebay.com", "ebay.de");
-        assertLookalike("abc.com", "\u0430bc.com", "abc.com.evil.example"); // Cyrillic a (U+0430); the whole domain embedded
+        login("https://skype.com"); // 5 characters: no edits
+        login("https://ebay.com");  // 4 characters: other suffixes and hyphen parts, no brand label, no edits
+        login("https://abc.com");   // 3 characters: homographs and the embedded domain only
+        assertNone("skipe.com", "ebey.com", "eba.com", "abc.de", "abc-login.example", "abd.com", "ebay.evil.com");
+        assertWeak("ebay.com", "ebay.de");
+        assertStrong("skype.com", "skype.evil.com");
+        assertStrong("abc.com", "\u0430bc.com", "abc.com.evil.example"); // Cyrillic a (U+0430)
     }
 
     @Test
@@ -152,32 +191,56 @@ class LookalikesTest {
         add(List.of(withMatch("https://gitlab.com", "something new")), null);
         assertNone("g1thub.com", "paypa1.com", "gitlab.co");
         add(List.of(withMatch("https://accounts.bank-example.com", HostIndex.MATCH_HOST)), null);
-        assertLookalike("bank-example.com", "bank-examp1e.com", "bank-example.de");
+        assertStrong("bank-example.com", "bank-examp1e.com");
+        assertWeak("bank-example.com", "bank-example.de");
     }
 
     @Test
-    void theBestRuleThenTheLongestMatchThenTheShortestAndFirstDomainWins() {
+    void moreThanOneSavedSiteFoundMeansNothing() {
         login("https://github.com");
         login("https://githuc.com");
         login("https://github.de");
-        login("https://login.gov");
-        // rule 2 (githuc's label) before rule 5 (one edit from github)
-        assertLookalike("githuc.com", "githuc.co");
-        // several domains with the label: the shortest, then the first in ASCII order
-        assertLookalike("github.de", "github.co", "github.net");
-        // embedded: the longest part wins over a shorter one
-        assertLookalike("github.de", "github-login.example");
-        // a whole embedded domain beats an embedded label
-        assertLookalike("login.gov", "login.gov.github-x.com");
-        assertLookalike("github.com", "github.com.login-x.example");
+        login("https://paypal.com");
+        assertNone("github.co",          // two domains with the label
+                "githuc.co",             // the label of one, one edit from the other
+                "paypal.github.evil.com", // two brands
+                "paypal-github.example"); // two hyphen parts
+    }
+
+    @Test
+    void aLongProbeTestsOnlyTheFixedPlaces() {
+        for (String site : List.of("paypal.com", "chase.com", "apple.com", "amazon.com", "bankofamerica.com")) {
+            login("https://" + site);
+        }
+        // none of the saved sites stands where the rules look
+        assertNone("github.com.paypal.com.chase.com.apple.com.evil.example",
+                "x-paypal-chase-apple-amazon-figma.example", "a.b.paypal.chase.apple.evil.example",
+                "x.y.paypal.com.chase.com.evil.example");
+        login("https://github.com");
+        login("https://figma.com");
+        // the site at the start, which a direct lookup of github.com would reveal as well; the rest is not looked at
+        assertStrong("github.com", "github.com.paypal.com.chase.com.apple.com.evil.example");
+        assertWeak("figma.com", "x-paypal-chase-apple-amazon-figma.example");
+    }
+
+    @Test
+    void aCrowdedEditNeighbourhoodGetsNothing() {
+        for (char c = 'a'; c <= 'z'; c++) {
+            if (c != 'q') {
+                login("https://brand" + c + ".example");
+            }
+        }
+        for (char c = '0'; c <= '9'; c++) {
+            login("https://brand" + c + ".example");
+        }
+        assertNone("brandq.example"); // 35 saved labels one edit away: more than MAX_EDIT_CHECKS entries
     }
 
     @Test
     void aCharacterWhoseSkeletonIsADotKeepsTheLabels() {
         login("https://github.com");
         // U+0660 ARABIC-INDIC DIGIT ZERO has the skeleton "."
-        String skeleton = Lookalikes.skeleton("ab.cd", 5);
-        assertEquals("ab.cd", skeleton);
+        assertEquals("ab.cd", Lookalikes.skeleton("ab.cd", 5));
         String arabic = Origin.of("https", "\u0628\u0660.example", -1).orElseThrow().host();
         String s = Lookalikes.skeleton(arabic, arabic.length());
         assertEquals(1, s.chars().filter(c -> c == '.').count(), s);
@@ -204,8 +267,8 @@ class LookalikesTest {
             login("https://brand" + i + "x.example");
         }
         login("https://github.com");
-        assertLookalike("github.com", "githb.com");
-        assertLookalike("brand42x.example", "brand42y.example");
+        assertWeak("github.com", "githb.com");
+        assertWeak("brand42x.example", "brand42y.example");
         assertNone("brandnew.example", "unrelated.example");
     }
 }

@@ -1265,17 +1265,21 @@ Plaintext of the extension's requests (JSON):
 | `{"type":"unpair"}` | `{"type":"ok"}`; the pairing's file is deleted and the session ends |
 
 **`lookalike`** (an optional field added within `proto=1`; an extension that does not know it ignores it):
-a page that gets no candidate but strongly resembles a saved site gets that site's registrable domain,
-ASCII (A-labels) and without a trailing dot, e.g. `{"type":"candidates","vault":"work","candidates":[],
-"lookalike":"github.com"}` for `g1thub.com`. At most one domain, never with candidates, and never a title,
-username or anything else of an entry; never for a page whose registrable domain is saved (on any scheme or
-port), for IP addresses, `localhost` or public suffixes. The rules, in order (DESIGN.md 9.17): the same
-confusable skeleton (UTS 39) as a saved registrable domain; the same registrable label under another public
-suffix; a saved registrable domain embedded in front of the page's public suffix, or a saved label of at least
-4 characters between hyphens in the page's registrable label; one edit (substitution, insertion, deletion,
-transposition) from a saved label of at least 5 characters. The extension shows it as a warning that names both
-hosts and offers nothing to fill; it ignores a value that is not a string of a canonical host of at most 253
-characters, or that is the page's host or a parent of it.
+a page that gets no candidate but resembles exactly one saved site gets
+`"lookalike":{"host":"<registrable domain>","kind":"strong" | "weak"}`, e.g.
+`{"type":"candidates","vault":"work","candidates":[],"lookalike":{"host":"github.com","kind":"strong"}}`
+for `github.com.evil.example`. `host` is ASCII (A-labels), without a trailing dot. Never with candidates,
+never a title, username or anything else of an entry, never more than one domain: if the page resembles
+several saved sites, there is no field. Never for a page whose registrable domain is saved (on any scheme or
+port), for IP addresses, `localhost` or public suffixes. `strong` (a homograph, the saved domain at the start
+of the host, or its label as the host's first or second label) is a phishing warning; `weak` (the same label
+under another suffix, a hyphen part, one edit) may be a sister site of the saved one. The rules and the places
+of the host they look at are in DESIGN.md 9.17. The extension shows `strong` as a warning and `weak` as a
+notice, both naming the hosts, and offers nothing to fill; it ignores a value that is not an object of exactly
+`host` (a canonical domain of at most 253 characters, not the page's host or a parent of it) and `kind`.
+Each instance answers for its own vault: with several vaults, one may have the page's site (without a
+candidate, for example an `https` login on an `http` page) while another names a lookalike; the popup then
+still shows that vault's lookalike (known, accepted).
 
 A sealed answer that begins with `{` is JSON; one that begins with `0x00` is a secret frame:
 `0x00`, then two fields of a 4-byte big-endian length and their bytes: `what` (ASCII) and the

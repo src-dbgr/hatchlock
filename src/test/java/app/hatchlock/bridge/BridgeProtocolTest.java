@@ -11,6 +11,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.List;
 
 import static app.hatchlock.bridge.BridgeFixture.CHROME;
 import static app.hatchlock.bridge.BridgeFixture.FIREFOX;
@@ -85,22 +86,38 @@ class BridgeProtocolTest {
     @Test
     void aPageWithoutCandidatesThatImitatesASavedSiteNamesThatSiteOnly() {
         TestExtension extension = fixture.paired(CHROME);
-        for (String host : new String[]{"g1thub.com", "github.co", "github.com.evil.example", "github-login.example",
-                "xn--gthub-n2e.com"}) {
-            JsonNode json = extension.candidates("https", host, 443).json();
-            assertEquals(0, json.path("candidates").size(), host);
-            assertEquals("github.com", json.path("lookalike").asText(), host);
+        String[][] pages = {{"g1thub.com", "weak"}, {"github.co", "weak"}, {"github.com.evil.example", "strong"},
+                {"github-login.example", "weak"}, {"login.github.evil.com", "strong"}, {"xn--gthub-n2e.com", "strong"},
+                {"a-.xn--gthub-n2e.com", "strong"}};
+        for (String[] page : pages) {
+            JsonNode json = extension.candidates("https", page[0], 443).json();
+            assertEquals(0, json.path("candidates").size(), page[0]);
+            assertEquals("{\"host\":\"github.com\",\"kind\":\"" + page[1] + "\"}", json.path("lookalike").toString(),
+                    page[0]);
             assertFalse(json.toString().contains("octo") || json.toString().contains("GitHub"),
                     "never a title or username of the imitated site: " + json);
             java.util.Set<String> names = new java.util.HashSet<>();
             json.fieldNames().forEachRemaining(names::add);
-            assertEquals(java.util.Set.of("type", "vault", "candidates", "lookalike"), names, host);
+            assertEquals(java.util.Set.of("type", "vault", "candidates", "lookalike"), names, page[0]);
         }
         for (String[] page : new String[][]{{"https", "github.com"}, {"https", "gist.github.com"},
                 {"http", "github.com"}, {"https", "example.org"}, {"https", "127.0.0.1"}}) {
             JsonNode json = extension.candidates(page[0], page[1], page[0].equals("https") ? 443 : 80).json();
             assertTrue(json.path("lookalike").isMissingNode(), page[1] + ": " + json);
         }
+    }
+
+    @Test
+    void aPageWithCandidatesNeverGetsALookalike() {
+        TestExtension extension = fixture.paired(CHROME);
+        fixture.login("Lookalike itself", "me", "pw", false, List.of("https://g1thub.com"), List.of());
+        JsonNode json = extension.candidates("https", "g1thub.com", 443).json();
+        assertEquals(1, json.path("candidates").size());
+        assertTrue(json.path("lookalike").isMissingNode(), json.toString());
+        fixture.login("Sub", "me", "pw", false, List.of("https://www.github-login.example:8443"), List.of());
+        JsonNode site = extension.candidates("https", "github-login.example", 8443).json();
+        assertEquals(1, site.path("candidates").size(), site.toString());
+        assertTrue(site.path("lookalike").isMissingNode(), site.toString());
     }
 
     @Test
