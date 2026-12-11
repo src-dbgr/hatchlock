@@ -10,6 +10,7 @@ import { NewPassphraseFields, useNewPassphrase } from "../components/NewPassphra
 import { OldCopies } from "../components/OldCopies";
 import { RecoveryCodeSteps } from "../components/RecoveryCode";
 import { useApp } from "../context";
+import { useI18n } from "../i18n";
 import { useApiKeepAlive } from "../lib/useKeepAlive";
 
 type Step = "code" | "master" | "newCode" | "done";
@@ -24,6 +25,7 @@ type Step = "code" | "master" | "newCode" | "done";
  */
 export function Recover({ interrupted, onCancel, onDone }: { interrupted: boolean; onCancel: (notice: string | null) => void; onDone: () => void }) {
   const { info, notify, handleError } = useApp();
+  const { t, rich } = useI18n();
   // the user writes the new code down here: their activity keeps the server's idle lock away
   useApiKeepAlive(api.ping, handleError);
   const [step, setStep] = useState<Step>("code");
@@ -45,7 +47,7 @@ export function Recover({ interrupted, onCancel, onDone }: { interrupted: boolea
   const hasKeyFile = info.keyFile.required;
 
   /** Leaves the flow: the vault is locked, nothing was saved. */
-  const cancel = async (notice: string | null = "Nothing was changed. Your recovery code and master passphrase still work.") => {
+  const cancel = async (notice: string | null = t("auth.recover.cancelled")) => {
     wipe();
     try {
       await api.lock();
@@ -82,7 +84,7 @@ export function Recover({ interrupted, onCancel, onDone }: { interrupted: boolea
     const input = codeInput.current;
     const typed = input?.value ?? "";
     if (typed.trim() === "") {
-      setError("Type your recovery code.");
+      setError(t("auth.recover.typeCode"));
       input?.focus();
       return;
     }
@@ -129,7 +131,7 @@ export function Recover({ interrupted, onCancel, onDone }: { interrupted: boolea
       next = read.bytes !== null ? { kind: "file", bytes: read.bytes } : info.keyFile.preloaded ? { kind: "preloaded" } : { kind: "none" };
       if (next.kind === "none") {
         setBusy(false);
-        setError("Choose the vault's key file, or remove it from the vault.");
+        setError(t("auth.recover.chooseKeyFileOrRemove"));
         return;
       }
     }
@@ -144,7 +146,7 @@ export function Recover({ interrupted, onCancel, onDone }: { interrupted: boolea
     if (next === null) return;
     await api.recoverFinish(choice.current, next, groups);
     wipe();
-    notify("Your new master passphrase and your new recovery code are set up. Your passwords stay the same.", "success");
+    notify(t("auth.recover.doneNotice"), "success");
     try {
       setCopies(await api.oldCopies());
     } catch {
@@ -165,7 +167,13 @@ export function Recover({ interrupted, onCancel, onDone }: { interrupted: boolea
   };
 
   const title =
-    step === "done" ? "Your vault is open again" : step === "newCode" ? "Your new recovery code" : step === "master" ? "Choose a new master passphrase" : "Forgot your master passphrase?";
+    step === "done"
+      ? t("auth.recover.titleDone")
+      : step === "newCode"
+        ? t("auth.recover.titleNewCode")
+        : step === "master"
+          ? t("auth.recover.titleMaster")
+          : t("auth.master.forgot");
 
   return (
     <main className="auth-page">
@@ -181,25 +189,22 @@ export function Recover({ interrupted, onCancel, onDone }: { interrupted: boolea
         {restarting ? (
           <>
             <p className="notice" role="status">
-              The recovery was interrupted before it was finished. Nothing was changed; start again with your recovery code.
+              {t("auth.recover.interrupted")}
             </p>
             <div className="dialog-actions">
               <button type="button" className="button" onClick={() => void cancel(null)} disabled={busy}>
-                Cancel
+                {t("common.cancel")}
               </button>
               <button type="button" className="button button-primary" onClick={() => void restart()} disabled={busy} autoFocus>
-                Start again
+                {t("auth.recover.startAgain")}
               </button>
             </div>
           </>
         ) : step === "code" ? (
           <form onSubmit={(e) => void submitCode(e)} noValidate aria-busy={busy}>
-            <p className="muted">
-              Your recovery code opens the vault <span className="vault-name">{info.vault.name}</span> once, to set a new master
-              passphrase. You then get a new recovery code. Until both are set up at the end, nothing changes.
-            </p>
+            <p className="muted">{rich("auth.recover.codeLead", { name: <span className="vault-name">{info.vault.name}</span> })}</p>
             <div className="field">
-              <label htmlFor={codeId}>Recovery code</label>
+              <label htmlFor={codeId}>{t("auth.recovery.code")}</label>
               <input
                 ref={codeInput}
                 id={codeId}
@@ -215,8 +220,7 @@ export function Recover({ interrupted, onCancel, onDone }: { interrupted: boolea
                 onInput={() => setError(null)}
               />
               <p id={codeHintId} className="field-hint">
-                The 11 groups from your sheet. Case, spaces and hyphens do not matter; O counts as 0, I and L as 1. If you have
-                several sheets, use the one with the highest number.
+                {t("auth.recover.codeHint")}
               </p>
             </div>
             {error ? (
@@ -226,28 +230,25 @@ export function Recover({ interrupted, onCancel, onDone }: { interrupted: boolea
             ) : null}
             <div className="dialog-actions">
               <button type="button" className="button" onClick={() => onCancel(null)} disabled={busy}>
-                Back
+                {t("common.back")}
               </button>
               <button type="submit" className="button button-primary" disabled={busy}>
                 {busy ? <span className="spinner" aria-hidden="true" /> : null}
-                {busy ? "Checking…" : "Continue"}
+                {busy ? t("auth.recover.checking") : t("common.continue")}
               </button>
             </div>
           </form>
         ) : step === "master" ? (
           <form onSubmit={(e) => void submitMaster(e)} noValidate aria-busy={busy}>
-            <p className="muted">
-              The recovery code is right. Choose a new master passphrase. Your passwords stay the same; the old master passphrase
-              will no longer open this vault.
-            </p>
+            <p className="muted">{t("auth.recover.masterLead")}</p>
             <NewPassphraseFields
               model={passphrase}
               min={info.minMasterLength}
               onInput={() => setError(null)}
               disabled={busy}
               autoFocus
-              firstLabel="New master passphrase"
-              secondLabel="Repeat new master passphrase"
+              firstLabel={t("auth.master.newLabel")}
+              secondLabel={t("auth.master.repeatNewLabel")}
               errorId={error ? errorId : undefined}
             />
             {hasKeyFile ? (
@@ -257,22 +258,16 @@ export function Recover({ interrupted, onCancel, onDone }: { interrupted: boolea
                     inputRef={keyFile.inputRef}
                     disabled={busy}
                     invalid={false}
-                    hint={
-                      <>
-                        This vault is protected with a key file and keeps it: choose it (saved as{" "}
-                        <span className="mono">{keyFileName(info.vault.name)}</span>).
-                      </>
-                    }
+                    hint={rich("auth.recover.keyFileKept", { fileName: <span className="mono">{keyFileName(info.vault.name)}</span> })}
                   />
                 ) : null}
                 <label className="check" htmlFor={removeId}>
                   <input id={removeId} type="checkbox" checked={removeKeyFile} disabled={busy} onChange={(e) => setRemoveKeyFile(e.target.checked)} />
-                  <span>Remove the key file from this vault</span>
+                  <span>{t("auth.master.removeKeyFile")}</span>
                 </label>
                 {removeKeyFile ? (
                   <p className="warning small">
-                    <AlertIcon /> The vault will then be protected by your master passphrase only. A stolen vault file can be
-                    attacked by guessing the passphrase.
+                    <AlertIcon /> {t("auth.master.removeKeyFileWarning")}
                   </p>
                 ) : null}
               </div>
@@ -284,10 +279,10 @@ export function Recover({ interrupted, onCancel, onDone }: { interrupted: boolea
             ) : null}
             <div className="dialog-actions">
               <button type="button" className="button" onClick={() => void cancel()} disabled={busy}>
-                Cancel
+                {t("common.cancel")}
               </button>
               <button type="submit" className="button button-primary" disabled={busy || passphrase.suggesting}>
-                Next: your new recovery code
+                {t("auth.recover.nextNewCode")}
               </button>
             </div>
           </form>
@@ -299,25 +294,17 @@ export function Recover({ interrupted, onCancel, onDone }: { interrupted: boolea
             onCommit={finish}
             onCancel={() => void cancel()}
             onError={finishFailed}
-            commitLabel="Save and open the vault"
-            busyLabel="Saving…"
-            lead={
-              <p className="small muted">
-                It replaces your current recovery code, which stops working once the new one is set up.
-              </p>
-            }
+            commitLabel={t("auth.recover.commit")}
+            busyLabel={t("common.saving")}
+            lead={<p className="small muted">{t("auth.recover.newCodeLead")}</p>}
           />
         ) : step === "done" ? (
           <>
-            <p>
-              The new master passphrase and recovery code are set up. Your old master passphrase and your old recovery code no
-              longer open this vault file. Copies of the file made before still open with the old master passphrase (and, if
-              they were made after the vault had a recovery code, with the old recovery code).
-            </p>
+            <p>{t("auth.recover.done")}</p>
             {copies.length > 0 ? <OldCopies initial={copies} afterChange /> : null}
             <div className="dialog-actions">
               <button type="button" className="button button-primary" onClick={onDone} autoFocus>
-                Open the vault
+                {t("auth.recover.openVault")}
               </button>
             </div>
           </>

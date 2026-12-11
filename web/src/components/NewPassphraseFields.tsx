@@ -1,7 +1,16 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { api } from "../api/client";
 import { useApp } from "../context";
-import { EMPTY_STATS, newPassphraseProblem, passphraseStats, RECOMMENDED_WORDS, type PassphraseProblem, type PassphraseStats } from "../lib/passphrase";
+import { t, useI18n } from "../i18n";
+import {
+  EMPTY_STATS,
+  newPassphraseProblem,
+  passphraseStats,
+  RECOMMENDED_WORDS,
+  type PassphraseProblem,
+  type PassphraseStats,
+  type PassphraseWhat,
+} from "../lib/passphrase";
 import {
   bitsToGuessesLog10,
   estimateStrength,
@@ -55,9 +64,9 @@ export interface NewPassphrase {
   /**
    * Length, match and (unless suggested) the strength verdict of the current value; on a mismatch the
    * repeat field is cleared. Without zxcvbn only length and match are checked. `what` names
-   * the passphrase in messages (default "master passphrase").
+   * the passphrase in messages (default "master").
    */
-  check: (min: number, what?: string) => Promise<CheckResult>;
+  check: (min: number, what?: PassphraseWhat) => Promise<CheckResult>;
   clear: () => void;
 }
 
@@ -122,7 +131,7 @@ export function useNewPassphrase(): NewPassphrase {
     }
   };
 
-  const check = async (min: number, what?: string): Promise<CheckResult> => {
+  const check = async (min: number, what?: PassphraseWhat): Promise<CheckResult> => {
     const passphrase = value(first);
     const problem = newPassphraseProblem(passphrase, value(second), min, what);
     if (problem !== null) {
@@ -169,8 +178,11 @@ interface NewPassphraseFieldsProps {
   keyFileNote?: boolean;
   /** Replaces the note about the master passphrase (e.g. for the export passphrase). */
   note?: string;
-  /** What the passphrase protects, for the Fair warning: "someone with a copy of your vault file". */
-  fileNoun?: string;
+  /**
+   * What the passphrase protects, for the Fair warning: "vault file" (default) or "export file"
+   * ("vault" and "export" work too); any other text is put into the warning as it is.
+   */
+  fileNoun?: "vault" | "export";
 }
 
 /** New passphrase twice with the strength checklist and meter (create screen, "Change master passphrase", export dialog). */
@@ -180,14 +192,15 @@ export function NewPassphraseFields({
   onInput,
   disabled = false,
   autoFocus = false,
-  firstLabel = "Master passphrase",
-  secondLabel = "Repeat master passphrase",
+  firstLabel,
+  secondLabel,
   errorId,
   keyFileNote = false,
   note,
-  fileNoun = "vault file",
+  fileNoun = "vault",
 }: NewPassphraseFieldsProps) {
   const { handleError } = useApp();
+  const { t } = useI18n();
   const hintId = useId();
   const strengthId = useId();
   const { stats, suggested } = model;
@@ -202,7 +215,7 @@ export function NewPassphraseFields({
   return (
     <>
       <PassphraseInput
-        label={firstLabel}
+        label={firstLabel ?? t("auth.master.label")}
         inputRef={model.first}
         disabled={locked}
         autoFocus={autoFocus}
@@ -216,14 +229,12 @@ export function NewPassphraseFields({
       />
       <ul id={hintId} className="checklist" aria-live="polite">
         <li className={lengthOk ? "ok" : ""}>
-          At least {min} characters <span className="muted">({stats.length}/{min})</span>
+          {t("auth.newPassphrase.atLeast", { count: min })} <span className="muted">({stats.length}/{min})</span>
         </li>
         {/* A tip, not a requirement: never shown as unmet next to a Strong verdict. */}
         <li className="tip">
-          Tip: {RECOMMENDED_WORDS} or more random words, e.g. picked with dice{" "}
-          <span className="muted">
-            ({words} {words === 1 ? "word" : "words"})
-          </span>
+          {t("auth.newPassphrase.tip", { count: RECOMMENDED_WORDS })}{" "}
+          <span className="muted">({t("auth.newPassphrase.words", { count: words })})</span>
         </li>
       </ul>
       <StrengthMeter model={model} id={strengthId} fileNoun={fileNoun} />
@@ -231,18 +242,16 @@ export function NewPassphraseFields({
       <div className="suggest-row">
         <button type="button" className="button button-sm" onClick={suggest} disabled={locked}>
           {model.suggesting ? <span className="spinner" aria-hidden="true" /> : null}
-          Suggest a passphrase
+          {t("auth.newPassphrase.suggest")}
         </button>
-        <span className="muted small">random words, made on this computer</span>
+        <span className="muted small">{t("auth.newPassphrase.suggestHint")}</span>
       </div>
       <p className="field-hint passphrase-note">
-        {note ?? "Nobody can recover your master passphrase if you forget it."}
-        {keyFileNote
-          ? " With a key file (below), the vault file alone is not enough to test guesses, so a weaker passphrase is less of a risk."
-          : null}
+        {note ?? t("auth.newPassphrase.note")}
+        {keyFileNote ? t("auth.newPassphrase.keyFileNote") : null}
       </p>
       <PassphraseInput
-        label={secondLabel}
+        label={secondLabel ?? t("auth.master.repeatLabel")}
         inputRef={model.second}
         disabled={locked}
         onInput={() => {
@@ -253,13 +262,18 @@ export function NewPassphraseFields({
         describedBy={errorId}
       />
       <p className="field-hint" aria-live="polite">
-        {stats.confirmTouched ? (stats.matches ? "Passphrases match." : "Passphrases do not match yet.") : " "}
+        {stats.confirmTouched ? (stats.matches ? t("auth.newPassphrase.match") : t("auth.newPassphrase.noMatchYet")) : " "}
       </p>
     </>
   );
 }
 
 const METER_LEVELS: Record<Verdict, number> = { tooWeak: 1, fair: 2, strong: 3, veryStrong: 4 };
+
+/** The Fair warning for what the passphrase protects. */
+function fairWarning(fileNoun: "vault" | "export"): string {
+  return fileNoun === "export" ? t("auth.strength.fairWarning.export") : t("auth.strength.fairWarning.vault");
+}
 
 /** Pause after the last change before screen readers hear the new rating. */
 const ANNOUNCE_DELAY_MS = 600;
@@ -270,7 +284,8 @@ const ANNOUNCE_DELAY_MS = 600;
  * visible text describes the first field; a hidden live region repeats verdict and warning once
  * typing pauses, not on every key. Neither contains the passphrase.
  */
-function StrengthMeter({ model, id, fileNoun }: { model: NewPassphrase; id: string; fileNoun: string }) {
+function StrengthMeter({ model, id, fileNoun }: { model: NewPassphrase; id: string; fileNoun: "vault" | "export" }) {
+  const { t } = useI18n();
   const { suggested, rating, stats } = model;
   const estimate = suggested === null && stats.length > 0 && rating.kind === "done" ? rating.estimate : null;
   const guessesLog10 = suggested !== null ? bitsToGuessesLog10(suggested.bits) : (estimate?.guessesLog10 ?? null);
@@ -278,13 +293,13 @@ function StrengthMeter({ model, id, fileNoun }: { model: NewPassphrase; id: stri
 
   let announcement = "";
   if (suggested !== null && verdict !== null) {
-    announcement = `Strength: ${VERDICT_LABELS[verdict]}, exact. Suggestion filled in; shown below.`;
+    announcement = t("auth.strength.suggestedAnnouncement", { verdict: VERDICT_LABELS[verdict] });
   } else if (stats.length > 0 && rating.kind === "failed") {
-    announcement = "Strength could not be estimated. Only the minimum length is checked.";
+    announcement = t("auth.strength.failedAnnouncement");
   } else if (estimate !== null && verdict !== null) {
     announcement = [
-      `Strength: ${VERDICT_LABELS[verdict]}.`,
-      verdict === "tooWeak" ? "Too easy to guess, the app will not accept it." : null,
+      t("auth.strength.labelSentence", { verdict: VERDICT_LABELS[verdict] }),
+      verdict === "tooWeak" ? t("auth.strength.tooWeakAnnouncement") : null,
       estimate.warning,
     ]
       .filter((part) => part !== null)
@@ -307,31 +322,24 @@ function StrengthMeter({ model, id, fileNoun }: { model: NewPassphrase; id: stri
       <div id={id}>
         {suggested !== null && verdict !== null ? (
           <p className="small">
-            <strong>Strength: {VERDICT_LABELS[verdict]}</strong>{" "}
-            <span className="muted">
-              · {suggested.words} random words – exact, not an estimate. Suggestion filled in; shown below.
-            </span>
+            <strong>{t("auth.strength.label", { verdict: VERDICT_LABELS[verdict] })}</strong>{" "}
+            <span className="muted">{t("auth.strength.suggestedDetail", { count: suggested.words })}</span>
           </p>
         ) : stats.length === 0 ? (
-          <p className="small muted">Strength: type a passphrase, or let the app suggest one.</p>
+          <p className="small muted">{t("auth.strength.empty")}</p>
         ) : rating.kind === "failed" ? (
-          <p className="small muted">
-            Strength could not be estimated (the strength checker did not load). Only the minimum length is checked.
-          </p>
+          <p className="small muted">{t("auth.strength.failed")}</p>
         ) : estimate === null || verdict === null ? (
-          <p className="small muted">Estimating strength…</p>
+          <p className="small muted">{t("auth.strength.estimating")}</p>
         ) : (
           <>
             <p className="small">
-              <strong>Strength: {VERDICT_LABELS[verdict]}</strong>
-              {verdict === "tooWeak" ? (
-                <span className="strength-too-weak"> – too easy to guess, the app will not accept it</span>
-              ) : null}
+              <strong>{t("auth.strength.label", { verdict: VERDICT_LABELS[verdict] })}</strong>
+              {verdict === "tooWeak" ? <span className="strength-too-weak">{t("auth.strength.tooWeakInline")}</span> : null}
             </p>
             {verdict === "fair" ? (
               <p className="warning small">
-                <AlertIcon /> Fair is accepted, but someone with a copy of your {fileNoun} could guess it with enough
-                effort. Try “Suggest a passphrase”.
+                <AlertIcon /> {fairWarning(fileNoun)}
               </p>
             ) : null}
           </>
@@ -360,6 +368,7 @@ function StrengthMeter({ model, id, fileNoun }: { model: NewPassphrase; id: stri
  * from the input into the DOM directly, so it never enters React state; gone once edited.
  */
 function SuggestionNote({ model }: { model: NewPassphrase }) {
+  const { t } = useI18n();
   const shown = useRef<HTMLElement>(null);
   const { suggested, visible, first } = model;
   useLayoutEffect(() => {
@@ -370,13 +379,13 @@ function SuggestionNote({ model }: { model: NewPassphrase }) {
       <AlertIcon />
       {visible ? (
         <div>
-          <p>Write this passphrase down now and keep it somewhere safe:</p>
+          <p>{t("auth.newPassphrase.writeDown")}</p>
           <code ref={shown} className="suggestion-text" />
-          <p>You can change words or replace it before you continue.</p>
+          <p>{t("auth.newPassphrase.canChange")}</p>
         </div>
       ) : (
         <div>
-          <p>The suggestion is hidden. Show it with the eye button of the field to write it down.</p>
+          <p>{t("auth.newPassphrase.hidden")}</p>
         </div>
       )}
     </div>

@@ -12,11 +12,12 @@ import {
   INITIAL_CSV_STATE,
   isAgeFile,
   isPasswordProtectedJson,
-  JSON_IMPORT_NOTE,
+  jsonImportNote,
   notImportedLine,
   previewSummary,
-  SUPPORTED_EXPORTS,
+  supportedExports,
 } from "../lib/csvImport";
+import { useI18n } from "../i18n";
 import { kindLabel } from "../lib/entryModel";
 import { Dialog } from "./Dialog";
 import { AlertIcon } from "./Icons";
@@ -38,6 +39,7 @@ const MAX_LISTED = 500;
  */
 export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; onImported: () => void }) {
   const { info, notify, handleError, refreshInfo } = useApp();
+  const { t, rich } = useI18n();
   const ro = useReadOnlyControl();
   const [state, dispatch] = useReducer(csvReducer, INITIAL_CSV_STATE);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -122,7 +124,7 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
     const typed = passphraseInput.current?.value ?? "";
     if (state.step !== "passphrase" || state.checking || buffer.current === null) return;
     if (typed === "") {
-      dispatch({ type: "passphraseFailed", message: "Enter the passphrase of the export." });
+      dispatch({ type: "passphraseFailed", message: t("io.import.passphraseRequired") });
       return;
     }
     dispatch({ type: "passphraseChecking" });
@@ -136,7 +138,7 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
       if (!alive.current) return;
       if (hasReason(err, "WRONG_EXPORT_PASSPHRASE")) {
         if (passphraseInput.current) passphraseInput.current.value = "";
-        dispatch({ type: "passphraseFailed", message: "Wrong passphrase for this file." });
+        dispatch({ type: "passphraseFailed", message: t("io.import.wrongPassphrase") });
         window.setTimeout(() => passphraseInput.current?.focus(), 0);
       } else fail(err);
     }
@@ -153,7 +155,7 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
         : await api.importCsv(buffer.current, duplicates);
       wipe();
       notify(importResultMessage(result), "success");
-      if (!encrypted) notify("Now delete the exported file – it contains your passwords in plain text.", "info");
+      if (!encrypted) notify(t("io.import.deleteReminder"), "info");
       onImported();
     } catch (err) {
       // The file stays chosen (preview kept); the state shows the vault as read-only.
@@ -171,17 +173,16 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
   const busy = state.step === "reading" || state.step === "importing" || (state.step === "passphrase" && state.checking);
 
   return (
-    <Dialog title="Import from a file" onClose={onClose} busy={busy} dirty={state.step === "preview"}>
+    <Dialog title={t("io.import.title")} onClose={onClose} busy={busy} dirty={state.step === "preview"}>
       {state.step === "passphrase" ? (
         <form className="form" onSubmit={(e) => void openEncrypted(e)} noValidate aria-busy={busy}>
           <p className="small dialog-lead">
-            <span className="mono small csv-file">{state.fileName}</span>{" "}
-            {state.kind === "age"
-              ? "is an encrypted export (age format). Enter the passphrase it was exported with."
-              : "is a password-protected Bitwarden export. Enter the password you chose when exporting it from Bitwarden."}
+            {rich(state.kind === "age" ? "io.import.encryptedAge" : "io.import.encryptedBitwarden", {
+              file: <span className="mono small csv-file">{state.fileName}</span>,
+            })}
           </p>
           <PassphraseInput
-            label={state.kind === "age" ? "Export passphrase" : "Export password"}
+            label={state.kind === "age" ? t("io.exportPassphrase") : t("io.import.exportPassword")}
             inputRef={passphraseInput}
             disabled={busy}
             autoFocus
@@ -194,41 +195,38 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
           ) : null}
           {state.checking ? (
             <p className="loading-line small" role="status">
-              <span className="spinner" aria-hidden="true" /> Decrypting ({state.kind === "age" ? "scrypt" : "Bitwarden's key derivation"}) – this takes a few seconds…
+              <span className="spinner" aria-hidden="true" /> {t(state.kind === "age" ? "io.import.decryptingAge" : "io.import.decryptingBitwarden")}
             </p>
           ) : null}
           <div className="dialog-actions">
             {ro.reason}
             <button type="button" className="button" onClick={startOver} disabled={busy}>
-              Choose another file
+              {t("io.import.chooseAnother")}
             </button>
             <button type="submit" className="button button-primary" disabled={busy}>
               {state.checking ? <span className="spinner" aria-hidden="true" /> : null}
-              {state.checking ? "Decrypting…" : "Decrypt and preview"}
+              {state.checking ? t("io.import.decrypting") : t("io.import.decryptAndPreview")}
             </button>
           </div>
         </form>
       ) : state.step === "choose" || state.step === "reading" ? (
         <div className="form">
           <p className="small dialog-lead">
-            Choose an export of Hatchlock or Bitwarden (<span className="mono">.json</span>, also password-protected), an
-            encrypted export of Hatchlock (<span className="mono">.age</span>), or a CSV export of another password manager
-            or browser.
+            {rich("io.import.lead", { json: <span className="mono">.json</span>, age: <span className="mono">.age</span> })}
           </p>
-          <p className="small muted">{JSON_IMPORT_NOTE}</p>
+          <p className="small muted">{jsonImportNote()}</p>
           <ul className="csv-guide small">
-            {SUPPORTED_EXPORTS.map((s) => (
-              <li key={s.name}>
+            {supportedExports().map((s) => (
+              <li key={s.id}>
                 <strong>{s.name}</strong> <span className="muted">– {s.how}</span>
               </li>
             ))}
           </ul>
           <p className="warning small">
-            <AlertIcon /> An unencrypted export contains your passwords in plain text. Delete it (and empty the trash) after
-            the import.
+            <AlertIcon /> {t("io.import.plainWarning")}
           </p>
           <div className="field">
-            <label htmlFor={fileId}>File to import</label>
+            <label htmlFor={fileId}>{t("io.import.fileLabel")}</label>
             <input
               ref={fileRef}
               id={fileId}
@@ -242,7 +240,7 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
               data-autofocus
             />
             <p id={hintId} className="field-hint">
-              At most 5 MiB. Nothing is saved before you confirm the preview.
+              {t("io.import.fileHint")}
             </p>
           </div>
           {state.step === "choose" && state.error ? (
@@ -252,12 +250,12 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
           ) : null}
           {state.step === "reading" ? (
             <p className="loading-line small" role="status">
-              <span className="spinner" aria-hidden="true" /> Reading {state.fileName}…
+              <span className="spinner" aria-hidden="true" /> {t("io.import.reading", { fileName: state.fileName })}
             </p>
           ) : null}
           <div className="dialog-actions">
             <button type="button" className="button" onClick={onClose} disabled={busy}>
-              Cancel
+              {t("common.cancel")}
             </button>
           </div>
         </div>
@@ -277,7 +275,7 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
               <AlertIcon />
               <div>
                 <h3 id={notImportedId} className="csv-not-imported-title">
-                  Not taken over
+                  {t("io.import.notTakenOver")}
                 </h3>
                 <ul>
                   {state.preview.notImported.map((n) => (
@@ -290,7 +288,7 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
           {state.preview.warnings.length > 0 ? (
             <details className="csv-warnings warning small">
               <summary>
-                <AlertIcon /> {state.preview.warnings.length} {state.preview.warnings.length === 1 ? "warning" : "warnings"}
+                <AlertIcon /> {t("io.warnings", { count: state.preview.warnings.length })}
               </summary>
               <ul>
                 {state.preview.warnings.map((w, i) => (
@@ -300,7 +298,7 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
             </details>
           ) : null}
           {state.preview.items.length > 0 ? (
-            <ul className="csv-items" aria-label="Entries in the file" tabIndex={0}>
+            <ul className="csv-items" aria-label={t("io.import.itemsLabel")} tabIndex={0}>
               {state.preview.items.slice(0, MAX_LISTED).map((item, i) => {
                 const marker = duplicateLabel(item.duplicate, state.duplicates);
                 return (
@@ -313,15 +311,14 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
                 );
               })}
               {state.preview.items.length > MAX_LISTED ? (
-                <li className="muted">and {state.preview.items.length - MAX_LISTED} more</li>
+                <li className="muted">{t("io.import.more", { count: state.preview.items.length - MAX_LISTED })}</li>
               ) : null}
             </ul>
           ) : null}
           {state.preview.duplicates > 0 ? (
             <fieldset className="choice choice-compact" disabled={busy}>
               <legend>
-                {state.preview.duplicates} {state.preview.duplicates === 1 ? "entry is" : "entries are"} already in the vault
-                (same account: same site and username, or same username at the same web address)
+                {t("io.import.duplicatesLegend", { count: state.preview.duplicates })}
               </legend>
               {(["skip", "add"] as const satisfies readonly DuplicateMode[]).map((mode) => (
                 <label key={mode} className="choice-option">
@@ -331,14 +328,13 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
                     checked={state.duplicates === mode}
                     onChange={() => dispatch({ type: "setDuplicates", duplicates: mode })}
                   />
-                  <span>{mode === "skip" ? "Skip duplicates" : "Import duplicates too"}</span>
+                  <span>{mode === "skip" ? t("io.import.skipDuplicates") : t("io.import.importDuplicates")}</span>
                 </label>
               ))}
             </fieldset>
           ) : null}
           <p className="small muted">
-            Imported passwords are saved encrypted in the vault and marked “saved”. Entries exported from this vault with
-            a generated password come back as generated entries. Attachments are never part of an export file.
+            {t("io.import.savedNote")}
           </p>
           {state.step === "preview" && state.error ? (
             <p className="form-error" role="alert">
@@ -347,7 +343,7 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
           ) : null}
           <div className="dialog-actions">
             <button type="button" className="button" onClick={startOver} disabled={busy}>
-              Choose another file
+              {t("io.import.chooseAnother")}
             </button>
             <button
               type="button"
@@ -359,7 +355,7 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
               ref={importRef}
             >
               {state.step === "importing" ? <span className="spinner" aria-hidden="true" /> : null}
-              {state.step === "importing" ? "Importing…" : importButtonLabel(state.preview, state.duplicates)}
+              {state.step === "importing" ? t("io.import.importing") : importButtonLabel(state.preview, state.duplicates)}
             </button>
           </div>
         </div>

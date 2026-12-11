@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { api, ApiError, hasReason, UNLOCK_FAILURE_MESSAGES, unlockFailure } from "../api/client";
 import type { BridgeInfo, BrowserConfirmation, BrowserNotice, PendingPairing } from "../api/types";
 import { useApp } from "../context";
+import { formatDateTime, t, useI18n, type MessageKey } from "../i18n";
 import { Dialog } from "./Dialog";
 import { FormError } from "./EntryDialogs";
 import { AlertIcon, GlobeIcon } from "./Icons";
@@ -14,12 +15,18 @@ export const SESSION_POLL_MS = 5000;
 /** "Allow once" becomes clickable only after the request was shown this long with the tab focused. */
 export const ALLOW_DELAY_MS = 1000;
 
-const WHAT: Record<string, string> = {
-  password: "password",
-  totp: "one-time code",
-  copiedCode: "one-time code (copied)",
-  username: "username",
-};
+const WHAT = {
+  password: "security.request.what.password",
+  totp: "security.request.what.totp",
+  copiedCode: "security.request.what.copiedCode",
+  username: "security.request.what.username",
+} as const satisfies Record<string, MessageKey>;
+
+/** What a browser asks for or got, in words; an unknown kind as it came (or `fallback` for it). */
+function whatLabel(what: string, fallback?: string): string {
+  const key = (WHAT as Partial<Record<string, (typeof WHAT)[keyof typeof WHAT]>>)[what];
+  return key === undefined ? (fallback ?? what) : t(key);
+}
 
 /** "482 913": the code in two groups, read more easily. */
 export function groupedCode(code: string): string {
@@ -28,7 +35,7 @@ export function groupedCode(code: string): string {
 
 function timeOf(iso: string): string {
   const date = new Date(iso);
-  return Number.isNaN(date.getTime()) ? "" : date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  return Number.isNaN(date.getTime()) ? "" : formatDateTime(date, { hour: "2-digit", minute: "2-digit" });
 }
 
 /**
@@ -109,6 +116,7 @@ export function BrowserRequests() {
 
 function PairingRequest({ pairing, browserAccess }: { pairing: PendingPairing; browserAccess: boolean | null }) {
   const { refreshInfo, handleError } = useApp();
+  const { rich } = useI18n();
   const [busy, setBusy] = useState(false);
   const cancel = async () => {
     setBusy(true);
@@ -125,26 +133,30 @@ function PairingRequest({ pairing, browserAccess }: { pairing: PendingPairing; b
     <section className="browser-request browser-pairing" aria-labelledby="browser-pairing-title">
       <GlobeIcon />
       <div>
-        <h2 id="browser-pairing-title">A browser asks to connect</h2>
+        <h2 id="browser-pairing-title">{t("security.pairing.heading")}</h2>
         <p>
-          {pairing.browser} (“{pairing.label}”) asks to connect <strong>for all vaults on this computer</strong> that are
-          unlocked while it asks. Extension <code className="mono">{pairing.caller}</code>.
+          {rich("security.pairing.text", {
+            browser: pairing.browser,
+            label: pairing.label,
+            scope: <strong>{t("security.pairing.scope")}</strong>,
+            caller: <code className="mono">{pairing.caller}</code>,
+          })}
         </p>
         <p className="pairing-code-line">
-          Type this code into the browser extension:{" "}
-          <output className="pairing-code mono" aria-label={`Code ${pairing.code.split("").join(" ")}`}>
+          {t("security.pairing.typeCode")}{" "}
+          <output className="pairing-code mono" aria-label={t("security.pairing.codeLabel", { digits: pairing.code.split("").join(" ") })}>
             {groupedCode(pairing.code)}
           </output>
         </p>
         {browserAccess === false ? (
-          <p className="small">This vault has “No browser access” turned on: the browser gets nothing from it.</p>
+          <p className="small">{t("security.pairing.noAccess")}</p>
         ) : null}
         <p className="small muted">
-          Only if you started this in your browser. The code expires at {timeOf(pairing.expires)}.
+          {t("security.pairing.expires", { time: timeOf(pairing.expires) })}
         </p>
         <div className="browser-request-actions">
           <button type="button" className="button button-sm" onClick={() => void cancel()} disabled={busy}>
-            Cancel
+            {t("common.cancel")}
           </button>
         </div>
       </div>
@@ -154,10 +166,11 @@ function PairingRequest({ pairing, browserAccess }: { pairing: PendingPairing; b
 
 function ConfirmationRequest({ confirmation: c }: { confirmation: BrowserConfirmation }) {
   const { refreshInfo, handleError, notify } = useApp();
+  useI18n();
   const ready = useFocusedFor(ALLOW_DELAY_MS);
   const [busy, setBusy] = useState(false);
   const [reEntry, setReEntry] = useState(false);
-  const who = `${c.browser} (“${c.label}”)`;
+  const who = t("security.request.who", { browser: c.browser, label: c.label });
 
   const act = async (run: () => Promise<void>, done?: string) => {
     setBusy(true);
@@ -165,7 +178,7 @@ function ConfirmationRequest({ confirmation: c }: { confirmation: BrowserConfirm
       await run();
       if (done) notify(done, "success");
     } catch (err) {
-      if (hasReason(err, "TOO_EARLY")) notify("Look at the request for a second before you allow it.", "error");
+      if (hasReason(err, "TOO_EARLY")) notify(t("security.request.tooEarly"), "error");
       else if (!(err instanceof ApiError && err.status === 404)) handleError(err);
     } finally {
       setBusy(false);
@@ -175,21 +188,26 @@ function ConfirmationRequest({ confirmation: c }: { confirmation: BrowserConfirm
 
   let text: string;
   if (c.kind === "lookups") {
-    text = `The browser ${who} has looked up 200 websites since the vault was unlocked.`;
+    text = t("security.request.lookups", { who });
   } else if (c.kind === "reprompt") {
-    text = `The browser ${who} asks for “${c.entry ?? ""}” on ${c.host ?? ""}. This entry asks for your master passphrase first.`;
+    text = t("security.request.reprompt", { who, entry: c.entry ?? "", host: c.host ?? "" });
   } else {
-    text = `The browser ${who} asks for the ${WHAT[c.what ?? ""] ?? "secret"} of “${c.entry ?? ""}” on ${c.host ?? ""}.`;
+    text = t("security.request.secret", {
+      who,
+      what: whatLabel(c.what ?? "", t("security.request.what.secret")),
+      entry: c.entry ?? "",
+      host: c.host ?? "",
+    });
   }
   const limit =
     c.kind === "secret"
       ? c.daily
-        ? "It has had 60 passwords and codes today; each further one needs your click here."
-        : "It has had 20 passwords and codes since the unlock; each further one needs your click here."
+        ? t("security.request.limitDaily")
+        : t("security.request.limitUnlock")
       : null;
 
   return (
-    <section className="browser-request warning" aria-label="Browser request">
+    <section className="browser-request warning" aria-label={t("security.request.label")}>
       <AlertIcon />
       <div>
         <p>{text}</p>
@@ -197,7 +215,7 @@ function ConfirmationRequest({ confirmation: c }: { confirmation: BrowserConfirm
         <div className="browser-request-actions">
           {c.kind === "reprompt" ? (
             <button type="button" className="button button-sm button-primary" onClick={() => setReEntry(true)} disabled={busy}>
-              Enter master passphrase…
+              {t("security.request.enterMaster")}
             </button>
           ) : (
             <button
@@ -205,21 +223,21 @@ function ConfirmationRequest({ confirmation: c }: { confirmation: BrowserConfirm
               className="button button-sm button-primary"
               onClick={() => void act(() => api.allowBrowserRequest(c.id))}
               disabled={busy || !ready}
-              title={ready ? undefined : "Available after a second"}
+              title={ready ? undefined : t("security.request.allowLater")}
             >
-              {c.kind === "lookups" ? "Allow 200 more lookups" : "Allow once"}
+              {c.kind === "lookups" ? t("security.request.allowLookups") : t("security.request.allowOnce")}
             </button>
           )}
           <button type="button" className="button button-sm" onClick={() => void act(() => api.refuseBrowserRequest(c.id))} disabled={busy}>
-            Refuse
+            {t("security.request.refuse")}
           </button>
           <button
             type="button"
             className="button button-sm button-danger-ghost"
-            onClick={() => void act(() => api.removePairingOfRequest(c.id), "The pairing was removed.")}
+            onClick={() => void act(() => api.removePairingOfRequest(c.id), t("security.request.pairingRemoved"))}
             disabled={busy}
           >
-            Remove the pairing
+            {t("security.request.removePairing")}
           </button>
         </div>
       </div>
@@ -229,7 +247,7 @@ function ConfirmationRequest({ confirmation: c }: { confirmation: BrowserConfirm
           onClose={() => setReEntry(false)}
           onGranted={() => {
             setReEntry(false);
-            notify("Allowed once. Fill the login in the browser again within two minutes.", "success");
+            notify(t("security.request.allowedOnce"), "success");
             void refreshInfo();
           }}
         />
@@ -241,6 +259,7 @@ function ConfirmationRequest({ confirmation: c }: { confirmation: BrowserConfirm
 /** The master passphrase for a re-prompt grant: one fill of this entry in that browser on that site. */
 function GrantDialog({ confirmation, onClose, onGranted }: { confirmation: BrowserConfirmation; onClose: () => void; onGranted: () => void }) {
   const { handleError } = useApp();
+  useI18n();
   const masterRef = useRef<HTMLInputElement>(null);
   const keyFile = useReEntryKeyFile();
   const [busy, setBusy] = useState(false);
@@ -256,7 +275,7 @@ function GrantDialog({ confirmation, onClose, onGranted }: { confirmation: Brows
     e.preventDefault();
     const input = masterRef.current;
     if (!input) return;
-    if (input.value === "") return fail("master", "Enter your master passphrase.");
+    if (input.value === "") return fail("master", t("security.grant.enterMaster"));
     setBusy(true);
     setError(null);
     let bytes: Uint8Array | null = null;
@@ -275,7 +294,7 @@ function GrantDialog({ confirmation, onClose, onGranted }: { confirmation: Brows
     } catch (err) {
       setBusy(false);
       const failure = unlockFailure(err);
-      if (failure === "wrongMaster") fail("master", "The master passphrase is wrong.");
+      if (failure === "wrongMaster") fail("master", t("security.error.wrongMaster"));
       else if (failure !== null) {
         keyFile.force();
         fail("keyFile", UNLOCK_FAILURE_MESSAGES[failure]);
@@ -290,22 +309,27 @@ function GrantDialog({ confirmation, onClose, onGranted }: { confirmation: Brows
 
   return (
     <Dialog
-      title="Allow this login in the browser?"
+      title={t("security.grant.title")}
       onClose={onClose}
       busy={busy}
-      description={`“${confirmation.entry ?? ""}” on ${confirmation.host ?? ""} for ${confirmation.browser} (“${confirmation.label}”): one fill, within two minutes. Other entries and other websites stay closed to the browser.`}
+      description={t("security.grant.description", {
+        entry: confirmation.entry ?? "",
+        host: confirmation.host ?? "",
+        browser: confirmation.browser,
+        label: confirmation.label,
+      })}
     >
       <form onSubmit={(e) => void onSubmit(e)} noValidate className="form" aria-busy={busy}>
-        <PassphraseInput label="Master passphrase" inputRef={masterRef} disabled={busy} autoFocus invalid={error?.field === "master"} onInput={() => setError(null)} />
+        <PassphraseInput label={t("security.grant.master")} inputRef={masterRef} disabled={busy} autoFocus invalid={error?.field === "master"} onInput={() => setError(null)} />
         {keyFile.needed ? <KeyFilePicker inputRef={keyFile.inputRef} disabled={busy} invalid={error?.field === "keyFile"} /> : null}
         <FormError message={error?.message ?? null} />
         <div className="dialog-actions">
           <button type="button" className="button" onClick={onClose} disabled={busy}>
-            Cancel
+            {t("common.cancel")}
           </button>
           <button type="submit" className="button button-primary" disabled={busy}>
             {busy ? <span className="spinner" aria-hidden="true" /> : null}
-            {busy ? "Checking…" : "Allow once"}
+            {busy ? t("security.grant.checking") : t("security.request.allowOnce")}
           </button>
         </div>
       </form>
@@ -315,6 +339,7 @@ function GrantDialog({ confirmation, onClose, onGranted }: { confirmation: Brows
 
 function Notices({ notices }: { notices: BrowserNotice[] }) {
   const { refreshInfo, handleError } = useApp();
+  const { rich } = useI18n();
   const [busy, setBusy] = useState(false);
   const seen = async (ids: string[] | null) => {
     setBusy(true);
@@ -331,22 +356,28 @@ function Notices({ notices }: { notices: BrowserNotice[] }) {
     <section className="browser-request browser-notices" aria-labelledby="browser-notices-title">
       <GlobeIcon />
       <div>
-        <h2 id="browser-notices-title">Sent to browsers</h2>
+        <h2 id="browser-notices-title">{t("security.notices.heading")}</h2>
         <ul className="browser-notice-list">
           {notices.map((n) => (
             <li key={n.id}>
               <span>
-                <time dateTime={n.time}>{timeOf(n.time)}</time> {n.browser} (“{n.label}”) got the {WHAT[n.what] ?? n.what} of “
-                {n.entry}” on {n.host}
+                {rich("security.notices.line", {
+                  time: <time dateTime={n.time}>{timeOf(n.time)}</time>,
+                  browser: n.browser,
+                  label: n.label,
+                  what: whatLabel(n.what),
+                  entry: n.entry,
+                  host: n.host,
+                })}
               </span>
               <button
                 type="button"
                 className="button button-ghost button-sm"
                 onClick={() => void seen([n.id])}
                 disabled={busy}
-                aria-label={`Seen: ${n.entry} on ${n.host}`}
+                aria-label={t("security.notices.seenLabel", { entry: n.entry, host: n.host })}
               >
-                Seen
+                {t("security.notices.seen")}
               </button>
             </li>
           ))}
@@ -354,7 +385,7 @@ function Notices({ notices }: { notices: BrowserNotice[] }) {
         {notices.length > 1 ? (
           <div className="browser-request-actions">
             <button type="button" className="button button-sm" onClick={() => void seen(null)} disabled={busy}>
-              All seen
+              {t("security.notices.allSeen")}
             </button>
           </div>
         ) : null}

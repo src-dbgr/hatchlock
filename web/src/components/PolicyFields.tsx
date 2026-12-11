@@ -2,6 +2,7 @@ import { useEffect, useId, useState } from "react";
 import { api, ApiError } from "../api/client";
 import type { Policy, PolicyStrength } from "../api/types";
 import { useApp } from "../context";
+import { t as translate, useI18n } from "../i18n";
 import { CLASS_INFO, normaliseClasses } from "../lib/format";
 import { AlertIcon } from "./Icons";
 
@@ -11,9 +12,9 @@ export const DEFAULT_POLICY: Policy = { length: 32, classes: "luds" };
 
 export function policyError(policy: Policy): string | null {
   if (!Number.isInteger(policy.length) || policy.length < MIN_LENGTH || policy.length > MAX_LENGTH) {
-    return `Length must be between ${MIN_LENGTH} and ${MAX_LENGTH}.`;
+    return translate("entries.policy.lengthRange", { min: String(MIN_LENGTH), max: String(MAX_LENGTH) });
   }
-  if (policy.classes === "") return "Select at least one character class.";
+  if (policy.classes === "") return translate("entries.policy.noClass");
   return null;
 }
 
@@ -28,6 +29,7 @@ const DEBOUNCE_MS = 250;
 /** Length + character classes with a live strength display from POST /api/policy. */
 export function PolicyFields({ policy, onChange, disabled }: { policy: Policy; onChange: (p: Policy) => void; disabled?: boolean }) {
   const { handleError } = useApp();
+  const { t } = useI18n();
   const lengthId = useId();
   const classesHintId = useId();
   const [lengthText, setLengthText] = useState(String(policy.length));
@@ -77,9 +79,9 @@ export function PolicyFields({ policy, onChange, disabled }: { policy: Policy; o
 
   return (
     <fieldset className="policy" disabled={disabled}>
-      <legend>Password rules</legend>
+      <legend>{t("entries.policy.legend")}</legend>
       <div className="field">
-        <label htmlFor={lengthId}>Length</label>
+        <label htmlFor={lengthId}>{t("entries.policy.length")}</label>
         <div className="length-row">
           <input
             type="range"
@@ -88,7 +90,7 @@ export function PolicyFields({ policy, onChange, disabled }: { policy: Policy; o
             max={MAX_LENGTH}
             value={Math.min(Math.max(policy.length, MIN_LENGTH), MAX_LENGTH)}
             onChange={(e) => setLength(e.target.value)}
-            aria-label="Length slider"
+            aria-label={t("entries.policy.lengthSlider")}
             tabIndex={-1}
           />
           <input
@@ -106,7 +108,7 @@ export function PolicyFields({ policy, onChange, disabled }: { policy: Policy; o
       </div>
       <div className="field">
         <span className="label" id={classesHintId}>
-          Characters
+          {t("entries.policy.characters")}
         </span>
         <div className="class-grid" role="group" aria-labelledby={classesHintId}>
           {CLASS_INFO.map((c) => (
@@ -132,6 +134,7 @@ function level(bits: number): number {
 }
 
 function StrengthView({ state }: { state: StrengthState }) {
+  const { t } = useI18n();
   if (state.kind === "error") {
     return (
       <p className="strength strength-error" role="alert">
@@ -149,7 +152,7 @@ function StrengthView({ state }: { state: StrengthState }) {
           <span />
           <span />
         </div>
-        <p className="muted small">Calculating strength…</p>
+        <p className="muted small">{t("entries.policy.calculating")}</p>
       </div>
     );
   }
@@ -162,12 +165,12 @@ function StrengthView({ state }: { state: StrengthState }) {
         <span />
       </div>
       <p className="small">
-        <strong>{Math.round(value.entropyBits)} bits</strong>{" "}
-        <span className="muted">· {Math.round(value.groverBits)} bits against a quantum computer</span>
+        <strong>{t("entries.policy.bits", { bits: Math.round(value.entropyBits) })}</strong>{" "}
+        <span className="muted">{t("entries.policy.quantumBits", { bits: Math.round(value.groverBits) })}</span>
       </p>
       {!value.recommended ? (
         <p className="warning small">
-          <AlertIcon /> Below 128 bits. Use a longer password or more character classes if the site allows it.
+          <AlertIcon /> {t("entries.policy.weak")}
         </p>
       ) : null}
     </div>

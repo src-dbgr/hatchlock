@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, ApiError, isReadOnlyRefusal } from "../api/client";
 import type { Entry } from "../api/types";
+import { LanguageSelect } from "../components/LanguageSelect";
 import { AppVersion } from "../components/AppVersion";
 import { Brand, useOpenFavicon } from "../components/Brand";
 import { ConfirmDialog } from "../components/Dialog";
@@ -18,12 +19,13 @@ import { ClockIcon, EditIcon, GlobeIcon, ImportIcon, KeyIcon, LockIcon, PlusIcon
 import { TrashView } from "../components/TrashView";
 import { RepromptProvider } from "../components/Reprompt";
 import { MenuButton } from "../components/MenuButton";
-import { READ_ONLY_HINT, ReadOnlyBanner, useReadOnlyControl, writeTitle } from "../components/ReadOnly";
+import { ReadOnlyBanner, readOnlyHint, useReadOnlyControl, writeTitle } from "../components/ReadOnly";
 import { SecurityDialog } from "../components/SecurityDialog";
 import { BrowserRequests } from "../components/BrowserRequests";
 import { BrowsersDialog } from "../components/BrowsersDialog";
 import { VaultSwitcher } from "../components/VaultSwitcher";
 import { useApp } from "../context";
+import { t, useI18n } from "../i18n";
 import { formatDuration } from "../lib/format";
 import { compareEntries, filterEntries } from "../lib/search";
 import { allTags, compareExpiry, compareFavoritesFirst, contentOf, detailsOf, expiryState, hasTag, isFavorite } from "../lib/entryModel";
@@ -45,6 +47,7 @@ type DialogState =
 
 export function Vault() {
   const { info, notify, handleError, lock, quit, refreshInfo } = useApp();
+  const { t } = useI18n();
   // A read-only vault: reading, copying and export stay; every writing action is disabled up front.
   const readOnly = info.readOnly !== null;
   const readOnlyTitle = writeTitle(info);
@@ -153,11 +156,9 @@ export function Vault() {
     setDialog(null);
     setFilter({ kind: "tag", tag: result.tag });
     reloadEntries();
-    const entries = result.changed === 1 ? "1 entry" : `${result.changed} entries`;
-    notify(`Tag renamed to ${result.tag} on ${entries}.`, "success");
+    notify(t("vault.toast.tagRenamed", { tag: result.tag, count: result.changed }), "success");
     if (result.skipped.length > 0) {
-      const one = result.skipped.length === 1;
-      notify(`${result.skipped.join(", ")} ${one ? "keeps" : "keep"} the old name: ${one ? "it" : "they"} cannot be changed here.`, "info");
+      notify(t("vault.toast.tagSkipped", { names: result.skipped.join(", "), count: result.skipped.length }), "info");
     }
   };
 
@@ -184,7 +185,7 @@ export function Vault() {
       await api.deleteEntry(entry.id);
       setEntries((list) => (list ?? []).filter((e) => e.id !== entry.id));
       setDialog(null);
-      notify(`${entry.site} deleted.`, "success");
+      notify(t("vault.toast.deleted", { site: entry.site }), "success");
     } catch (err) {
       setDialog(null);
       handleError(err);
@@ -208,12 +209,12 @@ export function Vault() {
     const focusRestored = () => setFocusEntry(entry.id);
     try {
       upsert(await api.restoreEntry(entry.id));
-      notify(`${entry.site} restored.`, "success");
+      notify(t("vault.toast.restored", { site: entry.site }), "success");
       focusRestored();
     } catch (err) {
       if (err instanceof ApiError && err.status === 409 && !isReadOnlyRefusal(err)) {
         // not in the trash (any more): restored meanwhile, e.g. in the Trash view or another tab
-        notify(`${entry.site} is not in the trash.`, "info");
+        notify(t("vault.toast.notInTrash", { site: entry.site }), "info");
         reloadEntries();
         focusRestored();
         return;
@@ -227,7 +228,7 @@ export function Vault() {
       await api.trashEntry(entry.id);
       setEntries((list) => (list ?? []).filter((e) => e.id !== entry.id));
       headingRef.current?.focus(); // its card, which had the focus, is gone
-      notify(`${entry.site} moved to the trash.`, "success", { label: "Undo", onSelect: () => void restore(entry) });
+      notify(t("vault.toast.movedToTrash", { site: entry.site }), "success", { label: t("common.undo"), onSelect: () => void restore(entry) });
     } catch (err) {
       handleError(err);
       if (isReadOnlyRefusal(err)) void refreshInfo();
@@ -256,16 +257,16 @@ export function Vault() {
             <div className="topbar-actions">
               <VaultSwitcher unlocked />
               <button type="button" className="button button-ghost" onClick={() => setDialog({ kind: "security" })}>
-                <ShieldIcon /> <span>Security</span>
+                <ShieldIcon /> <span>{t("vault.top.security")}</span>
               </button>
               <button type="button" className="button button-ghost" onClick={() => setDialog({ kind: "browsers" })}>
-                <GlobeIcon /> <span>Browsers</span>
+                <GlobeIcon /> <span>{t("vault.top.browsers")}</span>
               </button>
               <button type="button" className="button button-ghost" onClick={() => void lock("manual")}>
-                <LockIcon /> <span>Lock</span>
+                <LockIcon /> <span>{t("vault.top.lock")}</span>
               </button>
               <button type="button" className="button button-ghost" onClick={() => setDialog({ kind: "quit" })}>
-                <PowerIcon /> <span>Quit</span>
+                <PowerIcon /> <span>{t("vault.top.quit")}</span>
               </button>
             </div>
           </div>
@@ -280,35 +281,35 @@ export function Vault() {
             <>
               <div className="vault-head">
                 <h1 ref={headingRef} tabIndex={-1}>
-                  Passwords {entries !== null ? <span className="count">{total}</span> : null}
+                  {t("vault.list.title")} {entries !== null ? <span className="count">{total}</span> : null}
                 </h1>
                 <div className="vault-head-actions">
                   {ro.reason}
                   {info.format >= 7 ? (
-                    <button ref={trashButtonRef} type="button" className="button button-ghost trash-button" title="Trash" onClick={() => setShowTrash(true)}>
-                      <TrashIcon /> <span className="trash-label">Trash</span>
+                    <button ref={trashButtonRef} type="button" className="button button-ghost trash-button" title={t("vault.list.trash")} onClick={() => setShowTrash(true)}>
+                      <TrashIcon /> <span className="trash-label">{t("vault.list.trash")}</span>
                     </button>
                   ) : null}
                   {total > 0 ? (
                     <button type="button" className="button button-ghost" onClick={() => setDialog({ kind: "health" })}>
-                      <ShieldIcon /> <span>Check passwords</span>
+                      <ShieldIcon /> <span>{t("vault.list.checkPasswords")}</span>
                     </button>
                   ) : null}
                   <MenuButton
-                    name="Import and export"
+                    name={t("vault.list.ioMenuName")}
                     label={
                       <>
-                        <ImportIcon /> Import / Export
+                        <ImportIcon /> {t("vault.list.ioMenuLabel")}
                       </>
                     }
                     items={[
-                      { label: "Import from a file…", onSelect: () => setDialog({ kind: "csv" }), disabled: readOnly, ...(readOnlyTitle ? { title: readOnlyTitle } : {}), ...menuReason },
-                      { label: "Import token…", onSelect: () => setDialog({ kind: "import" }), disabled: readOnly, ...(readOnlyTitle ? { title: readOnlyTitle } : {}), ...menuReason },
-                      { label: "Export…", onSelect: () => setDialog({ kind: "export" }) },
+                      { label: t("vault.list.importFileMenu"), onSelect: () => setDialog({ kind: "csv" }), disabled: readOnly, ...(readOnlyTitle ? { title: readOnlyTitle } : {}), ...menuReason },
+                      { label: t("vault.list.importTokenMenu"), onSelect: () => setDialog({ kind: "import" }), disabled: readOnly, ...(readOnlyTitle ? { title: readOnlyTitle } : {}), ...menuReason },
+                      { label: t("vault.list.exportMenu"), onSelect: () => setDialog({ kind: "export" }) },
                     ]}
                   />
                   <button type="button" className="button button-primary" onClick={() => setDialog({ kind: "add" })} disabled={readOnly} title={readOnlyTitle} {...ro.a11y}>
-                    <PlusIcon /> New entry
+                    <PlusIcon /> {t("vault.list.newEntry")}
                   </button>
                 </div>
               </div>
@@ -317,14 +318,14 @@ export function Vault() {
                 <div className="search">
                   <SearchIcon className="search-icon" />
                   <label htmlFor="search" className="sr-only">
-                    Search entries
+                    {t("vault.list.search")}
                   </label>
                   <input
                     ref={searchRef}
                     id="search"
                     className="input search-input"
                     type="search"
-                    placeholder="Search entries"
+                    placeholder={t("vault.list.search")}
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
                     onKeyDown={(e) => {
@@ -356,7 +357,7 @@ export function Vault() {
                         title={readOnly ? readOnlyTitle : undefined}
                         {...ro.a11y}
                       >
-                        <EditIcon /> Rename tag
+                        <EditIcon /> {t("vault.list.renameTag")}
                       </button>
                     ) : null
                   }
@@ -364,7 +365,7 @@ export function Vault() {
               ) : null}
 
               {entries === null ? (
-                <ul className="entries" aria-label="Loading entries">
+                <ul className="entries" aria-label={t("vault.list.loading")}>
                   {[0, 1, 2].map((i) => (
                     <li key={i} className="entry skeleton" aria-hidden="true" />
                   ))}
@@ -379,13 +380,13 @@ export function Vault() {
                 />
               ) : visible.length === 0 ? (
                 <p className="no-results" role="status">
-                  {query.trim() !== "" ? `No ${filterLabel(activeFilter)} match “${query.trim()}”.` : `No ${filterLabel(activeFilter)}.`}
+                  {noResults(activeFilter, query.trim())}
                 </p>
               ) : (
                 <>
                   {query.trim() !== "" || activeFilter.kind !== "all" ? (
                     <p className="sr-only" role="status">
-                      {visible.length} of {total} entries shown
+                      {t("vault.list.shown", { shown: visible.length, count: total })}
                     </p>
                   ) : null}
                   <ul className="entries">
@@ -409,16 +410,18 @@ export function Vault() {
 
         <footer className="vault-footer muted small">
           <p>
-            Locks after {formatDuration(info.idleLockSeconds)} without activity · Copied passwords are cleared from the
-            clipboard after 20 s
+            {t("vault.footer.locks", { duration: formatDuration(info.idleLockSeconds) })}
           </p>
           <p className="vault-footer-version">
             <AppVersion version={info.version} />
           </p>
+          <div>
+            <LanguageSelect />
+          </div>
         </footer>
 
-        {dialog?.kind === "add" ? <AddEntryDialog entries={entries ?? []} kinds={info.format >= 7} onClose={closeDialog} onSaved={saved("Entry created.")} /> : null}
-        {dialog?.kind === "import" ? <ImportDialog onClose={closeDialog} onSaved={saved("Token imported.")} /> : null}
+        {dialog?.kind === "add" ? <AddEntryDialog entries={entries ?? []} kinds={info.format >= 7} onClose={closeDialog} onSaved={saved(t("vault.toast.created"))} /> : null}
+        {dialog?.kind === "import" ? <ImportDialog onClose={closeDialog} onSaved={saved(t("vault.toast.tokenImported"))} /> : null}
         {dialog?.kind === "csv" ? (
           <CsvImportDialog
             onClose={closeDialog}
@@ -433,14 +436,14 @@ export function Vault() {
           <ChangePasswordDialog
             entry={dialog.entry}
             onClose={closeDialog}
-            onSaved={saved("Saved password changed. The old one is now Previous password 1.")}
+            onSaved={saved(t("vault.toast.passwordChanged"))}
           />
         ) : null}
         {dialog?.kind === "edit" ? (
           dialog.entry.details !== null ? (
-            <EditContentDialog entry={dialog.entry} onClose={closeDialog} onSaved={(d) => saved("Entry saved.")(withDetails(dialog.entry, d))} />
+            <EditContentDialog entry={dialog.entry} onClose={closeDialog} onSaved={(d) => saved(t("vault.toast.saved"))(withDetails(dialog.entry, d))} />
           ) : (
-            <EditEntryDialog entry={dialog.entry} onClose={closeDialog} onSaved={saved("Entry saved.")} />
+            <EditEntryDialog entry={dialog.entry} onClose={closeDialog} onSaved={saved(t("vault.toast.saved"))} />
           )
         ) : null}
         {dialog?.kind === "fields" ? <FieldsDialog entry={dialog.entry} firstTotp={!(entries ?? []).some((e) => e.details?.fields.some((f) => f.kind === "totp"))} onClose={closeDialog} onChanged={(d) => upsert(withDetails(dialog.entry, d))} /> : null}
@@ -450,26 +453,22 @@ export function Vault() {
             onClose={closeDialog}
             onSaved={saved(
               dialog.entry.kind === "STORED"
-                ? "The entry now has a generated password. The saved one is now Previous password 1."
-                : "New password created. The old one is now Previous password 1.",
+                ? t("vault.toast.rotatedStored")
+                : t("vault.toast.rotated"),
             )}
           />
         ) : null}
         {dialog?.kind === "delete" ? (
-          <ConfirmDialog title={`Delete ${dialog.entry.site}?`} confirmLabel="Delete" tone="danger" onClose={closeDialog} onConfirm={() => remove(dialog.entry)}>
-            {dialog.entry.kind === "STORED" ? (
-              <p>
-                The entry and its saved password
-                {dialog.entry.historyCount > 0 ? " (and its previous passwords)" : ""} are removed from the vault. This cannot be
-                undone.
-              </p>
-            ) : (
-              <p>
-                The entry and its token{dialog.entry.historyCount > 0 ? " (and its previous passwords)" : ""} are removed from
-                the vault. Without the token the password cannot be created again, so copy the token first if you might still
-                need it.
-              </p>
-            )}
+          <ConfirmDialog title={t("vault.delete.title", { site: dialog.entry.site })} confirmLabel={t("common.delete")} tone="danger" onClose={closeDialog} onConfirm={() => remove(dialog.entry)}>
+            <p>
+              {dialog.entry.kind === "STORED"
+                ? dialog.entry.historyCount > 0
+                  ? t("vault.delete.storedHistory")
+                  : t("vault.delete.stored")
+                : dialog.entry.historyCount > 0
+                  ? t("vault.delete.generatedHistory")
+                  : t("vault.delete.generated")}
+            </p>
           </ConfirmDialog>
         ) : null}
         {dialog?.kind === "security" ? <SecurityDialog onClose={closeDialog} /> : null}
@@ -477,8 +476,8 @@ export function Vault() {
         {dialog?.kind === "health" ? <HealthDialog onClose={closeDialog} onShow={showEntry} onTrashed={(trashed) => setEntries((list) => (list ?? []).filter((e) => e.id !== trashed.id))} /> : null}
         {dialog?.kind === "renameTag" ? <RenameTagDialog tag={dialog.tag} count={dialog.count} onClose={closeDialog} onRenamed={tagRenamed} /> : null}
         {dialog?.kind === "quit" ? (
-          <ConfirmDialog title="Quit the app?" confirmLabel="Quit" onClose={closeDialog} onConfirm={quit}>
-            <p>The app stops and locks the vault. To use it again, start the app again.</p>
+          <ConfirmDialog title={t("vault.quit.title")} confirmLabel={t("vault.quit.confirm")} onClose={closeDialog} onConfirm={quit}>
+            <p>{t("vault.quit.text")}</p>
           </ConfirmDialog>
         ) : null}
       </div>
@@ -505,8 +504,31 @@ function matchesFilter(entry: Entry, filter: Filter): boolean {
   }
 }
 
-const filterLabel = (filter: Filter): string =>
-  filter.kind === "favorites" ? "favourites" : filter.kind === "expiring" ? "entries that expire soon" : filter.kind === "tag" ? `entries tagged ${filter.tag}` : "entries";
+/** "No entries.", "No favourites match “x”.": one whole message per filter, so that each language can order it. */
+function noResults(filter: Filter, query: string): string {
+  if (query === "") {
+    switch (filter.kind) {
+      case "all":
+        return t("vault.noResults.all");
+      case "favorites":
+        return t("vault.noResults.favorites");
+      case "expiring":
+        return t("vault.noResults.expiring");
+      case "tag":
+        return t("vault.noResults.tag", { tag: filter.tag });
+    }
+  }
+  switch (filter.kind) {
+    case "all":
+      return t("vault.noResults.allQuery", { query });
+    case "favorites":
+      return t("vault.noResults.favoritesQuery", { query });
+    case "expiring":
+      return t("vault.noResults.expiringQuery", { query });
+    case "tag":
+      return t("vault.noResults.tagQuery", { tag: filter.tag, query });
+  }
+}
 
 /** The filters of the list: all entries, favourites, and every tag (a saved tag filter replaces folders). */
 function FilterBar({
@@ -527,25 +549,26 @@ function FilterBar({
   /** The button that renames the tag of the active filter, if a tag filter is active. */
   rename: ReactNode;
 }) {
+  const { t } = useI18n();
   if (favorites === 0 && expiring === 0 && tags.length === 0) return null;
   const chip = (key: string, pressed: boolean, next: Filter, label: ReactNode, count: number, name: string) => (
-    <button key={key} type="button" className="filter-chip" aria-pressed={pressed} onClick={() => onChange(next)} aria-label={`${name}, ${count}`}>
+    <button key={key} type="button" className="filter-chip" aria-pressed={pressed} onClick={() => onChange(next)} aria-label={t("vault.filter.chipName", { name, count })}>
       {label} <span className="filter-count">{count}</span>
     </button>
   );
   return (
-    <nav className="filters" aria-label="Filter entries">
-      {chip("all", filter.kind === "all", { kind: "all" }, "All", total, "All entries")}
+    <nav className="filters" aria-label={t("vault.filter.nav")}>
+      {chip("all", filter.kind === "all", { kind: "all" }, t("vault.filter.all"), total, t("vault.filter.allName"))}
       {favorites > 0
         ? chip(
             "favorites",
             filter.kind === "favorites",
             { kind: "favorites" },
             <>
-              <StarIcon className="icon-inline" /> Favourites
+              <StarIcon className="icon-inline" /> {t("vault.filter.favorites")}
             </>,
             favorites,
-            "Favourites",
+            t("vault.filter.favorites"),
           )
         : null}
       {expiring > 0
@@ -554,22 +577,22 @@ function FilterBar({
             filter.kind === "expiring",
             { kind: "expiring" },
             <>
-              <ClockIcon className="icon-inline" /> Expiring
+              <ClockIcon className="icon-inline" /> {t("vault.filter.expiring")}
             </>,
             expiring,
-            "Expired or expiring within 30 days",
+            t("vault.filter.expiringName"),
           )
         : null}
-      {tags.map((t) =>
+      {tags.map((tag) =>
         chip(
-          `tag:${t.tag}`,
-          filter.kind === "tag" && filter.tag.toLowerCase() === t.tag.toLowerCase(),
-          { kind: "tag", tag: t.tag },
+          `tag:${tag.tag}`,
+          filter.kind === "tag" && filter.tag.toLowerCase() === tag.tag.toLowerCase(),
+          { kind: "tag", tag: tag.tag },
           <>
-            <TagIcon className="icon-inline" /> {t.tag}
+            <TagIcon className="icon-inline" /> {tag.tag}
           </>,
-          t.count,
-          `Tag ${t.tag}`,
+          tag.count,
+          t("vault.filter.tagName", { tag: tag.tag }),
         ),
       )}
       {rename}
@@ -578,26 +601,26 @@ function FilterBar({
 }
 
 function EmptyState({ readOnly, a11y, onAdd, onImportCsv, onImport }: { readOnly: boolean; a11y: ReturnType<typeof useReadOnlyControl>["a11y"]; onAdd: () => void; onImportCsv: () => void; onImport: () => void }) {
-  const title = readOnly ? READ_ONLY_HINT : undefined;
+  const { t } = useI18n();
+  const title = readOnly ? readOnlyHint() : undefined;
   return (
     <section className="empty card" aria-labelledby="empty-title">
       <div className="empty-icon">
         <KeyIcon />
       </div>
-      <h2 id="empty-title">No entries yet</h2>
+      <h2 id="empty-title">{t("vault.empty.title")}</h2>
       <p className="muted">
-        Create an entry for each website. Generated passwords are generated from the vault's key and the entry's token
-        whenever you need them – the vault stores only the token. Passwords you already use can be saved or imported from a CSV export.
+        {t("vault.empty.text")}
       </p>
       <div className="empty-actions">
         <button type="button" className="button button-primary" onClick={onAdd} disabled={readOnly} title={title} {...a11y}>
-          <PlusIcon /> New entry
+          <PlusIcon /> {t("vault.list.newEntry")}
         </button>
         <button type="button" className="button" onClick={onImportCsv} disabled={readOnly} title={title} {...a11y}>
-          <ImportIcon /> Import from a file
+          <ImportIcon /> {t("vault.empty.importFile")}
         </button>
         <button type="button" className="button" onClick={onImport} disabled={readOnly} title={title} {...a11y}>
-          <ImportIcon /> Import token
+          <ImportIcon /> {t("vault.empty.importToken")}
         </button>
       </div>
     </section>

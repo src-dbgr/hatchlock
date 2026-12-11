@@ -2074,3 +2074,18 @@
     color: #000;
   }
 }
+
+/* Language of the UI, in the footer of every screen */
+.language-select {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.language-select select.input {
+  width: auto;
+  min-height: 30px;
+  padding: 3px 8px;
+  font-size: inherit;
+}

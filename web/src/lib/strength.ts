@@ -11,7 +11,12 @@
  * logins on websites (score 4 from 10^10 guesses), not for an offline attack on a stolen vault
  * file. The verdict comes from {@link STRENGTH_BANDS} instead. Only the verdict is shown, no
  * time to crack: that would depend on assumptions about the attacker's hardware.
+ *
+ * zxcvbn's own warning and suggestion texts come from its English language pack and stay English
+ * in every UI language.
  */
+
+import { t } from "../i18n";
 
 /** Derived numbers and texts only, never the passphrase itself. */
 export interface StrengthEstimate {
@@ -23,11 +28,20 @@ export interface StrengthEstimate {
 
 export type Verdict = "tooWeak" | "fair" | "strong" | "veryStrong";
 
-export const VERDICT_LABELS: Record<Verdict, string> = {
-  tooWeak: "Too weak",
-  fair: "Fair",
-  strong: "Strong",
-  veryStrong: "Very strong",
+/** The verdict's label in the current language (read on use, so it follows a language switch). */
+export const VERDICT_LABELS: Readonly<Record<Verdict, string>> = {
+  get tooWeak() {
+    return t("auth.strength.tooWeak");
+  },
+  get fair() {
+    return t("auth.strength.fair");
+  },
+  get strong() {
+    return t("auth.strength.strong");
+  },
+  get veryStrong() {
+    return t("auth.strength.veryStrong");
+  },
 };
 
 /**
@@ -109,8 +123,5 @@ export async function estimateStrength(passphrase: string): Promise<StrengthEsti
 /** Why the web app refuses a passphrase with this estimate; null if it is accepted. */
 export function strengthProblem(estimate: StrengthEstimate | null): string | null {
   if (estimate === null || estimate.guessesLog10 >= MIN_ACCEPTED_GUESSES_LOG10) return null;
-  return (
-    "This passphrase is too weak: someone with a copy of the file it protects could guess it. " +
-    "Add more random words, or use “Suggest a passphrase”."
-  );
+  return t("auth.strength.problem");
 }

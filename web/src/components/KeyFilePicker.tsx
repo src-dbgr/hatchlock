@@ -1,5 +1,6 @@
 import { useId, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useApp } from "../context";
+import { t, useI18n } from "../i18n";
 import { readKeyFileInput } from "../lib/keyFileInput";
 import { keyFileName } from "./KeyFile";
 
@@ -20,8 +21,8 @@ export function useReEntryKeyFile() {
   const read = async (): Promise<KeyFileRead> => {
     if (!needed) return { ok: true, bytes: null };
     const result = await readKeyFileInput(inputRef.current);
-    if (result === "missing") return { ok: false, message: "Choose your key file." };
-    if (result === "invalid") return { ok: false, message: "This does not look like a key file." };
+    if (result === "missing") return { ok: false, message: t("auth.keyFile.choose") };
+    if (result === "invalid") return { ok: false, message: t("auth.keyFile.notAKeyFile") };
     return { ok: true, bytes: result };
   };
 
@@ -41,7 +42,7 @@ export function KeyFilePicker({
   invalid,
   onChange,
   hint,
-  label = "Key file",
+  label,
 }: {
   inputRef: RefObject<HTMLInputElement | null>;
   disabled: boolean;
@@ -51,11 +52,12 @@ export function KeyFilePicker({
   label?: string;
 }) {
   const { info } = useApp();
+  const { rich } = useI18n();
   const id = useId();
   const hintId = useId();
   return (
     <div className="field">
-      <label htmlFor={id}>{label}</label>
+      <label htmlFor={id}>{label ?? t("auth.keyFile.label")}</label>
       <input
         ref={inputRef}
         id={id}
@@ -68,12 +70,7 @@ export function KeyFilePicker({
         onChange={onChange}
       />
       <p id={hintId} className="field-hint">
-        {hint ?? (
-          <>
-            This vault is protected with a key file – choose its key file (saved as{" "}
-            <span className="mono">{keyFileName(info.vault.name)}</span>).
-          </>
-        )}
+        {hint ?? rich("auth.keyFile.hint", { fileName: <span className="mono">{keyFileName(info.vault.name)}</span> })}
       </p>
     </div>
   );

@@ -2,10 +2,11 @@ import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { api, ApiError, isReadOnlyRefusal, needsMasterForImport, UNLOCK_FAILURE_MESSAGES, unlockFailure } from "../api/client";
 import type { Entry, EntryFields, ImportEntry, KindName, NewLogin, Policy } from "../api/types";
 import { useApp } from "../context";
+import { useI18n } from "../i18n";
 import { entryFromDetails, kindLabel, KINDS, parseDateInput, parseTags } from "../lib/entryModel";
 import { cleanUrls, dateProblem, ExpiresInput, FavoriteCheckbox, NewKindEntryForm, RepromptCheckbox, TagsInput, WebsitesInput } from "./KindEntryForms";
 import { NewFieldsInput, useNewFields } from "./NewFieldsInput";
-import { duplicateKey, entryFieldsProblem, FIELD_LIMITS, findDuplicate, MAX_STORED_PASSWORD, storedPasswordProblem, trimmedFields } from "../lib/entryFields";
+import { duplicateKey, entryFieldLabel, entryFieldsProblem, FIELD_LIMITS, findDuplicate, MAX_STORED_PASSWORD, storedPasswordProblem, trimmedFields } from "../lib/entryFields";
 import { safeHttpUrl } from "../lib/format";
 import { Dialog } from "./Dialog";
 import { TextField } from "./Field";
@@ -59,10 +60,10 @@ export function useSubmit<T>(run: () => Promise<T>, onDone: (value: T) => void) 
 /** Copy buttons for the descriptive fields of a refused save (see ReadOnlyRefusal); empty ones are left out. */
 function fieldCopies(fields: EntryFields): CopyField[] {
   const all: CopyField[] = [
-    { label: "Site", value: () => fields.site },
-    { label: "URL", value: () => fields.url },
-    { label: "Username", value: () => fields.username },
-    { label: "Notes", value: () => fields.notes },
+    { label: entryFieldLabel("site"), value: () => fields.site },
+    { label: entryFieldLabel("url"), value: () => fields.url },
+    { label: entryFieldLabel("username"), value: () => fields.username },
+    { label: entryFieldLabel("notes"), value: () => fields.notes },
   ];
   return all.filter((f) => f.value() !== "");
 }
@@ -88,21 +89,19 @@ function EntryFieldInputs({
   siteInvalid: boolean;
   websites?: { urls: string[]; onChange: (urls: string[]) => void; disabled: boolean } | undefined;
 }) {
+  const { t } = useI18n();
   const set = (key: keyof EntryFields) => (v: string) => onChange({ ...value, [key]: v });
-  const urlHint =
-    value.url.trim() !== "" && safeHttpUrl(value.url) === null
-      ? "Only http:// and https:// addresses are shown as links."
-      : undefined;
+  const urlHint = value.url.trim() !== "" && safeHttpUrl(value.url) === null ? t("entries.field.urlHint") : undefined;
   return (
     <>
-      <TextField label="Site" value={value.site} onChange={set("site")} maxLength={FIELD_LIMITS.site} required autoFocus invalid={siteInvalid} placeholder="github.com" />
+      <TextField label={t("entries.field.site")} value={value.site} onChange={set("site")} maxLength={FIELD_LIMITS.site} required autoFocus invalid={siteInvalid} placeholder="github.com" />
       {websites ? (
         <WebsitesInput value={websites.urls} onChange={websites.onChange} disabled={websites.disabled} />
       ) : (
-        <TextField label="URL" value={value.url} onChange={set("url")} maxLength={FIELD_LIMITS.url} inputMode="url" placeholder="https://github.com/login" hint={urlHint} />
+        <TextField label={t("entries.field.url")} value={value.url} onChange={set("url")} maxLength={FIELD_LIMITS.url} inputMode="url" placeholder="https://github.com/login" hint={urlHint} />
       )}
-      <TextField label="Username" value={value.username} onChange={set("username")} maxLength={FIELD_LIMITS.username} />
-      <TextField label="Notes" value={value.notes} onChange={set("notes")} maxLength={FIELD_LIMITS.notes} multiline counter />
+      <TextField label={t("entries.field.username")} value={value.username} onChange={set("username")} maxLength={FIELD_LIMITS.username} />
+      <TextField label={t("entries.field.notes")} value={value.notes} onChange={set("notes")} maxLength={FIELD_LIMITS.notes} multiline counter />
     </>
   );
 }
@@ -110,13 +109,14 @@ function EntryFieldInputs({
 /** Cancel and save; saving is disabled while the vault is read-only (the form stays open with its content). */
 export function FormActions({ busy, label, busyLabel, onCancel, disabled = false }: { busy: boolean; label: string; busyLabel: string; onCancel: () => void; disabled?: boolean }) {
   const { info } = useApp();
+  const { t } = useI18n();
   const readOnly = info.readOnly !== null;
   const ro = useReadOnlyControl();
   return (
     <div className="dialog-actions">
       {ro.reason}
       <button type="button" className="button" onClick={onCancel} disabled={busy}>
-        Cancel
+        {t("common.cancel")}
       </button>
       <button type="submit" className="button button-primary" disabled={busy || disabled || readOnly} title={writeTitle(info)} {...ro.a11y}>
         {busy ? <span className="spinner" aria-hidden="true" /> : null}
@@ -202,6 +202,7 @@ export function AddEntryDialog({
   onClose: () => void;
   onSaved: (e: Entry) => void;
 }) {
+  const { t, language } = useI18n();
   const [kind, setKind] = useState<KindName>("login");
   // no field of the vault is a one-time code yet: a new one says what that costs (concept 4.1)
   const firstTotp = !entries.some((e) => e.details?.fields.some((f) => f.kind === "totp"));
@@ -219,14 +220,14 @@ export function AddEntryDialog({
     else setKind(next);
   };
   return (
-    <Dialog title="New entry" onClose={onClose} busy={state.busy} dirty={state.dirty} description={state.description}>
+    <Dialog title={t("entries.add.title")} onClose={onClose} busy={state.busy} dirty={state.dirty} description={state.description}>
       {kinds ? (
         <div className="field kind-field">
-          <label htmlFor={kindId}>Kind</label>
+          <label htmlFor={kindId}>{t("entries.add.kind")}</label>
           <select id={kindId} className="input" value={kind} disabled={state.busy} onChange={(e) => choose(e.target.value as KindName)}>
             {KINDS.map((k) => (
               <option key={k.id} value={k.id}>
-                {k.label}
+                {kindLabel(k.id)}
               </option>
             ))}
           </select>
@@ -234,10 +235,16 @@ export function AddEntryDialog({
             <div className="warning small kind-switch" role="alert">
               <AlertIcon />
               <div>
-                <p>Switching to {kindLabel(pendingKind)} clears what you entered for this {kindLabel(kind).toLowerCase()}.</p>
+                <p>
+                  {t("entries.add.switchWarning", {
+                    kind: kindLabel(pendingKind),
+                    // an English kind is a common noun in the sentence; German nouns keep their capital
+                    current: language === "en" ? kindLabel(kind).toLowerCase() : kindLabel(kind),
+                  })}
+                </p>
                 <div className="convert-actions">
                   <button ref={keepRef} type="button" className="button button-sm" onClick={() => setPendingKind(null)}>
-                    Keep editing
+                    {t("dialog.keepEditing")}
                   </button>
                   <button
                     type="button"
@@ -247,7 +254,7 @@ export function AddEntryDialog({
                       setPendingKind(null);
                     }}
                   >
-                    Switch and clear
+                    {t("entries.add.switchAndClear")}
                   </button>
                 </div>
               </div>
@@ -284,6 +291,7 @@ function LoginForm({
   onSaved: (e: Entry) => void;
   onState: (s: FormState) => void;
 }) {
+  const { t } = useI18n();
   const [fieldsState, setFields] = useState<EntryFields>(EMPTY_FIELDS);
   const [urls, setUrls] = useState<string[]>([]);
   // With kinds the websites list holds the URLs; the main website stands in for the URL field
@@ -362,7 +370,7 @@ function LoginForm({
     const problem = source === "generate" ? policyError(policy) : secret.validate();
     if (problem) return setError(problem);
     if (kinds) {
-      const optionProblem = parseTags(tags).problem ?? dateProblem("Expires", expires) ?? extra.problem();
+      const optionProblem = parseTags(tags).problem ?? dateProblem(t("entries.field.expires"), expires) ?? extra.problem();
       if (optionProblem) {
         setOptionsOpen(true);
         return setError(optionProblem);
@@ -382,11 +390,9 @@ function LoginForm({
     secret.setInvalid(false);
   };
 
-  const saveLabel = source === "generate" ? "Create entry" : "Save entry";
-  const description =
-    source === "generate"
-      ? "A new random password is generated from the vault's key and a fresh token."
-      : "Keep a password you already use. It is saved encrypted in the vault.";
+  const saveLabel = source === "generate" ? t("entries.login.create") : t("entries.login.save");
+  const anywayLabel = source === "generate" ? t("entries.login.createAnyway") : t("entries.login.saveAnyway");
+  const description = source === "generate" ? t("entries.login.descriptionGenerate") : t("entries.login.descriptionExisting");
   useEffect(() => onState({ busy, dirty, description }), [busy, dirty, description, onState]);
 
   return (
@@ -398,19 +404,19 @@ function LoginForm({
           websites={kinds ? { urls, onChange: setUrls, disabled: busy } : undefined}
         />
         <fieldset className="choice" disabled={busy}>
-          <legend>Password</legend>
+          <legend>{t("entries.field.password")}</legend>
           <label className="choice-option">
             <input type="radio" name={choiceName} checked={source === "generate"} onChange={() => choose("generate")} />
             <span>
-              <strong>Generate a password</strong>
-              <span className="choice-hint">Random, generated from the vault's key – the password itself is never saved, and changing your master passphrase doesn't change it.</span>
+              <strong>{t("entries.login.generate")}</strong>
+              <span className="choice-hint">{t("entries.login.generateHint")}</span>
             </span>
           </label>
           <label className="choice-option">
             <input type="radio" name={choiceName} checked={source === "existing"} onChange={() => choose("existing")} />
             <span>
-              <strong>Save an existing password</strong>
-              <span className="choice-hint">For a password you keep using. It is saved encrypted in the vault.</span>
+              <strong>{t("entries.login.existing")}</strong>
+              <span className="choice-hint">{t("entries.login.existingHint")}</span>
             </span>
           </label>
         </fieldset>
@@ -418,7 +424,7 @@ function LoginForm({
           <PolicyFields policy={policy} onChange={setPolicy} disabled={busy} />
         ) : (
           <PassphraseInput
-            label="Existing password"
+            label={t("entries.login.existingPassword")}
             inputRef={secret.ref}
             disabled={busy}
             invalid={secret.invalid}
@@ -435,8 +441,8 @@ function LoginForm({
         {kinds ? (
           <section className={`options-section${optionsOpen ? " is-open" : ""}`}>
             <button type="button" className="disclosure" aria-expanded={optionsOpen} aria-controls={optionsId} onClick={() => setOptionsOpen((o) => !o)}>
-              <span className="disclosure-label">More options: tags, expiry, fields</span>
-              {extra.rows.length > 0 ? <span className="badge">{extra.rows.length === 1 ? "1 field" : `${extra.rows.length} fields`}</span> : null}
+              <span className="disclosure-label">{t("entries.login.moreOptions")}</span>
+              {extra.rows.length > 0 ? <span className="badge">{t("entries.login.fieldCount", { count: extra.rows.length })}</span> : null}
               <ChevronIcon className="disclosure-chevron" />
             </button>
             <div id={optionsId} className="options-body" hidden={!optionsOpen}>
@@ -452,9 +458,9 @@ function LoginForm({
           <p ref={warningRef} className="warning small" role="alert" tabIndex={-1}>
             <AlertIcon />
             <span>
-              There is already an entry for {duplicate.site}
-              {duplicate.username ? ` with the username ${duplicate.username}` : " without a username"}. Select “
-              {saveLabel} anyway” to add another one.
+              {duplicate.username
+                ? t("entries.login.duplicateWithUsername", { site: duplicate.site, username: duplicate.username, action: anywayLabel })
+                : t("entries.login.duplicateWithoutUsername", { site: duplicate.site, action: anywayLabel })}
             </span>
           </p>
         ) : null}
@@ -463,17 +469,18 @@ function LoginForm({
           refused={refused}
           copies={() => [
             ...fieldCopies(fields),
-            ...(source === "existing" ? [secret.copy("Password")] : []),
-            ...(tags !== "" ? [{ label: "Tags", value: () => tags }] : []),
+            ...(source === "existing" ? [secret.copy(t("entries.field.password"))] : []),
+            ...(tags !== "" ? [{ label: t("entries.field.tags"), value: () => tags }] : []),
             ...extra.copies(),
           ]}
         />
-        <FormActions busy={busy} label={warned ? `${saveLabel} anyway` : saveLabel} busyLabel="Saving…" onCancel={onClose} />
+        <FormActions busy={busy} label={warned ? anywayLabel : saveLabel} busyLabel={t("common.saving")} onCancel={onClose} />
       </form>
   );
 }
 
 export function EditEntryDialog({ entry, onClose, onSaved }: { entry: Entry; onClose: () => void; onSaved: (e: Entry) => void }) {
+  const { t } = useI18n();
   const initial: EntryFields = { site: entry.site, url: entry.url, username: entry.username, notes: entry.notes };
   const [fields, setFields] = useState<EntryFields>(initial);
   const { busy, error, setError, refused, submit } = useSubmit(() => api.updateEntry(entry.id, trimmedFields(fields)), onSaved);
@@ -489,22 +496,23 @@ export function EditEntryDialog({ entry, onClose, onSaved }: { entry: Entry; onC
 
   return (
     <Dialog
-      title={`Edit ${entry.site}`}
+      title={t("entries.edit.title", { site: entry.site })}
       onClose={onClose}
       busy={busy}
       dirty={!sameFields(fields, initial)}
-      description="Changing these details does not change the password."
+      description={t("entries.edit.description")}
     >
       <form onSubmit={onSubmit} noValidate className="form">
         <EntryFieldInputs value={fields} onChange={setFields} siteInvalid={siteMissing} />
         <SubmitProblem error={error} refused={refused} copies={copies} />
-        <FormActions busy={busy} label="Save" busyLabel="Saving…" onCancel={onClose} />
+        <FormActions busy={busy} label={t("common.save")} busyLabel={t("common.saving")} onCancel={onClose} />
       </form>
     </Dialog>
   );
 }
 
 export function ImportDialog({ onClose, onSaved }: { onClose: () => void; onSaved: (e: Entry) => void }) {
+  const { t } = useI18n();
   const [fields, setFields] = useState<EntryFields>(EMPTY_FIELDS);
   const [token, setToken] = useState("");
   const [touched, setTouched] = useState(false);
@@ -534,11 +542,11 @@ export function ImportDialog({ onClose, onSaved }: { onClose: () => void; onSave
     setTouched(true);
     const problem = entryFieldsProblem(fields);
     if (problem) return setError(problem);
-    if (tokenInvalid) return setError("Paste a token that starts with spm1:");
+    if (tokenInvalid) return setError(t("entries.import.tokenInvalid"));
     void submit();
   };
 
-  const copies = () => [...fieldCopies(fields), ...(token !== "" ? [{ label: "Token", value: () => token }] : [])];
+  const copies = () => [...fieldCopies(fields), ...(token !== "" ? [{ label: t("entries.field.token"), value: () => token }] : [])];
 
   if (pending !== null) {
     return <ImportMasterDialog entry={pending} onBack={() => setPending(null)} onClose={onClose} onSaved={onSaved} />;
@@ -546,16 +554,16 @@ export function ImportDialog({ onClose, onSaved }: { onClose: () => void; onSave
 
   return (
     <Dialog
-      title="Import token"
+      title={t("entries.import.title")}
       onClose={onClose}
       busy={busy}
       dirty={!sameFields(fields, EMPTY_FIELDS) || token !== ""}
-      description="Add an entry for a token you already have. It gives back the same password as before."
+      description={t("entries.import.description")}
     >
       <form onSubmit={onSubmit} noValidate className="form">
         <EntryFieldInputs value={fields} onChange={setFields} siteInvalid={touched && siteMissing} />
         <TextField
-          label="Token"
+          label={t("entries.field.token")}
           value={token}
           onChange={setToken}
           maxLength={8000}
@@ -564,10 +572,10 @@ export function ImportDialog({ onClose, onSaved }: { onClose: () => void; onSave
           mono
           placeholder="spm1:…"
           invalid={touched && tokenInvalid}
-          hint="Line breaks and spaces inside the token are ignored."
+          hint={t("entries.import.tokenHint")}
         />
         <SubmitProblem error={error} refused={refused} copies={copies} />
-        <FormActions busy={busy} label="Import" busyLabel="Importing…" onCancel={onClose} />
+        <FormActions busy={busy} label={t("entries.import.submit")} busyLabel={t("entries.import.busy")} onCancel={onClose} />
       </form>
     </Dialog>
   );
@@ -576,6 +584,7 @@ export function ImportDialog({ onClose, onSaved }: { onClose: () => void; onSave
 /** Second step of a token import that answered MASTER_REQUIRED. */
 function ImportMasterDialog({ entry, onBack, onClose, onSaved }: { entry: ImportEntry; onBack: () => void; onClose: () => void; onSaved: (e: Entry) => void }) {
   const { info, handleError, refreshInfo } = useApp();
+  const { t } = useI18n();
   const masterRef = useRef<HTMLInputElement>(null);
   const ro = useReadOnlyControl();
   const keyFile = useReEntryKeyFile();
@@ -593,7 +602,7 @@ function ImportMasterDialog({ entry, onBack, onClose, onSaved }: { entry: Import
     e.preventDefault();
     const input = masterRef.current;
     if (!input) return;
-    if (input.value === "") return fail("master", "Enter your master passphrase.");
+    if (input.value === "") return fail("master", t("entries.master.missing"));
     setBusy(true);
     setError(null);
     setRefused(null);
@@ -629,30 +638,30 @@ function ImportMasterDialog({ entry, onBack, onClose, onSaved }: { entry: Import
 
   const copies = (): CopyField[] => [
     ...fieldCopies(entry),
-    { label: "Token", value: () => entry.token },
+    { label: t("entries.field.token"), value: () => entry.token },
   ];
 
   return (
     <Dialog
-      title="Master passphrase needed"
+      title={t("entries.master.title")}
       onClose={onClose}
       busy={busy}
       // The token and the entry details were entered in the step before.
       dirty
-      description="This token was created outside this vault. Enter your master passphrase once to add it."
+      description={t("entries.import.masterDescription")}
     >
       <form onSubmit={(e) => void onSubmit(e)} noValidate className="form" aria-busy={busy}>
-        <PassphraseInput label="Master passphrase" inputRef={masterRef} disabled={busy} autoFocus invalid={error?.field === "master"} />
+        <PassphraseInput label={t("entries.master.label")} inputRef={masterRef} disabled={busy} autoFocus invalid={error?.field === "master"} />
         {keyFile.needed ? <KeyFilePicker inputRef={keyFile.inputRef} disabled={busy} invalid={error?.field === "keyFile"} /> : null}
         <SubmitProblem error={error?.message ?? null} refused={refused} copies={copies} />
         <div className="dialog-actions">
           {ro.reason}
           <button type="button" className="button" onClick={onBack} disabled={busy}>
-            Back
+            {t("common.back")}
           </button>
           <button type="submit" className="button button-primary" disabled={busy || info.readOnly !== null} title={writeTitle(info)} {...ro.a11y}>
             {busy ? <span className="spinner" aria-hidden="true" /> : null}
-            {busy ? "Importing…" : "Add entry"}
+            {busy ? t("entries.import.busy") : t("entries.import.addEntry")}
           </button>
         </div>
       </form>
@@ -662,6 +671,7 @@ function ImportMasterDialog({ entry, onBack, onClose, onSaved }: { entry: Import
 
 /** Replaces the saved password of a STORED entry with another existing password. */
 export function ChangePasswordDialog({ entry, onClose, onSaved }: { entry: Entry; onClose: () => void; onSaved: (e: Entry) => void }) {
+  const { t, rich } = useI18n();
   const secret = useSecretInput();
   const { busy, error, setError, refused, submit } = useSubmit(
     () => secret.send((password) => api.changeStoredPassword(entry.id, password)),
@@ -677,19 +687,17 @@ export function ChangePasswordDialog({ entry, onClose, onSaved }: { entry: Entry
 
   return (
     <Dialog
-      title={`Change saved password for ${entry.site}`}
+      title={t("entries.changePassword.title", { site: entry.site })}
       onClose={onClose}
       busy={busy}
       dirty={secret.filled}
       description={
-        <p>
-          Enter the password you now use on the site. The current one becomes <strong>Previous password 1</strong>.
-        </p>
+        <p>{rich("entries.changePassword.description", { previous: <strong>{t("entries.previousPassword1")}</strong> })}</p>
       }
     >
       <form onSubmit={onSubmit} noValidate className="form">
         <PassphraseInput
-          label="New password"
+          label={t("entries.changePassword.newPassword")}
           inputRef={secret.ref}
           disabled={busy}
           autoFocus
@@ -703,14 +711,15 @@ export function ChangePasswordDialog({ entry, onClose, onSaved }: { entry: Entry
             }
           }}
         />
-        <SubmitProblem error={error} refused={refused} copies={() => [secret.copy("New password")]} />
-        <FormActions busy={busy} label="Save password" busyLabel="Saving…" onCancel={onClose} />
+        <SubmitProblem error={error} refused={refused} copies={() => [secret.copy(t("entries.changePassword.newPassword"))]} />
+        <FormActions busy={busy} label={t("entries.changePassword.submit")} busyLabel={t("common.saving")} onCancel={onClose} />
       </form>
     </Dialog>
   );
 }
 
 export function RotateDialog({ entry, onClose, onSaved }: { entry: Entry; onClose: () => void; onSaved: (e: Entry) => void }) {
+  const { t, rich } = useI18n();
   const initial = entry.policy ?? DEFAULT_POLICY;
   const [policy, setPolicy] = useState<Policy>({ ...initial });
   const { busy, error, setError, refused, submit } = useSubmit(() => api.rotateEntry(entry.id, policy), onSaved);
@@ -725,29 +734,22 @@ export function RotateDialog({ entry, onClose, onSaved }: { entry: Entry; onClos
 
   return (
     <Dialog
-      title={`New password for ${entry.site}`}
+      title={t("entries.rotate.title", { site: entry.site })}
       onClose={onClose}
       busy={busy}
       dirty={!samePolicy(policy, initial)}
       description={
-        stored ? (
-          <p>
-            A generated password replaces the saved one: from now on it is generated from the vault's key and a new
-            token. The saved password becomes <strong>Previous password 1</strong> (the last 5 are kept), so you can
-            still log in to change it on the site.
-          </p>
-        ) : (
-          <p>
-            A new token and password replace the current ones. The old password becomes{" "}
-            <strong>Previous password 1</strong> (the last 5 are kept), so you can still log in to change it on the site.
-          </p>
-        )
+        <p>
+          {rich(stored ? "entries.rotate.descriptionStored" : "entries.rotate.description", {
+            previous: <strong>{t("entries.previousPassword1")}</strong>,
+          })}
+        </p>
       }
     >
       <form onSubmit={onSubmit} noValidate className="form">
         <PolicyFields policy={policy} onChange={setPolicy} disabled={busy} />
         <SubmitProblem error={error} refused={refused} copies={() => []} />
-        <FormActions busy={busy} label="Create new password" busyLabel="Creating…" onCancel={onClose} />
+        <FormActions busy={busy} label={t("entries.rotate.submit")} busyLabel={t("entries.rotate.busy")} onCancel={onClose} />
       </form>
     </Dialog>
   );

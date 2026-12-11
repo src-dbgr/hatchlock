@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
+import { useI18n } from "../i18n";
 import { CloseIcon } from "./Icons";
 
 const FOCUSABLE =
@@ -31,6 +32,7 @@ interface DialogProps {
  * with data-autofocus.
  */
 export function Dialog({ title, description, onClose, busy = false, tone = "default", dirty = false, viewKey, children }: DialogProps) {
+  const { t } = useI18n();
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   const descId = useId();
@@ -114,19 +116,19 @@ export function Dialog({ title, description, onClose, busy = false, tone = "defa
     >
       <div className="dialog-head">
         <h2 id={titleId}>{title}</h2>
-        <button type="button" className="icon-button" onClick={requestClose} disabled={busy} aria-label="Close dialog">
+        <button type="button" className="icon-button" onClick={requestClose} disabled={busy} aria-label={t("dialog.close")}>
           <CloseIcon />
         </button>
       </div>
       {asking ? (
         <div className="discard-ask warning" role="alertdialog" aria-labelledby={askId}>
-          <p id={askId}>Discard your changes? What you entered in this dialog is lost.</p>
+          <p id={askId}>{t("dialog.discardQuestion")}</p>
           <div className="dialog-actions">
             <button ref={keepRef} type="button" className="button" onClick={() => setAsking(false)}>
-              Keep editing
+              {t("dialog.keepEditing")}
             </button>
             <button type="button" className="button button-danger" onClick={onClose}>
-              Discard
+              {t("dialog.discard")}
             </button>
           </div>
         </div>
@@ -154,11 +156,12 @@ interface ConfirmDialogProps {
 
 export function ConfirmDialog({ title, children, confirmLabel, tone = "default", onConfirm, onClose }: ConfirmDialogProps) {
   const [busy, setBusy] = useState(false);
+  const { t } = useI18n();
   return (
     <Dialog title={title} onClose={onClose} busy={busy} tone={tone} description={children}>
       <div className="dialog-actions">
         <button type="button" className="button" onClick={onClose} disabled={busy} data-autofocus>
-          Cancel
+          {t("common.cancel")}
         </button>
         <button
           type="button"

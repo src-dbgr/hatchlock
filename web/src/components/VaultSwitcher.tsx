@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useImperativeHandle, useRef, useState, t
 import { api, isFatal, vaultFailure, vaultFailureMessage } from "../api/client";
 import type { VaultList } from "../api/types";
 import { useApp } from "../context";
+import { useI18n } from "../i18n";
 import { ConfirmDialog } from "./Dialog";
 import { CheckIcon, ChevronIcon, EditIcon, PlusIcon, VaultIcon } from "./Icons";
 import { ManageVaultsDialog } from "./ManageVaultsDialog";
@@ -20,6 +21,7 @@ interface VaultSwitcherProps {
 /** Menu button showing the current vault; lists all vaults and offers "New vault…". */
 export function VaultSwitcher({ unlocked, ref }: VaultSwitcherProps) {
   const { info, clipboard, notify, handleError, reload } = useApp();
+  const { t } = useI18n();
   const current = info.vault.name;
   const [open, setOpen] = useState(false);
   const [list, setList] = useState<VaultList | null>(null);
@@ -143,7 +145,7 @@ export function VaultSwitcher({ unlocked, ref }: VaultSwitcherProps) {
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}
-        aria-label={`Vault: ${current}. Switch vault`}
+        aria-label={t("vault.switcher.button", { name: current })}
         aria-busy={busy || undefined}
         onClick={() => {
           if (busy) return;
@@ -158,14 +160,14 @@ export function VaultSwitcher({ unlocked, ref }: VaultSwitcherProps) {
         }}
       >
         {busy ? <span className="spinner" aria-hidden="true" /> : <VaultIcon />}
-        <span className="switcher-prefix">Vault:</span>
+        <span className="switcher-prefix">{t("vault.switcher.prefix")}</span>
         <span className="switcher-name">{current}</span>
         <ChevronIcon className="switcher-chevron" />
       </button>
 
       {open ? (
         <div className="switcher-popover">
-          <ul id={menuId} ref={menuRef} role="menu" aria-label="Vaults" className="menu" onKeyDown={onMenuKeyDown}>
+          <ul id={menuId} ref={menuRef} role="menu" aria-label={t("vault.switcher.menu")} className="menu" onKeyDown={onMenuKeyDown}>
             {vaults.map((v) => (
               <li key={v.name} role="none">
                 <button
@@ -183,7 +185,7 @@ export function VaultSwitcher({ unlocked, ref }: VaultSwitcherProps) {
             ))}
             {list === null ? (
               <li role="none" className="menu-loading">
-                <span className="spinner" aria-hidden="true" /> Loading…
+                <span className="spinner" aria-hidden="true" /> {t("vault.switcher.loading")}
               </li>
             ) : null}
             <li role="separator" className="menu-separator" />
@@ -198,7 +200,7 @@ export function VaultSwitcher({ unlocked, ref }: VaultSwitcherProps) {
                   setCreating(true);
                 }}
               >
-                <PlusIcon /> <span className="menu-item-label">New vault…</span>
+                <PlusIcon /> <span className="menu-item-label">{t("vault.switcher.newVault")}</span>
               </button>
             </li>
             <li role="none">
@@ -212,7 +214,7 @@ export function VaultSwitcher({ unlocked, ref }: VaultSwitcherProps) {
                   setManaging(true);
                 }}
               >
-                <EditIcon /> <span className="menu-item-label">Manage vaults…</span>
+                <EditIcon /> <span className="menu-item-label">{t("vault.switcher.manage")}</span>
               </button>
             </li>
           </ul>
@@ -226,12 +228,12 @@ export function VaultSwitcher({ unlocked, ref }: VaultSwitcherProps) {
 
       {confirm !== null ? (
         <ConfirmDialog
-          title={`Switch to ${confirm}?`}
-          confirmLabel="Switch"
+          title={t("vault.switcher.confirmTitle", { name: confirm })}
+          confirmLabel={t("vault.switcher.confirm")}
           onClose={() => setConfirm(null)}
           onConfirm={() => switchTo(confirm)}
         >
-          <p>This locks {current}.</p>
+          <p>{t("vault.locksName", { name: current })}</p>
         </ConfirmDialog>
       ) : null}
       {managing ? <ManageVaultsDialog unlocked={unlocked} onClose={() => setManaging(false)} /> : null}

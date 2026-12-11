@@ -116,6 +116,12 @@ symbols). The app shows the resulting strength and warns below 128 bits.
 | **Vault ▾** | Switch vaults or create a new one. *Manage vaults…* renames, backs up or deletes (moves to the trash) a vault. |
 | **Lock / Quit** | Lock wipes all keys from memory. Quit also stops the app. |
 
+**Language.** The browser app is in English and German. It follows your browser's language
+(German if German comes before English in the browser's language list, English otherwise). To
+choose one yourself, use *Language* at the bottom of any screen, also on the lock screen; the choice
+is kept in this browser, and *Browser language* follows the browser again. The command line
+(`hatch`) stays in English.
+
 ## Optional: check for leaked passwords, offline
 
 The password report can also look up every password in Have I Been Pwned's

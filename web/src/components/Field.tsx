@@ -1,4 +1,5 @@
 import { useId, type ReactNode } from "react";
+import { useI18n } from "../i18n";
 
 interface TextFieldProps {
   label: string;
@@ -32,6 +33,7 @@ export function TextField({
   invalid = false,
   counter = false,
 }: TextFieldProps) {
+  const { t } = useI18n();
   const id = useId();
   const hintId = useId();
   const counterId = useId();
@@ -55,7 +57,7 @@ export function TextField({
     <div className="field">
       <label htmlFor={id}>
         {label}
-        {required ? null : <span className="optional"> optional</span>}
+        {required ? null : <span className="optional">{t("entries.field.optional")}</span>}
       </label>
       {multiline ? (
         <textarea {...common} rows={3} onChange={(e) => onChange(e.target.value)} />
@@ -69,7 +71,7 @@ export function TextField({
       ) : null}
       {counter ? (
         <p id={counterId} className={`field-hint field-counter${remaining <= maxLength / 10 ? " is-low" : ""}`}>
-          {remaining === 1 ? "1 character left" : `${remaining.toLocaleString()} characters left`}
+          {t("entries.field.charactersLeft", { count: remaining })}
         </p>
       ) : null}
     </div>

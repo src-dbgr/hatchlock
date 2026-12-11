@@ -1,4 +1,5 @@
 // Text and naming logic of the export dialog. Pure functions, no DOM.
+import { t } from "../i18n";
 
 export type ExportFormat = "encrypted" | "plain";
 
@@ -27,7 +28,7 @@ export function exportMediaType(format: ExportFormat, content: ExportContent = "
 
 /** Toast after the download. */
 export function exportedMessage(entries: number, fileName: string): string {
-  return `Exported ${entries} ${entries === 1 ? "entry" : "entries"} to ${fileName} (in your downloads).`;
+  return t("io.export.exported", { count: entries, fileName });
 }
 
 /** The typed vault name confirms a plain export only if it is exactly the vault's name (surrounding spaces ignored). */
@@ -39,7 +40,7 @@ export function confirmsVaultName(typed: string, vault: string): boolean {
  * Whether a 400 of the export is about the export passphrase (shown under its field) or about
  * something else (shown as a general form error). The server's 400s carry no reason code
  * here; its passphrase messages name it ("The export passphrase is required", "The export
- * passphrase needs at least 12 characters…").
+ * passphrase needs at least 12 characters…"). They are English server text, not UI text: match them as they come.
  */
 export function isExportPassphraseError(message: string): boolean {
   return /\bexport passphrase\b/i.test(message);

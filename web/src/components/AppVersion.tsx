@@ -1,3 +1,6 @@
+import { t as translate, useI18n } from "../i18n";
+import { LanguageSelect } from "./LanguageSelect";
+
 /** Where releases live. The app itself never requests these pages: the browser opens them on a click. */
 const RELEASES = "https://github.com/src-dbgr/hatchlock/releases";
 
@@ -9,7 +12,7 @@ export function releaseNotesUrl(version: string): string {
 
 /** "Hatchlock 1.1.0", or for a build without a version "Hatchlock (development build)". */
 export function versionLabel(version: string | null | undefined): string {
-  return version ? `Hatchlock ${version}` : "Hatchlock (development build)";
+  return version ? `Hatchlock ${version}` : translate("app.version.development");
 }
 
 /**
@@ -17,6 +20,7 @@ export function versionLabel(version: string | null | undefined): string {
  * Both open in a new tab; the app does not check for updates on its own (docs/API.md, GET /api/state).
  */
 export function AppVersion({ version }: { version: string | null | undefined }) {
+  const { t } = useI18n();
   return (
     <span className="app-version">
       <span>{versionLabel(version)}</span>
@@ -24,13 +28,15 @@ export function AppVersion({ version }: { version: string | null | undefined }) 
         <>
           {" · "}
           <a className="link" href={releaseNotesUrl(version)} target="_blank" rel="noopener noreferrer">
-            Release notes<span className="visually-hidden"> (opens in a new tab)</span>
+            {t("app.version.releaseNotes")}
+            <span className="visually-hidden">{t("common.opensInNewTab")}</span>
           </a>
         </>
       ) : null}
       {" · "}
       <a className="link" href={LATEST_RELEASE_URL} target="_blank" rel="noopener noreferrer">
-        Check for updates<span className="visually-hidden"> (opens in a new tab)</span>
+        {t("app.version.checkForUpdates")}
+        <span className="visually-hidden">{t("common.opensInNewTab")}</span>
       </a>
     </span>
   );
@@ -41,6 +47,9 @@ export function AuthFooter({ version }: { version: string | null | undefined }) 
   return (
     <footer className="auth-page-footer muted small">
       <AppVersion version={version} />
+      <div>
+        <LanguageSelect />
+      </div>
     </footer>
   );
 }

@@ -2,6 +2,7 @@ import { useId, useRef, useState, type FormEvent } from "react";
 import { api, ApiError, hasReason, isReadOnlyRefusal, UNLOCK_FAILURE_MESSAGES, unlockFailure } from "../api/client";
 import type { KeyFileChoice } from "../api/types";
 import { useApp } from "../context";
+import { useI18n } from "../i18n";
 import { AlertIcon } from "./Icons";
 import { keyFileName } from "./KeyFile";
 import { KeyFilePicker, useReEntryKeyFile } from "./KeyFilePicker";
@@ -11,8 +12,6 @@ import { useReadOnlyControl, writeTitle } from "./ReadOnly";
 
 type ErrorField = "current" | "next" | "keyFile" | null;
 
-/** Also the server's message for the reason SAME_MASTER (docs/API.md). */
-export const SAME_MASTER_MESSAGE = "The new master passphrase is the same as the current one.";
 
 /**
  * PUT /api/vault/master: current master (and key file), new master twice. Passwords do not
@@ -32,6 +31,9 @@ export function ChangeMasterForm({
   onDirtyChange?: (dirty: boolean) => void;
 }) {
   const { info, notify, handleError, refreshInfo } = useApp();
+  const { t, rich } = useI18n();
+  /** Shown before sending and for the server's reason SAME_MASTER (docs/API.md). */
+  const sameMasterMessage = t("auth.change.sameMaster");
   const ro = useReadOnlyControl();
   const current = useRef<HTMLInputElement>(null);
   const passphrase = useNewPassphrase();
@@ -95,7 +97,7 @@ export function ChangeMasterForm({
     e.preventDefault();
     if (submitting.current) return; // no second submit while the first is checked or sent
     const cur = current.current?.value ?? "";
-    if (cur === "") return fail("current", "Enter your current master passphrase.");
+    if (cur === "") return fail("current", t("auth.change.enterCurrent"));
     submitting.current = true;
     setBusy(true); // before awaiting the check: the fields cannot change meanwhile
     const stop = (field: ErrorField, message: string) => {
@@ -108,7 +110,7 @@ export function ChangeMasterForm({
     const next = checked.passphrase; // exactly the value that was checked is sent
     // Same rule as the server (SAME_MASTER): equal after the NFC normalisation the key derivation
     // applies, and the key file stays.
-    if (next.normalize("NFC") === cur.normalize("NFC") && !(hasKeyFile && removeKeyFile)) return stop("next", SAME_MASTER_MESSAGE);
+    if (next.normalize("NFC") === cur.normalize("NFC") && !(hasKeyFile && removeKeyFile)) return stop("next", sameMasterMessage);
 
     setError(null);
     let bytes: Uint8Array | null = null;
@@ -124,7 +126,7 @@ export function ChangeMasterForm({
           : info.keyFile.preloaded
             ? { kind: "preloaded" }
             : { kind: "none" };
-      if (hasKeyFile && !removeKeyFile && choice.kind === "none") return stop("keyFile", "Choose your key file.");
+      if (hasKeyFile && !removeKeyFile && choice.kind === "none") return stop("keyFile", t("auth.keyFile.choose"));
       // The inputs keep their values while the request runs (they are disabled), so that a
       // failure clears only the field that was wrong.
       setSending(true);
@@ -133,9 +135,9 @@ export function ChangeMasterForm({
       clearAll();
       if (hasKeyFile && removeKeyFile) {
         await refreshInfo();
-        notify("Master passphrase changed and key file removed. Your passwords stay the same.", "success");
+        notify(t("auth.change.doneKeyFileRemoved"), "success");
       } else {
-        notify("Master passphrase changed. Your passwords stay the same.", "success");
+        notify(t("auth.change.done"), "success");
       }
       onDone();
     } catch (err) {
@@ -143,10 +145,10 @@ export function ChangeMasterForm({
       setSending(false);
       setBusy(false);
       const failure = unlockFailure(err);
-      if (hasReason(err, "SAME_MASTER")) fail("next", SAME_MASTER_MESSAGE);
+      if (hasReason(err, "SAME_MASTER")) fail("next", sameMasterMessage);
       else if (failure === "wrongMaster") {
         clearCurrent();
-        fail("current", "The current master passphrase is wrong.");
+        fail("current", t("auth.change.currentWrong"));
       } else if (failure !== null) {
         keyFile.force();
         fail("keyFile", UNLOCK_FAILURE_MESSAGES[failure]);
@@ -166,12 +168,9 @@ export function ChangeMasterForm({
 
   return (
     <form onSubmit={(e) => void submit(e)} noValidate aria-busy={busy}>
-      <p className="small muted dialog-lead">
-        Your passwords stay the same: only the encryption of the vault changes. Afterwards, unlock with the new
-        passphrase.
-      </p>
+      <p className="small muted dialog-lead">{t("auth.change.lead")}</p>
       <PassphraseInput
-        label="Current master passphrase"
+        label={t("auth.master.currentLabel")}
         inputRef={current}
         disabled={busy}
         autoFocus
@@ -192,9 +191,8 @@ export function ChangeMasterForm({
           }}
           hint={
             <>
-              This vault is protected with a key file – choose its key file (saved as{" "}
-              <span className="mono">{keyFileName(info.vault.name)}</span>).{" "}
-              {removeKeyFile ? "It is removed from the vault." : "It stays the same."}
+              {rich("auth.keyFile.hint", { fileName: <span className="mono">{keyFileName(info.vault.name)}</span> })}{" "}
+              {removeKeyFile ? t("auth.change.keyFileRemoved") : t("auth.change.keyFileStays")}
             </>
           }
         />
@@ -204,13 +202,13 @@ export function ChangeMasterForm({
         min={min}
         onInput={update}
         disabled={busy}
-        firstLabel="New master passphrase"
-        secondLabel="Repeat new master passphrase"
+        firstLabel={t("auth.master.newLabel")}
+        secondLabel={t("auth.master.repeatNewLabel")}
         errorId={error ? errorId : undefined}
       />
       <div role="status" aria-live="polite">
-        {same && error?.message !== SAME_MASTER_MESSAGE ? (
-          <p className="warning">This is your current master passphrase. Choose a different one.</p>
+        {same && error?.message !== sameMasterMessage ? (
+          <p className="warning">{t("auth.change.sameAsCurrent")}</p>
         ) : null}
       </div>
       {hasKeyFile ? (
@@ -223,15 +221,14 @@ export function ChangeMasterForm({
               disabled={busy}
               onChange={(e) => setRemoveKeyFile(e.target.checked)}
             />
-            <span>Remove the key file from this vault</span>
+            <span>{t("auth.master.removeKeyFile")}</span>
           </label>
           {removeKeyFile ? (
             <p className="warning small">
-              <AlertIcon /> The vault will then be protected by your master passphrase only. A stolen vault file can be
-              attacked by guessing the passphrase.
+              <AlertIcon /> {t("auth.master.removeKeyFileWarning")}
             </p>
           ) : (
-            <p className="field-hint">The vault keeps its key file.</p>
+            <p className="field-hint">{t("auth.change.keepsKeyFile")}</p>
           )}
         </div>
       ) : null}
@@ -242,13 +239,13 @@ export function ChangeMasterForm({
       ) : null}
       {sending ? (
         <p className="muted small" role="status">
-          Re-encrypting the vault with Argon2id – this takes a few seconds.
+          {t("auth.change.reencrypting")}
         </p>
       ) : null}
       <div className="dialog-actions">
         {ro.reason}
         <button type="button" className="button" onClick={onBack} disabled={busy}>
-          Back
+          {t("common.back")}
         </button>
         <button
           type="submit"
@@ -258,7 +255,7 @@ export function ChangeMasterForm({
           {...ro.a11y}
         >
           {sending ? <span className="spinner" aria-hidden="true" /> : null}
-          {sending ? "Changing…" : "Change master passphrase"}
+          {sending ? t("auth.change.changing") : t("auth.change.submit")}
         </button>
       </div>
     </form>

@@ -2,9 +2,10 @@ import { useEffect, useId, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { Entry } from "../api/types";
 import { useApp } from "../context";
-import { entryPolicySummary, formatDate, KIND_INFO, KIND_TOOLTIP, safeHttpUrl } from "../lib/format";
+import { useI18n } from "../i18n";
+import { entryPolicySummary, formatDate, KIND_INFO, kindTooltip, safeHttpUrl } from "../lib/format";
 import type { EntryField } from "../api/types";
-import { cardHint, detailsOf, ENTRY_READ_ONLY_HINT, expiryState, fieldLabel, formatDateValue, kindLabel, NOTE_BODY } from "../lib/entryModel";
+import { cardHint, detailsOf, entryReadOnlyHint, expiryState, fieldLabel, formatDateValue, kindLabel, NOTE_BODY } from "../lib/entryModel";
 import { REVEAL_TEXT_MS, useReveal } from "../lib/useReveal";
 import { Attachments } from "./Attachments";
 import { KindIcon } from "./KindIcon";
@@ -52,6 +53,7 @@ const keyFor = (history?: number): PasswordKey => (history === undefined ? "curr
 
 export function EntryCard({ entry, expanded, onToggle, onAction, onToggleFavorite, onFilterTag }: EntryCardProps) {
   const { info, clipboard, notify, handleError } = useApp();
+  const { t } = useI18n();
   const { revealed, show, hide } = useReveal();
   const confirm = useReprompt();
   // A read-only vault: reading and copying stay, every change is disabled up front.
@@ -69,10 +71,10 @@ export function EntryCard({ entry, expanded, onToggle, onAction, onToggleFavorit
   // disabled with the same explanation as the star and the attachments.
   const entryReadOnlyId = useId();
   const changeProps = details.readOnly
-    ? { disabled: true, title: ENTRY_READ_ONLY_HINT, "aria-describedby": entryReadOnlyId }
+    ? { disabled: true, title: entryReadOnlyHint(), "aria-describedby": entryReadOnlyId }
     : { disabled: readOnly, title: readOnlyTitle, ...ro.a11y };
   const expiry = expiryState(details.expires);
-  const expiryText = expiry === "expired" ? "Expired" : expiry === "soon" ? "Expires soon" : null;
+  const expiryText = expiry === "expired" ? t("vault.entry.expired") : expiry === "soon" ? t("vault.entry.expiresSoon") : null;
   const summary = entryPolicySummary(entry);
   const maskLength = entry.policy?.length ?? 12;
 
@@ -109,20 +111,20 @@ export function EntryCard({ entry, expanded, onToggle, onAction, onToggleFavorit
     secret.catch(() => undefined); // handled below
     try {
       await clipboard.copySecret(secret);
-      notify(`${what} copied. The clipboard clears in 20 s.`, "success");
+      notify(t("vault.entry.copiedSecret", { what }), "success");
     } catch {
       const apiError = await secret.then(
         () => null,
         (e: unknown) => e,
       );
       if (apiError !== null) handleError(apiError);
-      else notify("Could not copy to the clipboard.", "error");
+      else notify(t("vault.entry.copyFailed"), "error");
     } finally {
       end();
     }
   };
 
-  const copyPassword = (history?: number) => copySecret(keyFor(history), history === undefined ? "Password" : `Previous password ${history + 1}`);
+  const copyPassword = (history?: number) => copySecret(keyFor(history), history === undefined ? t("vault.entry.password") : t("vault.entry.previousPassword", { number: history + 1 }));
 
   const toggleSecret = async (key: SecretKey, ms?: number) => {
     if (revealed?.key === `${version}#${key}`) return hide();
@@ -142,9 +144,9 @@ export function EntryCard({ entry, expanded, onToggle, onAction, onToggleFavorit
   const copyPlain = async (text: string, what: string) => {
     try {
       await clipboard.copyText(text);
-      notify(`${what} copied.`, "success");
+      notify(t("vault.entry.copied", { what }), "success");
     } catch {
-      notify("Could not copy to the clipboard.", "error");
+      notify(t("vault.entry.copyFailed"), "error");
     }
   };
 
@@ -161,30 +163,30 @@ export function EntryCard({ entry, expanded, onToggle, onAction, onToggleFavorit
           <span className="entry-meta">
             {isLogin ? null : <span className="kind-label">{kindLabel(details.kind)}</span>}
             {details.reprompt ? (
-              <span className="reprompt-mark" title="Asks for the master passphrase before showing secrets">
+              <span className="reprompt-mark" title={t("vault.entry.repromptTitle")}>
                 <LockIcon className="icon-inline" />
-                <span className="sr-only">Asks for the master passphrase</span>
+                <span className="sr-only">{t("vault.entry.reprompt")}</span>
               </span>
             ) : null}
             {entry.username ? <span className="entry-user">{entry.username}</span> : null}
             {hint !== null ? (
-              <span className="card-hint" aria-label={`Card number ending in ${hint}`}>
+              <span className="card-hint" aria-label={t("vault.entry.cardEnding", { hint })}>
                 •••• {hint}
               </span>
             ) : null}
             {expiryText !== null && details.expires !== null ? (
-              <span className={`expiry-badge expiry-${expiry}`} title={`Expires ${formatDateValue(details.expires)}`}>
+              <span className={`expiry-badge expiry-${expiry}`} title={t("vault.entry.expiresOn", { date: formatDateValue(details.expires) })}>
                 <ClockIcon className="icon-inline" /> {expiryText}
               </span>
             ) : null}
             {details.hasPassword ? (
-              <span className={`kind-badge kind-${stored ? "stored" : "generated"}`} title={KIND_TOOLTIP}>
+              <span className={`kind-badge kind-${stored ? "stored" : "generated"}`} title={kindTooltip()}>
                 {KIND_INFO[entry.kind].label}
                 <span className="sr-only">. {KIND_INFO[entry.kind].explanation}</span>
               </span>
             ) : null}
             {summary !== null ? <span className="entry-policy">{summary}</span> : null}
-            <span className="entry-date">Updated {formatDate(entry.updated)}</span>
+            <span className="entry-date">{t("vault.entry.updated", { date: formatDate(entry.updated) })}</span>
           </span>
         </button>
         <div className="entry-quick">
@@ -194,8 +196,8 @@ export function EntryCard({ entry, expanded, onToggle, onAction, onToggleFavorit
               className="icon-button"
               onClick={() => void copyPassword()}
               aria-disabled={pending === "current" || undefined}
-              aria-label={`Copy password for ${entry.site}`}
-              title="Copy password"
+              aria-label={t("vault.entry.copyPasswordFor", { site: entry.site })}
+              title={t("vault.entry.copyPassword")}
             >
               {pending === "current" ? <span className="spinner" aria-hidden="true" /> : <KeyIcon />}
             </button>
@@ -207,8 +209,8 @@ export function EntryCard({ entry, expanded, onToggle, onAction, onToggleFavorit
               onClick={onToggleFavorite}
               aria-pressed={details.favorite}
               disabled={readOnly || details.readOnly}
-              aria-label={`Favourite: ${entry.site}`}
-              title={details.readOnly ? ENTRY_READ_ONLY_HINT : writeTitle(info, details.favorite ? "Remove from favourites" : "Add to favourites")}
+              aria-label={t("vault.entry.favoriteFor", { site: entry.site })}
+              title={details.readOnly ? entryReadOnlyHint() : writeTitle(info, details.favorite ? t("vault.entry.removeFavorite") : t("vault.entry.addFavorite"))}
             >
               <StarIcon />
             </button>
@@ -217,9 +219,9 @@ export function EntryCard({ entry, expanded, onToggle, onAction, onToggleFavorit
             <button
               type="button"
               className="icon-button hide-narrow"
-              onClick={() => void copyPlain(entry.username, "Username")}
-              aria-label={`Copy username for ${entry.site}`}
-              title="Copy username"
+              onClick={() => void copyPlain(entry.username, t("vault.entry.username"))}
+              aria-label={t("vault.entry.copyUsernameFor", { site: entry.site })}
+              title={t("vault.entry.copyUsername")}
             >
               <UserIcon />
             </button>
@@ -230,8 +232,8 @@ export function EntryCard({ entry, expanded, onToggle, onAction, onToggleFavorit
               href={url}
               target="_blank"
               rel="noopener noreferrer"
-              aria-label={`Open ${entry.site} in a new tab`}
-              title="Open website"
+              aria-label={t("vault.entry.openSiteNewTab", { site: entry.site })}
+              title={t("vault.entry.openWebsite")}
             >
               <ExternalIcon />
             </a>
@@ -242,7 +244,7 @@ export function EntryCard({ entry, expanded, onToggle, onAction, onToggleFavorit
             onClick={onToggle}
             aria-expanded={expanded}
             aria-controls={detailsId}
-            aria-label={expanded ? `Hide details for ${entry.site}` : `Show details for ${entry.site}`}
+            aria-label={expanded ? t("vault.entry.hideDetails", { site: entry.site }) : t("vault.entry.showDetails", { site: entry.site })}
           >
             <ChevronIcon />
           </button>
@@ -255,13 +257,13 @@ export function EntryCard({ entry, expanded, onToggle, onAction, onToggleFavorit
             <dl className="details">
               {details.hasPassword ? (
                 <div className="detail">
-                  <dt>Password</dt>
+                  <dt>{t("vault.entry.password")}</dt>
                   <dd>
                     <PasswordValue value={shown("current")} length={maskLength} />
                     <div className="detail-actions">
                       <RevealButton shown={shown("current") !== null} busy={pending === "current"} onClick={() => void togglePassword()} />
                       <button type="button" className="button button-sm" onClick={() => void copyPassword()} aria-disabled={pending === "current" || undefined}>
-                        <CopyIcon /> Copy
+                        <CopyIcon /> {t("common.copy")}
                       </button>
                     </div>
                   </dd>
@@ -269,12 +271,12 @@ export function EntryCard({ entry, expanded, onToggle, onAction, onToggleFavorit
               ) : null}
               {entry.username ? (
                 <div className="detail">
-                  <dt>Username</dt>
+                  <dt>{t("vault.entry.username")}</dt>
                   <dd>
                     <span className="detail-value">{entry.username}</span>
                     <div className="detail-actions">
-                      <button type="button" className="button button-sm" onClick={() => void copyPlain(entry.username, "Username")}>
-                        <CopyIcon /> Copy
+                      <button type="button" className="button button-sm" onClick={() => void copyPlain(entry.username, t("vault.entry.username"))}>
+                        <CopyIcon /> {t("common.copy")}
                       </button>
                     </div>
                   </dd>
@@ -282,20 +284,20 @@ export function EntryCard({ entry, expanded, onToggle, onAction, onToggleFavorit
               ) : null}
               {details.urls.length === 1 ? (
                 <div className="detail">
-                  <dt>{isLogin ? "URL" : "Website"}</dt>
+                  <dt>{isLogin ? t("vault.entry.url") : t("vault.entry.website")}</dt>
                   <dd>
                     <WebsiteLink url={details.urls[0]!} className="detail-value" />
                   </dd>
                 </div>
               ) : details.urls.length > 1 ? (
                 <div className="detail">
-                  <dt>Websites</dt>
+                  <dt>{t("vault.entry.websites")}</dt>
                   <dd>
                     <ul className="url-list">
                       {details.urls.map((u, i) => (
                         <li key={i}>
                           <WebsiteLink url={u} />
-                          {i === 0 ? <span className="url-main">main</span> : null}
+                          {i === 0 ? <span className="url-main">{t("vault.entry.mainUrl")}</span> : null}
                         </li>
                       ))}
                     </ul>
@@ -317,7 +319,7 @@ export function EntryCard({ entry, expanded, onToggle, onAction, onToggleFavorit
               ))}
               {details.expires !== null ? (
                 <div className="detail">
-                  <dt>Expires</dt>
+                  <dt>{t("vault.entry.expires")}</dt>
                   <dd>
                     <span className="detail-value">
                       {formatDateValue(details.expires)}
@@ -328,13 +330,13 @@ export function EntryCard({ entry, expanded, onToggle, onAction, onToggleFavorit
               ) : null}
               {details.tags.length > 0 ? (
                 <div className="detail">
-                  <dt>Tags</dt>
+                  <dt>{t("vault.entry.tags")}</dt>
                   <dd>
                     <ul className="tag-list">
                       {details.tags.map((tag) => (
                         <li key={tag}>
                           {onFilterTag ? (
-                            <button type="button" className="tag" onClick={() => onFilterTag(tag)} aria-label={`Show entries tagged ${tag}`}>
+                            <button type="button" className="tag" onClick={() => onFilterTag(tag)} aria-label={t("vault.entry.showTagged", { tag })}>
                               <TagIcon className="icon-inline" /> {tag}
                             </button>
                           ) : (
@@ -348,7 +350,7 @@ export function EntryCard({ entry, expanded, onToggle, onAction, onToggleFavorit
               ) : null}
               {entry.notes ? (
                 <div className="detail">
-                  <dt>Notes</dt>
+                  <dt>{t("vault.entry.notes")}</dt>
                   <dd>
                     <span className="detail-value notes">{entry.notes}</span>
                   </dd>
@@ -356,7 +358,7 @@ export function EntryCard({ entry, expanded, onToggle, onAction, onToggleFavorit
               ) : null}
               {details.hasPassword ? (
                 <div className="detail">
-                  <dt>Type</dt>
+                  <dt>{t("vault.entry.type")}</dt>
                   <dd>
                     <span className="detail-value kind-explanation">{KIND_INFO[entry.kind].explanation}</span>
                   </dd>
@@ -364,12 +366,12 @@ export function EntryCard({ entry, expanded, onToggle, onAction, onToggleFavorit
               ) : null}
               {entry.token !== null ? (
                 <div className="detail">
-                  <dt>Token</dt>
+                  <dt>{t("vault.entry.token")}</dt>
                   <dd>
                     <code className="detail-value token">{entry.token}</code>
                     <div className="detail-actions">
-                      <button type="button" className="button button-sm" onClick={() => void copyPlain(entry.token ?? "", "Token")}>
-                        <CopyIcon /> Copy
+                      <button type="button" className="button button-sm" onClick={() => void copyPlain(entry.token ?? "", t("vault.entry.token"))}>
+                        <CopyIcon /> {t("common.copy")}
                       </button>
                     </div>
                   </dd>
@@ -378,8 +380,8 @@ export function EntryCard({ entry, expanded, onToggle, onAction, onToggleFavorit
               {entry.historyCount > 0 ? (
                 <div className="detail">
                   <dt>
-                    <HistoryIcon className="icon-inline" /> Previous passwords
-                    <span className="sr-only"> (1 = most recent)</span>
+                    <HistoryIcon className="icon-inline" /> {t("vault.entry.previousPasswords")}
+                    <span className="sr-only">{t("vault.entry.previousOrder")}</span>
                   </dt>
                   <dd>
                     <ol className="history">
@@ -388,14 +390,14 @@ export function EntryCard({ entry, expanded, onToggle, onAction, onToggleFavorit
                         return (
                           <li key={key}>
                             <span className="history-label">
-                              Previous password {i + 1}
-                              {i === 0 ? <span className="muted"> (most recent)</span> : null}
+                              {t("vault.entry.previousPassword", { number: i + 1 })}
+                              {i === 0 ? <span className="muted">{t("vault.entry.mostRecent")}</span> : null}
                             </span>
                             <PasswordValue value={shown(key)} length={12} />
                             <div className="detail-actions">
                               <RevealButton shown={shown(key) !== null} busy={pending === key} onClick={() => void togglePassword(i)} />
                               <button type="button" className="button button-sm" onClick={() => void copyPassword(i)} aria-disabled={pending === key || undefined}>
-                                <CopyIcon /> Copy
+                                <CopyIcon /> {t("common.copy")}
                               </button>
                             </div>
                           </li>
@@ -408,25 +410,25 @@ export function EntryCard({ entry, expanded, onToggle, onAction, onToggleFavorit
             </dl>
             {details.readOnly ? (
               <p id={entryReadOnlyId} className="muted small entry-read-only">
-                {ENTRY_READ_ONLY_HINT}
+                {entryReadOnlyHint()}
               </p>
             ) : null}
-            {entry.details !== null ? <Attachments entryId={entry.id} title={entry.site} writable={!details.readOnly} blockedReason={details.readOnly ? ENTRY_READ_ONLY_HINT : undefined} /> : null}
+            {entry.details !== null ? <Attachments entryId={entry.id} title={entry.site} writable={!details.readOnly} blockedReason={details.readOnly ? entryReadOnlyHint() : undefined} /> : null}
             <div className="entry-footer">
-              <span className="muted small">Created {formatDate(entry.created)}</span>
+              <span className="muted small">{t("vault.entry.created", { date: formatDate(entry.created) })}</span>
               <div className="entry-footer-actions">
                 {ro.reason}
                 <button type="button" className="button button-sm" onClick={() => onAction("edit", entry)} {...changeProps}>
-                  <EditIcon /> Edit
+                  <EditIcon /> {t("common.edit")}
                 </button>
                 {entry.details !== null ? (
                   <button type="button" className="button button-sm" onClick={() => onAction("fields", entry)} {...changeProps}>
-                    <ListIcon /> Fields
+                    <ListIcon /> {t("vault.entry.fields")}
                   </button>
                 ) : null}
                 {stored && details.hasPassword ? (
                   <button type="button" className="button button-sm" onClick={() => onAction("changePassword", entry)} {...changeProps}>
-                    <KeyIcon /> Change password
+                    <KeyIcon /> {t("vault.entry.changePassword")}
                   </button>
                 ) : null}
                 {details.hasPassword ? (
@@ -435,13 +437,13 @@ export function EntryCard({ entry, expanded, onToggle, onAction, onToggleFavorit
                     className="button button-sm"
                     onClick={() => onAction("rotate", entry)}
                     {...changeProps}
-                    {...(details.readOnly ? {} : { title: writeTitle(info, stored ? "Replace the saved password with a generated one" : undefined) })}
+                    {...(details.readOnly ? {} : { title: writeTitle(info, stored ? t("vault.entry.rotateStoredTitle") : undefined) })}
                   >
-                    <RotateIcon /> New password
+                    <RotateIcon /> {t("vault.entry.newPassword")}
                   </button>
                 ) : null}
                 <button type="button" className="button button-sm button-danger-ghost" onClick={() => onAction("delete", entry)} {...changeProps}>
-                  <TrashIcon /> Delete
+                  <TrashIcon /> {t("common.delete")}
                 </button>
               </div>
             </div>
@@ -487,6 +489,7 @@ function FieldDetail({
   onCopySecret: () => void;
   onCopyText: (value: string) => void;
 }) {
+  const { t } = useI18n();
   const confirm = useReprompt();
   const label = fieldLabel(field);
   if (!field.known) {
@@ -494,7 +497,7 @@ function FieldDetail({
       <div className="detail">
         <dt>{label}</dt>
         <dd>
-          <span className="detail-value muted">A field of a newer Hatchlock version; it cannot be shown here.</span>
+          <span className="detail-value muted">{t("vault.entry.newerField")}</span>
         </dd>
       </div>
     );
@@ -505,23 +508,23 @@ function FieldDetail({
         <dt>{label}</dt>
         <dd>
           {shown === null ? (
-            <span className="detail-value masked" aria-label={field.hint ? `${label}, hidden, ending in ${field.hint}` : `${label}, hidden`}>
+            <span className="detail-value masked" aria-label={field.hint ? t("vault.entry.hiddenEnding", { label, hint: field.hint }) : t("vault.entry.hidden", { label })}>
               {field.hint ? `•••• ${field.hint}` : "••••••••"}
             </span>
           ) : (
             <span className="detail-value revealed">
               {field.role === NOTE_BODY ? <span className="notes secret-note">{shown}</span> : <code className="password">{shown}</code>}
               <span className={`reveal-timer${field.role === NOTE_BODY ? " reveal-timer-long" : ""}`} aria-hidden="true" />
-              <span className="sr-only">{field.role === NOTE_BODY ? "Hides again in a minute." : "Hides again in 10 seconds."}</span>
+              <span className="sr-only">{field.role === NOTE_BODY ? t("vault.entry.hidesMinute") : t("vault.entry.hidesSeconds")}</span>
             </span>
           )}
           <div className="detail-actions">
-            <button type="button" className="button button-sm" onClick={onToggle} aria-disabled={busy || undefined} aria-pressed={shown !== null} aria-label={`${shown === null ? "Show" : "Hide"} ${label} of ${title}`}>
+            <button type="button" className="button button-sm" onClick={onToggle} aria-disabled={busy || undefined} aria-pressed={shown !== null} aria-label={shown === null ? t("vault.entry.showField", { label, title }) : t("vault.entry.hideField", { label, title })}>
               {busy ? <span className="spinner" aria-hidden="true" /> : shown === null ? <EyeIcon /> : <EyeOffIcon />}
-              {shown === null ? "Show" : "Hide"}
+              {shown === null ? t("common.show") : t("common.hide")}
             </button>
-            <button type="button" className="button button-sm" onClick={onCopySecret} aria-disabled={busy || undefined} aria-label={`Copy ${label} of ${title}`}>
-              <CopyIcon /> Copy
+            <button type="button" className="button button-sm" onClick={onCopySecret} aria-disabled={busy || undefined} aria-label={t("vault.entry.copyField", { label, title })}>
+              <CopyIcon /> {t("common.copy")}
             </button>
           </div>
         </dd>
@@ -546,8 +549,8 @@ function FieldDetail({
         <span className="detail-value notes">{field.kind === "date" ? formatDateValue(value) : value}</span>
         {value !== "" ? (
           <div className="detail-actions">
-            <button type="button" className="button button-sm" onClick={() => onCopyText(value)} aria-label={`Copy ${label} of ${title}`}>
-              <CopyIcon /> Copy
+            <button type="button" className="button button-sm" onClick={() => onCopyText(value)} aria-label={t("vault.entry.copyField", { label, title })}>
+              <CopyIcon /> {t("common.copy")}
             </button>
           </div>
         ) : null}
@@ -562,9 +565,10 @@ function initial(site: string): string {
 }
 
 function PasswordValue({ value, length }: { value: string | null; length: number }) {
+  const { t } = useI18n();
   if (value === null) {
     return (
-      <span className="detail-value masked" aria-label="Hidden password">
+      <span className="detail-value masked" aria-label={t("vault.entry.hiddenPassword")}>
         {"•".repeat(Math.min(length, 16))}
       </span>
     );
@@ -573,16 +577,17 @@ function PasswordValue({ value, length }: { value: string | null; length: number
     <span className="detail-value revealed">
       <code className="password">{value}</code>
       <span className="reveal-timer" aria-hidden="true" />
-      <span className="sr-only">Hides again in 10 seconds.</span>
+      <span className="sr-only">{t("vault.entry.hidesSeconds")}</span>
     </span>
   );
 }
 
 function RevealButton({ shown, busy, onClick }: { shown: boolean; busy: boolean; onClick: () => void }) {
+  const { t } = useI18n();
   return (
     <button type="button" className="button button-sm" onClick={onClick} aria-disabled={busy || undefined} aria-pressed={shown}>
       {busy ? <span className="spinner" aria-hidden="true" /> : shown ? <EyeOffIcon /> : <EyeIcon />}
-      {shown ? "Hide" : "Show"}
+      {shown ? t("common.hide") : t("common.show")}
     </button>
   );
 }

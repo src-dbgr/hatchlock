@@ -1,13 +1,8 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { api, ApiError } from "../api/client";
 import { useApp } from "../context";
+import { useI18n } from "../i18n";
 import { AlertIcon, TrashIcon } from "./Icons";
-
-export const OLD_COPIES_TEXT =
-  "Each copy opens with the master passphrase (and key file) the vault had when it was made, and gives everything in the vault.";
-
-export const LEAKED_MASTER_TEXT =
-  "If you changed it because it may have leaked, moving the copies away is not enough: other copies (sync history, other backups) may exist; only a new vault with new passwords closes that.";
 
 /**
  * The copies of the open vault that still open with an earlier master passphrase and key file
@@ -18,6 +13,7 @@ export const LEAKED_MASTER_TEXT =
  */
 export function OldCopies({ initial, afterChange = false }: { initial?: readonly string[]; afterChange?: boolean }) {
   const { notify, handleError } = useApp();
+  const { t } = useI18n();
   const [files, setFiles] = useState<readonly string[] | null>(initial ?? null);
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set(initial ?? []));
   const [busy, setBusy] = useState(false);
@@ -59,7 +55,7 @@ export function OldCopies({ initial, afterChange = false }: { initial?: readonly
     setBusy(true);
     try {
       const moved = await api.trashOldCopies(chosen);
-      notify(`Moved ${moved.length} ${moved.length === 1 ? "copy" : "copies"} to the trash folder.`, "success");
+      notify(t("vault.oldCopies.moved", { count: moved.length }), "success");
       show(await api.oldCopies());
     } catch (err) {
       if (err instanceof ApiError && err.kind === "invalid") {
@@ -73,14 +69,14 @@ export function OldCopies({ initial, afterChange = false }: { initial?: readonly
 
   return (
     <section className="security-section old-copies" aria-labelledby={titleId}>
-      <h3 id={titleId}>Copies that open with an earlier master passphrase</h3>
-      <p className="small muted">{OLD_COPIES_TEXT}</p>
+      <h3 id={titleId}>{t("vault.oldCopies.title")}</h3>
+      <p className="small muted">{t("vault.oldCopies.text")}</p>
       {afterChange ? (
         <p className="warning small">
-          <AlertIcon /> {LEAKED_MASTER_TEXT}
+          <AlertIcon /> {t("vault.oldCopies.leaked")}
         </p>
       ) : null}
-      <ul className="old-copies-list" aria-label="Copies">
+      <ul className="old-copies-list" aria-label={t("vault.oldCopies.list")}>
         {files.map((file) => (
           <li key={file}>
             <label className="check">
@@ -92,7 +88,7 @@ export function OldCopies({ initial, afterChange = false }: { initial?: readonly
       </ul>
       <div className="dialog-actions">
         <button type="button" className="button button-danger-ghost" onClick={() => void trash()} disabled={busy || selected.size === 0}>
-          {busy ? <span className="spinner" aria-hidden="true" /> : <TrashIcon />} Move to trash
+          {busy ? <span className="spinner" aria-hidden="true" /> : <TrashIcon />} {t("vault.oldCopies.moveToTrash")}
         </button>
       </div>
     </section>

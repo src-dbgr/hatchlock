@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError, needsReprompt } from "../api/client";
 import type { OneTimeCode as Code } from "../api/types";
 import { useApp } from "../context";
+import { useI18n } from "../i18n";
 import { CopyIcon, EyeIcon } from "./Icons";
 
 /** Extra wait after a period ends, so that the next request falls into the new period. */
@@ -25,6 +26,7 @@ const tabHidden = (): boolean => document.visibilityState === "hidden";
  * the re-prompt of an entry that asks for the master passphrase first.
  */
 export function OneTimeCode({ entryId, fieldId, label, title, confirm = direct }: { entryId: string; fieldId: string; label: string; title: string; confirm?: Ask }) {
+  const { t } = useI18n();
   const { clipboard, notify, handleError } = useApp();
   const [code, setCode] = useState<Code | null>(null);
   const [left, setLeft] = useState(0);
@@ -104,9 +106,9 @@ export function OneTimeCode({ entryId, fieldId, label, title, confirm = direct }
     if (code === null) return;
     try {
       await clipboard.copySecret(code.code);
-      notify(`${label} copied. The clipboard clears in 20 s.`, "success");
+      notify(t("fields.totp.copied", { label }), "success");
     } catch {
-      notify("Could not copy to the clipboard.", "error");
+      notify(t("fields.totp.copyFailed"), "error");
     }
   };
 
@@ -116,8 +118,8 @@ export function OneTimeCode({ entryId, fieldId, label, title, confirm = direct }
       <>
         <span className="detail-value masked">••• •••</span>
         <div className="detail-actions">
-          <button type="button" className="button button-sm" onClick={() => void load(confirm)} aria-label={`Show ${label} of ${title}`}>
-            <EyeIcon /> Show
+          <button type="button" className="button button-sm" onClick={() => void load(confirm)} aria-label={t("fields.totp.show", { label, title })}>
+            <EyeIcon /> {t("common.show")}
           </button>
         </div>
       </>
@@ -130,15 +132,15 @@ export function OneTimeCode({ entryId, fieldId, label, title, confirm = direct }
           {code === null ? "••• •••" : groupCode(code.code)}
         </code>
         {code !== null ? (
-          <span className="totp-left" title="Seconds until the next code">
-            <span className="sr-only">, the next code in </span>
-            {left} s
+          <span className="totp-left" title={t("fields.totp.secondsTitle")}>
+            <span className="sr-only">{t("fields.totp.nextIn")}</span>
+            {t("fields.totp.seconds", { seconds: left })}
           </span>
         ) : null}
       </span>
       <div className="detail-actions">
-        <button type="button" className="button button-sm" onClick={() => void copy()} disabled={code === null} aria-label={`Copy ${label} of ${title}`}>
-          <CopyIcon /> Copy
+        <button type="button" className="button button-sm" onClick={() => void copy()} disabled={code === null} aria-label={t("fields.totp.copy", { label, title })}>
+          <CopyIcon /> {t("common.copy")}
         </button>
       </div>
     </>

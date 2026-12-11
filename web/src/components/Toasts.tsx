@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ToastAction, ToastTone } from "../context";
+import { useI18n } from "../i18n";
 import { AlertIcon, CloseIcon, ShieldIcon } from "./Icons";
 
 interface Toast {
@@ -84,6 +85,7 @@ export function ToastRegion({ toasts, dismiss, pause = () => undefined, resume =
 }
 
 function ToastView({ toast, dismiss, pause, resume }: { toast: Toast; dismiss: (id: number) => void; pause: (id: number) => void; resume: (id: number) => void }) {
+  const { t } = useI18n();
   const hovered = useRef(false);
   const focused = useRef(false);
   const update = () => {
@@ -125,7 +127,7 @@ function ToastView({ toast, dismiss, pause, resume }: { toast: Toast; dismiss: (
           {toast.action.label}
         </button>
       ) : null}
-      <button type="button" className="icon-button icon-button-sm" onClick={() => dismiss(toast.id)} aria-label="Dismiss">
+      <button type="button" className="icon-button icon-button-sm" onClick={() => dismiss(toast.id)} aria-label={t("app.toast.dismiss")}>
         <CloseIcon />
       </button>
     </div>

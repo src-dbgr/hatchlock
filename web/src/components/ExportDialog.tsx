@@ -1,6 +1,7 @@
 import { useId, useRef, useState, type FormEvent } from "react";
 import { api, ApiError, UNLOCK_FAILURE_MESSAGES, unlockFailure } from "../api/client";
 import { useApp } from "../context";
+import { useI18n } from "../i18n";
 import { downloadBytes } from "../lib/download";
 import {
   confirmsVaultName,
@@ -31,6 +32,7 @@ type ErrorField = "master" | "keyFile" | "passphrase" | "name" | null;
  */
 export function ExportDialog({ onClose }: { onClose: () => void }) {
   const { info, notify, handleError } = useApp();
+  const { t, rich } = useI18n();
   const vault = info.vault.name;
   const [format, setFormat] = useState<ExportFormat>("encrypted");
   const [content, setContent] = useState<ExportContent>("json");
@@ -77,7 +79,7 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
     const typedMaster = master.current?.value ?? "";
     let exportPassphrase = "";
     if (format === "plain" && !confirmsVaultName(typedName, vault)) {
-      return fail("name", `Type the vault name (${vault}) to confirm the export in plain text.`);
+      return fail("name", t("io.export.nameRequired", { vault }));
     }
     submitting.current = true;
     setBusy(true);
@@ -87,11 +89,11 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
       fail(field, message);
     };
     if (format === "encrypted") {
-      const checked = await passphrase.check(MIN_EXPORT_PASSPHRASE, "export passphrase");
+      const checked = await passphrase.check(MIN_EXPORT_PASSPHRASE, "export");
       if (!checked.ok) return stop("passphrase", checked.problem.message);
       exportPassphrase = checked.passphrase;
     }
-    if (typedMaster === "") return stop("master", "Enter your master passphrase.");
+    if (typedMaster === "") return stop("master", t("io.export.masterRequired"));
     setError(null);
     let bytes: Uint8Array<ArrayBuffer> | null = null;
     let keyBytes: Uint8Array | null = null;
@@ -109,10 +111,10 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
       notify(exportedMessage(file.entries, name), "success");
       for (const warning of file.warnings) notify(warning, "info");
       if (file.skipped.length > 0) {
-        notify(`Left out of the export because they are damaged and could not be opened: ${file.skipped.join(", ")}.`, "error");
+        notify(t("io.export.skipped", { names: file.skipped.join(", ") }), "error");
       }
       if (format === "plain") {
-        notify(`The ${content.toUpperCase()} file contains all your passwords in plain text. Import it where you need it, then delete it.`, "info");
+        notify(t("io.export.plainReminder", { format: content.toUpperCase() }), "info");
       }
       onClose();
     } catch (err) {
@@ -121,7 +123,7 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
       const failure = unlockFailure(err);
       if (failure === "wrongMaster") {
         if (master.current) master.current.value = "";
-        fail("master", "The master passphrase is wrong.");
+        fail("master", t("io.export.masterWrong"));
       } else if (failure !== null) {
         keyFile.force();
         fail("keyFile", UNLOCK_FAILURE_MESSAGES[failure]);
@@ -145,53 +147,52 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
 
   return (
     <Dialog
-      title="Export entries"
-      description="Every entry with its current password. Attachments are not exported: they are kept in vault backups only."
+      title={t("io.export.title")}
+      description={t("io.export.description")}
       onClose={onClose}
       busy={busy}
       dirty={dirty}
     >
       <form onSubmit={(e) => void submit(e)} noValidate className="form" aria-busy={busy}>
         <fieldset className="choice" disabled={busy}>
-          <legend>Content</legend>
+          <legend>{t("io.export.content")}</legend>
           <label className="choice-option">
             <input type="radio" name={contentName} checked={content === "json"} onChange={() => setContent("json")} data-autofocus />
             <span>
-              <strong>Complete (JSON, recommended)</strong>
+              <strong>{t("io.export.json")}</strong>
               <span className="choice-hint">
-                Every entry of every kind with its fields, tags, favourites and previous passwords, in Bitwarden’s JSON
-                format: import it here again without losing anything, or into Bitwarden.
+                {t("io.export.jsonHint")}
               </span>
             </span>
           </label>
           <label className="choice-option">
             <input type="radio" name={contentName} checked={content === "csv"} onChange={() => setContent("csv")} />
             <span>
-              <strong>Logins and notes (CSV)</strong>
+              <strong>{t("io.export.csv")}</strong>
               <span className="choice-hint">
-                For 1Password, Proton Pass, browsers and other managers that read Bitwarden’s CSV. Cards and identities
-                become logins, previous passwords and tags are left out.
+                {t("io.export.csvHint")}
               </span>
             </span>
           </label>
         </fieldset>
         <fieldset className="choice" disabled={busy}>
-          <legend>Format</legend>
+          <legend>{t("io.export.format")}</legend>
           <label className="choice-option">
             <input type="radio" name={formatName} checked={format === "encrypted"} onChange={() => choose("encrypted")}/>
             <span>
-              <strong>Encrypted (.age, recommended)</strong>
+              <strong>{t("io.export.encrypted")}</strong>
               <span className="choice-hint">
-                Protected by a passphrase you choose, in the open age format. Import it here again, or open it with the age
-                tool: <span className="mono">age -d file.{content}.age &gt; file.{content}</span>
+                {rich("io.export.encryptedHint", {
+                  command: <span className="mono">age -d file.{content}.age &gt; file.{content}</span>,
+                })}
               </span>
             </span>
           </label>
           <label className="choice-option">
             <input type="radio" name={formatName} checked={format === "plain"} onChange={() => choose("plain")} />
             <span>
-              <strong>Unencrypted</strong>
-              <span className="choice-hint">To move to another password manager, which reads the file directly.</span>
+              <strong>{t("io.export.plain")}</strong>
+              <span className="choice-hint">{t("io.export.plainHint")}</span>
             </span>
           </label>
         </fieldset>
@@ -203,16 +204,16 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
               min={MIN_EXPORT_PASSPHRASE}
               onInput={update}
               disabled={busy}
-              firstLabel="Export passphrase"
-              secondLabel="Repeat export passphrase"
+              firstLabel={t("io.exportPassphrase")}
+              secondLabel={t("io.export.repeatPassphrase")}
               errorId={error?.field === "passphrase" ? errorId : undefined}
-              fileNoun="export file"
-              note="Anyone with the file and this passphrase sees all your passwords. Use a different passphrase than your master passphrase: you may need to tell it to someone or keep it with the file."
+              fileNoun="export"
+              note={t("io.export.passphraseNote")}
             />
             <div className="passphrase-fields-end" role="status" aria-live="polite">
               {sameAsMaster ? (
                 <p className="warning small">
-                  <AlertIcon /> This is the master passphrase you typed below. A different one is recommended.
+                  <AlertIcon /> {t("io.export.sameAsMaster")}
                 </p>
               ) : null}
             </div>
@@ -222,13 +223,11 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
             <p className="warning">
               <AlertIcon />
               <span>
-                The file contains <strong>all passwords in plain text</strong>. Anyone who gets it – a sync folder, a
-                backup, another user of this computer – can read them. Import it where you need it, then delete it and
-                empty the trash.
+                {rich("io.export.plainWarning", { strong: <strong>{t("io.export.plainWarningStrong")}</strong> })}
               </span>
             </p>
             <div className="field">
-              <label htmlFor={nameId}>Type the vault name ({vault}) to confirm</label>
+              <label htmlFor={nameId}>{t("io.export.nameLabel", { vault })}</label>
               <input
                 id={nameId}
                 className="input"
@@ -248,8 +247,8 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
           </>
         )}
 
-        <PassphraseInput label="Master passphrase" inputRef={master} disabled={busy} invalid={error?.field === "master"} onInput={update} />
-        <p className="field-hint">Confirms that it is you: an unlocked vault alone is not enough to export all passwords.</p>
+        <PassphraseInput label={t("io.export.master")} inputRef={master} disabled={busy} invalid={error?.field === "master"} onInput={update} />
+        <p className="field-hint">{t("io.export.masterHint")}</p>
         {keyFile.needed ? (
           <KeyFilePicker
             inputRef={keyFile.inputRef}
@@ -269,13 +268,13 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
         {busy ? (
           <p className="muted small" role="status">
             {format === "encrypted"
-              ? "Checking the master passphrase and encrypting (Argon2id, then scrypt) – this takes a few seconds."
-              : "Checking the master passphrase (Argon2id) – this takes a few seconds."}
+              ? t("io.export.busyEncrypted")
+              : t("io.export.busyPlain")}
           </p>
         ) : null}
         <div className="dialog-actions">
           <button type="button" className="button" onClick={onClose} disabled={busy}>
-            Cancel
+            {t("common.cancel")}
           </button>
           <button
             type="submit"
@@ -283,7 +282,7 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
             disabled={busy || passphrase.suggesting}
           >
             {busy ? <span className="spinner" aria-hidden="true" /> : null}
-            {busy ? "Exporting…" : format === "encrypted" ? "Export encrypted file" : `Export ${content.toUpperCase()} in plain text`}
+            {busy ? t("io.export.exporting") : format === "encrypted" ? t("io.export.exportEncrypted") : t("io.export.exportPlain", { format: content.toUpperCase() })}
           </button>
         </div>
       </form>

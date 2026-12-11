@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { api, ApiError, needsReprompt, UNLOCK_FAILURE_MESSAGES, unlockFailure } from "../api/client";
 import { useApp } from "../context";
+import { useI18n } from "../i18n";
 import { RepromptCancelled, type Confirm } from "../lib/reprompt";
 import { Dialog } from "./Dialog";
 import { FormError } from "./EntryDialogs";
@@ -89,6 +90,7 @@ export function RepromptProvider({ children }: { children: ReactNode }) {
  */
 function ReEntryDialog({ onDone, onCancel }: { onDone: () => void; onCancel: () => void }) {
   const { handleError } = useApp();
+  const { t } = useI18n();
   const masterRef = useRef<HTMLInputElement>(null);
   const keyFile = useReEntryKeyFile();
   const [busy, setBusy] = useState(false);
@@ -104,7 +106,7 @@ function ReEntryDialog({ onDone, onCancel }: { onDone: () => void; onCancel: () 
     e.preventDefault();
     const input = masterRef.current;
     if (!input) return;
-    if (input.value === "") return fail("master", "Enter your master passphrase.");
+    if (input.value === "") return fail("master", t("entries.master.missing"));
     setBusy(true);
     setError(null);
     let bytes: Uint8Array | null = null;
@@ -123,7 +125,7 @@ function ReEntryDialog({ onDone, onCancel }: { onDone: () => void; onCancel: () 
     } catch (err) {
       setBusy(false);
       const failure = unlockFailure(err);
-      if (failure === "wrongMaster") fail("master", "The master passphrase is wrong.");
+      if (failure === "wrongMaster") fail("master", t("entries.reprompt.wrongMaster"));
       else if (failure !== null) {
         keyFile.force();
         fail("keyFile", UNLOCK_FAILURE_MESSAGES[failure]);
@@ -139,27 +141,27 @@ function ReEntryDialog({ onDone, onCancel }: { onDone: () => void; onCancel: () 
 
   return (
     <Dialog
-      title="Master passphrase needed"
+      title={t("entries.master.title")}
       onClose={onCancel}
       busy={busy}
-      description="This entry asks for your master passphrase before its passwords, hidden values and one-time codes are shown or copied. Once confirmed, such entries stay open for two minutes or until the vault locks."
+      description={t("entries.reprompt.description")}
     >
       <form onSubmit={(e) => void onSubmit(e)} noValidate className="form" aria-busy={busy}>
-        <PassphraseInput label="Master passphrase" inputRef={masterRef} disabled={busy} autoFocus invalid={error?.field === "master"} onInput={() => setError(null)} />
+        <PassphraseInput label={t("entries.master.label")} inputRef={masterRef} disabled={busy} autoFocus invalid={error?.field === "master"} onInput={() => setError(null)} />
         {keyFile.needed ? <KeyFilePicker inputRef={keyFile.inputRef} disabled={busy} invalid={error?.field === "keyFile"} /> : null}
         <FormError message={error?.message ?? null} />
         {busy ? (
           <p className="muted small" role="status">
-            Checking the master passphrase (Argon2id) – this takes a moment.
+            {t("entries.reprompt.checkingHint")}
           </p>
         ) : null}
         <div className="dialog-actions">
           <button type="button" className="button" onClick={onCancel} disabled={busy}>
-            Cancel
+            {t("common.cancel")}
           </button>
           <button type="submit" className="button button-primary" disabled={busy}>
             {busy ? <span className="spinner" aria-hidden="true" /> : null}
-            {busy ? "Checking…" : "Confirm"}
+            {busy ? t("entries.reprompt.checking") : t("entries.reprompt.confirm")}
           </button>
         </div>
       </form>

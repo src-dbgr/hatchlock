@@ -1,5 +1,6 @@
 import { createRef, useEffect, useId, useRef, useState, type RefObject } from "react";
 import type { FieldKind, NewField } from "../api/types";
+import { t, useI18n } from "../i18n";
 import { FIELD_KINDS, isSecretKind, LIMITS, parseDateInput } from "../lib/entryModel";
 import { TextField } from "./Field";
 import { SameVaultNotice, QrImageInput } from "./FieldsDialog";
@@ -55,16 +56,14 @@ export function useNewFields(max: number = LIMITS.fields) {
   /** The first problem of a row, naming it; the secret input of a missing value gets the focus. */
   const problem = (): string | null => {
     for (const [i, row] of rows.entries()) {
-      const name = row.label.trim() || `Field ${i + 1}`;
+      const name = row.label.trim() || t("fields.newFields.field", { n: String(i + 1) });
       if (row.kind === "date") {
-        if (row.value.trim() === "") return `${name}: enter a date, or remove the field.`;
-        if (parseDateInput(row.value) === null) return `${name}: enter a date as YYYY-MM-DD, YYYY-MM or MM/YY.`;
+        if (row.value.trim() === "") return t("fields.newFields.dateMissing", { name });
+        if (parseDateInput(row.value) === null) return t("fields.date.problem", { label: name });
       }
       if (isSecretKind(row.kind) && secretOf(row) === "") {
         row.secretRef.current?.focus();
-        return row.kind === "totp"
-          ? `${name}: paste the key or the otpauth:// address of the one-time code, or remove the field.`
-          : `${name}: enter the hidden value, or remove the field.`;
+        return row.kind === "totp" ? t("fields.newFields.keyMissing", { name }) : t("fields.newFields.hiddenMissing", { name });
       }
     }
     return null;
@@ -91,7 +90,7 @@ export function useNewFields(max: number = LIMITS.fields) {
     rows
       .filter((row) => !blank(row))
       .map((row, i): CopyField => {
-        const label = row.label.trim() || `Field ${i + 1}`;
+        const label = row.label.trim() || t("fields.newFields.field", { n: String(i + 1) });
         return isSecretKind(row.kind) ? { label, value: () => secretOf(row), secret: true } : { label, value: () => row.value };
       })
       .filter((c) => c.value() !== "");
@@ -107,6 +106,7 @@ export type NewFields = ReturnType<typeof useNewFields>;
  * group of its own (kind, label, value) with a remove button; a hidden value is masked with a show toggle.
  */
 export function NewFieldsInput({ fields, disabled, firstTotp, onError }: { fields: NewFields; disabled: boolean; firstTotp: boolean; onError: (message: string | null) => void }) {
+  const { t } = useI18n();
   const legendId = useId();
   const hintId = useId();
   const listRef = useRef<HTMLOListElement>(null);
@@ -123,11 +123,11 @@ export function NewFieldsInput({ fields, disabled, firstTotp, onError }: { field
   return (
     <fieldset className="field new-fields" aria-labelledby={legendId} aria-describedby={rows.length === 0 ? hintId : undefined} disabled={disabled}>
       <legend id={legendId}>
-        More fields<span className="optional"> optional</span>
+        {t("fields.newFields.legend")}<span className="optional">{t("fields.optional")}</span>
       </legend>
       {rows.length === 0 ? (
         <p id={hintId} className="field-hint">
-          Your own fields: text, hidden values, one-time codes or dates. They are saved with the entry.
+          {t("fields.newFields.hint")}
         </p>
       ) : (
         <ol ref={listRef} className="new-field-list">
@@ -150,9 +150,9 @@ export function NewFieldsInput({ fields, disabled, firstTotp, onError }: { field
       )}
       <div className="websites-foot">
         <button ref={addRef} type="button" className="button button-sm" onClick={fields.add} disabled={disabled || rows.length >= fields.max}>
-          <PlusIcon /> Add field
+          <PlusIcon /> {t("fields.dialog.add")}
         </button>
-        {rows.length >= fields.max ? <span className="field-hint">An entry has at most {LIMITS.fields} fields.</span> : null}
+        {rows.length >= fields.max ? <span className="field-hint">{t("fields.newFields.max", { max: LIMITS.fields })}</span> : null}
       </div>
     </fieldset>
   );
@@ -175,18 +175,25 @@ function NewFieldRow({
   onRemove: () => void;
   onError: (message: string | null) => void;
 }) {
+  const { t } = useI18n();
   const legendId = useId();
   const kindId = useId();
-  const name = row.label.trim() || `field ${number}`;
+  const label = row.label.trim();
   return (
     <li data-row={row.key}>
       <fieldset className="new-field" aria-labelledby={legendId}>
-        <legend id={legendId}>Field {number}</legend>
-        <button type="button" className="icon-button new-field-remove" onClick={onRemove} aria-label={`Remove ${name}`} title="Remove field">
+        <legend id={legendId}>{t("fields.newFields.field", { n: String(number) })}</legend>
+        <button
+          type="button"
+          className="icon-button new-field-remove"
+          onClick={onRemove}
+          aria-label={label === "" ? t("fields.newFields.removeUnnamed", { n: String(number) }) : t("fields.dialog.remove", { label })}
+          title={t("fields.newFields.removeTitle")}
+        >
           <CloseIcon />
         </button>
         <div className="field">
-          <label htmlFor={kindId}>Kind of field</label>
+          <label htmlFor={kindId}>{t("fields.form.kind")}</label>
           <select
             id={kindId}
             className="input"
@@ -204,17 +211,31 @@ function NewFieldRow({
             ))}
           </select>
         </div>
-        <TextField label="Label" value={row.label} onChange={(label) => onChange({ label })} maxLength={LIMITS.label} placeholder={row.kind === "totp" ? "One-time code" : undefined} />
-        {row.kind === "text" ? <TextField label="Value" value={row.value} onChange={(value) => onChange({ value })} maxLength={LIMITS.text} multiline /> : null}
+        <TextField
+          label={t("fields.form.label")}
+          value={row.label}
+          onChange={(label) => onChange({ label })}
+          maxLength={LIMITS.label}
+          placeholder={row.kind === "totp" ? t("fields.newFields.totpPlaceholder") : undefined}
+        />
+        {row.kind === "text" ? <TextField label={t("fields.form.value")} value={row.value} onChange={(value) => onChange({ value })} maxLength={LIMITS.text} multiline /> : null}
         {row.kind === "date" ? (
-          <TextField label="Date" value={row.value} onChange={(value) => onChange({ value })} maxLength={10} required placeholder="YYYY-MM-DD" hint="YYYY-MM-DD, YYYY-MM or MM/YY" />
+          <TextField
+            label={t("fields.form.date")}
+            value={row.value}
+            onChange={(value) => onChange({ value })}
+            maxLength={10}
+            required
+            placeholder={t("fields.date.placeholder")}
+            hint={t("fields.date.formats")}
+          />
         ) : null}
         {row.kind === "totp" && firstTotp ? <SameVaultNotice /> : null}
         {isSecretKind(row.kind) ? (
           <>
             <PassphraseInput
               key={row.kind}
-              label={row.kind === "totp" ? "Key or otpauth:// address" : "Hidden value"}
+              label={row.kind === "totp" ? t("fields.form.totpInput") : t("fields.form.hiddenInput")}
               inputRef={row.secretRef}
               disabled={disabled}
               maxLength={row.kind === "totp" ? TOTP_INPUT_LENGTH : LIMITS.hidden}
@@ -222,7 +243,7 @@ function NewFieldRow({
             />
             {row.kind === "totp" ? (
               <>
-                <p className="field-hint">The base32 key the website shows (“enter this code manually”), or the otpauth://totp/ address of its QR code.</p>
+                <p className="field-hint">{t("fields.form.totpHint")}</p>
                 <QrImageInput
                   disabled={disabled}
                   onError={onError}

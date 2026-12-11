@@ -1,0 +1,157 @@
+import type { security as source } from "../en/security";
+import type { Translation } from "../types";
+
+export const security: Translation<typeof source> = {
+  // Security dialog: titles and actions
+  "security.title": "Sicherheit",
+  "security.title.removeKeyFile": "Schlüsseldatei entfernen?",
+  "security.title.copies": "Kopien des Tresors",
+  "security.title.newRecoveryCode": "Neuer Wiederherstellungscode",
+  "security.action.addKeyFile": "Schlüsseldatei hinzufügen",
+  "security.action.replaceKeyFile": "Schlüsseldatei ersetzen",
+  "security.action.removeKeyFile": "Schlüsseldatei entfernen",
+  "security.action.changeMaster": "Master-Passwort ändern",
+  "security.action.newRecoveryCode": "Neuen Wiederherstellungscode erstellen",
+  "security.action.showNewCode": "Neuen Code anzeigen",
+  "security.action.protecting": "Wird geschützt…",
+  "security.action.useNewKeyFile": "Neue Schlüsseldatei verwenden",
+  "security.action.protectVault": "Tresor schützen",
+
+  // Security dialog: re-entry fields and errors
+  "security.field.currentMaster": "Aktuelles Master-Passwort",
+  "security.field.currentKeyFile": "Aktuelle Schlüsseldatei",
+  "security.field.keyFile": "Schlüsseldatei",
+  "security.field.keyFileHint": "Die Schlüsseldatei, die dieser Tresor jetzt verwendet (gespeichert als {file}).",
+  "security.error.enterCurrentMaster": "Geben Sie Ihr aktuelles Master-Passwort ein.",
+  "security.error.wrongMaster": "Das Master-Passwort ist falsch.",
+
+  // Security dialog: results
+  "security.changed.default": "Die Änderung ist gespeichert. Ihre Passwörter bleiben gleich.",
+  "security.notify.noKeyFile": "Dieser Tresor hat keine Schlüsseldatei (mehr).",
+  "security.notify.keyFileReplaced":
+    "Schlüsseldatei ersetzt. Die alte Schlüsseldatei öffnet den Tresor nicht mehr. Bewahren Sie eine Sicherung auf!",
+  "security.notify.keyFileAdded": "Der Tresor ist jetzt mit der Schlüsseldatei geschützt. Bewahren Sie eine Sicherung auf!",
+  "security.notify.keyFileRemoved": "Schlüsseldatei entfernt. Der Tresor ist nur noch durch das Master-Passwort geschützt.",
+  "security.notify.recoveryCodeSet":
+    "Wiederherstellungscode {sequence} ist eingerichtet und öffnet jetzt diesen Tresor; Ihr bisheriger Code tut das nicht mehr. Hatchlock behält keine Kopie: Bewahren Sie das neue Blatt sicher auf und vernichten Sie das alte.",
+  "security.changed.recoveryCodeSet":
+    "Wiederherstellungscode {sequence} ist eingerichtet. Kopien des Tresors, die vorher erstellt wurden, lassen sich weiterhin mit dem Master-Passwort ihrer Zeit öffnen (und, falls sie erstellt wurden, nachdem der Tresor einen Wiederherstellungscode hatte, mit dem bisherigen Wiederherstellungscode).",
+
+  // Security dialog: status view
+  "security.status.keyFile": "Mit einer Schlüsseldatei geschützt",
+  "security.status.masterOnly": "Nur Master-Passwort",
+  "security.status.keyFileText": "Zum Öffnen des Tresors sind Ihr Master-Passwort und die Schlüsseldatei nötig.",
+  "security.status.masterOnlyText": "Der Tresor ist durch Ihr Master-Passwort und Argon2id geschützt.",
+  "security.status.preloaded":
+    "Beim Start der App wurde eine Schlüsseldatei geladen. Starten Sie die App nach einer Änderung mit der neuen Schlüsseldatei (oder ohne).",
+  "security.status.readOnly":
+    "Der Tresor ist schreibgeschützt: Seine Schlüsseldatei und sein Master-Passwort können nicht geändert werden.",
+  "security.master.heading": "Master-Passwort",
+  "security.master.text": "Ändern Sie es, wenn es jemand anderem bekannt sein könnte. Ihre Passwörter bleiben gleich.",
+  "security.recovery.heading": "Wiederherstellungscode",
+  "security.recovery.exists":
+    "Dieser Tresor hat den Wiederherstellungscode {sequence}. Er ist der Weg zurück, wenn Sie Ihr Master-Passwort vergessen; er wird nie wieder angezeigt.",
+  "security.recovery.existsCreated":
+    "Dieser Tresor hat den Wiederherstellungscode {sequence}, erstellt am {date}. Er ist der Weg zurück, wenn Sie Ihr Master-Passwort vergessen; er wird nie wieder angezeigt.",
+  "security.recovery.none": "Dieser Tresor hat noch keinen Wiederherstellungscode.",
+  "security.recovery.renew":
+    "Erstellen Sie einen neuen, wenn das Blatt verloren ist oder jemand es gesehen haben könnte. Der aktuelle Code gilt, bis der neue gespeichert ist.",
+  "security.about.heading": "Über",
+  "security.about.noUpdateCheck": "Die App sucht nicht von sich aus nach Updates.",
+
+  // Security dialog: forms
+  "security.add.replaces":
+    "Die neue Schlüsseldatei ersetzt die aktuelle; die alte Datei öffnet den Tresor danach nicht mehr.",
+  "security.passwordsUnchanged": "Ihre Passwörter ändern sich nicht.",
+  "security.recovery.lead":
+    "Ein neuer Wiederherstellungscode ersetzt den aktuellen, sobald Sie ihn notiert und bestätigt haben. Bis dahin bleibt der aktuelle Code gültig. Bestätigen Sie mit Ihrem Master-Passwort.",
+  "security.remove.warning":
+    "Der Tresor ist dann nur noch durch Ihr Master-Passwort geschützt. Eine gestohlene Tresordatei kann durch Erraten des Master-Passworts angegriffen werden.",
+
+  // Browsers dialog
+  "security.browsers.title": "Browser",
+  "security.browsers.description":
+    "Die Hatchlock-Browser-Erweiterung füllt Anmeldungen aus dem Tresor aus, der hier entsperrt ist. Jedes Browserprofil wird einmal in dieser App gekoppelt, für alle Tresore auf diesem Computer.",
+  "security.browsers.loading": "Wird geladen…",
+  "security.browsers.unavailable": "Die Browser-Verbindung läuft nicht.",
+  "security.browsers.hosts.heading": "Browser-Verbindung",
+  "security.browsers.hosts.hint":
+    "Jeder Browser startet einen kleinen Teil von Hatchlock, um diese App zu erreichen. «Browser einrichten» registriert ihn für die Browser Ihres Benutzerkontos; dafür sind keine Administratorrechte nötig, und es wird verweigert, solange andere die Hatchlock-Installation ändern könnten.",
+  "security.browsers.hosts.state.NOT_FOUND": "nicht gefunden",
+  "security.browsers.hosts.state.NOT_SET_UP": "nicht eingerichtet",
+  "security.browsers.hosts.state.SET_UP": "eingerichtet",
+  "security.browsers.hosts.state.DEVELOPMENT": "eingerichtet für die Entwicklungsversion der Erweiterung",
+  "security.browsers.hosts.state.OTHER": "eingerichtet für eine andere Kopie von Hatchlock",
+  "security.browsers.hosts.none":
+    "Für Ihren Benutzer wurde kein unterstützter Browser gefunden (Chrome, Edge, Brave, Chromium, Firefox).",
+  "security.browsers.hosts.setUp": "Browser einrichten",
+  "security.browsers.hosts.remove": "Aus Browsern entfernen",
+  "security.browsers.vault.heading": "Dieser Tresor",
+  "security.browsers.vault.noAccess": "Kein Browser-Zugriff",
+  "security.browsers.vault.noAccessHint":
+    "Browser erhalten nichts aus «{vault}», egal welche Kopplung anfragt. Verwenden Sie dies für einen Tresor, der nur Einmalcodes oder andere Dinge enthält, die ein Browser nie sehen soll.",
+  "security.browsers.pairings.heading": "Gekoppelte Browser",
+  // "Connect to Hatchlock" is the label of the extension's own button, which is not translated.
+  "security.browsers.pairings.none":
+    "Kein Browser ist gekoppelt. Installieren Sie die Hatchlock-Erweiterung und wählen Sie «Connect to Hatchlock»; der einzugebende Code erscheint dann hier.",
+  "security.browsers.pairings.dates": "Gekoppelt am {created}, zuletzt verwendet am {lastUsed}",
+  "security.browsers.pairings.removeLabel": "{label} ({browser}) entfernen",
+  "security.browsers.pairings.removeAll": "Alle Browser-Kopplungen entfernen",
+  "security.browsers.pairings.removed":
+    "«{label}» ist nicht mehr verbunden. Seine offenen Sitzungen enden bei der nächsten Anfrage.",
+  "security.browsers.pairings.removedAll": { one: "{count} Browser-Kopplung entfernt.", other: "{count} Browser-Kopplungen entfernt." },
+  "security.browsers.activity.heading": "Browser-Aktivität",
+  "security.browsers.activity.none":
+    "Noch nichts. An Browser gesendete Passwörter und Codes erscheinen hier, bis die App beendet wird.",
+  "security.browsers.activity.line": "{time} · {browser} («{label}») · {what} von «{entry}» auf {host}",
+  "security.browsers.activity.what.password": "Passwort",
+  "security.browsers.activity.what.totp": "Einmalcode",
+  "security.browsers.activity.what.copiedCode": "Einmalcode, kopiert",
+
+  // Browser requests. The "what" words carry their article (accusative): "möchte {what}", "hat {what} … erhalten".
+  "security.request.what.password": "das Passwort",
+  "security.request.what.totp": "den Einmalcode",
+  "security.request.what.copiedCode": "den Einmalcode (kopiert)",
+  "security.request.what.username": "den Benutzernamen",
+  "security.request.what.secret": "das Geheimnis",
+  "security.pairing.heading": "Ein Browser möchte sich verbinden",
+  "security.pairing.text":
+    "{browser} («{label}») möchte sich {scope} verbinden, die während der Anfrage entsperrt sind. Erweiterung {caller}.",
+  "security.pairing.scope": "mit allen Tresoren auf diesem Computer",
+  "security.pairing.typeCode": "Geben Sie diesen Code in die Browser-Erweiterung ein:",
+  "security.pairing.codeLabel": "Code {digits}",
+  "security.pairing.noAccess":
+    "Für diesen Tresor ist «Kein Browser-Zugriff» eingeschaltet: Der Browser erhält nichts aus ihm.",
+  "security.pairing.expires": "Nur wenn Sie dies selbst in Ihrem Browser gestartet haben. Der Code läuft um {time} ab.",
+  "security.request.label": "Browser-Anfrage",
+  "security.request.who": "{browser} («{label}»)",
+  "security.request.lookups": "Der Browser {who} hat seit dem Entsperren des Tresors 200 Websites abgefragt.",
+  "security.request.reprompt":
+    "Der Browser {who} fragt nach «{entry}» auf {host}. Dieser Eintrag verlangt zuerst Ihr Master-Passwort.",
+  "security.request.secret": "Der Browser {who} möchte {what} von «{entry}» auf {host}.",
+  "security.request.limitDaily":
+    "Er hat heute 60 Passwörter und Codes erhalten; für jedes weitere ist hier Ihr Klick nötig.",
+  "security.request.limitUnlock":
+    "Er hat seit dem Entsperren 20 Passwörter und Codes erhalten; für jedes weitere ist hier Ihr Klick nötig.",
+  "security.request.tooEarly": "Sehen Sie sich die Anfrage eine Sekunde lang an, bevor Sie sie erlauben.",
+  "security.request.enterMaster": "Master-Passwort eingeben…",
+  "security.request.allowLater": "Nach einer Sekunde verfügbar",
+  "security.request.allowLookups": "200 weitere Abfragen erlauben",
+  "security.request.allowOnce": "Einmal erlauben",
+  "security.request.refuse": "Ablehnen",
+  "security.request.removePairing": "Kopplung entfernen",
+  "security.request.pairingRemoved": "Die Kopplung wurde entfernt.",
+  "security.request.allowedOnce":
+    "Einmal erlaubt. Füllen Sie die Anmeldung innerhalb von zwei Minuten erneut im Browser aus.",
+  "security.grant.title": "Diese Anmeldung im Browser erlauben?",
+  "security.grant.description":
+    "«{entry}» auf {host} für {browser} («{label}»): einmal ausfüllen, innerhalb von zwei Minuten. Andere Einträge und andere Websites bleiben für den Browser verschlossen.",
+  "security.grant.master": "Master-Passwort",
+  "security.grant.enterMaster": "Geben Sie Ihr Master-Passwort ein.",
+  "security.grant.checking": "Wird geprüft…",
+  "security.notices.heading": "An Browser gesendet",
+  "security.notices.line": "{time} {browser} («{label}») hat {what} von «{entry}» auf {host} erhalten",
+  "security.notices.seenLabel": "Gesehen: {entry} auf {host}",
+  "security.notices.seen": "Gesehen",
+  "security.notices.allSeen": "Alle gesehen",
+};
