@@ -47,7 +47,27 @@ class NativeMessagingTest {
         NativeMessaging.write(out, ByteOrder.LITTLE_ENDIAN, "{\"type\":\"ok\"}".getBytes(UTF_8));
         assertArrayEquals(framed(ByteOrder.LITTLE_ENDIAN, "{\"type\":\"ok\"}".getBytes(UTF_8)), out.toByteArray());
         assertThrows(IOException.class, () -> NativeMessaging.write(out, ByteOrder.LITTLE_ENDIAN,
-                new byte[NativeMessaging.MAX_FRAME + 1]));
+                new byte[NativeMessaging.MAX_TO_BROWSER + 1]));
+        assertTrue(NativeMessaging.MAX_FRAME + Relay.ADDRESS + 1 <= NativeMessaging.MAX_TO_BROWSER,
+                "the largest frame of an instance fits in its envelope");
+    }
+
+    @Test
+    void keepsTheHeadOfAMessageItSkips() throws IOException {
+        ByteOrder order = ByteOrder.nativeOrder();
+        byte[] large = new byte[NativeMessaging.MAX_FRAME + 10];
+        for (int i = 0; i < large.length; i++) {
+            large[i] = (byte) (i % 100 + 1);
+        }
+        ByteArrayOutputStream stream = new ByteArrayOutputStream();
+        stream.write(framed(order, large));
+        stream.write(framed(order, "{}".getBytes(UTF_8)));
+        java.io.InputStream in = new java.io.ByteArrayInputStream(stream.toByteArray());
+        byte[] head = new byte[Relay.ADDRESS];
+        assertSame(NativeMessaging.TOO_LARGE, NativeMessaging.read(in, order, head));
+        assertArrayEquals(java.util.Arrays.copyOf(large, head.length), head);
+        assertEquals("{}", new String(NativeMessaging.read(in, order, head), UTF_8), "the next message is framed right");
+        assertArrayEquals(new byte[head.length], head, "the head is wiped before the next read");
     }
 
     @Test
