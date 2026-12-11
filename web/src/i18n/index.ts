@@ -8,15 +8,17 @@
  * - `{name}` placeholders; a {@link Plural} message picks its form with `Intl.PluralRules`.
  * - The language comes from the saved choice (localStorage, not a secret), else from
  *   `navigator.languages`, else English. `<html lang>` follows it.
+ * - Only English is in the main bundle (fallback and first paint). Every other catalog is a
+ *   separate same-origin chunk, loaded with a dynamic import when its language is detected or
+ *   chosen; the UI switches when it has arrived ({@link initLanguage}, {@link setLanguage}).
  *
  * Components call {@link useI18n} so that they render again when the language changes. Code
  * outside components (helpers that return a message) may call {@link t} directly: it always
  * uses the current language.
  */
 import { createElement, Fragment, useSyncExternalStore, type ReactNode } from "react";
-import { de } from "./de";
 import { en } from "./en";
-import type { Message, ParamNames, Plural } from "./types";
+import type { Message, ParamNames, Plural, Translation } from "./types";
 
 export type { Plural } from "./types";
 
@@ -33,7 +35,21 @@ type Params<K extends MessageKey> = Record<ParamNames<Messages[K]>, string | num
 type Args<K extends MessageKey> = [ParamNames<Messages[K]>] extends [never] ? [] : [params: Params<K>];
 type RichArgs<K extends MessageKey> = [ParamNames<Messages[K]>] extends [never] ? [] : [params: Record<ParamNames<Messages[K]>, ReactNode>];
 
-const CATALOGS: Record<Language, Readonly<Record<MessageKey, Message>>> = { en, de };
+type Catalog = Readonly<Record<MessageKey, Message>>;
+
+/** The catalogs loaded so far; English always. */
+const CATALOGS: Partial<Record<Language, Catalog>> = { en };
+
+/**
+ * The other languages, each in a chunk of its own. Typed against the English catalog, so a
+ * missing or extra key is still a compile error.
+ */
+const LOADERS: Record<Exclude<Language, "en">, () => Promise<Translation<Messages>>> = {
+  de: () => import("./de").then((m) => m.de),
+};
+
+/** How long the first render waits for the catalog of a non-English language before it shows English. */
+export const FIRST_RENDER_WAIT_MS = 1000;
 
 function isLanguage(value: unknown): value is Language {
   return typeof value === "string" && (LANGUAGES as readonly string[]).includes(value);
@@ -76,11 +92,21 @@ function intlLocaleFor(language: Language): string {
   return browserLanguages().find((tag) => tag.toLowerCase().split("-")[0] === language) ?? language;
 }
 
-let current: Language = savedLanguage() ?? detectLanguage();
+/** The language shown: its catalog is loaded. */
+let current: Language = "en";
 let locale = intlLocaleFor(current);
 let pluralRules = new Intl.PluralRules(locale);
 let numberFormat = new Intl.NumberFormat(locale);
+/** Changes with every switch and every saved choice; what components subscribe to. */
+let snapshot: { language: Language; choice: Language | null } = { language: current, choice: savedLanguage() };
+/** Only the latest request may switch, when several catalogs are loading at once. */
+let request = 0;
 const listeners = new Set<() => void>();
+
+function notify(): void {
+  snapshot = { language: current, choice: savedLanguage() };
+  for (const listener of listeners) listener();
+}
 
 function applyDocumentLanguage(): void {
   if (typeof document !== "undefined") document.documentElement.lang = current;
@@ -96,11 +122,65 @@ export function getLocale(): string {
   return locale;
 }
 
+/** The languages whose catalog is loaded (for tests). */
+export function loadedLanguages(): Language[] {
+  return LANGUAGES.filter((language) => CATALOGS[language] !== undefined);
+}
+
+/** Loads the catalog of a language; false if its chunk could not be loaded. */
+async function load(language: Language): Promise<boolean> {
+  if (CATALOGS[language] !== undefined) return true;
+  try {
+    CATALOGS[language] = await LOADERS[language as Exclude<Language, "en">]();
+    return true;
+  } catch {
+    return false; // stays on the language shown
+  }
+}
+
+function show(language: Language): void {
+  const nextLocale = intlLocaleFor(language);
+  if (language === current && nextLocale === locale) return;
+  current = language;
+  locale = nextLocale;
+  pluralRules = new Intl.PluralRules(locale);
+  numberFormat = new Intl.NumberFormat(locale);
+  applyDocumentLanguage();
+}
+
+/** Switches to a language once its catalog is there; synchronous if it is already loaded. */
+function switchTo(language: Language): Promise<void> {
+  const mine = ++request;
+  if (CATALOGS[language] !== undefined) {
+    show(language);
+    notify();
+    return Promise.resolve();
+  }
+  notify(); // the saved choice changed already
+  return load(language).then((ok) => {
+    if (ok && mine === request) {
+      show(language);
+      notify();
+    }
+  });
+}
+
+/**
+ * Before the first render: loads the catalog of the saved or browser language. Resolves when it
+ * is there, or after `waitMs` with English shown (the catalog still switches the page when it
+ * arrives), so a German user sees no flash of English and a slow chunk never blocks the app.
+ */
+export function initLanguage(waitMs = FIRST_RENDER_WAIT_MS): Promise<void> {
+  const loading = switchTo(savedLanguage() ?? detectLanguage());
+  return Promise.race([loading, new Promise<void>((resolve) => setTimeout(resolve, waitMs))]);
+}
+
 /**
  * Switches the language and saves the choice; `null` forgets the choice and follows the browser
- * again. Everything rendered with {@link useI18n} renders again.
+ * again. Everything rendered with {@link useI18n} renders again (in place: open dialogs keep their
+ * state) as soon as the catalog is loaded.
  */
-export function setLanguage(choice: Language | null): void {
+export function setLanguage(choice: Language | null): Promise<void> {
   const s = storage();
   try {
     if (choice === null) s?.removeItem(LANGUAGE_KEY);
@@ -108,14 +188,7 @@ export function setLanguage(choice: Language | null): void {
   } catch {
     // not saved: the choice holds for this page only
   }
-  const next = choice ?? detectLanguage();
-  if (next === current && intlLocaleFor(next) === locale) return;
-  current = next;
-  locale = intlLocaleFor(next);
-  pluralRules = new Intl.PluralRules(locale);
-  numberFormat = new Intl.NumberFormat(locale);
-  applyDocumentLanguage();
-  for (const listener of listeners) listener();
+  return switchTo(choice ?? detectLanguage());
 }
 
 function subscribe(listener: () => void): () => void {
@@ -124,7 +197,7 @@ function subscribe(listener: () => void): () => void {
 }
 
 function lookup(key: MessageKey, count: number | undefined): string {
-  const message = CATALOGS[current][key] ?? en[key];
+  const message = CATALOGS[current]?.[key] ?? en[key];
   if (typeof message === "string") return message;
   const plural = message as Plural;
   return count !== undefined && pluralRules.select(count) === "one" ? plural.one : plural.other;
@@ -180,15 +253,18 @@ export function formatList(items: readonly string[], type: "conjunction" | "disj
 
 export interface I18n {
   language: Language;
+  /** The saved choice; null follows the browser. */
+  choice: Language | null;
   t: typeof t;
   rich: typeof rich;
 }
 
-/** For components: the translate functions, and a new render whenever the language changes. */
-export function useI18n(): I18n {
-  const language = useSyncExternalStore(subscribe, getLanguage, getLanguage);
-  return { language, t, rich };
+function getSnapshot(): { language: Language; choice: Language | null } {
+  return snapshot;
 }
 
-/** The catalogs, for tests. */
-export const catalogs: Readonly<Record<Language, Readonly<Record<string, Message>>>> = CATALOGS;
+/** For components: the translate functions, and a new render whenever the language changes. */
+export function useI18n(): I18n {
+  const { language, choice } = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  return { language, choice, t, rich };
+}

@@ -9,25 +9,25 @@ import { installMock, renderApp, SAMPLE_MASTER, waitForVault } from "./harness";
 afterEach(() => window.localStorage.clear());
 
 describe("language", () => {
-  it("follows the browser language and sets <html lang>", () => {
+  it("follows the browser language and sets <html lang>", async () => {
     vi.stubGlobal("navigator", { ...navigator, languages: ["de-CH", "en"] });
-    setLanguage(null);
+    await setLanguage(null);
     expect(getLanguage()).toBe("de");
     expect(document.documentElement.lang).toBe("de");
     expect(window.localStorage.getItem(LANGUAGE_KEY)).toBeNull();
 
     vi.stubGlobal("navigator", { ...navigator, languages: ["fr-FR"] });
-    setLanguage(null);
+    await setLanguage(null);
     expect(getLanguage()).toBe("en"); // no catalog: English
     expect(document.documentElement.lang).toBe("en");
   });
 
-  it("picks plural forms and formats numbers for the language", () => {
-    setLanguage("de");
+  it("picks plural forms and formats numbers for the language", async () => {
+    await setLanguage("de");
     expect(formatDuration(60)).toBe("1 Minute");
     expect(formatDuration(300)).toBe("5 Minuten");
     expect(t("app.duration.seconds", { count: 1 })).toBe("1 Sekunde");
-    setLanguage("en");
+    await setLanguage("en");
     expect(formatDuration(60)).toBe("1 minute");
     expect(formatDuration(90)).toBe("90 seconds");
   });
@@ -55,7 +55,7 @@ describe("language", () => {
   it("keeps the saved language when the page opens again", async () => {
     window.localStorage.setItem(LANGUAGE_KEY, "de");
     expect(detectLanguage(["en-US"])).toBe("en"); // the browser says English, the saved choice wins
-    setLanguage("de");
+    await setLanguage("de");
     installMock({ initial: "locked" });
     const user = userEvent.setup();
     renderApp();
@@ -66,14 +66,14 @@ describe("language", () => {
   });
 
   it("renders the vault in German", async () => {
-    setLanguage("de");
+    await setLanguage("de");
     installMock();
     renderApp();
     await screen.findByRole("heading", { name: /Passwörter/ });
     expect(screen.getByRole("button", { name: /Neuer Eintrag/ })).toBeTruthy();
     expect(screen.getByRole("button", { name: /Sperren/ })).toBeTruthy();
-    expect(screen.getByLabelText("Einträge durchsuchen")).toBeTruthy();
-    expect(screen.getByText(/Sperrt nach 5 Minuten ohne Aktivität|5 Minuten/)).toBeTruthy();
+    expect(await screen.findByLabelText("Einträge durchsuchen")).toBeTruthy(); // after the entries have loaded
+    expect(screen.getByText(/Sperrt nach 5 Minuten ohne Aktivität/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: /New entry/ })).toBeNull();
 
     // switching in the footer renders the open screen again, without reloading it
@@ -84,7 +84,7 @@ describe("language", () => {
   });
 
   it("renders the create screen in German", async () => {
-    setLanguage("de");
+    await setLanguage("de");
     installMock({ initial: "uninitialized" });
     renderApp();
     await screen.findByRole("heading", { name: /Tresor .* erstellen/ });

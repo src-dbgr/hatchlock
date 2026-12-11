@@ -1,5 +1,5 @@
 import { useId } from "react";
-import { detectLanguage, LANGUAGES, savedLanguage, setLanguage, useI18n, type Language } from "../i18n";
+import { detectLanguage, LANGUAGES, setLanguage, useI18n, type Language } from "../i18n";
 
 const AUTO = "auto";
 
@@ -8,9 +8,8 @@ const AUTO = "auto";
  * (localStorage; it is not a secret). Shown in the footer of every screen.
  */
 export function LanguageSelect() {
-  const { t } = useI18n();
+  const { t, choice } = useI18n();
   const id = useId();
-  const saved = savedLanguage();
   const name = (language: Language) => t(`language.name.${language}`);
   return (
     <span className="language-select">
@@ -18,8 +17,8 @@ export function LanguageSelect() {
       <select
         id={id}
         className="input"
-        value={saved ?? AUTO}
-        onChange={(e) => setLanguage(e.target.value === AUTO ? null : (e.target.value as Language))}
+        value={choice ?? AUTO}
+        onChange={(e) => void setLanguage(e.target.value === AUTO ? null : (e.target.value as Language))}
       >
         <option value={AUTO}>{t("language.auto", { language: name(detectLanguage()) })}</option>
         {LANGUAGES.map((language) => (

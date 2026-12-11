@@ -17,7 +17,10 @@ All user-visible text lives in `src/i18n/en/*.ts` (English, the source) and `src
 `t("namespace.key", { name })`; a key missing in a language or a wrong placeholder is a type error,
 and `src/i18n/catalog.test.ts` checks that every catalog has the same keys and no empty text.
 Plurals are `{ one, other }` objects (picked with `Intl.PluralRules`, `{count}` is the number).
-Server error texts are shown as the server sends them (English).
+Only English is in the main bundle; every other catalog is a chunk of its own, loaded with a
+dynamic import when its language is detected or chosen (`main.tsx` waits up to 1 s for it before
+the first render, then shows English). Server error texts are shown as the server sends them
+(English).
 
 ## Development without the Java backend
 

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { catalogs, detectLanguage, LANGUAGES, t } from ".";
-import { enParts } from "./en";
+import { detectLanguage, LANGUAGES, t } from ".";
+import { de } from "./de";
+import { en as enCatalog, enParts } from "./en";
 import type { Message } from "./types";
 
 const PLACEHOLDER = /\{(\w+)\}/g;
@@ -15,6 +16,8 @@ function placeholders(message: Message): string[] {
   if (typeof message !== "string") names.add("count");
   return [...names].sort();
 }
+
+const catalogs: Record<(typeof LANGUAGES)[number], Record<string, Message>> = { en: enCatalog, de };
 
 describe("message catalogs", () => {
   const en = catalogs.en;
