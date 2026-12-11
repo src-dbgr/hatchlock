@@ -110,9 +110,20 @@ final class SecretJson {
      * @throws IllegalArgumentException for invalid JSON or a broken limit; nothing is left unwiped
      */
     static Document parse(byte[] json) {
+        return parse(json, MAX_DEPTH);
+    }
+
+    /**
+     * Parses a document whose root is an object, with at most {@code maxDepth} levels of nesting (a Proton Pass
+     * export nests deeper than a Bitwarden one).
+     *
+     * @param json not modified; the caller wipes it
+     * @throws IllegalArgumentException for invalid JSON or a broken limit; nothing is left unwiped
+     */
+    static Document parse(byte[] json, int maxDepth) {
         JsonFactory factory = JsonFactory.builder()
                 .streamReadConstraints(StreamReadConstraints.builder()
-                        .maxNestingDepth(MAX_DEPTH)
+                        .maxNestingDepth(maxDepth)
                         .maxNumberLength(30)
                         .maxStringLength(json.length + 1)
                         .build())
@@ -125,7 +136,7 @@ final class SecretJson {
                         java.util.Map.of("problem", "notAnObject"));
             }
             int[] count = {0};
-            Obj root = (Obj) read(parser, 1, strings, count);
+            Obj root = (Obj) read(parser, 1, maxDepth, strings, count);
             if (parser.nextToken() != null) {
                 throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.JSON_INVALID, "The JSON has data after its end",
                         java.util.Map.of("problem", "dataAfterEnd"));
@@ -158,15 +169,16 @@ final class SecretJson {
         return (quote < 0 ? line : line.substring(0, quote)).strip();
     }
 
-    private static Node read(JsonParser parser, int depth, List<char[]> strings, int[] count) throws IOException {
+    private static Node read(JsonParser parser, int depth, int maxDepth, List<char[]> strings, int[] count)
+            throws IOException {
         if (++count[0] > MAX_VALUES) {
             throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.JSON_INVALID, "The JSON has more than " + MAX_VALUES + " values",
                     java.util.Map.of("problem", "tooManyValues", "max", MAX_VALUES));
         }
         JsonToken token = parser.currentToken();
-        if ((token == JsonToken.START_OBJECT || token == JsonToken.START_ARRAY) && depth > MAX_DEPTH) {
+        if ((token == JsonToken.START_OBJECT || token == JsonToken.START_ARRAY) && depth > maxDepth) {
             throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.JSON_INVALID, "The JSON is nested too deeply",
-                    java.util.Map.of("problem", "tooDeep", "max", MAX_DEPTH));
+                    java.util.Map.of("problem", "tooDeep", "max", maxDepth));
         }
         return switch (token) {
             case START_OBJECT -> {
@@ -196,7 +208,7 @@ final class SecretJson {
                         throw duplicateKey(key);
                     }
                     parser.nextToken();
-                    Node value = read(parser, depth + 1, strings, count);
+                    Node value = read(parser, depth + 1, maxDepth, strings, count);
                     if (size == keys.length) {
                         keys = Arrays.copyOf(keys, size * 2);
                         values = Arrays.copyOf(values, size * 2);
@@ -209,7 +221,7 @@ final class SecretJson {
             case START_ARRAY -> {
                 List<Node> items = new ArrayList<>();
                 while (parser.nextToken() != JsonToken.END_ARRAY) {
-                    items.add(read(parser, depth + 1, strings, count));
+                    items.add(read(parser, depth + 1, maxDepth, strings, count));
                 }
                 yield new Arr(items);
             }

@@ -66,7 +66,19 @@ the app asks you to type two of its groups before it saves anything.
   passports, with custom fields, one-time
   codes, folders (as tags), favourites, re-prompt and password history. Attachments and passkeys
   are not part of an export file (the preview names them); an "account restricted" encrypted
-  export can only be opened by Bitwarden, so export again. CSV exports of Bitwarden, 1Password,
+  export can only be opened by Bitwarden, so export again. From **Proton Pass**, choose *Settings →
+  Export*, the format *PGP-encrypted* (recommended; set a passphrase, the app asks for it) or *ZIP*,
+  and leave *Include file attachments* off (the import does not read attachments, and the file may
+  hold at most 16 MiB); import the *.zip* as it is, without unpacking it. Every item comes over:
+  logins (username, or the e-mail when there is no username, with the e-mail as a field when there
+  are both; websites; one-time code), notes, credit cards (number, security code and PIN hidden),
+  identities, SSH keys, Wi-Fi networks and custom items as entries of the kind *other*, with custom
+  fields and sections; the vault and folder become tags, pinned items favourites. An alias becomes
+  a note with the alias address (the alias itself stays a Proton service). Not taken over, and named
+  in the preview: passkeys, attachments, items in the Proton Pass trash, the autofill modes of
+  websites, and the creation and change times. A login without a password becomes an entry of the
+  kind *other*. Older Proton Pass versions wrote the encrypted export as a single *.pgp* file; it
+  is read too. CSV exports of Bitwarden, 1Password,
   Apple Passwords/Safari, Proton Pass, Chrome/Edge/Brave and Firefox are recognised too (logins
   only, with their one-time codes, and folders, tags and favourites where the export has them). You see
   a preview before anything is saved; under *Not taken over* it lists per kind of data what the file

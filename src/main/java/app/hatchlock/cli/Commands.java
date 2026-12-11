@@ -187,7 +187,8 @@ public final class Commands {
                     hatch import <file> [--dry-run] [--duplicates skip|add] [--yes]
                       Imports an export, recognised by its content: Hatchlock's complete export
                       (every kind of entry, fields, tags, previous passwords), a Bitwarden JSON
-                      export (also a password-protected one: it asks for its password), or a CSV
+                      export (also a password-protected one: it asks for its password), a Proton
+                      Pass export (.zip, also PGP-encrypted: it asks for its passphrase), or a CSV
                       export of Bitwarden, 1Password, Chrome/Edge/Brave, Firefox or a spreadsheet.
                       Encrypted exports (hatch export, or age -p) ask for their passphrase.
                       Attachments are never part of an export file.
@@ -203,8 +204,8 @@ public final class Commands {
                       The same as hatch import <file>: imports a CSV export of another password
                       manager (Bitwarden, 1Password, Chrome/Edge/Brave, Firefox, or a spreadsheet
                       with name/url, username and password columns) as entries with saved
-                      passwords, all in one step; also JSON exports (Bitwarden, Hatchlock) and
-                      encrypted exports, whose passphrase it asks for.
+                      passwords, all in one step; also JSON exports (Bitwarden, Hatchlock), Proton
+                      Pass exports and encrypted exports, whose passphrase it asks for.
                       --dry-run              only show what would be imported
                       --duplicates skip|add  logins for the same account as an existing entry:
                                              same site and username, or same username at

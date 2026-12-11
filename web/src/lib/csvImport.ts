@@ -16,6 +16,12 @@ export const MAX_AGE_BYTES = MAX_CSV_BYTES + 128 * 1024;
  */
 export const MAX_ENCRYPTED_JSON_BYTES = Math.floor((MAX_CSV_BYTES + 16) / 3) * 4 + 64 * 1024;
 
+/**
+ * A Proton Pass export (a ZIP archive, or its encrypted form): up to 16 MiB, the server's limit for this app's
+ * complete export (BitwardenJson.MAX_OWN_EXPORT_BYTES), which a Proton Pass export shares.
+ */
+export const MAX_PROTON_BYTES = 16 * 1024 * 1024;
+
 const AGE_MAGIC = "age-encryption.org/";
 const AGE_ARMOR = "-----BEGIN AGE ENCRYPTED FILE-----";
 
@@ -26,7 +32,66 @@ export function isAgeFile(bytes: Uint8Array): boolean {
 }
 
 /** The encrypted file the import dialog asks a passphrase for. */
-export type EncryptedKind = "age" | "bitwarden";
+export type EncryptedKind = "age" | "bitwarden" | "proton";
+
+const PGP_ARMOR = "-----BEGIN PGP MESSAGE-----";
+const PROTON_PGP_ENTRY = "Proton Pass/data.pgp";
+const PROTON_JSON_ENTRY = "Proton Pass/data.json";
+
+/**
+ * True if the bytes are an encrypted Proton Pass export: an OpenPGP message (armored, or binary starting with a
+ * passphrase packet), or a ZIP archive whose central directory lists `Proton Pass/data.pgp` and no
+ * `Proton Pass/data.json`. Only the archive's names are read, never its content; the server decides in the end.
+ */
+export function isProtonPassEncrypted(bytes: Uint8Array): boolean {
+  const head = new TextDecoder("latin1").decode(bytes.subarray(0, 128));
+  if (head.trimStart().startsWith(PGP_ARMOR)) return true;
+  if (isBinaryPgp(bytes)) return true;
+  const names = zipNames(bytes);
+  return names !== null && names.includes(PROTON_PGP_ENTRY) && !names.includes(PROTON_JSON_ENTRY);
+}
+
+/**
+ * True if the bytes begin with a binary OpenPGP passphrase packet (SKESK version 4 or 6) or a marker packet, with a
+ * one- or two-octet length (as the server checks it: a CSV starting with "É", 0xC3, is no message).
+ */
+function isBinaryPgp(bytes: Uint8Array): boolean {
+  if (bytes.length < 6) return false;
+  const h = bytes[0]!;
+  if (!(h & 0x80)) return false;
+  const tag = h & 0x40 ? h & 0x3f : (h >> 2) & 0x0f;
+  const body = h & 0x40 ? (bytes[1]! < 192 ? 2 : bytes[1]! < 224 ? 3 : -1) : (h & 3) === 0 ? 2 : (h & 3) === 1 ? 3 : -1;
+  if (body < 0) return false;
+  if (tag === 3) return bytes[body] === 4 || bytes[body] === 6;
+  return tag === 10 && bytes[body] === 0x50 && bytes[body + 1] === 0x47 && bytes[body + 2] === 0x50;
+}
+
+/** The file names in a ZIP archive's central directory; null if the bytes are no readable ZIP archive. */
+export function zipNames(bytes: Uint8Array): string[] | null {
+  if (bytes.length < 22 || bytes[0] !== 0x50 || bytes[1] !== 0x4b) return null;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let end = -1;
+  for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 22 - 0xffff); i--) {
+    if (view.getUint32(i, true) === 0x06054b50) {
+      end = i;
+      break;
+    }
+  }
+  if (end < 0) return null;
+  const count = view.getUint16(end + 10, true);
+  let at = view.getUint32(end + 16, true);
+  const names: string[] = [];
+  const decoder = new TextDecoder();
+  for (let i = 0; i < count; i++) {
+    if (at + 46 > end || view.getUint32(at, true) !== 0x02014b50) return null;
+    const nameLength = view.getUint16(at + 28, true);
+    const skip = nameLength + view.getUint16(at + 30, true) + view.getUint16(at + 32, true);
+    if (at + 46 + nameLength > end) return null;
+    names.push(decoder.decode(bytes.subarray(at + 46, at + 46 + nameLength)));
+    at += 46 + skip;
+  }
+  return names;
+}
 
 const PASSWORD_PROTECTED = new TextEncoder().encode('"passwordProtected"');
 
@@ -126,6 +191,7 @@ export function csvReducer(state: CsvState, event: CsvEvent): CsvState {
 /** Problem with the chosen file before it is read, or null. */
 export function csvFileProblem(file: { name: string; size: number }): string | null {
   if (file.size === 0) return t("io.import.fileEmpty");
+  if (/\.(zip|pgp)$/i.test(file.name)) return file.size > MAX_PROTON_BYTES ? t("io.import.fileTooLargeProton") : null;
   const limit = /\.age$/i.test(file.name) ? MAX_AGE_BYTES : /\.json$/i.test(file.name) ? MAX_ENCRYPTED_JSON_BYTES : MAX_CSV_BYTES;
   if (file.size > limit) return t("io.import.fileTooLarge");
   if (!/\.(csv|json|age)$/i.test(file.name)) return t("io.import.fileType");

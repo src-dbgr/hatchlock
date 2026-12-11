@@ -63,6 +63,12 @@ export const VARIANTS: Readonly<Record<string, Readonly<Record<string, readonly 
   LOST_ITEM_TYPE: { type: ["note", "card", "identity", "alias", "sshKey", "wifi", "other"] },
   LOST_KNOWN_COLUMNS: { kind: ["autofill", "times", "realms", "formAddresses", "usageTimes", "other"] },
   LOST_CUSTOM_FIELDS: { column: ["column"] },
+  ITEM_IN_TRASH: { app: ["protonPass"] },
+  ITEM_ATTACHMENTS: { app: ["protonPass"] },
+  LOST_IN_TRASH: { app: ["protonPass"] },
+  LOST_ATTACHMENTS: { app: ["protonPass"] },
+  ZIP_INVALID: { problem: ["damaged", "zip64", "split", "encrypted", "method", "tooManyFiles", "twice"] },
+  PGP_UNSUPPORTED: { problem: ["noIntegrity", "publicKey", "signed", "notPassphrase", "algorithm"] },
 };
 
 /**

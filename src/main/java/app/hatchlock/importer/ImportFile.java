@@ -7,13 +7,15 @@ import app.hatchlock.vault.DuplicateMode;
 import app.hatchlock.vault.Entry;
 import app.hatchlock.vault.HeapCheck;
 
+import java.util.Arrays;
 import java.util.List;
 
 /**
  * Recognises a file to import and turns it into a preview, the one entry point of the web API and of
  * {@code hatch import}: a CSV export ({@link CsvImport}), a Bitwarden JSON export or this app's complete
- * export ({@link BitwardenJson}), an age file ({@link AgeFile}, CSV or JSON inside) or a password-protected
- * Bitwarden export ({@link BitwardenEncrypted}). The type is recognised by the content, never by the name.
+ * export ({@link BitwardenJson}), an age file ({@link AgeFile}, CSV or JSON inside), a password-protected
+ * Bitwarden export ({@link BitwardenEncrypted}) or a Proton Pass export, plain or encrypted ({@link ProtonPassExport},
+ * a ZIP archive or an OpenPGP message). The type is recognised by the content, never by the name.
  */
 public final class ImportFile {
 
@@ -35,7 +37,11 @@ public final class ImportFile {
         /** an age file with a passphrase (this app's encrypted export) */
         AGE("encrypted export (age)"),
         /** a password-protected Bitwarden export */
-        BITWARDEN_ENCRYPTED("password-protected Bitwarden export");
+        BITWARDEN_ENCRYPTED("password-protected Bitwarden export"),
+        /** a ZIP archive (an unencrypted Proton Pass export) */
+        ZIP("Proton Pass export (ZIP)"),
+        /** an encrypted Proton Pass export: a ZIP archive with {@code data.pgp}, or an OpenPGP message */
+        PROTON_PASS_ENCRYPTED("encrypted Proton Pass export");
 
         private final String description;
 
@@ -49,14 +55,15 @@ public final class ImportFile {
 
         /** Whether the file needs a passphrase before it can be read. */
         public boolean encrypted() {
-            return this == AGE || this == BITWARDEN_ENCRYPTED;
+            return this == AGE || this == BITWARDEN_ENCRYPTED || this == PROTON_PASS_ENCRYPTED;
         }
     }
 
     /**
      * The type of a file, from its content.
      *
-     * @throws IllegalArgumentException for an account-restricted Bitwarden export or a file that is too large
+     * @throws IllegalArgumentException for an account-restricted Bitwarden export, a damaged ZIP archive or a file
+     *                                  that is too large
      */
     public static Type typeOf(byte[] file) {
         if (file.length > MAX_FILE_BYTES) {
@@ -65,24 +72,35 @@ public final class ImportFile {
         if (AgeFile.looksLikeAge(file)) {
             return Type.AGE;
         }
+        if (OpenPgpSymmetric.looksLikePgp(file)) {
+            return Type.PROTON_PASS_ENCRYPTED;
+        }
+        if (ProtonPassExport.isZip(file)) {
+            return ProtonPassExport.isEncrypted(file) ? Type.PROTON_PASS_ENCRYPTED : Type.ZIP;
+        }
         if (BitwardenJson.looksLikeJson(file)) {
+            if (ProtonPassJson.isProtonPass(file)) {
+                return Type.JSON;
+            }
             return BitwardenJson.type(file) == BitwardenJson.Type.PASSWORD_PROTECTED ? Type.BITWARDEN_ENCRYPTED : Type.JSON;
         }
         return Type.CSV;
     }
 
     /**
-     * Decrypts an encrypted file (age or a password-protected Bitwarden export).
+     * Decrypts an encrypted file (age, a password-protected Bitwarden export or an encrypted Proton Pass export).
      *
      * @return the content (CSV or JSON); the caller wipes it
      * @throws AgeException                            for an age file that does not open, or a file that is not
      *                                                 encrypted at all ({@code NOT_AN_AGE_FILE})
-     * @throws BitwardenEncrypted.WrongPasswordException for a wrong password of a Bitwarden export
-     * @throws IllegalArgumentException                for a Bitwarden export that is damaged or out of bounds
+     * @throws BitwardenEncrypted.WrongPasswordException for a wrong password of a Bitwarden or Proton Pass export
+     * @throws IllegalArgumentException                for a Bitwarden or Proton Pass export that is damaged or out
+     *                                                 of bounds
      */
     public static byte[] decrypt(byte[] file, Secret passphrase) throws AgeException {
         return switch (typeOf(file)) {
             case BITWARDEN_ENCRYPTED -> BitwardenEncrypted.decrypt(file, passphrase);
+            case PROTON_PASS_ENCRYPTED -> ProtonPassExport.decrypt(file, passphrase);
             // an age file (a complete export of a large vault may hold more than 5 MiB; the reader of its content
             // limits anything else to 5 MiB), or AgeException NOT_AN_AGE_FILE
             default -> AgeFile.decrypt(file, passphrase, BitwardenJson.MAX_OWN_EXPORT_BYTES);
@@ -90,7 +108,8 @@ public final class ImportFile {
     }
 
     /**
-     * Parses an unencrypted file (CSV or JSON) and compares it with the vault's entries.
+     * Parses an unencrypted file (CSV, JSON or the ZIP archive of a Proton Pass export) and compares it with the
+     * vault's entries.
      *
      * @param content not modified; the caller wipes it
      * @return the preview; the caller closes it
@@ -98,8 +117,25 @@ public final class ImportFile {
      * @throws HeapCheck.Refused        if the app has too little memory to read it now
      */
     public static ImportPreview plan(byte[] content, List<Entry> existing, DuplicateMode mode) {
-        if (AgeFile.looksLikeAge(content)) {
+        if (AgeFile.looksLikeAge(content) || OpenPgpSymmetric.looksLikePgp(content)) {
             throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.EXPORT_NEEDS_PASSWORD, "This is an encrypted export: give its passphrase");
+        }
+        if (ProtonPassExport.isZip(content)) {
+            byte[] json = ProtonPassExport.json(content);
+            try {
+                return plan(json, existing, mode);
+            } finally {
+                Arrays.fill(json, (byte) 0);
+            }
+        }
+        if (ProtonPassJson.isProtonPass(content)) {
+            EntryImportResult result = ProtonPassJson.parse(content);
+            try {
+                return EntryImportPlan.of(result, existing, mode);
+            } catch (RuntimeException | Error e) {
+                result.close();
+                throw e;
+            }
         }
         if (BitwardenJson.looksLikeJson(content)) {
             EntryImportResult result = BitwardenJson.parse(content);

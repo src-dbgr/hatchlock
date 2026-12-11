@@ -59,10 +59,17 @@ public final class BitwardenEncrypted {
     private BitwardenEncrypted() {
     }
 
-    /** The wrong password, or a validation string that does not belong to the file. */
+    /**
+     * The wrong password, or a validation string that does not belong to the file; also the wrong passphrase of an
+     * encrypted Proton Pass export ({@link ProtonPassExport}).
+     */
     public static final class WrongPasswordException extends IllegalArgumentException {
         WrongPasswordException() {
-            super("Wrong password for this Bitwarden export");
+            this("Wrong password for this Bitwarden export");
+        }
+
+        WrongPasswordException(String message) {
+            super(message);
         }
     }
 

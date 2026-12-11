@@ -278,6 +278,21 @@ export const server: Translation<typeof source> = {
   "server.EXPORT_NEEDS_PASSWORD": "Dieser Export ist verschlüsselt: Geben Sie seine Passphrase oder sein Passwort ein.",
   "server.EXPORT_NOT_PASSWORD_PROTECTED": "Dieser Bitwarden-Export ist nicht passwortgeschützt.",
   "server.EXPORT_DAMAGED": "Der verschlüsselte Export ist beschädigt oder wurde verändert.",
+  "server.NOT_A_PROTON_PASS_EXPORT": "Diese Datei ist kein Export von Proton Pass.",
+  "server.ZIP_INVALID.damaged": "Die ZIP-Datei ist beschädigt oder unvollständig.",
+  "server.ZIP_INVALID.zip64": "Diese ZIP-Datei verwendet ZIP64, das Hatchlock nicht liest.",
+  "server.ZIP_INVALID.split": "Diese ZIP-Datei ist auf mehrere Dateien verteilt; Hatchlock liest nur eine einzelne Datei.",
+  "server.ZIP_INVALID.encrypted": "Diese ZIP-Datei ist mit einem ZIP-Passwort geschützt, das Hatchlock nicht liest.",
+  "server.ZIP_INVALID.method": "Diese ZIP-Datei ist mit einem Verfahren komprimiert, das Hatchlock nicht liest.",
+  "server.ZIP_INVALID.tooManyFiles": "Die ZIP-Datei enthält mehr als {max} Dateien.",
+  "server.ZIP_INVALID.twice": "Die ZIP-Datei enthält dieselbe Datei zweimal.",
+  "server.PGP_UNSUPPORTED.noIntegrity":
+    "Die Datei ist ohne Integritätsschutz verschlüsselt (ein altes OpenPGP-Format, das sich unbemerkt verändern lässt) und wird abgelehnt.",
+  "server.PGP_UNSUPPORTED.publicKey":
+    "Die Datei ist für einen OpenPGP-Schlüssel verschlüsselt, nicht mit einer Passphrase. Exportieren Sie erneut mit einer Passphrase.",
+  "server.PGP_UNSUPPORTED.signed": "Die verschlüsselte Datei enthält eine signierte Nachricht, die Hatchlock nicht liest.",
+  "server.PGP_UNSUPPORTED.notPassphrase": "Die Datei ist keine mit einer Passphrase verschlüsselte OpenPGP-Nachricht.",
+  "server.PGP_UNSUPPORTED.algorithm": "Die verschlüsselte Datei verwendet ein Verfahren, das Hatchlock nicht liest.",
   "server.KDF_PARAMETER":
     "Die Schlüsselableitungs-Einstellung {parameter} der Datei ({value}) liegt ausserhalb dessen, was Hatchlock annimmt ({min} bis {max}). Exportieren Sie nochmals mit den Standardeinstellungen.",
   "server.WRONG_EXPORT_PASSPHRASE": "Falsche Passphrase für diese Datei.",
@@ -322,6 +337,9 @@ export const server: Translation<typeof source> = {
   "server.ITEM_BREAKS_RULE": "{where}: nicht importiert. {cause}",
   "server.ITEM_IN_TRASH": "{where}: im Bitwarden-Papierkorb, übersprungen.",
   "server.ITEM_UNKNOWN_TYPE": "{where}: ein Typ, den diese Version nicht kennt ({type}), übersprungen.",
+  "server.ITEM_IN_TRASH.protonPass": "{where}: im Papierkorb von Proton Pass, übersprungen.",
+  "server.ITEM_ATTACHMENTS.protonPass": { one: "{where}: {count} Anhang nicht importiert.", other: "{where}: {count} Anhänge nicht importiert." },
+  "server.ITEM_UNKNOWN_FIELD_TYPE": "{where}: ein benutzerdefiniertes Feld eines Typs, den diese Version nicht kennt, nicht importiert.",
   "server.ITEM_ATTACHMENTS": {
     one: "{where}: {count} Anhang nicht importiert (eine Exportdatei enthält keine Anhänge).",
     other: "{where}: {count} Anhänge nicht importiert (eine Exportdatei enthält keine Anhänge).",
@@ -408,4 +426,9 @@ export const server: Translation<typeof source> = {
   "server.LOST_BAD_EXPIRY": "Ablaufdaten, die keine Daten sind ({field})",
   "server.LOST_DATES": "Erstellungs- und Änderungsdaten",
   "server.LOST_MATCH_RULES": "Regeln für den Abgleich von Websites",
+  "server.LOST_IN_TRASH.protonPass": "Elemente im Papierkorb von Proton Pass",
+  "server.LOST_ATTACHMENTS.protonPass": "Anhänge (Proton Pass exportiert sie als eigene Dateien, nicht importiert)",
+  "server.LOST_ALIASES": "Alias-Einstellungen (nur die Alias-Adresse wird übernommen; der Alias bleibt bei Proton)",
+  "server.LOST_ANDROID_APPS": "Verknüpfte Android-Apps",
+  "server.LOST_UNKNOWN_FIELD_TYPE": "Benutzerdefinierte Felder eines Typs, den diese Version nicht kennt",
 };

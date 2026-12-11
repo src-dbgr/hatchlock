@@ -229,7 +229,7 @@ below are all the server sends (a test checks this list against the server and t
 | `ENTRY_NOT_IN_TRASH` | 409 |  | restore of an entry that is not in the trash |
 | `ENTRY_READ_ONLY` | 409 | `title` | an entry with properties of a newer version is not changed |
 | `ENTRY_TOO_LARGE` | 400 | `bytes`, `max`; `part`: `notes` · `fields` · `urls` · `tags` · `title` · `username` · `attachments` · `ext` (the largest, if known), `partBytes` | the entry exceeds the byte limit of a record |
-| `EXPORT_DAMAGED` | 400 |  | a password-protected Bitwarden export that is malformed or modified |
+| `EXPORT_DAMAGED` | 400 |  | a password-protected Bitwarden export or an encrypted Proton Pass export that is malformed or modified (its MAC, MDC or AEAD tag does not match) |
 | `EXPORT_NEEDS_PASSWORD` | 400 |  | an encrypted export sent to `POST /api/import/csv` |
 | `EXPORT_NOT_PASSWORD_PROTECTED` | 400 |  | a plain Bitwarden export sent to `POST /api/import/encrypted` |
 | `EXPORT_PASSPHRASE_TOO_SHORT` | 400 | `min` | a new export passphrase is too short |
@@ -269,6 +269,7 @@ below are all the server sends (a test checks this list against the server and t
 | `NOT_A_BITWARDEN_EXPORT` | 400 |  | a JSON file without `items` |
 | `NOT_A_COPY` | 400 | `file` | `POST /api/vault/backups/trash` with a file that is not a copy of this vault |
 | `NOT_A_LOGIN` | 409 | `title`, `kind` | a login endpoint on an entry of another kind |
+| `NOT_A_PROTON_PASS_EXPORT` | 400 |  | a ZIP archive without `Proton Pass/data.json` (or `data.pgp`), or an encrypted file that holds no Proton Pass export |
 | `NOT_FOUND` | 404 |  | unknown path, or an endpoint this server does not offer |
 | `NOT_RECOVERING` | 409 |  | `POST /api/recover/finish` without a recover flow |
 | `NO_KEY_FILE` | 409 |  | the vault has no key file |
@@ -305,6 +306,7 @@ below are all the server sends (a test checks this list against the server and t
 | `PASSWORD_EMPTY` | 400 |  | an empty password |
 | `PASSWORD_INVALID_CHARACTER` | 400 |  | a password with an invalid character |
 | `PASSWORD_TOO_LONG` | 400 | `max` | a password longer than a saved one may be |
+| `PGP_UNSUPPORTED` | 400 | `problem`: `noIntegrity` · `publicKey` · `signed` · `notPassphrase` · `algorithm` | an OpenPGP message this app refuses: without integrity protection, encrypted to a key, signed, not encrypted with a passphrase, or with an algorithm it does not read |
 | `POLICY_LENGTH` | 400 | `min`, `max`, `length` | a policy length out of range |
 | `POLICY_TOO_WEAK` | 400 | `bits` | a policy below the minimum strength |
 | `RECOVERING` | 423 |  | the restricted recover flow refuses everything else |
@@ -356,6 +358,7 @@ below are all the server sends (a test checks this list against the server and t
 | `WRONG_KEY_FILE` | 401 |  | wrong key file |
 | `WRONG_MASTER` | 401 |  | wrong master passphrase |
 | `WRONG_RECOVERY_CODE` | 401 |  | the code does not open the vault |
+| `ZIP_INVALID` | 400 | `problem`: `damaged` · `zip64` · `split` · `encrypted` · `method` · `tooManyFiles` (`max`) · `twice` | a ZIP archive this app cannot read |
 
 ### Warnings of an import or export
 
@@ -364,7 +367,7 @@ below are all the server sends (a test checks this list against the server and t
 | `EXPORT_TITLE_TOO_LONG` | `title` | a title longer than Bitwarden imports |
 | `EXPORT_TOO_LARGE_TO_IMPORT` | `size`, `max` (MiB) | the export is larger than this app imports |
 | `EXPORT_VALUE_TOO_LONG` | `title`, `what`: `password` · `previousPassword`, `max` (bytes) | a value longer than Bitwarden imports |
-| `ITEM_ATTACHMENTS` | `item`, `title`, `count` | attachments left out |
+| `ITEM_ATTACHMENTS` | `item`, `title`, `count`; `app`: `protonPass` | attachments left out |
 | `ITEM_BREAKS_RULE` | `item`, `title`; `cause` (the code of the rule) if known | item skipped: it breaks a rule of the vault |
 | `ITEM_EXPIRY_INVALID` | `item`, `title`, `field` | an expiry that is not a date |
 | `ITEM_FIELDS_BEYOND` | `item`, `title`, `count`, `max` | fields beyond the limit left out |
@@ -372,7 +375,7 @@ below are all the server sends (a test checks this list against the server and t
 | `ITEM_HIDDEN_SPLIT` | `item`, `title`, `label`, `max` | a long hidden value split into several fields |
 | `ITEM_HISTORY_BEYOND` | `item`, `title`, `max` | older previous passwords left out |
 | `ITEM_HISTORY_NOT_LOGIN` | `item`, `title`, `count` | previous passwords of a non-login left out |
-| `ITEM_IN_TRASH` | `item`, `title` | item in the Bitwarden trash skipped |
+| `ITEM_IN_TRASH` | `item`, `title`; `app`: `protonPass` (the Proton Pass trash) | item in the Bitwarden trash skipped |
 | `ITEM_KIND_MISMATCH` | `item`, `title`, `field`, `kind` | the kind of `hatchlock-kind` does not fit |
 | `ITEM_LABEL_SHORTENED` | `item`, `title`, `max` | a field label shortened |
 | `ITEM_LAYOUT_MISMATCH` | `item`, `title`, `field` | the field layout does not fit |
@@ -389,6 +392,7 @@ below are all the server sends (a test checks this list against the server and t
 | `ITEM_TEXT_AS_HIDDEN` | `item`, `title`, `label`, `max` | a long text value imported as hidden |
 | `ITEM_TOKEN_IGNORED` | `item`, `title`, `field` | a token on an entry without password |
 | `ITEM_TOKEN_INVALID` | `item`, `title`, `field` | a token that is not valid |
+| `ITEM_UNKNOWN_FIELD_TYPE` | `item`, `title` | a custom field of an unknown type left out |
 | `ITEM_UNKNOWN_TYPE` | `item`, `title`, `type` | item of an unknown type skipped |
 | `ITEM_URLS_BEYOND` | `item`, `title`, `max` | websites beyond the limit left out |
 | `ITEM_URL_TOO_LONG` | `item`, `title`, `max` | a website too long left out |
@@ -413,8 +417,10 @@ A warning of a JSON import names the item by its number (`item`, from 1) and its
 
 | Code | Data | Meaning |
 |---|---|---|
+| `LOST_ALIASES` |  | Proton Pass alias settings (the address is kept) |
+| `LOST_ANDROID_APPS` |  | Android apps linked to a Proton Pass login |
 | `LOST_ARCHIVED` |  | archived items |
-| `LOST_ATTACHMENTS` |  | attachments |
+| `LOST_ATTACHMENTS` | `app`: `protonPass` | attachments |
 | `LOST_BAD_EXPIRY` | `field` | expiry dates that are not dates |
 | `LOST_BAD_TOKEN` |  | tokens that are not readable |
 | `LOST_BREAKS_RULE` |  | items that break a rule of the vault |
@@ -425,7 +431,7 @@ A warning of a JSON import names the item by its number (`item`, from 1) and its
 | `LOST_EXTRA_FIELDS` |  | rows with more fields than the header |
 | `LOST_HISTORY_NOT_LOGIN` |  | previous passwords of non-logins |
 | `LOST_INVALID_OTP` |  | one-time codes that are not valid |
-| `LOST_IN_TRASH` |  | items in the Bitwarden trash |
+| `LOST_IN_TRASH` | `app`: `protonPass` (the Proton Pass trash) | items in the Bitwarden trash |
 | `LOST_ITEM_TYPE` | `type`: `note` · `card` · `identity` · `alias` · `sshKey` · `wifi` · `other` | CSV rows that are not logins, by their type |
 | `LOST_KNOWN_COLUMNS` | `kind`: `autofill` · `times` · `realms` · `formAddresses` · `usageTimes` · `other`; `columns` (their headers) | columns of a known format the import does not read |
 | `LOST_LONG_URL` | `max` | websites too long |
@@ -441,6 +447,7 @@ A warning of a JSON import names the item by its number (`item`, from 1) and its
 | `LOST_SHORTENED_ROW` |  | text of a CSV row shortened |
 | `LOST_TAGS_BEYOND` | `max` | tags beyond the limit |
 | `LOST_TAGS_TOO_LARGE` |  | tags that did not fit |
+| `LOST_UNKNOWN_FIELD_TYPE` |  | custom fields of an unknown type |
 | `LOST_UNKNOWN_TYPE` |  | items of an unknown type |
 
 ## Types
@@ -967,6 +974,23 @@ the preview. An account-restricted encrypted Bitwarden export (`"encrypted": tru
 password-protected one sent here → `400` (use `/api/import/encrypted`). Malformed JSON, nesting deeper than
 8 levels, a key twice in one object → `400`.
 
+#### Proton Pass export
+A Proton Pass export (`format` `"Proton Pass (JSON)"`): the ZIP archive Proton Pass writes (`Proton
+Pass/data.json`, stored or deflated; attachments under `Proton Pass/files/` are not read), or that JSON on its
+own. The encrypted export (the archive with `Proton Pass/data.pgp`, or an older single `.pgp` file) goes to
+`/api/import/encrypted`. Mapping: `login` → `login` (`itemUsername`, else `itemEmail`; the e-mail as a text field
+when there are both; `autofillUrls`, else `urls`; `totpUri` as a one-time code; without a password `other`);
+`note` → `note`; `alias` → `note` with the alias address as a text field; `creditCard` → `card` (holder, number,
+expiry, security code, PIN, brand, with their roles); `identity` → `identity` (name, e-mail, phone, birth date,
+address, company, passport number with roles; every other value a field, social security and licence numbers
+hidden); `sshKey`, `wifi`, `custom` → `other`. Custom fields (`extraFields`, section fields as "section:
+field"): text, hidden, totp, timestamp (a date). The vault name and the folder become tags, `pinned` the
+favourite flag. Skipped or not taken over, and named in `notImported`: items in the Proton Pass trash
+(`state` 2), unknown item types, passkeys, attachments, autofill modes, creation and change times, alias
+settings. Limits: the archive at most 16 MiB and 10 000 entries, the JSON at most 16 MiB (its declared size is
+checked before it is inflated, and inflating stops at it), ZIP64, split and encrypted ZIP archives refused,
+nesting at most 14 levels.
+
 #### `POST /api/import/encrypted?mode=preview` and `?mode=import` – encrypted export
 (`POST /api/import/age` is the same.) Imports a file written by `POST /api/export/json-age`,
 `POST /api/export/age` or `hatch export`, any CSV or JSON file encrypted with a passphrase by the `age` tool
@@ -978,6 +1002,15 @@ password-protected one sent here → `400` (use `/api/import/encrypted`). Malfor
 Query, preview, response and the import itself are those of
 `POST /api/import/csv`: the server decrypts the file (scrypt, about 1.4 s; or Bitwarden's KDF),
 then treats the content as a CSV or JSON file.
+
+An **encrypted Proton Pass export** is an OpenPGP message encrypted with the passphrase (RFC 9580; Proton Pass
+writes it with OpenPGP.js: SKESK version 4, iterated and salted S2K with SHA-256, AES-256, SEIPD version 1 with
+MDC), read with Bouncy Castle's primitives. Accepted: armored (CRC-24 checked) or binary, SKESK version 4 (S2K
+salted, iterated or Argon2) or 6, SEIPD version 1 (MDC) or 2 (AEAD: OCB, EAX, GCM), AES only, one literal data
+packet, optionally compressed (ZIP, ZLIB; inflating stops at 16 MiB). Refused with `400`: data without
+integrity protection (SED), a message encrypted to a key, a signed message, S2K without salt. A wrong passphrase
+is `401 WRONG_EXPORT_PASSPHRASE`; a message whose MDC or AEAD tag does not match is `400` (damaged or altered),
+and nothing of it is read.
 
 A **password-protected Bitwarden export** (`"encrypted": true, "passwordProtected": true`) is opened as
 Bitwarden's clients write it: PBKDF2-HMAC-SHA-256 of the password with the UTF-8 of the `salt` string

@@ -6,11 +6,13 @@ import {
   csvFileProblem,
   csvReducer,
   duplicateLabel,
+  type EncryptedKind,
   importButtonLabel,
   importCount,
   importResultMessage,
   INITIAL_CSV_STATE,
   isAgeFile,
+  isProtonPassEncrypted,
   isPasswordProtectedJson,
   jsonImportNote,
   formatName,
@@ -19,7 +21,7 @@ import {
   previewSummary,
   supportedExports,
 } from "../lib/csvImport";
-import { useI18n } from "../i18n";
+import { useI18n, type MessageKey } from "../i18n";
 import { kindLabel } from "../lib/entryModel";
 import { Dialog } from "./Dialog";
 import { AlertIcon } from "./Icons";
@@ -29,12 +31,26 @@ import { useReadOnlyControl, writeTitle } from "./ReadOnly";
 /** Rows shown in the preview list; the rest is summarised. */
 const MAX_LISTED = 500;
 
+/** What the passphrase step says, per kind of encrypted file. */
+const ENCRYPTED_LEAD = {
+  age: "io.import.encryptedAge",
+  bitwarden: "io.import.encryptedBitwarden",
+  proton: "io.import.encryptedProton",
+} as const satisfies Record<EncryptedKind, MessageKey>;
+
+const DECRYPTING = {
+  age: "io.import.decryptingAge",
+  bitwarden: "io.import.decryptingBitwarden",
+  proton: "io.import.decryptingProton",
+} as const satisfies Record<EncryptedKind, MessageKey>;
+
 /**
- * Import of a file: Hatchlock's complete export or a Bitwarden JSON export (every kind of entry), or a CSV
- * export of another manager. Pick a file, preview (no passwords leave the server), import.
+ * Import of a file: Hatchlock's complete export, a Bitwarden JSON export or a Proton Pass export (every kind of
+ * entry), or a CSV export of another manager. Pick a file, preview (no passwords leave the server), import.
  * The file bytes live in one buffer that is zeroed after the import, on
  * "Choose another file", on errors that end the flow, and when the dialog closes.
- * An encrypted export (an age file, or a password-protected Bitwarden export) asks for its passphrase
+ * An encrypted export (an age file, a password-protected Bitwarden export or an encrypted Proton Pass export) asks
+ * for its passphrase
  * first; the server decrypts
  * it for the preview and again for the import, so the passphrase is kept (as a string,
  * which JavaScript cannot wipe) until then and dropped with the buffer.
@@ -110,8 +126,9 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
         return;
       }
       buffer.current = bytes;
-      if (isAgeFile(bytes) || isPasswordProtectedJson(bytes)) {
-        dispatch({ type: "encrypted", kind: isAgeFile(bytes) ? "age" : "bitwarden" });
+      const kind = isAgeFile(bytes) ? "age" : isPasswordProtectedJson(bytes) ? "bitwarden" : isProtonPassEncrypted(bytes) ? "proton" : null;
+      if (kind !== null) {
+        dispatch({ type: "encrypted", kind });
         return;
       }
       const preview = await api.previewCsv(bytes, "skip");
@@ -180,12 +197,12 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
       {state.step === "passphrase" ? (
         <form className="form" onSubmit={(e) => void openEncrypted(e)} noValidate aria-busy={busy}>
           <p className="small dialog-lead">
-            {rich(state.kind === "age" ? "io.import.encryptedAge" : "io.import.encryptedBitwarden", {
+            {rich(ENCRYPTED_LEAD[state.kind], {
               file: <span className="mono small csv-file">{state.fileName}</span>,
             })}
           </p>
           <PassphraseInput
-            label={state.kind === "age" ? t("io.exportPassphrase") : t("io.import.exportPassword")}
+            label={state.kind === "bitwarden" ? t("io.import.exportPassword") : t("io.exportPassphrase")}
             inputRef={passphraseInput}
             disabled={busy}
             autoFocus
@@ -198,7 +215,7 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
           ) : null}
           {state.checking ? (
             <p className="loading-line small" role="status">
-              <span className="spinner" aria-hidden="true" /> {t(state.kind === "age" ? "io.import.decryptingAge" : "io.import.decryptingBitwarden")}
+              <span className="spinner" aria-hidden="true" /> {t(DECRYPTING[state.kind])}
             </p>
           ) : null}
           <div className="dialog-actions">
@@ -215,7 +232,11 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
       ) : state.step === "choose" || state.step === "reading" ? (
         <div className="form">
           <p className="small dialog-lead">
-            {rich("io.import.lead", { json: <span className="mono">.json</span>, age: <span className="mono">.age</span> })}
+            {rich("io.import.lead", {
+              json: <span className="mono">.json</span>,
+              zip: <span className="mono">.zip</span>,
+              age: <span className="mono">.age</span>,
+            })}
           </p>
           <p className="small muted">{jsonImportNote()}</p>
           <ul className="csv-guide small">
@@ -235,7 +256,7 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
               id={fileId}
               className="input file-input"
               type="file"
-              accept=".json,.csv,.age,application/json,text/csv"
+              accept=".json,.csv,.age,.zip,.pgp,application/json,text/csv,application/zip"
               disabled={busy}
               aria-describedby={state.step === "choose" && state.error !== null ? `${hintId} ${fileErrorId}` : hintId}
               aria-invalid={(state.step === "choose" && state.error !== null) || undefined}

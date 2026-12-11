@@ -1,0 +1,217 @@
+{
+  "version": "1.31.0",
+  "userId": "test-user-id",
+  "encrypted": false,
+  "vaults": {
+    "share-personal": {
+      "name": "Personal",
+      "description": "Hand-written test export, no real data",
+      "display": {"color": 0, "icon": 0},
+      "folders": [
+        {"folderId": "folder-work", "parentFolderId": null, "name": "Work"}
+      ],
+      "items": [
+        {
+          "itemId": "item-1", "shareId": "share-personal", "folderId": "folder-work",
+          "data": {
+            "metadata": {"name": "Example Mail", "note": "Login notes", "itemUuid": "aaaa0001"},
+            "extraFields": [
+              {"fieldName": "Customer no.", "type": "text", "data": {"content": "A-1234"}},
+              {"fieldName": "Recovery PIN", "type": "hidden", "data": {"content": "9876"}},
+              {"fieldName": "Backup code", "type": "totp", "data": {"totpUri": "otpauth://totp/Backup?secret=KRSXG5CTMVRXEZLU"}},
+              {"fieldName": "Renew by", "type": "timestamp", "data": {"timestamp": "2027-03-01"}}
+            ],
+            "type": "login",
+            "content": {
+              "itemEmail": "alice@example.com",
+              "itemUsername": "alice",
+              "password": "correct horse battery",
+              "urls": ["https://mail.example.com/login"],
+              "autofillUrls": [
+                {"url": "https://mail.example.com/login", "mode": 0},
+                {"url": "https://example.com", "mode": 1}
+              ],
+              "totpUri": "otpauth://totp/Example:alice?secret=JBSWY3DPEHPK3PXP&issuer=Example",
+              "passkeys": [
+                {"keyId": "a2V5", "content": "Y29udGVudA==", "domain": "mail.example.com", "rpId": "mail.example.com",
+                 "rpName": "Example", "userName": "alice", "userDisplayName": "Alice", "userId": "dXNlcg==",
+                 "createTime": 1700000000, "note": "", "credentialId": "Y3JlZA==", "userHandle": "aGFuZGxl"}
+              ]
+            }
+          },
+          "state": 1, "aliasEmail": null, "contentFormatVersion": 8,
+          "createTime": 1700000000, "modifyTime": 1700000100, "pinned": true, "shareCount": 0,
+          "files": ["share-personal.item-1.invoice.pdf"]
+        },
+        {
+          "itemId": "item-2", "shareId": "share-personal", "folderId": null,
+          "data": {
+            "metadata": {"name": "", "note": "", "itemUuid": "aaaa0002"},
+            "extraFields": [],
+            "type": "login",
+            "content": {
+              "itemEmail": "bob@example.org", "itemUsername": "", "password": "pw-bob",
+              "urls": ["https://forum.example.org/"], "autofillUrls": [], "totpUri": "", "passkeys": []
+            }
+          },
+          "state": 1, "aliasEmail": null, "contentFormatVersion": 8,
+          "createTime": 1700000000, "modifyTime": 1700000000, "pinned": false
+        },
+        {
+          "itemId": "item-3", "shareId": "share-personal", "folderId": null,
+          "data": {
+            "metadata": {"name": "Shop without password", "note": "", "itemUuid": "aaaa0003"},
+            "extraFields": [],
+            "type": "login",
+            "content": {
+              "itemEmail": "carol@example.net", "itemUsername": "carol", "password": "",
+              "urls": ["https://shop.example"], "totpUri": "", "passkeys": []
+            }
+          },
+          "state": 1, "aliasEmail": null, "contentFormatVersion": 8,
+          "createTime": 1700000000, "modifyTime": 1700000000, "pinned": false
+        },
+        {
+          "itemId": "item-4", "shareId": "share-personal", "folderId": null,
+          "data": {
+            "metadata": {"name": "Door codes", "note": "Front door 1234\nGarage 5678", "itemUuid": "aaaa0004"},
+            "extraFields": [], "type": "note", "content": {}
+          },
+          "state": 1, "aliasEmail": null, "contentFormatVersion": 8,
+          "createTime": 1700000000, "modifyTime": 1700000000, "pinned": false
+        },
+        {
+          "itemId": "item-5", "shareId": "share-personal", "folderId": null,
+          "data": {
+            "metadata": {"name": "Newsletter alias", "note": "for shops", "itemUuid": "aaaa0005"},
+            "extraFields": [], "type": "alias", "content": {}
+          },
+          "state": 1, "aliasEmail": "shops.test123@alias.example", "contentFormatVersion": 8,
+          "createTime": 1700000000, "modifyTime": 1700000000, "pinned": false
+        },
+        {
+          "itemId": "item-6", "shareId": "share-personal", "folderId": null,
+          "data": {
+            "metadata": {"name": "Test Visa", "note": "", "itemUuid": "aaaa0006"},
+            "extraFields": [],
+            "type": "creditCard",
+            "content": {
+              "cardholderName": "Alice Example", "cardType": 2, "number": "4111111111111111",
+              "verificationNumber": "123", "expirationDate": "2029-03", "pin": "4321"
+            }
+          },
+          "state": 1, "aliasEmail": null, "contentFormatVersion": 8,
+          "createTime": 1700000000, "modifyTime": 1700000000, "pinned": false
+        },
+        {
+          "itemId": "item-7", "shareId": "share-personal", "folderId": null,
+          "data": {
+            "metadata": {"name": "Me", "note": "", "itemUuid": "aaaa0007"},
+            "extraFields": [],
+            "type": "identity",
+            "content": {
+              "fullName": "Alice Q. Example", "email": "alice@example.com", "phoneNumber": "+1 555 0100",
+              "firstName": "Alice", "middleName": "", "lastName": "Example", "birthdate": "1990-04-01", "gender": "",
+              "extraPersonalDetails": [{"fieldName": "Nickname", "type": "text", "data": {"content": "Al"}}],
+              "organization": "", "streetAddress": "1 Test Street", "zipOrPostalCode": "12345", "city": "Testville",
+              "stateOrProvince": "", "countryOrRegion": "Exampleland", "floor": "", "county": "",
+              "extraAddressDetails": [],
+              "socialSecurityNumber": "000-00-0000", "passportNumber": "X0000000", "licenseNumber": "",
+              "website": "", "xHandle": "", "secondPhoneNumber": "", "linkedin": "", "reddit": "", "facebook": "",
+              "yahoo": "", "instagram": "", "extraContactDetails": [],
+              "company": "Example Corp", "jobTitle": "Tester", "personalWebsite": "", "workPhoneNumber": "",
+              "workEmail": "", "extraWorkDetails": [],
+              "extraSections": [
+                {"sectionName": "Membership", "sectionFields": [
+                  {"fieldName": "Number", "type": "hidden", "data": {"content": "M-42"}}
+                ]}
+              ]
+            }
+          },
+          "state": 1, "aliasEmail": null, "contentFormatVersion": 8,
+          "createTime": 1700000000, "modifyTime": 1700000000, "pinned": false
+        },
+        {
+          "itemId": "item-8", "shareId": "share-personal", "folderId": null,
+          "data": {
+            "metadata": {"name": "Deploy key", "note": "", "itemUuid": "aaaa0008"},
+            "extraFields": [],
+            "type": "sshKey",
+            "content": {
+              "privateKey": "-----BEGIN OPENSSH PRIVATE KEY-----\nTESTKEYNOTREAL\n-----END OPENSSH PRIVATE KEY-----",
+              "publicKey": "ssh-ed25519 AAAATESTKEYNOTREAL test@example",
+              "sections": [{"sectionName": "", "sectionFields": [
+                {"fieldName": "Host", "type": "text", "data": {"content": "git.example.com"}}
+              ]}]
+            }
+          },
+          "state": 1, "aliasEmail": null, "contentFormatVersion": 8,
+          "createTime": 1700000000, "modifyTime": 1700000000, "pinned": false
+        },
+        {
+          "itemId": "item-9", "shareId": "share-personal", "folderId": null,
+          "data": {
+            "metadata": {"name": "Home Wi-Fi", "note": "", "itemUuid": "aaaa0009"},
+            "extraFields": [],
+            "type": "wifi",
+            "content": {"ssid": "TestNet", "password": "wifi-pass-1", "security": 2, "sections": []}
+          },
+          "state": 1, "aliasEmail": null, "contentFormatVersion": 8,
+          "createTime": 1700000000, "modifyTime": 1700000000, "pinned": false
+        },
+        {
+          "itemId": "item-10", "shareId": "share-personal", "folderId": null,
+          "data": {
+            "metadata": {"name": "API token", "note": "", "itemUuid": "aaaa0010"},
+            "extraFields": [],
+            "type": "custom",
+            "content": {"sections": [{"sectionName": "Service", "sectionFields": [
+              {"fieldName": "Key", "type": "hidden", "data": {"content": "key-123"}},
+              {"fieldName": "Expires", "type": "timestamp", "data": {"timestamp": "2028-12-31"}},
+              {"fieldName": "Scope", "type": "text", "data": {"content": "read"}}
+            ]}]}
+          },
+          "state": 1, "aliasEmail": null, "contentFormatVersion": 8,
+          "createTime": 1700000000, "modifyTime": 1700000000, "pinned": false
+        },
+        {
+          "itemId": "item-11", "shareId": "share-personal", "folderId": null,
+          "data": {
+            "metadata": {"name": "Old account", "note": "", "itemUuid": "aaaa0011"},
+            "extraFields": [], "type": "login",
+            "content": {"itemEmail": "", "itemUsername": "old", "password": "pw-old", "urls": [], "totpUri": "", "passkeys": []}
+          },
+          "state": 2, "aliasEmail": null, "contentFormatVersion": 8,
+          "createTime": 1700000000, "modifyTime": 1700000000, "pinned": false
+        },
+        {
+          "itemId": "item-12", "shareId": "share-personal", "folderId": null,
+          "data": {
+            "metadata": {"name": "Future thing", "note": "", "itemUuid": "aaaa0012"},
+            "extraFields": [], "type": "hologram", "content": {"beam": "x"}
+          },
+          "state": 1, "aliasEmail": null, "contentFormatVersion": 9,
+          "createTime": 1700000000, "modifyTime": 1700000000, "pinned": false
+        }
+      ]
+    },
+    "share-shared": {
+      "name": "Shared",
+      "description": "",
+      "display": {"color": 1, "icon": 1},
+      "items": [
+        {
+          "itemId": "item-13", "shareId": "share-shared", "folderId": null,
+          "data": {
+            "metadata": {"name": "Example Shop", "note": "", "itemUuid": "aaaa0013"},
+            "extraFields": [], "type": "login",
+            "content": {"itemEmail": "", "itemUsername": "dave", "password": "pw-dave",
+              "urls": ["https://shop.example.com"], "totpUri": "", "passkeys": []}
+          },
+          "state": 1, "aliasEmail": null, "contentFormatVersion": 8,
+          "createTime": 1700000000, "modifyTime": 1700000000, "pinned": false
+        }
+      ]
+    }
+  }
+}

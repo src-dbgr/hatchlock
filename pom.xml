@@ -62,6 +62,14 @@
             <version>${icu4j.version}</version>
         </dependency>
 
+        <!-- tests only: writes OpenPGP messages with an implementation independent of the app's own reader
+             (OpenPgpSymmetric), the encrypted Proton Pass fixtures; never shipped -->
+        <dependency>
+            <groupId>org.bouncycastle</groupId>
+            <artifactId>bcpg-jdk18on</artifactId>
+            <version>${bouncycastle.version}</version>
+            <scope>test</scope>
+        </dependency>
         <dependency>
             <groupId>org.junit.jupiter</groupId>
             <artifactId>junit-jupiter</artifactId>
