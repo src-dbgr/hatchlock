@@ -13,33 +13,44 @@ final class JsonShape {
     static final int MAX_DEPTH = 32;
 
     private final byte[] bytes;
+    private final int end;
     private int at;
 
-    private JsonShape(byte[] bytes) {
+    private JsonShape(byte[] bytes, int from, int end) {
         this.bytes = bytes;
+        this.at = from;
+        this.end = end;
     }
 
     /** True for exactly one JSON object, optionally surrounded by JSON whitespace, in well-formed UTF-8. */
     static boolean isObject(byte[] bytes) {
-        JsonShape shape = new JsonShape(bytes);
+        return isObject(bytes, 0, bytes.length);
+    }
+
+    /** As {@link #isObject(byte[])} for the bytes from {@code from} (inclusive) to {@code end} (exclusive). */
+    static boolean isObject(byte[] bytes, int from, int end) {
+        if (from < 0 || end > bytes.length || from > end) {
+            return false;
+        }
+        JsonShape shape = new JsonShape(bytes, from, end);
         try {
             shape.space();
             if (shape.peek() != '{' || !shape.value(0)) {
                 return false;
             }
             shape.space();
-            return shape.at == bytes.length;
+            return shape.at == end;
         } catch (ArrayIndexOutOfBoundsException e) {
             return false;
         }
     }
 
     private int peek() {
-        return at < bytes.length ? bytes[at] & 0xff : -1;
+        return at < end ? bytes[at] & 0xff : -1;
     }
 
     private void space() {
-        while (at < bytes.length) {
+        while (at < end) {
             int c = bytes[at] & 0xff;
             if (c != ' ' && c != '\t' && c != '\n' && c != '\r') {
                 return;

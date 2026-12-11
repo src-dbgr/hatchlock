@@ -231,8 +231,16 @@ class RelayTest {
         relay.sendBytes(large);
         assertEquals("{\"instance\":\"fedcba9876543210\",\"message\":{\"type\":\"error\",\"error\":\"TOO_LARGE\"}}",
                 relay.receive(), "a message over 64 KiB is refused on the channel it was addressed to");
+        String noAddress = "{\"instance\":null,\"message\":{\"type\":\"error\",\"error\":\"BAD_REQUEST\"}}";
         relay.send("{\"instance\":\"0123456789ABCDEF\",\"message\":{}}");
-        assertEquals(error("BAD_REQUEST"), relay.receive(), "not an address: a request of the relay's own");
+        assertEquals(noAddress, relay.receive(), "begins like an envelope: never answered as a request of the relay's own");
+        relay.send("{\"instance\":\"short\"}");
+        assertEquals(noAddress, relay.receive());
+        relay.send("{\"instance\":\"0123456789abcdef\",\"message\":{},\"x\":1}");
+        assertEquals("{\"instance\":\"0123456789abcdef\",\"message\":{\"type\":\"error\",\"error\":\"BAD_REQUEST\"}}",
+                relay.receive(), "a member after message is not an envelope");
+        relay.send(own("status"));
+        assertTrue(relay.receive().startsWith("{\"type\":\"status\""), "the relay's own answers keep their order");
         assertEquals(Relay.EXIT_OK, relay.close());
     }
 
@@ -321,6 +329,9 @@ class RelayTest {
             this(A, state, false);
         }
 
+        /** Answers nothing at all after the connect frame (but reads, so the socket does not fill). */
+        boolean hanging;
+
         FakeApp(String handle, String state, boolean deaf) throws IOException {
             this.handle = handle;
             this.deaf = deaf;
@@ -351,6 +362,9 @@ class RelayTest {
                     byte[] frame = Relay.readFrame(c);
                     if (frame == null) {
                         return;
+                    }
+                    if (hanging) {
+                        continue;
                     }
                     String text = new String(frame, UTF_8);
                     if (text.equals("{\"type\":\"status\"}")) {
@@ -638,6 +652,10 @@ class RelayTest {
         assertEquals(detached(A), relay.receive());
         relay.send("{\"instance\":\"" + B + "\",\"message\":\"text\"}");
         assertEquals(detached(B), relay.receive(), "m must be an object");
+        relay.send(attach(B));
+        assertEquals(attached(B), relay.receive());
+        relay.send("{\"instance\":\"" + B + "\",\"message\":{\"a\":1},\"b\":{\"c\":2}}");
+        assertEquals(detached(B), relay.receive(), "m must end where the envelope ends");
         assertEquals(List.of(), a.received);
         assertEquals(List.of(), b.received);
         relay.send(own("status"));
@@ -674,6 +692,149 @@ class RelayTest {
         }
         assertEquals(to(B, "{\"k\":1}"), answer);
         relay.close();
+    }
+
+    /**
+     * Four instances that accept and never answer: status still answers within its deadline, marks them
+     * UNAVAILABLE, and a session with a healthy instance goes on meanwhile.
+     */
+    @Test
+    void hangingInstancesNeitherDelayStatusPastItsDeadlineNorHoldUpASession() throws Exception {
+        List<FakeApp> apps = new ArrayList<>();
+        for (int i = 0; i < 4; i++) {
+            FakeApp hung = app(String.format("%016x", 0x100 + i), "UNLOCKED");
+            hung.hanging = true;
+            apps.add(hung);
+        }
+        FakeApp healthy = app(A, "UNLOCKED");
+        apps.add(healthy);
+        Running relay = relay(of(apps.toArray(FakeApp[]::new)));
+        relay.send(attach(A));
+        assertEquals(attached(A), relay.receive());
+        long start = System.nanoTime();
+        relay.send(own("status"));
+        relay.send(to(A, "{\"k\":1}"));
+        assertEquals(to(A, "{\"k\":1}"), relay.receive(), "the session's answer does not wait for status");
+        assertTrue((System.nanoTime() - start) / 1_000_000 < 1000);
+        String status = relay.receive();
+        long millis = (System.nanoTime() - start) / 1_000_000;
+        assertTrue(millis < Relay.STATUS_DEADLINE_MILLIS + 1000, "took " + millis + " ms");
+        assertTrue(millis < 2 * Relay.STATUS_TIMEOUT_MILLIS, "all four asked at once, took " + millis + " ms");
+        for (int i = 0; i < 4; i++) {
+            assertTrue(status.contains("{\"instance\":\"" + String.format("%016x", 0x100 + i) + "\",\"state\":\"UNAVAILABLE\"}"),
+                    status);
+        }
+        assertTrue(status.contains("{\"instance\":\"" + A + "\",\"state\":\"UNLOCKED\"}"), status);
+        relay.send(to(A, "{\"k\":2}"));
+        assertEquals(to(A, "{\"k\":2}"), relay.receive());
+        relay.close();
+    }
+
+    /** Instances whose connect never completes: status answers at its deadline all the same. */
+    @Test
+    void statusAnswersAtItsDeadlineWhenConnectsHang() throws Exception {
+        FakeApp healthy = app(A, "UNLOCKED");
+        List<BridgeDirectory.Live> live = new ArrayList<>();
+        for (int i = 0; i < 4; i++) {
+            live.add(new BridgeDirectory.Live(String.format("%016x", 0x200 + i), healthy.socket));
+        }
+        live.add(healthy.live());
+        Relay.Instances base = of(live);
+        Relay.Instances slow = new Relay.Instances() {
+            @Override
+            public List<BridgeDirectory.Live> live() {
+                return live;
+            }
+
+            @Override
+            public Optional<SocketChannel> connect(BridgeDirectory.Live which) {
+                if (!which.handle().equals(A)) {
+                    try {
+                        Thread.sleep(20_000);
+                    } catch (InterruptedException e) {
+                        return Optional.empty();
+                    }
+                }
+                return base.connect(which);
+            }
+        };
+        Running relay = relay(slow);
+        relay.send(attach(A));
+        assertEquals(attached(A), relay.receive());
+        long start = System.nanoTime();
+        relay.send(own("status"));
+        String status = relay.receive();
+        long millis = (System.nanoTime() - start) / 1_000_000;
+        assertTrue(millis >= Relay.STATUS_DEADLINE_MILLIS - 100 && millis < Relay.STATUS_DEADLINE_MILLIS + 1000,
+                "took " + millis + " ms");
+        assertTrue(status.contains("{\"instance\":\"0000000000000200\",\"state\":\"UNAVAILABLE\"}"), status);
+        assertTrue(status.contains("{\"instance\":\"" + A + "\",\"state\":\"UNLOCKED\"}"), status);
+        relay.send(to(A, "{\"k\":1}"));
+        assertEquals(to(A, "{\"k\":1}"), relay.receive());
+        relay.close();
+    }
+
+    /** More requests of the relay's own than its queue takes: the reader never waits, the rest get BUSY in turn. */
+    @Test
+    void answersBusyInItsTurnWhenItsOwnRequestsPileUp() throws Exception {
+        FakeApp hung = app(B, "UNLOCKED");
+        hung.hanging = true;
+        FakeApp healthy = app(A, "UNLOCKED");
+        Running relay = relay(of(hung, healthy));
+        relay.send(attach(A));
+        relay.receive();
+        relay.send(own("status")); // keeps the worker busy until the deadline
+        Thread.sleep(200);
+        int extra = 5;
+        for (int i = 0; i < Relay.QUEUED_REQUESTS + extra; i++) {
+            relay.send(detach("2222222222222222"));
+        }
+        relay.send(to(A, "{\"k\":1}"));
+        assertEquals(to(A, "{\"k\":1}"), relay.receive(), "the reader went on at once");
+        assertTrue(relay.receive().contains("\"status\""));
+        for (int i = 0; i < Relay.QUEUED_REQUESTS; i++) {
+            assertEquals(own("ok"), relay.receive());
+        }
+        for (int i = 0; i < extra; i++) {
+            assertEquals(error("BUSY"), relay.receive());
+        }
+        relay.send(own("status"));
+        assertTrue(relay.receive().contains("\"status\""), "in step afterwards");
+        relay.close();
+    }
+
+    /** An attach's own direct buffers hold nothing of a frame once it was written or read, nor of a partial one. */
+    @Test
+    void theAttachBuffersAreWipedAfterEachFrame() throws Exception {
+        Path socket = Files.createTempDirectory("hw").resolve("w.s");
+        try (ServerSocketChannel server = ServerSocketChannel.open(StandardProtocolFamily.UNIX)) {
+            server.bind(UnixDomainSocketAddress.of(socket));
+            try (SocketChannel a = SocketChannel.open(UnixDomainSocketAddress.of(socket));
+                 SocketChannel b = server.accept()) {
+                ByteBuffer out = ByteBuffer.allocateDirect(4 + NativeMessaging.MAX_FRAME);
+                ByteBuffer in = ByteBuffer.allocateDirect(4 + NativeMessaging.MAX_FRAME);
+                byte[] secret = "{\"key\":\"c2VjcmV0LXBhaXJpbmcta2V5\"}".getBytes(UTF_8);
+                Relay.writeFrame(a, secret, out);
+                assertArrayEquals(secret, Relay.readFrame(b, in));
+                assertTrue(zero(out) && zero(in));
+                a.write(ByteBuffer.wrap(new byte[] {0, 0, 0, 20, 'p', 'a', 'r', 't'}));
+                a.shutdownOutput();
+                assertNull(Relay.readFrame(b, in), "the connection ended inside the frame");
+                assertTrue(zero(in), "the partial frame is wiped too");
+            }
+        } finally {
+            Files.deleteIfExists(socket);
+            Files.deleteIfExists(socket.getParent());
+        }
+    }
+
+    private static boolean zero(ByteBuffer buffer) {
+        for (int i = 0; i < buffer.capacity(); i++) {
+            if (buffer.get(i) != 0) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static void waitFor(java.util.function.BooleanSupplier condition, String what) throws InterruptedException {

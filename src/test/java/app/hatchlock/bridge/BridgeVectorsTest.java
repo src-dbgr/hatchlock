@@ -921,6 +921,10 @@ class BridgeVectorsTest {
                 {"an instance handle in upper case", attachRequest("attach", INSTANCE.toUpperCase(java.util.Locale.ROOT))},
                 {"a message to an instance that is not attached", to(INSTANCE, "{\"type\":\"status\"}")},
                 {"detach of an instance that is not attached", attachRequest("detach", INSTANCE_B)},
+                {"an envelope without a valid address", "{\"instance\":\"" + INSTANCE.toUpperCase(java.util.Locale.ROOT)
+                        + "\",\"message\":{}}"},
+                {"an envelope with a member after the message", "{\"instance\":\"" + INSTANCE
+                        + "\",\"message\":{},\"x\":1}"},
         };
         for (String[] c : cases) {
             try (TwoInstances env = new TwoInstances()) {

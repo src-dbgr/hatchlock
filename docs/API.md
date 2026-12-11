@@ -1203,12 +1203,13 @@ port and one relay per instance, attached to it, nothing versioned) is gone. The
 `proto` and the bridge file's `proto=1` are the instance socket's protocol, which did not change.
 
 **The relay's own requests** carry `"proto":2`, and so does every answer the relay writes itself;
-they are answered one by one, in order, on a thread of their own (a slow `status` never holds up a
-session's messages):
+they are answered one by one, in order, on a thread of their own. A slow one delays only the later
+requests of the relay's own, never an instance message, which the relay forwards as it reads it. At
+most 16 wait; each further one is answered `BUSY` in its turn (more than 256 of those end the relay):
 
 | Request | Answer |
 |---|---|
-| `{"type":"status","proto":2}` | `{"type":"status","proto":2,"state":"NOT_RUNNING"}`, or `{"type":"status","proto":2,"state":"RUNNING","instances":[{"instance":"<I>","state":"LOCKED" \| "UNLOCKED" \| "UNAVAILABLE"}]}`: every live instance (a `<id>.bridge` whose `<id>.lock` is held), each asked for its `status` on a connection of its own |
+| `{"type":"status","proto":2}` | `{"type":"status","proto":2,"state":"NOT_RUNNING"}`, or `{"type":"status","proto":2,"state":"RUNNING","instances":[{"instance":"<I>","state":"LOCKED" \| "UNLOCKED" \| "UNAVAILABLE"}]}`: every live instance (a `<id>.bridge` whose `<id>.lock` is held), all asked at once for their `status`, each on a connection of its own; an instance that has not answered within 4 seconds is `UNAVAILABLE`, so the answer comes within about 4 seconds |
 | `{"type":"attach","proto":2,"instance":"<I>"}` | `{"type":"attached","proto":2,"instance":"<I>"}` after the connect frame was sent on a new connection to that instance; `NOT_RUNNING` if it is not live or fails the checks below, `ATTACHED` if this port has it attached already, `TOO_MANY` with 8 attached |
 | `{"type":"detach","proto":2,"instance":"<I>"}` | `{"type":"ok","proto":2}` once the connection to that instance is closed (also when none was attached); nothing of that connection reaches the extension after this answer |
 | `{"type":"open","proto":2}` | starts the installed app, detached, when no instance is live: `{"type":"ok","proto":2}`; `RUNNING` if one is, `RATE_LIMITED` within 10 s of the last start that happened by any relay of the user, `NOT_INSTALLED` for a relay that does not run from an installation, `START_FAILED` if no way to start it worked |
@@ -1220,18 +1221,22 @@ has another `type` `BAD_REQUEST`. The extension, in turn, ends the port with its
 protocol 1 sends none), and tells the user to update both.
 
 **Instance messages** are `{"instance":"<I>","message":<m>}` in both directions, exactly in this
-form: no space, `instance` first, `m` a JSON object (the extension's `JSON.stringify` of an object
-literal writes it so). The relay checks only these bytes (the prefix, the 16 hex characters of `I`,
-a final `}` after an object) and writes `m` unchanged as one frame to the connection of `I`; it
-never parses `m`. Every frame of that connection comes back as `{"instance":"<I>","message":<frame>}`,
+form: no space, `instance` first, `m` a JSON object and nothing after it but the envelope's final
+`}` (the extension's `JSON.stringify` of an object literal writes it so). The relay checks the prefix
+and the 16 hex characters of `I`, and that `m` is exactly one well-formed JSON object ending right
+before the final `}` (a syntax check in place, no value decoded); then it writes `m` unchanged as
+one frame to the connection of `I`. Every frame of that connection comes back as `{"instance":"<I>","message":<frame>}`,
 where `I` is the instance of the connection it came from, never one the frame names. Of a frame the
 relay checks only that it is one well-formed JSON object in UTF-8 (a frame that is not would make the
 browser end the port, and with it every other instance's session), without decoding or keeping a
 value. Each instance message gets exactly one answer, in order, on its instance; answers of
 different instances may interleave. An instance message for an instance this port has not attached
-is answered with `{"instance":"<I>","message":{"type":"error","error":"NOT_ATTACHED"}}`; the
-extension drops instance messages for an instance it has no channel for (one it detached may still
-have answers in flight).
+(or whose attach just ended) is answered with
+`{"instance":"<I>","message":{"type":"error","error":"NOT_ATTACHED"}}`, one in that form but with a
+malformed `m` with `BAD_REQUEST` instead, and a message that begins with `{"instance":"` but has no
+valid address with `{"instance":null,"message":{"type":"error","error":"BAD_REQUEST"}}`. None of
+these is the answer to a request of the relay's own: the extension drops instance messages for an
+instance it has no channel for (one it detached may still have answers in flight).
 
 **Detach.** The relay closes the connection of one instance alone, and says
 `{"type":"detached","proto":2,"instance":"<I>"}`, when the app closes it (it quits, or the
@@ -1399,7 +1404,8 @@ The relay answers these itself, in clear (see "The relay"):
 | Code | Meaning | The extension |
 |---|---|---|
 | `PROTO_MISMATCH` | A request of the relay's own without `"proto":2` (an extension of another protocol version) | Never sends one; it fails with its own `PROTO_MISMATCH` against a relay of another version: "This extension and the Hatchlock app do not fit together. Update both to their latest versions." |
-| `NOT_ATTACHED` | An instance message for an instance this port has not attached (in that instance's envelope) | Never sends one; it drops the answer |
+| `NOT_ATTACHED` | An instance message for an instance this port has not attached, or whose attach ended as the message came (in that instance's envelope) | Drops it: it sends instance messages only on a channel it holds, and a channel that just ended has no one waiting |
+| `BUSY` | 16 requests of the relay's own were waiting; answered in the request's turn | That request fails alone: "Too many requests at once. Wait a moment and try again." |
 | `ATTACHED` | `attach` of an instance this port has attached already | Never sends one (overlapping views share one attach); that instance gets no session |
 | `TOO_MANY` | `attach` with 8 instances attached | That instance gets no session; the code is shown with *Try again* when none opens |
 | `NOT_RUNNING` | The instance of an `attach` is not live, or fails the relay's checks of its files and socket | That instance gets no session; when none opens, the code is shown with *Try again* |
@@ -1410,6 +1416,7 @@ The relay answers these itself, in clear (see "The relay"):
 The extension also has codes of its own that never cross the bridge: `ROGUE` (the `hello` MAC does
 not verify: "This is not your Hatchlock.", the port is closed and nothing is sent), `PROTOCOL` (an
 answer that does not follow this protocol: the session ends), `NO_HOST` and `HOST_EXITED` (the
-relay is not registered, or it exited), `TIMEOUT` (of the relay's own request: the port ends; of an
-instance message: that instance alone is detached), `DETACHED` (the relay detached that instance),
+relay is not registered, or it exited), `TIMEOUT` (a request of the relay's own fails alone and its
+place in the order is kept, so its late answer is consumed and dropped; more than 8 such end the
+port; for an instance message that instance alone is detached), `DETACHED` (the relay detached that instance),
 `CLOSED` (the port ended) and `PROTO_MISMATCH` (above).

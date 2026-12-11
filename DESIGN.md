@@ -1895,9 +1895,15 @@ ever carries in clear is `K_p` in the one `paired` answer. Steps:
    standard error and exit code 1, nothing sent.
 3. One relay per browser profile: the extension keeps one native port open and attaches every
    instance on it (protocol 2, docs/API.md "The relay"). The relay answers `status`, `open`,
-   `attach` and `detach` itself, one by one on a worker thread so that a slow `status` never holds
-   up a session, reading them with a strict reader of flat JSON objects (`FlatJson`) so that no
-   JSON library is loaded; each must carry `"proto":2`, else `PROTO_MISMATCH`.
+   `attach` and `detach` itself, one by one on a worker thread, reading them with a strict reader of
+   flat JSON objects (`FlatJson`) so that no JSON library is loaded; each must carry `"proto":2`,
+   else `PROTO_MISMATCH`. A slow request delays only later requests of its own kind, never an
+   instance message, which the reading thread forwards at once. `status` asks every instance at
+   once (a virtual thread each) and answers within 4 seconds, an instance that has not answered by
+   then being `UNAVAILABLE`, well within the extension's 15 seconds; and in the extension a request
+   of the relay's own that times out fails alone, keeping its place for its late answer. The reader
+   never waits for the worker: past 16 waiting requests each further one gets `BUSY` in its turn,
+   and past 256 of those the relay ends.
 4. `web/BridgeDirectory` finds the live instances: `<id>.bridge` files in the instances folder
    (checked with `InstanceDirectory.existing`, which never creates or repairs anything) whose
    `<id>.lock` is held; each file must pass `PrivateFiles.read` (owner-only, owned by the user, no
@@ -1910,11 +1916,18 @@ ever carries in clear is `K_p` in the one `paired` answer. Steps:
 5. Each attached instance has a connection of its own and two threads: one writes the extension's
    messages for it from a queue (at most 1 MiB waiting, more ends that attach, so an instance that
    does not read holds up no other), one wraps its frames. An instance message is
-   `{"instance":"<I>","message":<m>}`; the relay checks the envelope's bytes only and writes `m`
-   unread; every frame goes back in the envelope of the connection it came from, never of an
-   instance the frame names. A frame is checked to be well-formed JSON (`JsonShape`, in place, no
-   value decoded), since one that is not would make the browser end the port of every instance;
-   such a frame ends that attach. Every array is wiped after it was written. At most 8 attaches; a
+   `{"instance":"<I>","message":<m>}`; the relay writes `m`
+   without decoding a value, after checking that `m` is exactly one JSON object ending at the
+   envelope's last brace; every frame goes back in the envelope of the connection it came from,
+   never of an instance the frame names. A frame is checked to be well-formed JSON (`JsonShape`, in
+   place, no value decoded), since one that is not would make the browser end the port of every
+   instance; such a frame ends that attach. The relay's arrays are wiped after use; frames to and
+   from an instance pass through two direct buffers of the attach's own, and messages to the browser
+   through one of the relay's own on the channel of standard output, each wiped after every frame,
+   so neither NIO's cached temporary buffers nor the C library's copy in `FileOutputStream` hold
+   `K_p` or a sealed frame. Not covered: what the JDK and the C library copy while reading standard
+   input (the extension's requests: sealed frames and the pairing code) and the status probes'
+   buffers (no secret). At most 8 attaches; a
    second `attach` of one instance is `ATTACHED`. A browser message over 64 KiB is answered with
    `TOO_LARGE` (or ends the attach it was addressed to) and its bytes skipped; a length below 0 or
    over 1 MiB, or input that ends inside a message, ends the relay (exit code 3); a frame of the app

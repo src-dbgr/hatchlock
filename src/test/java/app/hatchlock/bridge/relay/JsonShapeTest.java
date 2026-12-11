@@ -44,6 +44,17 @@ class JsonShapeTest {
     }
 
     @Test
+    void checksARangeExactly() {
+        byte[] envelope = "{\"instance\":\"x\",\"message\":{\"a\":1}}".getBytes(UTF_8);
+        int from = envelope.length - "{\"a\":1}}".length();
+        assertTrue(JsonShape.isObject(envelope, from, envelope.length - 1));
+        byte[] trailing = "{\"instance\":\"x\",\"message\":{\"a\":1},\"b\":{}}".getBytes(UTF_8);
+        assertFalse(JsonShape.isObject(trailing, from, trailing.length - 1), "a member after the object");
+        assertFalse(JsonShape.isObject(envelope, 5, 2));
+        assertFalse(JsonShape.isObject(envelope, 0, envelope.length + 1));
+    }
+
+    @Test
     void refusesMalformedUtf8() {
         byte[][] bad = {
                 {'{', '"', (byte) 0xc0, (byte) 0x80, '"', ':', '1', '}'},             // overlong NUL
