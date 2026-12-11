@@ -128,14 +128,23 @@ class BridgeVectorsTest {
         }
         int app = 0;
         for (JsonNode v : all.get("invalidNonces")) {
-            if (!checkedBy(v, "app")) {
-                continue; // the app only ever uses its two direction constants
-            }
+            assertTrue(checkedBy(v, "app"), v.toString());
             app++;
-            assertThrows(IllegalArgumentException.class, () -> SessionCipher.nonce((byte) v.get("direction").asInt(),
-                    v.get("sequence").asLong(), new byte[SessionCipher.NONCE_BYTES]), v.toString());
+            byte direction = (byte) v.get("direction").asInt();
+            long sequence = v.get("sequence").asLong();
+            assertThrows(IllegalArgumentException.class, () -> SessionCipher.nonce(direction, sequence,
+                    new byte[SessionCipher.NONCE_BYTES]), v.toString());
+            // every path through the nonce refuses it, before any encryption
+            try (SessionCipher cipher = new SessionCipher(range(7))) {
+                assertThrows(IllegalArgumentException.class, () -> cipher.seal(direction, sequence, new byte[3]),
+                        v.toString());
+                assertThrows(IllegalArgumentException.class, () -> cipher.open(direction, sequence,
+                        new byte[SessionCipher.TAG_BYTES + 3]), v.toString());
+                assertArrayEquals(new byte[3], cipher.open(SessionCipher.TO_APP, 1,
+                        cipher.seal(SessionCipher.TO_APP, 1, new byte[3])), "the cipher still works after a refusal");
+            }
         }
-        assertTrue(app > 0);
+        assertEquals(6, app);
     }
 
     @Test
@@ -375,8 +384,9 @@ class BridgeVectorsTest {
                 {"sequence 0", 1, 0L, true},
                 {"sequence past the last", 2, SessionCipher.MAX_SEQUENCE + 1, true},
                 {"negative sequence", 1, -1L, true},
-                {"direction 0", 0, 1L, false},
-                {"direction 3", 3, 1L, false}};
+                {"direction 0", 0, 1L, true},
+                {"direction 3", 3, 1L, true},
+                {"direction 0xff", 0xff, 1L, true}};
         for (Object[] b : bad) {
             ObjectNode v = invalid.addObject();
             v.put("name", (String) b[0]);

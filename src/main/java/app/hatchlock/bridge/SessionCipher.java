@@ -61,9 +61,13 @@ final class SessionCipher implements AutoCloseable {
      * Writes the nonce of message {@code sequence} in {@code direction} into {@code out}: the direction byte, then the
      * sequence number as 11 bytes big-endian.
      *
-     * @throws IllegalArgumentException if the sequence number is below 1 or above {@link #MAX_SEQUENCE}
+     * @throws IllegalArgumentException if the direction is neither {@link #TO_APP} nor {@link #TO_EXTENSION}, or the
+     *                                  sequence number is below 1 or above {@link #MAX_SEQUENCE}
      */
     static void nonce(byte direction, long sequence, byte[] out) {
+        if (direction != TO_APP && direction != TO_EXTENSION) {
+            throw new IllegalArgumentException("Invalid direction");
+        }
         if (sequence < 1 || sequence > MAX_SEQUENCE) {
             throw new IllegalArgumentException("Invalid sequence number");
         }
