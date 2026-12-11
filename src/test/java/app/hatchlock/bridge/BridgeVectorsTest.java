@@ -14,6 +14,7 @@ import org.junit.jupiter.api.io.TempDir;
 import javax.crypto.Cipher;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
@@ -33,7 +34,8 @@ import static org.junit.jupiter.api.Assertions.*;
  * Known-answer vectors of the browser bridge ({@code src/test/resources/vectors/bridge-vectors.json}, format in
  * {@code bridge-vectors.md} beside it): the session keys and the hello MAC, the GCM nonces, sealed messages in both
  * directions, the secret frame, the pairing key as the {@code paired} answer carries it, a whole exchange from
- * {@code pair.begin} to {@code unpair}, and messages that must be rejected. The extension's repository holds the
+ * {@code pair.begin} to {@code unpair}, the same over the relay's one native port with two instances, the relay's
+ * refusals, and messages that must be rejected. The extension's repository holds the
  * same file ({@code test/vectors/bridge-vectors.json}) and checks its implementation against every vector.
  * <p>
  * {@link #generate} writes the file from this implementation with fixed inputs; the first test fails if the file
@@ -303,7 +305,7 @@ class BridgeVectorsTest {
         root.put("about", "Known-answer vectors of the Hatchlock browser bridge (docs/API.md \"Browser bridge\"), "
                 + "written by the app's BridgeVectorsTest from its implementation and checked by the app and the "
                 + "browser extension. The format is described in bridge-vectors.md beside this file.");
-        root.put("version", 1);
+        root.put("version", 2);
         List<KeyInput> inputs = keyInputs();
         ArrayNode keys = root.putArray("keys");
         List<byte[]> sessionKeys = new ArrayList<>();
@@ -319,6 +321,8 @@ class BridgeVectorsTest {
         pairingKeys(root, HEX.parseHex(transcript.get("pairingKey").asText()));
         root.set("transcript", transcript);
         sessionEnds(root, transcript, sessionKeys.get(1));
+        root.set("relay", relayExchange());
+        relayRefusals(root);
         for (byte[] key : sessionKeys) {
             wipe(key);
         }
@@ -772,6 +776,374 @@ class BridgeVectorsTest {
         boolean equal = MessageDigest.isEqual(expected, mac);
         wipe(kp, ne, expected);
         return equal;
+    }
+
+    // ------------------------------------------------------------------ the relay: two instances, one port
+
+    static final String INSTANCE_B = "fedcba9876543210";
+    private static final String PROTO = ",\"proto\":2";
+
+    /** The exchange over the relay replays against the relay and two instances: every message byte for byte. */
+    @Test
+    @org.junit.jupiter.api.Timeout(60)
+    void theRelayExchangeReplaysAgainstTheRelayAndTwoInstances() throws Exception {
+        JsonNode relay = vectors().get("relay");
+        assertEquals(List.of("status", "attach A", "pair.begin (A)", "pair.confirm (A)", "hello (A)", "attach B",
+                "hello (B)", "candidates (A)", "candidates (B)", "secret (B)", "detach B", "secret (A)"),
+                names(relay.get("steps")));
+        try (TwoInstances env = new TwoInstances()) {
+            for (JsonNode step : relay.get("steps")) {
+                String answer = env.send(step.get("instance").isNull() ? null : step.get("instance").asText(),
+                        appRandom(step), step.get("send").asText());
+                assertEquals(step.get("receive").asText(), answer, step.get("name").asText());
+            }
+        }
+        for (JsonNode v : vectors().get("relayRefusals")) {
+            try (TwoInstances env = new TwoInstances()) {
+                assertEquals(v.get("receive").asText(), env.send(null, List.of(), v.get("send").asText()),
+                        v.get("name").asText());
+            }
+        }
+    }
+
+    /** Every sealed message of one instance opens under that instance's key only, and names that instance. */
+    @Test
+    void eachSealedMessageOverTheRelayBelongsToItsInstanceOnly() throws Exception {
+        JsonNode relay = vectors().get("relay");
+        JsonNode instances = relay.get("instances");
+        int sealed = 0;
+        for (JsonNode step : relay.get("steps")) {
+            if (!step.has("sequence")) {
+                continue;
+            }
+            sealed++;
+            String own = step.get("instance").asText();
+            JsonNode sent = JSON.readTree(step.get("send").asText());
+            JsonNode received = JSON.readTree(step.get("receive").asText());
+            assertEquals(own, sent.get("instance").asText());
+            assertEquals(own, received.get("instance").asText());
+            long s = step.get("sequence").asLong();
+            for (JsonNode instance : instances) {
+                byte[] key = unhex(instance, "sessionKey");
+                boolean mine = instance.get("instance").asText().equals(own);
+                try (SessionCipher cipher = new SessionCipher(key)) {
+                    assertEquals(mine, opens(cipher, SessionCipher.TO_APP, s, sent.get("message")), step.get("name").asText());
+                }
+                try (SessionCipher cipher = new SessionCipher(key)) {
+                    assertEquals(mine, opens(cipher, SessionCipher.TO_EXTENSION, s, received.get("message")),
+                            step.get("name").asText());
+                } finally {
+                    wipe(key);
+                }
+            }
+        }
+        assertEquals(4, sealed);
+    }
+
+    private static boolean opens(SessionCipher cipher, byte direction, long sequence, JsonNode envelope) {
+        try {
+            wipe(cipher.open(direction, sequence, Base64.getDecoder().decode(envelope.get("c").asText())));
+            return true;
+        } catch (InvalidCipherTextException | RuntimeException e) {
+            return false;
+        }
+    }
+
+    /** Pairing, two sessions, lookups and secrets on two instances through one relay, from fixed inputs. */
+    ObjectNode relayExchange() throws Exception {
+        byte[] codeBytes = {0x21, 0x43, 0x65, 0x07};
+        byte[] pairingIdBytes = bytes("relay/pairing id", 16);
+        byte[] kp = bytes("relay/pairing key", 32);
+        byte[] neA = bytes("relay/extension nonce A", 32);
+        byte[] naA = bytes("relay/app nonce A", 32);
+        byte[] neB = bytes("relay/extension nonce B", 32);
+        byte[] naB = bytes("relay/app nonce B", 32);
+        byte[] refA = bytes("relay/ref A", 16);
+        byte[] refB = bytes("relay/ref B", 16);
+        String pairingId = HEX.formatHex(pairingIdBytes);
+        byte[] macA = new byte[SessionKeys.MAC_BYTES];
+        byte[] macB = new byte[SessionKeys.MAC_BYTES];
+        byte[] kencA = SessionKeys.derive(kp, neA, naA, INSTANCE, CHROME, pairingId, macA);
+        byte[] kencB = SessionKeys.derive(kp, neB, naB, INSTANCE_B, CHROME, pairingId, macB);
+        ObjectNode relay = JSON.createObjectNode();
+        relay.put("proto", 2);
+        relay.put("caller", CHROME);
+        relay.put("pairingId", pairingId);
+        relay.put("pairingKey", HEX.formatHex(kp));
+        ArrayNode instances = relay.putArray("instances");
+        instances.addObject().put("instance", INSTANCE).put("extensionNonce", HEX.formatHex(neA))
+                .put("appNonce", HEX.formatHex(naA)).put("sessionKey", HEX.formatHex(kencA));
+        instances.addObject().put("instance", INSTANCE_B).put("extensionNonce", HEX.formatHex(neB))
+                .put("appNonce", HEX.formatHex(naB)).put("sessionKey", HEX.formatHex(kencB));
+        ArrayNode steps = relay.putArray("steps");
+        String page = "\"scheme\":\"https\",\"host\":\"github.com\",\"port\":443";
+        try (TwoInstances env = new TwoInstances(); SessionCipher a = new SessionCipher(kencA);
+             SessionCipher b = new SessionCipher(kencB)) {
+            relayStep(steps, env, "status", null, List.of(), "{\"type\":\"status\"" + PROTO + "}");
+            relayStep(steps, env, "attach A", null, List.of(), attachRequest("attach", INSTANCE));
+            relayStep(steps, env, "pair.begin (A)", INSTANCE, List.of(codeBytes),
+                    to(INSTANCE, "{\"type\":\"pair.begin\",\"browser\":\"Chrome\",\"label\":\"Chrome\"}"));
+            String code = env.a.fixture.service.uiState().pairing().code();
+            relayStep(steps, env, "pair.confirm (A)", INSTANCE, List.of(pairingIdBytes, kp),
+                    to(INSTANCE, "{\"type\":\"pair.confirm\",\"code\":\"" + code + "\"}"));
+            relayStep(steps, env, "hello (A)", INSTANCE, List.of(naA), to(INSTANCE, helloRequest(pairingId, INSTANCE, neA)));
+            relayStep(steps, env, "attach B", null, List.of(), attachRequest("attach", INSTANCE_B));
+            relayStep(steps, env, "hello (B)", INSTANCE_B, List.of(naB), to(INSTANCE_B, helloRequest(pairingId, INSTANCE_B, neB)));
+            byte[] candidatesA = relaySealed(steps, env, a, "candidates (A)", INSTANCE, List.of(refA), 1,
+                    "{\"type\":\"candidates\"," + page + "}");
+            String ref = JSON.readTree(candidatesA).get("candidates").get(0).get("ref").asText();
+            wipe(candidatesA);
+            byte[] candidatesB = relaySealed(steps, env, b, "candidates (B)", INSTANCE_B, List.of(refB), 1,
+                    "{\"type\":\"candidates\"," + page + "}");
+            String refOfB = JSON.readTree(candidatesB).get("candidates").get(0).get("ref").asText();
+            wipe(candidatesB);
+            wipe(relaySealed(steps, env, b, "secret (B)", INSTANCE_B, List.of(), 2,
+                    "{\"type\":\"secret\",\"ref\":\"" + refOfB + "\"," + page + ",\"what\":\"password\"}"));
+            relayStep(steps, env, "detach B", null, List.of(), attachRequest("detach", INSTANCE_B));
+            wipe(relaySealed(steps, env, a, "secret (A)", INSTANCE, List.of(), 2,
+                    "{\"type\":\"secret\",\"ref\":\"" + ref + "\"," + page + ",\"what\":\"password\"}"));
+        } finally {
+            wipe(codeBytes, pairingIdBytes, kp, neA, naA, neB, naB, refA, refB, macA, macB, kencA, kencB);
+        }
+        return relay;
+    }
+
+    /** Requests the relay refuses, and its answers. */
+    void relayRefusals(ObjectNode root) throws Exception {
+        ArrayNode refusals = root.putArray("relayRefusals");
+        String[][] cases = {
+                {"no proto (the first protocol)", "{\"type\":\"status\"}"},
+                {"proto 1", "{\"type\":\"status\",\"proto\":1}"},
+                {"proto 3", "{\"type\":\"status\",\"proto\":3}"},
+                {"attach without proto", "{\"type\":\"attach\",\"instance\":\"" + INSTANCE + "\"}"},
+                {"an unknown request", "{\"type\":\"hello\"" + PROTO + "}"},
+                {"not JSON", "status"},
+                {"an instance handle in upper case", attachRequest("attach", INSTANCE.toUpperCase(java.util.Locale.ROOT))},
+                {"a message to an instance that is not attached", to(INSTANCE, "{\"type\":\"status\"}")},
+                {"detach of an instance that is not attached", attachRequest("detach", INSTANCE_B)},
+        };
+        for (String[] c : cases) {
+            try (TwoInstances env = new TwoInstances()) {
+                refusals.addObject().put("name", c[0]).put("send", c[1]).put("receive", env.send(null, List.of(), c[1]));
+            }
+        }
+    }
+
+    private static String attachRequest(String type, String instance) {
+        return "{\"type\":\"" + type + "\"" + PROTO + ",\"instance\":\"" + instance + "\"}";
+    }
+
+    private static String helloRequest(String pairingId, String instance, byte[] ne) {
+        return "{\"type\":\"hello\",\"pairingId\":\"" + pairingId + "\",\"instance\":\"" + instance
+                + "\",\"nonce\":\"" + Base64.getEncoder().encodeToString(ne) + "\"}";
+    }
+
+    /** {@code {"instance":"<I>","message":<m>}}, as the extension sends it. */
+    static String to(String instance, String message) {
+        return "{\"instance\":\"" + instance + "\",\"message\":" + message + "}";
+    }
+
+    private static ObjectNode relayStep(ArrayNode steps, TwoInstances env, String name, String instance,
+                                        List<byte[]> appRandom, String send) throws IOException {
+        ObjectNode step = steps.addObject();
+        step.put("name", name);
+        if (instance == null) {
+            step.putNull("instance");
+        } else {
+            step.put("instance", instance);
+        }
+        ArrayNode random = step.putArray("appRandom");
+        for (byte[] bytes : appRandom) {
+            random.add(HEX.formatHex(bytes));
+        }
+        step.put("send", send);
+        step.put("receive", env.send(instance, appRandom, send));
+        return step;
+    }
+
+    private static byte[] relaySealed(ArrayNode steps, TwoInstances env, SessionCipher extension, String name,
+                                      String instance, List<byte[]> appRandom, long sequence, String plaintext)
+            throws Exception {
+        String request = new String(BridgeService.envelope(sequence, extension.seal(SessionCipher.TO_APP, sequence,
+                ascii(plaintext))), US_ASCII);
+        ObjectNode step = relayStep(steps, env, name, instance, appRandom, to(instance, request));
+        step.put("sequence", sequence);
+        step.put("requestPlaintext", plaintext);
+        JsonNode answer = JSON.readTree(step.get("receive").asText());
+        assertEquals(instance, answer.get("instance").asText(), name + ": the answer names its instance");
+        byte[] opened = extension.open(SessionCipher.TO_EXTENSION, sequence,
+                Base64.getDecoder().decode(answer.get("message").get("c").asText()));
+        step.put("answerPlaintext", HEX.formatHex(opened));
+        return opened;
+    }
+
+    /**
+     * Two instances with fixture vaults behind Unix sockets, each served as BridgeEndpoint serves its socket, one
+     * pairing store between them as on one computer, and the relay on pipes in front of them.
+     */
+    final class TwoInstances implements AutoCloseable {
+        final ServedInstance a;
+        final ServedInstance b;
+        private final java.io.OutputStream browserOut;
+        private final InputStream browserIn;
+        private final Thread relay;
+        private final java.nio.channels.Pipe.SinkChannel relaySink;
+
+        TwoInstances() throws IOException {
+            BridgeFixture.MemoryStore files = new BridgeFixture.MemoryStore();
+            a = new ServedInstance(files, INSTANCE);
+            b = new ServedInstance(files, INSTANCE_B);
+            java.nio.channels.Pipe toRelay = java.nio.channels.Pipe.open();
+            java.nio.channels.Pipe fromRelay = java.nio.channels.Pipe.open();
+            browserOut = java.nio.channels.Channels.newOutputStream(toRelay.sink());
+            browserIn = java.nio.channels.Channels.newInputStream(fromRelay.source());
+            relaySink = fromRelay.sink();
+            List<app.hatchlock.web.BridgeDirectory.Live> live = List.of(
+                    new app.hatchlock.web.BridgeDirectory.Live(INSTANCE, a.socket),
+                    new app.hatchlock.web.BridgeDirectory.Live(INSTANCE_B, b.socket));
+            app.hatchlock.bridge.relay.Relay.Instances instances = new app.hatchlock.bridge.relay.Relay.Instances() {
+                @Override
+                public List<app.hatchlock.web.BridgeDirectory.Live> live() {
+                    return live;
+                }
+
+                @Override
+                public java.util.Optional<java.nio.channels.SocketChannel> connect(
+                        app.hatchlock.web.BridgeDirectory.Live which) {
+                    try {
+                        return java.util.Optional.of(java.nio.channels.SocketChannel.open(
+                                java.net.UnixDomainSocketAddress.of(which.socket())));
+                    } catch (IOException e) {
+                        return java.util.Optional.empty();
+                    }
+                }
+            };
+            app.hatchlock.bridge.relay.Relay.StartStamp stamp = new app.hatchlock.bridge.relay.Relay.StartStamp() {
+                @Override
+                public boolean recent() {
+                    return false;
+                }
+
+                @Override
+                public void record() {
+                }
+            };
+            app.hatchlock.bridge.relay.Relay r = new app.hatchlock.bridge.relay.Relay(
+                    java.nio.channels.Channels.newInputStream(toRelay.source()),
+                    java.nio.channels.Channels.newOutputStream(relaySink), java.nio.ByteOrder.nativeOrder(),
+                    new Caller(CHROME), instances,
+                    () -> app.hatchlock.bridge.relay.DetachedStart.Outcome.NOT_INSTALLED, stamp, System::nanoTime);
+            relay = Thread.ofPlatform().daemon().start(r::run);
+        }
+
+        /** One message over the native port and the one message that answers it, as text. */
+        String send(String instance, List<byte[]> appRandom, String message) throws IOException {
+            ScriptedRandom random = instance == null ? null : instance.equals(INSTANCE) ? a.random : b.random;
+            for (byte[] r : appRandom) {
+                random.add(r);
+            }
+            byte[] bytes = message.getBytes(UTF_8);
+            ByteBuffer framed = ByteBuffer.allocate(4 + bytes.length).order(java.nio.ByteOrder.nativeOrder());
+            browserOut.write(framed.putInt(bytes.length).put(bytes).array());
+            browserOut.flush();
+            byte[] length = browserIn.readNBytes(4);
+            byte[] answer = browserIn.readNBytes(ByteBuffer.wrap(length).order(java.nio.ByteOrder.nativeOrder()).getInt());
+            assertTrue(a.random.done() && b.random.done(), "the instances drew every scripted byte");
+            return new String(answer, UTF_8);
+        }
+
+        @Override
+        public void close() throws IOException {
+            browserOut.close();
+            try {
+                relay.join(5000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            relaySink.close();
+            a.close();
+            b.close();
+        }
+    }
+
+    /** One fixture instance behind a Unix socket: the connect frame names the caller, then frame for frame. */
+    final class ServedInstance implements AutoCloseable {
+        final ScriptedRandom random = new ScriptedRandom();
+        final BridgeFixture fixture;
+        final Path socket;
+        private final java.nio.channels.ServerSocketChannel server;
+
+        ServedInstance(BridgeFixture.MemoryStore files, String handle) throws IOException {
+            Path folder = Files.createDirectories(dir.resolve("fixture" + fixtures++));
+            fixture = new BridgeFixture(folder, files, random);
+            fixture.service.attach(handle);
+            socket = Files.createTempDirectory("hv").resolve("b.s");
+            server = java.nio.channels.ServerSocketChannel.open(java.net.StandardProtocolFamily.UNIX);
+            server.bind(java.net.UnixDomainSocketAddress.of(socket));
+            Thread.ofPlatform().daemon().start(() -> {
+                while (server.isOpen()) {
+                    try {
+                        java.nio.channels.SocketChannel c = server.accept();
+                        Thread.ofPlatform().daemon().start(() -> serve(c));
+                    } catch (IOException e) {
+                        return;
+                    }
+                }
+            });
+        }
+
+        private void serve(java.nio.channels.SocketChannel c) {
+            BridgeService.Connection connection = null;
+            try (c) {
+                JsonNode connect = JSON.readTree(readFrame(c));
+                connection = fixture.service.connect(new Caller(connect.get("caller").asText()));
+                while (true) {
+                    byte[] frame = readFrame(c);
+                    if (frame == null) {
+                        return;
+                    }
+                    byte[] answer = fixture.service.handle(connection, frame);
+                    try {
+                        ByteBuffer out = ByteBuffer.allocate(4 + answer.length).putInt(answer.length).put(answer).flip();
+                        while (out.hasRemaining()) {
+                            c.write(out);
+                        }
+                    } finally {
+                        wipe(answer, frame);
+                    }
+                }
+            } catch (IOException e) {
+                // closed
+            } finally {
+                if (connection != null) {
+                    fixture.service.disconnect(connection);
+                }
+            }
+        }
+
+        private static byte[] readFrame(java.nio.channels.SocketChannel c) throws IOException {
+            ByteBuffer header = ByteBuffer.allocate(4);
+            while (header.hasRemaining()) {
+                if (c.read(header) < 0) {
+                    return null;
+                }
+            }
+            ByteBuffer body = ByteBuffer.allocate(header.getInt(0));
+            while (body.hasRemaining()) {
+                if (c.read(body) < 0) {
+                    return null;
+                }
+            }
+            return body.array();
+        }
+
+        @Override
+        public void close() throws IOException {
+            server.close();
+            Files.deleteIfExists(socket);
+            Files.deleteIfExists(socket.getParent());
+            fixture.close();
+        }
     }
 
     // ------------------------------------------------------------------ the app with scripted random bytes

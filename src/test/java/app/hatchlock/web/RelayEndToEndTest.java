@@ -160,24 +160,28 @@ class RelayEndToEndTest {
     @Test
     void findsTheInstanceAsksItsStateAttachesAndForwards() throws Exception {
         Browser browser = new Browser(directory());
-        assertEquals("{\"type\":\"status\",\"state\":\"NOT_RUNNING\"}", browser.ask("{\"type\":\"status\"}"));
+        String p = ",\"proto\":2";
+        assertEquals("{\"type\":\"status\"" + p + ",\"state\":\"NOT_RUNNING\"}", browser.ask("{\"type\":\"status\"" + p + "}"));
 
         startApp();
         String state = "UNLOCKED"; // the vault was just created and is open, as in BridgeEndpointTest
-        assertEquals("{\"type\":\"status\",\"state\":\"RUNNING\",\"instances\":[{\"instance\":\"" + handle()
-                + "\",\"state\":\"" + state + "\"}]}", browser.ask("{\"type\":\"status\"}"));
-        assertEquals("{\"type\":\"attached\",\"instance\":\"" + handle() + "\"}",
-                browser.ask("{\"type\":\"attach\",\"instance\":\"" + handle() + "\"}"));
-        // now the app answers: its own status, and its errors for what it does not understand
-        String status = browser.ask("{\"type\":\"status\"}");
-        assertTrue(status.startsWith("{\"type\":\"status\",\"instance\":\"" + handle() + "\""), status);
-        assertTrue(browser.ask("{\"s\":1,\"c\":\"AAAA\"}").contains("NO_SESSION"));
+        assertEquals("{\"type\":\"status\"" + p + ",\"state\":\"RUNNING\",\"instances\":[{\"instance\":\"" + handle()
+                + "\",\"state\":\"" + state + "\"}]}", browser.ask("{\"type\":\"status\"" + p + "}"));
+        assertEquals("{\"type\":\"attached\"" + p + ",\"instance\":\"" + handle() + "\"}",
+                browser.ask("{\"type\":\"attach\"" + p + ",\"instance\":\"" + handle() + "\"}"));
+        // in the envelope of the instance, the app answers: its own status, and its errors for what it does not understand
+        String to = "{\"instance\":\"" + handle() + "\",\"message\":";
+        String status = browser.ask(to + "{\"type\":\"status\"}}");
+        assertTrue(status.startsWith(to + "{\"type\":\"status\",\"instance\":\"" + handle() + "\""), status);
+        assertTrue(browser.ask(to + "{\"s\":1,\"c\":\"AAAA\"}}").contains("NO_SESSION"));
+        assertEquals("{\"type\":\"error\",\"error\":\"PROTO_MISMATCH\"" + p + "}", browser.ask("{\"type\":\"status\"}"),
+                "an extension of the first protocol hears so");
 
         endpoint.close(); // the app quits: the relay says so and is ready for the next one
         endpoint = null;
         byte[] header = browser.fromRelay.readNBytes(4);
         String detached = new String(browser.fromRelay.readNBytes(ByteBuffer.wrap(header).order(ORDER).getInt()), UTF_8);
-        assertEquals("{\"type\":\"detached\",\"instance\":\"" + handle() + "\"}", detached);
+        assertEquals("{\"type\":\"detached\"" + p + ",\"instance\":\"" + handle() + "\"}", detached);
         assertEquals(0, browser.close());
     }
 

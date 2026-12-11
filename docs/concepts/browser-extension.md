@@ -105,10 +105,10 @@ since JDK 16 [30].
 ### 3.2 Decision
 
 ```
-extension (background) ── native messaging (stdio, JSON) ──▶ hatchlock-bridge (relay, started by the browser)
-                                                                 │  Unix domain socket in the private instance folder
-                                                                 ▼
-                                                            Hatchlock app (the instance of the vault folder)
+extension (background) ── one native messaging port (stdio, JSON) ──▶ hatchlock-bridge (one relay per browser profile)
+                                                                          │  one Unix domain socket connection per attached instance
+                                                                          ▼
+                                                                     Hatchlock app(s) (one instance per vault folder)
 ```
 
 * **The relay** (`hatchlock-bridge`) is a native messaging host [19][20][21]: the browser starts it
@@ -120,6 +120,14 @@ extension (background) ── native messaging (stdio, JSON) ──▶ hatchlock
   second argument [19][20]). The relay turns it into the **canonical caller** `O`:
   `chromium:<32-letter id>` or `gecko:<add-on id>` (ASCII, the id checked against its syntax); any
   other form ends the relay.
+* **One relay per browser profile.** The extension keeps one native port open and multiplexes
+  everything over it: the relay's own requests (`status`, `open`, `attach`, `detach`, versioned
+  with `"proto":2`) and, per attached instance, `{"instance":"<I>","message":<m>}` in both
+  directions (docs/API.md "The relay"). The relay keeps one socket connection per attached
+  instance and labels every frame with the instance of the connection it came from, so a frame can
+  reach only its own instance's channel; and since `I` is part of the session keys (4.2), a frame
+  that a broken relay labels wrongly does not open in the other session, which then ends. Detaching
+  one instance (its session ended, a lock, the app quit) closes that connection alone.
 * **The bridge socket** is `b<first 16 hex characters of the instance id>.s` (19 bytes) in the
   `instances` folder. A socket path must fit `sun_path`: 104 bytes including the terminating zero on
   macOS, 108 on Linux and Windows. With the instances folders of DESIGN 9.4 the path is
@@ -210,15 +218,23 @@ The same applies to re-prompt (section 5.4) and to approving a pairing (section 
 
 ### 3.5 What the relay costs
 
-The relay is a process per browser profile while the extension's port is open. Implemented in
-Java it is a second, small JVM (the packaged runtime, without the hardened restart of DESIGN 7.2,
-because it never sees a password, hidden value or code in clear, section 4.3; the pairing key
-passes it once, 4.1). Its start time (a few hundred milliseconds)
-is paid once per browser session, since the port stays open; Chrome keeps the extension's service
-worker alive while a `connectNative` port is open and messages flow (Chrome 105 and later [22]), and
-the extension reconnects in `onDisconnect`. A native relay (Rust, Go) would start faster and be
-smaller, but adds a toolchain and a second implementation of the instance-file rules; see the open
-questions (section 14).
+The relay is one process per browser profile while the extension's port is open, however many
+instances it serves. Implemented in Java it is a second, small JVM (the packaged runtime, without
+the hardened restart of DESIGN 7.2, because it never sees a password, hidden value or code in clear,
+section 4.3; the pairing key passes it once, 4.1). Its start time (a few hundred milliseconds at
+most) is paid once per browser session, since the port stays open; Chrome keeps the extension's
+service worker alive while a `connectNative` port is open and messages flow (Chrome 105 and later
+[22]), and the extension reconnects in `onDisconnect`.
+
+Until protocol 2 the extension opened one port for `status` and `open` and one more per unlocked
+instance (and one for a pairing or an *Open Hatchlock*), so N instances cost N + 1 relay JVMs per
+browser profile and more for short moments. Now it is one, measured in DESIGN 9.19 (resident memory
+and start time). A native relay (Rust, Go) would start faster and be smaller still, but adds a
+toolchain and a second implementation of the instance-file rules; see the open questions
+(section 14). The runtime's default CDS archive (`jlink --generate-cds-archive`) or an AOT cache
+(`-XX:AOTCache`, JDK 25) would cut the start by a third or more; the first makes the runtime half
+again as large, the second must be made on each system from the image's own runtime and jar, so
+both are left for later (DESIGN 9.19).
 
 ## 4. Pairing and message protection
 
@@ -305,7 +321,8 @@ deletes its storage; the file stays until the user removes it. Changing a master
 
 ### 4.2 Sessions
 
-Each `connectNative` port opens one session per unlocked instance `I` (3.3):
+The extension's one `connectNative` port carries one session per unlocked instance `I` (3.3), each
+on that instance's channel, i.e. its own socket connection behind the relay:
 
 ```
 extension → app   hello  {pairingId, I, n_e}                  n_e: 32 random bytes
@@ -904,6 +921,8 @@ remains after it.
 | 25 | denial of service | flood `status`, `open`, `pair.begin`; spam starts of the app | low | rate limits (3.3, 3.4, 4.1); the app's memory budget and clean stop (DESIGN 10) | availability only |
 | 26 | the started app dies with the relay, or holds the browser's pipe | availability | low | detached start with null stdio and a clean environment (3.3) | none |
 | 27 | supply chain of the PSL snapshot | a wrong list merges two sites | medium | the list comes from publicsuffix.org with the release, its diff is reviewed in the release PR; **accepted**: the stale-list window is one release | a stale list until the next release |
+| 28 | broken or compromised relay, or a bug in it | delivers a frame of instance A on B's channel, or reorders frames | medium | the relay labels a frame by the connection it came from, not by its content; `I` and `O` are in the HKDF info of `K_enc` and in the hello MAC, and each channel accepts only the next sequence number, so a misdelivered or reordered frame does not open and ends that session (`SESSION_ENDED`); an answer on a channel that asked nothing ends that channel; instance messages for an instance without a channel are dropped (3.2, 4.2, 4.3) | a relay can always stop or delay sessions (availability only); it never sees a secret in clear but `K_p` once (4.1) |
+| 29 | compromised extension, or one in a loop | attaches to many instances, floods one port, or makes one instance block the others | low | at most 8 attaches per relay and a second attach of one instance refused; at most 1 MiB waiting per instance, more ends that attach alone; the relay's own requests in a bounded queue (the pipe is not read while it is full); a frame that is not JSON ends its attach alone; every instance still takes at most 4 connections (3.2). A further port starts a further relay: the browser allows that, so the instance's 4 connections, not the relay, are the real bound | availability only |
 
 The critical and high findings that a naive design would leave open, and how this one closes them:
 

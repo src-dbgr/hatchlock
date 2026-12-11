@@ -1893,9 +1893,11 @@ ever carries in clear is `K_p` in the one `paired` answer. Steps:
    manifest path and add-on id); any other form ends it with exit code 2.
 2. Started from an installation, the installation check below on itself; if it fails, a line on
    standard error and exit code 1, nothing sent.
-3. Before an attach it answers `status`, `attach` and `open` itself (docs/API.md "The relay"),
-   reading them with a strict reader of flat JSON objects (`FlatJson`) so that no JSON library is
-   loaded; everything else is `NOT_ATTACHED`.
+3. One relay per browser profile: the extension keeps one native port open and attaches every
+   instance on it (protocol 2, docs/API.md "The relay"). The relay answers `status`, `open`,
+   `attach` and `detach` itself, one by one on a worker thread so that a slow `status` never holds
+   up a session, reading them with a strict reader of flat JSON objects (`FlatJson`) so that no
+   JSON library is loaded; each must carry `"proto":2`, else `PROTO_MISMATCH`.
 4. `web/BridgeDirectory` finds the live instances: `<id>.bridge` files in the instances folder
    (checked with `InstanceDirectory.existing`, which never creates or repairs anything) whose
    `<id>.lock` is held; each file must pass `PrivateFiles.read` (owner-only, owned by the user, no
@@ -1905,19 +1907,38 @@ ever carries in clear is `K_p` in the one `paired` answer. Steps:
    owned by the user and `700` in a folder nobody else may change), the socket file belongs to the
    user (Linux, macOS), and after the connect the peer is the user (`SO_PEERCRED`). Then the connect
    frame `{"type":"connect","proto":1,"caller":"<O>"}`.
-5. After `attached` two threads forward: native messages to frames and frames to native messages,
-   unread, each array wiped after it was written. A browser message over 64 KiB is answered with
-   `TOO_LARGE` and its bytes skipped; a length below 0 or over 1 MiB, or input that ends inside a
-   message, ends the relay (exit code 3); a frame of the app over 64 KiB ends the attach. When the
-   app closes the connection the relay says `detached`.
+5. Each attached instance has a connection of its own and two threads: one writes the extension's
+   messages for it from a queue (at most 1 MiB waiting, more ends that attach, so an instance that
+   does not read holds up no other), one wraps its frames. An instance message is
+   `{"instance":"<I>","message":<m>}`; the relay checks the envelope's bytes only and writes `m`
+   unread; every frame goes back in the envelope of the connection it came from, never of an
+   instance the frame names. A frame is checked to be well-formed JSON (`JsonShape`, in place, no
+   value decoded), since one that is not would make the browser end the port of every instance;
+   such a frame ends that attach. Every array is wiped after it was written. At most 8 attaches; a
+   second `attach` of one instance is `ATTACHED`. A browser message over 64 KiB is answered with
+   `TOO_LARGE` (or ends the attach it was addressed to) and its bytes skipped; a length below 0 or
+   over 1 MiB, or input that ends inside a message, ends the relay (exit code 3); a frame of the app
+   over 64 KiB ends the attach. When an attach ends for any of these reasons, or the app closes the
+   connection, the relay says `detached` for that instance alone; after its answer to `detach`
+   nothing of that connection is written (the end and every write to the browser share one lock).
 
 Measured on an Apple M-series Mac (macOS 27, the packaged app image, median of 9 runs of one
 `status` with no instance running): about 130 ms from start to exit with the installation check of
-its 134 entries, about 55 ms when the check stops at its first step; the same main class on the full
-JDK without the launcher's options takes about 100 ms without the check. With an AOT cache of JDK 25
-(`-XX:AOTCache`) the start without the check went down to about 45 ms; the package does not ship one
-yet (it must be made with the jlinked runtime of the image and match the jar exactly). The start is
-paid once per browser session, since the extension keeps the port open.
+its 134 entries, about 55 ms when the check stops at its first step.
+
+**Cost of protocol 2** (same Mac, JDK 25, the relay's JVM options, median of 9 runs against stand-in
+instances, the installation check left out). Resident memory of one relay: 44 MiB with nothing
+attached, 53 MiB with one instance attached, 59 MiB with three. Before, the extension kept one relay
+for `status` and `open` and one per unlocked instance (and briefly one more for a pairing or *Open
+Hatchlock*): three unlocked instances cost four JVMs, about 44 + 3 × 53 = 203 MiB; now one, about
+59 MiB. Start to the first `status` answer: 50 ms on a jlinked runtime like the image's, which has
+no CDS archive (jlink writes none unless asked); 31 ms with the default CDS archive that
+`jlink --generate-cds-archive` writes (two archives, 28 MB more on disk); 23 ms with an AOT cache
+of a training run (`-XX:AOTCache`, JDK 25, 13 MB). `status`, `attach` and the first frame: 73, 49
+and 37 ms. Neither ships yet: the CDS archive is one jlink option but makes the runtime half again
+as large, and the AOT cache must be made on each system from the image's own runtime and the exact
+jar at packaging time; both are left for later. The start is paid once per browser session, since
+the extension keeps its one port open.
 
 **Detached start** (`bridge/relay/DetachedStart`, `WindowsStart`). `open` without a live instance
 starts the installed app without arguments, at most once per 10 seconds per relay and across relays

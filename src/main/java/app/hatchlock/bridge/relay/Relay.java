@@ -15,11 +15,15 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.channels.SocketChannel;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.BlockingQueue;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
@@ -28,24 +32,31 @@ import static java.nio.charset.StandardCharsets.US_ASCII;
 
 /**
  * The relay {@code hatchlock-bridge} (docs/concepts/browser-extension.md 3, docs/API.md "Browser bridge"): the native
- * messaging host that the browser starts for the Hatchlock extension. It holds no key and no vault; it connects the
- * extension's port to one running instance and then forwards the frames of both sides unchanged.
+ * messaging host that the browser starts for the Hatchlock extension. It holds no key and no vault. One relay serves
+ * one browser profile over one native port: its own requests, and every instance the extension attaches to, each
+ * on a socket of its own, multiplexed by the instance handle.
  * <ul>
  *   <li><b>Caller:</b> from the browser's arguments ({@link #callerOf}); any other form ends the relay at once.</li>
  *   <li><b>Self-check:</b> started from an installation, it checks that installation first
  *       ({@link InstallationCheck}) and exits, writing nothing, if others could change it.</li>
- *   <li><b>Before an attach</b> it answers three requests of its own, in clear: {@code status} (the live instances
- *       and whether each is locked, or {@code NOT_RUNNING}), {@code attach} (connect to one instance) and
- *       {@code open} (start the installed app when none runs, once per 10 seconds). These are the only messages it
- *       reads; anything else is {@code NOT_ATTACHED}.</li>
- *   <li><b>After an attach</b> every message of the extension goes to the instance as one frame and every frame of
- *       the instance goes back as one message, unread: the sealed messages, and once the answer with the pairing
- *       key {@code K_p}, pass through unparsed and unlogged, and the relay's own arrays are wiped after each
- *       message. When the instance closes the connection the relay says {@code detached} and is ready for another
- *       attach.</li>
- *   <li><b>Limits:</b> a message over 64 KiB is answered with {@code TOO_LARGE} and dropped (its bytes skipped);
- *       a length over 1 MiB or below 0, or an input that ends inside a message, ends the relay. Frames of the
- *       instance over 64 KiB end the attach.</li>
+ *   <li><b>Its own requests</b>, in clear and each with {@code "proto":2} ({@link #PROTO}): {@code status} (the live
+ *       instances and whether each is locked, or {@code NOT_RUNNING}), {@code open} (start the installed app when
+ *       none runs, once per 10 seconds), {@code attach} and {@code detach} (one instance). They are answered in
+ *       order, one by one, on a thread of their own, so a slow {@code status} never holds up a session. A request
+ *       without {@code "proto":2} gets {@code PROTO_MISMATCH}.</li>
+ *   <li><b>Instance messages</b> are {@code {"instance":"<I>","message":<m>}} in both directions. The relay checks
+ *       the envelope's bytes only (that exact prefix, a handle, a final brace) and forwards {@code m} to the socket
+ *       of {@code I} unread; every frame of that socket goes back in an envelope that names the instance of the
+ *       socket it came from, never one the frame names. The frames are not parsed or logged: the relay only checks
+ *       that a frame of the app is well-formed JSON ({@link JsonShape}), so that no instance can make the browser
+ *       end the port of the others; its arrays are wiped after each message.</li>
+ *   <li><b>Detach:</b> when an instance closes its connection, sends a frame that is too large or not JSON, or
+ *       does not take its frames in time, the relay closes that socket alone and says {@code detached}; after the
+ *       answer to the extension's {@code detach} nothing more of that socket reaches the extension.</li>
+ *   <li><b>Limits:</b> at most {@link #MAX_ATTACHED} instances attached; at most {@link #QUEUED_BYTES} waiting
+ *       for one instance (more ends its attach); a message over 64 KiB is answered with {@code TOO_LARGE}
+ *       (or ends the attach it was addressed to) and dropped; a length over 1 MiB or below 0, or an input that ends
+ *       inside a message, ends the relay. Frames of an instance over 64 KiB end its attach.</li>
  * </ul>
  * The relay writes nothing to a log; its standard output is the browser's pipe and nothing else writes to it.
  */
@@ -80,7 +91,30 @@ public final class Relay {
             "--enable-native-access=ALL-UNNAMED");
 
     static final long STATUS_TIMEOUT_MILLIS = 2000;
+    /**
+     * The version of the protocol between the extension and the relay. Version 1 (one port per instance, attached
+     * to it) carried no number; the connect frame's {@code proto} is that of the instance's socket and stays 1.
+     */
+    static final int PROTO = 2;
+    /** At most this many instances attached at a time. */
+    static final int MAX_ATTACHED = 8;
+    /**
+     * At most this many bytes (16 frames of the largest size) waiting to be written to one instance; more ends its
+     * attach, so an instance that does not read holds up no other. The extension has one request of a session in
+     * flight at a time, far below it.
+     */
+    static final int QUEUED_BYTES = 16 * NativeMessaging.MAX_FRAME;
+    /** At most this many messages waiting for one instance, whatever their size. */
+    static final int QUEUED_FRAMES = 1024;
+    /** At most this many requests of the relay's own waiting; the browser's pipe is not read while it is full. */
+    static final int QUEUED_REQUESTS = 16;
     private static final Pattern HANDLE = Pattern.compile("[0-9a-f]{16}");
+    private static final byte[] ADDRESS_HEAD = ascii("{\"instance\":\"");
+    private static final byte[] ADDRESS_TAIL = ascii("\",\"message\":");
+    /** The length of an envelope's address, {@code {"instance":"<I>","message":}. */
+    static final int ADDRESS = ADDRESS_HEAD.length + 16 + ADDRESS_TAIL.length;
+    /** The request of the relay's own for a message over 64 KiB that was not addressed to an instance. */
+    private static final byte[] TOO_LARGE_REQUEST = new byte[0];
 
     /**
      * The last start of the app by any relay of the user ({@link BridgeDirectory#startedRecently},
@@ -109,8 +143,11 @@ public final class Relay {
     private final Supplier<DetachedStart.Outcome> starter;
     private final StartStamp stamp;
     private final LongSupplier nanos;
+    /** Held for every message to the browser, and while an attach ends, so nothing of it follows the end. */
     private final Object writeLock = new Object();
-    private volatile Attached attached;
+    /** The attached instances by handle; guarded by itself. */
+    private final Map<String, Attached> attached = new HashMap<>();
+    private final BlockingQueue<byte[]> requests = new ArrayBlockingQueue<>(QUEUED_REQUESTS);
     private long lastStartNanos;
     private boolean started;
 
@@ -209,13 +246,16 @@ public final class Relay {
         System.exit(relay.run());
     }
 
+
     /** Runs until the browser closes the port; returns the exit code. */
     public int run() {
+        Thread worker = Thread.ofPlatform().daemon().name("relay-requests").start(this::answerRequests);
+        byte[] head = new byte[ADDRESS];
         try {
             while (true) {
                 byte[] message;
                 try {
-                    message = NativeMessaging.read(in, order);
+                    message = NativeMessaging.read(in, order, head);
                 } catch (NativeMessaging.MalformedException e) {
                     return EXIT_MALFORMED;
                 }
@@ -223,35 +263,133 @@ public final class Relay {
                     return EXIT_OK;
                 }
                 if (message == NativeMessaging.TOO_LARGE) {
-                    send(error("TOO_LARGE"));
+                    String handle = addressOf(head, ADDRESS);
+                    Arrays.fill(head, (byte) 0);
+                    if (handle != null) {
+                        refuse(handle, "TOO_LARGE");
+                    } else {
+                        requests.put(TOO_LARGE_REQUEST);
+                    }
                     continue;
                 }
-                try {
-                    Attached current = attached;
-                    if (current != null) {
-                        try {
-                            current.forward(message);
-                        } catch (IOException e) {
-                            current.end();
-                        }
-                    } else {
-                        handle(message);
-                    }
-                } finally {
-                    Arrays.fill(message, (byte) 0);
+                String handle = addressOf(message, message.length);
+                if (handle != null) {
+                    forward(handle, message);
+                } else {
+                    requests.put(message); // the worker wipes it
                 }
             }
         } catch (IOException e) {
             return EXIT_OK; // the browser closed its end
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return EXIT_OK;
         } finally {
-            Attached current = attached;
-            if (current != null) {
-                current.close();
+            worker.interrupt();
+            for (Attached each : attachedNow()) {
+                each.end(false);
+            }
+            byte[] left;
+            while ((left = requests.poll()) != null) {
+                Arrays.fill(left, (byte) 0);
             }
         }
     }
 
-    /** A message of the relay's own protocol (before an attach). */
+    /**
+     * The instance handle of a message that begins with {@code {"instance":"<I>","message":}, else null; only
+     * those bytes are looked at.
+     */
+    static String addressOf(byte[] message, int length) {
+        if (length < ADDRESS) {
+            return null;
+        }
+        for (int i = 0; i < ADDRESS_HEAD.length; i++) {
+            if (message[i] != ADDRESS_HEAD[i]) {
+                return null;
+            }
+        }
+        for (int i = 0; i < ADDRESS_TAIL.length; i++) {
+            if (message[ADDRESS_HEAD.length + 16 + i] != ADDRESS_TAIL[i]) {
+                return null;
+            }
+        }
+        char[] handle = new char[16];
+        for (int i = 0; i < 16; i++) {
+            int c = message[ADDRESS_HEAD.length + i];
+            if (!(c >= '0' && c <= '9' || c >= 'a' && c <= 'f')) {
+                return null;
+            }
+            handle[i] = (char) c;
+        }
+        return new String(handle);
+    }
+
+    /**
+     * An instance message: its {@code m} goes to that instance's queue, unread. An envelope that does not end in
+     * a brace, or whose {@code m} is not an object, ends the attach (an answer of the relay's own could not keep
+     * its place among the instance's answers); to an instance that is not attached it is {@code NOT_ATTACHED}.
+     */
+    private void forward(String handle, byte[] message) throws IOException {
+        try {
+            boolean wellFramed = message.length >= ADDRESS + 3 && message[ADDRESS] == '{'
+                    && message[message.length - 1] == '}' && message[message.length - 2] == '}';
+            Attached target;
+            synchronized (attached) {
+                target = attached.get(handle);
+            }
+            if (target == null) {
+                refuse(handle, wellFramed ? "NOT_ATTACHED" : "BAD_REQUEST");
+                return;
+            }
+            if (!wellFramed) {
+                target.end(true);
+                return;
+            }
+            target.offer(Arrays.copyOfRange(message, ADDRESS, message.length - 1));
+        } finally {
+            Arrays.fill(message, (byte) 0);
+        }
+    }
+
+    /**
+     * An error of the relay's own for an instance message that no attach takes (or whose attach just ended):
+     * {@code TOO_LARGE} or {@code NOT_ATTACHED} in the envelope of that instance. With an attach, a message over
+     * 64 KiB ends it instead.
+     */
+    private void refuse(String handle, String code) throws IOException {
+        Attached target;
+        synchronized (attached) {
+            target = attached.get(handle);
+        }
+        if (target != null) {
+            target.end(true);
+            return;
+        }
+        send(envelope(handle, error(code, false)));
+    }
+
+    /** The worker: the relay's own requests, one by one and in order. */
+    private void answerRequests() {
+        try {
+            while (true) {
+                byte[] request = requests.take();
+                try {
+                    if (request == TOO_LARGE_REQUEST) {
+                        send(error("TOO_LARGE"));
+                    } else {
+                        handle(request);
+                    }
+                } finally {
+                    Arrays.fill(request, (byte) 0);
+                }
+            }
+        } catch (InterruptedException | IOException e) {
+            // the relay ends
+        }
+    }
+
+    /** A request of the relay's own. */
     private void handle(byte[] message) throws IOException {
         Optional<Map<String, String>> parsed = FlatJson.parse(message);
         if (parsed.isEmpty()) {
@@ -259,11 +397,16 @@ public final class Relay {
             return;
         }
         Map<String, String> fields = parsed.get();
+        if (!String.valueOf(PROTO).equals(fields.get("proto"))) {
+            send(error("PROTO_MISMATCH"));
+            return;
+        }
         switch (String.valueOf(fields.get("type"))) {
             case "status" -> send(status());
             case "attach" -> attach(fields.get("instance"));
+            case "detach" -> detach(fields.get("instance"));
             case "open" -> open();
-            default -> send(error("NOT_ATTACHED"));
+            default -> send(error("BAD_REQUEST"));
         }
     }
 
@@ -271,13 +414,14 @@ public final class Relay {
     private byte[] status() {
         List<BridgeDirectory.Live> live = instances.live();
         if (live.isEmpty()) {
-            return ascii("{\"type\":\"status\",\"state\":\"NOT_RUNNING\"}");
+            return ascii("{\"type\":\"status\",\"proto\":" + PROTO + ",\"state\":\"NOT_RUNNING\"}");
         }
         List<String> entries = new ArrayList<>();
         for (BridgeDirectory.Live instance : live) {
             entries.add("{\"instance\":\"" + instance.handle() + "\",\"state\":\"" + stateOf(instance) + "\"}");
         }
-        return ascii("{\"type\":\"status\",\"state\":\"RUNNING\",\"instances\":[" + String.join(",", entries) + "]}");
+        return ascii("{\"type\":\"status\",\"proto\":" + PROTO + ",\"state\":\"RUNNING\",\"instances\":["
+                + String.join(",", entries) + "]}");
     }
 
     /**
@@ -315,9 +459,22 @@ public final class Relay {
         }
     }
 
+    /**
+     * {@code attach}: a connection of its own to one live instance. {@code ATTACHED} if that instance is attached
+     * already, {@code TOO_MANY} at {@link #MAX_ATTACHED}. The answer {@code attached} is written before the first
+     * frame of the instance can be.
+     */
     private void attach(String handle) throws IOException {
         if (handle == null || !HANDLE.matcher(handle).matches()) {
             send(error("BAD_REQUEST"));
+            return;
+        }
+        String refused;
+        synchronized (attached) {
+            refused = attached.containsKey(handle) ? "ATTACHED" : attached.size() >= MAX_ATTACHED ? "TOO_MANY" : null;
+        }
+        if (refused != null) { // sent outside the lock: the order of the locks is writeLock, then attached
+            send(error(refused));
             return;
         }
         Optional<BridgeDirectory.Live> instance = instances.live().stream()
@@ -336,9 +493,33 @@ public final class Relay {
             return;
         }
         Attached next = new Attached(channel, handle);
-        attached = next;
-        send(ascii("{\"type\":\"attached\",\"instance\":\"" + handle + "\"}"));
-        next.pump.start();
+        synchronized (writeLock) {
+            synchronized (attached) {
+                attached.put(handle, next); // only this thread adds, so the checks above still hold
+            }
+            NativeMessaging.write(out, order, ascii("{\"type\":\"attached\",\"proto\":" + PROTO + ",\"instance\":\""
+                    + handle + "\"}"));
+        }
+        next.start();
+    }
+
+    /**
+     * {@code detach}: ends the attach of one instance, if there is one, without a {@code detached}; answered with
+     * {@code ok} after it ended, so nothing of that connection follows the answer.
+     */
+    private void detach(String handle) throws IOException {
+        if (handle == null || !HANDLE.matcher(handle).matches()) {
+            send(error("BAD_REQUEST"));
+            return;
+        }
+        Attached target;
+        synchronized (attached) {
+            target = attached.get(handle);
+        }
+        if (target != null) {
+            target.end(false);
+        }
+        send(ok());
     }
 
     /** {@code open} without a live instance: starts the installed app, at most once per 10 seconds. */
@@ -360,25 +541,50 @@ public final class Relay {
             stamp.record();
         }
         send(switch (outcome) {
-            case STARTED -> ascii("{\"type\":\"ok\"}");
+            case STARTED -> ok();
             case NOT_INSTALLED -> error("NOT_INSTALLED");
             case FAILED -> error("START_FAILED");
         });
+    }
+
+    private List<Attached> attachedNow() {
+        synchronized (attached) {
+            return new ArrayList<>(attached.values());
+        }
     }
 
     private byte[] connectFrame() {
         return ascii("{\"type\":\"connect\",\"proto\":1,\"caller\":\"" + caller.value() + "\"}");
     }
 
+    private static byte[] ok() {
+        return ascii("{\"type\":\"ok\",\"proto\":" + PROTO + "}");
+    }
+
     private static byte[] error(String code) {
-        return ascii("{\"type\":\"error\",\"error\":\"" + code + "\"}");
+        return error(code, true);
+    }
+
+    /** An error; one of the relay's own requests carries {@code proto}, one inside an envelope does not. */
+    private static byte[] error(String code, boolean own) {
+        return ascii("{\"type\":\"error\",\"error\":\"" + code + "\"" + (own ? ",\"proto\":" + PROTO : "") + "}");
+    }
+
+    /** {@code {"instance":"<I>","message":<frame>}}: the frame's bytes copied in, not read. */
+    static byte[] envelope(String handle, byte[] frame) {
+        byte[] head = ascii("{\"instance\":\"" + handle + "\",\"message\":");
+        byte[] message = new byte[head.length + frame.length + 1];
+        System.arraycopy(head, 0, message, 0, head.length);
+        System.arraycopy(frame, 0, message, head.length, frame.length);
+        message[message.length - 1] = '}';
+        return message;
     }
 
     private static byte[] ascii(String text) {
         return text.getBytes(US_ASCII);
     }
 
-    /** One message to the browser; the pump of an attach and the main loop both write. */
+    /** One message to the browser; the pumps of the attaches and the worker all write. */
     private void send(byte[] message) throws IOException {
         synchronized (writeLock) {
             NativeMessaging.write(out, order, message);
@@ -428,62 +634,131 @@ public final class Relay {
         return true;
     }
 
-    /** The connection to one instance after an attach, with the thread that forwards its frames. */
+    /**
+     * The connection to one attached instance: a queue and a thread that writes the extension's messages to it, and
+     * a thread that wraps its frames for the extension. Ends once, for any reason, closing only this connection.
+     */
     private final class Attached {
         final SocketChannel channel;
         final String handle;
-        final Thread pump;
-        private boolean ended;
+        private final ArrayDeque<byte[]> queue = new ArrayDeque<>();
+        private int queuedBytes;
+        private final Thread writer;
+        private final Thread pump;
+        private volatile boolean ended;
 
         Attached(SocketChannel channel, String handle) {
             this.channel = channel;
             this.handle = handle;
-            this.pump = Thread.ofPlatform().daemon().name("relay-pump").unstarted(this::pump);
+            this.writer = Thread.ofPlatform().daemon().name("relay-to-" + handle).unstarted(this::write);
+            this.pump = Thread.ofPlatform().daemon().name("relay-from-" + handle).unstarted(this::pump);
         }
 
-        void forward(byte[] message) throws IOException {
-            writeFrame(channel, message);
+        void start() {
+            writer.start();
+            pump.start();
+        }
+
+        /** Queues one message for the instance; a full queue (the instance does not read) ends the attach. */
+        void offer(byte[] frame) {
+            synchronized (this) {
+                if (!ended && queue.size() < QUEUED_FRAMES && queuedBytes + frame.length <= QUEUED_BYTES) {
+                    queue.addLast(frame);
+                    queuedBytes += frame.length;
+                    notifyAll();
+                    return;
+                }
+            }
+            Arrays.fill(frame, (byte) 0);
+            end(true);
+        }
+
+        private void write() {
+            try {
+                while (true) {
+                    byte[] frame;
+                    synchronized (this) {
+                        while (queue.isEmpty() && !ended) {
+                            wait();
+                        }
+                        if (ended) {
+                            return;
+                        }
+                        frame = queue.removeFirst();
+                        queuedBytes -= frame.length;
+                    }
+                    try {
+                        writeFrame(channel, frame);
+                    } finally {
+                        Arrays.fill(frame, (byte) 0);
+                    }
+                }
+            } catch (IOException e) {
+                end(true);
+            } catch (InterruptedException e) {
+                // ended
+            }
         }
 
         private void pump() {
             try {
                 while (true) {
                     byte[] frame = readFrame(channel);
-                    if (frame == null) {
+                    if (frame == null || !JsonShape.isObject(frame)) {
+                        if (frame != null) {
+                            Arrays.fill(frame, (byte) 0);
+                        }
                         break;
                     }
+                    byte[] message = envelope(handle, frame);
+                    Arrays.fill(frame, (byte) 0);
                     try {
-                        send(frame);
+                        synchronized (writeLock) {
+                            if (ended) {
+                                return; // detached: nothing of this connection after that
+                            }
+                            NativeMessaging.write(out, order, message);
+                        }
                     } finally {
-                        Arrays.fill(frame, (byte) 0);
+                        Arrays.fill(message, (byte) 0);
                     }
                 }
             } catch (IOException e) {
                 // the instance or the browser went away
             }
-            end();
+            end(true);
         }
 
-        /** Ends the attach once: closes the connection and tells the extension. */
-        void end() {
-            synchronized (this) {
-                if (ended) {
-                    return;
+        /**
+         * Ends the attach once: no longer attached, nothing more of it to the extension, the connection closed and
+         * the queue wiped; with {@code tell}, the extension hears {@code detached}.
+         */
+        void end(boolean tell) {
+            synchronized (writeLock) {
+                synchronized (this) {
+                    if (ended) {
+                        return;
+                    }
+                    ended = true;
+                    for (byte[] frame : queue) {
+                        Arrays.fill(frame, (byte) 0);
+                    }
+                    queue.clear();
+                    queuedBytes = 0;
+                    notifyAll();
                 }
-                ended = true;
+                synchronized (attached) {
+                    attached.remove(handle, this);
+                }
+                if (tell) {
+                    try {
+                        NativeMessaging.write(out, order, ascii("{\"type\":\"detached\",\"proto\":" + PROTO
+                                + ",\"instance\":\"" + handle + "\"}"));
+                    } catch (IOException e) {
+                        // the browser went away as well
+                    }
+                }
             }
-            close();
-            if (attached == this) {
-                attached = null;
-            }
-            try {
-                send(ascii("{\"type\":\"detached\",\"instance\":\"" + handle + "\"}"));
-            } catch (IOException e) {
-                // the browser went away as well
-            }
-        }
-
-        void close() {
             try {
                 channel.close();
             } catch (IOException ignored) {

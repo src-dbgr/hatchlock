@@ -1186,8 +1186,9 @@ the HTTP API accepts no bridge credential.
   `{"type":"connect","proto":1,"caller":"<O>"}`, where `O` is the canonical caller,
   `chromium:<32 letters a-p>` or `gecko:<add-on id>` (an e-mail-like id or a GUID in braces),
   which the relay derives from what the browser passed to it. Anything else closes the
-  connection. Then the relay forwards the extension's messages unchanged and the app's answers
-  back: it never sees a password or a code in clear (only `K_p`, once, in the `paired` answer).
+  connection. Then the relay forwards the extension's messages for this instance unchanged and the
+  app's answers back (see "The relay"): it never sees a password or a code in clear (only `K_p`,
+  once, in the `paired` answer). Each attached instance has a connection of its own.
 
 ### The relay
 
@@ -1195,23 +1196,59 @@ The browser starts the relay `hatchlock-bridge` with `connectNative` (native mes
 a 32-bit length in the machine's byte order and that much UTF-8 JSON). It derives `O` from its
 arguments (Chrome, Edge, Brave, Chromium: `chrome-extension://<id>/`, on Windows followed by
 `--parent-window=<n>`; Firefox: the manifest's path and the add-on id) and exits at once for any
-other form. Before the extension attaches to an instance, the relay answers three requests itself,
-in clear; everything else gets `NOT_ATTACHED`, a message it cannot read `BAD_REQUEST`:
+other form. **One relay serves one browser profile:** the extension keeps one native port open and
+multiplexes every instance over it, so one relay process runs per browser profile however many
+instances are attached. This is protocol 2 between the extension and the relay; protocol 1 (one
+port and one relay per instance, attached to it, nothing versioned) is gone. The connect frame's
+`proto` and the bridge file's `proto=1` are the instance socket's protocol, which did not change.
+
+**The relay's own requests** carry `"proto":2`, and so does every answer the relay writes itself;
+they are answered one by one, in order, on a thread of their own (a slow `status` never holds up a
+session's messages):
 
 | Request | Answer |
 |---|---|
-| `{"type":"status"}` | `{"type":"status","state":"NOT_RUNNING"}`, or `{"type":"status","state":"RUNNING","instances":[{"instance":"<I>","state":"LOCKED" \| "UNLOCKED" \| "UNAVAILABLE"}]}`: every live instance (a `<id>.bridge` whose `<id>.lock` is held), each asked for its `status` on a connection of its own |
-| `{"type":"attach","instance":"<I>"}` | `{"type":"attached","instance":"<I>"}` after the connect frame was sent; `NOT_RUNNING` if that instance is not live or fails the checks below |
-| `{"type":"open"}` | starts the installed app, detached, when no instance is live: `{"type":"ok"}`; `RUNNING` if one is, `RATE_LIMITED` within 10 s of the last start that happened by any relay of the user, `NOT_INSTALLED` for a relay that does not run from an installation, `START_FAILED` if no way to start it worked |
+| `{"type":"status","proto":2}` | `{"type":"status","proto":2,"state":"NOT_RUNNING"}`, or `{"type":"status","proto":2,"state":"RUNNING","instances":[{"instance":"<I>","state":"LOCKED" \| "UNLOCKED" \| "UNAVAILABLE"}]}`: every live instance (a `<id>.bridge` whose `<id>.lock` is held), each asked for its `status` on a connection of its own |
+| `{"type":"attach","proto":2,"instance":"<I>"}` | `{"type":"attached","proto":2,"instance":"<I>"}` after the connect frame was sent on a new connection to that instance; `NOT_RUNNING` if it is not live or fails the checks below, `ATTACHED` if this port has it attached already, `TOO_MANY` with 8 attached |
+| `{"type":"detach","proto":2,"instance":"<I>"}` | `{"type":"ok","proto":2}` once the connection to that instance is closed (also when none was attached); nothing of that connection reaches the extension after this answer |
+| `{"type":"open","proto":2}` | starts the installed app, detached, when no instance is live: `{"type":"ok","proto":2}`; `RUNNING` if one is, `RATE_LIMITED` within 10 s of the last start that happened by any relay of the user, `NOT_INSTALLED` for a relay that does not run from an installation, `START_FAILED` if no way to start it worked |
 
-After `attached` every message of the extension is one frame to the app and every frame of the app
-one message to the extension, unread and unchanged; `{"type":"open"}` is then the app's request.
-When the app closes the connection the relay sends `{"type":"detached","instance":"<I>"}` and is
-ready for another `attach`. A message over 64 KiB gets `TOO_LARGE` from the relay and is dropped; a
-length over 1 MiB or below 0 ends the relay. Before it sends anything to a socket, the relay checks
-the bridge file (owner-only, `proto=1`, the socket named `b<I>.s` in the instances folder or in a
-folder `hatchlock`), the socket's folder (owned by the user, owner-only), the socket file (owned by
-the user) and, where the system reports it, that the listening process runs as the user.
+Errors of these are `{"type":"error","error":"<CODE>","proto":2}`. A request without `"proto":2`
+(an extension of protocol 1 sends none) gets `PROTO_MISMATCH`, one that is not a flat JSON object or
+has another `type` `BAD_REQUEST`. The extension, in turn, ends the port with its own
+`PROTO_MISMATCH` on any message of the relay's own that does not carry `"proto":2` (a relay of
+protocol 1 sends none), and tells the user to update both.
+
+**Instance messages** are `{"instance":"<I>","message":<m>}` in both directions, exactly in this
+form: no space, `instance` first, `m` a JSON object (the extension's `JSON.stringify` of an object
+literal writes it so). The relay checks only these bytes (the prefix, the 16 hex characters of `I`,
+a final `}` after an object) and writes `m` unchanged as one frame to the connection of `I`; it
+never parses `m`. Every frame of that connection comes back as `{"instance":"<I>","message":<frame>}`,
+where `I` is the instance of the connection it came from, never one the frame names. Of a frame the
+relay checks only that it is one well-formed JSON object in UTF-8 (a frame that is not would make the
+browser end the port, and with it every other instance's session), without decoding or keeping a
+value. Each instance message gets exactly one answer, in order, on its instance; answers of
+different instances may interleave. An instance message for an instance this port has not attached
+is answered with `{"instance":"<I>","message":{"type":"error","error":"NOT_ATTACHED"}}`; the
+extension drops instance messages for an instance it has no channel for (one it detached may still
+have answers in flight).
+
+**Detach.** The relay closes the connection of one instance alone, and says
+`{"type":"detached","proto":2,"instance":"<I>"}`, when the app closes it (it quits, or the
+connection was idle for 30 seconds without a session), when a frame of the app is over 64 KiB or not well-formed JSON, when an instance message to it
+is over 64 KiB or not in the form above, or when more than 1 MiB of messages wait for it (an
+instance that does not read holds up no other). The extension then ends that session alone. A
+`detach` of the extension (its session ended, a lock seen in `status`, *Open Hatchlock* on an
+instance it had no channel for) is answered with `ok` and no `detached`.
+
+**Limits.** At most 8 instances attached per port; a message over 64 KiB that is not addressed to an
+attached instance gets `TOO_LARGE` (in the envelope of the instance it was addressed to, if the first
+bytes name one) and is dropped; a length over 1 MiB or below 0 ends the relay. Before it sends
+anything to a socket, the relay checks the bridge file (owner-only, `proto=1`, the socket named
+`b<I>.s` in the instances folder or in a folder `hatchlock`), the socket's folder (owned by the user,
+owner-only), the socket file (owned by the user) and, where the system reports it, that the
+listening process runs as the user. The known-answer vectors hold a whole exchange with two instances
+over one port (`relay`) and the relay's refusals (`relayRefusals`).
 
 ### Messages in clear (JSON)
 
@@ -1336,7 +1373,7 @@ The extension's messages are those of its popup.
 | Code | Meaning | Session, pairing | The extension |
 |---|---|---|---|
 | `BAD_REQUEST` | Not a protocol message, a field missing or invalid, an unknown `type` (also from the relay, for a message it cannot read) | Sealed: the session stays. In clear: the extension ends its session | "Hatchlock could not do this (BAD_REQUEST)." A failed `pair.confirm` cancels the pending pairing |
-| `TOO_LARGE` | A frame over 64 KiB (the app answers and closes the connection; the relay drops the message), or a sealed answer that would not fit one frame | A closed connection ends its session; sealed, the session stays | "Hatchlock could not do this (TOO_LARGE)." |
+| `TOO_LARGE` | A frame over 64 KiB (the app answers and closes the connection; the relay drops the message, or detaches the instance it was addressed to), or a sealed answer that would not fit one frame | A closed connection ends its session; sealed, the session stays | "Hatchlock could not do this (TOO_LARGE)." |
 | `LOCKED` | The vault is locked or not created yet: only `status` and `open` work | Ends the session (a lock ends every session within a second; the next sealed request gets `LOCKED`, the one after it `NO_SESSION`). Pairing kept | Closes the port. "Hatchlock is locked." with *Open Hatchlock* when no instance is unlocked, else counts the vault as locked; a failed click reloads the view |
 | `NO_ACCESS` | The open vault has "No browser access" turned on | At `hello`: no session. Sealed: the session stays, `unpair` still works. Pairing kept | "The open vault has "No browser access" turned on." when it holds for every instance, else counts the vault; a failed click reloads the view |
 | `UNPAIRED` | The pairing is unknown, belongs to another caller, or its file is gone or holds another key (a removal in any instance) | Ends the session; the pairing is over at the app | Closes the port. "This browser is no longer connected to Hatchlock." with *Connect again* and *Forget*; the key stays until the user picks *Forget* |
@@ -1357,11 +1394,14 @@ The extension's messages are those of its popup.
 | `MEMORY_LOW` | The app has too little free memory; nothing was done | In clear, before the request is read: the app keeps its session, the extension ends it | Closes the port. "Hatchlock is low on memory. Restart Hatchlock." |
 | `UNAVAILABLE` | The app cannot do it: the bridge is not ready (`hello`, `pair.begin`), the pairing file cannot be written (`pair.confirm`, `unpair`), no clipboard (`copyTotp`) | At `hello` and in a pairing: no session, nothing stored. Sealed: the session stays, the pairing is kept | "Hatchlock could not do this (UNAVAILABLE)."; after *Disconnect*, "This browser forgot its connection. Hatchlock could not be told …" (the key is deleted here all the same) |
 
-The relay answers these itself, in clear, before an `attach` (see "The relay"):
+The relay answers these itself, in clear (see "The relay"):
 
 | Code | Meaning | The extension |
 |---|---|---|
-| `NOT_ATTACHED` | A message other than `status`, `attach` and `open` before an `attach` | Never sends one; it would show "Hatchlock could not do this (NOT_ATTACHED)." |
+| `PROTO_MISMATCH` | A request of the relay's own without `"proto":2` (an extension of another protocol version) | Never sends one; it fails with its own `PROTO_MISMATCH` against a relay of another version: "This extension and the Hatchlock app do not fit together. Update both to their latest versions." |
+| `NOT_ATTACHED` | An instance message for an instance this port has not attached (in that instance's envelope) | Never sends one; it drops the answer |
+| `ATTACHED` | `attach` of an instance this port has attached already | Never sends one (overlapping views share one attach); that instance gets no session |
+| `TOO_MANY` | `attach` with 8 instances attached | That instance gets no session; the code is shown with *Try again* when none opens |
 | `NOT_RUNNING` | The instance of an `attach` is not live, or fails the relay's checks of its files and socket | That instance gets no session; when none opens, the code is shown with *Try again* |
 | `RUNNING` | `open` while an instance is live | Reloads the view, no message |
 | `NOT_INSTALLED` | `open` from a relay that does not run from an installation | "This Hatchlock is not an installed package. Start it yourself." |
@@ -1370,4 +1410,6 @@ The relay answers these itself, in clear, before an `attach` (see "The relay"):
 The extension also has codes of its own that never cross the bridge: `ROGUE` (the `hello` MAC does
 not verify: "This is not your Hatchlock.", the port is closed and nothing is sent), `PROTOCOL` (an
 answer that does not follow this protocol: the session ends), `NO_HOST` and `HOST_EXITED` (the
-relay is not registered, or it exited), `TIMEOUT`, `DETACHED` and `CLOSED` (the port ended).
+relay is not registered, or it exited), `TIMEOUT` (of the relay's own request: the port ends; of an
+instance message: that instance alone is detached), `DETACHED` (the relay detached that instance),
+`CLOSED` (the port ended) and `PROTO_MISMATCH` (above).

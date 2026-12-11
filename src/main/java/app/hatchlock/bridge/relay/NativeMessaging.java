@@ -20,6 +20,12 @@ final class NativeMessaging {
     /** The longest message the relay reads from the browser at all (1 MiB); a longer length ends the relay. */
     static final int MAX_BROWSER = 1024 * 1024;
 
+    /**
+     * The longest message the relay writes to the browser: a frame of an instance in the relay's envelope
+     * ({@code {"instance":"<I>","message":<frame>}}). The browsers accept up to 1 MB from a host.
+     */
+    static final int MAX_TO_BROWSER = MAX_FRAME + 64;
+
     /** What {@link #read} returns for a message longer than {@link #MAX_FRAME}, whose bytes were skipped. */
     static final byte[] TOO_LARGE = new byte[0];
 
@@ -42,6 +48,16 @@ final class NativeMessaging {
      *                            length or a message
      */
     static byte[] read(InputStream in, ByteOrder order) throws IOException {
+        return read(in, order, new byte[0]);
+    }
+
+    /**
+     * As {@link #read(InputStream, ByteOrder)}; for a message over {@link #MAX_FRAME} its first {@code head.length}
+     * bytes are kept in {@code head} (the rest is skipped), so that the relay can tell to which instance it was
+     * addressed. {@code head} is wiped before it is filled; the caller wipes it after use.
+     */
+    static byte[] read(InputStream in, ByteOrder order, byte[] head) throws IOException {
+        Arrays.fill(head, (byte) 0);
         byte[] header = new byte[4];
         int got = readFully(in, header, 0, 4);
         if (got == 0) {
@@ -55,8 +71,12 @@ final class NativeMessaging {
             throw new MalformedException("length out of range");
         }
         if (length > MAX_FRAME) {
+            if (readFully(in, head, 0, head.length) < head.length) {
+                Arrays.fill(head, (byte) 0);
+                throw new MalformedException("input ended inside a message");
+            }
             byte[] skip = new byte[8192];
-            int left = length;
+            int left = length - head.length;
             while (left > 0) {
                 int n = in.read(skip, 0, Math.min(skip.length, left));
                 if (n < 0) {
@@ -80,7 +100,7 @@ final class NativeMessaging {
      * synchronises writers).
      */
     static void write(OutputStream out, ByteOrder order, byte[] message) throws IOException {
-        if (message.length > MAX_FRAME) {
+        if (message.length > MAX_TO_BROWSER) {
             throw new IOException("message too large");
         }
         ByteBuffer framed = ByteBuffer.allocate(4 + message.length).order(order);
