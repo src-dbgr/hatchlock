@@ -3,27 +3,34 @@ import { api, isReadOnlyRefusal } from "../api/client";
 import type { BrowserHostStatus, BrowserHostsReport, BrowsersInfo } from "../api/types";
 import { useApp } from "../context";
 import { formatDate } from "../lib/format";
+import { formatDateTime, t, useI18n, type MessageKey } from "../i18n";
 import { Dialog } from "./Dialog";
 import { AlertIcon } from "./Icons";
 import { writeTitle } from "./ReadOnly";
 
-const WHAT: Record<string, string> = {
-  password: "password",
-  totp: "one-time code",
-  copiedCode: "one-time code, copied",
-};
+const WHAT = {
+  password: "security.browsers.activity.what.password",
+  totp: "security.browsers.activity.what.totp",
+  copiedCode: "security.browsers.activity.what.copiedCode",
+} as const satisfies Record<string, MessageKey>;
 
-const HOST_STATE: Record<BrowserHostStatus["state"], string> = {
-  NOT_FOUND: "not found",
-  NOT_SET_UP: "not set up",
-  SET_UP: "set up",
-  DEVELOPMENT: "set up for the development build of the extension",
-  OTHER: "set up for another copy of Hatchlock",
-};
+/** What a browser got, in words; an unknown kind as it came. */
+function whatLabel(what: string): string {
+  const key = (WHAT as Partial<Record<string, (typeof WHAT)[keyof typeof WHAT]>>)[what];
+  return key === undefined ? what : t(key);
+}
+
+const HOST_STATE = {
+  NOT_FOUND: "security.browsers.hosts.state.NOT_FOUND",
+  NOT_SET_UP: "security.browsers.hosts.state.NOT_SET_UP",
+  SET_UP: "security.browsers.hosts.state.SET_UP",
+  DEVELOPMENT: "security.browsers.hosts.state.DEVELOPMENT",
+  OTHER: "security.browsers.hosts.state.OTHER",
+} as const satisfies Record<BrowserHostStatus["state"], MessageKey>;
 
 function dateTime(iso: string): string {
   const date = new Date(iso);
-  return Number.isNaN(date.getTime()) ? "" : date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  return Number.isNaN(date.getTime()) ? "" : formatDateTime(date, { dateStyle: "medium", timeStyle: "short" });
 }
 
 /**
@@ -34,6 +41,7 @@ function dateTime(iso: string): string {
  */
 export function BrowsersDialog({ onClose }: { onClose: () => void }) {
   const { info, notify, handleError, refreshInfo } = useApp();
+  const { rich } = useI18n();
   const [data, setData] = useState<BrowsersInfo | null>(null);
   const [hosts, setHosts] = useState<BrowserHostsReport | null>(null);
   const [busy, setBusy] = useState(false);
@@ -76,13 +84,13 @@ export function BrowsersDialog({ onClose }: { onClose: () => void }) {
   const remove = (id: string, label: string) =>
     run(async () => {
       await api.removePairing(id);
-      notify(`“${label}” is no longer connected. Its open sessions end at their next request.`, "success");
+      notify(t("security.browsers.pairings.removed", { label }), "success");
     });
 
   const removeAll = () =>
     run(async () => {
       const removed = await api.removeAllPairings();
-      notify(removed === 1 ? "1 browser pairing removed." : `${removed} browser pairings removed.`, "success");
+      notify(t("security.browsers.pairings.removedAll", { count: removed }), "success");
     });
 
   const changeHosts = (action: () => Promise<BrowserHostsReport>) =>
@@ -99,30 +107,28 @@ export function BrowsersDialog({ onClose }: { onClose: () => void }) {
 
   return (
     <Dialog
-      title="Browsers"
+      title={t("security.browsers.title")}
       onClose={onClose}
       busy={busy}
-      description="The Hatchlock browser extension fills logins from the vault that is unlocked here. Each browser profile is paired once, in this app, for all vaults on this computer."
+      description={t("security.browsers.description")}
     >
       {data === null ? (
         <p className="loading-line" role="status">
-          <span className="spinner" aria-hidden="true" /> Loading…
+          <span className="spinner" aria-hidden="true" /> {t("security.browsers.loading")}
         </p>
       ) : (
         <div className="browsers">
           {!data.available ? (
             <p className="warning" role="status">
-              <AlertIcon /> <span>{data.unavailable ?? "The browser connection is not running."}</span>
+              <AlertIcon /> <span>{data.unavailable ?? t("security.browsers.unavailable")}</span>
             </p>
           ) : null}
 
           {hosts !== null ? (
             <section aria-labelledby={`${accessId}-hosts`}>
-              <h3 id={`${accessId}-hosts`}>Browser connection</h3>
+              <h3 id={`${accessId}-hosts`}>{t("security.browsers.hosts.heading")}</h3>
               <p className="field-hint">
-                Each browser starts a small part of Hatchlock to reach this app. Set up registers it for the browsers of
-                your user account; it needs no administrator rights and is refused while others could change the
-                Hatchlock installation.
+                {t("security.browsers.hosts.hint")}
               </p>
               {hosts.notice !== null ? (
                 <p className="warning" role="status">
@@ -140,13 +146,13 @@ export function BrowsersDialog({ onClose }: { onClose: () => void }) {
                     .filter((b) => b.state !== "NOT_FOUND")
                     .map((b) => (
                       <li key={b.browser}>
-                        <strong>{b.browser}</strong> <span className="muted">· {HOST_STATE[b.state]}</span>
+                        <strong>{b.browser}</strong> <span className="muted">· {t(HOST_STATE[b.state])}</span>
                         {b.state === "OTHER" && b.relay !== null ? <div className="small mono">{b.relay}</div> : null}
                       </li>
                     ))}
                 </ul>
               ) : (
-                <p className="small muted">No supported browser was found for your user (Chrome, Edge, Brave, Chromium, Firefox).</p>
+                <p className="small muted">{t("security.browsers.hosts.none")}</p>
               )}
               <div className="browser-host-actions">
                 <button
@@ -155,7 +161,7 @@ export function BrowsersDialog({ onClose }: { onClose: () => void }) {
                   onClick={() => void changeHosts(api.setUpBrowserHosts)}
                   disabled={busy || hosts.refusal !== null}
                 >
-                  Set up browsers
+                  {t("security.browsers.hosts.setUp")}
                 </button>
                 {hosts.browsers.some((b) => b.state === "SET_UP" || b.state === "DEVELOPMENT" || b.state === "OTHER") ? (
                   <button
@@ -164,7 +170,7 @@ export function BrowsersDialog({ onClose }: { onClose: () => void }) {
                     onClick={() => void changeHosts(api.removeBrowserHosts)}
                     disabled={busy}
                   >
-                    Remove from browsers
+                    {t("security.browsers.hosts.remove")}
                   </button>
                 ) : null}
               </div>
@@ -172,7 +178,7 @@ export function BrowsersDialog({ onClose }: { onClose: () => void }) {
           ) : null}
 
           <section aria-labelledby={`${accessId}-title`}>
-            <h3 id={`${accessId}-title`}>This vault</h3>
+            <h3 id={`${accessId}-title`}>{t("security.browsers.vault.heading")}</h3>
             <div className="field check-field">
               <label htmlFor={accessId} className="check-label">
                 <input
@@ -184,21 +190,19 @@ export function BrowsersDialog({ onClose }: { onClose: () => void }) {
                   aria-describedby={accessHint}
                   onChange={(e) => void setAccess(e.target.checked)}
                 />
-                No browser access
+                {t("security.browsers.vault.noAccess")}
               </label>
             </div>
             <p id={accessHint} className="field-hint">
-              Browsers get nothing from “{info.vault.name}”, whichever pairing asks. Use it for a vault that holds only
-              one-time codes or other things a browser should never see.
+              {t("security.browsers.vault.noAccessHint", { vault: info.vault.name })}
             </p>
           </section>
 
           <section aria-labelledby={`${accessId}-pairings`}>
-            <h3 id={`${accessId}-pairings`}>Paired browsers</h3>
+            <h3 id={`${accessId}-pairings`}>{t("security.browsers.pairings.heading")}</h3>
             {data.pairings.length === 0 ? (
               <p className="small muted">
-                No browser is paired. Install the Hatchlock extension and choose “Connect to Hatchlock”; the code to type
-                appears here.
+                {t("security.browsers.pairings.none")}
               </p>
             ) : (
               <ul className="browser-pairings">
@@ -207,7 +211,7 @@ export function BrowsersDialog({ onClose }: { onClose: () => void }) {
                     <div>
                       <strong>{p.label}</strong> <span className="muted">· {p.browser}</span>
                       <div className="small muted">
-                        Paired {formatDate(p.created)}, last used {formatDate(p.lastUsed)}
+                        {t("security.browsers.pairings.dates", { created: formatDate(p.created), lastUsed: formatDate(p.lastUsed) })}
                       </div>
                       <div className="small mono browser-caller">{p.caller}</div>
                     </div>
@@ -216,9 +220,9 @@ export function BrowsersDialog({ onClose }: { onClose: () => void }) {
                       className="button button-sm button-danger-ghost"
                       onClick={() => void remove(p.id, p.label)}
                       disabled={busy}
-                      aria-label={`Remove ${p.label} (${p.browser})`}
+                      aria-label={t("security.browsers.pairings.removeLabel", { label: p.label, browser: p.browser })}
                     >
-                      Remove
+                      {t("common.remove")}
                     </button>
                   </li>
                 ))}
@@ -226,21 +230,27 @@ export function BrowsersDialog({ onClose }: { onClose: () => void }) {
             )}
             {data.pairings.length > 1 ? (
               <button type="button" className="button button-sm button-danger-ghost" onClick={() => void removeAll()} disabled={busy}>
-                Remove all browser pairings
+                {t("security.browsers.pairings.removeAll")}
               </button>
             ) : null}
           </section>
 
           <section aria-labelledby={`${accessId}-activity`}>
-            <h3 id={`${accessId}-activity`}>Browser activity</h3>
+            <h3 id={`${accessId}-activity`}>{t("security.browsers.activity.heading")}</h3>
             {data.activity.length === 0 ? (
-              <p className="small muted">Nothing yet. Passwords and codes sent to browsers appear here until the app quits.</p>
+              <p className="small muted">{t("security.browsers.activity.none")}</p>
             ) : (
               <ul className="browser-activity small">
                 {data.activity.map((a, i) => (
                   <li key={`${a.time}-${i}`}>
-                    <time dateTime={a.time}>{dateTime(a.time)}</time> · {a.browser} (“{a.label}”) · {WHAT[a.what] ?? a.what} of “
-                    {a.entry}” on {a.host}
+                    {rich("security.browsers.activity.line", {
+                      time: <time dateTime={a.time}>{dateTime(a.time)}</time>,
+                      browser: a.browser,
+                      label: a.label,
+                      what: whatLabel(a.what),
+                      entry: a.entry,
+                      host: a.host,
+                    })}
                   </li>
                 ))}
               </ul>
@@ -249,7 +259,7 @@ export function BrowsersDialog({ onClose }: { onClose: () => void }) {
 
           <div className="dialog-actions">
             <button type="button" className="button" onClick={onClose} data-autofocus>
-              Close
+              {t("common.close")}
             </button>
           </div>
         </div>

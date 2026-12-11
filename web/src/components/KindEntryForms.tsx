@@ -3,6 +3,7 @@ import { api, ApiError } from "../api/client";
 import type { Entry, EntryContent, EntryDetails, FieldSpec, NewKindEntry } from "../api/types";
 import { BUILT_IN, detailsOf, isKnownKind, KINDS, kindLabel, LIMITS, NOTE_BODY, NOTE_BODY_BYTES, noteBody, parseDateInput, parseTags, utf8Length, type FreeKind } from "../lib/entryModel";
 import { safeHttpUrl } from "../lib/format";
+import { t, useI18n } from "../i18n";
 import { Dialog } from "./Dialog";
 import { FormActions, SubmitProblem, useSubmit, type FormState } from "./EntryDialogs";
 import { TextField } from "./Field";
@@ -14,6 +15,7 @@ import { NewFieldsInput, useNewFields } from "./NewFieldsInput";
 
 /** The websites of an entry; the first is the main one. Always at least one (possibly empty) row. */
 export function WebsitesInput({ value, onChange, disabled = false }: { value: string[]; onChange: (urls: string[]) => void; disabled?: boolean }) {
+  const { t } = useI18n();
   const legendId = useId();
   const listRef = useRef<HTMLUListElement>(null);
   const [focusRow, setFocusRow] = useState<number | null>(null);
@@ -44,11 +46,11 @@ export function WebsitesInput({ value, onChange, disabled = false }: { value: st
   return (
     <fieldset className="field websites" aria-labelledby={legendId} disabled={disabled}>
       <legend id={legendId}>
-        Websites<span className="optional"> optional</span>
+        {t("fields.label.websites")}<span className="optional">{t("fields.optional")}</span>
       </legend>
       <ul ref={listRef} className="websites-list">
         {rows.map((url, i) => {
-          const name = i === 0 ? "Main website" : `Website ${i + 1}`;
+          const name = i === 0 ? t("fields.websites.main") : t("fields.websites.nth", { n: String(i + 1) });
           return (
             <li key={i} className="website-row">
               <input
@@ -65,12 +67,12 @@ export function WebsitesInput({ value, onChange, disabled = false }: { value: st
                 onChange={(e) => set(i, e.target.value)}
               />
               {i > 0 ? (
-                <button type="button" className="icon-button" onClick={() => makeMain(i)} aria-label={`Make website ${i + 1} the main website`} title="Make main website">
+                <button type="button" className="icon-button" onClick={() => makeMain(i)} aria-label={t("fields.websites.makeMain", { n: String(i + 1) })} title={t("fields.websites.makeMainTitle")}>
                   <ArrowUpIcon />
                 </button>
               ) : null}
               {rows.length > 1 || url !== "" ? (
-                <button type="button" className="icon-button" onClick={() => remove(i)} aria-label={`Remove ${name.toLowerCase()}`} title="Remove">
+                <button type="button" className="icon-button" onClick={() => remove(i)} aria-label={i === 0 ? t("fields.websites.removeMain") : t("fields.websites.removeNth", { n: String(i + 1) })} title={t("common.remove")}>
                   <CloseIcon />
                 </button>
               ) : null}
@@ -80,9 +82,9 @@ export function WebsitesInput({ value, onChange, disabled = false }: { value: st
       </ul>
       <div className="websites-foot">
         <button type="button" className="button button-sm" onClick={add} disabled={rows.length >= LIMITS.urls}>
-          <PlusIcon /> Add website
+          <PlusIcon /> {t("fields.websites.add")}
         </button>
-        {notLink ? <span className="field-hint">Only http:// and https:// addresses are shown as links.</span> : null}
+        {notLink ? <span className="field-hint">{t("fields.websites.notLink")}</span> : null}
       </div>
     </fieldset>
   );
@@ -94,7 +96,7 @@ export const cleanUrls = (urls: string[]): string[] => urls.map((u) => u.trim())
 /** First problem with a typed date field, or null; `value` is the stored form then. */
 export function dateProblem(label: string, typed: string): string | null {
   if (typed.trim() === "") return null;
-  return parseDateInput(typed) === null ? `${label}: enter a date as YYYY-MM-DD, YYYY-MM or MM/YY.` : null;
+  return parseDateInput(typed) === null ? t("fields.date.problem", { label }) : null;
 }
 
 /**
@@ -102,6 +104,7 @@ export function dateProblem(label: string, typed: string): string | null {
  * kind (among note, card, identity and other), title, username (logins), websites and notes.
  */
 export function EditContentDialog({ entry, onClose, onSaved }: { entry: Entry; onClose: () => void; onSaved: (d: EntryDetails) => void }) {
+  const { t } = useI18n();
   const d = detailsOf(entry);
   const isLogin = d.kind === "login";
   const confirm = useReprompt();
@@ -142,13 +145,13 @@ export function EditContentDialog({ entry, onClose, onSaved }: { entry: Entry; o
   const save = async (): Promise<EntryDetails> => {
     const next = content();
     if (marking) {
-      await confirm(() => api.addField(entry.id, { kind: "hidden", label: "Note", role: NOTE_BODY, value: null }, form.notes));
+      await confirm(() => api.addField(entry.id, { kind: "hidden", label: t("fields.builtIn.noteBody"), role: NOTE_BODY, value: null }, form.notes));
       next.notes = "";
     }
     if (unmarking && body !== null) {
       const text = await confirm(() => api.fieldValue(entry.id, body.id));
       if (text.length > LIMITS.notes) {
-        throw new ApiError(400, `This secret note has ${text.length.toLocaleString()} characters; notes can have at most ${LIMITS.notes.toLocaleString()}, so it stays secret.`);
+        throw new ApiError(400, t("fields.edit.noteTooLong", { length: text.length, max: LIMITS.notes }));
       }
       next.notes = text;
       await confirm(() => api.editContent(entry.id, next));
@@ -162,29 +165,29 @@ export function EditContentDialog({ entry, onClose, onSaved }: { entry: Entry; o
   const onSubmit = (e: FormEvent) => {
     e.preventDefault();
     setTouched(true);
-    if (form.title.trim() === "") return setError(isLogin ? "Enter a site name." : "Enter a title.");
-    if (marking && form.notes.trim() === "") return setError("Write the note before you mark it secret.");
+    if (form.title.trim() === "") return setError(isLogin ? t("fields.edit.enterSite") : t("fields.edit.enterTitle"));
+    if (marking && form.notes.trim() === "") return setError(t("fields.edit.writeNoteFirst"));
     const tagProblem = parseTags(form.tags).problem;
     if (tagProblem) return setError(tagProblem);
-    const expiresProblem = dateProblem("Expires", form.expires);
+    const expiresProblem = dateProblem(t("fields.expires.label"), form.expires);
     if (expiresProblem) return setError(expiresProblem);
     void submit();
   };
   const copies = (): CopyField[] =>
     [
-      { label: isLogin ? "Site" : "Title", value: () => form.title },
-      { label: "Username", value: () => form.username },
-      { label: "Websites", value: () => cleanUrls(form.urls).join("\n") },
-      { label: "Notes", value: () => form.notes },
-      { label: "Tags", value: () => form.tags },
+      { label: isLogin ? t("fields.label.site") : t("fields.label.title"), value: () => form.title },
+      { label: t("fields.label.username"), value: () => form.username },
+      { label: t("fields.label.websites"), value: () => cleanUrls(form.urls).join("\n") },
+      { label: t("fields.label.notes"), value: () => form.notes },
+      { label: t("fields.tags.label"), value: () => form.tags },
     ].filter((c) => c.value() !== "");
 
   return (
-    <Dialog title={`Edit ${entry.site}`} onClose={onClose} busy={busy} dirty={dirty} description={isLogin ? "Changing these details does not change the password." : "Fields are changed with Fields."}>
+    <Dialog title={t("fields.edit.title", { site: entry.site })} onClose={onClose} busy={busy} dirty={dirty} description={isLogin ? t("fields.edit.descriptionLogin") : t("fields.edit.description")}>
       <form onSubmit={onSubmit} noValidate className="form">
         {isLogin || !isKnownKind(d.kind) ? null : (
           <div className="field">
-            <label htmlFor={kindId}>Kind</label>
+            <label htmlFor={kindId}>{t("fields.edit.kind")}</label>
             <select id={kindId} className="input" value={form.kind} disabled={busy} onChange={(e) => set("kind")(e.target.value)}>
               {KINDS.filter((k) => k.id !== "login").map((k) => (
                 <option key={k.id} value={k.id}>
@@ -192,11 +195,11 @@ export function EditContentDialog({ entry, onClose, onSaved }: { entry: Entry; o
                 </option>
               ))}
             </select>
-            {form.kind !== d.kind ? <p className="field-hint">The fields stay as they are; built-in fields of the old kind show as your own fields.</p> : null}
+            {form.kind !== d.kind ? <p className="field-hint">{t("fields.edit.kindHint")}</p> : null}
           </div>
         )}
         <TextField
-          label={isLogin ? "Site" : "Title"}
+          label={isLogin ? t("fields.label.site") : t("fields.label.title")}
           value={form.title}
           onChange={set("title")}
           maxLength={LIMITS.title}
@@ -204,14 +207,14 @@ export function EditContentDialog({ entry, onClose, onSaved }: { entry: Entry; o
           autoFocus
           invalid={touched && form.title.trim() === ""}
         />
-        {isLogin ? <TextField label="Username" value={form.username} onChange={set("username")} maxLength={200} /> : null}
+        {isLogin ? <TextField label={t("fields.label.username")} value={form.username} onChange={set("username")} maxLength={200} /> : null}
         <WebsitesInput value={form.urls} onChange={set("urls")} disabled={busy} />
         {body !== null ? (
           <p className="field-hint">
-            {secretNote ? "The text of this secret note is changed in Fields (Secret note)." : "The text of the secret note becomes the notes when you save."}
+            {secretNote ? t("fields.edit.secretNoteInFields") : t("fields.edit.secretNoteBecomesNotes")}
           </p>
         ) : (
-          <TextField label="Notes" value={form.notes} onChange={set("notes")} maxLength={LIMITS.notes} multiline counter />
+          <TextField label={t("fields.label.notes")} value={form.notes} onChange={set("notes")} maxLength={LIMITS.notes} multiline counter />
         )}
         {d.kind === "note" && form.kind === "note" ? <SecretNoteCheckbox checked={secretNote} onChange={setSecretNote} disabled={busy} unmarking={unmarking} /> : null}
         <TagsInput value={form.tags} onChange={set("tags")} />
@@ -219,7 +222,7 @@ export function EditContentDialog({ entry, onClose, onSaved }: { entry: Entry; o
         <FavoriteCheckbox checked={form.favorite} onChange={set("favorite")} disabled={busy} />
         <RepromptCheckbox checked={form.reprompt} onChange={set("reprompt")} disabled={busy} clearing={d.reprompt && !form.reprompt} />
         <SubmitProblem error={error} refused={refused} copies={copies} />
-        <FormActions busy={busy} label="Save" busyLabel="Saving…" onCancel={onClose} />
+        <FormActions busy={busy} label={t("common.save")} busyLabel={t("common.saving")} onCancel={onClose} />
       </form>
     </Dialog>
   );
@@ -227,18 +230,17 @@ export function EditContentDialog({ entry, onClose, onSaved }: { entry: Entry; o
 
 /** Marks a note secret: its text moves into a hidden field, opened only on request (concept 3.8). */
 export function SecretNoteCheckbox({ checked, onChange, disabled, unmarking = false }: { checked: boolean; onChange: (v: boolean) => void; disabled: boolean; unmarking?: boolean }) {
+  const { t } = useI18n();
   const id = useId();
   const hintId = useId();
   return (
     <div className="field check-field">
       <label htmlFor={id} className="check-label">
         <input id={id} type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} aria-describedby={hintId} />
-        Secret note
+        {t("fields.secretNote.label")}
       </label>
       <p id={hintId} className="field-hint">
-        {unmarking
-          ? `Its text moves back into the notes, listed and searched; only up to ${LIMITS.notes.toLocaleString()} characters.`
-          : `Every note is encrypted in the vault, but its text is listed and searched. A secret note is opened only when you ask (up to ${NOTE_BODY_BYTES.toLocaleString()} bytes).`}
+        {unmarking ? t("fields.secretNote.unmarkHint", { max: LIMITS.notes }) : t("fields.secretNote.hint", { max: NOTE_BODY_BYTES })}
       </p>
     </div>
   );
@@ -246,33 +248,35 @@ export function SecretNoteCheckbox({ checked, onChange, disabled, unmarking = fa
 
 /** Tags, separated by commas; a tag filter in the list replaces folders. */
 export function TagsInput({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const { t } = useI18n();
   return (
     <TextField
-      label="Tags"
+      label={t("fields.tags.label")}
       value={value}
       onChange={onChange}
       maxLength={LIMITS.tags * (LIMITS.tag + 2)}
-      placeholder="work, bank"
-      hint="Separate tags with commas. Filter the list by a tag instead of using folders."
+      placeholder={t("fields.tags.placeholder")}
+      hint={t("fields.tags.hint")}
     />
   );
 }
 
 /** The expiry date of the entry (a card, a passport, a contract); empty: none. */
 export function ExpiresInput({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const { t } = useI18n();
   return (
     <div className="expires-input">
       <TextField
-        label="Expires"
+        label={t("fields.expires.label")}
         value={value}
         onChange={onChange}
         maxLength={10}
-        placeholder="YYYY-MM-DD"
-        hint="YYYY-MM-DD, YYYY-MM or MM/YY. The list marks it 30 days before. Leave it empty for none."
+        placeholder={t("fields.date.placeholder")}
+        hint={t("fields.expires.hint")}
       />
       {value !== "" ? (
         <button type="button" className="button button-sm" onClick={() => onChange("")}>
-          Clear expiry date
+          {t("fields.expires.clear")}
         </button>
       ) : null}
     </div>
@@ -280,12 +284,13 @@ export function ExpiresInput({ value, onChange }: { value: string; onChange: (v:
 }
 
 export function FavoriteCheckbox({ checked, onChange, disabled }: { checked: boolean; onChange: (v: boolean) => void; disabled: boolean }) {
+  const { t } = useI18n();
   const id = useId();
   return (
     <div className="field check-field">
       <label htmlFor={id} className="check-label">
         <input id={id} type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
-        Favourite: list it first
+        {t("fields.favorite.label")}
       </label>
     </div>
   );
@@ -293,29 +298,35 @@ export function FavoriteCheckbox({ checked, onChange, disabled }: { checked: boo
 
 /** The per-entry re-prompt flag (concept 4.2), with what it does and does not do. */
 export function RepromptCheckbox({ checked, onChange, disabled, clearing = false }: { checked: boolean; onChange: (v: boolean) => void; disabled: boolean; clearing?: boolean }) {
+  const { t } = useI18n();
   const id = useId();
   const hintId = useId();
   return (
     <div className="field check-field">
       <label htmlFor={id} className="check-label">
         <input id={id} type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} aria-describedby={hintId} />
-        Ask for the master passphrase before showing secrets
+        {t("fields.reprompt.label")}
       </label>
       <p id={hintId} className="field-hint">
-        {clearing
-          ? "Turning this off asks for the master passphrase once more."
-          : "Its passwords, hidden values and one-time codes are shown or copied only after the master passphrase; one confirmation opens such entries for two minutes. This guards an unattended session; it is not extra encryption."}
+        {clearing ? t("fields.reprompt.clearing") : t("fields.reprompt.hint")}
       </p>
     </div>
   );
 }
 
-const DESCRIPTIONS: Record<FreeKind, string> = {
-  note: "Encrypted in the vault like every entry; its text is listed and searched. Mark it secret to open the text only when you ask.",
-  card: "Number, security code and PIN are hidden values: shown or copied only when you ask.",
-  identity: "Personal details for forms. The document number is a hidden value.",
-  other: "Anything else, with fields of your own under More fields.",
-};
+/** What a new entry of a kind is for, in the current language. */
+function kindDescription(kind: FreeKind): string {
+  switch (kind) {
+    case "note":
+      return t("fields.kind.description.note");
+    case "card":
+      return t("fields.kind.description.card");
+    case "identity":
+      return t("fields.kind.description.identity");
+    case "other":
+      return t("fields.kind.description.other");
+  }
+}
 
 /**
  * New note, card, identity or other entry (POST /api/entries/kinds) with the built-in fields of its
@@ -335,6 +346,7 @@ export function NewKindEntryForm({
   onSaved: (d: EntryDetails) => void;
   onState: (s: FormState) => void;
 }) {
+  const { t } = useI18n();
   const builtIns = BUILT_IN[kind];
   // the built-in fields and the body of a secret note leave room for the rest of the field limit
   const extra = useNewFields(LIMITS.fields - builtIns.length - (kind === "note" ? 1 : 0));
@@ -388,7 +400,7 @@ export function NewKindEntryForm({
     }
     fields.push(...extra.build());
     const body = secretNote ? (bodyRef.current?.value ?? "") : "";
-    if (body !== "") fields.push({ spec: { kind: "hidden", label: "Note", role: NOTE_BODY, value: null }, secret: body });
+    if (body !== "") fields.push({ spec: { kind: "hidden", label: t("fields.builtIn.noteBody"), role: NOTE_BODY, value: null }, secret: body });
     return { kind, title: title.trim(), urls: cleanUrls(urls), notes, tags: parseTags(tags).tags, favorite, expires: expires.trim() === "" ? null : parseDateInput(expires), reprompt, fields };
   };
 
@@ -404,19 +416,19 @@ export function NewKindEntryForm({
   );
 
   const dirty = title !== "" || cleanUrls(urls).length > 0 || notes !== "" || Object.values(values).some((v) => v !== "") || hiddenFilled || bodyFilled || reprompt || tags !== "" || favorite || expires !== "" || extra.dirty;
-  const description = DESCRIPTIONS[kind];
+  const description = kindDescription(kind);
   useEffect(() => onState({ busy, dirty, description }), [busy, dirty, description, onState]);
 
   const onSubmit = (e: FormEvent) => {
     e.preventDefault();
     setTouched(true);
-    if (title.trim() === "") return setError("Enter a title.");
+    if (title.trim() === "") return setError(t("fields.edit.enterTitle"));
     if (secretNote && utf8Length(bodyRef.current?.value ?? "") > NOTE_BODY_BYTES) {
-      return setError(`A secret note can have at most ${NOTE_BODY_BYTES.toLocaleString()} bytes (letters outside ASCII take more than one).`);
+      return setError(t("fields.secretNote.tooLong", { max: NOTE_BODY_BYTES }));
     }
     const tagProblem = parseTags(tags).problem;
     if (tagProblem) return setError(tagProblem);
-    const expiresProblem = dateProblem("Expires", expires);
+    const expiresProblem = dateProblem(t("fields.expires.label"), expires);
     if (expiresProblem) return setError(expiresProblem);
     for (const f of builtIns) {
       if (f.kind !== "date") continue;
@@ -429,15 +441,15 @@ export function NewKindEntryForm({
   };
 
   const copies = (): CopyField[] => [
-    { label: "Title", value: () => title },
+    { label: t("fields.label.title"), value: () => title },
     ...builtIns.map((f) => (f.kind === "hidden" ? { label: f.label, value: () => hiddenValue(f.role), secret: true } : { label: f.label, value: () => values[f.role] ?? "" })),
-    { label: "Notes", value: () => notes },
+    { label: t("fields.label.notes"), value: () => notes },
     ...extra.copies(),
   ].filter((c) => c.value() !== "");
 
   return (
     <form onSubmit={onSubmit} noValidate className="form">
-      <TextField label="Title" value={title} onChange={setTitle} maxLength={LIMITS.title} required autoFocus invalid={touched && title.trim() === ""} placeholder={kindLabel(kind)} />
+      <TextField label={t("fields.label.title")} value={title} onChange={setTitle} maxLength={LIMITS.title} required autoFocus invalid={touched && title.trim() === ""} placeholder={kindLabel(kind)} />
       {builtIns.map((f) =>
         f.kind === "hidden" ? (
           <PassphraseInput
@@ -457,15 +469,15 @@ export function NewKindEntryForm({
             onChange={(v) => setValues((old) => ({ ...old, [f.role]: v }))}
             maxLength={f.kind === "date" ? 10 : LIMITS.text}
             multiline={f.multiline ?? false}
-            placeholder={f.kind === "date" ? (f.role === "card.expiry" ? "MM/YY" : "YYYY-MM-DD") : undefined}
-            hint={f.kind === "date" ? "YYYY-MM-DD, YYYY-MM or MM/YY" : undefined}
+            placeholder={f.kind === "date" ? (f.role === "card.expiry" ? t("fields.date.placeholderCard") : t("fields.date.placeholder")) : undefined}
+            hint={f.kind === "date" ? t("fields.date.formats") : undefined}
           />
         ),
       )}
       <WebsitesInput value={urls} onChange={setUrls} disabled={busy} />
       {secretNote ? (
         <div className="field">
-          <label htmlFor={bodyId}>Secret note</label>
+          <label htmlFor={bodyId}>{t("fields.secretNote.label")}</label>
           <textarea
             ref={bodyRef}
             id={bodyId}
@@ -479,11 +491,11 @@ export function NewKindEntryForm({
             onInput={() => setBodyFilled((bodyRef.current?.value ?? "") !== "")}
           />
           <p id={bodyHintId} className="field-hint">
-            At most {NOTE_BODY_BYTES.toLocaleString()} bytes; line breaks are kept.
+            {t("fields.secretNote.bodyHint", { max: NOTE_BODY_BYTES })}
           </p>
         </div>
       ) : (
-        <TextField label="Notes" value={notes} onChange={setNotes} maxLength={LIMITS.notes} multiline counter />
+        <TextField label={t("fields.label.notes")} value={notes} onChange={setNotes} maxLength={LIMITS.notes} multiline counter />
       )}
       {kind === "note" ? <SecretNoteCheckbox checked={secretNote} onChange={toggleSecretNote} disabled={busy} /> : null}
       <NewFieldsInput fields={extra} disabled={busy} firstTotp={firstTotp} onError={setError} />
@@ -492,7 +504,7 @@ export function NewKindEntryForm({
       <FavoriteCheckbox checked={favorite} onChange={setFavorite} disabled={busy} />
       <RepromptCheckbox checked={reprompt} onChange={setReprompt} disabled={busy} />
       <SubmitProblem error={error} refused={refused} copies={copies} />
-      <FormActions busy={busy} label="Create entry" busyLabel="Saving…" onCancel={onCancel} />
+      <FormActions busy={busy} label={t("fields.newEntry.create")} busyLabel={t("common.saving")} onCancel={onCancel} />
     </form>
   );
 }

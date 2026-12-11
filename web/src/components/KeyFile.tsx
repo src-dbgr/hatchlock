@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { api } from "../api/client";
 import { useApp } from "../context";
+import { useI18n } from "../i18n";
 import { downloadText } from "../lib/download";
 import { CopyIcon, ImportIcon } from "./Icons";
 
@@ -9,23 +10,14 @@ export const keyFileName = (vaultName: string): string => `${vaultName}.key`;
 
 /** Short explanation plus an expandable "Learn more". Shared by the create screen and the Security dialog. */
 export function KeyFileExplainer() {
+  const { t } = useI18n();
   return (
     <div className="keyfile-explainer">
-      <p>
-        A key file is a second secret stored as a small file, for example on a USB stick. Without it, a stolen vault
-        file is useless.
-      </p>
+      <p>{t("auth.keyFile.explainer")}</p>
       <details className="learn-more">
-        <summary>Learn more</summary>
-        <p>
-          With a key file, nobody can test guesses of your master passphrase against a stolen vault file, no matter how
-          much computing power they have. The price: without the key file the vault cannot be opened, so keep a backup –
-          a second USB stick or the printed key text.
-        </p>
-        <p>
-          Turning it on or off never changes any password; only the vault encryption changes. Without a key file, the
-          vault is protected by your master passphrase and Argon2id alone.
-        </p>
+        <summary>{t("auth.keyFile.learnMore")}</summary>
+        <p>{t("auth.keyFile.learnMoreGuesses")}</p>
+        <p>{t("auth.keyFile.learnMoreSwitch")}</p>
       </details>
     </div>
   );
@@ -44,6 +36,7 @@ interface KeyFileSetupProps {
  */
 export function KeyFileSetup({ onReady, disabled = false }: KeyFileSetupProps) {
   const { info, clipboard, notify, handleError } = useApp();
+  const { t, rich } = useI18n();
   const fileName = keyFileName(info.vault.name);
   const fileNameRef = useRef(fileName);
   fileNameRef.current = fileName;
@@ -79,7 +72,7 @@ export function KeyFileSetup({ onReady, disabled = false }: KeyFileSetupProps) {
   if (keyText === null) {
     return (
       <p className="loading-line small">
-        <span className="spinner" aria-hidden="true" /> Creating key file…
+        <span className="spinner" aria-hidden="true" /> {t("auth.keyFile.creating")}
       </p>
     );
   }
@@ -87,25 +80,22 @@ export function KeyFileSetup({ onReady, disabled = false }: KeyFileSetupProps) {
   const copy = async () => {
     try {
       await clipboard.copySecret(keyText.trim());
-      notify("Key text copied. The clipboard clears in 20 s.", "success");
+      notify(t("auth.keyFile.copied"), "success");
     } catch {
-      notify("Could not copy to the clipboard.", "error");
+      notify(t("auth.keyFile.copyFailed"), "error");
     }
   };
 
   return (
     <div className="keyfile-setup">
-      <p className="small">
-        Your browser is saving <strong className="mono">{fileName}</strong>. Store it on a USB stick and keep a
-        backup – for example this key text on paper.
-      </p>
+      <p className="small">{rich("auth.keyFile.saving", { fileName: <strong className="mono">{fileName}</strong> })}</p>
       <div className="keyfile-text">
-        <code id={textId} aria-label="Key text">
+        <code id={textId} aria-label={t("auth.keyFile.keyText")}>
           {keyText.trim()}
         </code>
         <div className="keyfile-text-actions">
           <button type="button" className="button button-sm" onClick={() => void copy()} disabled={disabled}>
-            <CopyIcon /> Copy
+            <CopyIcon /> {t("common.copy")}
           </button>
           <button
             type="button"
@@ -113,7 +103,7 @@ export function KeyFileSetup({ onReady, disabled = false }: KeyFileSetupProps) {
             onClick={() => downloadText(fileName, keyText)}
             disabled={disabled}
           >
-            <ImportIcon /> Download again
+            <ImportIcon /> {t("auth.keyFile.downloadAgain")}
           </button>
         </div>
       </div>
@@ -125,7 +115,7 @@ export function KeyFileSetup({ onReady, disabled = false }: KeyFileSetupProps) {
           disabled={disabled}
           onChange={(e) => setSaved(e.target.checked)}
         />
-        <span>I have saved the key file</span>
+        <span>{t("auth.keyFile.saved")}</span>
       </label>
     </div>
   );

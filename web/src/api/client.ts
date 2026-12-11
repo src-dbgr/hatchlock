@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import type {
   Attachment,
   BrowserHostsReport,
@@ -108,26 +109,20 @@ export function vaultFailure(err: unknown): VaultFailure | null {
 }
 
 export function vaultFailureMessage(failure: VaultFailure, name: string): string {
-  switch (failure) {
-    case "inUse":
-      return `${name} is open in another instance (browser app or command line).`;
-    case "noSuchVault":
-      return `${name} no longer exists.`;
-    case "exists":
-      return `A vault named ${name} already exists.`;
-    case "invalidName":
-      return `“${name}” is not a valid vault name.`;
-    case "currentVault":
-      return `${name} is the open vault. Switch to another vault first.`;
-    case "unfinished":
-      return `${name} has an unfinished change (for example after a crash). Open and unlock it once, then try again.`;
-  }
+  return t(`app.vaultFailure.${failure}`, { name });
 }
 
-export const UNLOCK_FAILURE_MESSAGES: Record<UnlockFailure, string> = {
-  keyFileRequired: "This vault needs its key file",
-  wrongKeyFile: "Wrong key file",
-  wrongMaster: "Wrong master passphrase",
+/** The text of each unlock failure, read in the current language (`UNLOCK_FAILURE_MESSAGES[failure]`). */
+export const UNLOCK_FAILURE_MESSAGES: Readonly<Record<UnlockFailure, string>> = {
+  get keyFileRequired() {
+    return t("app.unlockFailure.keyFileRequired");
+  },
+  get wrongKeyFile() {
+    return t("app.unlockFailure.wrongKeyFile");
+  },
+  get wrongMaster() {
+    return t("app.unlockFailure.wrongMaster");
+  },
 };
 
 export function kindForStatus(status: number): ErrorKind {
@@ -152,20 +147,14 @@ export function kindForStatus(status: number): ErrorKind {
   }
 }
 
-const FALLBACK_MESSAGES: Record<number, string> = {
-  0: "The app is not reachable. Start the app again.",
-  400: "Invalid input.",
-  401: "Wrong master passphrase.",
-  403: "This session is no longer valid. Start the app again.",
-  404: "Entry not found.",
-  409: "Conflict with the current vault state.",
-  413: "The request is too large.",
-  423: "The vault is locked.",
-  503: "The app is shutting down. Start it again.",
-};
+/** Statuses with their own text for an error response without a message. */
+const FALLBACK_STATUSES = [0, 400, 401, 403, 404, 409, 413, 423, 503] as const;
+type FallbackStatus = (typeof FALLBACK_STATUSES)[number];
 
 function fallbackMessage(status: number): string {
-  return FALLBACK_MESSAGES[status] ?? `Unexpected error (HTTP ${status}).`;
+  return (FALLBACK_STATUSES as readonly number[]).includes(status)
+    ? t(`app.http.${status as FallbackStatus}`)
+    : t("app.http.other", { status: String(status) });
 }
 
 /** Reads `{"error": "..."}` from an error response; never throws. */
@@ -288,7 +277,7 @@ async function recoveryOffer(res: Response): Promise<RecoveryOffer> {
     groups.length === 2 && first !== undefined && second !== undefined && Number.isInteger(first) && Number.isInteger(second)
     && first >= 1 && second <= 11 && first < second && Number.isInteger(sequence) && sequence >= 1
     && /^spmr1:([0-9A-Z]{5}-){10}[0-9A-Z]{5}$/.test(code);
-  if (!valid) throw new ApiError(500, "Unexpected answer from the app.");
+  if (!valid) throw new ApiError(500, t("app.http.badAnswer"));
   return { code, groups: [first, second], sequence };
 }
 
@@ -500,7 +489,7 @@ export const api = {
     const bits = Number(res.headers.get("X-Passphrase-Bits"));
     const passphrase = await res.text();
     if (!Number.isInteger(count) || count <= 0 || !Number.isFinite(bits) || bits <= 0 || passphrase === "") {
-      throw new ApiError(500, "Unexpected answer from the app.");
+      throw new ApiError(500, t("app.http.badAnswer"));
     }
     return { passphrase, words: count, bits };
   },

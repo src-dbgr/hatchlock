@@ -1,0 +1,30 @@
+import type { Message } from "../types";
+
+/** Words used all over the UI. */
+export const common = {
+  "common.cancel": "Cancel",
+  "common.close": "Close",
+  "common.save": "Save",
+  "common.saving": "Saving…",
+  "common.delete": "Delete",
+  "common.remove": "Remove",
+  "common.rename": "Rename",
+  "common.done": "Done",
+  "common.back": "Back",
+  "common.continue": "Continue",
+  "common.undo": "Undo",
+  "common.show": "Show",
+  "common.hide": "Hide",
+  "common.copy": "Copy",
+  "common.edit": "Edit",
+  "common.opensInNewTab": " (opens in a new tab)",
+  "common.somethingWentWrong": "Something went wrong.",
+  "dialog.close": "Close dialog",
+  "dialog.discardQuestion": "Discard your changes? What you entered in this dialog is lost.",
+  "dialog.keepEditing": "Keep editing",
+  "dialog.discard": "Discard",
+  "language.label": "Language",
+  "language.auto": "Browser language ({language})",
+  "language.name.en": "English",
+  "language.name.de": "Deutsch",
+} as const satisfies Record<string, Message>;

@@ -1,30 +1,17 @@
 import { useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { ApiError, hasReason } from "../api/client";
 import type { RecoveryOffer } from "../api/types";
+import { useI18n } from "../i18n";
 import { AlertIcon } from "./Icons";
-
-/** Said when a code shown was discarded before it was saved: the sheet must not be kept. */
-export const DESTROY_THE_SHEET = "Destroy the sheet you just wrote; it does not open the vault.";
 
 /** What the recovery code is for and how to keep it (concept 5.4): shown before every new code. */
 export function RecoveryCodeExplanation() {
+  const { t, rich } = useI18n();
   return (
     <div className="recovery-explanation">
-      <p>
-        If you ever forget your master passphrase, this code is the <strong>only way back</strong> into this vault. There
-        is no reset by e-mail: without the code, a forgotten master passphrase means every password in the vault is lost
-        for good.
-      </p>
-      <p>
-        <strong>Write it on paper by hand</strong> and keep it somewhere safe and offline, like a spare house key: with
-        your important documents, for example, but not next to your computer or in your laptop bag. Not in a photo, a
-        note app, a cloud document or an e-mail. Anyone with the code and a copy of your vault file can open the vault.
-      </p>
-      <p className="small muted">
-        Printing leaves copies outside Hatchlock: in the print queue, in the printer&apos;s memory, and a network or cloud
-        printer passes it on. If you print it, use a printer connected directly to this computer, and never “Save as
-        PDF”.
-      </p>
+      <p>{rich("auth.recovery.explainForgot", { onlyWayBack: <strong>{t("auth.recovery.onlyWayBack")}</strong> })}</p>
+      <p>{rich("auth.recovery.explainKeep", { writeOnPaper: <strong>{t("auth.recovery.writeOnPaper")}</strong> })}</p>
+      <p className="small muted">{t("auth.recovery.explainPrint")}</p>
     </div>
   );
 }
@@ -39,28 +26,26 @@ export function codeGroups(code: string): string[] {
  * shows only this sheet (styles: @media print).
  */
 export function RecoveryCodeSheet({ offer, vaultName }: { offer: RecoveryOffer; vaultName: string }) {
+  const { t, rich } = useI18n();
   const today = new Date().toISOString().slice(0, 10);
   return (
-    <section className="recovery-sheet" aria-label="Recovery code">
+    <section className="recovery-sheet" aria-label={t("auth.recovery.code")}>
       <p className="recovery-sheet-head small">
-        Hatchlock recovery code {offer.sequence} of the vault “<strong>{vaultName}</strong>”, {today}
+        {rich("auth.recovery.sheetHead", { sequence: String(offer.sequence), name: <strong>{vaultName}</strong>, date: today })}
       </p>
-      <ol className="recovery-groups mono" aria-label="The 11 groups of the code">
+      <ol className="recovery-groups mono" aria-label={t("auth.recovery.groups")}>
         {codeGroups(offer.code).map((group, i) => (
           <li key={i}>
             <span className="recovery-group-number" aria-hidden="true">
               {i + 1}
             </span>
-            <span className="recovery-group" aria-label={`Group ${i + 1}: ${[...group].join(" ")}`}>
+            <span className="recovery-group" aria-label={t("auth.recovery.groupChars", { number: String(i + 1), chars: [...group].join(" ") })}>
               {group}
             </span>
           </li>
         ))}
       </ol>
-      <p className="recovery-sheet-foot small muted">
-        Type it in any case; O counts as 0, I and L as 1. Keep this sheet offline. A sheet with a lower number no longer
-        opens the vault. Printed: only on a printer connected directly to the computer; “Save as PDF” would put the code on the disk.
-      </p>
+      <p className="recovery-sheet-foot small muted">{t("auth.recovery.sheetFoot")}</p>
     </section>
   );
 }
@@ -76,9 +61,9 @@ export function RecoveryCodeSteps({
   onCommit,
   onCancel,
   onError,
-  cancelLabel = "Cancel",
-  commitLabel = "Save the recovery code",
-  busyLabel = "Saving…",
+  cancelLabel,
+  commitLabel,
+  busyLabel,
   lead,
 }: {
   offer: RecoveryOffer;
@@ -91,6 +76,7 @@ export function RecoveryCodeSteps({
   busyLabel?: string;
   lead?: ReactNode;
 }) {
+  const { t, rich } = useI18n();
   const [step, setStep] = useState<"show" | "confirm">("show");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -106,7 +92,7 @@ export function RecoveryCodeSteps({
     const a = first.current?.value ?? "";
     const b = second.current?.value ?? "";
     if (a.trim() === "" || b.trim() === "") {
-      setError("Type both groups.");
+      setError(t("auth.recovery.typeBoth"));
       (a.trim() === "" ? first : second).current?.focus();
       return;
     }
@@ -118,7 +104,7 @@ export function RecoveryCodeSteps({
       setBusy(false);
       if (hasReason(err, "RECOVERY_CODE_CONFIRMATION")) {
         // the server names the group (or both) that differ, by number only
-        setError(`${(err as ApiError).message} Look at the code again if you need to.`);
+        setError(t("auth.recovery.lookAgain", { message: (err as ApiError).message }));
         window.setTimeout(() => first.current?.focus(), 0);
       } else if (err instanceof ApiError && err.kind === "invalid" && err.reason === null) {
         setError(err.message);
@@ -136,13 +122,13 @@ export function RecoveryCodeSteps({
         <RecoveryCodeSheet offer={offer} vaultName={vaultName} />
         <div className="dialog-actions recovery-actions">
           <button type="button" className="button" onClick={onCancel}>
-            {cancelLabel}
+            {cancelLabel ?? t("common.cancel")}
           </button>
           <button type="button" className="button" onClick={() => window.print()}>
-            Print
+            {t("auth.recovery.print")}
           </button>
           <button type="button" className="button button-primary" onClick={() => setStep("confirm")} data-autofocus>
-            I have written it down
+            {t("auth.recovery.writtenDown")}
           </button>
         </div>
       </div>
@@ -151,12 +137,14 @@ export function RecoveryCodeSteps({
   return (
     <form className="recovery-steps" onSubmit={(e) => void submit(e)} noValidate aria-busy={busy}>
       <p>
-        To confirm that you have it, type groups <strong>{offer.groups[0]}</strong> and <strong>{offer.groups[1]}</strong> of
-        your recovery code as you wrote them down.
+        {rich("auth.recovery.confirmLead", {
+          first: <strong>{offer.groups[0]}</strong>,
+          second: <strong>{offer.groups[1]}</strong>,
+        })}
       </p>
       <div className="recovery-confirm">
         <div className="field">
-          <label htmlFor={firstId}>Group {offer.groups[0]}</label>
+          <label htmlFor={firstId}>{t("auth.recovery.group", { number: String(offer.groups[0]) })}</label>
           <input
             ref={first}
             id={firstId}
@@ -174,7 +162,7 @@ export function RecoveryCodeSteps({
           />
         </div>
         <div className="field">
-          <label htmlFor={secondId}>Group {offer.groups[1]}</label>
+          <label htmlFor={secondId}>{t("auth.recovery.group", { number: String(offer.groups[1]) })}</label>
           <input
             ref={second}
             id={secondId}
@@ -198,16 +186,16 @@ export function RecoveryCodeSteps({
       ) : null}
       <div className="dialog-actions recovery-actions">
         <button type="button" className="button" onClick={() => setStep("show")} disabled={busy}>
-          Show the code again
+          {t("auth.recovery.showAgain")}
         </button>
         <button type="submit" className="button button-primary" disabled={busy}>
           {busy ? <span className="spinner" aria-hidden="true" /> : null}
-          {busy ? busyLabel : commitLabel}
+          {busy ? (busyLabel ?? t("common.saving")) : (commitLabel ?? t("auth.recovery.save"))}
         </button>
       </div>
       {busy ? (
         <p className="muted small" role="status">
-          Saving – this takes a moment.
+          {t("auth.recovery.savingSlow")}
         </p>
       ) : null}
     </form>

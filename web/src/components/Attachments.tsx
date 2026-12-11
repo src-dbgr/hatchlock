@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { api, ApiError, isReadOnlyRefusal } from "../api/client";
 import type { Attachment } from "../api/types";
 import { useApp } from "../context";
+import { useI18n } from "../i18n";
 import { downloadBytes } from "../lib/download";
 import { formatSize } from "../lib/entryModel";
 import { formatDate } from "../lib/format";
@@ -21,6 +22,7 @@ export const MAX_ATTACHMENTS = 10;
  * never opens a blob: URL and never shows the content.
  */
 export function Attachments({ entryId, title, writable, blockedReason }: { entryId: string; title: string; writable: boolean; /** Why the entry cannot be changed (a newer version wrote it). */ blockedReason?: string | undefined }) {
+  const { t } = useI18n();
   const { info, notify, handleError, refreshInfo } = useApp();
   const reprompt = useReprompt();
   const ro = useReadOnlyControl();
@@ -62,7 +64,7 @@ export function Attachments({ entryId, title, writable, blockedReason }: { entry
     if (!file) return;
     setProblem(null);
     if (file.size > MAX_ATTACHMENT_BYTES) {
-      setProblem(`“${file.name}” has ${formatSize(file.size)}. An attachment can have at most 1 MiB; nothing was sent.`);
+      setProblem(t("fields.attachments.tooLarge", { name: file.name, size: formatSize(file.size) }));
       return;
     }
     setBusy("upload");
@@ -71,7 +73,7 @@ export function Attachments({ entryId, title, writable, blockedReason }: { entry
       bytes = new Uint8Array(await file.arrayBuffer());
       const added = await api.uploadAttachment(entryId, file.name, bytes);
       setList((items) => [...(items ?? []), added]);
-      notify(`${added.name} attached to ${title}.`, "success");
+      notify(t("fields.attachments.attached", { name: added.name, title }), "success");
     } catch (err) {
       failed(err);
     } finally {
@@ -101,7 +103,7 @@ export function Attachments({ entryId, title, writable, blockedReason }: { entry
       setConfirm(null);
       setList((items) => (items ?? []).filter((a) => a.id !== attachment.id));
       inputRef.current?.focus();
-      notify(`${attachment.name} deleted.`, "success");
+      notify(t("fields.attachments.deleted", { name: attachment.name }), "success");
     } catch (err) {
       setConfirm(null);
       failed(err);
@@ -111,14 +113,14 @@ export function Attachments({ entryId, title, writable, blockedReason }: { entry
   const full = (list?.length ?? 0) >= MAX_ATTACHMENTS;
 
   return (
-    <section className="attachments" aria-label={`Attachments of ${title}`}>
+    <section className="attachments" aria-label={t("fields.attachments.of", { title })}>
       <h3 className="attachments-title">
-        <PaperclipIcon className="icon-inline" /> Attachments
+        <PaperclipIcon className="icon-inline" /> {t("fields.attachments.title")}
       </h3>
       {list === null ? (
-        <p className="muted small">Loading…</p>
+        <p className="muted small">{t("fields.attachments.loading")}</p>
       ) : list.length === 0 ? (
-        <p className="muted small">None.</p>
+        <p className="muted small">{t("fields.attachments.none")}</p>
       ) : (
         <ul className="attachment-list">
           {list.map((a) => (
@@ -128,8 +130,8 @@ export function Attachments({ entryId, title, writable, blockedReason }: { entry
                 {formatSize(a.size)} · {formatDate(a.created)}
               </span>
               <span className="detail-actions">
-                <button type="button" className="button button-sm" onClick={() => void download(a)} aria-disabled={busy === a.id || undefined} aria-label={`Download ${a.name}`}>
-                  {busy === a.id ? <span className="spinner" aria-hidden="true" /> : <DownloadIcon />} Download
+                <button type="button" className="button button-sm" onClick={() => void download(a)} aria-disabled={busy === a.id || undefined} aria-label={t("fields.attachments.download", { name: a.name })}>
+                  {busy === a.id ? <span className="spinner" aria-hidden="true" /> : <DownloadIcon />} {t("fields.attachments.downloadButton")}
                 </button>
                 <button
                   type="button"
@@ -137,10 +139,10 @@ export function Attachments({ entryId, title, writable, blockedReason }: { entry
                   onClick={() => setConfirm(a)}
                   disabled={!canWrite}
                   title={blockedReason ?? writeTitle(info)}
-                  aria-label={`Delete ${a.name}`}
+                  aria-label={t("fields.attachments.delete", { name: a.name })}
                   {...ro.a11y}
                 >
-                  <TrashIcon /> Delete
+                  <TrashIcon /> {t("common.delete")}
                 </button>
               </span>
             </li>
@@ -149,7 +151,7 @@ export function Attachments({ entryId, title, writable, blockedReason }: { entry
       )}
       {canWrite ? (
         <div className="field attachment-upload">
-          <label htmlFor={inputId}>Attach a file</label>
+          <label htmlFor={inputId}>{t("fields.attachments.attach")}</label>
           <input
             ref={inputRef}
             id={inputId}
@@ -160,7 +162,7 @@ export function Attachments({ entryId, title, writable, blockedReason }: { entry
             onChange={(e) => void upload(e.currentTarget)}
           />
           <p id={hintId} className="field-hint">
-            {full ? `This entry has ${MAX_ATTACHMENTS} attachments, the most it can have.` : "At most 1 MiB per file and 10 per entry. Kept encrypted in the vault."}
+            {full ? t("fields.attachments.full", { max: MAX_ATTACHMENTS }) : t("fields.attachments.hint")}
           </p>
         </div>
       ) : null}
@@ -171,12 +173,12 @@ export function Attachments({ entryId, title, writable, blockedReason }: { entry
       ) : null}
       {busy === "upload" ? (
         <p className="muted small" role="status">
-          Attaching…
+          {t("fields.attachments.attaching")}
         </p>
       ) : null}
       {confirm !== null ? (
-        <ConfirmDialog title={`Delete ${confirm.name}?`} confirmLabel="Delete" tone="danger" onClose={() => setConfirm(null)} onConfirm={() => remove(confirm)}>
-          <p>The file is removed from the vault. This cannot be undone.</p>
+        <ConfirmDialog title={t("fields.attachments.deleteQuestion", { name: confirm.name })} confirmLabel={t("common.delete")} tone="danger" onClose={() => setConfirm(null)} onConfirm={() => remove(confirm)}>
+          <p>{t("fields.attachments.deleteText")}</p>
         </ConfirmDialog>
       ) : null}
     </section>

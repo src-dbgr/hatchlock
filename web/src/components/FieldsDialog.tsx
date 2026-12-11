@@ -3,6 +3,7 @@ import { api, ApiError, isReadOnlyRefusal } from "../api/client";
 import type { Entry, EntryDetails, EntryField, FieldKind, FieldSpec } from "../api/types";
 import { useApp } from "../context";
 import { detailsOf, FIELD_KINDS, fieldLabel, formatDateValue, isSecretKind, LIMITS, NOTE_BODY, NOTE_BODY_BYTES, parseDateInput, utf8Length } from "../lib/entryModel";
+import { t, useI18n } from "../i18n";
 import { canReadQrCodes, QrUnsupported, readQrCode } from "../lib/qr";
 import { Dialog } from "./Dialog";
 import { FormError } from "./EntryDialogs";
@@ -22,6 +23,7 @@ const KNOWN_ROLES = /^(note\.body|card\.(holder|number|expiry|cvv|pin|brand)|id\
  * frame; an empty value keeps the current one when a field is changed.
  */
 export function FieldsDialog({ entry, firstTotp, onClose, onChanged }: { entry: Entry; firstTotp: boolean; onClose: () => void; onChanged: (d: EntryDetails) => void }) {
+  const { t, rich } = useI18n();
   const { info, handleError, refreshInfo } = useApp();
   const confirm = useReprompt();
   const ro = useReadOnlyControl();
@@ -89,24 +91,24 @@ export function FieldsDialog({ entry, firstTotp, onClose, onChanged }: { entry: 
 
   return (
     <Dialog
-      title={`Fields of ${details.title}`}
+      title={t("fields.dialog.title", { title: details.title })}
       onClose={onClose}
       busy={busy}
       dirty={dirty}
       viewKey={viewKey}
-      description={view.kind === "list" ? "Your own fields and the built-in fields of the kind, in the order shown on the entry." : undefined}
+      description={view.kind === "list" ? t("fields.dialog.description") : undefined}
     >
       {view.kind === "list" ? (
         <>
           {fields.length === 0 ? (
-            <p className="muted">No fields yet.</p>
+            <p className="muted">{t("fields.dialog.none")}</p>
           ) : (
             <ul ref={listRef} className="field-list">
               {fields.map((f, i) => (
                 <li key={f.id} className="field-list-row">
                   <span className="field-list-name">
                     <strong>{fieldLabel(f)}</strong>
-                    <span className="muted small"> · {f.role === NOTE_BODY ? "Secret note" : kindName(f.kind)}</span>
+                    <span className="muted small"> · {f.role === NOTE_BODY ? t("fields.secretNote.label") : kindName(f.kind)}</span>
                     {f.kind === "text" && f.value ? <span className="field-list-value">{f.value}</span> : null}
                     {f.kind === "date" && f.value ? <span className="field-list-value">{formatDateValue(f.value)}</span> : null}
                   </span>
@@ -117,8 +119,8 @@ export function FieldsDialog({ entry, firstTotp, onClose, onChanged }: { entry: 
                       data-focus={`up-${f.id}`}
                       onClick={() => void move(i, -1)}
                       disabled={busy || readOnly || i === 0}
-                      aria-label={`Move ${fieldLabel(f)} up`}
-                      title="Move up"
+                      aria-label={t("fields.dialog.moveUp", { label: fieldLabel(f) })}
+                      title={t("fields.dialog.moveUpTitle")}
                     >
                       <ArrowUpIcon />
                     </button>
@@ -128,8 +130,8 @@ export function FieldsDialog({ entry, firstTotp, onClose, onChanged }: { entry: 
                       data-focus={`down-${f.id}`}
                       onClick={() => void move(i, 1)}
                       disabled={busy || readOnly || i === fields.length - 1}
-                      aria-label={`Move ${fieldLabel(f)} down`}
-                      title="Move down"
+                      aria-label={t("fields.dialog.moveDown", { label: fieldLabel(f) })}
+                      title={t("fields.dialog.moveDownTitle")}
                     >
                       <ArrowDownIcon />
                     </button>
@@ -139,8 +141,8 @@ export function FieldsDialog({ entry, firstTotp, onClose, onChanged }: { entry: 
                       data-focus={`edit-${f.id}`}
                       onClick={() => setView({ kind: "edit", field: f })}
                       disabled={busy || readOnly || !f.known}
-                      aria-label={`Change ${fieldLabel(f)}`}
-                      title={f.known ? writeTitle(info, "Change") : "A field of a newer Hatchlock version cannot be changed here"}
+                      aria-label={t("fields.dialog.change", { label: fieldLabel(f) })}
+                      title={f.known ? writeTitle(info, t("fields.dialog.changeTitle")) : t("fields.dialog.newerField")}
                     >
                       <EditIcon />
                     </button>
@@ -149,8 +151,8 @@ export function FieldsDialog({ entry, firstTotp, onClose, onChanged }: { entry: 
                       className="icon-button"
                       onClick={() => setView({ kind: "remove", field: f })}
                       disabled={busy || readOnly}
-                      aria-label={`Remove ${fieldLabel(f)}`}
-                      title={writeTitle(info, "Remove")}
+                      aria-label={t("fields.dialog.remove", { label: fieldLabel(f) })}
+                      title={writeTitle(info, t("common.remove"))}
                     >
                       <TrashIcon />
                     </button>
@@ -163,7 +165,7 @@ export function FieldsDialog({ entry, firstTotp, onClose, onChanged }: { entry: 
           <div className="dialog-actions">
             {ro.reason}
             <button type="button" className="button" onClick={onClose} disabled={busy}>
-              Done
+              {t("common.done")}
             </button>
             <button
               type="button"
@@ -175,20 +177,20 @@ export function FieldsDialog({ entry, firstTotp, onClose, onChanged }: { entry: 
               title={writeTitle(info)}
               {...ro.a11y}
             >
-              <PlusIcon /> Add field
+              <PlusIcon /> {t("fields.dialog.add")}
             </button>
           </div>
         </>
       ) : view.kind === "remove" ? (
         <>
           <p>
-            Remove the field <strong>{fieldLabel(view.field)}</strong>?{" "}
-            {isSecretKind(view.field.kind) ? "Its hidden value is deleted with it. This cannot be undone." : "This cannot be undone."}
+            {rich("fields.dialog.removeQuestion", { label: <strong>{fieldLabel(view.field)}</strong> })}{" "}
+            {isSecretKind(view.field.kind) ? t("fields.dialog.removeHidden") : t("fields.dialog.removeFinal")}
           </p>
           <FormError message={error} />
           <div className="dialog-actions">
             <button type="button" className="button" onClick={() => back(`edit-${view.field.id}`)} disabled={busy} data-autofocus>
-              Cancel
+              {t("common.cancel")}
             </button>
             <button
               type="button"
@@ -201,7 +203,7 @@ export function FieldsDialog({ entry, firstTotp, onClose, onChanged }: { entry: 
               }}
             >
               {busy ? <span className="spinner" aria-hidden="true" /> : null}
-              Remove field
+              {t("fields.dialog.removeConfirm")}
             </button>
           </div>
         </>
@@ -232,25 +234,23 @@ export function FieldsDialog({ entry, firstTotp, onClose, onChanged }: { entry: 
  * to keep the codes apart.
  */
 export function SameVaultNotice() {
+  const { t, rich } = useI18n();
   return (
     <div className="warning small same-vault" role="note">
       <AlertIcon />
-      <span>
-        A one-time code in the same vault as its password turns two factors into one for anyone who opens the vault. To
-        keep them apart, keep your one-time codes in a second vault with its own master passphrase (the vault menu at the
-        top → <strong>New vault…</strong>).
-      </span>
+      <span>{rich("fields.sameVault.text", { newVault: <strong>{t("fields.sameVault.newVault")}</strong> })}</span>
     </div>
   );
 }
 
-const kindName = (kind: string): string => FIELD_KINDS.find((k) => k.id === kind)?.label ?? "Field of a newer version";
+const kindName = (kind: string): string => FIELD_KINDS.find((k) => k.id === kind)?.label ?? t("fields.fieldKind.newer");
 
 /**
  * "Or read the QR code from an image" for the key of a one-time code, where the browser can read QR codes:
  * the text goes to `onRead` (for an uncontrolled input, never into state); the file input is cleared.
  */
 export function QrImageInput({ disabled, onRead, onError }: { disabled: boolean; onRead: (text: string) => void; onError: (message: string | null) => void }) {
+  const { t } = useI18n();
   const qrId = useId();
   const qrHintId = useId();
   const supported = useQrSupport();
@@ -262,10 +262,10 @@ export function QrImageInput({ disabled, onRead, onError }: { disabled: boolean;
     onError(null);
     try {
       const text = await readQrCode(file);
-      if (text === null) return onError("No QR code was found in this image. Try a sharper screenshot, or paste the key.");
+      if (text === null) return onError(t("fields.qr.notFound"));
       onRead(text);
     } catch (err) {
-      onError(err instanceof QrUnsupported ? "This browser cannot read QR codes. Paste the key instead." : "This image could not be read. Paste the key instead.");
+      onError(err instanceof QrUnsupported ? t("fields.qr.unsupported") : t("fields.qr.unreadable"));
     } finally {
       input.value = "";
       setReading(false);
@@ -275,7 +275,7 @@ export function QrImageInput({ disabled, onRead, onError }: { disabled: boolean;
   return (
     <div className="field">
       <label htmlFor={qrId}>
-        Or read the QR code from an image<span className="optional"> optional</span>
+        {t("fields.qr.label")}<span className="optional">{t("fields.optional")}</span>
       </label>
       <input
         id={qrId}
@@ -287,7 +287,7 @@ export function QrImageInput({ disabled, onRead, onError }: { disabled: boolean;
         onChange={(e) => void readImage(e.currentTarget)}
       />
       <p id={qrHintId} className="field-hint">
-        A screenshot of the QR code. It is read in this page and not kept.
+        {t("fields.qr.hint")}
       </p>
     </div>
   );
@@ -336,6 +336,7 @@ function FieldForm({
   onCancel: () => void;
   onSave: (spec: FieldSpec, secret: string) => Promise<boolean>;
 }) {
+  const { t } = useI18n();
   const { handleError } = useApp();
   const initialKind = (field?.kind ?? "text") as FieldKind;
   const [kind, setKind] = useState<FieldKind>(initialKind);
@@ -373,7 +374,7 @@ function FieldForm({
     try {
       const old = await onReveal(field);
       if (kind === "text" || kind === "date") {
-        if (kind === "text" && old.length > LIMITS.text) return setError(`The value has more than ${LIMITS.text} characters, the most a text field can have.`);
+        if (kind === "text" && old.length > LIMITS.text) return setError(t("fields.form.textTooLong", { max: String(LIMITS.text) }));
         setValue(old);
       } else if (secretRef.current) {
         secretRef.current.value = old;
@@ -395,20 +396,20 @@ function FieldForm({
   const onSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (losesSecret && !converted && !acknowledged) {
-      return setError("Confirm that the hidden value is deleted, or use “Show and convert”.");
+      return setError(t("fields.form.confirmDelete"));
     }
     let stored: string | null = null;
     if (kind === "date") {
       stored = parseDateInput(value);
-      if (stored === null) return setError("Enter the date as YYYY-MM-DD, YYYY-MM or MM/YY.");
+      if (stored === null) return setError(t("fields.form.dateProblem"));
     } else if (kind === "text") stored = value;
     const typed = secret ? secretValue() : "";
     if (secret && typed === "" && !keepsSecret) {
       (noteBody ? bodyRef : secretRef).current?.focus();
-      return setError(kind === "totp" ? "Paste the key or the otpauth:// address of the one-time code." : "Enter the hidden value.");
+      return setError(kind === "totp" ? t("fields.form.pasteKey") : t("fields.form.enterHidden"));
     }
     if (noteBody && utf8Length(typed) > NOTE_BODY_BYTES) {
-      return setError(`A secret note can have at most ${NOTE_BODY_BYTES.toLocaleString()} bytes (letters outside ASCII take more than one).`);
+      return setError(t("fields.secretNote.tooLong", { max: NOTE_BODY_BYTES }));
     }
     const ok = await onSave({ kind, label: label.trim(), role, value: stored }, typed);
     if (ok) clearSecret();
@@ -417,7 +418,7 @@ function FieldForm({
   return (
     <form onSubmit={(e) => void onSubmit(e)} noValidate className="form">
       <div className="field">
-        <label htmlFor={kindId}>Kind of field</label>
+        <label htmlFor={kindId}>{t("fields.form.kind")}</label>
         <select
           id={kindId}
           className="input"
@@ -437,38 +438,36 @@ function FieldForm({
             </option>
           ))}
         </select>
-        {roleBound ? <p className="field-hint">A built-in field keeps its kind.</p> : null}
+        {roleBound ? <p className="field-hint">{t("fields.form.builtInKind")}</p> : null}
       </div>
       {losesSecret ? (
         <div className="warning small convert-warning" role="alert">
           <AlertIcon />
           <div>
-            <p>
-              The {field?.kind === "totp" ? "key of the one-time code" : "hidden value"} is deleted when you save; copy it
-              first, or let it be shown in the new field.
-            </p>
+            <p>{field?.kind === "totp" ? t("fields.form.losesKey") : t("fields.form.losesHidden")}</p>
             <div className="convert-actions">
               <button type="button" className="button button-sm" onClick={() => void revealInto()} disabled={busy || revealing || converted}>
-                <EyeIcon /> {converted ? "Shown in the new field" : "Show and convert"}
+                <EyeIcon /> {converted ? t("fields.form.shown") : t("fields.form.showAndConvert")}
               </button>
               {converted ? null : (
                 <label htmlFor={ackId} className="check-label">
                   <input id={ackId} type="checkbox" checked={acknowledged} onChange={(e) => setAcknowledged(e.target.checked)} />
-                  Delete the {field?.kind === "totp" ? "key" : "hidden value"}
+                  {field?.kind === "totp" ? t("fields.form.deleteKey") : t("fields.form.deleteHidden")}
                 </label>
               )}
             </div>
           </div>
         </div>
       ) : null}
-      <TextField label="Label" value={label} onChange={setLabel} maxLength={LIMITS.label} autoFocus={field !== null} />
-      {kind === "text" ? <TextField label="Value" value={value} onChange={setValue} maxLength={LIMITS.text} multiline /> : null}
-      {kind === "date" ? <TextField label="Date" value={value} onChange={setValue} maxLength={10} required placeholder="YYYY-MM-DD" hint="YYYY-MM-DD, YYYY-MM or MM/YY" /> : null}
+      <TextField label={t("fields.form.label")} value={label} onChange={setLabel} maxLength={LIMITS.label} autoFocus={field !== null} />
+      {kind === "text" ? <TextField label={t("fields.form.value")} value={value} onChange={setValue} maxLength={LIMITS.text} multiline /> : null}
+      {kind === "date" ? <TextField label={t("fields.form.date")} value={value} onChange={setValue} maxLength={10} required placeholder={t("fields.date.placeholder")} hint={t("fields.date.formats")} /> : null}
       {kind === "totp" && firstTotp && field?.kind !== "totp" ? <SameVaultNotice /> : null}
       {noteBody ? (
         <div className="field">
           <label htmlFor={bodyId}>
-            Secret note{keepsSecret ? <span className="optional"> optional</span> : null}
+            {t("fields.secretNote.label")}
+            {keepsSecret ? <span className="optional">{t("fields.optional")}</span> : null}
           </label>
           <textarea
             ref={bodyRef}
@@ -482,25 +481,22 @@ function FieldForm({
             onInput={() => setSecretFilled((bodyRef.current?.value ?? "") !== "")}
           />
           <p id={bodyHintId} className="field-hint">
-            {keepsSecret ? "Leave it empty to keep the current note. " : ""}At most {NOTE_BODY_BYTES.toLocaleString()} bytes; line
-            breaks are kept.
+            {keepsSecret ? t("fields.secretNote.keepHint", { max: NOTE_BODY_BYTES }) : t("fields.secretNote.bodyHint", { max: NOTE_BODY_BYTES })}
           </p>
         </div>
       ) : secret ? (
         <>
           <PassphraseInput
-            label={kind === "totp" ? "Key or otpauth:// address" : "Hidden value"}
+            label={kind === "totp" ? t("fields.form.totpInput") : t("fields.form.hiddenInput")}
             inputRef={secretRef}
             disabled={busy}
             maxLength={kind === "totp" ? 2048 : LIMITS.hidden}
             optional={keepsSecret}
             onInput={() => setSecretFilled((secretRef.current?.value ?? "") !== "")}
           />
-          {keepsSecret ? <p className="field-hint">Leave it empty to keep the current value.</p> : null}
+          {keepsSecret ? <p className="field-hint">{t("fields.form.keepValue")}</p> : null}
           {kind === "totp" ? (
-            <p className="field-hint">
-              The base32 key the website shows (“enter this code manually”), or the otpauth://totp/ address of its QR code.
-            </p>
+            <p className="field-hint">{t("fields.form.totpHint")}</p>
           ) : null}
           {kind === "totp" ? (
             <QrImageInput
@@ -517,11 +513,11 @@ function FieldForm({
       <FormError message={error} />
       <div className="dialog-actions">
         <button type="button" className="button" onClick={onCancel} disabled={busy}>
-          Back
+          {t("common.back")}
         </button>
         <button type="submit" className="button button-primary" disabled={busy}>
           {busy ? <span className="spinner" aria-hidden="true" /> : null}
-          {field === null ? "Add field" : "Save field"}
+          {field === null ? t("fields.dialog.add") : t("fields.form.save")}
         </button>
       </div>
     </form>

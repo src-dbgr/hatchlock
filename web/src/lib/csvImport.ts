@@ -1,5 +1,6 @@
 // State and text logic of the CSV import dialog. Pure functions, no DOM.
 import type { CsvImportResult, CsvPreview, DuplicateMode, NotImported } from "../api/types";
+import { t } from "../i18n";
 
 export const MAX_CSV_BYTES = 5 * 1024 * 1024;
 /**
@@ -50,22 +51,24 @@ export function isPasswordProtectedJson(bytes: Uint8Array): boolean {
   return false;
 }
 
-export const SUPPORTED_EXPORTS = [
-  { name: "Hatchlock", how: "Import / Export → Export… → Complete (JSON)" },
-  { name: "Bitwarden", how: "Tools → Export vault → .json, or .json (Encrypted) with “Password protected”; .csv works too" },
-  { name: "1Password", how: "File → Export → CSV" },
-  { name: "Apple Passwords, Safari", how: "Passwords app: File → Export All Passwords to File; Safari: File → Export → Passwords" },
-  { name: "Proton Pass", how: "Settings → Export → CSV" },
-  { name: "Chrome, Edge, Brave", how: "Settings → Passwords → Export passwords" },
-  { name: "Firefox", how: "Passwords → ⋯ → Export passwords" },
-  { name: "Other", how: "a CSV with a header row containing name/site, url, username and password columns" },
-] as const;
+/** Where each app offers its export, for the dialog (in the current language). */
+export function supportedExports(): readonly { id: string; name: string; how: string }[] {
+  return [
+    { id: "hatchlock", name: "Hatchlock", how: t("io.import.how.hatchlock") },
+    { id: "bitwarden", name: "Bitwarden", how: t("io.import.how.bitwarden") },
+    { id: "1password", name: "1Password", how: t("io.import.how.onePassword") },
+    { id: "apple", name: "Apple Passwords, Safari", how: t("io.import.how.apple") },
+    { id: "proton", name: "Proton Pass", how: t("io.import.how.proton") },
+    { id: "chromium", name: "Chrome, Edge, Brave", how: t("io.import.how.chromium") },
+    { id: "firefox", name: "Firefox", how: t("io.import.how.firefox") },
+    { id: "other", name: t("io.import.source.other"), how: t("io.import.how.other") },
+  ];
+}
 
 /** What a JSON import brings and what it leaves out, for the dialog. */
-export const JSON_IMPORT_NOTE =
-  "A JSON export brings every kind of entry (logins, notes, cards, identities, SSH keys) with its fields, " +
-  "folders as tags, favourites and previous passwords. Attachments and passkeys are not part of it.";
-
+export function jsonImportNote(): string {
+  return t("io.import.jsonNote");
+}
 
 export type CsvState =
   | { step: "choose"; error: string | null }
@@ -121,10 +124,10 @@ export function csvReducer(state: CsvState, event: CsvEvent): CsvState {
 
 /** Problem with the chosen file before it is read, or null. */
 export function csvFileProblem(file: { name: string; size: number }): string | null {
-  if (file.size === 0) return "The file is empty.";
+  if (file.size === 0) return t("io.import.fileEmpty");
   const limit = /\.age$/i.test(file.name) ? MAX_AGE_BYTES : /\.json$/i.test(file.name) ? MAX_ENCRYPTED_JSON_BYTES : MAX_CSV_BYTES;
-  if (file.size > limit) return "The file is larger than 5 MiB.";
-  if (!/\.(csv|json|age)$/i.test(file.name)) return "Choose a .json or .csv file (or an encrypted export, .age).";
+  if (file.size > limit) return t("io.import.fileTooLarge");
+  if (!/\.(csv|json|age)$/i.test(file.name)) return t("io.import.fileType");
   return null;
 }
 
@@ -133,41 +136,39 @@ export function importCount(preview: CsvPreview, duplicates: DuplicateMode): num
   return Math.max(0, duplicates === "skip" ? preview.count - preview.duplicates : preview.count);
 }
 
-const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
-
 /** "42 entries found · 3 already in the vault · 1 row skipped" */
 export function previewSummary(preview: CsvPreview): string {
-  const parts = [plural(preview.count, "entry found", "entries found")];
-  if (preview.duplicates > 0) parts.push(`${preview.duplicates} already in the vault`);
-  if (preview.skipped > 0) parts.push(`${plural(preview.skipped, "row", "rows")} skipped`);
+  const parts = [t("io.import.summary.found", { count: preview.count })];
+  if (preview.duplicates > 0) parts.push(t("io.import.summary.duplicates", { count: preview.duplicates }));
+  if (preview.skipped > 0) parts.push(t("io.import.summary.skipped", { count: preview.skipped }));
   return parts.join(" · ");
 }
 
-/** One line of the "Not taken over" block: "Custom fields (column fields): 5 rows". */
+/** One line of the "Not taken over" block: "Custom fields (column fields): 5 rows" (what and unit come from the server). */
 export function notImportedLine(n: NotImported): string {
-  return `${n.what}: ${plural(n.count, n.unit, `${n.unit}s`)}`;
+  return t("io.import.notImportedLine", { what: n.what, count: n.count, unit: n.unit });
 }
 
 export function importButtonLabel(preview: CsvPreview, duplicates: DuplicateMode): string {
   const n = importCount(preview, duplicates);
-  return n === 0 ? "Nothing to import" : `Import ${plural(n, "entry", "entries")}`;
+  return n === 0 ? t("io.import.nothing") : t("io.import.button", { count: n });
 }
 
 /** Toast after the import: "39 entries imported. 3 duplicates skipped, 1 row skipped." */
 export function importResultMessage(result: CsvImportResult): string {
-  const restored = result.generated > 0 ? ` (${result.generated} restored as generated)` : "";
-  const head = `${plural(result.imported, "entry", "entries")} imported${restored}.`;
+  const restored = result.generated > 0 ? t("io.import.result.restored", { count: result.generated }) : "";
+  const head = t("io.import.result.imported", { count: result.imported, restored });
   const rest: string[] = [];
-  if (result.duplicatesSkipped > 0) rest.push(`${plural(result.duplicatesSkipped, "duplicate", "duplicates")} skipped`);
-  if (result.skipped > 0) rest.push(`${plural(result.skipped, "unusable row", "unusable rows")} skipped`);
-  if (result.warnings.length > 0) rest.push(plural(result.warnings.length, "warning", "warnings"));
+  if (result.duplicatesSkipped > 0) rest.push(t("io.import.result.duplicatesSkipped", { count: result.duplicatesSkipped }));
+  if (result.skipped > 0) rest.push(t("io.import.result.rowsSkipped", { count: result.skipped }));
+  if (result.warnings.length > 0) rest.push(t("io.warnings", { count: result.warnings.length }));
   return rest.length === 0 ? head : `${head} ${capitalise(rest.join(", "))}.`;
 }
 
 /** Marker text for a preview row. */
 export function duplicateLabel(duplicate: boolean, duplicates: DuplicateMode): string | null {
   if (!duplicate) return null;
-  return duplicates === "skip" ? "Duplicate – skipped" : "Duplicate – added again";
+  return duplicates === "skip" ? t("io.import.duplicateSkipped") : t("io.import.duplicateAdded");
 }
 
 function capitalise(s: string): string {

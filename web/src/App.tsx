@@ -5,7 +5,8 @@ import { AlertIcon, PowerIcon } from "./components/Icons";
 import { ToastRegion, useToasts } from "./components/Toasts";
 import { AppContext, type AppServices } from "./context";
 import { browserClipboardEnv, createSecretClipboard } from "./lib/clipboard";
-import { AWAY_NOTICE, lockedMessage } from "./lib/format";
+import { useI18n } from "./i18n";
+import { awayNotice, lockedMessage } from "./lib/format";
 import { RepromptCancelled } from "./lib/reprompt";
 import { TOKEN_KEY, bootstrapToken, browserTokenEnv, tokenFromHash } from "./lib/token";
 import { CreateVault } from "./screens/CreateVault";
@@ -15,10 +16,13 @@ import { TooNew } from "./screens/TooNew";
 import { Unlock } from "./screens/Unlock";
 import { Vault } from "./screens/Vault";
 
+/** Why this tab cannot go on: its session is invalid, the app is shutting down, or it is not running. */
+type FatalReason = "session" | "shutdown" | "network";
+
 type Screen =
   | { kind: "loading" }
   | { kind: "noToken" }
-  | { kind: "fatal"; title: string; message: string }
+  | { kind: "fatal"; reason: FatalReason }
   | { kind: "closed" }
   | { kind: "create" }
   | { kind: "locked"; notice: string | null }
@@ -50,6 +54,7 @@ function screenFor(info: StateInfo, notice: string | null = null): Screen {
 }
 
 export function App() {
+  const { t } = useI18n();
   const [token] = useState(adoptToken);
   const [screen, setScreen] = useState<Screen>(token === null ? { kind: "noToken" } : { kind: "loading" });
   const [info, setInfo] = useState<StateInfo | null>(null);
@@ -64,7 +69,7 @@ export function App() {
     (err: unknown) => {
       if (err instanceof RepromptCancelled) return; // the user closed the re-entry: nothing happened
       if (!(err instanceof ApiError)) {
-        notify("Something went wrong.", "error");
+        notify(t("common.somethingWentWrong"), "error");
         return;
       }
       switch (err.kind) {
@@ -77,31 +82,19 @@ export function App() {
           setScreen({ kind: "locked", notice: lockedMessage(infoRef.current?.idleLockSeconds ?? 0) });
           return;
         case "session":
-          setScreen({
-            kind: "fatal",
-            title: "This tab is no longer connected",
-            message: "Start the app again. It opens a new tab with a valid session; you can close this one.",
-          });
+          setScreen({ kind: "fatal", reason: "session" });
           return;
         case "shutdown":
-          setScreen({
-            kind: "fatal",
-            title: "The app has stopped",
-            message: "The app is shutting down and has locked the vault. Start it again to continue.",
-          });
+          setScreen({ kind: "fatal", reason: "shutdown" });
           return;
         case "network":
-          setScreen({
-            kind: "fatal",
-            title: "The app is not running",
-            message: "This tab cannot reach the app any more. Start the app again; it opens a new tab.",
-          });
+          setScreen({ kind: "fatal", reason: "network" });
           return;
         default:
           notify(err.message, "error");
       }
     },
-    [clipboard, notify],
+    [clipboard, notify, t],
   );
 
   const refresh = useCallback(
@@ -157,7 +150,7 @@ export function App() {
           }
           setInfo(next);
           void clipboard.flush();
-          setScreen(screenFor(next, next.state === "LOCKED" ? AWAY_NOTICE : null));
+          setScreen(screenFor(next, next.state === "LOCKED" ? awayNotice() : null));
         },
         (err: unknown) => handleError(err),
       );
@@ -244,23 +237,20 @@ export function App() {
     switch (screen.kind) {
       case "noToken":
         return (
-          <MessageScreen title="Start the app to open your vault" icon={<PowerIcon />}>
-            <p className="muted">
-              This page works only in the tab that the app opens for you. Start the app (or start it again if it is
-              already running) and use the tab it opens.
-            </p>
+          <MessageScreen title={t("app.noToken.title")} icon={<PowerIcon />}>
+            <p className="muted">{t("app.noToken.text")}</p>
           </MessageScreen>
         );
       case "fatal":
         return (
-          <MessageScreen title={screen.title} tone="error" icon={<AlertIcon />}>
-            <p className="muted">{screen.message}</p>
+          <MessageScreen title={t(`app.fatal.${screen.reason}.title`)} tone="error" icon={<AlertIcon />}>
+            <p className="muted">{t(`app.fatal.${screen.reason}.text`)}</p>
           </MessageScreen>
         );
       case "closed":
         return (
-          <MessageScreen title="The app has been closed" icon={<PowerIcon />}>
-            <p className="muted">The vault is locked. You can close this tab, and start the app again when you need it.</p>
+          <MessageScreen title={t("app.closed.title")} icon={<PowerIcon />}>
+            <p className="muted">{t("app.closed.text")}</p>
           </MessageScreen>
         );
       case "loading":

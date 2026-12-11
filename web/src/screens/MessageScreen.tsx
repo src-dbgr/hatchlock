@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { Brand } from "../components/Brand";
+import { useI18n } from "../i18n";
 
 interface MessageScreenProps {
   title: string;
@@ -25,13 +26,14 @@ export function MessageScreen({ title, children, tone = "info", icon }: MessageS
 }
 
 export function LoadingScreen() {
+  const { t } = useI18n();
   return (
     <main className="auth-page" aria-busy="true">
       <div className="auth-brand">
         <Brand />
       </div>
       <p className="loading-line">
-        <span className="spinner" aria-hidden="true" /> Connecting…
+        <span className="spinner" aria-hidden="true" /> {t("app.loading")}
       </p>
     </main>
   );

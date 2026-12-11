@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import { countCodePoints, countWords } from "./text";
 
 export const RECOMMENDED_WORDS = 6;
@@ -27,9 +28,21 @@ export interface PassphraseProblem {
   message: string;
 }
 
+/**
+ * Which passphrase a message names: "master" or "export" (the older spellings "master passphrase"
+ * and "export passphrase" are accepted too); any other text is put into the message as it is.
+ */
+export type PassphraseWhat = "master" | "export";
+
+function tooShortMessage(what: PassphraseWhat, min: number): string {
+  return what === "export"
+    ? t("auth.newPassphrase.tooShort.export", { count: min })
+    : t("auth.newPassphrase.tooShort.master", { count: min });
+}
+
 /** Validation of a new master (or export) passphrase before sending; null if fine. */
-export function newPassphraseProblem(first: string, second: string, min: number, what = "master passphrase"): PassphraseProblem | null {
-  if (countCodePoints(first) < min) return { kind: "tooShort", message: `The ${what} needs at least ${min} characters.` };
-  if (first !== second) return { kind: "mismatch", message: "The two passphrases do not match." };
+export function newPassphraseProblem(first: string, second: string, min: number, what: PassphraseWhat = "master"): PassphraseProblem | null {
+  if (countCodePoints(first) < min) return { kind: "tooShort", message: tooShortMessage(what, min) };
+  if (first !== second) return { kind: "mismatch", message: t("auth.newPassphrase.mismatch") };
   return null;
 }

@@ -1,0 +1,30 @@
+import type { common as source } from "../en/common";
+import type { Translation } from "../types";
+
+export const common: Translation<typeof source> = {
+  "common.cancel": "Abbrechen",
+  "common.close": "Schliessen",
+  "common.save": "Speichern",
+  "common.saving": "Wird gespeichert…",
+  "common.delete": "Löschen",
+  "common.remove": "Entfernen",
+  "common.rename": "Umbenennen",
+  "common.done": "Fertig",
+  "common.back": "Zurück",
+  "common.continue": "Weiter",
+  "common.undo": "Rückgängig",
+  "common.show": "Anzeigen",
+  "common.hide": "Verbergen",
+  "common.copy": "Kopieren",
+  "common.edit": "Bearbeiten",
+  "common.opensInNewTab": " (öffnet in einem neuen Tab)",
+  "common.somethingWentWrong": "Etwas ist schiefgelaufen.",
+  "dialog.close": "Dialog schliessen",
+  "dialog.discardQuestion": "Änderungen verwerfen? Was Sie in diesem Dialog eingegeben haben, geht verloren.",
+  "dialog.keepEditing": "Weiter bearbeiten",
+  "dialog.discard": "Verwerfen",
+  "language.label": "Sprache",
+  "language.auto": "Sprache des Browsers ({language})",
+  "language.name.en": "English",
+  "language.name.de": "Deutsch",
+};

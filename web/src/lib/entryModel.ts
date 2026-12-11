@@ -1,21 +1,35 @@
 import type { Entry, EntryContent, EntryDetails, EntryField, FieldKind, KindName, ListDetails } from "../api/types";
+import { formatDateTime, formatNumber, t, type MessageKey } from "../i18n";
 
 // Entries of vault format 7 (docs/concepts/entry-model-2.md 3): kinds, built-in fields, dates,
 // search. Pure functions; the list keeps the server's order otherwise.
 
-export const KINDS: readonly { id: KindName; label: string }[] = [
-  { id: "login", label: "Login" },
-  { id: "note", label: "Secure note" },
-  { id: "card", label: "Payment card" },
-  { id: "identity", label: "Identity" },
-  { id: "other", label: "Other" },
+/** A message without placeholders. */
+const plain = t as (key: MessageKey) => string;
+
+/** A choice with a label in the current language (a getter: it follows a change of the language). */
+function labelled<I extends string>(id: I, key: MessageKey): { readonly id: I; readonly label: string } {
+  return {
+    id,
+    get label() {
+      return plain(key);
+    },
+  };
+}
+
+export const KINDS: readonly { readonly id: KindName; readonly label: string }[] = [
+  labelled("login", "fields.kind.login"),
+  labelled("note", "fields.kind.note"),
+  labelled("card", "fields.kind.card"),
+  labelled("identity", "fields.kind.identity"),
+  labelled("other", "fields.kind.other"),
 ];
 
 /** The kinds that are created without a password (POST /api/entries/kinds); a login is created with one. */
 export type FreeKind = Exclude<KindName, "login">;
 
 export function kindLabel(kind: string): string {
-  return KINDS.find((k) => k.id === kind)?.label ?? "Entry of a newer version";
+  return KINDS.find((k) => k.id === kind)?.label ?? t("fields.kind.newer");
 }
 
 export const isKnownKind = (kind: string): kind is KindName => KINDS.some((k) => k.id === kind);
@@ -23,18 +37,30 @@ export const isKnownKind = (kind: string): kind is KindName => KINDS.some((k) =>
 /** Hidden and TOTP values are secrets: never in a response, only on an explicit request. */
 export const isSecretKind = (kind: string): boolean => kind === "hidden" || kind === "totp";
 
-export const FIELD_KINDS: readonly { id: FieldKind; label: string }[] = [
-  { id: "text", label: "Text" },
-  { id: "hidden", label: "Hidden" },
-  { id: "totp", label: "One-time code (TOTP)" },
-  { id: "date", label: "Date" },
+export const FIELD_KINDS: readonly { readonly id: FieldKind; readonly label: string }[] = [
+  labelled("text", "fields.fieldKind.text"),
+  labelled("hidden", "fields.fieldKind.hidden"),
+  labelled("totp", "fields.fieldKind.totp"),
+  labelled("date", "fields.fieldKind.date"),
 ];
 
 export interface BuiltInField {
-  role: string;
-  kind: FieldKind;
-  label: string;
-  multiline?: boolean;
+  readonly role: string;
+  readonly kind: FieldKind;
+  /** In the current language (a getter); a new entry stores its built-in fields with this label. */
+  readonly label: string;
+  readonly multiline?: boolean;
+}
+
+function builtIn(role: string, kind: FieldKind, key: MessageKey, multiline?: boolean): BuiltInField {
+  return {
+    role,
+    kind,
+    get label() {
+      return plain(key);
+    },
+    ...(multiline ? { multiline } : {}),
+  };
 }
 
 /** The built-in fields a kind offers (concept 3.8); ordinary fields with a role. */
@@ -42,21 +68,21 @@ export const BUILT_IN: Record<FreeKind, readonly BuiltInField[]> = {
   note: [],
   other: [],
   card: [
-    { role: "card.holder", kind: "text", label: "Cardholder" },
-    { role: "card.number", kind: "hidden", label: "Number" },
-    { role: "card.expiry", kind: "date", label: "Expiry" },
-    { role: "card.cvv", kind: "hidden", label: "Security code (CVV)" },
-    { role: "card.pin", kind: "hidden", label: "PIN" },
-    { role: "card.brand", kind: "text", label: "Brand" },
+    builtIn("card.holder", "text", "fields.builtIn.cardHolder"),
+    builtIn("card.number", "hidden", "fields.builtIn.cardNumber"),
+    builtIn("card.expiry", "date", "fields.builtIn.cardExpiry"),
+    builtIn("card.cvv", "hidden", "fields.builtIn.cardCvv"),
+    builtIn("card.pin", "hidden", "fields.builtIn.cardPin"),
+    builtIn("card.brand", "text", "fields.builtIn.cardBrand"),
   ],
   identity: [
-    { role: "id.name", kind: "text", label: "Full name" },
-    { role: "id.email", kind: "text", label: "E-mail" },
-    { role: "id.phone", kind: "text", label: "Phone" },
-    { role: "id.address", kind: "text", label: "Address", multiline: true },
-    { role: "id.company", kind: "text", label: "Company" },
-    { role: "id.birthdate", kind: "date", label: "Date of birth" },
-    { role: "id.document", kind: "hidden", label: "ID document number" },
+    builtIn("id.name", "text", "fields.builtIn.idName"),
+    builtIn("id.email", "text", "fields.builtIn.idEmail"),
+    builtIn("id.phone", "text", "fields.builtIn.idPhone"),
+    builtIn("id.address", "text", "fields.builtIn.idAddress", true),
+    builtIn("id.company", "text", "fields.builtIn.idCompany"),
+    builtIn("id.birthdate", "date", "fields.builtIn.idBirthdate"),
+    builtIn("id.document", "hidden", "fields.builtIn.idDocument"),
   ],
 };
 
@@ -69,8 +95,9 @@ export const utf8Length = (text: string): number => new TextEncoder().encode(tex
 /** The body field of a secret note, if the entry is one. */
 export const noteBody = (d: EntryDetails): EntryField | null => d.fields.find((f) => f.role === NOTE_BODY && f.kind === "hidden") ?? null;
 
-/** What a read-only entry (written by a newer Hatchlock) says on its disabled buttons. */
-export const ENTRY_READ_ONLY_HINT = "Written by a newer Hatchlock version: shown and copied here, not changed. Install the latest Hatchlock to change it.";
+/** What a read-only entry (written by a newer Hatchlock) says on its disabled buttons, in the current language. */
+export const entryReadOnlyHint = (): string => t("fields.readOnlyHint");
+
 
 export const LIMITS = { title: 200, url: 2000, urls: 20, notes: 4000, tags: 20, tag: 50, fields: 50, label: 100, text: 1000, hidden: 4096 } as const;
 
@@ -157,14 +184,12 @@ export function validDate(value: string): boolean {
  * print it, MM/YY or MM/YYYY, as YYYY-MM. Null if it is none of these or no real date.
  */
 export function parseDateInput(text: string): string | null {
-  const t = text.trim();
-  const card = /^(\d{1,2})\s*\/\s*(\d{2}|\d{4})$/.exec(t);
-  const value = card ? `${card[2]!.length === 2 ? `20${card[2]}` : card[2]}-${card[1]!.padStart(2, "0")}` : t;
+  const typed = text.trim();
+  const card = /^(\d{1,2})\s*\/\s*(\d{2}|\d{4})$/.exec(typed);
+  const value = card ? `${card[2]!.length === 2 ? `20${card[2]}` : card[2]}-${card[1]!.padStart(2, "0")}` : typed;
   return validDate(value) ? value : null;
 }
 
-const monthFormat =new Intl.DateTimeFormat(undefined, { month: "long", year: "numeric", timeZone: "UTC" });
-const dayFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeZone: "UTC" });
 
 /** A date value as the user reads it ("March 2029", "1 Apr 1990"); the text itself if it is no date. */
 export function formatDateValue(value: string): string {
@@ -172,7 +197,7 @@ export function formatDateValue(value: string): string {
   if (!m || !validDate(value)) return value;
   const date = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, m[3] === undefined ? 1 : Number(m[3])));
   date.setUTCFullYear(Number(m[1])); // years below 100
-  return m[3] === undefined ? monthFormat.format(date) : dayFormat.format(date);
+  return formatDateTime(date, m[3] === undefined ? { month: "long", year: "numeric", timeZone: "UTC" } : { dateStyle: "medium", timeZone: "UTC" });
 }
 
 /** Days within which an expiry counts as "soon". */
@@ -210,11 +235,13 @@ export function compareExpiry(a: string | null, b: string | null): number {
   return (lastDay(a ?? "")?.getTime() ?? Infinity) - (lastDay(b ?? "")?.getTime() ?? Infinity);
 }
 
-/** "512 bytes", "17.5 KiB", "1.0 MiB" */
+const oneDecimal = { minimumFractionDigits: 1, maximumFractionDigits: 1 } as const;
+
+/** "512 bytes", "17.5 KiB", "1.0 MiB" (in the current language: "17,5 KiB") */
 export function formatSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} ${bytes === 1 ? "byte" : "bytes"}`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
+  if (bytes < 1024) return t("fields.size.bytes", { count: bytes, n: String(bytes) });
+  if (bytes < 1024 * 1024) return `${formatNumber(bytes / 1024, oneDecimal)} KiB`;
+  return `${formatNumber(bytes / (1024 * 1024), oneDecimal)} MiB`;
 }
 
 /**
@@ -240,9 +267,9 @@ export function parseTags(text: string): { tags: string[]; problem: string | nul
     seen.add(tag.toLowerCase());
     tags.push(tag);
   }
-  if (tags.some((t) => t.length > LIMITS.tag)) return { tags, problem: `A tag can have at most ${LIMITS.tag} characters.` };
-  if (tags.some((t) => /[\p{Cc}\p{Cf}]/u.test(t))) return { tags, problem: "A tag cannot contain control characters." };
-  if (tags.length > LIMITS.tags) return { tags, problem: `An entry can have at most ${LIMITS.tags} tags.` };
+  if (tags.some((tag) => tag.length > LIMITS.tag)) return { tags, problem: t("fields.tags.tooLong", { max: LIMITS.tag }) };
+  if (tags.some((tag) => /[\p{Cc}\p{Cf}]/u.test(tag))) return { tags, problem: t("fields.tags.control") };
+  if (tags.length > LIMITS.tags) return { tags, problem: t("fields.tags.tooMany", { max: LIMITS.tags }) };
   return { tags, problem: null };
 }
 
@@ -260,7 +287,7 @@ export function allTags(entries: readonly Entry[]): { tag: string; count: number
   return [...counts.values()].sort((a, b) => a.tag.localeCompare(b.tag, undefined, { sensitivity: "base" }));
 }
 
-export const hasTag = (entry: Entry, tag: string): boolean => (entry.details?.tags ?? []).some((t) => t.toLowerCase() === tag.toLowerCase());
+export const hasTag = (entry: Entry, tag: string): boolean => (entry.details?.tags ?? []).some((own) => own.toLowerCase() === tag.toLowerCase());
 
 export const isFavorite = (entry: Entry): boolean => entry.details?.favorite === true;
 
@@ -275,4 +302,4 @@ export function contentOf(d: EntryDetails): EntryContent {
 }
 
 /** The fields shown as values: every field but those of a later kind still shows its label. */
-export const fieldLabel = (field: EntryField): string => field.label.trim() || FIELD_KINDS.find((k) => k.id === field.kind)?.label || "Field";
+export const fieldLabel = (field: EntryField): string => field.label.trim() || FIELD_KINDS.find((k) => k.id === field.kind)?.label || t("fields.fieldKind.fallback");

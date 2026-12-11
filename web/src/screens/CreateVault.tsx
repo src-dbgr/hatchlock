@@ -6,14 +6,16 @@ import { Brand } from "../components/Brand";
 import { ChevronIcon, ShieldIcon } from "../components/Icons";
 import { KeyFileExplainer, KeyFileSetup } from "../components/KeyFile";
 import { NewPassphraseFields, useNewPassphrase } from "../components/NewPassphraseFields";
-import { DESTROY_THE_SHEET, RecoveryCodeSteps } from "../components/RecoveryCode";
+import { RecoveryCodeSteps } from "../components/RecoveryCode";
 import { VaultSwitcher, type SwitcherHandle } from "../components/VaultSwitcher";
 import { useApp } from "../context";
+import { useI18n } from "../i18n";
 import { useApiKeepAlive } from "../lib/useKeepAlive";
 import { keyFileBytesFromText } from "../lib/unlockFrame";
 
 export function CreateVault({ onCreated }: { onCreated: () => void }) {
   const { info, handleError } = useApp();
+  const { t, rich } = useI18n();
   // while the code is written down, the user's activity keeps the server's idle lock from discarding it
   useApiKeepAlive(api.ping, handleError);
   // Only derived numbers live in state, never the passphrase itself.
@@ -60,7 +62,7 @@ export function CreateVault({ onCreated }: { onCreated: () => void }) {
       if (focus) window.setTimeout(() => focus.current?.focus(), 0); // once enabled again
     };
     if (!checked.ok) return stop(checked.problem.message, checked.problem.kind === "mismatch" ? second : first);
-    if (useKeyFile && keyText === null) return stop("Save the key file and tick “I have saved the key file” first.", null);
+    if (useKeyFile && keyText === null) return stop(t("auth.create.saveKeyFileFirst", { label: t("auth.keyFile.saved") }), null);
     try {
       const next = await api.newRecoveryCode(null);
       checkedPassphrase.current = checked.passphrase; // exactly the value that was checked is sent
@@ -92,7 +94,7 @@ export function CreateVault({ onCreated }: { onCreated: () => void }) {
       // the app locked meanwhile (idle): the code shown was discarded and opens nothing
       try {
         setOffer(await api.newRecoveryCode(null));
-        setOfferNotice(`The app was locked meanwhile, so the code shown before was discarded. ${DESTROY_THE_SHEET} This is a new one: write down this one.`);
+        setOfferNotice(t("auth.create.codeDiscarded", { destroy: t("auth.recovery.destroySheet") }));
       } catch (next) {
         handleError(next);
       }
@@ -111,7 +113,7 @@ export function CreateVault({ onCreated }: { onCreated: () => void }) {
           <Brand />
         </div>
         <section className="card auth-card recovery-card" aria-labelledby="create-code-title">
-          <h1 id="create-code-title">Your recovery code</h1>
+          <h1 id="create-code-title">{t("auth.create.codeTitle")}</h1>
           {offerNotice ? (
             <p className="notice" role="status">
               {offerNotice}
@@ -124,9 +126,9 @@ export function CreateVault({ onCreated }: { onCreated: () => void }) {
             onCommit={create}
             onCancel={() => backToMaster()}
             onError={(err) => void createFailed(err)}
-            cancelLabel="Back"
-            commitLabel="Create vault"
-            busyLabel="Creating vault…"
+            cancelLabel={t("common.back")}
+            commitLabel={t("auth.create.commit")}
+            busyLabel={t("auth.create.committing")}
           />
         </section>
         <AuthFooter version={info.version} />
@@ -142,19 +144,15 @@ export function CreateVault({ onCreated }: { onCreated: () => void }) {
       </div>
       <section className="card auth-card" aria-labelledby="create-title">
         <h1 id="create-title">
-          Create vault <span className="vault-name">“{info.vault.name}”</span>
+          {rich("auth.create.title", { name: <span className="vault-name">{t("auth.create.quotedName", { name: info.vault.name })}</span> })}
         </h1>
         <p className="muted small create-back">
-          Nothing is saved until you create it.{" "}
+          {t("auth.create.nothingSaved")}{" "}
           <button type="button" className="link-button" onClick={() => switcher.current?.open()} disabled={busy}>
-            Choose another vault
+            {t("auth.create.chooseAnother")}
           </button>
         </p>
-        <p className="muted">
-          Choose one master passphrase. It opens the vault; the passwords are generated from the vault's own random
-          key, so changing the master passphrase later changes no password. Pick something you will remember: if you
-          forget it, the recovery code you get in the next step is the only way back.
-        </p>
+        <p className="muted">{t("auth.create.lead")}</p>
         <form onSubmit={submit} noValidate aria-busy={busy}>
           <NewPassphraseFields
             model={passphrase}
@@ -174,8 +172,8 @@ export function CreateVault({ onCreated }: { onCreated: () => void }) {
               onClick={() => setKeyOpen((o) => !o)}
             >
               <ShieldIcon />
-              <span className="disclosure-label">Add a key file (optional)</span>
-              {useKeyFile ? <span className="badge">On</span> : null}
+              <span className="disclosure-label">{t("auth.create.addKeyFile")}</span>
+              {useKeyFile ? <span className="badge">{t("auth.create.keyFileOn")}</span> : null}
               <ChevronIcon className="disclosure-chevron" />
             </button>
             <div id={keySectionId} className="keyfile-body" hidden={!keyOpen}>
@@ -184,12 +182,12 @@ export function CreateVault({ onCreated }: { onCreated: () => void }) {
                 <>
                   <KeyFileSetup onReady={setKeyText} disabled={busy} />
                   <button type="button" className="button button-sm button-ghost" onClick={() => setUseKeyFile(false)} disabled={busy}>
-                    Don’t use a key file
+                    {t("auth.create.dontUseKeyFile")}
                   </button>
                 </>
               ) : (
                 <button type="button" className="button button-sm" onClick={() => setUseKeyFile(true)} disabled={busy}>
-                  Create key file
+                  {t("auth.create.createKeyFile")}
                 </button>
               )}
             </div>
@@ -205,7 +203,7 @@ export function CreateVault({ onCreated }: { onCreated: () => void }) {
             disabled={busy || (useKeyFile && keyText === null)}
           >
             {busy ? <span className="spinner" aria-hidden="true" /> : null}
-            {busy ? "Preparing…" : "Next: your recovery code"}
+            {busy ? t("auth.create.preparing") : t("auth.create.next")}
           </button>
         </form>
       </section>

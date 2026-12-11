@@ -2,7 +2,8 @@ import { useCallback, useEffect, useId, useState, type FormEvent } from "react";
 import { api, ApiError, isFatal, vaultFailure, vaultFailureMessage } from "../api/client";
 import type { VaultList } from "../api/types";
 import { useApp } from "../context";
-import { VAULT_NAME_RULE, vaultNameProblem } from "../lib/vaultName";
+import { useI18n } from "../i18n";
+import { vaultNameProblem, vaultNameRule } from "../lib/vaultName";
 import { Dialog } from "./Dialog";
 import { AlertIcon, CopyIcon, EditIcon, ImportIcon, TrashIcon, VaultIcon } from "./Icons";
 import { useReadOnlyControl, writeTitle } from "./ReadOnly";
@@ -17,6 +18,7 @@ type View =
 /** Rename, back up and delete vaults. The current vault cannot be deleted. */
 export function ManageVaultsDialog({ unlocked, onClose }: { unlocked: boolean; onClose: () => void }) {
   const { info, clipboard, notify, handleError, reload } = useApp();
+  const { t, rich } = useI18n();
   const current = info.vault.name;
   const ro = useReadOnlyControl();
   const [list, setList] = useState<VaultList | null>(null);
@@ -64,9 +66,9 @@ export function ManageVaultsDialog({ unlocked, onClose }: { unlocked: boolean; o
   const copyPath = async (path: string) => {
     try {
       await clipboard.copyText(path);
-      notify("Path copied.", "success");
+      notify(t("vault.manage.pathCopied"), "success");
     } catch {
-      notify("Could not copy to the clipboard.", "error");
+      notify(t("vault.entry.copyFailed"), "error");
     }
   };
 
@@ -80,14 +82,14 @@ export function ManageVaultsDialog({ unlocked, onClose }: { unlocked: boolean; o
 
   const title =
     view.kind === "rename"
-      ? `Rename ${view.name}`
+      ? t("vault.manage.renameTitle", { name: view.name })
       : view.kind === "delete"
-        ? `Delete ${view.name}?`
+        ? t("vault.manage.deleteTitle", { name: view.name })
         : view.kind === "backedUp"
-          ? "Backup created"
+          ? t("vault.manage.backedUpTitle")
           : view.kind === "deleted"
-            ? `${view.name} moved to the trash`
-            : "Manage vaults";
+            ? t("vault.manage.deletedTitle", { name: view.name })
+            : t("vault.manage.title");
 
   return (
     <Dialog
@@ -104,17 +106,17 @@ export function ManageVaultsDialog({ unlocked, onClose }: { unlocked: boolean; o
         <>
           {list === null ? (
             <p className="loading-line small">
-              <span className="spinner" aria-hidden="true" /> Loading…
+              <span className="spinner" aria-hidden="true" /> {t("vault.switcher.loading")}
             </p>
           ) : (
-            <ul className="vault-list" aria-label="Vaults">
+            <ul className="vault-list" aria-label={t("vault.switcher.menu")}>
               {names.map((name) => {
                 const isCurrent = name === current;
                 return (
                   <li key={name} className="vault-row">
                     <span className="vault-row-name">
                       <VaultIcon className="icon-inline" /> <span className="mono">{name}</span>
-                      {isCurrent ? <span className="badge">open</span> : null}
+                      {isCurrent ? <span className="badge">{t("vault.manage.open")}</span> : null}
                     </span>
                     <span className="vault-row-actions">
                       <button
@@ -128,18 +130,18 @@ export function ManageVaultsDialog({ unlocked, onClose }: { unlocked: boolean; o
                         disabled={anyBusy || (isCurrent && info.readOnly !== null)}
                         title={isCurrent ? writeTitle(info) : undefined}
                         {...(isCurrent ? ro.a11y : {})}
-                        aria-label={`Rename ${name}`}
+                        aria-label={t("vault.manage.renameTitle", { name })}
                       >
-                        <EditIcon /> Rename
+                        <EditIcon /> {t("common.rename")}
                       </button>
                       <button
                         type="button"
                         className="button button-sm"
                         onClick={() => void backup(name)}
                         disabled={anyBusy}
-                        aria-label={`Back up ${name}`}
+                        aria-label={t("vault.manage.backUpName", { name })}
                       >
-                        {busy === `backup:${name}` ? <span className="spinner" aria-hidden="true" /> : <ImportIcon />} Back up
+                        {busy === `backup:${name}` ? <span className="spinner" aria-hidden="true" /> : <ImportIcon />} {t("vault.manage.backUp")}
                       </button>
                       {isCurrent ? null : (
                         <button
@@ -150,9 +152,9 @@ export function ManageVaultsDialog({ unlocked, onClose }: { unlocked: boolean; o
                             setView({ kind: "delete", name });
                           }}
                           disabled={anyBusy}
-                          aria-label={`Delete ${name}`}
+                          aria-label={t("vault.manage.deleteName", { name })}
                         >
-                          <TrashIcon /> Delete
+                          <TrashIcon /> {t("common.delete")}
                         </button>
                       )}
                     </span>
@@ -164,35 +166,31 @@ export function ManageVaultsDialog({ unlocked, onClose }: { unlocked: boolean; o
           {ro.reason}
           {list ? (
             <p className="small muted vault-dir">
-              Folder: <span className="mono">{list.directory}</span>
+              {rich("vault.manage.folder", { folder: <span className="mono">{list.directory}</span> })}
             </p>
           ) : null}
           {list && list.conflictCopies.length > 0 ? (
             <section className="conflict-copies" aria-labelledby="conflict-copies-title">
               <h3 id="conflict-copies-title" className="small">
-                Possible sync conflict copies
+                {t("vault.manage.conflictTitle")}
               </h3>
-              <ul className="small" aria-label="Possible sync conflict copies">
+              <ul className="small" aria-label={t("vault.manage.conflictTitle")}>
                 {list.conflictCopies.map((copy) => (
                   <li key={copy.file}>
                     <span className="mono">{copy.file}</span>
-                    {copy.vault ? <span className="muted"> – a copy of {copy.vault}?</span> : null}
+                    {copy.vault ? <span className="muted">{t("vault.manage.copyOf", { vault: copy.vault })}</span> : null}
                   </li>
                 ))}
               </ul>
               <p className="small muted">
-                A sync service may have made these files when the vault changed on two computers at the same time. They
-                are not vaults, and Hatchlock does not change them: changes made in them are not in your vault. To look at
-                one, take it in as a new vault on the command line:{" "}
-                <span className="mono">hatch vaults restore &lt;file&gt; &lt;new name&gt;</span>. Delete it yourself
-                when you no longer need it.
+                {rich("vault.manage.conflictText", { command: <span className="mono">hatch vaults restore &lt;file&gt; &lt;new name&gt;</span> })}
               </p>
             </section>
           ) : null}
-          <p className="small muted">The open vault cannot be deleted – switch to another vault first.</p>
+          <p className="small muted">{t("vault.manage.openCannotDelete")}</p>
           <div className="dialog-actions">
             <button type="button" className="button" onClick={onClose} disabled={anyBusy} data-autofocus>
-              Close
+              {t("common.close")}
             </button>
           </div>
         </>
@@ -210,11 +208,11 @@ export function ManageVaultsDialog({ unlocked, onClose }: { unlocked: boolean; o
             if (view.name === current) {
               // Renaming the current vault locks it; show the unlock screen under the new name.
               onClose();
-              notify(`Vault renamed to ${to}.`, "success");
+              notify(t("vault.manage.renamedCurrent", { to }), "success");
               await reload();
               return;
             }
-            notify(`${view.name} renamed to ${to}.`, "success");
+            notify(t("vault.manage.renamed", { from: view.name, to }), "success");
             await load();
             back();
           }}
@@ -241,14 +239,14 @@ export function ManageVaultsDialog({ unlocked, onClose }: { unlocked: boolean; o
       {view.kind === "backedUp" ? (
         <>
           <p className="small dialog-lead">
-            A consistent copy of <span className="mono">{view.name}</span> was written to:
+            {rich("vault.manage.backupWritten", { name: <span className="mono">{view.name}</span> })}
           </p>
           <PathBox path={view.file} onCopy={() => void copyPath(view.file)} />
           <p className="small muted">
-            Keep backups on another disk. To restore one, take it in as a new vault with{" "}
-            <span className="mono">hatch vaults restore &lt;file&gt; &lt;new name&gt;</span>, or copy it back into the vault
-            folder as <span className="mono">{view.name}.db</span> while the app is closed. A key file stays necessary if the
-            vault uses one.
+            {rich("vault.manage.backupHelp", {
+              command: <span className="mono">hatch vaults restore &lt;file&gt; &lt;new name&gt;</span>,
+              file: <span className="mono">{view.name}.db</span>,
+            })}
           </p>
           <div className="dialog-actions">
             <button type="button" className="button button-primary" onClick={back} data-autofocus>
@@ -260,11 +258,13 @@ export function ManageVaultsDialog({ unlocked, onClose }: { unlocked: boolean; o
 
       {view.kind === "deleted" ? (
         <>
-          <p className="small dialog-lead">The vault file was moved to:</p>
+          <p className="small dialog-lead">{t("vault.manage.movedTo")}</p>
           <PathBox path={view.trashedTo} onCopy={() => void copyPath(view.trashedTo)} />
           <p className="small muted">
-            To restore it, move this file back to {list ? <span className="mono">{list.directory}</span> : "the vault folder"}{" "}
-            and rename it to <span className="mono">{view.name}.db</span>. Empty the trash folder to remove it for good.
+            {rich("vault.manage.restoreHelp", {
+              folder: list ? <span className="mono">{list.directory}</span> : t("vault.manage.theVaultFolder"),
+              file: <span className="mono">{view.name}.db</span>,
+            })}
           </p>
           <div className="dialog-actions">
             <button type="button" className="button button-primary" onClick={back} data-autofocus>
@@ -279,11 +279,12 @@ export function ManageVaultsDialog({ unlocked, onClose }: { unlocked: boolean; o
 }
 
 function PathBox({ path, onCopy }: { path: string; onCopy: () => void }) {
+  const { t } = useI18n();
   return (
     <div className="path-box">
       <code>{path}</code>
-      <button type="button" className="button button-sm" onClick={onCopy} aria-label="Copy path">
-        <CopyIcon /> Copy
+      <button type="button" className="button button-sm" onClick={onCopy} aria-label={t("vault.manage.copyPath")}>
+        <CopyIcon /> {t("common.copy")}
       </button>
     </div>
   );
@@ -303,12 +304,13 @@ interface RenameFormProps {
 
 function RenameForm({ name, existing, locksCurrent, unlocked, onCancel, onBusy, onRenamed, onFailed, onDirtyChange }: RenameFormProps) {
   const { clipboard } = useApp();
+  const { t } = useI18n();
   const [to, setTo] = useState(name);
   const [busy, setBusy] = useState(false);
   const id = useId();
   const hintId = useId();
   const problem =
-    to === name ? "Enter a new name." : (vaultNameProblem(to) ?? (existing.includes(to) ? `A vault named ${to} already exists.` : null));
+    to === name ? t("vault.manage.enterNewName") : (vaultNameProblem(to) ?? (existing.includes(to) ? t("vault.nameExists", { name: to }) : null));
   const showProblem = to !== name && problem !== null;
 
   const submit = async (e: FormEvent) => {
@@ -332,7 +334,7 @@ function RenameForm({ name, existing, locksCurrent, unlocked, onCancel, onBusy, 
   return (
     <form onSubmit={(e) => void submit(e)} noValidate className="form">
       <div className="field">
-        <label htmlFor={id}>New name</label>
+        <label htmlFor={id}>{t("vault.manage.newName")}</label>
         <input
           id={id}
           className="input input-mono"
@@ -352,21 +354,21 @@ function RenameForm({ name, existing, locksCurrent, unlocked, onCancel, onBusy, 
           }}
         />
         <p id={hintId} className={`field-hint${showProblem ? " field-hint-error" : ""}`} aria-live="polite">
-          {showProblem ? problem : VAULT_NAME_RULE}
+          {showProblem ? problem : vaultNameRule()}
         </p>
       </div>
       {locksCurrent ? (
         <p className="small muted dialog-lead">
-          {unlocked ? `This locks ${name}; unlock it again under the new name.` : "It stays the open vault under the new name."}
+          {unlocked ? t("vault.manage.renameLocks", { name }) : t("vault.manage.renameStaysOpen")}
         </p>
       ) : null}
       <div className="dialog-actions">
         <button type="button" className="button" onClick={onCancel} disabled={busy}>
-          Back
+          {t("common.back")}
         </button>
         <button type="submit" className="button button-primary" disabled={busy || problem !== null}>
           {busy ? <span className="spinner" aria-hidden="true" /> : null}
-          Rename
+          {t("common.rename")}
         </button>
       </div>
     </form>
@@ -384,6 +386,7 @@ interface DeleteFormProps {
 }
 
 function DeleteForm({ name, directory, onCancel, onBusy, onDeleted, onFailed, onDirtyChange }: DeleteFormProps) {
+  const { t, rich } = useI18n();
   const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState(false);
   const id = useId();
@@ -411,14 +414,16 @@ function DeleteForm({ name, directory, onCancel, onBusy, onDeleted, onFailed, on
       <p className="warning small">
         <AlertIcon />
         <span>
-          All entries of {name} are gone from the app. The file is moved to the trash folder{" "}
-          {directory ? <span className="mono">{directory}/.trash</span> : null} – it is not erased. To restore it, move it
-          back into the vault folder and rename it to <span className="mono">{name}.db</span>.
+          {rich("vault.manage.deleteWarning", {
+            name,
+            folder: directory ? <span className="mono">{directory}/.trash</span> : null,
+            file: <span className="mono">{name}.db</span>,
+          })}
         </span>
       </p>
       <div className="field">
         <label htmlFor={id}>
-          Type <span className="mono">{name}</span> to confirm
+          {rich("vault.manage.typeToConfirm", { name: <span className="mono">{name}</span> })}
         </label>
         <input
           id={id}
@@ -437,11 +442,11 @@ function DeleteForm({ name, directory, onCancel, onBusy, onDeleted, onFailed, on
       </div>
       <div className="dialog-actions">
         <button type="button" className="button" onClick={onCancel} disabled={busy}>
-          Cancel
+          {t("common.cancel")}
         </button>
         <button type="submit" className="button button-danger" disabled={busy || !confirmed}>
           {busy ? <span className="spinner" aria-hidden="true" /> : <TrashIcon />}
-          Delete vault
+          {t("vault.manage.deleteVault")}
         </button>
       </div>
     </form>

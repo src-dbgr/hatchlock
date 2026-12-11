@@ -1,4 +1,5 @@
 import { afterEach, vi } from "vitest";
+import { setLanguage } from "../i18n";
 
 // Shared by all tests; the DOM part only applies to component tests (jsdom).
 if (typeof window !== "undefined") {
@@ -30,5 +31,6 @@ if (typeof window !== "undefined") {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  setLanguage(null); // back to the browser language (English in the tests)
   vi.restoreAllMocks();
 });

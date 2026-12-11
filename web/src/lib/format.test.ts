@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Entry } from "../api/types";
-import { entryPolicySummary, formatDuration, KIND_INFO, KIND_TOOLTIP, lockedMessage, normaliseClasses, policySummary, safeHttpUrl } from "./format";
+import { entryPolicySummary, formatDuration, KIND_INFO, kindTooltip, lockedMessage, normaliseClasses, policySummary, safeHttpUrl } from "./format";
 import { filterEntries } from "./search";
 
 describe("format helpers", () => {
@@ -12,8 +12,8 @@ describe("format helpers", () => {
   it("explains both entry kinds", () => {
     expect(KIND_INFO.STORED.label).toBe("saved");
     expect(KIND_INFO.GENERATED.label).toBe("generated");
-    expect(KIND_TOOLTIP).toContain("saved encrypted in the vault");
-    expect(KIND_TOOLTIP).toContain("never saved");
+    expect(kindTooltip()).toContain("saved encrypted in the vault");
+    expect(kindTooltip()).toContain("never saved");
   });
   it("normalises class order", () => expect(normaliseClasses(["s", "l", "d"])).toBe("lds"));
   it("formats the lock message", () => {

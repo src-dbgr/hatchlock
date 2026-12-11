@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, isReadOnlyRefusal } from "../api/client";
 import type { Entry } from "../api/types";
 import { useApp } from "../context";
+import { useI18n } from "../i18n";
 import { detailsOf, kindLabel } from "../lib/entryModel";
 import { formatDate } from "../lib/format";
 import { ConfirmDialog } from "./Dialog";
@@ -18,6 +19,7 @@ export const PURGE_DAYS = 30;
  */
 export function TrashView({ onBack, onRestored }: { onBack: () => void; onRestored: (entry: Entry) => void }) {
   const { info, notify, handleError, refreshInfo } = useApp();
+  const { t } = useI18n();
   const ro = useReadOnlyControl();
   const readOnly = info.readOnly !== null;
   const [entries, setEntries] = useState<Entry[] | null>(null);
@@ -57,7 +59,7 @@ export function TrashView({ onBack, onRestored }: { onBack: () => void; onRestor
       const restored = await api.restoreEntry(entry.id);
       removeFromList(entry.id);
       onRestored(restored);
-      notify(`${entry.site} restored.`, "success");
+      notify(t("vault.toast.restored", { site: entry.site }), "success");
     } catch (err) {
       failed(err);
     } finally {
@@ -70,7 +72,7 @@ export function TrashView({ onBack, onRestored }: { onBack: () => void; onRestor
       await api.deleteEntry(entry.id);
       setConfirm(null);
       removeFromList(entry.id);
-      notify(`${entry.site} deleted for good.`, "success");
+      notify(t("vault.trash.deletedForGood", { site: entry.site }), "success");
     } catch (err) {
       setConfirm(null);
       failed(err);
@@ -81,25 +83,24 @@ export function TrashView({ onBack, onRestored }: { onBack: () => void; onRestor
     <section className="trash" aria-labelledby="trash-title" aria-busy={entries === null}>
       <div className="vault-head">
         <h1 id="trash-title" ref={headingRef} tabIndex={-1}>
-          Trash {entries !== null ? <span className="count">{entries.length}</span> : null}
+          {t("vault.trash.title")} {entries !== null ? <span className="count">{entries.length}</span> : null}
         </h1>
         <div className="vault-head-actions">
           <button type="button" className="button" onClick={onBack}>
-            Back to entries
+            {t("vault.trash.back")}
           </button>
         </div>
       </div>
       <p className="muted trash-note">
-        Deleted entries stay here for {PURGE_DAYS} days with their passwords, fields and attachments. After that, the next
-        unlock deletes them for good.
+        {t("vault.trash.note", { days: PURGE_DAYS })}
       </p>
       {entries === null ? (
-        <ul className="entries" aria-label="Loading the trash">
+        <ul className="entries" aria-label={t("vault.trash.loading")}>
           <li className="entry skeleton" aria-hidden="true" />
         </ul>
       ) : entries.length === 0 ? (
         <p className="no-results" role="status">
-          The trash is empty.
+          {t("vault.trash.empty")}
         </p>
       ) : (
         <ul className="entries">
@@ -116,7 +117,7 @@ export function TrashView({ onBack, onRestored }: { onBack: () => void; onRestor
                     <span className="entry-meta">
                       <span className="kind-label">{kindLabel(d.kind)}</span>
                       {entry.username ? <span className="entry-user">{entry.username}</span> : null}
-                      {d.trashed !== null ? <span className="entry-date">Deleted {formatDate(d.trashed)}</span> : null}
+                      {d.trashed !== null ? <span className="entry-date">{t("vault.trash.deletedOn", { date: formatDate(d.trashed) })}</span> : null}
                     </span>
                   </div>
                   <div className="entry-footer-actions">
@@ -127,10 +128,10 @@ export function TrashView({ onBack, onRestored }: { onBack: () => void; onRestor
                       onClick={() => void restore(entry)}
                       disabled={readOnly || busyId === entry.id}
                       title={writeTitle(info)}
-                      aria-label={`Restore ${entry.site}`}
+                      aria-label={t("vault.trash.restoreSite", { site: entry.site })}
                       {...ro.a11y}
                     >
-                      <RestoreIcon /> Restore
+                      <RestoreIcon /> {t("vault.trash.restore")}
                     </button>
                     <button
                       type="button"
@@ -138,10 +139,10 @@ export function TrashView({ onBack, onRestored }: { onBack: () => void; onRestor
                       onClick={() => setConfirm(entry)}
                       disabled={readOnly || busyId === entry.id}
                       title={writeTitle(info)}
-                      aria-label={`Delete ${entry.site} for good`}
+                      aria-label={t("vault.trash.deleteSite", { site: entry.site })}
                       {...ro.a11y}
                     >
-                      <TrashIcon /> Delete for good
+                      <TrashIcon /> {t("vault.trash.deleteForGood")}
                     </button>
                   </div>
                 </div>
@@ -151,11 +152,8 @@ export function TrashView({ onBack, onRestored }: { onBack: () => void; onRestor
         </ul>
       )}
       {confirm !== null ? (
-        <ConfirmDialog title={`Delete ${confirm.site} for good?`} confirmLabel="Delete for good" tone="danger" onClose={() => setConfirm(null)} onConfirm={() => deleteForGood(confirm)}>
-          <p>
-            The entry is removed from the vault with its passwords, hidden values and attachments. This cannot be undone.
-            {confirm.token !== null ? " Without its token the generated password cannot be created again." : ""}
-          </p>
+        <ConfirmDialog title={t("vault.trash.confirmTitle", { site: confirm.site })} confirmLabel={t("vault.trash.deleteForGood")} tone="danger" onClose={() => setConfirm(null)} onConfirm={() => deleteForGood(confirm)}>
+          <p>{confirm.token !== null ? t("vault.trash.confirmTextToken") : t("vault.trash.confirmText")}</p>
         </ConfirmDialog>
       ) : null}
     </section>

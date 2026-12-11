@@ -10,6 +10,15 @@ mise x -- npm run build   # typecheck + vite build -> dist/
 mise x -- npm test        # vitest unit tests
 ```
 
+## Translations
+
+All user-visible text lives in `src/i18n/en/*.ts` (English, the source) and `src/i18n/de/*.ts`
+(German, Swiss spelling: "ss", formal "Sie"). Components call `const { t } = useI18n()` and
+`t("namespace.key", { name })`; a key missing in a language or a wrong placeholder is a type error,
+and `src/i18n/catalog.test.ts` checks that every catalog has the same keys and no empty text.
+Plurals are `{ one, other }` objects (picked with `Intl.PluralRules`, `{count}` is the number).
+Server error texts are shown as the server sends them (English).
+
 ## Development without the Java backend
 
 `npm run dev` starts Vite on http://127.0.0.1:5173 with a mock of the whole API

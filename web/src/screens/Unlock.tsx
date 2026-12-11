@@ -9,6 +9,7 @@ import { ReadOnlyBanner } from "../components/ReadOnly";
 import { keyFileName } from "../components/KeyFile";
 import { VaultSwitcher } from "../components/VaultSwitcher";
 import { useApp } from "../context";
+import { useI18n } from "../i18n";
 import { readKeyFileInput } from "../lib/keyFileInput";
 
 export function Unlock({
@@ -24,6 +25,7 @@ export function Unlock({
   onForgot: () => void;
 }) {
   const { info, handleError, quit } = useApp();
+  const { t, rich } = useI18n();
   const [quitting, setQuitting] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -53,7 +55,7 @@ export function Unlock({
     e.preventDefault();
     const field = input.current;
     if (!field || field.value === "") {
-      fail("Enter your master passphrase.", "passphrase");
+      fail(t("auth.unlock.enterMaster"), "passphrase");
       return;
     }
     setBusy(true);
@@ -65,7 +67,7 @@ export function Unlock({
       if (read === "invalid") {
         setBusy(false);
         const chosen = fileInput.current?.files?.length ?? 0;
-        fail(chosen > 0 ? "This does not look like a key file." : "Choose your key file.", "keyFile");
+        fail(chosen > 0 ? t("auth.keyFile.notAKeyFile") : t("auth.keyFile.choose"), "keyFile");
         return;
       }
       keyFile = read;
@@ -106,20 +108,18 @@ export function Unlock({
         <div className="auth-icon">
           <LockIcon />
         </div>
-        <h1 id="unlock-title">
-          Unlock <span className="vault-name">{info.vault.name}</span>
-        </h1>
+        <h1 id="unlock-title">{rich("auth.unlock.title", { name: <span className="vault-name">{info.vault.name}</span> })}</h1>
         {notice ? (
           <p className="notice" role="status">
             {notice}
           </p>
         ) : (
-          <p className="muted">Enter your master passphrase to continue.</p>
+          <p className="muted">{t("auth.unlock.lead")}</p>
         )}
         <ReadOnlyBanner readOnly={info.readOnly} />
         <form onSubmit={submit} noValidate aria-busy={busy}>
           <PassphraseInput
-            label="Master passphrase"
+            label={t("auth.master.label")}
             inputRef={input}
             disabled={busy}
             autoFocus
@@ -127,7 +127,7 @@ export function Unlock({
           />
           {needsPicker ? (
             <div className="field">
-              <label htmlFor={fileId}>Key file</label>
+              <label htmlFor={fileId}>{t("auth.keyFile.label")}</label>
               <input
                 ref={fileInput}
                 id={fileId}
@@ -145,13 +145,12 @@ export function Unlock({
                 }}
               />
               <p id={fileHintId} className="field-hint">
-                This vault is protected with a key file – choose its key file (saved as{" "}
-                <span className="mono">{keyFileName(info.vault.name)}</span>).
+                {rich("auth.keyFile.hint", { fileName: <span className="mono">{keyFileName(info.vault.name)}</span> })}
               </p>
             </div>
           ) : info.keyFile.required && info.keyFile.preloaded ? (
             <p className="keyfile-note small">
-              <ShieldIcon className="icon-inline" /> Key file loaded from the start command
+              <ShieldIcon className="icon-inline" /> {t("auth.unlock.keyFilePreloaded")}
             </p>
           ) : null}
           {error ? (
@@ -161,25 +160,25 @@ export function Unlock({
           ) : null}
           <button type="submit" className="button button-primary button-block" disabled={busy}>
             {busy ? <span className="spinner" aria-hidden="true" /> : null}
-            {busy ? "Unlocking…" : "Unlock"}
+            {busy ? t("auth.unlock.unlocking") : t("auth.unlock.submit")}
           </button>
         </form>
         {info.slots.recovery && info.readOnly === null ? (
           <p className="center small forgot">
             <button type="button" className="link-button" onClick={onForgot} disabled={busy}>
-              Forgot your master passphrase?
+              {t("auth.master.forgot")}
             </button>
           </p>
         ) : null}
         <div className="auth-footer">
           <button type="button" className="button button-ghost button-sm" onClick={() => setQuitting(true)} disabled={busy}>
-            <PowerIcon /> Quit the app
+            <PowerIcon /> {t("auth.unlock.quit")}
           </button>
         </div>
       </section>
       {quitting ? (
-        <ConfirmDialog title="Quit the app?" confirmLabel="Quit" onClose={() => setQuitting(false)} onConfirm={quit}>
-          <p>The app stops. Start it again when you need your passwords.</p>
+        <ConfirmDialog title={t("auth.unlock.quitTitle")} confirmLabel={t("auth.unlock.quitConfirm")} onClose={() => setQuitting(false)} onConfirm={quit}>
+          <p>{t("auth.unlock.quitBody")}</p>
         </ConfirmDialog>
       ) : null}
       <AuthFooter version={info.version} />

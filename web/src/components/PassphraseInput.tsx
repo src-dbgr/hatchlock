@@ -1,4 +1,5 @@
 import { useId, useState, type FormEvent, type RefObject } from "react";
+import { useI18n } from "../i18n";
 import { EyeIcon, EyeOffIcon } from "./Icons";
 
 interface PassphraseInputProps {
@@ -34,7 +35,10 @@ export function PassphraseInput({
   onVisibleChange,
   optional = false,
 }: PassphraseInputProps) {
+  const { t, language } = useI18n();
   const id = useId();
+  // "Show master passphrase": English lowercases the label inside the sentence; German keeps its nouns capitalised.
+  const labelInSentence = language === "en" ? label.toLowerCase() : label;
   const [ownVisible, setOwnVisible] = useState(false);
   const visible = controlledVisible ?? ownVisible;
   const setVisible = (update: (v: boolean) => boolean) => {
@@ -45,7 +49,7 @@ export function PassphraseInput({
     <div className="field">
       <label htmlFor={id}>
         {label}
-        {optional ? <span className="optional"> optional</span> : null}
+        {optional ? <span className="optional">{t("auth.passphrase.optional")}</span> : null}
       </label>
       <div className="input-with-button">
         <input
@@ -70,7 +74,7 @@ export function PassphraseInput({
           type="button"
           className="icon-button input-addon"
           onClick={() => setVisible((v) => !v)}
-          aria-label={visible ? `Hide ${label.toLowerCase()}` : `Show ${label.toLowerCase()}`}
+          aria-label={visible ? t("auth.passphrase.hide", { label: labelInSentence }) : t("auth.passphrase.show", { label: labelInSentence })}
           aria-pressed={visible}
           disabled={disabled}
         >
