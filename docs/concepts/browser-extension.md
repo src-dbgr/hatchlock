@@ -604,14 +604,24 @@ one login backend, such as Apple's `shared-credentials.json` [29]) are a later p
 * **Popup** (`action` popup, an extension page): lists candidates and takes the click.
 * **Probe and fill scripts:** injected with `scripting.executeScript` into the top document only,
   the fill addressed by `documentId` (Chrome 106 and later [22]) where the browser supports it, by
-  tab and frame id otherwise (Firefox), with the values as arguments. There is **no permanent
-  content script** in the MVP and no message channel a page could talk to (no
+  tab and frame id otherwise (Firefox), with the values as arguments. Without the inline menu there
+  is **no permanent content script** and no message channel a page could talk to (no
   `externally_connectable`, no `runtime.onMessage` handler for content scripts, no
   `window.postMessage` listener).
+* **Inline menu script (opt-in, 7.4):** only while the user has turned the inline menu on, a small
+  content script is registered at run time (`scripting.registerContentScripts`, top frame only). It
+  holds no secret, never fills, and can send exactly one request (`inline-open`), which the
+  background accepts only from frame 0 of the active tab whose URL origin matches the sender,
+  rate-limited per tab.
 * **Permissions (MVP):** `nativeMessaging`, `activeTab`, `scripting`, `storage`. `activeTab` grants
   access to the active tab only after the user invokes the extension (toolbar click or command) and
   only for that site [22]; no `<all_urls>` host permission, no install warning about reading all
-  sites. No `clipboardWrite`, no `webNavigation`. `storage` holds only the pairing id and settings.
+  sites. No `clipboardWrite`, no `webNavigation`. `storage.local` holds only settings; the pairing
+  id lives in the extension's IndexedDB next to `K_p`.
+* **Optional permissions:** `http://*/*` and `https://*/*` as `optional_host_permissions`, asked
+  for only in the click that turns the inline menu on and removed when it is turned off. While they
+  are granted, content scripts (and a compromised renderer of any web page) can read and write
+  `storage.local`, so no setting may weaken a security check (7.4).
 
 ### 7.2 The fill, step by step
 
@@ -665,12 +675,12 @@ If any check fails, nothing is written and the popup says "The login form is hid
 this page". A page can still read a filled field with its own scripts; that is inherent in filling
 and the reason why matching (6) is strict.
 
-### 7.4 Inline menu (later)
+### 7.4 Inline menu (opt-in)
 
 An icon or menu inside the page is what users expect from Bitwarden or 1Password, and what the 2025
 DOM-based extension clickjacking research broke in most managers: the page made the extension's
-injected UI transparent or covered it and let the user click it unknowingly [12]. When it comes
-(phase 2), it follows these rules:
+injected UI transparent or covered it and let the user click it unknowingly [12]. It is off by
+default and follows these rules:
 
 * It is shown only for a visible, focused field, inside a **closed** shadow root, in the top layer
   (`popover`), with style changes watched (`MutationObserver` on the host, `html` and `body`) and
@@ -680,6 +690,26 @@ injected UI transparent or covered it and let the user click it unknowingly [12]
   window positioned next to the field), where the user picks the entry. Tóth names a separate
   window as the safest design [12]; the cost is one more click.
 * No inline UI in cross-origin frames.
+
+As built (extension repository, `src/page/inline.ts`, `src/background/inline.ts`):
+
+* **Showing:** a button in a closed shadow root of a `popover="manual"` host, styled with
+  `!important` rules from constructed style sheets; hidden while the page's window is not focused.
+  Pages whose `html` element is transformed, filtered or not fully opaque get no button.
+* **Accepting a click:** only a trusted event on the button, at least 500 ms after it last appeared,
+  moved or changed (and after the page's window regained focus), at most once a second, and only if
+  the 7.3 checks pass again at that moment: not covered (`elementsFromPoint`, other top-layer
+  elements including ones inside shadow roots, IntersectionObserver v2 where available), visible,
+  in the viewport. DOM methods are taken from the prototypes; any check that throws counts as
+  covered.
+* **Opening:** `action.openPopup()` where the browser allows it, else a small extension window
+  centred over the browser window (never at the cursor or the field), bound to the target tab by a
+  128-bit token and the window's tab id.
+* **Choosing:** in the popup and the window, *Fill*, *Fill code*, *Copy code* and *Disconnect* act
+  only after the list has been visible with the window focused for 600 ms; any input before that
+  restarts the time, so a rapid-click game never reaches them.
+* **Residual:** a page can still trick the user into opening the extension's UI; it cannot make it
+  fill, and the UI fills only matching candidates into checked fields.
 
 ## 8. Secrets in the extension
 
@@ -860,7 +890,7 @@ document; copy TOTP through the app; fill a code into a one-time-code field; sta
 Hatchlock*, *Open Hatchlock*; pairing and disconnect. Permissions `nativeMessaging`, `activeTab`,
 `scripting`, `storage`.
 
-**Phase 2:** inline menu under the rules of 7.4; generate and fill; save a login (9);
+**Phase 2:** inline menu under the rules of 7.4 (built, opt-in); generate and fill; save a login (9);
 same-origin and cross-origin iframe filling with the frame's origin (6.6); shared-credential groups (6.5);
 cards and identities into payment and address forms (with their own field checks and a re-prompt
 default for cards).
@@ -878,9 +908,9 @@ remains after it.
 | # | Attacker | Attack | Sev. | Mitigation (section) | Residual |
 |---|---|---|---|---|---|
 | 1 | malicious web page | hidden or invisible login form in the page or an iframe, filled on page load: harvest every visited site's password ("sweep attack") [10][11] | critical | no fill without a click in the extension's UI; top document only; field visibility checks (5.2, 6.6, 7.2, 7.3) | none for automatic harvesting |
-| 2 | malicious web page | clickjacking of injected UI (opacity 0, overlays, top-layer popover) [12] | high | MVP has no in-page UI; later inline UI never fills and runs the checks (7.4) | the user can be tricked into opening the popup; it still fills only matching candidates into visible fields |
+| 2 | malicious web page | clickjacking of injected UI (opacity 0, overlays, top-layer popover) [12] | high | the inline menu is opt-in, never fills, accepts only trusted, delayed clicks after the checks of 7.3, and opens the extension's UI away from the cursor, whose actions wait 600 ms (7.4) | the user can be tricked into opening the popup; it still fills only matching candidates into visible fields |
 | 3 | malicious web page | calls the app directly (`fetch` to loopback, WebSocket) | high | no TCP listener for the extension; bridge on an owner-only Unix socket; the HTTP API keeps its token, `Host`/`Origin` and no-CORS rules (3.1, 3.2) | none new |
-| 4 | malicious web page | talks to the extension: `postMessage`, fake events, DOM clobbering, synchronous event handlers during the fill | high | no permanent content script, no `externally_connectable`, no message listener; URL from the tabs API and `self.origin`; prototype methods only; all checks before any write, events after all writes (5.1, 7.1, 7.2) | a page can make filling fail (availability) |
+| 4 | malicious web page | talks to the extension: `postMessage`, fake events, DOM clobbering, synchronous event handlers during the fill | high | no `externally_connectable`, no `postMessage` listener; a content script only while the opt-in inline menu is on, with one gated, rate-limited request (`inline-open`) that cannot reach a fill (7.1, 7.4); URL from the tabs API and `self.origin`; prototype methods only; all checks before any write, events after all writes (5.1, 7.1, 7.2) | a page can make filling fail (availability) |
 | 5 | malicious web page on an `http:` origin, or a network attacker injecting into one | downgrade: get credentials saved for `https:` | high | `http:` pages match only stored `http:` URLs, `exact` only, and are marked; the upgrade direction (`http:` stored, `https:` page) is allowed (6.3) | users who store `http:` URLs get the risk they chose |
 | 6 | phishing lookalike domain (`paypa1.com`, IDN homograph) | user expects a fill | high | exact registrable-domain match on A-labels, no fuzzy matching, punycode shown; a page that resembles a saved site gets a warning (strong) or a notice (weak) naming both hosts instead of "No logins" (6.1, 6.4) | the user copies the password from the app by hand despite the warning, or the lookalike is one the rules do not catch |
 | 7 | hostile or taken-over subdomain of a trusted site (dangling DNS record), or a multi-tenant host | gets the parent site's login with one click | medium | PSL with the PRIVATE section; a `site` match needs a second click on a confirmation naming both hosts; per-URL `match: host` (6.2, 6.3, 6.5) | a user who confirms the named foreign host; **accepted**: the confirmation states it, and exact-host-only would break the common login on `www.` or `accounts.` hosts |
@@ -909,7 +939,8 @@ The critical and high findings that a naive design would leave open, and how thi
 
 * **#1 Autofill harvesting:** no fill without a user gesture in the extension's own UI, top
   document only, and fields must be visible and on top.
-* **#2 Clickjacking:** no in-page UI in the MVP; the later inline UI never fills by itself.
+* **#2 Clickjacking:** the inline menu is opt-in, never fills by itself, and its click and the
+  extension UI's actions are delayed and checked (7.4).
 * **#3 A loopback API reachable by pages and other users:** native messaging plus an owner-only
   Unix socket; the bridge has its own credential and API, separate from the web UI's token.
 * **#5, #6, #8 Wrong origin:** strict matching on registrable domains computed with the Public
