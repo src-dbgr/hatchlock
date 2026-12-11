@@ -1,6 +1,6 @@
 # User guide
 
-How to use Hatchlock day to day: the master passphrase, the recovery code, moving in, the vault in the browser, the leaked-password check, the key file and several vaults.
+How to use Hatchlock day to day: the master passphrase, the recovery code, moving in, the vault in the browser, the leaked-password check, the key file, setting up browsers and several vaults.
 
 ## Getting started
 
@@ -112,7 +112,7 @@ symbols). The app shows the resulting strength and warns below 128 bits.
 | **Check passwords** | The password report, computed on this computer: weak, shared and year-old passwords (and leaked ones, see below). *Possible duplicates* lists logins with the same username for the same site, by name or web address, as an import from several password managers leaves them; *Move to trash* removes one after a confirmation (restorable from the trash). |
 | **Import / Export** | Import a CSV export of another password manager (logins), an encrypted Hatchlock export (`.age`) or an `spm1:` token. *Export…* downloads all entries (not those in the trash) with their passwords and fields, encrypted with a passphrase (recommended) or as plain CSV; it asks for the master passphrase again. A damaged value never stops an export: it is left out and named. |
 | **Security** | Change the master passphrase; add, replace or remove the key file; create a new recovery code (each asks for the master passphrase). Shows whether the vault has a recovery code and when it was created. No password changes. |
-| **Browsers** | The browser profiles paired with this computer for the Hatchlock browser extension (for all vaults, with their last use; *Remove*), *No browser access* for the open vault, and *Browser activity*. When a browser asks to pair, the code to type into the extension shows at the top of the vault; so do the passwords and codes sent to browsers until you mark them as *Seen*, and requests that need you: *Allow once* beyond 20 secrets per unlock or 60 per browser and day, and the master passphrase for an entry with re-prompt. The extension itself is not released yet. |
+| **Browsers** | The browser profiles paired with this computer for the Hatchlock browser extension (for all vaults, with their last use; *Remove*), *No browser access* for the open vault, and *Browser activity*. When a browser asks to pair, the code to type into the extension shows at the top of the vault; so do the passwords and codes sent to browsers until you mark them as *Seen*, and requests that need you: *Allow once* beyond 20 secrets per unlock or 60 per browser and day, and the master passphrase for an entry with re-prompt. *Set up browsers* registers the browser connection for the browsers of your user account (see *Setting up browsers* below). The extension itself is not released yet. |
 | **Vault ▾** | Switch vaults or create a new one. *Manage vaults…* renames, backs up or deletes (moves to the trash) a vault. |
 | **Lock / Quit** | Lock wipes all keys from memory. Quit also stops the app. |
 
@@ -173,6 +173,30 @@ app should find the key file by itself, start it with `--keyfile <file>`.
 **One key file for several vaults** is fine; the vaults stay independent. The
 browser app always creates a *new* key file. To reuse an existing one, use
 `hatch init --vault work --keyfile <file>` or `hatch keyfile on <file> --vault work`.
+
+## Setting up browsers
+
+The Hatchlock browser extension (not released yet) fills logins from the vault that is unlocked in
+the app. It talks to the app through a small part of Hatchlock that the browser starts, so each
+browser must be told where that part is, once:
+
+1. Install Hatchlock where only you and the administrators can change it: on macOS in
+   *Applications* (Hatchlock refuses to set up browsers from anywhere else, for example from the
+   disk image or *Downloads*); on Windows with the `.msi`, or unpack the `.zip` to
+   `%LOCALAPPDATA%\Programs\Hatchlock` (not to a folder directly under `C:\`, which every account of
+   the computer may change); on Linux with the `.deb`, or unpack the `.tar.gz` to
+   `~/.local/opt/hatchlock`.
+2. Start each browser you want to use once.
+3. In the app: *Browsers* → *Set up browsers*, or `hatch browser setup` in a terminal (refused
+   until the extension is published: this version knows only placeholder extension ids). The dialog
+   lists the browsers it found (Chrome, Edge, Brave, Chromium, Firefox) and whether each is set up.
+4. Pair the browser profile: the code to type into the extension shows at the top of the vault.
+
+If Hatchlock is moved later, set up again: the registration still names the old place (*Browsers*
+shows it as set up for another copy). If others can change the installation folder, the app removes
+the registration at its next start and says why; *Remove from browsers* (or `hatch browser remove`)
+removes it yourself. When the app is not running, the browser connection can start the installed
+app on a click in the extension, as if you had opened it, at most once every 10 seconds.
 
 ## Several vaults
 

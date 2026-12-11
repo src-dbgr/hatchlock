@@ -2,6 +2,7 @@ package app.hatchlock;
 
 import app.hatchlock.cli.Arguments;
 import app.hatchlock.cli.BackgroundCopy;
+import app.hatchlock.cli.BrowserCli;
 import app.hatchlock.cli.Commands;
 import app.hatchlock.cli.ConsoleTerminal;
 import app.hatchlock.cli.NewKeyFile;
@@ -10,6 +11,7 @@ import app.hatchlock.cli.TokenTool;
 import app.hatchlock.cli.VaultCli;
 import app.hatchlock.cli.VaultHint;
 import app.hatchlock.cli.VaultsCli;
+import app.hatchlock.bridge.host.BrowserHosts;
 import app.hatchlock.crypto.KdfParameters;
 import app.hatchlock.crypto.Randomness;
 import app.hatchlock.crypto.Argon2idKdf;
@@ -110,6 +112,11 @@ public final class Main {
                 --words <n>               5 to 10 words (default 6, about 77.5 bits)
               hatch token                 generate tokens, show the password of a token (interactive)
 
+            Browser extension
+              hatch browser [status]      which browsers may connect to this installation
+              hatch browser setup         register the browser connection for your browsers
+              hatch browser remove        remove it again
+
             Only one instance can use a vault at a time. hatch --version shows the version.
             """;
 
@@ -180,6 +187,9 @@ public final class Main {
         }
         if (command.equals("passphrase")) {
             return PassphraseSuggestion.run(ConsoleTerminal.create(), Randomness.drbg(), arguments); // no vault needed
+        }
+        if (command.equals("browser")) {
+            return BrowserCli.run(arguments.positional(), BrowserHosts.forCurrentUser(), System.out, System.err);
         }
         if (NewKeyFile.isRequested(arguments)) {
             return NewKeyFile.run(ConsoleTerminal.create(), Randomness.drbg(), arguments); // no vault needed
@@ -407,6 +417,10 @@ public final class Main {
                 return OptionalInt.of(1);
             }
             server.clipboard(BackgroundCopy::copy);
+            // the browser registrations are checked at every start: one that others could now change is removed
+            BrowserHosts hosts = BrowserHosts.forCurrentUser();
+            hosts.recheck().ifPresent(System.err::println);
+            server.browserHosts(hosts);
             // the bridge socket only while this instance holds the folder's instance lock (stale sockets are
             // deleted under it); closed before the instance file, so its files go while the lock is held
             BridgeEndpoint bridge = published != null && published.failure().isEmpty()

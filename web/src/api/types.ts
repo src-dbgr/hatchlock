@@ -157,6 +157,31 @@ export interface BrowsersInfo {
   activity: BrowserActivity[];
 }
 
+/** The registration of the browser connection (native messaging host) for one browser of the user. */
+export interface BrowserHostStatus {
+  browser: string;
+  /** The browser has run as this user (its profile folder exists). */
+  found: boolean;
+  state: "NOT_FOUND" | "NOT_SET_UP" | "SET_UP" | "OTHER";
+  manifest: string;
+  /** The relay a registration names; null if none or unreadable. */
+  relay: string | null;
+}
+
+/** "Set up browsers" (docs/API.md "Browsers"): GET /api/browsers/hosts and the answers of setup and remove. */
+export interface BrowserHostsReport {
+  /** The installation the app runs from; null if it was not started from a package. */
+  installation: string | null;
+  /** Why setup is not possible; null if it is. */
+  refusal: string | null;
+  placeholderIds: boolean;
+  browsers: BrowserHostStatus[];
+  /** What the last setup or remove did, one line per browser. */
+  changes: string[];
+  /** What the check at the app's start removed, and why; null if nothing. */
+  notice: string | null;
+}
+
 export interface RecoveryCodeInfo {
   exists: boolean;
   /** Its number (1 for the first code, one more for every new one); null if it has none. */

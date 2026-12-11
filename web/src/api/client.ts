@@ -1,5 +1,6 @@
 import type {
   Attachment,
+  BrowserHostsReport,
   BrowsersInfo,
   EntryContent,
   EntryDetails,
@@ -604,6 +605,15 @@ export const api = {
   removePairing: async (id: string): Promise<void> => {
     await request("DELETE", `/api/browsers/pairings/${encodeURIComponent(id)}`);
   },
+
+  /** The registration of the browser connection per browser of the user. */
+  browserHosts: async (): Promise<BrowserHostsReport> => json<BrowserHostsReport>(await request("GET", "/api/browsers/hosts")),
+
+  setUpBrowserHosts: async (): Promise<BrowserHostsReport> =>
+    json<BrowserHostsReport>(await request("POST", "/api/browsers/hosts/setup")),
+
+  removeBrowserHosts: async (): Promise<BrowserHostsReport> =>
+    json<BrowserHostsReport>(await request("POST", "/api/browsers/hosts/remove")),
 
   removeAllPairings: async (): Promise<number> =>
     (await json<{ removed: number }>(await request("POST", "/api/browsers/pairings/remove-all"))).removed,

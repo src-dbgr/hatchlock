@@ -1125,6 +1125,37 @@ below). Every endpoint needs the session token and an unlocked vault (`423` othe
 The UI enables *Allow once* only after the request has been shown for a second while the tab has
 the focus; the server's `TOO_EARLY` holds without the UI.
 
+**Set up browsers** (the registration of the native messaging host, docs/concepts/browser-extension.md
+10.2; the same as `hatch browser status|setup|remove`, docs/cli.md):
+
+| Request | Answer |
+|---|---|
+| `GET /api/browsers/hosts` | `200` the report below |
+| `POST /api/browsers/hosts/setup` | `200` the report: registers the relay of this installation for every browser found, or refuses as a whole (`refusal`) outside an installation or when others could change it |
+| `POST /api/browsers/hosts/remove` | `200` the report: removes every registration of `app.hatchlock.bridge` |
+
+```json
+{ "installation": "/Applications/Hatchlock.app",
+  "refusal": null,
+  "placeholderIds": true,
+  "browsers": [ { "browser": "Chrome", "found": true, "state": "SET_UP",
+                  "manifest": "/Users/me/Library/Application Support/Google/Chrome/NativeMessagingHosts/app.hatchlock.bridge.json",
+                  "relay": "/Applications/Hatchlock.app/Contents/MacOS/hatchlock-bridge" } ],
+  "changes": [ "Chrome: set up (/Users/me/Library/…/app.hatchlock.bridge.json)" ],
+  "notice": null }
+```
+
+* `installation`: the top folder of the installation the app runs from; `null` if it was not started
+  from a package (then `refusal` says that setup needs one).
+* `refusal`: why setup is not possible: the path that others could change and what to do.
+* `placeholderIds`: the extension ids are still placeholders; then setup registers nothing and
+  `refusal` says that the extension is not published yet.
+* `browsers`: Chrome, Edge, Brave, Chromium, Firefox. `found`: the browser's profile folder exists.
+  `state`: `NOT_FOUND`, `NOT_SET_UP`, `SET_UP` (registered for this installation) or `OTHER` (a
+  registration of the host name for another copy or older ids; `relay` names it).
+* `changes`: one line per browser for setup and remove.
+* `notice`: what the check at the app's start removed, and why.
+
 ## Browser bridge
 
 The protocol between the browser extension and the app (docs/concepts/browser-extension.md, sections
@@ -1155,6 +1186,30 @@ the HTTP API accepts no bridge credential.
   which the relay derives from what the browser passed to it. Anything else closes the
   connection. Then the relay forwards the extension's messages unchanged and the app's answers
   back: it never sees a password or a code in clear (only `K_p`, once, in the `paired` answer).
+
+### The relay
+
+The browser starts the relay `hatchlock-bridge` with `connectNative` (native messaging: each message
+a 32-bit length in the machine's byte order and that much UTF-8 JSON). It derives `O` from its
+arguments (Chrome, Edge, Brave, Chromium: `chrome-extension://<id>/`, on Windows followed by
+`--parent-window=<n>`; Firefox: the manifest's path and the add-on id) and exits at once for any
+other form. Before the extension attaches to an instance, the relay answers three requests itself,
+in clear; everything else gets `NOT_ATTACHED`, a message it cannot read `BAD_REQUEST`:
+
+| Request | Answer |
+|---|---|
+| `{"type":"status"}` | `{"type":"status","state":"NOT_RUNNING"}`, or `{"type":"status","state":"RUNNING","instances":[{"instance":"<I>","state":"LOCKED" \| "UNLOCKED" \| "UNAVAILABLE"}]}`: every live instance (a `<id>.bridge` whose `<id>.lock` is held), each asked for its `status` on a connection of its own |
+| `{"type":"attach","instance":"<I>"}` | `{"type":"attached","instance":"<I>"}` after the connect frame was sent; `NOT_RUNNING` if that instance is not live or fails the checks below |
+| `{"type":"open"}` | starts the installed app, detached, when no instance is live: `{"type":"ok"}`; `RUNNING` if one is, `RATE_LIMITED` within 10 s of the last start that happened by any relay of the user, `NOT_INSTALLED` for a relay that does not run from an installation, `START_FAILED` if no way to start it worked |
+
+After `attached` every message of the extension is one frame to the app and every frame of the app
+one message to the extension, unread and unchanged; `{"type":"open"}` is then the app's request.
+When the app closes the connection the relay sends `{"type":"detached","instance":"<I>"}` and is
+ready for another `attach`. A message over 64 KiB gets `TOO_LARGE` from the relay and is dropped; a
+length over 1 MiB or below 0 ends the relay. Before it sends anything to a socket, the relay checks
+the bridge file (owner-only, `proto=1`, the socket named `b<I>.s` in the instances folder or in a
+folder `hatchlock`), the socket's folder (owned by the user, owner-only), the socket file (owned by
+the user) and, where the system reports it, that the listening process runs as the user.
 
 ### Messages in clear (JSON)
 

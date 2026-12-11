@@ -56,13 +56,17 @@ public class Package {
     static final String DESCRIPTION = "Local, hardened password manager";
     static final String ABOUT_URL = "https://github.com/src-dbgr/hatchlock";
     static final String MAIN_CLASS = "app.hatchlock.Main";
+    /** The relay of the browser bridge, started by the browser as its native messaging host. */
+    static final String RELAY_NAME = "hatchlock-bridge";
+    static final String RELAY_CLASS = "app.hatchlock.bridge.relay.Relay";
     static final String JAR = "hatchlock.jar";
     // fixed forever: lets a newer .msi replace an installed older version (new for the name
     // Hatchlock; the one of Seed Perm was only used by pre-1.0 release candidates)
     static final String WINDOWS_UPGRADE_UUID = "d7ad8b00-d520-474b-b82f-45caa7ea8dfe";
 
     /**
-     * The runtime modules. jdeps --print-module-deps on the shaded jar reports
+     * The runtime modules, for all three launchers (the relay {@code hatchlock-bridge} runs from the same jar and
+     * needs java.base and jdk.net, both covered). jdeps --print-module-deps on the shaded jar reports
      * java.base, java.management, java.net.http, java.sql, jdk.httpserver and jdk.net (the peer
      * check of the browser bridge socket; java.sql pulls in java.logging and java.xml). jdk.charsets adds the console code pages of Windows (e.g. IBM850) and other
      * legacy encodings for System.out. Checked against jdeps on every build.
@@ -121,9 +125,11 @@ public class Package {
 
         checkModules(jar);
         List<String> flags = hardeningFlags(jar);
+        List<String> relayFlags = relayFlags(jar);
         System.out.println("Version " + version + " (package version " + appVersion + "), " + OS + " " + arch());
         System.out.println("Modules: " + String.join(",", MODULES));
         System.out.println("JVM options: " + String.join(" ", flags));
+        System.out.println("Relay JVM options: " + String.join(" ", relayFlags));
 
         deleteRecursively(WORK);
         deleteRecursively(DIST);
@@ -135,7 +141,7 @@ public class Package {
             Files.copy(ROOT.resolve(notice), input.resolve(notice));
         }
 
-        Path image = appImage(input, appVersion, flags);
+        Path image = appImage(input, appVersion, flags, relayFlags);
         makeOwnerWritable(image);
         System.out.println("App image: " + image);
         if (options.contains("--image-only")) {
@@ -183,8 +189,11 @@ public class Package {
         return Path.of("packaging", "icons", file).toAbsolutePath();
     }
 
-    /** The application image: both launchers, the app jar and the jlinked runtime. */
-    static Path appImage(Path input, String appVersion, List<String> flags) throws Exception {
+    /**
+     * The application image: the three launchers (the app, {@code hatch} and the relay {@code hatchlock-bridge}),
+     * the app jar and the jlinked runtime.
+     */
+    static Path appImage(Path input, String appVersion, List<String> flags, List<String> relayFlags) throws Exception {
         Path cliProperties = WORK.resolve(CLI_NAME + ".properties");
         // the command line launcher: same jar, class and JVM options as the main launcher
         Files.writeString(cliProperties, switch (OS) {
@@ -192,6 +201,17 @@ public class Package {
             case LINUX -> "linux-shortcut=false\n";
             case MAC -> "";
         });
+        Path relayProperties = WORK.resolve(RELAY_NAME + ".properties");
+        // the relay: its own main class and JVM options (a short start, no hardened restart: it never sees a
+        // secret in clear but the pairing key once); a console program on Windows, since the browser talks to it
+        // through standard input and output; no shortcut or menu entry anywhere
+        Files.writeString(relayProperties, "main-class=" + RELAY_CLASS + "\n"
+                + "java-options=" + String.join(" ", relayFlags) + "\n"
+                + switch (OS) {
+                    case WINDOWS -> "win-console=true\nwin-shortcut=false\nwin-menu=false\n";
+                    case LINUX -> "linux-shortcut=false\n";
+                    case MAC -> "";
+                });
 
         List<String> command = new ArrayList<>(List.of(
                 "--type", "app-image",
@@ -206,7 +226,8 @@ public class Package {
                 "--main-class", MAIN_CLASS,
                 "--add-modules", String.join(",", MODULES),
                 "--jlink-options", "--strip-debug --no-man-pages --no-header-files --strip-native-commands",
-                "--add-launcher", CLI_NAME + "=" + cliProperties));
+                "--add-launcher", CLI_NAME + "=" + cliProperties,
+                "--add-launcher", RELAY_NAME + "=" + relayProperties));
         for (String flag : flags) {
             command.add("--java-options");
             command.add(flag);
@@ -278,6 +299,21 @@ public class Package {
             Field field = loader.loadClass("app.hatchlock.HardenedJvm").getDeclaredField("FLAGS");
             field.setAccessible(true);
             return List.copyOf((List<String>) field.get(null));
+        }
+    }
+
+    /** {@code Relay.JVM_FLAGS} from the built jar: the relay launcher's JVM options. */
+    @SuppressWarnings("unchecked")
+    static List<String> relayFlags(Path jar) throws Exception {
+        try (URLClassLoader loader = new URLClassLoader(new URL[] {jar.toUri().toURL()}, null)) {
+            Field field = loader.loadClass(RELAY_CLASS).getDeclaredField("JVM_FLAGS");
+            List<String> relay = List.copyOf((List<String>) field.get(null));
+            for (String flag : relay) {
+                if (flag.contains(" ") || flag.contains("\"")) {
+                    fail("A relay JVM option with a space or quote cannot go into the launcher properties: " + flag);
+                }
+            }
+            return relay;
         }
     }
 

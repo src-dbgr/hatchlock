@@ -390,6 +390,9 @@ export class MockServer {
     vault.requireUnlocked();
     if (route === "GET /api/browsers") return json(200, bridge.list(vault.browserAccess));
     if (route === "POST /api/browsers/pairings/remove-all") return json(200, { removed: bridge.removeAll() });
+    if (route === "GET /api/browsers/hosts") return json(200, bridge.hostsReport());
+    if (route === "POST /api/browsers/hosts/setup") return json(200, bridge.setUpHosts());
+    if (route === "POST /api/browsers/hosts/remove") return json(200, bridge.removeHosts());
     if (route === "POST /api/browsers/pairing/cancel") {
       bridge.pending = null;
       return empty();

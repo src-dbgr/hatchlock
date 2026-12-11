@@ -4,6 +4,7 @@ import app.hatchlock.Version;
 import app.hatchlock.age.AgeException;
 import app.hatchlock.age.AgeFile;
 import app.hatchlock.bridge.BridgeService;
+import app.hatchlock.bridge.host.BrowserHosts;
 import app.hatchlock.crypto.KdfParameters;
 import app.hatchlock.crypto.KeyFile;
 import app.hatchlock.crypto.MasterPassphrase;
@@ -139,6 +140,8 @@ final class ApiHandler implements HttpHandler {
     private final SwitchableVault vaults;
     /** the browser bridge: its pairings, notices and confirmations shown in the UI */
     private final BridgeService bridge;
+    /** the registration of the browser connection (Browsers dialog); created on first use if not given */
+    private volatile BrowserHosts hosts;
     /** scrypt work factor of encrypted exports; lower only in tests */
     private volatile int exportLogN = AgeFile.DEFAULT_LOG_N;
 
@@ -151,6 +154,19 @@ final class ApiHandler implements HttpHandler {
         this.random = random;
         this.preloadedKeyFile = preloadedKeyFile;
         this.vaults = vault instanceof SwitchableVault switchable ? switchable : null;
+    }
+
+    void browserHosts(BrowserHosts hosts) {
+        this.hosts = hosts;
+    }
+
+    private BrowserHosts hosts() {
+        BrowserHosts current = hosts;
+        if (current == null) {
+            current = BrowserHosts.forCurrentUser();
+            hosts = current;
+        }
+        return current;
     }
 
     // ---- request and response bodies (see docs/API.md) ----
@@ -647,6 +663,18 @@ final class ApiHandler implements HttpHandler {
                 BridgeService.UiState state = bridge.uiState();
                 Http.sendJson(exchange, 200, new BrowsersDto(state.available(), state.unavailable(), bridge.pairings(),
                         vault.browserAccess(), bridge.activity()));
+            }
+            case "GET /api/browsers/hosts" -> {
+                requireUnlocked();
+                Http.sendJson(exchange, 200, hosts().status());
+            }
+            case "POST /api/browsers/hosts/setup" -> {
+                requireUnlocked();
+                Http.sendJson(exchange, 200, hosts().setup());
+            }
+            case "POST /api/browsers/hosts/remove" -> {
+                requireUnlocked();
+                Http.sendJson(exchange, 200, hosts().remove());
             }
             case "POST /api/browsers/pairings/remove-all" -> {
                 requireUnlocked();

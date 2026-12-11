@@ -169,6 +169,57 @@ class BrowsersApiTest {
         assertEquals(423, send("POST", "/api/browsers/notices/seen", "{\"ids\":null}").statusCode());
     }
 
+    @Test
+    void theBrowserConnectionIsSetUpAndRemovedThroughTheApi() throws Exception {
+        Path home = Files.createDirectories(dir.resolve("home"));
+        Files.createDirectories(home.resolve(".config").resolve("google-chrome"));
+        app.hatchlock.bridge.host.Installation installation = app.hatchlock.bridge.host.Installation.ofLauncher(
+                app.hatchlock.bridge.host.Installation.Os.LINUX,
+                home.resolve("hatchlock").resolve("bin").resolve("hatchlock-bridge")).orElseThrow();
+        server.browserHosts(new app.hatchlock.bridge.host.BrowserHosts(app.hatchlock.bridge.host.Installation.Os.LINUX,
+                home, java.util.Map.of(), java.util.Optional.of(installation), i -> java.util.Optional.empty(),
+                m -> java.util.Optional.empty(), null, new app.hatchlock.bridge.host.BrowserHosts.ManifestFiles() {
+            @Override
+            public void write(Path manifest, byte[] content) throws java.io.IOException {
+                Files.createDirectories(manifest.getParent());
+                Files.write(manifest, content);
+            }
+
+            @Override
+            public void delete(Path manifest) throws java.io.IOException {
+                Files.deleteIfExists(manifest);
+            }
+        }, false));
+        JsonNode status = JSON.readTree(send("GET", "/api/browsers/hosts", null).body());
+        assertEquals(installation.top().toString(), status.path("installation").asText());
+        assertTrue(status.path("refusal").isNull());
+        assertFalse(status.path("placeholderIds").asBoolean());
+        assertEquals("NOT_SET_UP", status.path("browsers").get(0).path("state").asText());
+        assertEquals("Chrome", status.path("browsers").get(0).path("browser").asText());
+
+        JsonNode setUp = JSON.readTree(send("POST", "/api/browsers/hosts/setup", null).body());
+        assertEquals("SET_UP", setUp.path("browsers").get(0).path("state").asText());
+        assertTrue(setUp.path("changes").get(0).asText().startsWith("Chrome: set up"));
+        assertTrue(Files.exists(home.resolve(".config/google-chrome/NativeMessagingHosts/app.hatchlock.bridge.json")));
+
+        JsonNode removed = JSON.readTree(send("POST", "/api/browsers/hosts/remove", null).body());
+        assertEquals("Chrome: removed", removed.path("changes").get(0).asText());
+        vaults.lockVault();
+        assertEquals(423, send("POST", "/api/browsers/hosts/setup", null).statusCode());
+        assertEquals(423, send("GET", "/api/browsers/hosts", null).statusCode());
+    }
+
+    @Test
+    void outsideAnInstallationTheApiSaysWhySetupIsNotPossible() throws Exception {
+        // the test JVM was not started by a jpackage launcher: no installation, nothing written
+        JsonNode setUp = JSON.readTree(send("POST", "/api/browsers/hosts/setup", null).body());
+        assertTrue(setUp.path("installation").isNull());
+        // this version ships placeholder extension ids: setup refuses before it looks at the installation
+        assertTrue(setUp.path("refusal").asText().contains("not published yet"), setUp.toString());
+        assertTrue(setUp.path("placeholderIds").asBoolean());
+        assertEquals(0, setUp.path("changes").size());
+    }
+
     /** A paired extension with a session, and a login with the re-prompt flag on bank.example. */
     private app.hatchlock.bridge.TestExtension sessionWithReprompt() {
         vaults.createStoredLogin(new app.hatchlock.vault.EntryContent("login", "Bank", "jane",

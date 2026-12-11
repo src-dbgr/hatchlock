@@ -23,7 +23,9 @@ import java.util.stream.Stream;
  *       operation and exits, so it never needs to collect garbage (peak ~1.1 GiB).</li>
  *   <li><b>No attach mechanism:</b> other processes of the same user cannot attach with
  *       jcmd/jmap and take a heap dump.</li>
- *   <li><b>No core dump</b> on a JVM crash, and no shared performance-data file.</li>
+ *   <li><b>No core dump</b> on a JVM crash, no fatal-error report ({@code hs_err_pid*.log} with registers and
+ *       stack contents, written to the working folder or the temporary folder, and its banner on standard
+ *       output), and no shared performance-data file.</li>
  *   <li><b>Native access</b> is enabled explicitly for the class path (the shaded jar),
  *       because the SQLite driver loads its native library and, on Windows, the instance file
  *       check calls the Windows API ({@code web.WindowsSecurity}); Java 24+ would warn otherwise.</li>
@@ -39,6 +41,7 @@ final class HardenedJvm {
             "-Xmx3g",
             "-XX:+DisableAttachMechanism",
             "-XX:-CreateCoredumpOnCrash",
+            "-XX:+SuppressFatalErrorMessage",
             "-XX:-UsePerfData",
             // the SQLite driver loads a native library, WindowsSecurity calls the Windows API
             // (class path is one unnamed module)

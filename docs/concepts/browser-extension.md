@@ -1,9 +1,11 @@
 # Concept: browser extension
 
 *Status: accepted, December 2026; the questions of section 14 are decided. The app's side of phase 0
-is built (DESIGN 9.17 and 9.18: matcher, bridge socket, pairing, sessions, the bridge API and the
-Browsers area of the web UI); the relay `hatchlock-bridge`, the host registration with
-`hatch browser setup`, the detached start and the extension itself are not. It decides the
+is built (DESIGN 9.17, 9.18 and 9.19: matcher, bridge socket, pairing, sessions, the bridge API, the
+Browsers area of the web UI, the relay `hatchlock-bridge`, the host registration with
+`hatch browser setup` and *Set up browsers*, the installation check and the detached start); the
+extension itself is not, and the extension ids in the host manifests are placeholders until the
+store listings exist. It decides the
 architecture and is meant to be attacked: every channel, key and rule is
 stated so that a review can check it. Section numbers of the form "DESIGN 10" refer to
 [DESIGN.md](../../DESIGN.md), which describes what the code does; "API" refers to
@@ -181,9 +183,9 @@ with `CREATE_BREAKAWAY_FROM_JOB` [20]), so the relay starts the app **detached**
   built with the quoting rules of `CommandLineToArgvW` (the path quoted, no arguments), with
   `CREATE_BREAKAWAY_FROM_JOB | DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP`. If the browser's Job
   object does not allow breakaway (`JOB_OBJECT_LIMIT_BREAKAWAY_OK` missing, the call fails with
-  access denied), the relay asks the shell to start it instead (`ShellExecuteExW` on the launcher's
-  path), which runs it from Explorer, outside the Job; if that fails too, the popup says "Start
-  Hatchlock from the Start menu".
+  access denied), the start fails and the popup says "Start Hatchlock from the Start menu".
+  (`ShellExecuteExW` is no way out: it creates the process inside the relay, so the app would stay in
+  the Job and get the relay's environment unfiltered.)
 * **Everywhere:** standard input, output and error on the null device; the working directory is the
   home folder; the environment is cleaned to the user's standard variables (`HOME`/`USERPROFILE`,
   `PATH`, `LANG` and `LC_*`, `TMPDIR`/`TEMP`) plus, on Linux, what a desktop app needs to open the
@@ -933,7 +935,7 @@ A second review of the revised concept found no open critical or high finding, a
 | N3. Budgets are per instance and reset at every unlock; notices can be missed; *Allow once* can be clickjacked by timing | low | a cap of 60 secrets per pairing and calendar day across unlocks and instances; notices stay until acknowledged; *Allow once* enabled after 1 second of focus (5.2) |
 | N4. Temporary-file cleaners can delete the socket; another user can create `/tmp/hatchlock-<uid>` first | low | Linux uses `$XDG_RUNTIME_DIR`, never the shared `/tmp`; the app re-binds a deleted socket; the relay checks the socket's folder, owner and peer user before sending anything, `pair.begin` included (3.2) |
 | N5. ICU's UTS 46 reports errors that the URL Standard ignores (hyphens, lengths), so hosts like `r3---sn-abc.googlevideo.com` never match | low | exactly the errors for `CheckHyphens = false` and `VerifyDnsLength = false` are masked; such hosts added to the vectors (6.2) |
-| N6. `CREATE_BREAKAWAY_FROM_JOB` fails without `JOB_OBJECT_LIMIT_BREAKAWAY_OK`; command-line quoting; `open` by name; the cleaned environment lacks the desktop variables | low | fallback through `ShellExecuteExW`, then a message; `lpApplicationName` and `CommandLineToArgvW` quoting; `open` with the absolute bundle path; `DISPLAY`, `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS` kept, `LD_*`, `DYLD_*`, `JAVA_TOOL_OPTIONS` dropped (3.3) |
+| N6. `CREATE_BREAKAWAY_FROM_JOB` fails without `JOB_OBJECT_LIMIT_BREAKAWAY_OK`; command-line quoting; `open` by name; the cleaned environment lacks the desktop variables | low | no breakaway: a message to start Hatchlock from the Start menu (not `ShellExecuteExW`, which starts the app inside the Job); `lpApplicationName` and `CommandLineToArgvW` quoting; `open` with the absolute bundle path; `DISPLAY`, `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS` kept, `LD_*`, `DYLD_*`, `JAVA_TOOL_OPTIONS` dropped (3.3) |
 | N7. `candidates` still sent a full URL, against R11 and 6.2 | low | `candidates`, `secret` and `copyTotp` carry only scheme, host and port; refs and grants are per origin (5.1, 5.4, 6.1) |
 
 ## 14. Decisions on the open questions
@@ -955,7 +957,12 @@ The maintainer accepted the proposals of this concept:
 8. **Budgets:** 20 secrets and 200 lookups per unlock, 60 secrets per pairing and day (5.2).
 9. **Safari:** later, together with the native macOS app.
 10. **macOS unsigned relay:** tested before the MVP; if Gatekeeper blocks it, the MVP on macOS waits
-    for signing or a workaround.
+    for signing or a workaround. *Result (DESIGN 9.19):* a quarantined, ad-hoc signed relay started
+    by a parent process is killed until the bundle is approved, and runs once the bundle carries the
+    user's approval, even with the relay's own file still quarantined. Since setup needs the app from
+    the same bundle to run first, the registered relay runs. The approval was simulated by the
+    quarantine flag rather than through *Open Anyway*, and the parent was a plain process, not a
+    browser; a check with a real download and a real browser before the MVP remains.
 11. **Flatpak/Snap browsers:** documented as unsupported for the MVP; the WebExtensions portal later.
 12. **Cards and identities:** phase 2, with a re-prompt by default for cards.
 13. **ICU4J** for UTS 46 (6.2).

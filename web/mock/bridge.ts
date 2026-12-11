@@ -60,6 +60,16 @@ export class MockBridge {
   activity: MockNotice[] = [];
   confirmations: MockConfirmation[] = [];
   private readonly shownAt = new Map<string, number>();
+  /** The registration of the browser connection: the installation (null: not a package) and the browsers found. */
+  installation: string | null = "/Applications/Hatchlock.app";
+  hostRefusal: string | null = null;
+  readonly hosts = new Map<string, { found: boolean; setUp: boolean }>([
+    ["Chrome", { found: true, setUp: false }],
+    ["Edge", { found: false, setUp: false }],
+    ["Brave", { found: false, setUp: false }],
+    ["Chromium", { found: false, setUp: false }],
+    ["Firefox", { found: true, setUp: false }],
+  ]);
 
   constructor(private readonly now: () => number) {}
 
@@ -120,6 +130,46 @@ export class MockBridge {
       browserAccess,
       activity: this.activity.map(({ id: _, ...a }) => a),
     };
+  }
+
+  /** GET /api/browsers/hosts and the answers of setup and remove. */
+  hostsReport(changes: string[] = []) {
+    const refusal = this.installation === null ? "Browsers can be set up only from an installed Hatchlock." : this.hostRefusal;
+    return {
+      installation: this.installation,
+      refusal,
+      placeholderIds: false,
+      browsers: [...this.hosts].map(([browser, h]) => ({
+        browser,
+        found: h.found,
+        state: h.setUp ? "SET_UP" : h.found ? "NOT_SET_UP" : "NOT_FOUND",
+        manifest: `/home/me/.config/${browser.toLowerCase()}/NativeMessagingHosts/app.hatchlock.bridge.json`,
+        relay: h.setUp ? `${this.installation}/Contents/MacOS/hatchlock-bridge` : null,
+      })),
+      changes,
+      notice: null,
+    };
+  }
+
+  setUpHosts() {
+    if (this.installation === null || this.hostRefusal !== null) return this.hostsReport();
+    const changes: string[] = [];
+    for (const [browser, h] of this.hosts) {
+      if (!h.found) continue;
+      h.setUp = true;
+      changes.push(`${browser}: set up`);
+    }
+    return this.hostsReport(changes);
+  }
+
+  removeHosts() {
+    const changes: string[] = [];
+    for (const [browser, h] of this.hosts) {
+      if (!h.setUp) continue;
+      h.setUp = false;
+      changes.push(`${browser}: removed`);
+    }
+    return this.hostsReport(changes.length === 0 ? ["Nothing was registered."] : changes);
   }
 
   remove(id: string): void {
