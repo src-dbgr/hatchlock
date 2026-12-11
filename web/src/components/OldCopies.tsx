@@ -11,7 +11,8 @@ import { AlertIcon, TrashIcon } from "./Icons";
  * write the vault, so it stays available on a read-only vault. `afterChange`: shown right after
  * a change of the master passphrase or key file, with the warning about a leaked master.
  */
-export function OldCopies({ initial, afterChange = false }: { initial?: readonly string[]; afterChange?: boolean }) {
+export function OldCopies({ initial, afterChange = false, headingLevel = 3 }: { initial?: readonly string[]; afterChange?: boolean; /** 2 on a page of its own (below its h1), 3 in a dialog. */ headingLevel?: 2 | 3 }) {
+  const Heading = headingLevel === 2 ? "h2" : "h3";
   const { notify, handleError } = useApp();
   const { t } = useI18n();
   const [files, setFiles] = useState<readonly string[] | null>(initial ?? null);
@@ -69,7 +70,7 @@ export function OldCopies({ initial, afterChange = false }: { initial?: readonly
 
   return (
     <section className="security-section old-copies" aria-labelledby={titleId}>
-      <h3 id={titleId}>{t("vault.oldCopies.title")}</h3>
+      <Heading id={titleId}>{t("vault.oldCopies.title")}</Heading>
       <p className="small muted">{t("vault.oldCopies.text")}</p>
       {afterChange ? (
         <p className="warning small">

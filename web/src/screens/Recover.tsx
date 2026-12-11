@@ -301,7 +301,7 @@ export function Recover({ interrupted, onCancel, onDone }: { interrupted: boolea
         ) : step === "done" ? (
           <>
             <p>{t("auth.recover.done")}</p>
-            {copies.length > 0 ? <OldCopies initial={copies} afterChange /> : null}
+            {copies.length > 0 ? <OldCopies initial={copies} afterChange headingLevel={2} /> : null}
             <div className="dialog-actions">
               <button type="button" className="button button-primary" onClick={onDone} autoFocus>
                 {t("auth.recover.openVault")}

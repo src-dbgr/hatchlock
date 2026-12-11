@@ -215,8 +215,18 @@ fieldset.websites legend {
 }
 
 .check-label input {
-  margin-top: 3px;
+  width: 16px;
+  height: 16px;
+  margin: 3px 0 0;
   flex: none;
+  accent-color: var(--accent);
+}
+
+/* stacked boxes stay 24 px apart (WCAG 2.5.8) */
+.check-label + .check-label,
+.field + .check-label,
+.check-label + .field {
+  margin-top: 8px;
 }
 
 /* Tags, favourites and the filters of the list */

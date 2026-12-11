@@ -37,7 +37,6 @@ export const vault = {
   "vault.filter.nav": "Filter entries",
   "vault.filter.chipName": "{name}, {count}",
   "vault.filter.all": "All",
-  "vault.filter.allName": "All entries",
   "vault.filter.favorites": "Favourites",
   "vault.filter.expiring": "Expiring",
   "vault.filter.expiringName": "Expired or expiring within 30 days",
@@ -50,6 +49,7 @@ export const vault = {
   "vault.empty.importFile": "Import from a file",
   "vault.empty.importToken": "Import token",
 
+  "vault.footer.slashShortcut": "Key / jumps to the search",
   "vault.footer.locks": "Locks after {duration} without activity · Copied passwords are cleared from the clipboard after 20 s",
 
   // toasts

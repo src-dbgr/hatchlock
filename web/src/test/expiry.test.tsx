@@ -23,7 +23,7 @@ describe("expiry dates", () => {
     expect(within(row("Gym locker")).getByText("Expired")).toBeTruthy();
     expect(within(row("Bank")).queryByText(/Expire/)).toBeNull();
 
-    await user.click(screen.getByRole("button", { name: "Expired or expiring within 30 days, 2" }));
+    await user.click(screen.getByRole("button", { name: "Expiring, 2" }));
     expect(titles()).toEqual(["Gym locker", "Visa"]);
 
     await user.click(screen.getByRole("button", { name: "Show details for Gym locker" }));
@@ -59,6 +59,6 @@ describe("expiry dates", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(sent("Gym locker")).toEqual([null]);
     expect(within(row("Gym locker")).queryByText("Expired")).toBeNull();
-    expect(screen.getByRole("button", { name: "Expired or expiring within 30 days, 1" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Expiring, 1" })).toBeTruthy();
   });
 });

@@ -95,8 +95,11 @@ export function Vault() {
   const scrollTimer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(scrollTimer.current), []);
 
-  // "/" focuses the search field (unless typing somewhere already).
+  // "/" focuses the search field (unless typing somewhere already). A single-key shortcut can be
+  // set off in the footer (WCAG 2.1.4: speech input may "type" it by accident).
+  const [slashShortcut, setSlashShortcut] = useState(slashShortcutOn);
   useEffect(() => {
+    if (!slashShortcut) return;
     const onKey = (e: KeyboardEvent) => {
       const target = e.target instanceof Element ? e.target : null;
       const typing = target?.closest("input, textarea, select, [contenteditable], dialog") != null;
@@ -107,7 +110,7 @@ export function Vault() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [slashShortcut]);
 
   // A tag filter is what a folder is elsewhere (concept, non-goals). It is kept while the vault is
   // open, in memory only: tag names never go into the browser's storage.
@@ -334,9 +337,11 @@ export function Vault() {
                     autoComplete="off"
                     spellCheck={false}
                   />
-                  <kbd className="search-kbd" aria-hidden="true">
-                    /
-                  </kbd>
+                  {slashShortcut ? (
+                    <kbd className="search-kbd" aria-hidden="true">
+                      /
+                    </kbd>
+                  ) : null}
                 </div>
               ) : null}
               {total > 0 ? (
@@ -415,8 +420,19 @@ export function Vault() {
           <p className="vault-footer-version">
             <AppVersion version={info.version} />
           </p>
-          <div>
+          <div className="footer-settings">
             <LanguageSelect />
+            <label className="shortcut-toggle">
+              <input
+                type="checkbox"
+                checked={slashShortcut}
+                onChange={(e) => {
+                  setSlashShortcut(e.target.checked);
+                  saveSlashShortcut(e.target.checked);
+                }}
+              />{" "}
+              {t("vault.footer.slashShortcut")}
+            </label>
           </div>
         </footer>
 
@@ -485,6 +501,26 @@ export function Vault() {
   );
 }
 
+/** Whether "/" focuses the search; a choice of this browser (localStorage), on unless set off. */
+const SLASH_SHORTCUT_KEY = "hatchlock.slashShortcut";
+
+function slashShortcutOn(): boolean {
+  try {
+    return window.localStorage.getItem(SLASH_SHORTCUT_KEY) !== "off";
+  } catch {
+    return true;
+  }
+}
+
+function saveSlashShortcut(on: boolean): void {
+  try {
+    if (on) window.localStorage.removeItem(SLASH_SHORTCUT_KEY);
+    else window.localStorage.setItem(SLASH_SHORTCUT_KEY, "off");
+  } catch {
+    // storage unavailable: the choice lasts until the page is left
+  }
+}
+
 /** What the list shows besides the search: everything, the favourites, or the entries with a tag. */
 type Filter = { kind: "all" } | { kind: "favorites" } | { kind: "expiring" } | { kind: "tag"; tag: string };
 
@@ -551,14 +587,15 @@ function FilterBar({
 }) {
   const { t } = useI18n();
   if (favorites === 0 && expiring === 0 && tags.length === 0) return null;
-  const chip = (key: string, pressed: boolean, next: Filter, label: ReactNode, count: number, name: string) => (
-    <button key={key} type="button" className="filter-chip" aria-pressed={pressed} onClick={() => onChange(next)} aria-label={t("vault.filter.chipName", { name, count })}>
+  // The name starts with the visible label (WCAG 2.5.3, speech input); `title` may explain more.
+  const chip = (key: string, pressed: boolean, next: Filter, label: ReactNode, count: number, name: string, title?: string) => (
+    <button key={key} type="button" className="filter-chip" aria-pressed={pressed} onClick={() => onChange(next)} aria-label={t("vault.filter.chipName", { name, count })} title={title}>
       {label} <span className="filter-count">{count}</span>
     </button>
   );
   return (
     <nav className="filters" aria-label={t("vault.filter.nav")}>
-      {chip("all", filter.kind === "all", { kind: "all" }, t("vault.filter.all"), total, t("vault.filter.allName"))}
+      {chip("all", filter.kind === "all", { kind: "all" }, t("vault.filter.all"), total, t("vault.filter.all"))}
       {favorites > 0
         ? chip(
             "favorites",
@@ -580,6 +617,7 @@ function FilterBar({
               <ClockIcon className="icon-inline" /> {t("vault.filter.expiring")}
             </>,
             expiring,
+            t("vault.filter.expiring"),
             t("vault.filter.expiringName"),
           )
         : null}

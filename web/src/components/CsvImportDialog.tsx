@@ -52,6 +52,7 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
   const alive = useRef(true);
   const fileId = useId();
   const hintId = useId();
+  const fileErrorId = useId();
   const dupName = useId();
   const notImportedId = useId();
   const importRef = useRef<HTMLButtonElement>(null);
@@ -236,7 +237,7 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
               type="file"
               accept=".json,.csv,.age,application/json,text/csv"
               disabled={busy}
-              aria-describedby={hintId}
+              aria-describedby={state.step === "choose" && state.error !== null ? `${hintId} ${fileErrorId}` : hintId}
               aria-invalid={(state.step === "choose" && state.error !== null) || undefined}
               onChange={(e) => void onFile(e)}
               data-autofocus
@@ -246,7 +247,7 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
             </p>
           </div>
           {state.step === "choose" && state.error ? (
-            <p className="form-error" role="alert">
+            <p id={fileErrorId} className="form-error" role="alert">
               {state.error}
             </p>
           ) : null}

@@ -169,13 +169,15 @@ export function HealthDialog({
     <>
       <Dialog title={t("io.health.title")} onClose={onClose} description={t("io.health.description")}>
         {ro.reason}
-        {health === null ? (
-          <p className="muted" role="status">
-            <span className="spinner" aria-hidden="true" /> {t("io.health.checking")}
-          </p>
-        ) : (
-          <div className="health">
-            <p role="status">
+        {/* One status region from the start: a region that appears together with its text is
+            not announced by every screen reader (WCAG 4.1.3). */}
+        <div role="status">
+          {health === null ? (
+            <p className="muted">
+              <span className="spinner" aria-hidden="true" /> {t("io.health.checking")}
+            </p>
+          ) : (
+            <p>
               {t(health.breachChecked ? "io.health.checkedWithFile" : "io.health.checked", { count: health.checked })}
               {leaked.length === 0 && weak.length === 0 && reused.length === 0
                 ? health.breachChecked
@@ -183,6 +185,10 @@ export function HealthDialog({
                   : t("io.health.noneFound")
                 : null}
             </p>
+          )}
+        </div>
+        {health === null ? null : (
+          <div className="health">
             {leaked.length > 0 ? (
               <section aria-labelledby="health-leaked">
                 <h3 id="health-leaked">{t("io.health.leaked", { count: leaked.length })}</h3>

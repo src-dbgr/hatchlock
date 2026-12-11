@@ -114,9 +114,10 @@ export function Attachments({ entryId, title, writable, blockedReason }: { entry
 
   return (
     <section className="attachments" aria-label={t("fields.attachments.of", { title })}>
-      <h3 className="attachments-title">
+      {/* below the h1 of the list: the entry cards have no heading of their own */}
+      <h2 className="attachments-title">
         <PaperclipIcon className="icon-inline" /> {t("fields.attachments.title")}
-      </h3>
+      </h2>
       {list === null ? (
         <p className="muted small">{t("fields.attachments.loading")}</p>
       ) : list.length === 0 ? (

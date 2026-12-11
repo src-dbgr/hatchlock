@@ -173,6 +173,13 @@
 }
 
 /* Vault layout */
+/* The sticky top bar and the toasts must not cover what gets the focus (WCAG 2.4.11): scrolling
+   into view keeps clear of them. */
+html:has(.topbar) {
+  scroll-padding-top: 76px;
+  scroll-padding-bottom: 72px;
+}
+
 .vault-page {
   min-height: 100vh;
   display: flex;
@@ -201,13 +208,16 @@
 
 .topbar-inner {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  height: 60px;
+  column-gap: 8px;
+  min-height: 60px;
 }
 
 .topbar-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
 }
 
@@ -629,6 +639,8 @@
   color: var(--text);
   box-shadow: var(--shadow-lg);
   overflow: auto;
+  /* the sticky dialog head must not cover the focused field (WCAG 2.4.11) */
+  scroll-padding-top: 72px;
 }
 
 .dialog[open] {
@@ -982,8 +994,12 @@
     white-space: nowrap;
   }
 
+  .topbar-actions {
+    gap: 0;
+  }
+
   .topbar-actions .button {
-    padding: 0 10px;
+    padding: 0 9px;
   }
 
   .vault-head-actions {
@@ -1084,6 +1100,7 @@
 
 .learn-more summary {
   width: fit-content;
+  min-height: 24px;
   color: var(--accent);
   font-weight: 550;
   cursor: pointer;
@@ -1659,7 +1676,7 @@
   border-top: 1px solid var(--border);
 }
 
-.security-section h3 {
+.security-section :is(h2, h3) {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -2075,17 +2092,47 @@
   }
 }
 
-/* Language of the UI, in the footer of every screen */
-.language-select {
+/* Language and the "/" shortcut, in the footer of the vault */
+.footer-settings {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  column-gap: 18px;
+}
+
+.shortcut-toggle {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  min-height: 30px;
+  margin-top: 8px;
+  cursor: pointer;
+}
+
+.shortcut-toggle input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+/* Language of the UI, in the footer of every screen */
+.language-select {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
   margin-top: 8px;
 }
 
 .language-select select.input {
   width: auto;
+  max-width: 100%;
   min-height: 30px;
-  padding: 3px 8px;
+  padding: 3px 30px 3px 8px;
+  background-position: right 10px center;
   font-size: inherit;
 }

@@ -100,17 +100,37 @@ export function BrowserRequests() {
   const { info, refreshInfo } = useApp();
   const bridge = info.bridge;
   useBridgePolling(bridge, refreshInfo);
-  if (!bridge) return null;
-  const { pairing, confirmations, notices } = bridge;
-  if (pairing === null && confirmations.length === 0 && notices.length === 0) return null;
+  const pairing = bridge?.pairing ?? null;
+  const confirmations = bridge?.confirmations ?? [];
+  const notices = bridge?.notices ?? [];
+  // The announcer stays in the same place whatever else shows, so that it is never mounted anew.
   return (
-    <div className="browser-requests">
-      {pairing !== null ? <PairingRequest pairing={pairing} browserAccess={bridge.browserAccess} /> : null}
-      {confirmations.map((c) => (
-        <ConfirmationRequest key={c.id} confirmation={c} />
-      ))}
-      {notices.length > 0 ? <Notices notices={notices} /> : null}
-    </div>
+    <>
+      <RequestAnnouncer pairing={pairing !== null} requests={confirmations.length} />
+      {bridge && (pairing !== null || confirmations.length > 0 || notices.length > 0) ? (
+        <div className="browser-requests">
+          {pairing !== null ? <PairingRequest pairing={pairing} browserAccess={bridge.browserAccess} /> : null}
+          {confirmations.map((c) => (
+            <ConfirmationRequest key={c.id} confirmation={c} />
+          ))}
+          {notices.length > 0 ? <Notices notices={notices} /> : null}
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+/**
+ * Requests appear while the user is elsewhere on the page: a status region that is there from the start says so
+ * (WCAG 4.1.3), as a region that appears together with its text is not announced by every screen reader.
+ */
+function RequestAnnouncer({ pairing, requests }: { pairing: boolean; requests: number }) {
+  const { t } = useI18n();
+  const lines = [pairing ? t("security.pairing.heading") : null, requests > 0 ? t("security.request.label") : null].filter((l) => l !== null);
+  return (
+    <p className="sr-only browser-announcer" role="status">
+      {lines.join(". ")}
+    </p>
   );
 }
 

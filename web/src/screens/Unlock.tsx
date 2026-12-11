@@ -31,6 +31,7 @@ export function Unlock({
   const fileInput = useRef<HTMLInputElement>(null);
   const fileId = useId();
   const fileHintId = useId();
+  const errorId = useId();
   const [error, setError] = useState<string | null>(null);
   const [errorField, setErrorField] = useState<"passphrase" | "keyFile" | null>(null);
   const [busy, setBusy] = useState(false);
@@ -124,6 +125,7 @@ export function Unlock({
             disabled={busy}
             autoFocus
             invalid={errorField === "passphrase"}
+            describedBy={errorField === "passphrase" && error ? errorId : undefined}
           />
           {needsPicker ? (
             <div className="field">
@@ -135,7 +137,7 @@ export function Unlock({
                 type="file"
                 accept=".key,text/plain"
                 disabled={busy}
-                aria-describedby={fileHintId}
+                aria-describedby={errorField === "keyFile" && error ? `${fileHintId} ${errorId}` : fileHintId}
                 aria-invalid={errorField === "keyFile" || undefined}
                 onChange={() => {
                   if (errorField === "keyFile") {
@@ -154,7 +156,7 @@ export function Unlock({
             </p>
           ) : null}
           {error ? (
-            <p className="form-error" role="alert">
+            <p id={errorId} className="form-error" role="alert">
               {error}
             </p>
           ) : null}
