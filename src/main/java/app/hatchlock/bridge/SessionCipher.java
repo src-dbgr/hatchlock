@@ -52,17 +52,27 @@ final class SessionCipher implements AutoCloseable {
         if (closed) {
             throw new IllegalStateException("The session has ended");
         }
+        nonce(direction, sequence, nonce);
+        gcm.init(encrypt, new ParametersWithIV(keyed ? null : key, nonce));
+        keyed = true;
+    }
+
+    /**
+     * Writes the nonce of message {@code sequence} in {@code direction} into {@code out}: the direction byte, then the
+     * sequence number as 11 bytes big-endian.
+     *
+     * @throws IllegalArgumentException if the sequence number is below 1 or above {@link #MAX_SEQUENCE}
+     */
+    static void nonce(byte direction, long sequence, byte[] out) {
         if (sequence < 1 || sequence > MAX_SEQUENCE) {
             throw new IllegalArgumentException("Invalid sequence number");
         }
-        nonce[0] = direction;
+        out[0] = direction;
         long s = sequence;
         for (int i = NONCE_BYTES - 1; i >= 1; i--) {
-            nonce[i] = (byte) s;
+            out[i] = (byte) s;
             s >>>= 8;
         }
-        gcm.init(encrypt, new ParametersWithIV(keyed ? null : key, nonce));
-        keyed = true;
     }
 
     /** Encrypts {@code plaintext}; returns ciphertext and tag. The plaintext is not modified. */

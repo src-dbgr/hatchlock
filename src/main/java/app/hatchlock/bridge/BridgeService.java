@@ -815,18 +815,22 @@ public final class BridgeService {
     private static byte[] seal(Session session, byte[] plaintext) {
         try {
             session.sent++;
-            byte[] ciphertext = session.cipher.seal(SessionCipher.TO_EXTENSION, session.sent, plaintext);
-            byte[] head = ("{\"s\":" + session.sent + ",\"c\":\"").getBytes(US_ASCII);
-            byte[] body = BASE64.encode(ciphertext);
-            byte[] out = new byte[head.length + body.length + 2];
-            System.arraycopy(head, 0, out, 0, head.length);
-            System.arraycopy(body, 0, out, head.length, body.length);
-            out[out.length - 2] = '"';
-            out[out.length - 1] = '}';
-            return out;
+            return envelope(session.sent, session.cipher.seal(SessionCipher.TO_EXTENSION, session.sent, plaintext));
         } finally {
             Arrays.fill(plaintext, (byte) 0);
         }
+    }
+
+    /** The envelope {@code {"s":<sequence>,"c":"<base64 of ciphertext and tag>"}} of a sealed answer. */
+    static byte[] envelope(long sequence, byte[] ciphertext) {
+        byte[] head = ("{\"s\":" + sequence + ",\"c\":\"").getBytes(US_ASCII);
+        byte[] body = BASE64.encode(ciphertext);
+        byte[] out = new byte[head.length + body.length + 2];
+        System.arraycopy(head, 0, out, 0, head.length);
+        System.arraycopy(body, 0, out, head.length, body.length);
+        out[out.length - 2] = '"';
+        out[out.length - 1] = '}';
+        return out;
     }
 
     private byte[] unpair(Connection connection, Session session) {

@@ -1241,6 +1241,13 @@ K_enc = f2fbd58be3a1a409b043586b3c055d17ffd7779922dde6d58a15ea39ed670022
 mac   = ebbbf5524070b9f2510dfbfc58ed21980c709d1cbcb83ce95f055f31ec5b51d4
 ```
 
+`src/test/resources/vectors/bridge-vectors.json` (format in `bridge-vectors.md` beside it) holds
+these and more vectors: key derivations, nonces, sealed messages in both directions, secret frames,
+the pairing key of the `paired` answer, a whole exchange from `pair.begin` to `unpair`, and messages
+that must be rejected with the error they end in. `BridgeVectorsTest` writes it from the app's
+implementation and fails if it drifts; the extension's repository holds the same file and checks
+its own implementation against every vector.
+
 ### Sealed messages
 
 Every message after `hello`, in both directions:
@@ -1297,10 +1304,52 @@ it `NO_SESSION`.
 
 ### Errors
 
-`{"type":"error","error":"<CODE>"}`, in clear before a session and when a session ends, sealed
-otherwise: `BAD_REQUEST`, `TOO_LARGE`, `LOCKED`, `NO_ACCESS`, `UNPAIRED`, `OTHER_VAULT`,
-`WRONG_INSTANCE`, `SESSION_ENDED`, `NO_SESSION`, `CONFIRM_IN_APP`, `REPROMPT`, `RATE_LIMITED`,
-`NOT_FOUND` (an unknown ref, one of another origin or session, or one that no longer matches),
-`NO_PASSWORD`, `NO_TOTP`, `PAIRING_BUSY`, `NO_PENDING_PAIRING`, `WRONG_CODE`, `PAIRING_FAILED`,
-`MEMORY_LOW`, `UNAVAILABLE`. An error in clear is unauthenticated; the extension never deletes its
-key because of one.
+`{"type":"error","error":"<CODE>"}` (`WRONG_CODE` adds `attemptsLeft`). The app sends it in clear
+before a session, when it ends a session, and for a frame it refuses before reading it
+(`TOO_LARGE`, `MEMORY_LOW`, a frame that is not JSON); inside a session an error that leaves the
+session open is sealed. An error in clear is unauthenticated: the extension never deletes its key
+because of one. A clear answer to a sealed request always ends the session in the extension: it
+closes the port, and the app ends its side with the connection. No error ends a pairing at the
+extension: only *Disconnect* (`unpair`) and *Forget* delete its key.
+
+"Session" below is the session of one connection; "pairing" is `K_p` and the app's file for it.
+The extension's messages are those of its popup.
+
+| Code | Meaning | Session, pairing | The extension |
+|---|---|---|---|
+| `BAD_REQUEST` | Not a protocol message, a field missing or invalid, an unknown `type` (also from the relay, for a message it cannot read) | Sealed: the session stays. In clear: the extension ends its session | "Hatchlock could not do this (BAD_REQUEST)." A failed `pair.confirm` cancels the pending pairing |
+| `TOO_LARGE` | A frame over 64 KiB (the app answers and closes the connection; the relay drops the message), or a sealed answer that would not fit one frame | A closed connection ends its session; sealed, the session stays | "Hatchlock could not do this (TOO_LARGE)." |
+| `LOCKED` | The vault is locked or not created yet: only `status` and `open` work | Ends the session (a lock ends every session within a second; the next sealed request gets `LOCKED`, the one after it `NO_SESSION`). Pairing kept | Closes the port. "Hatchlock is locked." with *Open Hatchlock* when no instance is unlocked, else counts the vault as locked; a failed click reloads the view |
+| `NO_ACCESS` | The open vault has "No browser access" turned on | At `hello`: no session. Sealed: the session stays, `unpair` still works. Pairing kept | "The open vault has "No browser access" turned on." when it holds for every instance, else counts the vault; a failed click reloads the view |
+| `UNPAIRED` | The pairing is unknown, belongs to another caller, or its file is gone or holds another key (a removal in any instance) | Ends the session; the pairing is over at the app | Closes the port. "This browser is no longer connected to Hatchlock." with *Connect again* and *Forget*; the key stays until the user picks *Forget* |
+| `OTHER_VAULT` | The vault was locked and unlocked again, or switched, since `hello` | Ends the session (sent once, then `NO_SESSION`). Pairing kept | Closes the port and reloads the view: the next view sends a new `hello` |
+| `WRONG_INSTANCE` | `hello` named another instance handle than the one that answers | No session | That instance gets no session; when none opens, "Hatchlock could not do this (WRONG_INSTANCE)." with *Try again* |
+| `SESSION_ENDED` | A sealed request was replayed, reordered, dropped, truncated or altered, under another key or direction, or its envelope is malformed | Ends the session. Pairing kept | The extension applies the same checks to every sealed answer and ends the session itself with this code. Closes the port and reloads the view; the next request sends a new `hello` |
+| `NO_SESSION` | A sealed request on a connection without a session (it ended before) | No session | As `SESSION_ENDED` |
+| `CONFIRM_IN_APP` | A budget is used up (secrets per unlock or per pairing and day, lookups per unlock): the user must allow it in the app | Sealed; the session stays | "Confirm this in the Hatchlock app, then click again." with *Open Hatchlock*; for a lookup, "Hatchlock asks you to allow more lookups in the app." |
+| `REPROMPT` | The entry has the re-prompt flag: the master passphrase must be entered in the app first | Sealed; the session stays | "This login is protected: confirm it with your master passphrase in the Hatchlock app, then click again." with *Open Hatchlock* |
+| `RATE_LIMITED` | Too many requests in a short time (see "Limits"; `status` and `hello` 10 a second, `open` one per 10 s, `pair.begin` one per 30 s; the relay's `open`) | Sealed for lookups and secrets, the session stays; in clear otherwise, no session | "Too many requests at once. Wait a moment and try again." |
+| `NOT_FOUND` | The `ref` is unknown, of another session or origin, or the entry no longer matches | Sealed; the session stays | "This login changed in Hatchlock. Open Hatchlock again." |
+| `NO_PASSWORD` | The login has no password | Sealed; the session stays | "This login has no password." |
+| `NO_TOTP` | The login has no one-time code | Sealed; the session stays | "This login has no one-time code." |
+| `PAIRING_BUSY` | Another browser has a pairing pending | No session; the other pairing goes on | Closes the port. "Another browser is connecting right now. Try again in two minutes." |
+| `NO_PENDING_PAIRING` | No pairing is pending on this connection: none began, it expired, or a lock ended it | No session | Cancels its pending pairing. "The code has expired. Start again." and reloads the view |
+| `WRONG_CODE` | The code is wrong; `attemptsLeft` says how many tries remain | The pending pairing stays | Keeps the pairing open: "Wrong code. 2 attempts left." |
+| `PAIRING_FAILED` | The third wrong code ended the pending pairing | No session | "Connecting failed after three wrong codes. Start again." and reloads the view |
+| `MEMORY_LOW` | The app has too little free memory; nothing was done | In clear, before the request is read: the app keeps its session, the extension ends it | Closes the port. "Hatchlock is low on memory. Restart Hatchlock." |
+| `UNAVAILABLE` | The app cannot do it: the bridge is not ready (`hello`, `pair.begin`), the pairing file cannot be written (`pair.confirm`, `unpair`), no clipboard (`copyTotp`) | At `hello` and in a pairing: no session, nothing stored. Sealed: the session stays, the pairing is kept | "Hatchlock could not do this (UNAVAILABLE)."; after *Disconnect*, "This browser forgot its connection. Hatchlock could not be told …" (the key is deleted here all the same) |
+
+The relay answers these itself, in clear, before an `attach` (see "The relay"):
+
+| Code | Meaning | The extension |
+|---|---|---|
+| `NOT_ATTACHED` | A message other than `status`, `attach` and `open` before an `attach` | Never sends one; it would show "Hatchlock could not do this (NOT_ATTACHED)." |
+| `NOT_RUNNING` | The instance of an `attach` is not live, or fails the relay's checks of its files and socket | That instance gets no session; when none opens, the code is shown with *Try again* |
+| `RUNNING` | `open` while an instance is live | Reloads the view, no message |
+| `NOT_INSTALLED` | `open` from a relay that does not run from an installation | "This Hatchlock is not an installed package. Start it yourself." |
+| `START_FAILED` | `open` found no way to start the app | "Hatchlock could not be started from the browser. Start it yourself …" |
+
+The extension also has codes of its own that never cross the bridge: `ROGUE` (the `hello` MAC does
+not verify: "This is not your Hatchlock.", the port is closed and nothing is sent), `PROTOCOL` (an
+answer that does not follow this protocol: the session ends), `NO_HOST` and `HOST_EXITED` (the
+relay is not registered, or it exited), `TIMEOUT`, `DETACHED` and `CLOSED` (the port ended).

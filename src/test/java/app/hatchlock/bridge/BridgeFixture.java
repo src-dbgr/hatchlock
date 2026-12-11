@@ -144,6 +144,11 @@ public final class BridgeFixture implements AutoCloseable {
     }
 
     BridgeFixture(Path dir, MemoryStore files) {
+        this(dir, files, new SecureRandom());
+    }
+
+    /** A fixture whose bridge draws from {@code random} (pairing ids, keys, nonces, refs, codes). */
+    BridgeFixture(Path dir, MemoryStore files, SecureRandom random) {
         this.files = files;
         this.store = new PairingStore(files);
         vault = new SqliteVault(dir.resolve("vault.db"), new FastTestKdf(), new SecureRandom());
@@ -155,7 +160,7 @@ public final class BridgeFixture implements AutoCloseable {
                 List.of(FieldDraft.totp("Code", "", RFC_KEY.toCharArray())));
         shop = login("Shop", "joe", "shop-password", false, List.of("https://accounts.shop.example"),
                 List.of(FieldDraft.totp("Code", "", RFC_KEY.toCharArray())));
-        service = new BridgeService(vault, store, new SecureRandom(), clock, () -> nanos, hooks);
+        service = new BridgeService(vault, store, random, clock, () -> nanos, hooks);
         service.attach(INSTANCE);
     }
 
