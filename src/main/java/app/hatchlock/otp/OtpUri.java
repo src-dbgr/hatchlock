@@ -1,12 +1,14 @@
 package app.hatchlock.otp;
 
 import app.hatchlock.crypto.Utf8;
+import app.hatchlock.message.Code;
 import org.bouncycastle.crypto.ExtendedDigest;
 import org.bouncycastle.crypto.digests.SHA1Digest;
 import org.bouncycastle.crypto.digests.SHA256Digest;
 import org.bouncycastle.crypto.digests.SHA512Digest;
 
 import java.util.Arrays;
+import java.util.Map;
 
 import static java.nio.charset.StandardCharsets.US_ASCII;
 
@@ -113,11 +115,11 @@ public final class OtpUri {
      */
     public static Parameters read(byte[] value) {
         if (!startsWith(value, 0, PREFIX)) {
-            throw new InvalidOtpException("The value is not an otpauth://totp/ URI");
+            throw new InvalidOtpException(Code.OTP_NOT_TOTP_URI, "The value is not an otpauth://totp/ URI");
         }
         int query = indexOf(value, PREFIX.length, value.length, (byte) '?');
         if (query < 0) {
-            throw new InvalidOtpException("The URI has no parameters");
+            throw new InvalidOtpException(Code.OTP_NO_PARAMETERS, "The URI has no parameters");
         }
         int secretStart = -1;
         int secretEnd = -1;
@@ -136,11 +138,12 @@ public final class OtpUri {
             }
             int equals = indexOf(value, start, end, (byte) '=');
             if (equals < 0) {
-                throw new InvalidOtpException("A parameter of the URI is not name=value");
+                throw new InvalidOtpException(Code.OTP_PARAMETER_SYNTAX, "A parameter of the URI is not name=value");
             }
             if (equalsRange(value, start, equals, SECRET)) {
                 if (secretStart >= 0) {
-                    throw new InvalidOtpException("The URI has the parameter secret twice");
+                    throw new InvalidOtpException(Code.OTP_PARAMETER_TWICE, "The URI has the parameter secret twice",
+                            Map.of("name", "secret"));
                 }
                 secretStart = equals + 1;
                 secretEnd = end;
@@ -162,14 +165,15 @@ public final class OtpUri {
             start = end + 1;
         }
         if (secretStart < 0) {
-            throw new InvalidOtpException("The URI has no secret");
+            throw new InvalidOtpException(Code.OTP_NO_SECRET, "The URI has no secret");
         }
         return new Parameters(Base32Key.decode(value, secretStart, secretEnd - secretStart), algorithm, digits, period);
     }
 
     private static boolean once(boolean seen, String name) {
         if (seen) {
-            throw new InvalidOtpException("The URI has the parameter " + name + " twice");
+            throw new InvalidOtpException(Code.OTP_PARAMETER_TWICE, "The URI has the parameter " + name + " twice",
+                    Map.of("name", name));
         }
         return true;
     }
@@ -194,7 +198,7 @@ public final class OtpUri {
             to--;
         }
         if (from == to) {
-            throw new InvalidOtpException("The one-time code needs a key or an otpauth:// URI");
+            throw new InvalidOtpException(Code.OTP_EMPTY, "The one-time code needs a key or an otpauth:// URI");
         }
         if (indexOf(input, from, to, (byte) ':') < 0) { // a key has no ':', every URI has
             byte[] key = cleanKey(input, from, to);
@@ -209,11 +213,12 @@ public final class OtpUri {
 
     private static byte[] normaliseUri(byte[] input, int from, int to) {
         if (indexOf(input, from, to, (byte) '#') >= 0) { // a fragment is never cut off and dropped
-            throw new InvalidOtpException("The URI must not contain #");
+            throw new InvalidOtpException(Code.OTP_FRAGMENT, "The URI must not contain #");
         }
         int colon = indexOf(input, from, to, (byte) ':');
         if (!equalsIgnoreCase(input, from, colon, SCHEME) || !startsWith(input, colon + 1, "//".getBytes(US_ASCII))) {
-            throw new InvalidOtpException("Only otpauth://totp/ URIs are supported (not vendor schemes such as steam://)");
+            throw new InvalidOtpException(Code.OTP_NOT_TOTP_URI,
+                    "Only otpauth://totp/ URIs are supported (not vendor schemes such as steam://)");
         }
         int typeStart = colon + 3;
         int typeEnd = typeStart;
@@ -221,14 +226,14 @@ public final class OtpUri {
             typeEnd++;
         }
         if (equalsIgnoreCase(input, typeStart, typeEnd, HOTP)) {
-            throw new InvalidOtpException("Counter-based codes (otpauth://hotp/) are not supported, only time-based ones"
+            throw new InvalidOtpException(Code.OTP_HOTP, "Counter-based codes (otpauth://hotp/) are not supported, only time-based ones"
                     + " (otpauth://totp/)");
         }
         if (!equalsIgnoreCase(input, typeStart, typeEnd, TOTP)) {
-            throw new InvalidOtpException("Only otpauth://totp/ URIs are supported");
+            throw new InvalidOtpException(Code.OTP_NOT_TOTP_URI, "Only otpauth://totp/ URIs are supported");
         }
         if (typeEnd == to || input[typeEnd] != '/') {
-            throw new InvalidOtpException("The URI needs a / after otpauth://totp");
+            throw new InvalidOtpException(Code.OTP_NOT_TOTP_URI, "The URI needs a / after otpauth://totp");
         }
         int labelStart = typeEnd + 1;
         int query = indexOf(input, labelStart, to, (byte) '?');
@@ -249,36 +254,41 @@ public final class OtpUri {
                     }
                     int equals = indexOf(input, start, end, (byte) '=');
                     if (equals < 0) {
-                        throw new InvalidOtpException("A parameter of the URI is not name=value");
+                        throw new InvalidOtpException(Code.OTP_PARAMETER_SYNTAX, "A parameter of the URI is not name=value");
                     }
                     if (equalsRange(input, start, equals, ENCODER)) {
-                        throw new InvalidOtpException("Vendor-specific codes (the encoder parameter, e.g. Steam) are not"
+                        throw new InvalidOtpException(Code.OTP_VENDOR, "Vendor-specific codes (the encoder parameter, e.g. Steam) are not"
                                 + " supported");
                     } else if (equalsRange(input, start, equals, SECRET)) {
                         if (secret != null) {
-                            throw new InvalidOtpException("The URI has the parameter secret twice");
+                            throw new InvalidOtpException(Code.OTP_PARAMETER_TWICE, "The URI has the parameter secret twice",
+                            Map.of("name", "secret"));
                         }
                         secret = percentDecode(input, equals + 1, end, "secret");
                     } else if (equalsRange(input, start, equals, ISSUER)) {
                         if (issuer != null) {
-                            throw new InvalidOtpException("The URI has the parameter issuer twice");
+                            throw new InvalidOtpException(Code.OTP_PARAMETER_TWICE, "The URI has the parameter issuer twice",
+                                    Map.of("name", "issuer"));
                         }
                         issuer = text(input, equals + 1, end, "issuer");
                     } else if (equalsRange(input, start, equals, ALGORITHM)) {
                         if (algorithm != null) {
-                            throw new InvalidOtpException("The URI has the parameter algorithm twice");
+                            throw new InvalidOtpException(Code.OTP_PARAMETER_TWICE, "The URI has the parameter algorithm twice",
+                                    Map.of("name", "algorithm"));
                         }
                         byte[] decoded = percentDecode(input, equals + 1, end, "algorithm");
                         algorithm = algorithm(decoded, 0, decoded.length, true);
                     } else if (equalsRange(input, start, equals, DIGITS)) {
                         if (digits != 0) {
-                            throw new InvalidOtpException("The URI has the parameter digits twice");
+                            throw new InvalidOtpException(Code.OTP_PARAMETER_TWICE, "The URI has the parameter digits twice",
+                                    Map.of("name", "digits"));
                         }
                         byte[] decoded = percentDecode(input, equals + 1, end, "digits");
                         digits = digits(decoded, 0, decoded.length);
                     } else if (equalsRange(input, start, equals, PERIOD)) {
                         if (period != 0) {
-                            throw new InvalidOtpException("The URI has the parameter period twice");
+                            throw new InvalidOtpException(Code.OTP_PARAMETER_TWICE, "The URI has the parameter period twice",
+                                    Map.of("name", "period"));
                         }
                         byte[] decoded = percentDecode(input, equals + 1, end, "period");
                         period = period(decoded, 0, decoded.length);
@@ -291,7 +301,7 @@ public final class OtpUri {
                 }
             }
             if (secret == null) {
-                throw new InvalidOtpException("The URI has no secret");
+                throw new InvalidOtpException(Code.OTP_NO_SECRET, "The URI has no secret");
             }
             byte[] key = cleanKey(secret, 0, secret.length);
             try {
@@ -365,7 +375,8 @@ public final class OtpUri {
 
     private static void put(byte[] out, int[] at, byte b) {
         if (at[0] >= out.length) {
-            throw new InvalidOtpException("The one-time code URI is longer than " + MAX_LENGTH + " bytes");
+            throw new InvalidOtpException(Code.OTP_TOO_LONG, "The one-time code URI is longer than " + MAX_LENGTH + " bytes",
+                    Map.of("max", MAX_LENGTH));
         }
         out[at[0]++] = b;
     }
@@ -398,8 +409,8 @@ public final class OtpUri {
                     int high = i + 2 < to ? hex(input[i + 1]) : -1;
                     int low = i + 2 < to ? hex(input[i + 2]) : -1;
                     if (high < 0 || low < 0) {
-                        throw new InvalidOtpException("The " + what + " of the URI has a % that is not followed by two"
-                                + " hex digits");
+                        throw new InvalidOtpException(Code.OTP_PERCENT, "The " + what + " of the URI has a % that is not followed by"
+                                + " two hex digits", Map.of("part", what));
                     }
                     out[n++] = (byte) (high << 4 | low);
                     i += 2;
@@ -420,11 +431,13 @@ public final class OtpUri {
         try {
             chars = Utf8.decode(decoded);
         } catch (Utf8.InvalidUtf8Exception e) {
-            throw new InvalidOtpException("The " + what + " of the URI is not valid UTF-8");
+            throw new InvalidOtpException(Code.OTP_NOT_UTF8, "The " + what + " of the URI is not valid UTF-8",
+                    Map.of("part", what));
         }
         for (char c : chars) {
             if (c <= 0x1f || c >= 0x7f && c <= 0x9f) {
-                throw new InvalidOtpException("The " + what + " of the URI contains a control character");
+                throw new InvalidOtpException(Code.OTP_CONTROL_CHARACTER, "The " + what
+                        + " of the URI contains a control character", Map.of("part", what));
             }
         }
         return decoded;
@@ -451,31 +464,31 @@ public final class OtpUri {
                 return algorithm;
             }
         }
-        throw new InvalidOtpException("The algorithm must be SHA1, SHA256 or SHA512");
+        throw new InvalidOtpException(Code.OTP_ALGORITHM, "The algorithm must be SHA1, SHA256 or SHA512");
     }
 
     private static int digits(byte[] text, int from, int to) {
         if (to - from == 1 && text[from] >= '6' && text[from] <= '8') {
             return text[from] - '0';
         }
-        throw new InvalidOtpException("The digits must be 6, 7 or 8");
+        throw new InvalidOtpException(Code.OTP_DIGITS, "The digits must be 6, 7 or 8");
     }
 
     /** A decimal text without sign or leading zero, 15 to 300. */
     private static int period(byte[] text, int from, int to) {
         String message = "The period must be " + MIN_PERIOD + " to " + MAX_PERIOD + " seconds";
         if (to - from < 1 || to - from > 3 || text[from] == '0') {
-            throw new InvalidOtpException(message);
+            throw new InvalidOtpException(Code.OTP_PERIOD, message, Map.of("min", MIN_PERIOD, "max", MAX_PERIOD));
         }
         int value = 0;
         for (int i = from; i < to; i++) {
             if (text[i] < '0' || text[i] > '9') {
-                throw new InvalidOtpException(message);
+                throw new InvalidOtpException(Code.OTP_PERIOD, message, Map.of("min", MIN_PERIOD, "max", MAX_PERIOD));
             }
             value = value * 10 + text[i] - '0';
         }
         if (value < MIN_PERIOD || value > MAX_PERIOD) {
-            throw new InvalidOtpException(message);
+            throw new InvalidOtpException(Code.OTP_PERIOD, message, Map.of("min", MIN_PERIOD, "max", MAX_PERIOD));
         }
         return value;
     }

@@ -69,7 +69,12 @@ export class VaultDirectory {
   /** Rename and delete refuse a vault whose last change did not finish (the server rolls it back on open). */
   private settled(name: string): void {
     if (name === "unfinished") {
-      throw new HttpError(409, `vault ${name} has an unfinished transaction – open it once first`, "UNFINISHED_TRANSACTION");
+      throw new HttpError(
+        409,
+        `The vault "${name}" has an unfinished transaction (it was interrupted, e.g. by a crash). Open and unlock it once so that it is completed, then try again.`,
+        "UNFINISHED_TRANSACTION",
+        { name },
+      );
     }
   }
 

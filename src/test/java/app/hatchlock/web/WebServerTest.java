@@ -449,6 +449,7 @@ class WebServerTest {
         server.exportWorkFactor(10);
         JsonNode readOnly = json(get("/api/state", true)).get("readOnly");
         assertEquals("NOT_WRITABLE", readOnly.get("reason").asText(), "known before the unlock");
+        assertEquals("{\"what\":\"folder\"}", readOnly.get("data").toString(), "the values of the message (docs/API.md)");
         assertFalse(readOnly.has("mayUpdate"));
         assertEquals(204, unlock("/api/unlock", null, MASTER).statusCode());
         JsonNode entries = json(get("/api/entries", true));
@@ -466,6 +467,8 @@ class WebServerTest {
                 putMaster("", MASTER, NONE, "", "a brand new master passphrase"))) {
             assertEquals(409, refused.statusCode(), refused.body());
             assertEquals("VAULT_READ_ONLY", json(refused).get("reason").asText());
+            assertEquals("NOT_WRITABLE", json(refused).get("readOnly").asText(), "the reason, for the app's own text");
+            assertEquals("folder", json(refused).get("what").asText());
             assertTrue(json(refused).get("error").asText().contains("read-only"));
         }
         server.close();
@@ -486,9 +489,13 @@ class WebServerTest {
         JsonNode copies = json(get("/api/vault/backups", true)).get("files");
         assertEquals(2, copies.size(), copies.toString());
         assertTrue(copies.toString().contains(backup.getFileName().toString()));
-        assertEquals(400, postJson("/api/vault/backups/trash", jsonFiles(dir.resolve("vault.db").toString())).statusCode(),
-                "only listed copies");
-        assertEquals(400, postJson("/api/vault/backups/trash", "{\"files\":[]}").statusCode());
+        HttpResponse<String> notACopy = postJson("/api/vault/backups/trash", jsonFiles(dir.resolve("vault.db").toString()));
+        assertEquals(400, notACopy.statusCode(), "only listed copies");
+        assertEquals("NOT_A_COPY", json(notACopy).get("reason").asText());
+        assertEquals(dir.resolve("vault.db").toString(), json(notACopy).get("file").asText());
+        HttpResponse<String> none = postJson("/api/vault/backups/trash", "{\"files\":[]}");
+        assertEquals(400, none.statusCode());
+        assertEquals("VALUE_REQUIRED", json(none).get("reason").asText());
         HttpResponse<String> trashed = postJson("/api/vault/backups/trash", jsonFiles(second.toString()));
         assertEquals(200, trashed.statusCode(), trashed.body());
         assertFalse(Files.exists(second));

@@ -16,6 +16,11 @@ import app.hatchlock.importer.ImportFile;
 import app.hatchlock.importer.ImportPreview;
 import app.hatchlock.importer.CsvReader;
 import app.hatchlock.importer.ImportReport;
+import app.hatchlock.message.Code;
+import app.hatchlock.message.Coded;
+import app.hatchlock.message.InvalidInputException;
+import app.hatchlock.message.Notice;
+import app.hatchlock.message.RefusedException;
 import app.hatchlock.otp.Totp;
 import app.hatchlock.password.CharacterClass;
 import app.hatchlock.password.Password;
@@ -48,7 +53,6 @@ import app.hatchlock.vault.RecoveryCodeOffer;
 import app.hatchlock.vault.RecoveryConfirmation;
 import app.hatchlock.vault.RecoveryConfirmationException;
 import app.hatchlock.vault.WrongRecoveryCodeException;
-import app.hatchlock.vault.SlotPolicyException;
 import app.hatchlock.vault.SlotSummary;
 import app.hatchlock.vault.NoKeyFileException;
 import app.hatchlock.vault.SameMasterException;
@@ -78,6 +82,7 @@ import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Optional;
 import java.util.UUID;
@@ -174,7 +179,7 @@ final class ApiHandler implements HttpHandler {
     record PolicyDto(int length, String classes) {
         PasswordPolicy toPolicy() {
             if (classes == null) {
-                throw new IllegalArgumentException("Character classes are required");
+                throw new InvalidInputException(Code.VALUE_REQUIRED, "Character classes are required", Map.of("what", "characterClasses"));
             }
             return new PasswordPolicy(length, CharacterClass.parse(classes));
         }
@@ -228,10 +233,10 @@ final class ApiHandler implements HttpHandler {
     record RecoveryCodeDto(boolean exists, Long sequence, String created) {
     }
 
-    /** Why the vault is read-only (docs/API.md): the reason and the message to show. */
-    record ReadOnlyDto(String reason, String message) {
+    /** Why the vault is read-only (docs/API.md): the reason, the English message and the values it names. */
+    record ReadOnlyDto(String reason, String message, Map<String, Object> data) {
         static ReadOnlyDto of(ReadOnly readOnly) {
-            return new ReadOnlyDto(readOnly.reason().name(), readOnly.message());
+            return new ReadOnlyDto(readOnly.reason().name(), readOnly.message(), readOnly.data());
         }
     }
 
@@ -344,7 +349,7 @@ final class ApiHandler implements HttpHandler {
                           Boolean favorite, String expires, Boolean reprompt) {
         EntryContent toContent() {
             if (kind == null) {
-                throw new IllegalArgumentException("The kind is required");
+                throw new InvalidInputException(Code.VALUE_REQUIRED, "The kind is required", Map.of("what", "kind"));
             }
             return new EntryContent(kind, title, username, urls, notes, tags, Boolean.TRUE.equals(favorite), expires,
                     reprompt);
@@ -459,15 +464,34 @@ final class ApiHandler implements HttpHandler {
     record CsvItemDto(String site, String username, String url, boolean duplicate, String kind) {
     }
 
-    /** One kind of data of an import file that is not taken over, with the rows ({@code row}) or items ({@code item}) holding it. */
-    record NotImportedDto(String what, int count, String unit) {
+    /**
+     * One kind of data of an import file that is not taken over, with the rows ({@code row}) or items ({@code item})
+     * holding it: the English {@code what}, its {@code reason} (a {@code LOST_...} code) and the values it names.
+     */
+    record NotImportedDto(String what, int count, String unit, String reason, Map<String, Object> data) {
+        static NotImportedDto of(app.hatchlock.importer.NotImported n) {
+            return new NotImportedDto(n.what().text(), n.count(), n.unit(), n.what().code().name(), n.what().data());
+        }
     }
 
+    /** A warning of an import or export: its code, the values it names and the English text (docs/API.md). */
+    record NoticeDto(String reason, Map<String, Object> data, String message) {
+        static List<NoticeDto> of(List<Notice> notices) {
+            return notices.stream().map(n -> new NoticeDto(n.code().name(), n.data(), n.message())).toList();
+        }
+    }
+
+    /** {@code warnings}: the English texts; {@code warningDetails}: the same warnings with their codes. */
     record CsvPreviewDto(String format, int count, int duplicates, int skipped, List<String> warnings,
-                         List<NotImportedDto> notImported, List<CsvItemDto> items) {
+                         List<NoticeDto> warningDetails, List<NotImportedDto> notImported, List<CsvItemDto> items) {
     }
 
-    record CsvImportDto(int imported, int duplicatesSkipped, int skipped, List<String> warnings, int generated) {
+    record CsvImportDto(int imported, int duplicatesSkipped, int skipped, List<String> warnings,
+                        List<NoticeDto> warningDetails, int generated) {
+    }
+
+    private static List<String> messages(List<Notice> notices) {
+        return notices.stream().map(Notice::message).toList();
     }
 
     // ---- dispatch ----
@@ -479,108 +503,124 @@ final class ApiHandler implements HttpHandler {
         try {
             route(exchange, method, path);
         } catch (Http.BodyTooLargeException e) {
-            Http.sendError(exchange, 413, "Request body too large");
+            sendError(exchange, 413, "Request body too large", Code.BODY_TOO_LARGE);
         } catch (Http.UnsupportedMediaTypeException e) {
-            Http.sendError(exchange, 415, e.getMessage());
+            sendError(exchange, 415, e.getMessage(), Code.UNSUPPORTED_MEDIA_TYPE);
         } catch (NotUnlockedException e) {
-            if (e.state == VaultService.State.TOO_NEW) {
-                sendTooNew(exchange, vault.tooNewFormat());
-            } else if (e.state == VaultService.State.UNINITIALIZED) {
-                Http.sendError(exchange, 409, "The vault does not exist yet");
-            } else if (e.state == VaultService.State.RECOVERING) {
-                sendRecovering(exchange);
-            } else {
-                Http.sendError(exchange, 423, "Vault is locked");
-            }
+            sendNotUnlocked(exchange, e.state);
         } catch (NotFoundException e) {
-            Http.sendError(exchange, 404, "Not found");
+            sendError(exchange, 404, "Not found", Code.NOT_FOUND);
         } catch (AttachmentDamagedException e) {
-            Http.sendError(exchange, 422, e.getMessage(), "ATTACHMENT_DAMAGED");
+            sendCoded(exchange, 422, e.getMessage(), e);
         } catch (HeapCheck.Refused e) {
-            Http.sendError(exchange, 409, e.getMessage(), "MEMORY_LOW");
+            sendError(exchange, 409, e.getMessage(), Code.MEMORY_LOW);
         } catch (InvalidRecoveryCodeException e) {
-            Http.sendError(exchange, 400, e.getMessage(), "RECOVERY_CODE_TYPO", e.group().isPresent()
-                    ? java.util.Map.of("group", e.group().getAsInt()) : java.util.Map.of());
+            sendCoded(exchange, 400, e.getMessage(), e);
         } catch (WrongRecoveryCodeException e) {
-            Http.sendError(exchange, 401, e.getMessage(), "WRONG_RECOVERY_CODE");
+            sendError(exchange, 401, e.getMessage(), Code.WRONG_RECOVERY_CODE);
         } catch (NoRecoveryCodeException e) {
-            Http.sendError(exchange, 409, e.getMessage(), "NO_RECOVERY_CODE");
-        } catch (app.hatchlock.vault.ReEntryRequiredException e) {
-            Http.sendError(exchange, 400, e.getMessage(), "RE_ENTRY_REQUIRED");
-        } catch (RecoveryConfirmationException e) {
-            Http.sendError(exchange, 400, e.getMessage(), "RECOVERY_CODE_CONFIRMATION");
+            sendError(exchange, 409, e.getMessage(), Code.NO_RECOVERY_CODE);
+        } catch (app.hatchlock.vault.ReEntryRequiredException | RecoveryConfirmationException e) {
+            sendCoded(exchange, 400, e.getMessage(), (Coded) e);
         } catch (RecoveryCodeExpiredException e) {
-            Http.sendError(exchange, 409, e.getMessage(), "RECOVERY_CODE_EXPIRED");
+            sendError(exchange, 409, e.getMessage(), Code.RECOVERY_CODE_EXPIRED);
         } catch (RecoveryCodeNotSavedException e) {
-            Http.sendError(exchange, 500, e.getMessage(), "RECOVERY_CODE_NOT_SAVED");
+            sendError(exchange, 500, e.getMessage(), Code.RECOVERY_CODE_NOT_SAVED);
         } catch (WrongMasterException e) {
-            Http.sendError(exchange, 401, "Wrong master passphrase", "WRONG_MASTER");
+            sendError(exchange, 401, "Wrong master passphrase", Code.WRONG_MASTER);
         } catch (WrongKeyFileException e) {
-            Http.sendError(exchange, 401, "Wrong key file", "WRONG_KEY_FILE");
+            sendError(exchange, 401, "Wrong key file", Code.WRONG_KEY_FILE);
         } catch (KeyFileRequiredException e) {
-            Http.sendError(exchange, 400, "This vault needs its key file", "KEY_FILE_REQUIRED");
+            sendError(exchange, 400, "This vault needs its key file", Code.KEY_FILE_REQUIRED);
         } catch (MasterRequiredException e) {
-            Http.sendError(exchange, 400, e.getMessage(), "MASTER_REQUIRED");
+            sendError(exchange, 400, e.getMessage(), Code.MASTER_REQUIRED);
         } catch (VaultNotFoundException e) {
-            Http.sendError(exchange, 404, e.getMessage(), "NO_SUCH_VAULT");
+            sendError(exchange, 404, e.getMessage(), Code.NO_SUCH_VAULT);
         } catch (VaultExistsException e) {
-            Http.sendError(exchange, 409, e.getMessage(), "VAULT_EXISTS");
+            sendError(exchange, 409, e.getMessage(), Code.VAULT_EXISTS);
         } catch (VaultInUseException e) {
-            Http.sendError(exchange, 409, "The vault is open in another instance (browser app or command line)",
-                    "VAULT_IN_USE");
+            sendError(exchange, 409, "The vault is open in another instance (browser app or command line)",
+                    Code.VAULT_IN_USE);
         } catch (VaultReadOnlyException e) {
-            Http.sendError(exchange, 409, e.getMessage(), "VAULT_READ_ONLY");
-        } catch (SlotPolicyException e) {
-            Http.sendError(exchange, 409, e.getMessage(), "SLOT_POLICY");
+            sendCoded(exchange, 409, e.getMessage(), e);
         } catch (NoMasterException e) {
-            Http.sendError(exchange, 409, e.getMessage(), "NO_MASTER");
+            sendError(exchange, 409, e.getMessage(), Code.NO_MASTER);
         } catch (CurrentVaultException e) {
-            Http.sendError(exchange, 409, e.getMessage(), "CURRENT_VAULT");
+            sendError(exchange, 409, e.getMessage(), Code.CURRENT_VAULT);
         } catch (SameMasterException e) {
-            Http.sendError(exchange, 400, e.getMessage(), "SAME_MASTER");
+            sendError(exchange, 400, e.getMessage(), Code.SAME_MASTER);
         } catch (NoKeyFileException e) {
-            Http.sendError(exchange, 409, e.getMessage(), "NO_KEY_FILE");
+            sendError(exchange, 409, e.getMessage(), Code.NO_KEY_FILE);
         } catch (app.hatchlock.importer.BitwardenEncrypted.WrongPasswordException e) {
-            Http.sendError(exchange, 401, e.getMessage(), "WRONG_EXPORT_PASSPHRASE");
+            sendError(exchange, 401, e.getMessage(), Code.WRONG_EXPORT_PASSPHRASE);
         } catch (AgeException e) {
             Http.sendError(exchange, e.reason() == AgeException.Reason.WRONG_EXPORT_PASSPHRASE ? 401 : 400,
                     e.getMessage(), e.reason().name());
         } catch (InvalidTokenException e) {
-            Http.sendError(exchange, 400, e.getMessage());
+            sendCoded(exchange, 400, e.getMessage(), e);
         } catch (NoSuchElementException e) {
-            Http.sendError(exchange, 404, "Entry not found");
+            sendError(exchange, 404, "Entry not found", Code.ENTRY_NOT_FOUND);
         } catch (IndexOutOfBoundsException e) {
-            Http.sendError(exchange, 404, "No such previous password");
+            sendError(exchange, 404, "No such previous password", Code.NO_SUCH_PREVIOUS_PASSWORD);
         } catch (VaultCorruptedException e) {
-            Http.sendError(exchange, 500, "The vault data failed its integrity check - it may have been tampered with");
+            sendError(exchange, 500, "The vault data failed its integrity check - it may have been tampered with",
+                    Code.VAULT_CORRUPTED);
         } catch (VaultTooNewException e) {
             sendTooNew(exchange, e.format());
         } catch (UnfinishedTransactionException e) {
-            Http.sendError(exchange, 409, e.getMessage(), "UNFINISHED_TRANSACTION");
+            sendCoded(exchange, 409, e.getMessage(), e);
         } catch (VaultStorageException e) {
-            Http.sendError(exchange, 500, "The vault database could not be accessed");
+            sendError(exchange, 500, "The vault database could not be accessed", Code.VAULT_STORAGE);
         } catch (IllegalArgumentException e) {
-            Http.sendError(exchange, 400, e.getMessage()); // validation messages say what is wrong
+            // validation messages say what is wrong; those the web app can cause carry a code (docs/API.md)
+            if (e instanceof Coded coded) {
+                sendCoded(exchange, 400, e.getMessage(), coded);
+            } else {
+                Http.sendError(exchange, 400, e.getMessage());
+            }
         } catch (IllegalStateException e) {
             // the vault refused an operation in its current state: it was locked meanwhile (auto-lock),
             // or the entry does not allow it (a GENERATED entry has no saved password to replace)
-            switch (vault.state()) {
-                case UNINITIALIZED -> Http.sendError(exchange, 409, "The vault does not exist yet");
-                case LOCKED -> Http.sendError(exchange, 423, "Vault is locked");
-                case UNLOCKED -> Http.sendError(exchange, 409, e.getMessage());
-                case TOO_NEW -> sendTooNew(exchange, vault.tooNewFormat());
-                case RECOVERING -> sendRecovering(exchange);
+            VaultService.State state = vault.state();
+            Coded coded = e instanceof Coded c ? c : null;
+            boolean stateRefusal = coded == null || coded.code() == Code.VAULT_STATE || coded.code() == Code.NO_VAULT;
+            if (state != VaultService.State.UNLOCKED && stateRefusal) {
+                sendNotUnlocked(exchange, state);
+            } else if (coded != null) {
+                sendCoded(exchange, 409, e.getMessage(), coded);
+            } else {
+                Http.sendError(exchange, 409, e.getMessage());
             }
         } catch (RuntimeException e) {
             // Never leak internals (stack traces, paths) to the client
-            Http.sendError(exchange, 500, "Internal error");
+            sendError(exchange, 500, "Internal error", Code.INTERNAL_ERROR);
+        }
+    }
+
+    /** An error with a code of docs/API.md and no further values. */
+    private static void sendError(HttpExchange exchange, int status, String message, Code code) throws IOException {
+        Http.sendError(exchange, status, message, code.name());
+    }
+
+    /** An error with the code and the values of a coded exception (docs/API.md, "Message codes"). */
+    private static void sendCoded(HttpExchange exchange, int status, String message, Coded coded) throws IOException {
+        Http.sendError(exchange, status, message, coded.code().name(), coded.data());
+    }
+
+    /** The answer to a request that needs an unlocked vault, by the state the vault is in. */
+    private void sendNotUnlocked(HttpExchange exchange, VaultService.State state) throws IOException {
+        switch (state) {
+            case TOO_NEW -> sendTooNew(exchange, vault.tooNewFormat());
+            case UNINITIALIZED -> sendError(exchange, 409, "The vault does not exist yet", Code.NO_VAULT);
+            case RECOVERING -> sendRecovering(exchange);
+            default -> sendError(exchange, 423, "Vault is locked", Code.VAULT_LOCKED);
         }
     }
 
     /** {@code 423 RECOVERING}: the restricted recover flow refuses everything but its own end and the lock. */
     private static void sendRecovering(HttpExchange exchange) throws IOException {
-        Http.sendError(exchange, 423, "The vault is being recovered: set a new master passphrase and confirm the new"
-                + " recovery code, or cancel.", "RECOVERING");
+        sendError(exchange, 423, "The vault is being recovered: set a new master passphrase and confirm the new"
+                + " recovery code, or cancel.", Code.RECOVERING);
     }
 
     /**
@@ -593,7 +633,10 @@ final class ApiHandler implements HttpHandler {
 
     /** {@code 409 VAULT_TOO_NEW}: the current vault has a newer format; nothing was written. */
     private static void sendTooNew(HttpExchange exchange, int format) throws IOException {
-        Http.sendError(exchange, 409, VaultFormat.tooNewMessage(format), "VAULT_TOO_NEW");
+        Map<String, Object> data = new java.util.LinkedHashMap<>();
+        data.put("format", format);
+        VaultFormat.firstVersionFor(format).ifPresent(version -> data.put("version", version));
+        Http.sendError(exchange, 409, VaultFormat.tooNewMessage(format), Code.VAULT_TOO_NEW.name(), data);
     }
 
     /**
@@ -773,7 +816,7 @@ final class ApiHandler implements HttpHandler {
             case "POST /rotate" -> rotate(exchange, id);
             case "POST /password" -> password(exchange, id);
             case "PUT /password" -> setStoredPassword(exchange, id);
-            default -> Http.sendError(exchange, 405, "Method not allowed");
+            default -> sendError(exchange, 405, "Method not allowed", Code.METHOD_NOT_ALLOWED);
         }
     }
 
@@ -813,7 +856,7 @@ final class ApiHandler implements HttpHandler {
             throw new VaultTooNewException(vault.tooNewFormat());
         }
         if (vault.state() != VaultService.State.UNINITIALIZED) {
-            Http.sendError(exchange, 409, "The vault already exists");
+            sendError(exchange, 409, "The vault already exists", Code.VAULT_ALREADY_CREATED);
             return;
         }
         // Frame: (1) key file text (empty: none, or the one given at start), (2) master passphrase, (3) and
@@ -910,8 +953,11 @@ final class ApiHandler implements HttpHandler {
             throw new VaultTooNewException(vault.tooNewFormat());
         }
         if (current != VaultService.State.LOCKED) {
-            Http.sendError(exchange, 409, current == VaultService.State.UNINITIALIZED ? "The vault does not exist yet"
-                    : "Lock the vault before you recover it");
+            if (current == VaultService.State.UNINITIALIZED) {
+                sendError(exchange, 409, "The vault does not exist yet", Code.NO_VAULT);
+            } else {
+                sendError(exchange, 409, "Lock the vault before you recover it", Code.LOCK_FIRST);
+            }
             return;
         }
         RecoveryCodeOffer offer;
@@ -934,7 +980,8 @@ final class ApiHandler implements HttpHandler {
     private void finishRecovery(HttpExchange exchange) throws IOException {
         VaultService.State current = vault.state();
         if (current != VaultService.State.RECOVERING) {
-            throw current == VaultService.State.UNLOCKED ? new IllegalStateException("The vault is not being recovered")
+            throw current == VaultService.State.UNLOCKED
+                    ? new RefusedException(Code.NOT_RECOVERING, "The vault is not being recovered")
                     : new NotUnlockedException(current);
         }
         try (SecretFrame frame = readFrame(exchange, 5);
@@ -952,7 +999,7 @@ final class ApiHandler implements HttpHandler {
             throw new VaultTooNewException(vault.tooNewFormat()); // before the body is read
         }
         if (vault.state() == VaultService.State.UNINITIALIZED) {
-            Http.sendError(exchange, 409, "The vault does not exist yet");
+            sendError(exchange, 409, "The vault does not exist yet", Code.NO_VAULT);
             return;
         }
         try (UnlockRequest request = readUnlockRequest(exchange)) {
@@ -1025,7 +1072,7 @@ final class ApiHandler implements HttpHandler {
             passphrase = new PassphraseGenerator(random).generate(words);
         } catch (IllegalStateException e) {
             // a missing or damaged word list; not a vault state (the generic handler would say so)
-            Http.sendError(exchange, 500, e.getMessage());
+            sendError(exchange, 500, e.getMessage(), Code.WORD_LIST_UNAVAILABLE);
             return;
         }
         try {
@@ -1061,7 +1108,7 @@ final class ApiHandler implements HttpHandler {
     private KeyFile newKeyFileOf(SecretFrame frame, int index) {
         byte[] choice = frame.field(index);
         if (choice.length != 1) {
-            throw new IllegalArgumentException("Malformed request");
+            throw new InvalidInputException(Code.MALFORMED_REQUEST, "Malformed request");
         }
         return switch (choice[0]) {
             case 0 -> {
@@ -1070,24 +1117,24 @@ final class ApiHandler implements HttpHandler {
             }
             case 1 -> {
                 if (frame.isEmpty(index + 1)) {
-                    throw new IllegalArgumentException("The key file is missing");
+                    throw new InvalidInputException(Code.VALUE_REQUIRED, "The key file is missing", Map.of("what", "keyFile"));
                 }
                 yield KeyFile.parse(frame.field(index + 1));
             }
             case 2 -> {
                 requireEmpty(frame, index + 1);
                 if (preloadedKeyFile == null) {
-                    throw new IllegalArgumentException("The app was not started with --keyfile");
+                    throw new InvalidInputException(Code.NO_KEY_FILE_GIVEN, "The app was not started with --keyfile");
                 }
                 yield KeyFile.read(preloadedKeyFile);
             }
-            default -> throw new IllegalArgumentException("Malformed request");
+            default -> throw new InvalidInputException(Code.MALFORMED_REQUEST, "Malformed request");
         };
     }
 
     private static void requireEmpty(SecretFrame frame, int index) {
         if (!frame.isEmpty(index)) {
-            throw new IllegalArgumentException("Malformed request");
+            throw new InvalidInputException(Code.MALFORMED_REQUEST, "Malformed request");
         }
     }
 
@@ -1113,7 +1160,7 @@ final class ApiHandler implements HttpHandler {
         requireVaults();
         TrashRequest request = Http.readJson(exchange, TrashRequest.class);
         if (request.files() == null || request.files().isEmpty()) {
-            throw new IllegalArgumentException("No files given");
+            throw new InvalidInputException(Code.VALUE_REQUIRED, "No files given", Map.of("what", "files"));
         }
         List<Path> known = oldCopies();
         List<Path> chosen = new ArrayList<>();
@@ -1122,10 +1169,10 @@ final class ApiHandler implements HttpHandler {
             try {
                 path = Path.of(file).toAbsolutePath().normalize();
             } catch (java.nio.file.InvalidPathException e) {
-                throw new IllegalArgumentException("Not a copy of this vault: " + file, e);
+                throw new InvalidInputException(Code.NOT_A_COPY, "Not a copy of this vault: " + file, Map.of("file", file), e);
             }
             if (!known.contains(path)) {
-                throw new IllegalArgumentException("Not a copy of this vault: " + file);
+                throw new InvalidInputException(Code.NOT_A_COPY, "Not a copy of this vault: " + file, Map.of("file", file));
             }
             chosen.add(path);
         }
@@ -1246,7 +1293,7 @@ final class ApiHandler implements HttpHandler {
         try (SecretFrame frame = SecretFrame.parse(body, 2)) {
             Arrays.fill(body, (byte) 0);
             if (frame.isEmpty(0)) {
-                throw new IllegalArgumentException("The export passphrase is required");
+                throw new InvalidInputException(Code.VALUE_REQUIRED, "The export passphrase is required", Map.of("what", "exportPassphrase"));
             }
             try (Secret passphrase = AgeFile.passphraseFromUtf8(frame.field(0).clone())) {
                 csv = ImportFile.decrypt(frame.field(1), passphrase);
@@ -1269,15 +1316,14 @@ final class ApiHandler implements HttpHandler {
                     ImportPreview.Item item = plan.item(i);
                     items.add(new CsvItemDto(item.title(), item.username(), item.url(), plan.isDuplicate(i), item.kind()));
                 }
-                List<NotImportedDto> notImported = plan.notImported().stream()
-                        .map(n -> new NotImportedDto(n.what(), n.count(), n.unit())).toList();
+                List<NotImportedDto> notImported = plan.notImported().stream().map(NotImportedDto::of).toList();
                 Http.sendJson(exchange, 200, new CsvPreviewDto(plan.format(), plan.count(), plan.duplicates(),
-                        plan.skipped(), plan.warnings(), notImported, items));
+                        plan.skipped(), messages(plan.warnings()), NoticeDto.of(plan.warnings()), notImported, items));
                 return;
             }
             ImportReport report = plan.importInto(vault); // one transaction
             Http.sendJson(exchange, 200, new CsvImportDto(report.imported(), report.duplicatesSkipped(), report.skipped(),
-                    report.warnings(), report.generated()));
+                    messages(report.warnings()), NoticeDto.of(report.warnings()), report.generated()));
         }
     }
 
@@ -1297,7 +1343,7 @@ final class ApiHandler implements HttpHandler {
         try (SecretFrame frame = readFrame(exchange, last + 1);
              ReEntryFields reEntry = ReEntryFields.read(frame, 0, preloadedKeyFile)) {
             if (frame.isEmpty(last)) {
-                throw new IllegalArgumentException("The export passphrase is required");
+                throw new InvalidInputException(Code.VALUE_REQUIRED, "The export passphrase is required", Map.of("what", "exportPassphrase"));
             }
             try (Secret passphrase = AgeFile.passphraseFromUtf8(frame.field(last).clone())) {
                 AgeFile.requireStrongEnough(passphrase);
@@ -1343,12 +1389,12 @@ final class ApiHandler implements HttpHandler {
         byte[] file;
         int count;
         List<String> skipped = new ArrayList<>();
-        List<String> warnings = new ArrayList<>(); // what Bitwarden would refuse, a file too large for the import
+        List<Notice> warnings = new ArrayList<>(); // what Bitwarden would refuse, a file too large for the import
         int last = ReEntryFields.MASTER_FIELDS;
         try (SecretFrame frame = readFrame(exchange, last + 1);
              ReEntryFields reEntry = ReEntryFields.read(frame, 0, preloadedKeyFile)) {
             if (frame.isEmpty(last)) {
-                throw new IllegalArgumentException("The export passphrase is required");
+                throw new InvalidInputException(Code.VALUE_REQUIRED, "The export passphrase is required", Map.of("what", "exportPassphrase"));
             }
             try (Secret passphrase = AgeFile.passphraseFromUtf8(frame.field(last).clone())) {
                 AgeFile.requireStrongEnough(passphrase);
@@ -1363,7 +1409,7 @@ final class ApiHandler implements HttpHandler {
                 }
             }
         }
-        exchange.getResponseHeaders().set("X-Export-Warnings", percentEncoded(Http.JSON.writeValueAsString(warnings)));
+        setExportWarnings(exchange, warnings);
         sendExport(exchange, "application/octet-stream", ".json.age", count, skipped, file);
     }
 
@@ -1376,7 +1422,7 @@ final class ApiHandler implements HttpHandler {
         byte[] json;
         int count;
         List<String> skipped = new ArrayList<>();
-        List<String> warnings = new ArrayList<>();
+        List<Notice> warnings = new ArrayList<>();
         try (SecretFrame frame = readFrame(exchange, ReEntryFields.MASTER_FIELDS);
              ReEntryFields reEntry = ReEntryFields.read(frame, 0, preloadedKeyFile)) {
             vault.verifyReEntry(reEntry.reEntry());
@@ -1384,7 +1430,7 @@ final class ApiHandler implements HttpHandler {
             count = entries.size();
             json = BitwardenJsonExport.build(vault, entries, skipped, warnings);
         }
-        exchange.getResponseHeaders().set("X-Export-Warnings", percentEncoded(Http.JSON.writeValueAsString(warnings)));
+        setExportWarnings(exchange, warnings);
         sendExport(exchange, "application/json; charset=utf-8", ".json", count, skipped, json); // wiped after sending
     }
 
@@ -1422,6 +1468,16 @@ final class ApiHandler implements HttpHandler {
         Http.send(exchange, 200, contentType, body);
     }
 
+    /**
+     * The warnings of a complete export: {@code X-Export-Warnings} their English texts, {@code X-Export-Notices} the
+     * same with their codes ({@link NoticeDto}); both JSON arrays, percent-encoded like {@code X-Export-Skipped}.
+     */
+    private static void setExportWarnings(HttpExchange exchange, List<Notice> warnings) throws IOException {
+        exchange.getResponseHeaders().set("X-Export-Warnings", percentEncoded(Http.JSON.writeValueAsString(messages(warnings))));
+        exchange.getResponseHeaders().set("X-Export-Notices",
+                percentEncoded(Http.JSON.writeValueAsString(NoticeDto.of(warnings))));
+    }
+
     /** For tests: a lower scrypt work factor than {@link AgeFile#DEFAULT_LOG_N}. */
     void exportWorkFactor(int logN) {
         this.exportLogN = logN;
@@ -1442,12 +1498,13 @@ final class ApiHandler implements HttpHandler {
                 } else if (key.equals("duplicates") && duplicates == null) {
                     duplicates = DuplicateMode.parse(value);
                 } else {
-                    throw new IllegalArgumentException("Invalid query: use mode=preview or mode=import, "
+                    throw new InvalidInputException(Code.MALFORMED_REQUEST, "Invalid query: use mode=preview or mode=import, "
                             + "optionally duplicates=skip or duplicates=add");
                 }
             }
             if (mode == null) {
-                throw new IllegalArgumentException("Invalid query: mode=preview or mode=import is required");
+                throw new InvalidInputException(Code.MALFORMED_REQUEST,
+                        "Invalid query: mode=preview or mode=import is required");
             }
             return new CsvQuery(mode.equals("preview"), duplicates == null ? DuplicateMode.SKIP : duplicates);
         }
@@ -1493,7 +1550,7 @@ final class ApiHandler implements HttpHandler {
                 Totp.Code code = vault.oneTimeCode(id, fieldId);
                 Http.sendJson(exchange, 200, new CodeDto(code.code(), code.remaining()));
             }
-            default -> Http.sendError(exchange, 405, "Method not allowed");
+            default -> sendError(exchange, 405, "Method not allowed", Code.METHOD_NOT_ALLOWED);
         }
     }
 
@@ -1514,7 +1571,7 @@ final class ApiHandler implements HttpHandler {
                 vault.detach(id, attachmentId);
                 Http.sendNoContent(exchange);
             }
-            default -> Http.sendError(exchange, 405, "Method not allowed");
+            default -> sendError(exchange, 405, "Method not allowed", Code.METHOD_NOT_ALLOWED);
         }
     }
 
@@ -1611,7 +1668,7 @@ final class ApiHandler implements HttpHandler {
         try (SecretFrame frame = SecretFrame.parseAll(body)) {
             CreateKindRequest request = Http.parseJson(frame.field(0), CreateKindRequest.class);
             if (request.kind() == null) {
-                throw new IllegalArgumentException("The kind is required");
+                throw new InvalidInputException(Code.VALUE_REQUIRED, "The kind is required", Map.of("what", "kind"));
             }
             List<FieldDraft> fields = fieldDrafts(request.fields(), frame, 1, secrets);
             created = vault.createEntry(new EntryContent(request.kind(), request.title(), "", request.urls(),
@@ -1635,12 +1692,12 @@ final class ApiHandler implements HttpHandler {
         int next = first;
         for (FieldRequest field : requests == null ? List.<FieldRequest>of() : requests) {
             if (field == null || field.kind() == null) {
-                throw new IllegalArgumentException("A field needs its kind");
+                throw new InvalidInputException(Code.VALUE_REQUIRED, "A field needs its kind", Map.of("what", "fieldKind"));
             }
             char[] secret = null;
             if (field.kind().equals(FieldDraft.HIDDEN) || field.kind().equals(FieldDraft.TOTP)) {
                 if (next >= frame.size()) {
-                    throw new IllegalArgumentException("Malformed request");
+                    throw new InvalidInputException(Code.MALFORMED_REQUEST, "Malformed request");
                 }
                 secret = frame.chars(next++);
                 secrets.add(secret);
@@ -1648,7 +1705,7 @@ final class ApiHandler implements HttpHandler {
             fields.add(FieldDraft.of(field.kind(), field.label(), field.role(), field.value(), secret));
         }
         if (next != frame.size()) {
-            throw new IllegalArgumentException("Malformed request");
+            throw new InvalidInputException(Code.MALFORMED_REQUEST, "Malformed request");
         }
         return fields;
     }
@@ -1666,12 +1723,12 @@ final class ApiHandler implements HttpHandler {
         Entry created;
         try (SecretFrame frame = SecretFrame.parseAll(body)) {
             if (frame.size() < 2) {
-                throw new IllegalArgumentException("Malformed request");
+                throw new InvalidInputException(Code.MALFORMED_REQUEST, "Malformed request");
             }
             CreateLoginRequest request = Http.parseJson(frame.field(0), CreateLoginRequest.class);
             boolean generated = request.policy() != null;
             if (generated && !frame.isEmpty(1)) {
-                throw new IllegalArgumentException("Malformed request"); // a policy and a password: which one?
+                throw new InvalidInputException(Code.MALFORMED_REQUEST, "Malformed request"); // a policy and a password: which one?
             }
             char[] password = generated ? null : frame.chars(1);
             if (password != null) {
@@ -1735,7 +1792,7 @@ final class ApiHandler implements HttpHandler {
 
     private static FieldDraft fieldDraft(FieldRequest request, char[] secret) {
         if (request.kind() == null) {
-            throw new IllegalArgumentException("The kind of the field is required");
+            throw new InvalidInputException(Code.VALUE_REQUIRED, "The kind of the field is required", Map.of("what", "fieldKind"));
         }
         return FieldDraft.of(request.kind(), request.label(), request.role(), request.value(), secret);
     }
@@ -1744,7 +1801,7 @@ final class ApiHandler implements HttpHandler {
         requireUnlocked();
         FieldOrderRequest request = Http.readJson(exchange, FieldOrderRequest.class);
         if (request.order() == null) {
-            throw new IllegalArgumentException("The order is required");
+            throw new InvalidInputException(Code.VALUE_REQUIRED, "The order is required", Map.of("what", "order"));
         }
         List<UUID> order = new ArrayList<>();
         for (String fieldId : request.order()) {
@@ -1765,7 +1822,7 @@ final class ApiHandler implements HttpHandler {
         requireUnlocked();
         CardNumberHintRequest request = Http.readJson(exchange, CardNumberHintRequest.class);
         if (request.enabled() == null) {
-            throw new IllegalArgumentException("enabled is required");
+            throw new InvalidInputException(Code.VALUE_REQUIRED, "enabled is required", Map.of("what", "enabled"));
         }
         CardNumberHintChange change = vault.setCardNumberHint(request.enabled());
         Http.sendJson(exchange, 200, new CardNumberHintDto(change.enabled(), change.changed(), change.skipped()));
@@ -1775,7 +1832,7 @@ final class ApiHandler implements HttpHandler {
         requireUnlocked();
         BrowserAccessRequest request = Http.readJson(exchange, BrowserAccessRequest.class);
         if (request.enabled() == null) {
-            throw new IllegalArgumentException("enabled is required");
+            throw new InvalidInputException(Code.VALUE_REQUIRED, "enabled is required", Map.of("what", "enabled"));
         }
         vault.setBrowserAccess(request.enabled());
         Http.sendJson(exchange, 200, new BrowserAccessDto(vault.browserAccess()));
@@ -1816,8 +1873,8 @@ final class ApiHandler implements HttpHandler {
         switch (decision) {
             case DONE -> Http.sendNoContent(exchange);
             case NOT_FOUND -> throw new NotFoundException();
-            case TOO_EARLY -> Http.sendError(exchange, 409, "Look at the request for a second before you allow it.",
-                    "TOO_EARLY");
+            case TOO_EARLY -> sendError(exchange, 409, "Look at the request for a second before you allow it.",
+                    Code.TOO_EARLY);
         }
     }
 
@@ -1836,19 +1893,21 @@ final class ApiHandler implements HttpHandler {
         requireUnlocked();
         HealthRequest request = Http.readJson(exchange, HealthRequest.class);
         if (request.breachFile() == null || request.breachFile().isBlank()) {
-            throw new IllegalArgumentException("The path of the Pwned Passwords file is required");
+            throw new InvalidInputException(Code.VALUE_REQUIRED, "The path of the Pwned Passwords file is required", Map.of("what", "breachFile"));
         }
         Path path;
         try {
             path = Path.of(request.breachFile().strip());
         } catch (java.nio.file.InvalidPathException e) {
-            throw new IllegalArgumentException("Not a valid path: " + request.breachFile().strip());
+            throw new InvalidInputException(Code.BREACH_FILE_INVALID, "Not a valid path: " + request.breachFile().strip(),
+                    Map.of("problem", "path", "file", request.breachFile().strip()));
         }
         PasswordHealth health;
         try (app.hatchlock.health.BreachList breaches = app.hatchlock.health.BreachList.open(path)) {
             health = vault.passwordHealth(breaches);
         } catch (java.io.UncheckedIOException e) {
-            throw new IllegalArgumentException("Cannot read the Pwned Passwords file " + path);
+            throw new InvalidInputException(Code.BREACH_FILE_INVALID, "Cannot read the Pwned Passwords file " + path,
+                    Map.of("problem", "unreadable", "file", path.toString()));
         }
         Http.sendJson(exchange, 200, HealthDto.of(health));
     }
@@ -1885,16 +1944,16 @@ final class ApiHandler implements HttpHandler {
         byte[] passphrase = null;
         try {
             if (body.length < 2) {
-                throw new IllegalArgumentException("The master passphrase is required");
+                throw new InvalidInputException(Code.VALUE_REQUIRED, "The master passphrase is required", Map.of("what", "master"));
             }
             int keyLength = ((body[0] & 0xFF) << 8) | (body[1] & 0xFF);
             if (keyLength > body.length - 2) {
-                throw new IllegalArgumentException("Malformed request");
+                throw new InvalidInputException(Code.MALFORMED_REQUEST, "Malformed request");
             }
             keyText = Arrays.copyOfRange(body, 2, 2 + keyLength);
             passphrase = Arrays.copyOfRange(body, 2 + keyLength, body.length);
             if (passphrase.length == 0) {
-                throw new IllegalArgumentException("The master passphrase is required");
+                throw new InvalidInputException(Code.VALUE_REQUIRED, "The master passphrase is required", Map.of("what", "master"));
             }
             KeyFile keyFile = keyLength > 0 ? KeyFile.parse(keyText)
                     : preloadedKeyFile != null ? KeyFile.read(preloadedKeyFile) : null;
@@ -1949,10 +2008,11 @@ final class ApiHandler implements HttpHandler {
         static ReEntryFields read(SecretFrame frame, int index, Path preloadedKeyFile) {
             byte[] kind = frame.field(index);
             if (kind.length != 1) {
-                throw new IllegalArgumentException("Malformed request");
+                throw new InvalidInputException(Code.MALFORMED_REQUEST, "Malformed request");
             }
             if (kind[0] != MASTER) {
-                throw new IllegalArgumentException("This version confirms sensitive operations with the master passphrase only");
+                throw new InvalidInputException(Code.MASTER_RE_ENTRY_ONLY,
+                        "This version confirms sensitive operations with the master passphrase only");
             }
             KeyFile keyFile = !frame.isEmpty(index + 1) ? KeyFile.parse(frame.field(index + 1))
                     : preloadedKeyFile != null ? KeyFile.read(preloadedKeyFile) : null;
@@ -1993,7 +2053,7 @@ final class ApiHandler implements HttpHandler {
 
     private static PasswordPolicy requirePolicy(PolicyDto policy) {
         if (policy == null) {
-            throw new IllegalArgumentException("Policy is required");
+            throw new InvalidInputException(Code.VALUE_REQUIRED, "Policy is required", Map.of("what", "policy"));
         }
         return policy.toPolicy();
     }
@@ -2012,7 +2072,7 @@ final class ApiHandler implements HttpHandler {
         }
         Matcher matcher = HISTORY_QUERY.matcher(query);
         if (!matcher.matches()) {
-            throw new IllegalArgumentException("Invalid query");
+            throw new InvalidInputException(Code.MALFORMED_REQUEST, "Invalid query");
         }
         return Integer.parseInt(matcher.group(1));
     }
@@ -2024,7 +2084,7 @@ final class ApiHandler implements HttpHandler {
         }
         Matcher matcher = WORDS_QUERY.matcher(query);
         if (!matcher.matches()) {
-            throw new IllegalArgumentException("Invalid query: use words=<n>");
+            throw new InvalidInputException(Code.MALFORMED_REQUEST, "Invalid query: use words=<n>");
         }
         int words = Integer.parseInt(matcher.group(1));
         PassphraseGenerator.requireWordCount(words);

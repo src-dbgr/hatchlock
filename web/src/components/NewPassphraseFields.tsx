@@ -14,6 +14,7 @@ import {
 import {
   bitsToGuessesLog10,
   estimateStrength,
+  hintText,
   loadEstimator,
   strengthProblem,
   VERDICT_LABELS,
@@ -300,7 +301,7 @@ function StrengthMeter({ model, id, fileNoun }: { model: NewPassphrase; id: stri
     announcement = [
       t("auth.strength.labelSentence", { verdict: VERDICT_LABELS[verdict] }),
       verdict === "tooWeak" ? t("auth.strength.tooWeakAnnouncement") : null,
-      estimate.warning,
+      estimate.warning === null ? null : hintText("warning", estimate.warning),
     ]
       .filter((part) => part !== null)
       .join(" ");
@@ -345,12 +346,12 @@ function StrengthMeter({ model, id, fileNoun }: { model: NewPassphrase; id: stri
           </>
         )}
         {estimate !== null && estimate.warning !== null ? (
-          <p className="small strength-feedback">{estimate.warning}</p>
+          <p className="small strength-feedback">{hintText("warning", estimate.warning)}</p>
         ) : null}
         {estimate !== null && estimate.suggestions.length > 0 ? (
           <ul className="small muted strength-suggestions">
             {estimate.suggestions.map((s) => (
-              <li key={s}>{s}</li>
+              <li key={s}>{hintText("suggestion", s)}</li>
             ))}
           </ul>
         ) : null}

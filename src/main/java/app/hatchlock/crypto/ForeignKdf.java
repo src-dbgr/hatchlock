@@ -43,8 +43,9 @@ public final class ForeignKdf {
      */
     public static byte[] pbkdf2Sha256(byte[] password, byte[] salt, int iterations) {
         if (iterations < MIN_PBKDF2_ITERATIONS || iterations > MAX_PBKDF2_ITERATIONS) {
-            throw new IllegalArgumentException("PBKDF2 iterations must be between " + MIN_PBKDF2_ITERATIONS + " and "
-                    + MAX_PBKDF2_ITERATIONS + ", the file has " + iterations);
+            throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.KDF_PARAMETER, "PBKDF2 iterations must be between " + MIN_PBKDF2_ITERATIONS + " and "
+                    + MAX_PBKDF2_ITERATIONS + ", the file has " + iterations,
+                    java.util.Map.of("parameter", "pbkdf2Iterations", "value", iterations, "min", MIN_PBKDF2_ITERATIONS, "max", MAX_PBKDF2_ITERATIONS));
         }
         return pbkdf2(password, salt, iterations);
     }
@@ -121,16 +122,19 @@ public final class ForeignKdf {
      */
     public static byte[] argon2id(byte[] password, byte[] salt, int memoryMiB, int iterations, int parallelism) {
         if (memoryMiB < MIN_ARGON2_MEMORY_MIB || memoryMiB > MAX_ARGON2_MEMORY_MIB) {
-            throw new IllegalArgumentException("Argon2id memory must be between " + MIN_ARGON2_MEMORY_MIB + " and "
-                    + MAX_ARGON2_MEMORY_MIB + " MiB, the file has " + memoryMiB);
+            throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.KDF_PARAMETER, "Argon2id memory must be between " + MIN_ARGON2_MEMORY_MIB + " and "
+                    + MAX_ARGON2_MEMORY_MIB + " MiB, the file has " + memoryMiB,
+                    java.util.Map.of("parameter", "argon2Memory", "value", memoryMiB, "min", MIN_ARGON2_MEMORY_MIB, "max", MAX_ARGON2_MEMORY_MIB));
         }
         if (iterations < MIN_ARGON2_ITERATIONS || iterations > MAX_ARGON2_ITERATIONS) {
-            throw new IllegalArgumentException("Argon2id iterations must be between " + MIN_ARGON2_ITERATIONS + " and "
-                    + MAX_ARGON2_ITERATIONS + ", the file has " + iterations);
+            throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.KDF_PARAMETER, "Argon2id iterations must be between " + MIN_ARGON2_ITERATIONS + " and "
+                    + MAX_ARGON2_ITERATIONS + ", the file has " + iterations,
+                    java.util.Map.of("parameter", "argon2Iterations", "value", iterations, "min", MIN_ARGON2_ITERATIONS, "max", MAX_ARGON2_ITERATIONS));
         }
         if (parallelism < MIN_ARGON2_PARALLELISM || parallelism > MAX_ARGON2_PARALLELISM) {
-            throw new IllegalArgumentException("Argon2id parallelism must be between " + MIN_ARGON2_PARALLELISM
-                    + " and " + MAX_ARGON2_PARALLELISM + ", the file has " + parallelism);
+            throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.KDF_PARAMETER, "Argon2id parallelism must be between " + MIN_ARGON2_PARALLELISM
+                    + " and " + MAX_ARGON2_PARALLELISM + ", the file has " + parallelism,
+                    java.util.Map.of("parameter", "argon2Parallelism", "value", parallelism, "min", MIN_ARGON2_PARALLELISM, "max", MAX_ARGON2_PARALLELISM));
         }
         KdfMemory pool = KdfMemory.SHARED;
         pool.lock();

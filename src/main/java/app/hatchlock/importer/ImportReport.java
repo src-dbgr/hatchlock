@@ -1,5 +1,7 @@
 package app.hatchlock.importer;
 
+import app.hatchlock.message.Notice;
+
 import java.util.List;
 
 /**
@@ -13,13 +15,13 @@ import java.util.List;
  *                          token in a Hatchlock export (see {@link CsvExport}); the others have
  *                          saved passwords
  */
-public record ImportReport(int imported, int duplicatesSkipped, int skipped, List<String> warnings, int generated) {
+public record ImportReport(int imported, int duplicatesSkipped, int skipped, List<Notice> warnings, int generated) {
 
     public ImportReport {
         warnings = List.copyOf(warnings);
     }
 
-    public ImportReport(int imported, int duplicatesSkipped, int skipped, List<String> warnings) {
+    public ImportReport(int imported, int duplicatesSkipped, int skipped, List<Notice> warnings) {
         this(imported, duplicatesSkipped, skipped, warnings, 0);
     }
 }

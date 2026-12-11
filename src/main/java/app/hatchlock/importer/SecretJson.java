@@ -121,18 +121,20 @@ final class SecretJson {
         boolean done = false;
         try (JsonParser parser = factory.createParser(json)) {
             if (parser.nextToken() != JsonToken.START_OBJECT) {
-                throw new IllegalArgumentException("The file is not a JSON object");
+                throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.JSON_INVALID, "The file is not a JSON object",
+                        java.util.Map.of("problem", "notAnObject"));
             }
             int[] count = {0};
             Obj root = (Obj) read(parser, 1, strings, count);
             if (parser.nextToken() != null) {
-                throw new IllegalArgumentException("The JSON has data after its end");
+                throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.JSON_INVALID, "The JSON has data after its end",
+                        java.util.Map.of("problem", "dataAfterEnd"));
             }
             done = true;
             return new Document(root, strings);
         } catch (IOException e) {
             // Jackson's message names the position, never a value of the file beyond a few characters of a token
-            throw new IllegalArgumentException("The file is not valid JSON (" + describe(e) + ")", e);
+            throw invalidJson(e);
         } finally {
             if (!done) {
                 strings.forEach(chars -> Arrays.fill(chars, '\0'));
@@ -158,11 +160,13 @@ final class SecretJson {
 
     private static Node read(JsonParser parser, int depth, List<char[]> strings, int[] count) throws IOException {
         if (++count[0] > MAX_VALUES) {
-            throw new IllegalArgumentException("The JSON has more than " + MAX_VALUES + " values");
+            throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.JSON_INVALID, "The JSON has more than " + MAX_VALUES + " values",
+                    java.util.Map.of("problem", "tooManyValues", "max", MAX_VALUES));
         }
         JsonToken token = parser.currentToken();
         if ((token == JsonToken.START_OBJECT || token == JsonToken.START_ARRAY) && depth > MAX_DEPTH) {
-            throw new IllegalArgumentException("The JSON is nested too deeply");
+            throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.JSON_INVALID, "The JSON is nested too deeply",
+                    java.util.Map.of("problem", "tooDeep", "max", MAX_DEPTH));
         }
         return switch (token) {
             case START_OBJECT -> {
@@ -173,7 +177,8 @@ final class SecretJson {
                 while (parser.nextToken() == JsonToken.FIELD_NAME) {
                     String key = parser.currentName(); // canonicalised by Jackson: a repeated key is one String
                     if (key.length() > 200) {
-                        throw new IllegalArgumentException("The JSON has a key longer than 200 characters");
+                        throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.JSON_INVALID, "The JSON has a key longer than 200 characters",
+                                java.util.Map.of("problem", "longKey", "max", 200));
                     }
                     boolean duplicate;
                     if (size < 32) {
@@ -188,8 +193,7 @@ final class SecretJson {
                         duplicate = !many.add(key);
                     }
                     if (duplicate) {
-                        throw new IllegalArgumentException("The JSON has the key \"" + BitwardenJson.shown(key, 40)
-                                + "\" twice in one object");
+                        throw duplicateKey(key);
                     }
                     parser.nextToken();
                     Node value = read(parser, depth + 1, strings, count);
@@ -219,7 +223,22 @@ final class SecretJson {
             case VALUE_TRUE -> Bool.TRUE;
             case VALUE_FALSE -> Bool.FALSE;
             case VALUE_NULL -> Null.NULL;
-            default -> throw new IllegalArgumentException("Unexpected JSON token " + token);
+            default -> throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.JSON_INVALID, "Unexpected JSON token " + token,
+                    java.util.Map.of("problem", "unreadable"));
         };
+    }
+
+    /** {@code JSON_INVALID} for a file that Jackson cannot read; {@code detail} names the position. */
+    static IllegalArgumentException invalidJson(java.io.IOException e) {
+        return new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.JSON_INVALID,
+                "The file is not valid JSON (" + describe(e) + ")", java.util.Map.of("problem", "syntax", "detail", describe(e)), e);
+    }
+
+    /** {@code JSON_INVALID}: a key twice in one object (the key is a name of the format, not a value). */
+    static IllegalArgumentException duplicateKey(String key) {
+        String shown = BitwardenJson.shown(key, 40);
+        return new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.JSON_INVALID,
+                "The JSON has the key \"" + shown + "\" twice in one object",
+                java.util.Map.of("problem", "duplicateKey", "key", shown));
     }
 }

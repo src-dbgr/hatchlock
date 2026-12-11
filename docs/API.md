@@ -122,9 +122,10 @@ frontend (static files) and this JSON API under `/api`.
 
 ## Errors
 
-Error responses have the body `{"error": "<human readable message>"}`, and
-some carry a machine readable `"reason"` (below) that the frontend uses instead
-of the message.
+Error responses have the body `{"error": "<human readable message>"}`. Every error the web app can cause
+also carries a machine readable `"reason"` with the values its message names (see "Message codes" below):
+the frontend shows its own text for the reason, in the user's language, and the English `error` only for a
+reason it does not know.
 
 | Status | Meaning |
 |---|---|
@@ -149,9 +150,9 @@ Reasons: `KEY_FILE_REQUIRED` (400), `MASTER_REQUIRED` (400), `SAME_MASTER`
 "Attachments"), `ATTACHMENT_DAMAGED` (422).
 
 Recovery code (see "Recovery code" below): `RECOVERY_CODE_TYPO` (400: not a well-formed code,
-found before any key derivation; the body has `"group": n` (1 to 11) when the typo can be
+found before any key derivation; the body has `"problem"` and `"group": n` (1 to 11) when the typo can be
 located), `RECOVERY_CODE_CONFIRMATION` (400: the two groups typed do not match the code
-offered; the message names the group, or both, by number; it stays offered), `WRONG_RECOVERY_CODE` (401), `NO_RECOVERY_CODE` (409: the vault
+offered; `"groups"` names the group, or both, by number; it stays offered), `WRONG_RECOVERY_CODE` (401), `NO_RECOVERY_CODE` (409: the vault
 has none yet), `RECOVERY_CODE_EXPIRED` (409: no code is offered any more, e.g. the vault was
 locked meanwhile; nothing was written; the sheet written from it opens nothing),
 `RE_ENTRY_REQUIRED` (400: a new code needs a re-entry with the master; or an entry with
@@ -177,6 +178,270 @@ is a `400 {"error": "Invalid request body"}`.
 
 Responses that the JDK HTTP server generates by itself, before our code runs
 (e.g. for a malformed request line), carry none of the headers above.
+
+## Message codes
+
+Every message the web app shows from the server comes with a stable code, so that the app can show its own
+text in the user's language; the English text stays for the command line and for clients that do not know a
+code. The code is the `reason`:
+
+- of an error body, with the values the message names as further fields:
+  `{"error": "This recovery code has a typo. Check group 3.", "reason": "RECOVERY_CODE_TYPO", "problem": "CHECKSUM", "group": 3}`;
+- of a warning of an import (`warningDetails` of `POST /api/import/csv`, next to the English `warnings`) or of a
+  complete export (the header `X-Export-Notices`, next to `X-Export-Warnings`): `{"reason", "data", "message"}`;
+- of a line of `notImported` (`reason` and `data`, next to the English `what`);
+- of `readOnly` in `GET /api/state` (`reason` and `data`, next to the English `message`).
+
+Values are numbers, strings, lists or a nested code (`cause`: `{"reason", …data}`); never a secret, never a
+value of an import file (a title or a column header may be named). A field given as `what`, `problem`, … with
+values chooses one of several texts. A client shows the English text for a code it does not know. The codes
+below are all the server sends (a test checks this list against the server and the web app); an error without
+`reason` is one the web app cannot cause (e.g. a malformed entry record).
+
+### Errors
+
+| Code | Status | Data | Meaning |
+|---|---|---|---|
+| `AGE_DAMAGED` | 400 |  | malformed, truncated or modified age file |
+| `AGE_TOO_LARGE` | 400 |  | more than 5 MiB of content |
+| `AGE_UNSUPPORTED` | 400 |  | an age file this app does not open (see "encrypted export") |
+| `AGE_WORK_FACTOR_TOO_HIGH` | 400 |  | scrypt work factor above 2^20 |
+| `ATTACHMENTS_FULL` | 400 | `left` (bytes) | the attachments of the vault would pass their limit |
+| `ATTACHMENT_DAMAGED` | 422 | `name` | an attachment failed its checks; nothing of it was sent; the rest of the vault is usable |
+| `ATTACHMENT_EXISTS` | 400 | `name` | the entry has an attachment of that name |
+| `ATTACHMENT_NAME_INVALID` | 400 | `problem`: `dots` · `character` · `control` · `reserved` | a name that is not allowed |
+| `ATTACHMENT_NAME_REQUIRED` | 400 |  | an attachment without a name |
+| `ATTACHMENT_NAME_TOO_LONG` | 400 | `max` | the name is too long |
+| `ATTACHMENT_TOO_LARGE` | 400 | `max`, `size` (bytes) | a file larger than an attachment may be |
+| `BITWARDEN_ACCOUNT_RESTRICTED` | 400 |  | an account-restricted encrypted Bitwarden export |
+| `BODY_TOO_LARGE` | 413 |  | the body is larger than the endpoint takes |
+| `BREACH_FILE_INVALID` | 400 | `problem`: `notAFile` · `ntlm` · `format` · `path` · `unreadable`; `file` | the Pwned Passwords file of `POST /api/health` cannot be used |
+| `CHARACTER_CLASS_REQUIRED` | 400 |  | a policy without character classes |
+| `CSV_EMPTY` | 400 |  | an empty CSV file |
+| `CSV_INVALID` | 400 | `problem`: `utf8` · `afterQuote` · `openQuote` · `longField` · `longRow` · `manyFields` · `manyRows`; `line`; `max` for a limit | unreadable CSV |
+| `CSV_UNKNOWN_FORMAT` | 400 |  | no header with a password and a name or URL column |
+| `CURRENT_VAULT` | 409 |  | the open vault cannot be deleted |
+| `DATE_INVALID` | 400 | `what`: `expiry` · `field` | an expiry or the value of a date field that is not a date (`YYYY-MM-DD`, `YYYY-MM`) |
+| `ENTRY_CHANGED_TOO_OFTEN` | 400 |  | the revision counter of the entry is exhausted |
+| `ENTRY_IN_TRASH` | 409 | `title` | an entry in the trash is not changed |
+| `ENTRY_IN_TRASH_ALREADY` | 409 |  | the entry is in the trash already |
+| `ENTRY_NOT_FOUND` | 404 |  | no such entry, field or attachment |
+| `ENTRY_NOT_IN_TRASH` | 409 |  | restore of an entry that is not in the trash |
+| `ENTRY_READ_ONLY` | 409 | `title` | an entry with properties of a newer version is not changed |
+| `ENTRY_TOO_LARGE` | 400 | `bytes`, `max`; `part`: `notes` · `fields` · `urls` · `tags` · `title` · `username` · `attachments` · `ext` (the largest, if known), `partBytes` | the entry exceeds the byte limit of a record |
+| `EXPORT_DAMAGED` | 400 |  | a password-protected Bitwarden export that is malformed or modified |
+| `EXPORT_NEEDS_PASSWORD` | 400 |  | an encrypted export sent to `POST /api/import/csv` |
+| `EXPORT_NOT_PASSWORD_PROTECTED` | 400 |  | a plain Bitwarden export sent to `POST /api/import/encrypted` |
+| `EXPORT_PASSPHRASE_TOO_SHORT` | 400 | `min` | a new export passphrase is too short |
+| `FIELD_NEEDS_VALUE` | 400 | `kind` | a new hidden or one-time code field without a value |
+| `FIELD_NOT_HIDDEN` | 400 | `label` | a reveal of a field that is not hidden |
+| `FIELD_NOT_OTP` | 400 | `label` | a code of a field that is not a one-time code |
+| `FIELD_ORDER_INVALID` | 400 |  | the order does not name every field once |
+| `FIELD_READ_ONLY` | 409 | `label` | a field of a kind this version does not know is not changed |
+| `FILE_EXISTS` | 400 | `file` | the backup file exists already |
+| `GENERATED_PASSWORD` | 409 |  | a generated password is replaced by rotate, not by `PUT …/password` |
+| `HIDDEN_VALUE_EMPTY` | 400 |  | an empty hidden value |
+| `HIDDEN_VALUE_TOO_LONG` | 400 | `max` | a hidden value too long |
+| `IMPORT_FILE_TOO_LARGE` | 400 | `max` (MiB) | an import file larger than it may be |
+| `IMPORT_ITEM_FAILED` | 400 | `item`, `line` (CSV); `cause` (the code of the rule, with its data) | an item broke a rule of the vault in the import's transaction; nothing was imported |
+| `IMPORT_TOO_MANY_ITEMS` | 400 | `max` | a JSON file with too many items |
+| `INTERNAL_ERROR` | 500 |  | an unexpected error; no details are returned |
+| `INVALID_TOKEN` | 400 | `problem`: `prefix` · `characters` · `length` · `checksum` · `version` · `parameters` | not a usable `spm1:` token |
+| `JSON_INVALID` | 400 | `problem`: `notAnObject` · `dataAfterEnd` · `syntax` (`detail`: the position) · `tooManyValues` · `tooDeep` · `longKey` · `duplicateKey` (`key`) · `unreadable`; `max` for a limit | unreadable JSON |
+| `KDF_MEMORY_LOW` | 409 | `needed`, `total`, `used` (MiB) | too little memory for a key derivation now |
+| `KDF_PARAMETER` | 400 | `parameter`, `value`, `min`, `max` | a key derivation parameter of an encrypted export out of range |
+| `KEYRING_FULL` | 409 | `max` | the vault holds the keys of as many foreign tokens as it can |
+| `KEY_FILE_INVALID` | 400 | `problem`: `notKeyFile` · `characters` · `incomplete` · `checksum`; `file` for a file given at start | not a usable key file |
+| `KEY_FILE_REQUIRED` | 400 |  | the vault needs its key file |
+| `KEY_FILE_UNREADABLE` | 400 | `file` | the key file given at start cannot be read |
+| `KIND_NOT_CHANGEABLE` | 400 | `from`, `to` | this kind cannot be changed to that one |
+| `LOCK_FIRST` | 409 |  | `POST /api/recover/start` while unlocked |
+| `LOGIN_NEEDS_PASSWORD` | 400 |  | a login is created with its password |
+| `MALFORMED_REQUEST` | 400 |  | a body, frame or query the API does not define (the web app never sends one) |
+| `MASTER_REQUIRED` | 400 |  | a token made outside this vault needs the master (`POST /api/entries/import`) |
+| `MASTER_RE_ENTRY_ONLY` | 400 |  | a re-entry of a kind this version does not take |
+| `MASTER_TOO_SHORT` | 400 | `min` | a new master passphrase is too short |
+| `MEMORY_LOW` | 409 |  | the heap check refused moving a file (see "Attachments", import) |
+| `METHOD_NOT_ALLOWED` | 405 |  | method not allowed for this path |
+| `NEWER_SLOT` | 409 | `slot`: `master` · `recovery` | the slot was written by a newer version |
+| `NOTE_TOO_LARGE` | 400 | `max` (bytes) | the secret body of a note too long |
+| `NOT_AN_AGE_FILE` | 400 |  | the field is not an age file |
+| `NOT_A_BITWARDEN_EXPORT` | 400 |  | a JSON file without `items` |
+| `NOT_A_COPY` | 400 | `file` | `POST /api/vault/backups/trash` with a file that is not a copy of this vault |
+| `NOT_A_LOGIN` | 409 | `title`, `kind` | a login endpoint on an entry of another kind |
+| `NOT_FOUND` | 404 |  | unknown path, or an endpoint this server does not offer |
+| `NOT_RECOVERING` | 409 |  | `POST /api/recover/finish` without a recover flow |
+| `NO_KEY_FILE` | 409 |  | the vault has no key file |
+| `NO_KEY_FILE_GIVEN` | 400 |  | key file choice 2 without `--keyfile` at start |
+| `NO_KEY_FOR_TOKEN` | 409 |  | the vault has no key for the token |
+| `NO_MASTER` | 409 |  | the vault has no master slot |
+| `NO_PASSWORD` | 409 |  | the entry has no password |
+| `NO_RECOVERY_CODE` | 409 |  | the vault has no recovery code yet |
+| `NO_SUCH_PREVIOUS_PASSWORD` | 404 |  | no such previous password |
+| `NO_SUCH_VAULT` | 404 |  | the vault does not exist |
+| `NO_TRASH` | 409 |  | a vault of format 6 has no trash |
+| `NO_VAULT` | 409 |  | the vault does not exist yet |
+| `ONLY_LOGIN_HAS_PASSWORD` | 400 | `kind` | only a login is created with a password |
+| `OTP_ALGORITHM` | 400 |  | an algorithm other than SHA1, SHA256, SHA512 |
+| `OTP_CONTROL_CHARACTER` | 400 | `part` | label or issuer with a control character |
+| `OTP_DAMAGED` | 409 | `label` | a stored one-time code is damaged |
+| `OTP_DIGITS` | 400 |  | digits other than 6, 7, 8 |
+| `OTP_EMPTY` | 400 |  | a one-time code without a key or URI |
+| `OTP_FRAGMENT` | 400 |  | a URI with `#` |
+| `OTP_HOTP` | 400 |  | a counter-based `otpauth://hotp/` URI |
+| `OTP_KEY_CHARACTERS` | 400 |  | a key with characters outside base32, or with trailing bits set |
+| `OTP_KEY_LENGTH` | 400 | `min`, `max`, `length` | a base32 key of the wrong length |
+| `OTP_NOT_COMPUTABLE` | 409 | `label`; `cause` (an `OTP_…` code with its data) if known | a stored one-time code cannot be computed |
+| `OTP_NOT_TOTP_URI` | 400 |  | not an `otpauth://totp/` URI |
+| `OTP_NOT_UTF8` | 400 | `part` | label or issuer not valid UTF-8 |
+| `OTP_NO_PARAMETERS` | 400 |  | a URI without parameters |
+| `OTP_NO_SECRET` | 400 |  | a URI without `secret` |
+| `OTP_PARAMETER_SYNTAX` | 400 |  | a parameter that is not `name=value` |
+| `OTP_PARAMETER_TWICE` | 400 | `name` | a parameter twice |
+| `OTP_PERCENT` | 400 | `part` | a `%` not followed by two hex digits |
+| `OTP_PERIOD` | 400 | `min`, `max` | a period out of range |
+| `OTP_TOO_LONG` | 400 | `max` (bytes) | the URI is too long |
+| `OTP_VENDOR` | 400 |  | a vendor-specific code (the `encoder` parameter, e.g. Steam) |
+| `PASSWORD_EMPTY` | 400 |  | an empty password |
+| `PASSWORD_INVALID_CHARACTER` | 400 |  | a password with an invalid character |
+| `PASSWORD_TOO_LONG` | 400 | `max` | a password longer than a saved one may be |
+| `POLICY_LENGTH` | 400 | `min`, `max`, `length` | a policy length out of range |
+| `POLICY_TOO_WEAK` | 400 | `bits` | a policy below the minimum strength |
+| `RECOVERING` | 423 |  | the restricted recover flow refuses everything else |
+| `RECOVERY_CODE_CONFIRMATION` | 400 | `groups`: the numbers of the groups that do not match (one or two) | the two groups typed do not match the code offered; it stays offered |
+| `RECOVERY_CODE_EXHAUSTED` | 409 |  | the sequence number of the recovery code is exhausted |
+| `RECOVERY_CODE_EXPIRED` | 409 |  | no code is offered any more (e.g. the vault was locked meanwhile); nothing was written |
+| `RECOVERY_CODE_NOT_SAVED` | 500 |  | the commit failed; the code shown was never stored; the previous code stays valid |
+| `RECOVERY_CODE_TYPO` | 400 | `problem`: `LENGTH` (`length`) · `CHARACTER` (`letterU`: true for a U) · `CHECKSUM`; `group` (1 to 11) when the typo can be located | not a well-formed code, found before any key derivation |
+| `RECOVERY_CONFIRMATION_REQUIRED` | 400 |  | the two groups are missing |
+| `RE_ENTRY_REQUIRED` | 400 | `purpose`: `reprompt` (`title`) · `recoveryCode` · `browser` (`title`) | a re-entry is needed: an entry with `reprompt` is not open (see `POST /api/reprompt`), or a new recovery code |
+| `SAME_MASTER` | 400 |  | see `PUT /api/vault/master` |
+| `SAME_NAME` | 400 |  | rename to the same name |
+| `SLOT_POLICY` | 409 | `problem`: `unknownSlot` · `tooMany` · `noRecovery` · `noMaster` | a change would leave a set of key slots the design does not allow |
+| `TAG_EMPTY` | 400 | `what`: `tag` · `newName` | `POST /api/tags/rename` with an empty tag |
+| `TAG_INVALID_CHARACTER` | 400 |  | a tag with a comma, control or format character, or not in NFC |
+| `TAG_TOO_LONG` | 400 | `max` | a tag is too long |
+| `TAG_TWICE` | 400 | `tag` | the same tag twice on one entry |
+| `TEXT_LENGTH` | 400 | `what`: `title` · `username` · `url` · `notes` · `label` · `textValue` · `hint` · `tag` · `value`; `min`, `max` | a value of an entry shorter or longer than it may be |
+| `TEXT_NOT_UTF8` | 400 |  | a text field of a frame is not valid UTF-8 |
+| `TEXT_TOO_LONG` | 400 | `what`: `site` · `url` · `username` · `notes`; `max` | a value of a login is too long |
+| `TITLE_REQUIRED` | 400 |  | an entry needs a title |
+| `TOKEN_OWN_SALT` | 400 |  | a token whose salt is a key of this vault |
+| `TOO_EARLY` | 409 |  | a browser request was allowed less than a second after it was shown |
+| `TOO_MANY` | 400 | `what`: `urls` · `history` · `fields` · `attachments` · `tags`; `max` | an entry with more of a kind than it may have |
+| `TOO_MANY_ATTACHMENTS` | 400 | `max` | the entry has as many attachments as it may |
+| `UNFINISHED_TRANSACTION` | 409 | `name` | the vault has an interrupted transaction (a `-journal` file); open and unlock it once, then try again |
+| `UNKNOWN_FIELD_KIND` | 400 | `kind` | a field kind this version does not know |
+| `UNKNOWN_KIND` | 400 | `kind` | an entry kind this version does not write |
+| `UNSUPPORTED_MEDIA_TYPE` | 415 |  | wrong `Content-Type` |
+| `URL_NOT_REMOVABLE` | 400 | `count` | the URL of an entry with several websites cannot be removed by `PUT /api/entries/{id}` |
+| `USERNAME_ONLY_LOGIN` | 400 |  | only a login has a username |
+| `VALUE_INVALID_CHARACTER` | 400 |  | a text with an unpaired surrogate |
+| `VALUE_REQUIRED` | 400 | `what`: `master` · `newMaster` · `exportPassphrase` · `kind` · `fieldKind` · `keyFile` · `files` · `order` · `enabled` · `breachFile` · `characterClasses` · `policy` | a required value is empty or missing |
+| `VAULT_ALREADY_CREATED` | 409 |  | `POST /api/vault` on a vault that exists |
+| `VAULT_CORRUPTED` | 500 |  | the vault data failed its integrity check |
+| `VAULT_EXISTS` | 409 |  | a vault of that name exists |
+| `VAULT_IN_USE` | 409 |  | another instance has the vault open |
+| `VAULT_LOCKED` | 423 |  | the vault is locked (also when it was locked meanwhile) |
+| `VAULT_NAME_INVALID` | 400 | `name` (if given) | not a vault name |
+| `VAULT_NAME_OF_COPY` | 400 | `name` | the name looks like a saved copy, which opens read-only |
+| `VAULT_READ_ONLY` | 409 | `readOnly`: `BACKUP_COPY` (`folder`, `file`) · `NOT_WRITABLE` (`what`: `file` · `folder`) · `NEWER_SLOT` | the vault is open read-only; nothing was written (also `readOnly.data` in `GET /api/state`) |
+| `VAULT_STATE` | 409/423 | `state` | the vault is in a state that does not allow the operation; answered as `VAULT_LOCKED`, `NO_VAULT` … when it is not unlocked |
+| `VAULT_STORAGE` | 500 |  | the vault database cannot be accessed |
+| `VAULT_TOO_NEW` | 409 | `format`, `version` (the first release that reads it, if known) | the vault has a newer format; nothing was written |
+| `WHITE_SPACE_AROUND` | 400 | `what`: `title` · `username` · `url` · `tag` | a value begins or ends with white space |
+| `WORD_COUNT` | 400 | `min`, `max` | `words` of `POST /api/passphrase` out of range |
+| `WORD_LIST_UNAVAILABLE` | 500 |  | the word list of `POST /api/passphrase` is missing or damaged |
+| `WRONG_EXPORT_PASSPHRASE` | 401 |  | the passphrase does not open the file (also a password-protected Bitwarden export) |
+| `WRONG_KEY_FILE` | 401 |  | wrong key file |
+| `WRONG_MASTER` | 401 |  | wrong master passphrase |
+| `WRONG_RECOVERY_CODE` | 401 |  | the code does not open the vault |
+
+### Warnings of an import or export
+
+| Code | Data | Meaning |
+|---|---|---|
+| `EXPORT_TITLE_TOO_LONG` | `title` | a title longer than Bitwarden imports |
+| `EXPORT_TOO_LARGE_TO_IMPORT` | `size`, `max` (MiB) | the export is larger than this app imports |
+| `EXPORT_VALUE_TOO_LONG` | `title`, `what`: `password` · `previousPassword`, `max` (bytes) | a value longer than Bitwarden imports |
+| `ITEM_ATTACHMENTS` | `item`, `title`, `count` | attachments left out |
+| `ITEM_BREAKS_RULE` | `item`, `title`; `cause` (the code of the rule) if known | item skipped: it breaks a rule of the vault |
+| `ITEM_EXPIRY_INVALID` | `item`, `title`, `field` | an expiry that is not a date |
+| `ITEM_FIELDS_BEYOND` | `item`, `title`, `count`, `max` | fields beyond the limit left out |
+| `ITEM_FIELD_TWICE` | `item`, `title`, `field` | one of this app's fields twice |
+| `ITEM_HIDDEN_SPLIT` | `item`, `title`, `label`, `max` | a long hidden value split into several fields |
+| `ITEM_HISTORY_BEYOND` | `item`, `title`, `max` | older previous passwords left out |
+| `ITEM_HISTORY_NOT_LOGIN` | `item`, `title`, `count` | previous passwords of a non-login left out |
+| `ITEM_IN_TRASH` | `item`, `title` | item in the Bitwarden trash skipped |
+| `ITEM_KIND_MISMATCH` | `item`, `title`, `field`, `kind` | the kind of `hatchlock-kind` does not fit |
+| `ITEM_LABEL_SHORTENED` | `item`, `title`, `max` | a field label shortened |
+| `ITEM_LAYOUT_MISMATCH` | `item`, `title`, `field` | the field layout does not fit |
+| `ITEM_LOGIN_WITHOUT_PASSWORD` | `item`, `title` | a login without password becomes `other` |
+| `ITEM_NOTES_AS_BODY` | `item`, `title`, `max` | long notes became the secret body of a note |
+| `ITEM_NOTES_AS_FIELDS` | `item`, `title`, `max` | long notes became hidden fields |
+| `ITEM_NOT_AN_OBJECT` | `item` | item skipped: not an object |
+| `ITEM_OTP_INVALID` | `item`, `title`, `label`; `cause` (an `OTP_…` code) if known | one-time code left out |
+| `ITEM_PASSKEY` | `item`, `title` | passkey left out |
+| `ITEM_SHORTENED` | `item`, `title`, `what`: `title` · `username`, `max` | title or username shortened |
+| `ITEM_TAGS_BEYOND` | `item`, `title`, `max` | tags beyond the limit left out |
+| `ITEM_TAG_CHANGED` | `item`, `title` | a tag changed to fit the rules |
+| `ITEM_TAG_SHORTENED` | `item`, `title`, `max` | a tag shortened |
+| `ITEM_TEXT_AS_HIDDEN` | `item`, `title`, `label`, `max` | a long text value imported as hidden |
+| `ITEM_TOKEN_IGNORED` | `item`, `title`, `field` | a token on an entry without password |
+| `ITEM_TOKEN_INVALID` | `item`, `title`, `field` | a token that is not valid |
+| `ITEM_UNKNOWN_TYPE` | `item`, `title`, `type` | item of an unknown type skipped |
+| `ITEM_URLS_BEYOND` | `item`, `title`, `max` | websites beyond the limit left out |
+| `ITEM_URL_TOO_LONG` | `item`, `title`, `max` | a website too long left out |
+| `ROW_ARCHIVED` | `line` | row skipped: archived |
+| `ROW_BAD_TOKEN` | `line` | the token is not readable; the password is saved |
+| `ROW_EXTRA_FIELDS` | `line`, `fields`, `header` | row skipped: more fields than the header |
+| `ROW_FEW_FIELDS` | `line`, `fields`, `header` | fewer fields than the header, the missing ones empty |
+| `ROW_NOT_LOGIN` | `line` | row skipped: not a login |
+| `ROW_NO_PASSWORD` | `line` | row skipped: no password |
+| `ROW_OTP_INVALID` | `line`; `cause` (an `OTP_…` code) if known | one-time code left out |
+| `ROW_OTP_TOO_LARGE` | `line` | one-time code left out, the entry would be too large |
+| `ROW_SHORTENED` | `line`, `what`: `site` · `url` · `username` · `notes` | a value shortened to fit the byte limit |
+| `ROW_TAGS_BEYOND` | `line`, `max` | tags beyond the limit left out |
+| `ROW_TAGS_TOO_LARGE` | `line` | tags left out, the entry would be too large |
+| `ROW_TAG_SHORTENED` | `line`, `max` | a tag shortened |
+| `ROW_TRUNCATED` | `line`, `what`: `site` · `url` · `username` · `notes`, `max` | a value cut to its limit |
+| `ROW_URLS_TO_NOTES` | `line`, `count` | further URLs moved to the notes |
+
+A warning of a JSON import names the item by its number (`item`, from 1) and its title (`title`, if any).
+
+### What an import does not take over (`notImported`)
+
+| Code | Data | Meaning |
+|---|---|---|
+| `LOST_ARCHIVED` |  | archived items |
+| `LOST_ATTACHMENTS` |  | attachments |
+| `LOST_BAD_EXPIRY` | `field` | expiry dates that are not dates |
+| `LOST_BAD_TOKEN` |  | tokens that are not readable |
+| `LOST_BREAKS_RULE` |  | items that break a rule of the vault |
+| `LOST_COLUMN` | `column` (its header) | a column the import does not read |
+| `LOST_COLUMN_NO_HEADER` | `column` (its number) | a column without header |
+| `LOST_CUSTOM_FIELDS` | `column` (if the format names it) | custom fields of a CSV row |
+| `LOST_DATES` |  | creation and change dates |
+| `LOST_EXTRA_FIELDS` |  | rows with more fields than the header |
+| `LOST_HISTORY_NOT_LOGIN` |  | previous passwords of non-logins |
+| `LOST_INVALID_OTP` |  | one-time codes that are not valid |
+| `LOST_IN_TRASH` |  | items in the Bitwarden trash |
+| `LOST_ITEM_TYPE` | `type`: `note` · `card` · `identity` · `alias` · `sshKey` · `wifi` · `other` | CSV rows that are not logins, by their type |
+| `LOST_KNOWN_COLUMNS` | `kind`: `autofill` · `times` · `realms` · `formAddresses` · `usageTimes` · `other`; `columns` (their headers) | columns of a known format the import does not read |
+| `LOST_LONG_URL` | `max` | websites too long |
+| `LOST_MANY_FIELDS` | `max` | fields beyond the limit |
+| `LOST_MANY_URLS` | `max` | websites beyond the limit |
+| `LOST_MATCH_RULES` |  | website match rules |
+| `LOST_NOT_AN_OBJECT` |  | items that are not a JSON object |
+| `LOST_NO_PASSWORD` |  | rows without a password |
+| `LOST_OLD_HISTORY` | `max` | previous passwords beyond the newest |
+| `LOST_OTP_TOO_LARGE` |  | one-time codes that did not fit |
+| `LOST_PASSKEYS` |  | passkeys |
+| `LOST_SHORTENED_ITEM` |  | text of a JSON item shortened |
+| `LOST_SHORTENED_ROW` |  | text of a CSV row shortened |
+| `LOST_TAGS_BEYOND` | `max` | tags beyond the limit |
+| `LOST_TAGS_TOO_LARGE` |  | tags that did not fit |
+| `LOST_UNKNOWN_TYPE` |  | items of an unknown type |
 
 ## Types
 
@@ -323,10 +588,11 @@ vectors: `src/test/resources/app/hatchlock/web/challenge-v2-vectors.txt`.
   and in the state `TOO_NEW`. A file of an earlier format is not opened
   at all: the app does not start with it, and switching to it answers `500`.
 - `readOnly`: `null`, or why the vault is open read-only:
-  `{ "reason": "BACKUP_COPY" | "NOT_WRITABLE" | "NEWER_SLOT", "message": "…" }`. Set in `LOCKED`
+  `{ "reason": "BACKUP_COPY" | "NOT_WRITABLE" | "NEWER_SLOT", "message": "…", "data": {…} }` (`data`: the values
+  of the message, see `VAULT_READ_ONLY` under "Message codes"). Set in `LOCKED`
   already, as every reason depends only on the file: a copy under `backups/` or `.trash/`
   (`BACKUP_COPY`), a file or folder that cannot be written (`NOT_WRITABLE`), a slot that only a
-  newer version understands (`NEWER_SLOT`). The frontend shows `message` and disables every action that writes the vault from the start: new
+  newer version understands (`NEWER_SLOT`). The frontend shows its text for the reason and disables every action that writes the vault from the start: new
   entry, edit, new password, set or replace a stored password, import, delete entry, master and
   key file changes, rename of the open vault. Reading, showing, copying and the export work.
   If a save is refused anyway (`409 VAULT_READ_ONLY`), the form keeps its content and offers
@@ -633,10 +899,12 @@ also with a warning. A semicolon-separated file is always reported as
 counts rows that are not logins or have no password; `imported` =
 `count − duplicatesSkipped`.
 - `preview` → `200 { "format": "Bitwarden", "count": 42, "duplicates": 3,
-  "skipped": 1, "warnings": ["line 7: …"], "notImported": [ { "what": "Custom fields (column fields)",
-  "count": 5, "unit": "row" } ], "items": [ { "site", "username", "url", "duplicate": false,
-  "kind": "login" } ] }` (`kind`: always `login` for CSV; the entry kind for JSON).
-  Contains no passwords. Nothing is stored.
+  "skipped": 1, "warnings": ["Line 7: …"], "warningDetails": [ { "reason": "ROW_NO_PASSWORD", "data": { "line": 7 },
+  "message": "Line 7: …" } ], "notImported": [ { "what": "Custom fields (column fields)", "count": 5, "unit": "row",
+  "reason": "LOST_CUSTOM_FIELDS", "data": { "column": "fields" } } ], "items": [ { "site", "username", "url",
+  "duplicate": false, "kind": "login" } ] }` (`kind`: always `login` for CSV; the entry kind for JSON).
+  Contains no passwords. Nothing is stored. `warnings` are the English texts, `warningDetails` the same
+  warnings with their codes (see "Message codes").
 - `notImported`: what the file holds that the import does not take over, per kind of data, with the
   number of rows (`unit` `row`, CSV) or items (`item`, JSON) that hold it; only rows or items with a
   non-empty value count; empty if nothing is lost. `what` never contains a value of the file: for a CSV
@@ -645,8 +913,9 @@ counts rows that are not logins or have no password; `imported` =
   login)`, `Cards (not a login)`, `Archived items`, `Rows without a password`, `Items in the Bitwarden
   trash`, …), then columns the import does not read, then values left out or shortened (`One-time codes
   that are not valid`, `Attachments (not part of an export file)`, `Passkeys`, `Creation and change
-  dates`, `Text shortened to fit the vault (…)`, …).
-- `import` → `200 { "imported": 39, "duplicatesSkipped": 3, "skipped": 1, "warnings": [...], "generated": 0 }`.
+  dates`, `Text shortened to fit the vault (…)`, …). `reason` and `data` give the same with a `LOST_…` code.
+- `import` → `200 { "imported": 39, "duplicatesSkipped": 3, "skipped": 1, "warnings": [...], "warningDetails": [...],
+  "generated": 0 }`.
   All in one transaction. `generated`: of the imported entries, those restored
   as generated entries (below).
 
@@ -775,6 +1044,8 @@ Response: `200` with the file as the body and the headers
   of what Bitwarden's server would refuse (`"<title>: the password is longer than Bitwarden imports …"`:
   longer field values and notes are split into several custom fields instead, which this app's import joins
   again) and a note if the file is larger than this app's import reads (16 MiB); usually `[]`,
+- `X-Export-Notices` – complete export only, always present: the same warnings with their codes, a JSON array of
+  `{ "reason", "data", "message" }` encoded the same way (see "Message codes"),
 - `X-Export-Skipped` – only if values were left out: a password, hidden or TOTP value whose secret
   record cannot be opened (missing, damaged, not text) never fails the whole export; it is left out
   (an empty `login_password`, the field missing) and named here as a JSON array of

@@ -1,5 +1,6 @@
 package app.hatchlock.importer;
 
+import app.hatchlock.message.Notice;
 import app.hatchlock.vault.ImportItem;
 
 import java.util.List;
@@ -15,7 +16,7 @@ import java.util.List;
  * @param skipped  number of items that are not imported
  * @param notImported what the file holds that is not taken over, per kind of data (never a value)
  */
-public record EntryImportResult(String format, List<ImportItem> items, List<String> warnings, int skipped,
+public record EntryImportResult(String format, List<ImportItem> items, List<Notice> warnings, int skipped,
                                 List<NotImported> notImported) implements AutoCloseable {
 
     public EntryImportResult {
@@ -24,7 +25,7 @@ public record EntryImportResult(String format, List<ImportItem> items, List<Stri
         notImported = List.copyOf(notImported);
     }
 
-    public EntryImportResult(String format, List<ImportItem> items, List<String> warnings, int skipped) {
+    public EntryImportResult(String format, List<ImportItem> items, List<Notice> warnings, int skipped) {
         this(format, items, warnings, skipped, List.of());
     }
 

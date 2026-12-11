@@ -102,25 +102,30 @@ record AttachmentHeader(String name, long size, int chunks, String digest, Insta
     static String writerName(String name) {
         String trimmed = name == null ? "" : name.strip();
         if (trimmed.isEmpty()) {
-            throw new IllegalArgumentException("An attachment needs a name");
+            throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.ATTACHMENT_NAME_REQUIRED, "An attachment needs a name");
         }
         if (trimmed.length() > MAX_NAME) {
-            throw new IllegalArgumentException("The name of an attachment may have at most " + MAX_NAME + " characters");
+            throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.ATTACHMENT_NAME_TOO_LONG,
+                    "The name of an attachment may have at most " + MAX_NAME + " characters", java.util.Map.of("max", MAX_NAME));
         }
         if (trimmed.equals(".") || trimmed.equals("..")) {
-            throw new IllegalArgumentException("An attachment cannot be named \".\" or \"..\"");
+            throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.ATTACHMENT_NAME_INVALID,
+                    "An attachment cannot be named \".\" or \"..\"", java.util.Map.of("problem", "dots"));
         }
         for (int i = 0; i < trimmed.length(); ) {
             int c = trimmed.codePointAt(i);
             if (Character.isSurrogate((char) c) && Character.charCount(c) == 1) {
-                throw new IllegalArgumentException("The name of an attachment contains an invalid character");
+                throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.ATTACHMENT_NAME_INVALID,
+                        "The name of an attachment contains an invalid character", java.util.Map.of("problem", "character"));
             }
             if (Character.getType(c) == Character.CONTROL || Character.getType(c) == Character.FORMAT) {
-                throw new IllegalArgumentException("The name of an attachment may not contain control or format"
-                        + " characters");
+                throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.ATTACHMENT_NAME_INVALID,
+                        "The name of an attachment may not contain control or format characters",
+                        java.util.Map.of("problem", "control"));
             }
             if (c < 0x80 && "/\\:\"*?<>|".indexOf(c) >= 0) {
-                throw new IllegalArgumentException("The name of an attachment may not contain any of / \\ : \" * ? < > |");
+                throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.ATTACHMENT_NAME_INVALID,
+                        "The name of an attachment may not contain any of / \\ : \" * ? < > |", java.util.Map.of("problem", "reserved"));
             }
             i += Character.charCount(c);
         }

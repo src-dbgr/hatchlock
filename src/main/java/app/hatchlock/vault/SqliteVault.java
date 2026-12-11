@@ -10,6 +10,10 @@ import app.hatchlock.crypto.MasterPassphrase;
 import app.hatchlock.crypto.Randomness;
 import app.hatchlock.crypto.Secret;
 import app.hatchlock.crypto.Utf8;
+import app.hatchlock.message.Code;
+import app.hatchlock.message.Coded;
+import app.hatchlock.message.InvalidInputException;
+import app.hatchlock.message.RefusedException;
 import app.hatchlock.password.Password;
 import app.hatchlock.password.PasswordPolicy;
 import app.hatchlock.token.Token;
@@ -278,13 +282,15 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         if (VaultDirectory.isCopy(file)) {
             return new ReadOnly(ReadOnly.Reason.BACKUP_COPY, "This file is a copy that Hatchlock saved (in "
                     + folder.getFileName() + "/), which is opened read-only. To use it as a vault, take it"
-                    + " in under a new name: hatch vaults restore " + file + " <name>");
+                    + " in under a new name: hatch vaults restore " + file + " <name>",
+                    Map.of("folder", folder.getFileName().toString(), "file", file.toString()));
         }
         boolean fileReadOnly = Files.exists(file) && !Files.isWritable(file);
         boolean folderReadOnly = folder != null && Files.isDirectory(folder) && !Files.isWritable(folder);
         if (fileReadOnly || folderReadOnly) {
             return new ReadOnly(ReadOnly.Reason.NOT_WRITABLE, "The vault " + (fileReadOnly ? "file" : "folder")
-                    + " cannot be written (a read-only medium or folder), so the vault is opened read-only.");
+                    + " cannot be written (a read-only medium or folder), so the vault is opened read-only.",
+                    Map.of("what", fileReadOnly ? "file" : "folder"));
         }
         return null;
     }
@@ -395,7 +401,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
 
     private static ReadOnly newerSlot() {
         return new ReadOnly(ReadOnly.Reason.NEWER_SLOT, "This vault has a way to unlock it that only a newer Hatchlock"
-                + " knows, so this version opens it read-only. Install the latest Hatchlock to change it.");
+                + " knows, so this version opens it read-only. Install the latest Hatchlock to change it.", Map.of());
     }
 
     /** Whether this version understands a slot (its kind and parameters); a malformed known slot counts as understood. */
@@ -416,7 +422,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     public synchronized void create(Secret master, KeyFile keyFile, RecoveryConfirmation confirmation) {
         requireKnownFormat();
         if (metadata != null) {
-            throw new IllegalStateException("The vault already exists");
+            throw new RefusedException(Code.VAULT_ALREADY_CREATED, "The vault already exists");
         }
         if (locationReadOnly != null) {
             throw new VaultReadOnlyException(locationReadOnly);
@@ -479,7 +485,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     public synchronized void unlockVault(Secret master, KeyFile keyFile) throws WrongMasterException, WrongKeyFileException {
         requireKnownFormat();
         if (metadata == null) {
-            throw new IllegalStateException("The vault has not been created yet");
+            throw new RefusedException(Code.NO_VAULT, "The vault has not been created yet");
         }
         if (dataKey != null) { // already unlocked: only a check of the master
             verifyReEntry(new ReEntry.Master(master, keyFile));
@@ -830,8 +836,9 @@ public final class SqliteVault implements VaultService, AutoCloseable {
 
     private static SlotParams.Master masterParams(Slot slot) {
         try {
-            return slot.decodedParams().map(SlotParams.Master.class::cast).orElseThrow(() -> new IllegalStateException(
-                    "The master passphrase of this vault was set by a newer Hatchlock; install the latest version."));
+            return slot.decodedParams().map(SlotParams.Master.class::cast).orElseThrow(() -> new RefusedException(
+                    Code.NEWER_SLOT, "The master passphrase of this vault was set by a newer Hatchlock; install the latest"
+                    + " version.", Map.of("slot", "master")));
         } catch (IllegalArgumentException e) {
             throw new VaultCorruptedException("The master slot of the vault is malformed", e);
         }
@@ -865,7 +872,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         EntryV2 v2 = entry.v2();
         if (v2.reprompt() && repromptOpenUntil().isEmpty()) {
             throw new ReEntryRequiredException("\"" + entry.entry().draft().site() + "\" asks for the master passphrase"
-                    + " again before " + what + ".");
+                    + " again before " + what + ".", Map.of("purpose", "reprompt", "title", entry.entry().draft().site()));
         }
     }
 
@@ -975,8 +982,9 @@ public final class SqliteVault implements VaultService, AutoCloseable {
 
     private static SlotParams.Recovery recoveryParams(Slot slot) {
         try {
-            return slot.decodedParams().map(SlotParams.Recovery.class::cast).orElseThrow(() -> new IllegalStateException(
-                    "The recovery code of this vault was set by a newer Hatchlock; install the latest version."));
+            return slot.decodedParams().map(SlotParams.Recovery.class::cast).orElseThrow(() -> new RefusedException(
+                    Code.NEWER_SLOT, "The recovery code of this vault was set by a newer Hatchlock; install the latest"
+                    + " version.", Map.of("slot", "recovery")));
         } catch (IllegalArgumentException e) {
             throw new VaultCorruptedException("The recovery slot of the vault is malformed", e);
         }
@@ -986,7 +994,8 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     private long nextRecoverySequence(List<Slot> list) {
         long current = recoverySlotOf(list).map(slot -> recoveryParams(slot).sequence()).orElse(0L);
         if (current >= 0xFFFF_FFFFL) {
-            throw new IllegalStateException("The recovery code cannot be replaced any more (sequence number exhausted)");
+            throw new RefusedException(Code.RECOVERY_CODE_EXHAUSTED,
+                    "The recovery code cannot be replaced any more (sequence number exhausted)");
         }
         return current + 1;
     }
@@ -1044,7 +1053,8 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         switch (confirmation) {
             case RecoveryConfirmation.Printed printed -> {
                 if (pendingPurpose != Purpose.CREATE) {
-                    throw new IllegalArgumentException("Confirm the recovery code by typing two of its groups");
+                    throw new InvalidInputException(Code.RECOVERY_CONFIRMATION_REQUIRED,
+                            "Confirm the recovery code by typing two of its groups");
                 }
             }
             case RecoveryConfirmation.Groups groups -> {
@@ -1079,12 +1089,13 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 requireWritable();
                 if (reEntry == null) {
                     throw new ReEntryRequiredException("A new recovery code replaces the current one: confirm it with your"
-                            + " master passphrase.");
+                            + " master passphrase.", Map.of("purpose", "recoveryCode"));
                 }
                 verifyReEntry(reEntry);
                 return offer(Purpose.REGENERATE, nextRecoverySequence(slots));
             }
-            default -> throw new IllegalStateException("The vault is " + state().name().toLowerCase(java.util.Locale.ROOT));
+            default -> throw new RefusedException(Code.VAULT_STATE, "The vault is "
+                    + state().name().toLowerCase(java.util.Locale.ROOT), Map.of("state", state().name()));
         }
     }
 
@@ -1117,10 +1128,10 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         requireKnownFormat();
         Objects.requireNonNull(code, "code");
         if (metadata == null) {
-            throw new IllegalStateException("The vault has not been created yet");
+            throw new RefusedException(Code.NO_VAULT, "The vault has not been created yet");
         }
         if (dataKey != null) {
-            throw new IllegalStateException("Lock the vault before you recover it");
+            throw new RefusedException(Code.LOCK_FIRST, "Lock the vault before you recover it");
         }
         Optional<ReadOnly> readOnly = readOnly();
         if (readOnly.isPresent()) {
@@ -1165,7 +1176,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     @Override
     public synchronized void finishRecovery(Secret newMaster, KeyFile newKeyFile, RecoveryConfirmation confirmation) {
         if (state() != State.RECOVERING) {
-            throw new IllegalStateException("The vault is not being recovered");
+            throw new RefusedException(Code.NOT_RECOVERING, "The vault is not being recovered");
         }
         Objects.requireNonNull(newMaster, "newMaster");
         RecoveryCode code = confirmedCode(confirmation, Purpose.RECOVER); // typed groups only; before any Argon2id run
@@ -1267,7 +1278,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         StoredEntry entry = existing(id);
         Token token = entry.entry().token();
         if (token == null && entry.secret() == null) {
-            throw new IllegalStateException("This entry has no password");
+            throw new RefusedException(Code.NO_PASSWORD, "This entry has no password");
         }
         requireBridgeGrant(entry, granted);
         return token != null ? derive(token) : openSecret(id, entry.secret());
@@ -1287,8 +1298,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         try (app.hatchlock.otp.OtpUri.Parameters parameters = app.hatchlock.otp.OtpUri.read(uri)) {
             return new Password(app.hatchlock.otp.Totp.digits(parameters, at.getEpochSecond()));
         } catch (app.hatchlock.otp.InvalidOtpException e) {
-            throw new IllegalStateException("The one-time code \"" + field.label() + "\" cannot be computed: "
-                    + e.getMessage(), e);
+            throw otpFailed(field, e);
         } finally {
             wipe(uri);
         }
@@ -1311,7 +1321,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     private static void requireBridgeGrant(StoredEntry entry, boolean granted) {
         if (entry.v2().reprompt() && !granted) {
             throw new ReEntryRequiredException("\"" + entry.entry().draft().site() + "\" asks for the master passphrase"
-                    + " in the app before the browser gets it.");
+                    + " in the app before the browser gets it.", Map.of("purpose", "browser", "title", entry.entry().draft().site()));
         }
     }
 
@@ -1339,7 +1349,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         requireWritable();
         StoredEntry old = trashable(id);
         if (inTrash(old)) {
-            throw new IllegalStateException("The entry is in the trash already");
+            throw new RefusedException(Code.ENTRY_IN_TRASH_ALREADY, "The entry is in the trash already");
         }
         Change change = new Change();
         Instant now = Instant.now();
@@ -1355,7 +1365,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         requireWritable();
         StoredEntry old = trashable(id);
         if (!inTrash(old)) {
-            throw new IllegalStateException("The entry is not in the trash");
+            throw new RefusedException(Code.ENTRY_NOT_IN_TRASH, "The entry is not in the trash");
         }
         Change change = new Change();
         StoredEntry restored = LoginView.view(id, LoginView.withTrashed(old.v2(), null, Instant.now()));
@@ -1497,7 +1507,22 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     /** Names the item by its 1-based position and source line; the message never contains a password. */
     private static IllegalArgumentException itemFailed(int index, ImportItem item, IllegalArgumentException cause) {
         String where = "Item " + (index + 1) + (item.line() > 0 ? " (line " + item.line() + ")" : "");
-        return new IllegalArgumentException(where + ": " + cause.getMessage(), cause);
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("item", index + 1);
+        if (item.line() > 0) {
+            data.put("line", item.line());
+        }
+        Coded.of(cause).ifPresent(coded -> data.put("cause", Coded.nested(coded)));
+        return new InvalidInputException(Code.IMPORT_ITEM_FAILED, where + ": " + cause.getMessage(), data, cause);
+    }
+
+    /** A stored one-time code that cannot be computed: its URI was written by another program and is not valid. */
+    private static RefusedException otpFailed(EntryV2.Field field, app.hatchlock.otp.InvalidOtpException e) {
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("label", field.label());
+        Coded.of(e).ifPresent(coded -> data.put("cause", Coded.nested(coded)));
+        return new RefusedException(Code.OTP_NOT_COMPUTABLE, "The one-time code \"" + field.label()
+                + "\" cannot be computed: " + e.getMessage(), data, e);
     }
 
     @Override
@@ -1531,7 +1556,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         entries.values().forEach(entry -> needed.addAll(foreignKeys(entry, metadata)));
         needed.retainAll(keyringIds);
         if (needed.size() >= Keyring.MAX_IMPORTED_KEYS) {
-            throw new IllegalStateException(Keyring.fullMessage());
+            throw new RefusedException(Code.KEYRING_FULL, Keyring.fullMessage(), Map.of("max", Keyring.MAX_IMPORTED_KEYS));
         }
         // a mistyped master must not put a wrong key into the vault: the master slot confirms it first
         verifyMaster(reEntry.passphrase(), reEntry.keyFile());
@@ -1575,7 +1600,8 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 case null, default -> false;
             };
             if (clash) {
-                throw new IllegalArgumentException("This token cannot be imported: its salt is one of the vault's own keys.");
+                throw new InvalidInputException(Code.TOKEN_OWN_SALT,
+                        "This token cannot be imported: its salt is one of the vault's own keys.");
             }
         }
     }
@@ -1610,7 +1636,8 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         requireWritable();
         StoredEntry old = editable(id);
         if (old.entry().kind() != Entry.Kind.STORED) {
-            throw new IllegalStateException("Only a stored password can be replaced; use rotate for a generated one");
+            throw new RefusedException(Code.GENERATED_PASSWORD,
+                    "Only a stored password can be replaced; use rotate for a generated one");
         }
         requireValidStoredPassword(password);
         Change change = new Change();
@@ -1638,7 +1665,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         StoredEntry entry = existing(id);
         Token token = entry.entry().token();
         if (token == null && entry.secret() == null) {
-            throw new IllegalStateException("This entry has no password");
+            throw new RefusedException(Code.NO_PASSWORD, "This entry has no password");
         }
         requireReprompt(entry, "its password is shown or copied");
         return token != null ? derive(token) : openSecret(id, entry.secret());
@@ -1736,7 +1763,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         byte[] keys = Keyring.open(recordKey, keyringRecord);
         try (Secret key = Keyring.key(keys, KeyId.of(token))) {
             if (key == null) {
-                throw new IllegalStateException("The vault has no key for this token");
+                throw new RefusedException(Code.NO_KEY_FOR_TOKEN, "The vault has no key for this token");
             }
             return PasswordManager.passwordFromKey(key, token);
         } finally {
@@ -1772,18 +1799,18 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     static void requireValidStoredPassword(char[] password) {
         Objects.requireNonNull(password, "password");
         if (password.length == 0) {
-            throw new IllegalArgumentException("The password must not be empty");
+            throw new InvalidInputException(Code.PASSWORD_EMPTY, "The password must not be empty");
         }
         if (password.length > MAX_STORED_PASSWORD_LENGTH) {
-            throw new IllegalArgumentException("The password must not be longer than " + MAX_STORED_PASSWORD_LENGTH
-                    + " characters");
+            throw new InvalidInputException(Code.PASSWORD_TOO_LONG, "The password must not be longer than "
+                    + MAX_STORED_PASSWORD_LENGTH + " characters", Map.of("max", MAX_STORED_PASSWORD_LENGTH));
         }
         for (int i = 0; i < password.length; i++) {
             char c = password[i];
             if (Character.isHighSurrogate(c) && i + 1 < password.length && Character.isLowSurrogate(password[i + 1])) {
                 i++;
             } else if (Character.isSurrogate(c)) {
-                throw new IllegalArgumentException("The password contains an invalid character");
+                throw new InvalidInputException(Code.PASSWORD_INVALID_CHARACTER, "The password contains an invalid character");
             }
         }
     }
@@ -1807,7 +1834,8 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         requireWritable();
         Objects.requireNonNull(content, "content");
         if (content.kind().equals(EntryV2.LOGIN)) {
-            throw new IllegalArgumentException("A login is created with its password (hatch add, or the login form)");
+            throw new InvalidInputException(Code.LOGIN_NEEDS_PASSWORD,
+                    "A login is created with its password (hatch add, or the login form)");
         }
         requireWritableKind(content);
         UUID id = UUID.randomUUID();
@@ -1856,11 +1884,11 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         Objects.requireNonNull(content, "content");
         Objects.requireNonNull(fields, "fields");
         if (!content.kind().equals(EntryV2.LOGIN)) {
-            throw new IllegalArgumentException("Only a login is created with a password; a " + content.kind()
-                    + " has none");
+            throw new InvalidInputException(Code.ONLY_LOGIN_HAS_PASSWORD, "Only a login is created with a password; a "
+                    + content.kind() + " has none", Map.of("kind", content.kind()));
         }
         if (content.title().isEmpty()) {
-            throw new IllegalArgumentException("Site is required");
+            throw new InvalidInputException(Code.TITLE_REQUIRED, "Site is required");
         }
         requireWritableKind(content);
     }
@@ -1947,7 +1975,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         StoredEntry old = fieldEditable(id);
         List<EntryV2.Field> current = old.v2().fields();
         if (order.size() != current.size() || new HashSet<>(order).size() != order.size()) {
-            throw new IllegalArgumentException("The new order must name every field of the entry once");
+            throw new InvalidInputException(Code.FIELD_ORDER_INVALID, "The new order must name every field of the entry once");
         }
         List<EntryV2.Field> fields = new ArrayList<>();
         for (UUID fieldId : order) {
@@ -1971,13 +1999,14 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             try {
                 return new Password(Utf8.decode(uri));
             } catch (Utf8.InvalidUtf8Exception e) {
-                throw new IllegalStateException("The one-time code \"" + field.label() + "\" is not valid text", e);
+                throw new RefusedException(Code.OTP_NOT_COMPUTABLE, "The one-time code \"" + field.label()
+                        + "\" is not valid text", Map.of("label", field.label()), e);
             } finally {
                 wipe(uri);
             }
         }
-        throw new IllegalArgumentException("The field \"" + field.label() + "\" is not hidden: its value is shown with"
-                + " the entry");
+        throw new InvalidInputException(Code.FIELD_NOT_HIDDEN, "The field \"" + field.label()
+                + "\" is not hidden: its value is shown with the entry", Map.of("label", field.label()));
     }
 
     @Override
@@ -1987,7 +2016,8 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         StoredEntry entry = existing(id);
         EntryV2.Field field = entry.v2().fields().get(indexOfField(entry.v2(), fieldId));
         if (!field.kind().equals(EntryV2.Field.TOTP)) {
-            throw new IllegalArgumentException("The field \"" + field.label() + "\" is not a one-time code");
+            throw new InvalidInputException(Code.FIELD_NOT_OTP, "The field \"" + field.label() + "\" is not a one-time code",
+                    Map.of("label", field.label()));
         }
         requireReprompt(entry, "its one-time code is shown or copied");
         byte[] uri = openTotp(id, field);
@@ -1995,8 +2025,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             return app.hatchlock.otp.Totp.at(parameters, at.getEpochSecond());
         } catch (app.hatchlock.otp.InvalidOtpException e) {
             // the reader rules of 11.1: an error for this field, never for the vault
-            throw new IllegalStateException("The one-time code \"" + field.label() + "\" cannot be computed: "
-                    + e.getMessage(), e);
+            throw otpFailed(field, e);
         } finally {
             wipe(uri);
         }
@@ -2233,13 +2262,15 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     private static String tagName(String raw, String what) {
         String tag = java.text.Normalizer.normalize(raw == null ? "" : raw.strip(), java.text.Normalizer.Form.NFC);
         if (tag.isEmpty()) {
-            throw new IllegalArgumentException(what + " is empty.");
+            throw new InvalidInputException(Code.TAG_EMPTY, what + " is empty.",
+                    Map.of("what", what.equals("The new name") ? "newName" : "tag"));
         }
         if (tag.length() > EntryV2Codec.MAX_TAG) {
-            throw new IllegalArgumentException("A tag can have at most " + EntryV2Codec.MAX_TAG + " characters.");
+            throw new InvalidInputException(Code.TAG_TOO_LONG, "A tag can have at most " + EntryV2Codec.MAX_TAG
+                    + " characters.", Map.of("max", EntryV2Codec.MAX_TAG));
         }
         if (tag.indexOf(',') >= 0 || tag.chars().anyMatch(Character::isISOControl)) {
-            throw new IllegalArgumentException("A tag cannot contain a comma or a control character.");
+            throw new InvalidInputException(Code.TAG_INVALID_CHARACTER, "A tag cannot contain a comma or a control character.");
         }
         return tag;
     }
@@ -2284,7 +2315,8 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         List<UUID> current = old.v2().attachments();
         for (UUID attachment : current) {
             if (attachmentHeaders.get(attachment.toString()).name().equals(written)) {
-                throw new IllegalArgumentException("The entry has an attachment named \"" + written + "\" already");
+                throw new InvalidInputException(Code.ATTACHMENT_EXISTS, "The entry has an attachment named \"" + written
+                        + "\" already", Map.of("name", written));
             }
         }
         HeapCheck.require(content.length);
@@ -2306,19 +2338,22 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     /** The limits of 14.1 for a file of {@code size} bytes: 1 MiB, 10 per entry, 32 MiB per vault with the trash. */
     private void requireRoomFor(StoredEntry entry, long size) {
         if (size > AttachmentHeader.MAX_SIZE) {
-            throw new IllegalArgumentException("A file may have at most 1 MiB (" + AttachmentHeader.MAX_SIZE
-                    + " bytes); this one has " + size + " bytes");
+            throw new InvalidInputException(Code.ATTACHMENT_TOO_LARGE, "A file may have at most 1 MiB ("
+                    + AttachmentHeader.MAX_SIZE + " bytes); this one has " + size + " bytes",
+                    Map.of("max", AttachmentHeader.MAX_SIZE, "size", size));
         }
         if (entry.v2().attachments().size() >= EntryV2Codec.MAX_ATTACHMENTS) {
-            throw new IllegalArgumentException("An entry may have at most " + EntryV2Codec.MAX_ATTACHMENTS + " attachments");
+            throw new InvalidInputException(Code.TOO_MANY_ATTACHMENTS, "An entry may have at most "
+                    + EntryV2Codec.MAX_ATTACHMENTS + " attachments", Map.of("max", EntryV2Codec.MAX_ATTACHMENTS));
         }
         long total = 0;
         for (AttachmentHeader header : attachmentHeaders.values()) { // trashed entries included (13.1)
             total += header.size();
         }
         if (total + size > AttachmentHeader.MAX_VAULT_SIZE) {
-            throw new IllegalArgumentException("The attachments of a vault may have at most 32 MiB together, those in"
-                    + " the trash included; " + (AttachmentHeader.MAX_VAULT_SIZE - total) + " bytes are left");
+            throw new InvalidInputException(Code.ATTACHMENTS_FULL, "The attachments of a vault may have at most 32 MiB"
+                    + " together, those in the trash included; " + (AttachmentHeader.MAX_VAULT_SIZE - total) + " bytes are left",
+                    Map.of("left", AttachmentHeader.MAX_VAULT_SIZE - total));
         }
     }
 
@@ -2384,8 +2419,8 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     private StoredEntry attachable(UUID id) {
         StoredEntry entry = trashable(id);
         if (inTrash(entry)) {
-            throw new IllegalStateException("The entry \"" + entry.entry().draft().site() + "\" is in the trash: restore"
-                    + " it to change it.");
+            throw new RefusedException(Code.ENTRY_IN_TRASH, "The entry \"" + entry.entry().draft().site()
+                    + "\" is in the trash: restore it to change it.", Map.of("title", entry.entry().draft().site()));
         }
         return entry;
     }
@@ -2428,8 +2463,8 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     private StoredEntry fieldEditable(UUID id) {
         StoredEntry entry = trashable(id);
         if (inTrash(entry)) {
-            throw new IllegalStateException("The entry \"" + entry.entry().draft().site() + "\" is in the trash: restore"
-                    + " it to change it.");
+            throw new RefusedException(Code.ENTRY_IN_TRASH, "The entry \"" + entry.entry().draft().site()
+                    + "\" is in the trash: restore it to change it.", Map.of("title", entry.entry().draft().site()));
         }
         return entry;
     }
@@ -2437,18 +2472,18 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     /** The kinds a writer writes (9.1); only a login has a username. */
     static void requireWritableKind(EntryContent content) {
         if (!EntryV2.KINDS.contains(content.kind())) {
-            throw new IllegalArgumentException("An entry is a login, note, card, identity or other, not \""
-                    + content.kind() + "\"");
+            throw new InvalidInputException(Code.UNKNOWN_KIND, "An entry is a login, note, card, identity or other, not \""
+                    + content.kind() + "\"", Map.of("kind", content.kind()));
         }
         if (!content.kind().equals(EntryV2.LOGIN) && !content.username().isEmpty()) {
-            throw new IllegalArgumentException("Only a login has a username; use a field for it");
+            throw new InvalidInputException(Code.USERNAME_ONLY_LOGIN, "Only a login has a username; use a field for it");
         }
     }
 
     private static void requireKnownField(EntryV2.Field field) {
         if (!field.knownKind()) {
-            throw new EntryReadOnlyException("The field \"" + field.label() + "\" was written by a newer Hatchlock and"
-                    + " cannot be changed or removed here.");
+            throw new EntryReadOnlyException(Code.FIELD_READ_ONLY, "The field \"" + field.label() + "\" was written by a"
+                    + " newer Hatchlock and cannot be changed or removed here.", Map.of("label", field.label()));
         }
     }
 
@@ -2529,8 +2564,8 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         if (uri.length < 1 || uri.length > app.hatchlock.otp.OtpUri.MAX_LENGTH) {
             wipe(uri);
             // sealed and verified, but against the rules of section 10: an error for this field, never for the vault
-            throw new IllegalStateException("The one-time code \"" + field.label() + "\" is damaged: its stored value"
-                    + " has an invalid length");
+            throw new RefusedException(Code.OTP_DAMAGED, "The one-time code \"" + field.label()
+                    + "\" is damaged: its stored value has an invalid length", Map.of("label", field.label()));
         }
         return uri;
     }
@@ -2549,7 +2584,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
      */
     static void requireValidHiddenValue(char[] value, String role) {
         if (value.length == 0) {
-            throw new IllegalArgumentException("A hidden value must not be empty");
+            throw new InvalidInputException(Code.HIDDEN_VALUE_EMPTY, "A hidden value must not be empty");
         }
         long bytes = 0;
         for (int i = 0; i < value.length; i++) {
@@ -2558,18 +2593,19 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 bytes += 4;
                 i++;
             } else if (Character.isSurrogate(c)) {
-                throw new IllegalArgumentException("The value contains an invalid character");
+                throw new InvalidInputException(Code.VALUE_INVALID_CHARACTER, "The value contains an invalid character");
             } else {
                 bytes += c < 0x80 ? 1 : c < 0x800 ? 2 : 3;
             }
         }
         if (role.equals(NOTE_BODY)) {
             if (bytes > MAX_NOTE_BODY_BYTES) {
-                throw new IllegalArgumentException("A secret note may have at most " + MAX_NOTE_BODY_BYTES + " bytes");
+                throw new InvalidInputException(Code.NOTE_TOO_LARGE, "A secret note may have at most " + MAX_NOTE_BODY_BYTES
+                        + " bytes", Map.of("max", MAX_NOTE_BODY_BYTES));
             }
         } else if (value.length > MAX_STORED_PASSWORD_LENGTH) {
-            throw new IllegalArgumentException("A hidden value may have at most " + MAX_STORED_PASSWORD_LENGTH
-                    + " characters");
+            throw new InvalidInputException(Code.HIDDEN_VALUE_TOO_LONG, "A hidden value may have at most "
+                    + MAX_STORED_PASSWORD_LENGTH + " characters", Map.of("max", MAX_STORED_PASSWORD_LENGTH));
         }
     }
 
@@ -2819,7 +2855,8 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         void deleteEntry(StoredEntry entry) {
             EntryV2 v2 = entry.v2();
             if (v2.rev() >= EntryV2Codec.MAX_REV) {
-                throw new IllegalArgumentException("The entry has been changed too often to be deleted");
+                throw new InvalidInputException(Code.ENTRY_CHANGED_TOO_OFTEN, "The entry has been changed too often to be"
+                        + " deleted");
             }
             String id = entry.id().toString();
             write.deletedEntries.add(id);
@@ -2917,7 +2954,8 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             String hint = null;
             if (draft.secret() == null) {
                 if (previous == null || !previous.kind().equals(draft.kind()) || oldSecret == null) {
-                    throw new IllegalArgumentException("A " + draft.kind() + " field needs a value");
+                    throw new InvalidInputException(Code.FIELD_NEEDS_VALUE, "A " + draft.kind() + " field needs a value",
+                            Map.of("kind", draft.kind()));
                 }
                 secret = oldSecret;
                 if (hidden) {
@@ -3097,8 +3135,8 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     private StoredEntry editable(UUID id) {
         StoredEntry entry = changeable(id);
         if (inTrash(entry)) {
-            throw new IllegalStateException("The entry \"" + entry.entry().draft().site() + "\" is in the trash: restore"
-                    + " it to change it.");
+            throw new RefusedException(Code.ENTRY_IN_TRASH, "The entry \"" + entry.entry().draft().site()
+                    + "\" is in the trash: restore it to change it.", Map.of("title", entry.entry().draft().site()));
         }
         return entry;
     }
@@ -3108,8 +3146,9 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         StoredEntry entry = trashable(id);
         EntryV2 v2 = entry.v2();
         if (!v2.kind().equals(EntryV2.LOGIN)) {
-            throw new EntryReadOnlyException("The entry \"" + entry.entry().draft().site() + "\" is of the kind \""
-                    + v2.kind() + "\", not a login: its login values and passwords cannot be changed this way.");
+            throw new EntryReadOnlyException(Code.NOT_A_LOGIN, "The entry \"" + entry.entry().draft().site()
+                    + "\" is of the kind \"" + v2.kind() + "\", not a login: its login values and passwords cannot be"
+                    + " changed this way.", Map.of("title", entry.entry().draft().site(), "kind", v2.kind()));
         }
         return entry;
     }
@@ -3124,9 +3163,10 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         StoredEntry entry = existing(id);
         EntryV2 v2 = entry.v2();
         if (v2.readOnly()) {
-            throw new EntryReadOnlyException("The entry \"" + entry.entry().draft().site() + "\" was written by a newer"
-                    + " Hatchlock with properties this version does not know, so it can be read but not changed here."
-                    + " Install the latest Hatchlock to change it.");
+            throw new EntryReadOnlyException(Code.ENTRY_READ_ONLY, "The entry \"" + entry.entry().draft().site()
+                    + "\" was written by a newer Hatchlock with properties this version does not know, so it can be read"
+                    + " but not changed here. Install the latest Hatchlock to change it.",
+                    Map.of("title", entry.entry().draft().site()));
         }
         return entry;
     }
@@ -3333,8 +3373,9 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         byte[] json = EntryV2Codec.encode(entry.v2());
         try {
             if (json.length > RecordCipher.MAX_PLAINTEXT_LENGTH) {
-                throw new IllegalArgumentException("Entry is too large to be stored (" + json.length + " bytes, at most "
-                        + RecordCipher.MAX_PLAINTEXT_LENGTH + "); shorten the notes");
+                throw new InvalidInputException(Code.ENTRY_TOO_LARGE, "Entry is too large to be stored (" + json.length
+                        + " bytes, at most " + RecordCipher.MAX_PLAINTEXT_LENGTH + "); shorten the notes",
+                        Map.of("bytes", json.length, "max", RecordCipher.MAX_PLAINTEXT_LENGTH));
             }
             return RecordCipher.seal(key, aad(entry.id()), json, random);
         } finally {
@@ -3380,7 +3421,8 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     private void requireUnlocked() {
         State current = state();
         if (current != State.UNLOCKED) {
-            throw new IllegalStateException("The vault is " + current.name().toLowerCase());
+            throw new RefusedException(Code.VAULT_STATE, "The vault is " + current.name().toLowerCase(java.util.Locale.ROOT),
+                    Map.of("state", current.name()));
         }
     }
 

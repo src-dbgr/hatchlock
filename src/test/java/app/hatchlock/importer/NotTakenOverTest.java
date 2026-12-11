@@ -227,7 +227,8 @@ class NotTakenOverTest {
 
     @Test
     void theSummaryLineNamesTheUnit() {
-        assertEquals("Passkeys: 1 item", new NotImported("Passkeys", 1, NotImported.ITEM).toString());
-        assertEquals("Column \"A\": 2 rows", new NotImported("Column \"A\"", 2, NotImported.ROW).toString());
+        assertEquals("Passkeys: 1 item", new NotImported(BitwardenJson.PASSKEYS, 1, NotImported.ITEM).toString());
+        assertEquals("Column \"A\": 2 rows", new NotImported(NotImported.What.of(app.hatchlock.message.Code.LOST_COLUMN, "Column \"A\"",
+                java.util.Map.of("column", "A")), 2, NotImported.ROW).toString());
     }
 }

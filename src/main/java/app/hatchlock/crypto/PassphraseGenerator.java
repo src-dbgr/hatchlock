@@ -62,7 +62,8 @@ public final class PassphraseGenerator {
      */
     public static void requireWordCount(int words) {
         if (words < MIN_WORDS || words > MAX_WORDS) {
-            throw new IllegalArgumentException("The number of words must be " + MIN_WORDS + " to " + MAX_WORDS + ".");
+            throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.WORD_COUNT, "The number of words must be " + MIN_WORDS
+                    + " to " + MAX_WORDS + ".", java.util.Map.of("min", MIN_WORDS, "max", MAX_WORDS));
         }
     }
 

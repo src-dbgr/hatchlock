@@ -31,7 +31,8 @@ public final class FieldDraft {
 
     private FieldDraft(String kind, String label, String role, String value, char[] secret) {
         if (!KINDS.contains(Objects.requireNonNull(kind, "kind"))) {
-            throw new IllegalArgumentException("A field is text, hidden, totp or date, not \"" + kind + "\"");
+            throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.UNKNOWN_FIELD_KIND,
+                    "A field is text, hidden, totp or date, not \"" + kind + "\"", java.util.Map.of("kind", kind));
         }
         this.kind = kind;
         this.label = label == null ? "" : label.strip();

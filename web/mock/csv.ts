@@ -14,11 +14,22 @@ export interface CsvRow {
   notes: string;
 }
 
+/** A warning as the server sends it in `warningDetails` (docs/API.md, "Message codes"). */
+export interface MockNotice {
+  reason: string;
+  data: Record<string, unknown>;
+  message: string;
+}
+
 export interface ParsedCsv {
   format: string;
   rows: CsvRow[];
   skipped: number;
   warnings: string[];
+  /** The warnings with their codes; a reason only the mock has (MOCK_ONLY) stays English in the app. */
+  warningDetails?: MockNotice[];
+  /** Rows without a password (LOST_NO_PASSWORD of notImported). */
+  withoutPassword?: number;
 }
 
 interface CsvRecord {
@@ -177,10 +188,14 @@ export function parseCsv(bytes: Uint8Array): ParsedCsv {
   const layout = detect(header.fields);
   const rows: CsvRow[] = [];
   const warnings: string[] = [];
+  const warningDetails: MockNotice[] = [];
   let skipped = 0;
+  let withoutPassword = 0;
   const skip = (line: number, why: string) => {
     skipped++;
-    warnings.push(`line ${line}: ${why} – skipped`);
+    const message = why === "no password" ? `Line ${line}: skipped, no password` : `line ${line}: ${why} – skipped`;
+    warnings.push(message);
+    warningDetails.push({ reason: why === "no password" ? "ROW_NO_PASSWORD" : "MOCK_ONLY", data: { line }, message });
   };
   for (const r of records) {
     const reason = layout.reject?.(r.fields) ?? null;
@@ -193,13 +208,20 @@ export function parseCsv(bytes: Uint8Array): ParsedCsv {
     const username = layout.username(r.fields);
     const password = layout.password(r.fields);
     const notes = layout.notes(r.fields);
-    if (password === "") skip(r.line, "no password");
+    if (password === "") {
+      withoutPassword++;
+      skip(r.line, "no password");
+    }
     else if (site === "") skip(r.line, "no name or URL");
     else if (len(site) > 200 || len(url) > 2000 || len(username) > 200 || len(password) > 4096) skip(r.line, "a field is too long");
     else {
-      if (len(notes) > 4000) warnings.push(`line ${r.line}: notes shortened to 4000 characters`);
+      if (len(notes) > 4000) {
+        const message = `Line ${r.line}: notes truncated to 4000 characters`;
+        warnings.push(message);
+        warningDetails.push({ reason: "ROW_TRUNCATED", data: { line: r.line, what: "notes", max: 4000 }, message });
+      }
       rows.push({ line: r.line, site, url, username, password, notes: [...notes].slice(0, 4000).join("") });
     }
   }
-  return { format: layout.format, rows, skipped, warnings };
+  return { format: layout.format, rows, skipped, warnings, warningDetails, withoutPassword };
 }

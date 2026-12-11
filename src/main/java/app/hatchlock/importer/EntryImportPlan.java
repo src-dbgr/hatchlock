@@ -1,5 +1,6 @@
 package app.hatchlock.importer;
 
+import app.hatchlock.message.Notice;
 import app.hatchlock.vault.DuplicateMode;
 import app.hatchlock.vault.Entry;
 import app.hatchlock.vault.ImportDuplicates;
@@ -75,7 +76,7 @@ public final class EntryImportPlan implements ImportPreview {
     }
 
     @Override
-    public List<String> warnings() {
+    public List<Notice> warnings() {
         return result.warnings();
     }
 

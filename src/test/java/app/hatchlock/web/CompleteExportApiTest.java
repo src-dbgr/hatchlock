@@ -161,7 +161,8 @@ class CompleteExportApiTest {
         HttpResponse<byte[]> preview = raw("/api/import/csv?mode=preview", csv.getBytes(UTF_8));
         assertEquals(200, preview.statusCode(), text(preview));
         JsonNode notImported = read(preview).get("notImported");
-        assertEquals("[{\"what\":\"Column \\\"Security answer\\\"\",\"count\":1,\"unit\":\"row\"}]", notImported.toString());
+        assertEquals("[{\"what\":\"Column \\\"Security answer\\\"\",\"count\":1,\"unit\":\"row\","
+                + "\"reason\":\"LOST_COLUMN\",\"data\":{\"column\":\"Security answer\"}}]", notImported.toString());
         assertFalse(text(preview).contains("TOPSECRET"));
 
         HttpResponse<byte[]> clean = raw("/api/import/csv?mode=preview", "name,password\nforum,pw\n".getBytes(UTF_8));

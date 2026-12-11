@@ -27,9 +27,10 @@ describe("export naming", () => {
 
 describe("export errors", () => {
   it("puts only errors about the export passphrase under its field", () => {
-    expect(isExportPassphraseError("The export passphrase is required")).toBe(true);
-    expect(isExportPassphraseError("The export passphrase needs at least 12 characters; several random words are best")).toBe(true);
-    expect(isExportPassphraseError("The master passphrase is required")).toBe(false);
-    expect(isExportPassphraseError("Request body is not a valid frame")).toBe(false);
+    expect(isExportPassphraseError({ reason: "VALUE_REQUIRED", data: { what: "exportPassphrase" } })).toBe(true);
+    expect(isExportPassphraseError({ reason: "EXPORT_PASSPHRASE_TOO_SHORT", data: { min: 12 } })).toBe(true);
+    expect(isExportPassphraseError({ reason: "VALUE_REQUIRED", data: { what: "master" } })).toBe(false);
+    expect(isExportPassphraseError({ reason: "MALFORMED_REQUEST", data: {} })).toBe(false);
+    expect(isExportPassphraseError({ reason: null, data: {} })).toBe(false);
   });
 });

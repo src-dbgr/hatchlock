@@ -49,14 +49,16 @@ public final class CsvReader implements AutoCloseable {
     public static CsvReader read(byte[] utf8) {
         Objects.requireNonNull(utf8, "csv");
         if (utf8.length > MAX_INPUT_BYTES) {
-            throw new IllegalArgumentException("CSV file is larger than " + MAX_INPUT_BYTES / (1024 * 1024) + " MiB");
+            throw BitwardenJson.fileTooLarge(MAX_INPUT_BYTES / (1024 * 1024));
         }
         int offset = hasBom(utf8) ? 3 : 0;
         char[] text;
         try {
             text = Utf8.decode(utf8, offset, utf8.length - offset);
         } catch (Utf8.InvalidUtf8Exception e) {
-            throw new IllegalArgumentException("CSV file is not valid UTF-8 (line " + lineAt(utf8, offset + e.offset()) + ")");
+            int line = lineAt(utf8, offset + e.offset());
+            throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.CSV_INVALID, "CSV file is not valid UTF-8 (line " + line + ")",
+                    java.util.Map.of("problem", "utf8", "line", line));
         }
         try {
             char delimiter = delimiterOf(text);
@@ -202,27 +204,31 @@ public final class CsvReader implements AutoCloseable {
                         } else if (c == '\n' || c == '\r') {
                             i = endRecord(i);
                         } else {
-                            throw new IllegalArgumentException(
-                                    "Malformed CSV on line " + line + ": unexpected character after a closing quote");
+                            throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.CSV_INVALID,
+                                    "Malformed CSV on line " + line + ": unexpected character after a closing quote",
+                                    java.util.Map.of("problem", "afterQuote", "line", line));
                         }
                     }
                 }
             }
             if (state == State.QUOTED) {
-                throw new IllegalArgumentException(
-                        "Malformed CSV: quoted field starting on line " + quoteLine + " is not terminated");
+                throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.CSV_INVALID,
+                        "Malformed CSV: quoted field starting on line " + quoteLine + " is not terminated",
+                        java.util.Map.of("problem", "openQuote", "line", quoteLine));
             }
             finishRecord(); // last line without line break
         }
 
         private void append(char c) {
             if (fieldLength == MAX_FIELD_CHARS) {
-                throw new IllegalArgumentException(
-                        "Field on line " + line + " is longer than " + MAX_FIELD_CHARS + " characters");
+                throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.CSV_INVALID,
+                        "Field on line " + line + " is longer than " + MAX_FIELD_CHARS + " characters",
+                        java.util.Map.of("problem", "longField", "line", line, "max", MAX_FIELD_CHARS));
             }
             if (recordChars == MAX_RECORD_CHARS) {
-                throw new IllegalArgumentException(
-                        "Row starting on line " + recordLine + " is longer than " + MAX_RECORD_CHARS + " characters");
+                throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.CSV_INVALID,
+                        "Row starting on line " + recordLine + " is longer than " + MAX_RECORD_CHARS + " characters",
+                        java.util.Map.of("problem", "longRow", "line", recordLine, "max", MAX_RECORD_CHARS));
             }
             field[fieldLength++] = c;
             recordChars++;
@@ -230,8 +236,9 @@ public final class CsvReader implements AutoCloseable {
 
         private void endField() {
             if (fields.size() == MAX_FIELDS) {
-                throw new IllegalArgumentException(
-                        "Row starting on line " + recordLine + " has more than " + MAX_FIELDS + " fields");
+                throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.CSV_INVALID,
+                        "Row starting on line " + recordLine + " has more than " + MAX_FIELDS + " fields",
+                        java.util.Map.of("problem", "manyFields", "line", recordLine, "max", MAX_FIELDS));
             }
             fields.add(Arrays.copyOf(field, fieldLength));
             Arrays.fill(field, 0, fieldLength, '\0');
@@ -257,8 +264,9 @@ public final class CsvReader implements AutoCloseable {
             }
             endField();
             if (rows.size() >= MAX_ROWS) {
-                throw new IllegalArgumentException(
-                        "CSV file has more than " + MAX_ROWS + " rows (line " + recordLine + ")");
+                throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.CSV_INVALID,
+                        "CSV file has more than " + MAX_ROWS + " rows (line " + recordLine + ")",
+                        java.util.Map.of("problem", "manyRows", "line", recordLine, "max", MAX_ROWS));
             }
             rows.add(new CsvRow(recordLine, fields.toArray(char[][]::new)));
             fields.clear(); // the arrays now belong to the row

@@ -61,13 +61,13 @@ record TopLevel(boolean encrypted, boolean passwordProtected, boolean items, Str
         Set<String> seen = new HashSet<>();
         try (JsonParser parser = factory.createParser(file)) {
             if (parser.nextToken() != JsonToken.START_OBJECT) {
-                throw new IllegalArgumentException("The file is not a JSON object");
+                throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.JSON_INVALID, "The file is not a JSON object",
+                        java.util.Map.of("problem", "notAnObject"));
             }
             while (parser.nextToken() == JsonToken.FIELD_NAME) {
                 String name = parser.currentName();
                 if (!seen.add(name)) {
-                    throw new IllegalArgumentException("The JSON has the key \"" + BitwardenJson.shown(name, 40)
-                            + "\" twice in one object");
+                    throw SecretJson.duplicateKey(name);
                 }
                 JsonToken token = parser.nextToken();
                 switch (name) {
@@ -96,10 +96,11 @@ record TopLevel(boolean encrypted, boolean passwordProtected, boolean items, Str
                 parser.skipChildren(); // an object or array (items above all) is skipped without being read into memory
             }
             if (parser.currentToken() != JsonToken.END_OBJECT || parser.nextToken() != null) {
-                throw new IllegalArgumentException("The JSON has data after its end");
+                throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.JSON_INVALID, "The JSON has data after its end",
+                        java.util.Map.of("problem", "dataAfterEnd"));
             }
         } catch (IOException e) {
-            throw new IllegalArgumentException("The file is not valid JSON (" + SecretJson.describe(e) + ")", e);
+            throw SecretJson.invalidJson(e);
         }
         return new TopLevel(encrypted, passwordProtected, items, salt, kdfType, iterations, memory, parallelism,
                 validation, data);
@@ -120,7 +121,8 @@ record TopLevel(boolean encrypted, boolean passwordProtected, boolean items, Str
     private static Range range(JsonParser parser, byte[] file, boolean plain) {
         long offset = parser.currentTokenLocation().getByteOffset();
         if (offset < 0 || offset >= file.length || file[(int) offset] != '"') {
-            throw new IllegalArgumentException("The JSON could not be read (string position)");
+            throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.JSON_INVALID, "The JSON could not be read (string position)",
+                    java.util.Map.of("problem", "unreadable"));
         }
         int from = (int) offset + 1;
         for (int i = from; i < file.length; i++) {
@@ -129,11 +131,12 @@ record TopLevel(boolean encrypted, boolean passwordProtected, boolean items, Str
             }
             if (file[i] == '\\') {
                 if (plain) {
-                    throw new IllegalArgumentException("An encrypted value of the export is not a plain string");
+                    throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.EXPORT_DAMAGED, "An encrypted value of the export is not a plain string");
                 }
                 return null;
             }
         }
-        throw new IllegalArgumentException("The JSON ends inside a string");
+        throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.JSON_INVALID, "The JSON ends inside a string",
+                java.util.Map.of("problem", "unreadable"));
     }
 }

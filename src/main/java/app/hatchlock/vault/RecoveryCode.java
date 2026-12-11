@@ -205,7 +205,7 @@ public final class RecoveryCode implements AutoCloseable {
             if (values.length != LENGTH) {
                 throw new InvalidRecoveryCodeException(InvalidRecoveryCodeException.Problem.LENGTH, OptionalInt.empty(),
                         "A recovery code has " + LENGTH + " characters (" + GROUPS + " groups of " + GROUP_LENGTH
-                                + "); this one has " + values.length + ".");
+                                + "); this one has " + values.length + ".", java.util.Map.of("length", values.length));
             }
             if (!valid(values)) {
                 OptionalInt group = likelyGroup(values);
@@ -288,7 +288,8 @@ public final class RecoveryCode implements AutoCloseable {
                             group <= GROUPS ? OptionalInt.of(group) : OptionalInt.empty(),
                             (Character.toUpperCase(c) == 'U' ? "U is not used in recovery codes"
                                     : "A recovery code has only the digits 0-9 and the letters A-Z without I, L, O and U")
-                                    + (group <= GROUPS ? "; check group " + group + "." : "."));
+                                    + (group <= GROUPS ? "; check group " + group + "." : "."),
+                            java.util.Map.of("letterU", Character.toUpperCase(c) == 'U'));
                 }
                 values[count++] = value;
             }

@@ -2,6 +2,7 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
+import { readOnlyText } from "../components/ReadOnly";
 import { formError, installMock, renderApp, toasts, waitForVault } from "./harness";
 
 const READ_ONLY_HINT = "Not available: the vault is read-only.";
@@ -14,7 +15,7 @@ describe("read-only vault", () => {
     const user = userEvent.setup();
     renderApp();
     await waitForVault();
-    const message = mock.server.dir.current.readOnly!.message;
+    const message = readOnlyText(mock.server.dir.current.readOnly!);
 
     const banner = screen.getByRole("region", { name: "Read-only vault" });
     expect(banner.textContent).toContain(message);
@@ -71,7 +72,7 @@ describe("read-only vault", () => {
     const user = userEvent.setup();
     renderApp();
     await waitForVault();
-    const message = mock.server.dir.current.readOnly!.message;
+    const message = readOnlyText(mock.server.dir.current.readOnly!);
     const describedReason = (el: HTMLElement) => {
       expect(el.getAttribute("aria-disabled")).toBe("true");
       expect(disabled(el)).toBe(true);
@@ -106,7 +107,7 @@ describe("read-only vault", () => {
     const mock = installMock({ initial: "locked", readOnly: "BACKUP_COPY" });
     renderApp();
     const banner = await screen.findByRole("region", { name: "Read-only vault" });
-    expect(banner.textContent).toContain(mock.server.dir.current.readOnly!.message);
+    expect(banner.textContent).toContain(readOnlyText(mock.server.dir.current.readOnly!));
     expect(screen.getByRole("heading", { name: /Unlock/ })).toBeTruthy();
   });
 
@@ -124,7 +125,7 @@ describe("read-only vault", () => {
 
     // The vault became read-only while the form was open (e.g. the folder is no longer writable).
     mock.server.dir.current.makeReadOnly("NOT_WRITABLE");
-    const message = mock.server.dir.current.readOnly!.message;
+    const message = readOnlyText(mock.server.dir.current.readOnly!);
     await user.click(within(dialog).getByRole("button", { name: "Save entry" }));
 
     await waitFor(() => expect(formError()).toBe(message));
@@ -161,7 +162,7 @@ describe("read-only vault", () => {
     await user.type(notes, "new notes");
     mock.server.dir.current.makeReadOnly("NOT_WRITABLE");
     await user.click(within(dialog).getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(formError()).toBe(mock.server.dir.current.readOnly!.message));
+    await waitFor(() => expect(formError()).toBe(readOnlyText(mock.server.dir.current.readOnly!)));
     expect(notes.value).toBe("new notes");
     await user.click(within(dialog).getByRole("button", { name: "Copy Notes" }));
     expect(await navigator.clipboard.readText()).toBe("new notes");

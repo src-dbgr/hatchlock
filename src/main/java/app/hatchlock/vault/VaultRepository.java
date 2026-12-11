@@ -718,7 +718,8 @@ final class VaultRepository {
                     ? new FileAttribute<?>[] {PosixFilePermissions.asFileAttribute(FILE_PERMISSIONS)}
                     : new FileAttribute<?>[0]);
         } catch (FileAlreadyExistsException e) {
-            throw new IllegalArgumentException("The backup file " + absolute + " already exists", e);
+            throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.FILE_EXISTS,
+                    "The backup file " + absolute + " already exists", java.util.Map.of("file", absolute.toString()), e);
         } catch (IOException e) {
             throw new VaultStorageException("Cannot create the backup file " + absolute, e);
         }

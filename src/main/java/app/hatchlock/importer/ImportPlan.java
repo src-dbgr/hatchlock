@@ -1,8 +1,9 @@
 package app.hatchlock.importer;
 
+import app.hatchlock.message.Notice;
+import app.hatchlock.token.Token;
 import app.hatchlock.vault.DuplicateMode;
 import app.hatchlock.vault.Entry;
-import app.hatchlock.token.Token;
 import app.hatchlock.vault.EntryContent;
 import app.hatchlock.vault.EntryDraft;
 import app.hatchlock.vault.FieldDraft;
@@ -86,7 +87,7 @@ public final class ImportPlan implements ImportPreview {
     }
 
     /** Per-line notes (skipped rows, truncated fields); never containing a value. */
-    public List<String> warnings() {
+    public List<Notice> warnings() {
         return result.warnings();
     }
 

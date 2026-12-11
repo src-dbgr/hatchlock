@@ -125,10 +125,12 @@ final class Http {
         try {
             value = JSON.readValue(json, type);
         } catch (IOException e) {
-            throw new IllegalArgumentException("Invalid request body", e);
+            throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.MALFORMED_REQUEST,
+                    "Invalid request body", java.util.Map.of(), e);
         }
         if (value == null) { // the JSON literal null
-            throw new IllegalArgumentException("Invalid request body");
+            throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.MALFORMED_REQUEST,
+                    "Invalid request body");
         }
         return value;
     }

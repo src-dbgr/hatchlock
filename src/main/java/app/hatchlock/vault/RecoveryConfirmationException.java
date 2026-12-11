@@ -7,7 +7,7 @@ import java.util.List;
  * {@code RECOVERY_CODE_CONFIRMATION}); the message names the group (or both) that differ, by number
  * only. Nothing was written; the code shown stays pending, so the user can look again and retype.
  */
-public final class RecoveryConfirmationException extends IllegalArgumentException {
+public final class RecoveryConfirmationException extends IllegalArgumentException implements app.hatchlock.message.Coded {
 
     private final transient List<Integer> wrong;
 
@@ -22,5 +22,16 @@ public final class RecoveryConfirmationException extends IllegalArgumentExceptio
     /** The numbers of the groups that do not match. */
     public List<Integer> wrongGroups() {
         return wrong;
+    }
+
+    @Override
+    public app.hatchlock.message.Code code() {
+        return app.hatchlock.message.Code.RECOVERY_CODE_CONFIRMATION;
+    }
+
+    /** {@code groups}: the numbers of the groups that do not match. */
+    @Override
+    public java.util.Map<String, Object> data() {
+        return java.util.Map.of("groups", wrong);
     }
 }

@@ -106,7 +106,8 @@ export function RecoveryCodeSteps({
         // the server names the group (or both) that differ, by number only
         setError(t("auth.recovery.lookAgain", { message: (err as ApiError).message }));
         window.setTimeout(() => first.current?.focus(), 0);
-      } else if (err instanceof ApiError && err.kind === "invalid" && err.reason === null) {
+      } else if (err instanceof ApiError && err.status === 400 && err.reason !== "RE_ENTRY_REQUIRED") {
+        // input the server refused (e.g. a master passphrase too short): its text, in the current language
         setError(err.message);
       } else {
         onError(err);

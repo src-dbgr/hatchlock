@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   bitsToGuessesLog10,
   estimateStrength,
+  hintText,
   MIN_ACCEPTED_GUESSES_LOG10,
   STRENGTH_BANDS,
   strengthProblem,
@@ -16,7 +17,8 @@ describe("passphrase strength (zxcvbn, in the browser)", () => {
     expect((await estimateStrength("aaaaaaaaaaaa"))!.guessesLog10).toBeLessThan(3);
     const weak = await estimateStrength("password1234");
     expect(weak!.guessesLog10).toBeLessThan(5);
-    expect(weak!.warning).toMatch(/commonly used password/);
+    expect(weak!.warning).toBe("similarToCommon"); // zxcvbn's key, shown in the UI language
+    expect(hintText("warning", weak!.warning!)).toBe("This is similar to a commonly used password.");
     const words = await estimateStrength("cradle-unpaved-sulfur-thimble-reborn-glider");
     expect(words!.guessesLog10).toBeGreaterThan(20);
     expect(words!.warning).toBeNull();

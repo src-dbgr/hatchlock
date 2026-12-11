@@ -46,7 +46,8 @@ public final class BreachList implements Closeable {
      */
     public static BreachList open(Path path) {
         if (!Files.isRegularFile(path)) {
-            throw new IllegalArgumentException("Not a file: " + path);
+            throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.BREACH_FILE_INVALID, "Not a file: " + path,
+                    java.util.Map.of("problem", "notAFile", "file", path.toString()));
         }
         FileChannel channel;
         try {
@@ -78,12 +79,14 @@ public final class BreachList implements Closeable {
             hex &= Character.digit(buffer.get(i), 16) >= 0;
         }
         if (hex && end == 32) {
-            throw new IllegalArgumentException(path.getFileName()
-                    + " is the NTLM version of Pwned Passwords; download the SHA-1 version");
+            throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.BREACH_FILE_INVALID, path.getFileName()
+                    + " is the NTLM version of Pwned Passwords; download the SHA-1 version",
+                    java.util.Map.of("problem", "ntlm", "file", String.valueOf(path.getFileName())));
         }
         if (!hex || end != HASH) {
-            throw new IllegalArgumentException(path.getFileName()
-                    + " is not a Pwned Passwords file (SHA-1, ordered by hash)");
+            throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.BREACH_FILE_INVALID, path.getFileName()
+                    + " is not a Pwned Passwords file (SHA-1, ordered by hash)",
+                    java.util.Map.of("problem", "format", "file", String.valueOf(path.getFileName())));
         }
     }
 

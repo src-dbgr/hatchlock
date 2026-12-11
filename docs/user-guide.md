@@ -119,8 +119,9 @@ symbols). The app shows the resulting strength and warns below 128 bits.
 **Language.** The browser app is in English and German. It follows your browser's language
 (German if German comes before English in the browser's language list, English otherwise). To
 choose one yourself, use *Language* at the bottom of any screen, also on the lock screen; the choice
-is kept in this browser, and *Browser language* follows the browser again. The command line
-(`hatch`) stays in English.
+is kept in this browser, and *Browser language* follows the browser again. What the app reports
+(errors, import warnings, the hints on a new passphrase) follows the language too; the status texts of
+the browser connection's setup are still in English. The command line (`hatch`) stays in English.
 
 ## Optional: check for leaked passwords, offline
 

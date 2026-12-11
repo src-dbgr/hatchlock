@@ -18,8 +18,8 @@ public final class MasterPassphrase {
      */
     public static void requireStrongEnough(Secret passphrase) {
         if (passphrase.characterCount() < MIN_CHARACTERS) {
-            throw new IllegalArgumentException("The master passphrase needs at least " + MIN_CHARACTERS
-                    + " characters - better several random words.");
+            throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.MASTER_TOO_SHORT, "The master passphrase needs at least "
+                    + MIN_CHARACTERS + " characters - better several random words.", java.util.Map.of("min", MIN_CHARACTERS));
         }
     }
 

@@ -1,11 +1,16 @@
 package app.hatchlock.importer;
 
+import app.hatchlock.importer.NotImported.What;
 import app.hatchlock.importer.SecretJson.Arr;
 import app.hatchlock.importer.SecretJson.Bool;
 import app.hatchlock.importer.SecretJson.Node;
 import app.hatchlock.importer.SecretJson.Num;
 import app.hatchlock.importer.SecretJson.Obj;
 import app.hatchlock.importer.SecretJson.Str;
+import app.hatchlock.message.Code;
+import app.hatchlock.message.Coded;
+import app.hatchlock.message.InvalidInputException;
+import app.hatchlock.message.Notice;
 import app.hatchlock.otp.InvalidOtpException;
 import app.hatchlock.otp.OtpUri;
 import app.hatchlock.token.InvalidTokenException;
@@ -104,24 +109,33 @@ public final class BitwardenJson {
     static final String TOTP_LABEL = "One-time code";
 
     // what the summary of the preview names (NotImported), per item
-    static final String NOT_AN_OBJECT = "Items that are not a JSON object";
-    static final String IN_TRASH = "Items in the Bitwarden trash";
-    static final String UNKNOWN_TYPE = "Items of a type this version does not know";
-    static final String BREAKS_RULE = "Items that break a rule of the vault (e.g. too large)";
-    static final String ATTACHMENTS = "Attachments (not part of an export file)";
-    static final String PASSKEYS = "Passkeys";
-    static final String HISTORY_NOT_LOGIN = "Previous passwords of entries that are not logins";
-    static final String OLD_HISTORY = "Previous passwords beyond the newest " + app.hatchlock.vault.Entry.MAX_HISTORY;
-    static final String MANY_FIELDS = "Fields beyond " + MAX_FIELDS + " per entry";
-    static final String LONG_URL = "Websites longer than " + MAX_URL + " characters";
-    static final String MANY_URLS = "Websites beyond " + MAX_URLS + " per entry";
-    static final String MANY_TAGS = "Tags beyond " + MAX_TAGS + " per entry";
-    static final String SHORTENED = "Text shortened to fit the vault (title, username, tag or field label)";
-    static final String INVALID_TOTP = "One-time codes that are not valid";
-    static final String BAD_TOKEN = "Hatchlock tokens that are not valid (imported as saved passwords)";
-    static final String BAD_EXPIRY = "Expiry dates that are not dates (" + EXPIRES_FIELD + ")";
-    static final String DATES = "Creation and change dates";
-    static final String MATCH_RULES = "Website match rules";
+    static final What NOT_AN_OBJECT = What.of(Code.LOST_NOT_AN_OBJECT, "Items that are not a JSON object");
+    static final What IN_TRASH = What.of(Code.LOST_IN_TRASH, "Items in the Bitwarden trash");
+    static final What UNKNOWN_TYPE = What.of(Code.LOST_UNKNOWN_TYPE, "Items of a type this version does not know");
+    static final What BREAKS_RULE = What.of(Code.LOST_BREAKS_RULE, "Items that break a rule of the vault (e.g. too large)");
+    static final What ATTACHMENTS = What.of(Code.LOST_ATTACHMENTS, "Attachments (not part of an export file)");
+    static final What PASSKEYS = What.of(Code.LOST_PASSKEYS, "Passkeys");
+    static final What HISTORY_NOT_LOGIN = What.of(Code.LOST_HISTORY_NOT_LOGIN,
+            "Previous passwords of entries that are not logins");
+    static final What OLD_HISTORY = What.of(Code.LOST_OLD_HISTORY, "Previous passwords beyond the newest "
+            + app.hatchlock.vault.Entry.MAX_HISTORY, Map.of("max", app.hatchlock.vault.Entry.MAX_HISTORY));
+    static final What MANY_FIELDS = What.of(Code.LOST_MANY_FIELDS, "Fields beyond " + MAX_FIELDS + " per entry",
+            Map.of("max", MAX_FIELDS));
+    static final What LONG_URL = What.of(Code.LOST_LONG_URL, "Websites longer than " + MAX_URL + " characters",
+            Map.of("max", MAX_URL));
+    static final What MANY_URLS = What.of(Code.LOST_MANY_URLS, "Websites beyond " + MAX_URLS + " per entry",
+            Map.of("max", MAX_URLS));
+    static final What MANY_TAGS = What.of(Code.LOST_TAGS_BEYOND, "Tags beyond " + MAX_TAGS + " per entry",
+            Map.of("max", MAX_TAGS));
+    static final What SHORTENED = What.of(Code.LOST_SHORTENED_ITEM,
+            "Text shortened to fit the vault (title, username, tag or field label)");
+    static final What INVALID_TOTP = What.of(Code.LOST_INVALID_OTP, "One-time codes that are not valid");
+    static final What BAD_TOKEN = What.of(Code.LOST_BAD_TOKEN,
+            "Hatchlock tokens that are not valid (imported as saved passwords)");
+    static final What BAD_EXPIRY = What.of(Code.LOST_BAD_EXPIRY, "Expiry dates that are not dates (" + EXPIRES_FIELD + ")",
+            Map.of("field", EXPIRES_FIELD));
+    static final What DATES = What.of(Code.LOST_DATES, "Creation and change dates");
+    static final What MATCH_RULES = What.of(Code.LOST_MATCH_RULES, "Website match rules");
 
     private static final Pattern DATE = Pattern.compile("[0-9]{4}-[0-9]{2}(-[0-9]{2})?");
     private static final Pattern MONTH = Pattern.compile("[0-9]{1,2}");
@@ -172,19 +186,20 @@ public final class BitwardenJson {
             if (top.passwordProtected()) {
                 return Type.PASSWORD_PROTECTED;
             }
-            throw new IllegalArgumentException("This Bitwarden export is encrypted with the key of your Bitwarden"
+            throw new InvalidInputException(Code.BITWARDEN_ACCOUNT_RESTRICTED, "This Bitwarden export is encrypted with the key of your Bitwarden"
                     + " account (\"account restricted\"): only Bitwarden can open it. Export again in Bitwarden as"
                     + " \"JSON (Encrypted)\" with the type \"Password protected\", or as \"JSON\".");
         }
         if (!top.items()) {
-            throw new IllegalArgumentException("This JSON file is not a Bitwarden export (it has no \"items\")");
+            throw new InvalidInputException(Code.NOT_A_BITWARDEN_EXPORT,
+                    "This JSON file is not a Bitwarden export (it has no \"items\")");
         }
         return Type.PLAIN;
     }
 
     private static void requireSize(byte[] file, int max) {
         if (file.length > max) {
-            throw new IllegalArgumentException("The file is larger than " + max / (1024 * 1024) + " MiB");
+            throw fileTooLarge(max / (1024 * 1024));
         }
     }
 
@@ -199,12 +214,18 @@ public final class BitwardenJson {
     public static EntryImportResult parse(byte[] json) {
         requireSize(json, maxInputBytes(json));
         if (type(TopLevel.scan(json)) != Type.PLAIN) { // first, without reading the items
-            throw new IllegalArgumentException("This export is password-protected: give its password");
+            throw new InvalidInputException(Code.EXPORT_NEEDS_PASSWORD, "This export is password-protected: give its password");
         }
         HeapCheck.require((long) json.length * PARSE_BYTES_PER_BYTE / HeapCheck.COST_FACTOR);
         try (SecretJson.Document document = SecretJson.parse(json)) {
             return new Reader(document.root()).read();
         }
+    }
+
+    /** {@code IMPORT_FILE_TOO_LARGE}: a file of more than {@code mib} MiB. */
+    static InvalidInputException fileTooLarge(int mib) {
+        return new InvalidInputException(Code.IMPORT_FILE_TOO_LARGE, "The file is larger than " + mib + " MiB",
+                Map.of("max", mib));
     }
 
     // ------------------------------------------------------------------ reading
@@ -213,7 +234,7 @@ public final class BitwardenJson {
         private final Obj root;
         private final Map<String, String> folders = new HashMap<>();
         private final Map<String, String> collections = new HashMap<>();
-        private final List<String> warnings = new ArrayList<>();
+        private final List<Notice> warnings = new ArrayList<>();
         private final List<ImportItem> items = new ArrayList<>();
         private final NotImported.Counter skippedItems = new NotImported.Counter();
         private final NotImported.Counter values = new NotImported.Counter();
@@ -229,7 +250,8 @@ public final class BitwardenJson {
             names(root.get("collections"), collections);
             List<Node> list = ((Arr) root.get("items")).items();
             if (list.size() > MAX_ITEMS) {
-                throw new IllegalArgumentException("The file has more than " + MAX_ITEMS + " items");
+                throw new InvalidInputException(Code.IMPORT_TOO_MANY_ITEMS, "The file has more than " + MAX_ITEMS + " items",
+                        Map.of("max", MAX_ITEMS));
             }
             boolean done = false;
             try {
@@ -238,7 +260,8 @@ public final class BitwardenJson {
                         HeapCheck.require(0); // still below 80 % of the heap: else stop before the next items
                     }
                     if (!(list.get(i) instanceof Obj item)) {
-                        warnings.add("Item " + (i + 1) + ": not an object, skipped");
+                        warnings.add(Notice.of(Code.ITEM_NOT_AN_OBJECT, "Item " + (i + 1) + ": not an object, skipped",
+                                Map.of("item", i + 1)));
                         skippedItems.add(NOT_AN_OBJECT);
                         skipped++;
                         continue;
@@ -256,8 +279,10 @@ public final class BitwardenJson {
                         values.addAll(reader.lost);
                     } catch (IllegalArgumentException e) {
                         imported.close();
-                        warnings.add(where(i + 1, imported.draft().site()) + ": not imported, "
-                                + lower(shown(e.getMessage(), 200)));
+                        Map<String, Object> data = new java.util.LinkedHashMap<>(whereData(i + 1, imported.draft().site()));
+                        Coded.of(e).ifPresent(coded -> data.put("cause", Coded.nested(coded)));
+                        warnings.add(Notice.of(Code.ITEM_BREAKS_RULE, where(i + 1, imported.draft().site())
+                                + ": not imported, " + lower(shown(e.getMessage(), 200)), data));
                         skippedItems.add(BREAKS_RULE);
                         skipped++;
                     }
@@ -311,6 +336,11 @@ public final class BitwardenJson {
         return "Item " + index + (title == null || title.isEmpty() ? "" : " (" + shown(title, 60) + ")");
     }
 
+    /** What {@link #where} names, as data of a notice: {@code item}, and {@code title} if the item has one. */
+    static Map<String, Object> whereData(int index, String title) {
+        return title == null || title.isEmpty() ? Map.of("item", index) : Map.of("item", index, "title", shown(title, 60));
+    }
+
     /**
      * Text of the file as a warning may show it (a title, a label): without control and format characters and
      * clipped to {@code max} characters. Values (passwords, hidden values, keys) are never shown at all.
@@ -338,13 +368,13 @@ public final class BitwardenJson {
         /** owned secret arrays of the item in progress; wiped unless the item takes them */
         private final List<char[]> owned = new ArrayList<>();
         private final List<FieldDraft> fields = new ArrayList<>();
-        private final List<String> warnings;
+        private final List<Notice> warnings;
         /** Notes that this app's export moved into hidden fields because Bitwarden limits notes; null if none. */
         private char[] layoutNotes;
         /** What the import summary counts the item as if it is skipped. */
-        private String skippedAs;
+        private What skippedAs;
         /** What of the item is not taken over (for the summary), each kind once. */
-        private final Set<String> lost = new java.util.LinkedHashSet<>();
+        private final Set<What> lost = new java.util.LinkedHashSet<>();
 
         ItemReader(Reader file, Obj item, int index) {
             this.file = file;
@@ -353,8 +383,15 @@ public final class BitwardenJson {
             this.warnings = file.warnings;
         }
 
-        private void warn(String what) {
-            warnings.add(where(index, title) + ": " + what);
+        private void warn(Code code, String what) {
+            warn(code, what, Map.of());
+        }
+
+        /** A warning about this item: {@code item} and {@code title} (see {@link #whereData}) and {@code data}. */
+        private void warn(Code code, String what, Map<String, Object> data) {
+            Map<String, Object> all = new java.util.LinkedHashMap<>(whereData(index, title));
+            all.putAll(data);
+            warnings.add(Notice.of(code, where(index, title) + ": " + what, all));
         }
 
         ImportItem read() {
@@ -376,12 +413,13 @@ public final class BitwardenJson {
             title = clip(stripped(text(item.get("name"))), MAX_TITLE, "the title");
             int type = integer(item.get("type"));
             if (item.get("deletedDate") instanceof Str) {
-                warn("in the Bitwarden trash, skipped");
+                warn(Code.ITEM_IN_TRASH, "in the Bitwarden trash, skipped");
                 skippedAs = IN_TRASH;
                 return null;
             }
             if (type < 1 || type > 8) {
-                warn("an item type this version does not know (" + type + "), skipped");
+                warn(Code.ITEM_UNKNOWN_TYPE, "an item type this version does not know (" + type + "), skipped",
+                        Map.of("type", type));
                 skippedAs = UNKNOWN_TYPE;
                 return null;
             }
@@ -392,11 +430,12 @@ public final class BitwardenJson {
                 file.hatchlock = true;
             }
             if (item.get("attachments") instanceof Arr(List<Node> attachments) && !attachments.isEmpty()) {
-                warn(attachments.size() + " attachment(s) not imported (a JSON export does not contain them)");
+                warn(Code.ITEM_ATTACHMENTS, attachments.size() + " attachment(s) not imported (a JSON export does not contain"
+                        + " them)", Map.of("count", attachments.size()));
                 lost.add(ATTACHMENTS);
             }
             if (login != null && login.get("fido2Credentials") instanceof Arr(List<Node> passkeys) && !passkeys.isEmpty()) {
-                warn("passkey not imported (Hatchlock does not keep passkeys yet)");
+                warn(Code.ITEM_PASSKEY, "passkey not imported (Hatchlock does not keep passkeys yet)");
                 lost.add(PASSKEYS);
             }
             if (item.get("creationDate") instanceof Str || item.get("revisionDate") instanceof Str) {
@@ -423,11 +462,12 @@ public final class BitwardenJson {
                 if (KINDS.contains(ownKind) && !ownKind.equals(EntryContent.LOGIN) && !kind.equals(EntryContent.LOGIN)) {
                     kind = ownKind;
                 } else {
-                    warn("the kind given in " + KIND_FIELD + " does not fit the item, imported as " + kind);
+                    warn(Code.ITEM_KIND_MISMATCH, "the kind given in " + KIND_FIELD + " does not fit the item, imported as "
+                            + kind, Map.of("field", KIND_FIELD, "kind", kind));
                 }
             }
             if (type == 1 && password == null) {
-                warn("a login without a password, imported as an entry of the kind other");
+                warn(Code.ITEM_LOGIN_WITHOUT_PASSWORD, "a login without a password, imported as an entry of the kind other");
             }
             String username = "";
             String loginName = login == null ? "" : stripped(text(login.get("username")));
@@ -451,7 +491,8 @@ public final class BitwardenJson {
             String layout = own.get(LAYOUT_FIELD);
             if (layout == null || !layoutFields(layout, natives, customs)) {
                 if (layout != null) {
-                    warn("the field layout of " + LAYOUT_FIELD + " does not fit the item, fields imported in Bitwarden's order");
+                    warn(Code.ITEM_LAYOUT_MISMATCH, "the field layout of " + LAYOUT_FIELD + " does not fit the item, fields"
+                            + " imported in Bitwarden's order", Map.of("field", LAYOUT_FIELD));
                     wipeFields();
                 }
                 defaultFields(natives, customs);
@@ -474,7 +515,8 @@ public final class BitwardenJson {
 
             List<char[]> history = kind.equals(EntryContent.LOGIN) ? history() : List.of();
             if (!kind.equals(EntryContent.LOGIN) && item.get("passwordHistory") instanceof Arr(List<Node> old) && !old.isEmpty()) {
-                warn(old.size() + " previous password(s) not imported (only a login keeps them)");
+                warn(Code.ITEM_HISTORY_NOT_LOGIN, old.size() + " previous password(s) not imported (only a login keeps them)",
+                        Map.of("count", old.size()));
                 lost.add(HISTORY_NOT_LOGIN);
             }
 
@@ -482,12 +524,13 @@ public final class BitwardenJson {
             String tokenText = own.get(TOKEN_FIELD);
             if (tokenText != null) {
                 if (!kind.equals(EntryContent.LOGIN)) {
-                    warn(TOKEN_FIELD + " ignored: the entry has no password");
+                    warn(Code.ITEM_TOKEN_IGNORED, TOKEN_FIELD + " ignored: the entry has no password", Map.of("field", TOKEN_FIELD));
                 } else {
                     try {
                         token = TokenCodec.decode(tokenText.strip());
                     } catch (InvalidTokenException | IllegalArgumentException e) {
-                        warn(TOKEN_FIELD + " is not a valid token, the password is imported as a saved one");
+                        warn(Code.ITEM_TOKEN_INVALID, TOKEN_FIELD + " is not a valid token, the password is imported as a saved one",
+                                Map.of("field", TOKEN_FIELD));
                         lost.add(BAD_TOKEN);
                     }
                 }
@@ -498,7 +541,8 @@ public final class BitwardenJson {
             boolean reprompt = integer(item.get("reprompt")) == 1;
 
             if (fields.size() > MAX_FIELDS) {
-                warn((fields.size() - MAX_FIELDS) + " field(s) beyond the " + MAX_FIELDS + " an entry may have not imported");
+                warn(Code.ITEM_FIELDS_BEYOND, (fields.size() - MAX_FIELDS) + " field(s) beyond the " + MAX_FIELDS
+                        + " an entry may have not imported", Map.of("count", fields.size() - MAX_FIELDS, "max", MAX_FIELDS));
                 lost.add(MANY_FIELDS);
                 for (FieldDraft dropped : fields.subList(MAX_FIELDS, fields.size())) {
                     if (dropped.secret() != null) {
@@ -553,7 +597,8 @@ public final class BitwardenJson {
             if (value.length() <= max) {
                 return value;
             }
-            warn(what + " shortened to " + max + " characters");
+            warn(Code.ITEM_SHORTENED, what + " shortened to " + max + " characters",
+                    Map.of("what", what.equals("the title") ? "title" : "username", "max", max));
             lost.add(SHORTENED);
             return truncate(value, max).strip();
         }
@@ -576,10 +621,11 @@ public final class BitwardenJson {
                         continue;
                     }
                     if (uri.length() > MAX_URL) {
-                        warn("a website longer than " + MAX_URL + " characters not imported");
+                        warn(Code.ITEM_URL_TOO_LONG, "a website longer than " + MAX_URL + " characters not imported",
+                                Map.of("max", MAX_URL));
                         lost.add(LONG_URL);
                     } else if (urls.size() == MAX_URLS) {
-                        warn("websites beyond " + MAX_URLS + " not imported");
+                        warn(Code.ITEM_URLS_BEYOND, "websites beyond " + MAX_URLS + " not imported", Map.of("max", MAX_URLS));
                         lost.add(MANY_URLS);
                         break;
                     } else {
@@ -599,8 +645,8 @@ public final class BitwardenJson {
                         continue;
                     }
                     if (history.size() == app.hatchlock.vault.Entry.MAX_HISTORY) {
-                        warn("previous passwords beyond the newest " + app.hatchlock.vault.Entry.MAX_HISTORY
-                                + " not imported");
+                        warn(Code.ITEM_HISTORY_BEYOND, "previous passwords beyond the newest " + app.hatchlock.vault.Entry.MAX_HISTORY
+                                + " not imported", Map.of("max", app.hatchlock.vault.Entry.MAX_HISTORY));
                         lost.add(OLD_HISTORY);
                         break;
                     }
@@ -618,7 +664,8 @@ public final class BitwardenJson {
             if (validDate(date)) {
                 return date;
             }
-            warn(EXPIRES_FIELD + " is not a date (YYYY-MM-DD or YYYY-MM), ignored");
+            warn(Code.ITEM_EXPIRY_INVALID, EXPIRES_FIELD + " is not a date (YYYY-MM-DD or YYYY-MM), ignored",
+                    Map.of("field", EXPIRES_FIELD));
             lost.add(BAD_EXPIRY);
             return null;
         }
@@ -650,7 +697,7 @@ public final class BitwardenJson {
                     continue;
                 }
                 if (tags.size() == MAX_TAGS) {
-                    warn("tags beyond " + MAX_TAGS + " not imported");
+                    warn(Code.ITEM_TAGS_BEYOND, "tags beyond " + MAX_TAGS + " not imported", Map.of("max", MAX_TAGS));
                     lost.add(MANY_TAGS);
                     break;
                 }
@@ -663,10 +710,10 @@ public final class BitwardenJson {
         private String tag(String name) {
             String result = tagText(name);
             if (!result.equals(name.strip())) {
-                warn("a tag was changed to fit the rules of a tag");
+                warn(Code.ITEM_TAG_CHANGED, "a tag was changed to fit the rules of a tag");
             }
             if (result.length() > MAX_TAG) {
-                warn("a tag shortened to " + MAX_TAG + " characters");
+                warn(Code.ITEM_TAG_SHORTENED, "a tag shortened to " + MAX_TAG + " characters", Map.of("max", MAX_TAG));
                 lost.add(SHORTENED);
                 result = truncate(result, MAX_TAG).strip();
             }
@@ -704,7 +751,8 @@ public final class BitwardenJson {
                         && field.value instanceof Str(char[] chars)) {
                     own.put(field.name, own.get(field.name) + new String(chars)); // split for Bitwarden's limits
                 } else if (own.containsKey(field.name)) {
-                    warn("the field " + field.name + " is there twice, the second ignored"); // one of OWN_FIELDS
+                    warn(Code.ITEM_FIELD_TWICE, "the field " + field.name + " is there twice, the second ignored",
+                            Map.of("field", field.name)); // one of OWN_FIELDS
                 } else if (field.value instanceof Str(char[] chars)) {
                     own.put(field.name, new String(chars));
                 }
@@ -961,7 +1009,8 @@ public final class BitwardenJson {
         private String label(String label) {
             String stripped = label == null ? "" : label.strip();
             if (stripped.length() > MAX_LABEL) {
-                warn("a field label shortened to " + MAX_LABEL + " characters");
+                warn(Code.ITEM_LABEL_SHORTENED, "a field label shortened to " + MAX_LABEL + " characters",
+                        Map.of("max", MAX_LABEL));
                 lost.add(SHORTENED);
                 return truncate(stripped, MAX_LABEL).strip();
             }
@@ -982,8 +1031,8 @@ public final class BitwardenJson {
                 fields.add(FieldDraft.text(name, role, value));
                 return;
             }
-            warn("the value of the field \"" + shown(name, 40) + "\" is longer than " + MAX_TEXT
-                    + " characters, imported as hidden");
+            warn(Code.ITEM_TEXT_AS_HIDDEN, "the value of the field \"" + shown(name, 40) + "\" is longer than "
+                    + MAX_TEXT + " characters, imported as hidden", Map.of("label", shown(name, 40), "max", MAX_TEXT));
             char[] chars = value.toCharArray();
             owned.add(chars);
             addHidden(name, "", chars);
@@ -996,8 +1045,9 @@ public final class BitwardenJson {
                 fields.add(FieldDraft.hidden(name, role, value));
                 return;
             }
-            warn("the value of the field \"" + shown(name, 40) + "\" is longer than " + MAX_HIDDEN
-                    + " characters, split into several hidden fields");
+            warn(Code.ITEM_HIDDEN_SPLIT, "the value of the field \"" + shown(name, 40) + "\" is longer than "
+                    + MAX_HIDDEN + " characters, split into several hidden fields",
+                    Map.of("label", shown(name, 40), "max", MAX_HIDDEN));
             split(name, value);
         }
 
@@ -1026,10 +1076,12 @@ public final class BitwardenJson {
                 owned.add(chars);
                 fields.add(FieldDraft.totp(name, role, chars));
             } catch (InvalidOtpException e) {
-                warn("the one-time code \"" + shown(name, 40) + "\" not imported: " + lower(e.getMessage()));
+                warn(Code.ITEM_OTP_INVALID, "the one-time code \"" + shown(name, 40) + "\" not imported: "
+                        + lower(e.getMessage()), Map.of("label", shown(name, 40), "cause", Coded.nested(e)));
                 lost.add(INVALID_TOTP);
             } catch (Utf8.InvalidUtf8Exception e) {
-                warn("the one-time code \"" + shown(name, 40) + "\" not imported");
+                warn(Code.ITEM_OTP_INVALID, "the one-time code \"" + shown(name, 40) + "\" not imported",
+                        Map.of("label", shown(name, 40)));
                 lost.add(INVALID_TOTP);
             } finally {
                 Arrays.fill(utf8, (byte) 0);
@@ -1043,11 +1095,13 @@ public final class BitwardenJson {
         private void longNotes(char[] chars, String kind) {
             if (kind.equals(EntryContent.NOTE) && utf8Length(chars) <= MAX_NOTE_BODY_BYTES
                     && fields.stream().noneMatch(f -> f.role().equals("note.body"))) {
-                warn("the notes are longer than " + MAX_NOTES + " characters, imported as the secret body of the note");
+                warn(Code.ITEM_NOTES_AS_BODY, "the notes are longer than " + MAX_NOTES + " characters, imported as the"
+                        + " secret body of the note", Map.of("max", MAX_NOTES));
                 fields.addFirst(FieldDraft.hidden("Note", "note.body", chars));
                 return;
             }
-            warn("the notes are longer than " + MAX_NOTES + " characters, imported as hidden fields \"Notes\"");
+            warn(Code.ITEM_NOTES_AS_FIELDS, "the notes are longer than " + MAX_NOTES + " characters, imported as hidden"
+                    + " fields \"Notes\"", Map.of("max", MAX_NOTES));
             split("Notes", chars);
         }
 

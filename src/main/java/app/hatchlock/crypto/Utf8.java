@@ -21,13 +21,24 @@ public final class Utf8 {
     }
 
     /** Invalid UTF-8; the message never contains the content. */
-    public static final class InvalidUtf8Exception extends IllegalArgumentException {
+    public static final class InvalidUtf8Exception extends IllegalArgumentException
+            implements app.hatchlock.message.Coded {
 
         private final int offset;
 
         InvalidUtf8Exception(int offset) {
             super("The text is not valid UTF-8");
             this.offset = offset;
+        }
+
+        @Override
+        public app.hatchlock.message.Code code() {
+            return app.hatchlock.message.Code.TEXT_NOT_UTF8;
+        }
+
+        @Override
+        public java.util.Map<String, Object> data() {
+            return java.util.Map.of();
         }
 
         /** Index of the first byte that could not be decoded. */

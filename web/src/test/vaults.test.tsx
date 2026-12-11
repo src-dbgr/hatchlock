@@ -138,7 +138,9 @@ describe("vault management: unfinished transaction", () => {
     await user.click(await within(dialog).findByRole("button", { name: "Delete unfinished" }));
     await user.type(within(dialog).getByLabelText(/Type/), "unfinished");
     await user.click(within(dialog).getByRole("button", { name: /Delete vault/ }));
-    await waitFor(() => expect(toasts()).toContain("vault unfinished has an unfinished transaction – open it once first"));
+    await waitFor(() => expect(toasts()).toContain(
+      "The vault “unfinished” has an unfinished change (for example after a crash). Open and unlock it once, then try again.",
+    ));
   });
 });
 

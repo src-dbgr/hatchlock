@@ -203,13 +203,22 @@ function tooNewMessage(format: number, requiredVersion: string | null): string {
 
 export type ReadOnlyReason = "BACKUP_COPY" | "NOT_WRITABLE" | "NEWER_SLOT";
 
-/** Messages like the server's (SqliteVault). */
-const READ_ONLY_MESSAGES: Record<ReadOnlyReason, string> = {
-  BACKUP_COPY:
-    "This file is a copy in backups/, which is opened read-only and never updated. To use it as a vault, take it in under a new name: hatch vaults restore /home/dev/.hatchlock/backups/vault.db <name>",
-  NOT_WRITABLE: "The vault folder cannot be written (a read-only medium or folder), so the vault is opened read-only.",
-  NEWER_SLOT:
-    "This vault has a way to unlock it that only a newer Hatchlock knows, so this version opens it read-only. Install the latest Hatchlock to change it.",
+/** Messages and data like the server's (SqliteVault; VAULT_READ_ONLY in docs/API.md). */
+const READ_ONLY_MESSAGES: Record<ReadOnlyReason, { message: string; data: Record<string, unknown> }> = {
+  BACKUP_COPY: {
+    message:
+      "This file is a copy that Hatchlock saved (in backups/), which is opened read-only. To use it as a vault, take it in under a new name: hatch vaults restore /home/dev/.hatchlock/backups/vault.db <name>",
+    data: { folder: "backups", file: "/home/dev/.hatchlock/backups/vault.db" },
+  },
+  NOT_WRITABLE: {
+    message: "The vault folder cannot be written (a read-only medium or folder), so the vault is opened read-only.",
+    data: { what: "folder" },
+  },
+  NEWER_SLOT: {
+    message:
+      "This vault has a way to unlock it that only a newer Hatchlock knows, so this version opens it read-only. Install the latest Hatchlock to change it.",
+    data: {},
+  },
 };
 
 /** Crockford's base32 alphabet of recovery codes. */
@@ -236,12 +245,19 @@ function recoveryDigits(typed: string): string {
     const value = upper === "O" ? "0" : upper === "I" || upper === "L" ? "1" : upper;
     if (!CROCKFORD.includes(value)) {
       const group = Math.floor(digits.length / 5) + 1;
-      throw new HttpError(400, `${upper === "U" ? "U is not used in recovery codes" : "A recovery code has only the digits 0-9 and the letters A-Z without I, L, O and U"}; check group ${group}.`, "RECOVERY_CODE_TYPO", { group });
+      throw new HttpError(400, `${upper === "U" ? "U is not used in recovery codes" : "A recovery code has only the digits 0-9 and the letters A-Z without I, L, O and U"}; check group ${group}.`, "RECOVERY_CODE_TYPO", {
+        problem: "CHARACTER",
+        letterU: upper === "U",
+        group,
+      });
     }
     digits += value;
   }
   if (digits.length !== 55) {
-    throw new HttpError(400, `A recovery code has 55 characters (11 groups of 5); this one has ${digits.length}.`, "RECOVERY_CODE_TYPO");
+    throw new HttpError(400, `A recovery code has 55 characters (11 groups of 5); this one has ${digits.length}.`, "RECOVERY_CODE_TYPO", {
+      problem: "LENGTH",
+      length: digits.length,
+    });
   }
   return digits;
 }
@@ -257,6 +273,7 @@ export interface RecoveryOfferState {
 export interface ReadOnlyState {
   reason: ReadOnlyReason;
   message: string;
+  data: Record<string, unknown>;
 }
 
 function newToken(): string {
@@ -388,7 +405,9 @@ export class MockVault {
     const wrong = [first, second].flatMap((text, i) => (typed(text) === groups[pending.groups[i]! - 1] ? [] : [pending.groups[i]!]));
     if (wrong.length > 0) {
       const which = wrong.length === 1 ? `Group ${wrong[0]} does not match` : `Groups ${wrong[0]} and ${wrong[1]} do not match`;
-      throw new HttpError(400, `${which} the recovery code. Check what you wrote down.`, "RECOVERY_CODE_CONFIRMATION");
+      throw new HttpError(400, `${which} the recovery code. Check what you wrote down.`, "RECOVERY_CODE_CONFIRMATION", {
+        groups: wrong,
+      });
     }
     return pending;
   }
@@ -412,7 +431,11 @@ export class MockVault {
     if (this.failNextRecoveryCommit) {
       this.failNextRecoveryCommit = false;
       this.pending = null;
-      throw new HttpError(500, "The new recovery code could not be saved (No space left on device). The code shown was not stored and opens nothing; your previous recovery code stays valid.", "RECOVERY_CODE_NOT_SAVED");
+      throw new HttpError(
+        500,
+        "The new recovery code could not be saved (No space left on device). The code shown was not stored and opens nothing: destroy the sheet you just wrote. Your previous recovery code stays valid.",
+        "RECOVERY_CODE_NOT_SAVED",
+      );
     }
     this.recovery = { code: pending.code, sequence: pending.sequence, created: new Date().toISOString() };
     this.pending = null;
@@ -426,7 +449,7 @@ export class MockVault {
     if (this.state === "TOO_NEW") throw this.tooNewError();
     if (this.state === "UNINITIALIZED") throw new HttpError(409, "The vault does not exist yet");
     if (this.state !== "LOCKED") throw new HttpError(409, "Lock the vault before you recover it");
-    if (this.readOnly !== null) throw new HttpError(409, this.readOnly.message, "VAULT_READ_ONLY");
+    if (this.readOnly !== null) throw new HttpError(409, this.readOnly.message, "VAULT_READ_ONLY", { ...this.readOnly.data, readOnly: this.readOnly.reason });
     if (this.recovery === null) throw new HttpError(409, "This vault has no recovery code.", "NO_RECOVERY_CODE");
     const digits = recoveryDigits(typed);
     if (digits !== this.recovery.code.slice(6).replaceAll("-", "")) {
@@ -467,11 +490,16 @@ export class MockVault {
    * with the message. null makes it writable again.
    */
   makeReadOnly(reason: ReadOnlyReason | null, message?: string): void {
-    this.readOnly = reason === null ? null : { reason, message: message ?? READ_ONLY_MESSAGES[reason] };
+    this.readOnly =
+      reason === null
+        ? null
+        : message !== undefined
+          ? { reason, message, data: {} } // a reason this version may not know how to word: shown as sent
+          : { reason, ...READ_ONLY_MESSAGES[reason] };
   }
 
   requireWritable(): void {
-    if (this.readOnly !== null) throw new HttpError(409, this.readOnly.message, "VAULT_READ_ONLY");
+    if (this.readOnly !== null) throw new HttpError(409, this.readOnly.message, "VAULT_READ_ONLY", { ...this.readOnly.data, readOnly: this.readOnly.reason });
   }
 
   private tooNewError(): HttpError {
@@ -740,7 +768,11 @@ export class MockVault {
     this.requireWritable();
     const e = this.get(id);
     if (e.trashed !== null) throw new HttpError(409, "The entry is in the trash: restore it first.");
-    if (e.readOnly === true) throw new HttpError(409, `The entry "${e.site}" was written by a newer Hatchlock; it can be read but not changed here.`);
+    if (e.readOnly === true) {
+      throw new HttpError(409, `The entry "${e.site}" was written by a newer Hatchlock; it can be read but not changed here.`, "ENTRY_READ_ONLY", {
+        title: e.site,
+      });
+    }
     return e;
   }
 
@@ -903,7 +935,8 @@ export class MockVault {
   passwordHealth(breachFile?: string): { checked: number; issues: unknown[]; skipped: string[]; breachChecked: boolean; duplicates: unknown[] } {
     this.requireUnlocked();
     if (breachFile !== undefined && !breachFile.endsWith(".txt")) {
-      throw new HttpError(400, `${breachFile.split(/[\\/]/).pop()} is not a Pwned Passwords file (SHA-1, ordered by hash)`);
+      const file = breachFile.split(/[\\/]/).pop() ?? breachFile;
+      throw new HttpError(400, `${file} is not a Pwned Passwords file (SHA-1, ordered by hash)`, "BREACH_FILE_INVALID", { problem: "format", file });
     }
     const rated = [...this.entries.values()]
       .filter((e) => e.trashed === null && e.current !== null)
@@ -1315,6 +1348,20 @@ export class MockVault {
    * The complete export as Bitwarden JSON, simplified: every entry with its kind (login → 1, note → 2, card → 3,
    * identity → 4, other → 2 with hatchlock-kind), password, fields as custom fields and the token.
    */
+  /**
+   * The warnings of a complete export (X-Export-Notices): a title longer than Bitwarden imports (the real
+   * server counts the bytes of Bitwarden's encrypted name; the mock warns from 500 bytes of UTF-8 on).
+   */
+  exportJsonNotices(): { reason: string; data: Record<string, unknown>; message: string }[] {
+    return [...this.entries.values()]
+      .filter((e) => e.trashed === null && new TextEncoder().encode(e.site).length > 500)
+      .map((e) => ({
+        reason: "EXPORT_TITLE_TOO_LONG",
+        data: { title: e.site.slice(0, 60) },
+        message: `${e.site.slice(0, 60)}: the title is longer than Bitwarden imports`,
+      }));
+  }
+
   exportJson(): string {
     this.requireUnlocked();
     const skipped: string[] = [];
@@ -1380,7 +1427,9 @@ export class MockVault {
         duplicates: dupCount,
         skipped: parsed.skipped,
         warnings: parsed.warnings,
-        notImported: [], // the real server names what a file holds that it does not take over
+        ...("warningDetails" in parsed ? { warningDetails: parsed.warningDetails } : {}),
+        // the real server names more of what a file holds that it does not take over
+        notImported: notImportedOf(parsed),
         items: rows.map(({ row, duplicate }, i) => ({ site: row.site, username: row.username, url: row.url, duplicate, kind: parsed.kinds[i] ?? "login" })),
       };
     }
@@ -1399,6 +1448,12 @@ export class MockVault {
       generated: 0, // the mock keeps every imported password as a saved one
     };
   }
+}
+
+/** What the mock names of what a file does not take over: rows without a password. */
+function notImportedOf(parsed: object): unknown[] {
+  const count = "withoutPassword" in parsed && typeof parsed.withoutPassword === "number" ? parsed.withoutPassword : 0;
+  return count > 0 ? [{ what: "Rows without a password", count, unit: "row", reason: "LOST_NO_PASSWORD", data: {} }] : [];
 }
 
 /** Whether an import file is JSON (its first character other than white space is "{"). */

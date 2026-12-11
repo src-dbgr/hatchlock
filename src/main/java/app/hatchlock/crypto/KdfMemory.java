@@ -95,9 +95,10 @@ final class KdfMemory implements Argon2BytesGenerator.BlockPool {
         Runtime runtime = Runtime.getRuntime();
         long used = runtime.totalMemory() - runtime.freeMemory();
         if (used + missing * BLOCK_HEAP_BYTES > heapLimit * runtime.maxMemory()) {
-            throw new IllegalStateException("Not enough memory for " + what + ": it needs " + (blocks >> 10)
-                    + " MiB; the app has " + (runtime.maxMemory() >> 20) + " MiB in total and uses "
-                    + (used >> 20) + " MiB. Use the hatch command line, or restart the app first.");
+            throw new app.hatchlock.message.RefusedException(app.hatchlock.message.Code.KDF_MEMORY_LOW, "Not enough memory for "
+                    + what + ": it needs " + (blocks >> 10) + " MiB; the app has " + (runtime.maxMemory() >> 20)
+                    + " MiB in total and uses " + (used >> 20) + " MiB. Use the hatch command line, or restart the app first.",
+                    java.util.Map.of("needed", blocks >> 10, "total", runtime.maxMemory() >> 20, "used", used >> 20));
         }
     }
 
@@ -152,9 +153,11 @@ final class KdfMemory implements Argon2BytesGenerator.BlockPool {
             Runtime runtime = Runtime.getRuntime();
             long used = runtime.totalMemory() - runtime.freeMemory();
             if (used + missing * BLOCK_HEAP_BYTES > heapLimit * runtime.maxMemory()) {
-                throw new IllegalStateException("Not enough memory for scrypt: it needs " + (memoryBytes >> 20)
-                        + " MiB; the app has " + (runtime.maxMemory() >> 20) + " MiB in total and uses "
-                        + (used >> 20) + " MiB. Use the hatch command line, or restart the app first.");
+                throw new app.hatchlock.message.RefusedException(app.hatchlock.message.Code.KDF_MEMORY_LOW,
+                        "Not enough memory for scrypt: it needs " + (memoryBytes >> 20) + " MiB; the app has "
+                        + (runtime.maxMemory() >> 20) + " MiB in total and uses " + (used >> 20)
+                        + " MiB. Use the hatch command line, or restart the app first.",
+                        java.util.Map.of("needed", memoryBytes >> 20, "total", runtime.maxMemory() >> 20, "used", used >> 20));
             }
         }
         if (leasedArrays.length < count) {

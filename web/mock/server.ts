@@ -312,7 +312,7 @@ export class MockServer {
       vault.verifyReEntry(reEntry.keyFile, reEntry.master);
       await this.delay(1500);
       const content = vault.exportJson();
-      return exportResponse("application/octet-stream", ".json.age", dir.info().vault.name, vault.size(), mockAge(content, pass), vault.lastExportSkipped);
+      return exportResponse("application/octet-stream", ".json.age", dir.info().vault.name, vault.size(), mockAge(content, pass), vault.lastExportSkipped, vault.exportJsonNotices());
     }
     if (route === "POST /api/export/json") {
       vault.requireUnlocked();
@@ -320,7 +320,7 @@ export class MockServer {
       await this.delay(1500);
       vault.verifyReEntry(reEntry.keyFile, reEntry.master);
       const content = vault.exportJson();
-      return exportResponse("application/json; charset=utf-8", ".json", dir.info().vault.name, vault.size(), content, vault.lastExportSkipped);
+      return exportResponse("application/json; charset=utf-8", ".json", dir.info().vault.name, vault.size(), content, vault.lastExportSkipped, vault.exportJsonNotices());
     }
     if (route === "POST /api/export/csv") {
       vault.requireUnlocked();
@@ -443,7 +443,9 @@ export class MockServer {
     if (route === "GET /api/health") return json(200, vault.passwordHealth());
     if (route === "POST /api/health") {
       const breachFile = (parseJson(body) as { breachFile?: unknown }).breachFile;
-      if (typeof breachFile !== "string" || breachFile.trim() === "") throw new HttpError(400, "The path of the Pwned Passwords file is required");
+      if (typeof breachFile !== "string" || breachFile.trim() === "") {
+        throw new HttpError(400, "The path of the Pwned Passwords file is required", "VALUE_REQUIRED", { what: "breachFile" });
+      }
       return json(200, vault.passwordHealth(breachFile.trim()));
     }
     if (route === "POST /api/tags/rename") return json(200, vault.renameTag(parseJson(body)));
@@ -664,7 +666,15 @@ function openMockBitwarden(file: string, password: string): Uint8Array {
   return new Uint8Array(Buffer.from(doc.data ?? "", "base64"));
 }
 
-function exportResponse(type: string, extension: string, vaultName: string, count: number, body: string, skipped: string[] = []): MockResponse {
+function exportResponse(
+  type: string,
+  extension: string,
+  vaultName: string,
+  count: number,
+  body: string,
+  skipped: string[] = [],
+  notices: { reason: string; data: Record<string, unknown>; message: string }[] | null = null,
+): MockResponse {
   const date = new Date().toISOString().slice(0, 10);
   return {
     status: 200,
@@ -675,6 +685,13 @@ function exportResponse(type: string, extension: string, vaultName: string, coun
       "X-Export-Entries": String(count),
       // values left out because they are damaged: a percent-encoded JSON array (docs/API.md "Export")
       ...(skipped.length > 0 ? { "X-Export-Skipped": encodeURIComponent(JSON.stringify(skipped)) } : {}),
+      // the complete export: its warnings in English and with their codes (docs/API.md "Message codes")
+      ...(notices !== null
+        ? {
+            "X-Export-Warnings": encodeURIComponent(JSON.stringify(notices.map((n) => n.message))),
+            "X-Export-Notices": encodeURIComponent(JSON.stringify(notices)),
+          }
+        : {}),
     },
     body,
   };
