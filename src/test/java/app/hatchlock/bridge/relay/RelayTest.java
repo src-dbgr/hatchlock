@@ -774,6 +774,29 @@ class RelayTest {
         relay.close();
     }
 
+    /** An instance whose probe fails with an exception is UNAVAILABLE at once, not at the deadline. */
+    @Test
+    void aProbeThatFailsIsUnavailableAtOnce() throws Exception {
+        List<BridgeDirectory.Live> live = List.of(new BridgeDirectory.Live(A, folder.resolve("none.s")));
+        Running relay = relay(new Relay.Instances() {
+            @Override
+            public List<BridgeDirectory.Live> live() {
+                return live;
+            }
+
+            @Override
+            public Optional<SocketChannel> connect(BridgeDirectory.Live which) {
+                throw new IllegalStateException("broken");
+            }
+        });
+        long start = System.nanoTime();
+        relay.send(own("status"));
+        String status = relay.receive();
+        assertTrue((System.nanoTime() - start) / 1_000_000 < 1000);
+        assertTrue(status.contains("\"state\":\"UNAVAILABLE\""), status);
+        relay.close();
+    }
+
     /** More requests of the relay's own than its queue takes: the reader never waits, the rest get BUSY in turn. */
     @Test
     void answersBusyInItsTurnWhenItsOwnRequestsPileUp() throws Exception {

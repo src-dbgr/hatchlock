@@ -525,7 +525,13 @@ public final class Relay {
         List<java.util.concurrent.CompletableFuture<String>> states = new ArrayList<>();
         for (BridgeDirectory.Live instance : live) {
             java.util.concurrent.CompletableFuture<String> state = new java.util.concurrent.CompletableFuture<>();
-            Thread.ofVirtual().start(() -> state.complete(stateOf(instance)));
+            Thread.ofVirtual().start(() -> {
+                try {
+                    state.complete(stateOf(instance));
+                } catch (RuntimeException | Error e) {
+                    state.completeExceptionally(e); // UNAVAILABLE at once, not at the deadline
+                }
+            });
             states.add(state);
         }
         long deadline = System.nanoTime() + STATUS_DEADLINE_MILLIS * 1_000_000L;
