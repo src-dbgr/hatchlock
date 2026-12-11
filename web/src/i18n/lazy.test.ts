@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { readFileSync, existsSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { getLanguage, initLanguage, loadedLanguages, setLanguage, t } from ".";
@@ -35,7 +35,7 @@ function staticGraph(entry: string): Set<string> {
 
 describe("lazy catalogs", () => {
   it("keeps the German catalog out of the main chunk: main.tsx reaches it only through a dynamic import", () => {
-    const graph = [...staticGraph(join(SRC, "main.tsx"))].map((f) => f.slice(SRC.length + 1));
+    const graph = [...staticGraph(join(SRC, "main.tsx"))].map((f) => relative(SRC, f).split(sep).join("/"));
     expect(graph).toContain("i18n/index.ts");
     expect(graph).toContain("i18n/en/index.ts");
     expect(graph.filter((f) => f.startsWith("i18n/de/"))).toEqual([]);
