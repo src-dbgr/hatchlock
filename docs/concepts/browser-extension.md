@@ -373,7 +373,7 @@ and the HTTP API does not accept bridge credentials.
 | `status` | nothing (clear text) | `NOT_RUNNING` (from the relay), or per instance its handle `I` and `LOCKED`/`UNLOCKED`; nothing else (no vault name, no entry count) |
 | `open` | nothing; one per 10 s | the app brings its UI to the front (3.4) |
 | `pair.begin`, `pair.confirm` | unlocked; limits of 4.1 | 4.1 |
-| `candidates {scheme, host, port}` | session, user gesture (5.2) | up to 50 `{ref, title, username, matchedHost, match, reprompt, hasTotp}` for this origin (section 6); the vault's name once |
+| `candidates {scheme, host, port}` | session, user gesture (5.2) | up to 50 `{ref, title, username, matchedHost, match, reprompt, hasTotp}` for this origin (section 6); the vault's name once; with no candidate, optionally one `lookalike` registrable domain (6.4) |
 | `secret {ref, scheme, host, port, what: "password" \| "username" \| "totp"}` | session, user gesture (5.2) | one value |
 | `copyTotp {ref, scheme, host, port}` | session, user gesture | `204`; the app copies the code (5.3) |
 | `unpair` | session | deletes the pairing |
@@ -458,7 +458,8 @@ next request (`LOCKED`).
   URL objects of the entries. Paths and queries of the page never leave the browser. The extension
   gets no list of websites to match itself.
 * **No fuzzy matching**, no "similar name", no title matching. A lookalike domain gets no candidate;
-  that silence is the main phishing defence, as it is for every manager that fills by origin.
+  that silence is the main phishing defence, as it is for every manager that fills by origin. Similarity is
+  used only the other way round: to *warn* on a page that gets nothing (6.4), never to offer a login.
 * The rules are fixed and documented; a deviation for one URL is stored on that URL object
   (6.5), never guessed.
 * **Memory:** under Epsilon GC (DESIGN 7.2) nothing allocated is ever freed, so the app builds a
@@ -548,6 +549,22 @@ Where a host contains A-labels, the popup shows the host as the browser's addres
 only if the label passes the same tests as Chromium's IDN display policy [27], otherwise punycode;
 the MVP simply shows the punycode next to the Unicode form. No homograph can produce a candidate,
 because candidates require an equal registrable domain.
+
+Silence alone is easy to overlook: "No logins" on `g1thub.com` looks like a missing entry, and the user
+copies the password from the app. So when a page gets no candidate but resembles a saved site, the app adds
+that site's registrable domain and a strength to the `candidates` answer (`lookalike`; never with candidates,
+never with anything of an entry, at most one domain: the best match, so that a common brand added to the host
+cannot hide the warning). A **strong** resemblance (a homograph, the saved domain at the start of the host as in
+`github.com.evil.example`, the saved brand as the host's first or second label as in
+`paypal.secure-login.com`, or the brand only through a confusable as in `g1thub.com`) gets a warning that names
+both hosts: "This is not github.com. You saved a login for github.com; this page is g1thub.com." A **weak**
+one (the same label under another suffix, `amazon.de` for `amazon.com`; a hyphen part, `github-login.example`;
+one edit on a label of at least 6 characters) may be a sister site, so it gets a calm notice: "You saved a
+login for amazon.de, not for this site." Neither offers anything to fill. The rules look only at fixed
+places of the host, so one lookup can test only a few saved domains (DESIGN 9.17, finding 11). A page of a
+saved registrable domain never gets either (its subdomains, other ports, `http`), nor do IP addresses,
+`localhost` and public suffixes. The warning is a hint: a lookalike that the rules do not catch still gets
+only "No logins", as before.
 
 ### 6.5 Per-URL rules in `ext`
 
@@ -865,12 +882,12 @@ remains after it.
 | 3 | malicious web page | calls the app directly (`fetch` to loopback, WebSocket) | high | no TCP listener for the extension; bridge on an owner-only Unix socket; the HTTP API keeps its token, `Host`/`Origin` and no-CORS rules (3.1, 3.2) | none new |
 | 4 | malicious web page | talks to the extension: `postMessage`, fake events, DOM clobbering, synchronous event handlers during the fill | high | no permanent content script, no `externally_connectable`, no message listener; URL from the tabs API and `self.origin`; prototype methods only; all checks before any write, events after all writes (5.1, 7.1, 7.2) | a page can make filling fail (availability) |
 | 5 | malicious web page on an `http:` origin, or a network attacker injecting into one | downgrade: get credentials saved for `https:` | high | `http:` pages match only stored `http:` URLs, `exact` only, and are marked; the upgrade direction (`http:` stored, `https:` page) is allowed (6.3) | users who store `http:` URLs get the risk they chose |
-| 6 | phishing lookalike domain (`paypa1.com`, IDN homograph) | user expects a fill | high | exact registrable-domain match on A-labels, no fuzzy matching, punycode shown (6.1, 6.4) | the user copies the password from the app by hand; no tool stops that |
+| 6 | phishing lookalike domain (`paypa1.com`, IDN homograph) | user expects a fill | high | exact registrable-domain match on A-labels, no fuzzy matching, punycode shown; a page that resembles a saved site gets a warning (strong) or a notice (weak) naming both hosts instead of "No logins" (6.1, 6.4) | the user copies the password from the app by hand despite the warning, or the lookalike is one the rules do not catch |
 | 7 | hostile or taken-over subdomain of a trusted site (dangling DNS record), or a multi-tenant host | gets the parent site's login with one click | medium | PSL with the PRIVATE section; a `site` match needs a second click on a confirmation naming both hosts; per-URL `match: host` (6.2, 6.3, 6.5) | a user who confirms the named foreign host; **accepted**: the confirmation states it, and exact-host-only would break the common login on `www.` or `accounts.` hosts |
 | 8 | embedding page | cross-origin or sandboxed iframe receives the top site's login [14][15] | high | no fill in any iframe (MVP); later only with the frame's own origin and named in the popup; opaque origins never, checked with `self.origin` (6.6, 7.2) | none in MVP |
 | 9 | malicious other extension | reads the filled field or the page, or the Hatchlock web UI tab, with its own host permissions | high | not preventable by Hatchlock: an extension with access to all sites can read every page, including what any manager fills, and the web UI itself; the docs say so and recommend few extensions (and `hatch` for the most sensitive use) | **high, accepted** (as for every extension-based manager; outside what an application can control) |
 | 10 | malicious other extension | talks to the native host | high | `allowed_origins`/`allowed_extensions` [19][20]; the relay passes the canonical caller `O` and the app binds pairing and sessions to it (3.2, 4.2) | spoofing our extension id needs an action as the user (an unpacked extension copying the store `key`, a Firefox temporary add-on with our add-on id, developer mode) and then still a pairing confirmed in the app: out of scope (12) |
-| 11 | compromised Hatchlock extension (hijacked store account, malicious update, supply chain) | asks for passwords of arbitrary URLs; probes which sites have entries; keeps the vault unlocked | high | no list or search; per unlock at most 20 secrets and 200 lookups, per pairing at most 60 secrets a day, then a click in the app for each further secret; lookups never count as activity, secrets only within the budget; `matchedHost` only; every release shown live in the app; revocation (5.1, 5.2, 5.5); reproducible builds, 2FA on store accounts (10.1) | up to 20 passwords per unlock and 60 per day, and the titles and usernames of up to 200 probed sites per unlock, visible in the app as they happen; **medium, accepted**: the same as one ordinary session of use, and the extension cannot extend it |
+| 11 | compromised Hatchlock extension (hijacked store account, malicious update, supply chain) | asks for passwords of arbitrary URLs; probes which sites have entries; keeps the vault unlocked | high | no list or search; per unlock at most 20 secrets and 200 lookups, per pairing at most 60 secrets a day, then a click in the app for each further secret; lookups never count as activity, secrets only within the budget; `matchedHost` only; every release shown live in the app; revocation (5.1, 5.2, 5.5); reproducible builds, 2FA on store accounts (10.1) | up to 20 passwords per unlock and 60 per day, and the titles and usernames of up to 200 probed sites per unlock (or, through `lookalike`, at most one saved registrable domain per probe, found only at the few fixed places of the probed host that 6.4 names), visible in the app as they happen; **medium, accepted**: the same as one ordinary session of use, and the extension cannot extend it |
 | 12 | local malware running as the user | reads `K_p` (pairing file, browser profile), the instance folder, the app's or browser's memory; replaces the relay or a host manifest | – | out of scope (DESIGN 1); E2E protection keeps the relay free of secrets (4.3) | everything while unlocked, as today |
 | 13 | another local user | connects to the bridge, reads the instance or pairing data, registers a host in the victim's profile | high | owner-only instance and pairings folders and socket (DESIGN 9.4, 3.2, 4.1); peer-user check where available; per-user manifests in the victim's home are not writable by others | an administrator can do anything (trusted) |
 | 14 | another local user | replaces the relay, its runtime, the jar or a folder above them (a `.zip` unpacked to `C:\`, a `.tar.gz` in a group-writable folder), so the browser runs the attacker's code as the victim | high | setup refuses an installation that anyone but the user or administrators can change, the app re-checks at every start and removes the registration, the relay checks itself; recommended private locations (10.2) | none while the checks pass |

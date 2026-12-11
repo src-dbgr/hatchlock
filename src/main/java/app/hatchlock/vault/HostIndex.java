@@ -4,10 +4,13 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -37,6 +40,10 @@ import java.util.UUID;
  * </ol>
  * Each entry appears once, with its best match. Order: exact before site; within each, a match of the
  * main website (the first) before others; then favourites; then title.
+ * <p>
+ * A page that gets no candidate may still resemble a saved site: {@link #lookalike} names the registrable
+ * domain it imitates ({@link Lookalikes}). Every indexed website counts for that, {@code "match": "host"}
+ * included; IP addresses, {@code localhost} and public suffixes do not.
  */
 public final class HostIndex {
 
@@ -90,20 +97,22 @@ public final class HostIndex {
             .thenComparingInt(Target::position);
 
     private static final HostIndex EMPTY = new HostIndex(new HostTable(List.of(), new int[0]), new Target[0][],
-            new HostTable(List.of(), new int[0]), new Target[0][], 0);
+            new HostTable(List.of(), new int[0]), new Target[0][], Lookalikes.none(), 0);
 
     private final HostTable exactTable;
     private final Target[][] exactBuckets;
     private final HostTable siteTable;
     private final Target[][] siteBuckets;
+    private final Lookalikes lookalikes;
     private final int websites;
 
     private HostIndex(HostTable exactTable, Target[][] exactBuckets, HostTable siteTable, Target[][] siteBuckets,
-                      int websites) {
+                      Lookalikes lookalikes, int websites) {
         this.exactTable = exactTable;
         this.exactBuckets = exactBuckets;
         this.siteTable = siteTable;
         this.siteBuckets = siteBuckets;
+        this.lookalikes = lookalikes;
         this.websites = websites;
     }
 
@@ -117,6 +126,7 @@ public final class HostIndex {
         PublicSuffixList list = PublicSuffixList.get();
         Map<String, List<Target>> byHost = new LinkedHashMap<>();
         Map<String, List<Target>> bySite = new LinkedHashMap<>();
+        Set<String> savedSites = new HashSet<>();
         int websites = 0;
         for (StoredEntry stored : entries) {
             EntryV2 entry = stored.v2();
@@ -145,10 +155,13 @@ public final class HostIndex {
                         entry.title(), i);
                 websites++;
                 byHost.computeIfAbsent(target.host(), h -> new ArrayList<>()).add(target);
-                if (!hostOnly && siteMatchable(target.host())) {
+                if (siteMatchable(target.host())) {
                     String site = list.registrableDomain(target.host());
                     if (site != null) {
-                        bySite.computeIfAbsent(site, h -> new ArrayList<>()).add(target);
+                        savedSites.add(site);
+                        if (!hostOnly) {
+                            bySite.computeIfAbsent(site, h -> new ArrayList<>()).add(target);
+                        }
                     }
                 }
             }
@@ -161,7 +174,7 @@ public final class HostIndex {
         List<String> siteKeys = new ArrayList<>(bySite.keySet());
         Target[][] siteBuckets = buckets(siteKeys, bySite);
         return new HostIndex(new HostTable(exactKeys, indexes(exactKeys.size())), exactBuckets,
-                new HostTable(siteKeys, indexes(siteKeys.size())), siteBuckets, websites);
+                new HostTable(siteKeys, indexes(siteKeys.size())), siteBuckets, Lookalikes.of(savedSites), websites);
     }
 
     private static Target[][] buckets(List<String> keys, Map<String, List<Target>> byKey) {
@@ -211,6 +224,32 @@ public final class HostIndex {
             }
         }
         return Collections.unmodifiableList(out);
+    }
+
+    /**
+     * The registrable domain of a saved website that the page's host strongly resembles, for a page that got no
+     * candidates ({@link Lookalikes}); never a site the page belongs to, never anything of an entry, and nothing if
+     * the page resembles more than one saved site.
+     *
+     * @return the saved registrable domain (ASCII) and whether the resemblance is strong, or empty
+     */
+    public Optional<Lookalike> lookalike(Origin page) {
+        Lookalikes.Match match = lookalikes.find(page.host());
+        return match == null ? Optional.empty() : Optional.of(new Lookalike(match.site(), match.strong()));
+    }
+
+    /**
+     * A saved registrable domain that a page imitates.
+     *
+     * @param site   the registrable domain (ASCII, no trailing dot)
+     * @param strong a homograph, the domain embedded in the host, or its label as one of the host's first labels;
+     *               otherwise (another suffix, a hyphen part, one edit) a weaker resemblance that may be a sister site
+     */
+    public record Lookalike(String site, boolean strong) {
+
+        public Lookalike {
+            Objects.requireNonNull(site, "site");
+        }
     }
 
     private static void collect(Target[] bucket, Origin page, Kind kind, List<Candidate> out) {

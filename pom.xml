@@ -243,8 +243,9 @@
                                     </excludes>
                                 </filter>
                                 <!-- ICU4J ships about 12 MB of locale, time zone, collation and dictionary data;
-                                     UTS 46 needs only these files (an IDNA conversion fails without them, which
-                                     ShadedJarIT checks on the shaded jar in mvn verify) -->
+                                     UTS 46 and the confusable skeletons of UTS 39 (SpoofChecker, confusables.cfu)
+                                     need only these files (a conversion fails without them, which ShadedJarIT
+                                     checks on the shaded jar in mvn verify) -->
                                 <filter>
                                     <artifact>com.ibm.icu:icu4j</artifact>
                                     <includes>
@@ -255,7 +256,21 @@
                                         <include>com/ibm/icu/impl/data/icudata/ucase.icu</include>
                                         <include>com/ibm/icu/impl/data/icudata/uprops.icu</include>
                                         <include>com/ibm/icu/impl/data/icudata/pnames.icu</include>
+                                        <include>com/ibm/icu/impl/data/icudata/confusables.cfu</include>
                                     </includes>
+                                    <!-- the Unicode Bidi algorithm: SpoofChecker refers to it only for
+                                         getBidiSkeleton, which Hatchlock never calls (getSkeleton does not), and
+                                         it refers to java.awt.font, which would pull java.desktop into the
+                                         runtime image; ShadedJarIT checks that it stays out and that skeletons
+                                         work without it -->
+                                    <excludes>
+                                        <exclude>com/ibm/icu/text/Bidi.class</exclude>
+                                        <exclude>com/ibm/icu/text/Bidi$*.class</exclude>
+                                        <exclude>com/ibm/icu/text/BidiClassifier.class</exclude>
+                                        <exclude>com/ibm/icu/text/BidiLine.class</exclude>
+                                        <exclude>com/ibm/icu/text/BidiRun.class</exclude>
+                                        <exclude>com/ibm/icu/text/BidiWriter.class</exclude>
+                                    </excludes>
                                 </filter>
                             </filters>
                             <transformers>

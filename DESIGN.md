@@ -1695,6 +1695,50 @@ for the logins of a page's origin through the bridge of 9.18, which uses this ma
   result: 88 to 192 bytes for zero or one candidate, about 2.2 KiB for 50, about 0.7 KiB when ICU
   converts the page's host, the same for a vault of 20 and of 40 000 websites
   (`HostIndexMemoryTest` fixes 4 KiB, and 8 KiB with ICU, per lookup).
+* **Lookalikes** (`Lookalikes`, concept 6.4). A page that gets no candidate may imitate a saved site; the
+  `candidates` answer then names that site's registrable domain and how strong the resemblance is
+  (`lookalike`, docs/API.md), and the popup warns instead of saying "No logins". It never becomes a candidate.
+  The saved registrable domains are those of every indexed website (`match: host` included; `never`, unknown
+  rules, the trash, IP addresses, `localhost` and public suffixes not). Hosts are compared by their confusable
+  skeleton (UTS 39, ICU4J's `SpoofChecker`; each A-label converted to Unicode on its own, so an error that ICU
+  reports for another label, or one the URL Standard ignores, cannot keep a homograph in ASCII; `rn` folded back
+  to `m`; a character whose skeleton is a dot keeps the labels in place). A page whose registrable domain is
+  saved never gets one. "Labels" are those in front of the page's public suffix; the last is the registrable
+  label. Each rule looks only at fixed places: (1) **strong** homograph: the registrable domain has the
+  skeleton of a saved one (`paypa1.com`, `github.com` with a Cyrillic i); (2) **strong** embedded domain: the
+  first or the second label and the following ones (up to 4 labels, the last whole or up to its first hyphen)
+  are a saved domain (`github.com.evil.example`, `apple.github.com.evil.example`, `github.com-login.example`); (3) **strong** brand label: the first or
+  second label, if not the registrable one, is a saved label of at least 5 characters
+  (`paypal.secure-login.com`, `login.github.evil.com`); (4) **weak** other suffix: the registrable label is a
+  saved label of at least 4 characters (`github.co`, `amazon.de` for `amazon.com`); (5) **weak** hyphen part:
+  up to 4 hyphen parts from the start or from the end of the registrable label or of the first label are a saved
+  label of at least 4 characters (`github-login.example`); (6) **weak** one edit: the registrable label is one
+  substitution, insertion, deletion or neighbour transposition from a saved label of at least 6 characters.
+  Rules 4 to 6 count as **strong** when the page has the saved label only through a confusable: rules 4 and 5
+  when the saved label does not stand in the host as it is (`gmail-paypa1.com`), rule 6 when the edit is a
+  digit for the letter it looks like (0 for o, 1 for l or i, 3 for e, 5 for s: `g1thub.com`). If several saved
+  domains are found, the best one is named: strong before weak, then the rules in this order, then the
+  shortest domain and ASCII order. So a common brand added to a phishing host does not hide the warning:
+  `google.paypa1.com` still names `paypal.com`, `apple.github.com.evil.example` names `github.com`.
+  **What a probe learns:** a compromised extension learns at most one saved domain per lookup, and only one
+  that stands in these few places of the host it sent: a long host stuffed with brands
+  (`github.com.paypal.com.chase.com.evil.example`, `x-paypal-chase-apple.example`) tests only its first two
+  labels and the two ends of its labels. That is at most a few candidate domains per lookup, of which one is
+  named, under the same 10 a minute and 200 per unlock as every lookup, and no more than a direct lookup of
+  the domain itself would reveal (with titles and usernames). **Cost:** built with the host index, once per
+  saved registrable domain: its skeleton and its label's skeleton (two `HostTable`s whose value is the first
+  domain in that order), its ASCII label, and for rule 6 the 64-bit hashes of the label skeleton and of its
+  one-character deletions, packed with the domain's index into one sorted `long[]` (symmetric deletion; a hit
+  is verified with an exact one-edit check). About 0.8 KiB more per saved domain while building. A check
+  computes one skeleton of the page's host and then about 20 table lookups at most, plus (label length + 1)
+  binary searches for rule 6, whose walk through the index stops after 32 entries (the rest of so crowded a
+  neighbourhood is not checked): no scan of the vault. It runs only when a lookup found nothing: 40 to 520
+  bytes, about 1.9 KiB when ICU converts an A-label, the same for 20 and for 40 000 websites
+  (`HostIndexMemoryTest`, same budgets as a lookup). The shaded jar keeps `confusables.cfu` for it and
+  leaves out ICU's Bidi classes: `SpoofChecker` needs them only for `getBidiSkeleton`, which is never called,
+  and they refer to `java.awt.font`, which would pull `java.desktop` into the runtime image. `ShadedJarIT`
+  checks that jdeps finds no `java.desktop` and runs the check in a JVM limited to the image's modules
+  (`LookalikeModuleCheck`).
 
 ### 9.18 The browser bridge
 
@@ -1790,7 +1834,8 @@ time), so *Remove* in any instance ends the sessions of all instances at their n
 `candidates` matches the origin with the host index of 9.17 and answers title, username, matched
 host, kind, re-prompt flag and whether there is a one-time code, with a random `ref` per session
 and origin, as many candidates (best first) as fit one frame once sealed (`truncated` says that
-some were left out; no answer is ever larger than a frame); `secret` recomputes the match for the origin in the request and answers only if the
+some were left out; no answer is ever larger than a frame), and, only when there is none, at most one
+`lookalike` domain (9.17); `secret` recomputes the match for the origin in the request and answers only if the
 same entry matches the same way. A password comes from `VaultService.bridgePassword` as `char[]`, a
 code from `bridgeCode` as digits (`Totp.digits`, never a `String`), and both go into a secret
 frame in an owned array that is sealed and wiped. `copyTotp` hands the digits to the system

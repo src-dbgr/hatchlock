@@ -1266,10 +1266,28 @@ Plaintext of the extension's requests (JSON):
 
 | Request | Answer (sealed) |
 |---|---|
-| `{"type":"candidates","scheme":"https","host":"example.com","port":443}` | `{"type":"candidates","vault":"<name>","candidates":[{"ref","title","username","matchedHost","match":"exact" \| "site","reprompt","hasTotp"}]}`, at most 50 (DESIGN.md 9.17), best first, and only as many as fit one frame once sealed: then `"truncated": true`. `ref` is a random handle for this session and this origin (the refs of the last 4 origins are kept) |
+| `{"type":"candidates","scheme":"https","host":"example.com","port":443}` | `{"type":"candidates","vault":"<name>","candidates":[{"ref","title","username","matchedHost","match":"exact" \| "site","reprompt","hasTotp"}]}`, at most 50 (DESIGN.md 9.17), best first, and only as many as fit one frame once sealed: then `"truncated": true`. `ref` is a random handle for this session and this origin (the refs of the last 4 origins are kept). Only when the list is empty: optionally `"lookalike":"<registrable domain>"` (below) |
 | `{"type":"secret","ref":"…","scheme":"https","host":"example.com","port":443,"what":"password" \| "username" \| "totp"}` | a **secret frame** (below). Answered only if the app finds the same match again for this origin |
 | `{"type":"copyTotp","ref":"…","scheme":"https","host":"example.com","port":443}` | `{"type":"ok"}`; the app copies the code to the system clipboard as `hatch totp --copy` does (cleared after 20 s if it still holds it). The code never enters the browser |
 | `{"type":"unpair"}` | `{"type":"ok"}`; the pairing's file is deleted and the session ends |
+
+**`lookalike`** (an optional field added within `proto=1`; an extension that does not know it ignores it):
+a page that gets no candidate but resembles a saved site gets
+`"lookalike":{"host":"<registrable domain>","kind":"strong" | "weak"}`, e.g.
+`{"type":"candidates","vault":"work","candidates":[],"lookalike":{"host":"github.com","kind":"strong"}}`
+for `github.com.evil.example`. `host` is ASCII (A-labels), without a trailing dot. Never with candidates,
+never a title, username or anything else of an entry, never more than one domain: if the page resembles
+several saved sites, the best is named (strong before weak, then the rule order of DESIGN.md 9.17). Never for a page whose registrable domain is saved (on any scheme or
+port), for IP addresses, `localhost` or public suffixes. `strong` (a homograph, the saved domain at the start
+of the host, its label as the host's first or second label, or its label only through a confusable such as a
+digit for a letter) is a phishing warning; `weak` (the same label
+under another suffix, a hyphen part, one edit) may be a sister site of the saved one. The rules and the places
+of the host they look at are in DESIGN.md 9.17. The extension shows `strong` as a warning and `weak` as a
+notice, both naming the hosts, and offers nothing to fill; it ignores a value that is not an object of exactly
+`host` (a canonical domain of at most 253 characters, not the page's host or a parent of it) and `kind`.
+Each instance answers for its own vault: with several vaults, one may have the page's site (without a
+candidate, for example an `https` login on an `http` page) while another names a lookalike; the popup then
+still shows that vault's lookalike (known, accepted).
 
 A sealed answer that begins with `{` is JSON; one that begins with `0x00` is a secret frame:
 `0x00`, then two fields of a 4-byte big-endian length and their bytes: `what` (ASCII) and the

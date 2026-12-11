@@ -154,6 +154,26 @@ class BridgeBudgetTest {
     }
 
     @Test
+    void lookupsThatNameALookalikeCountAgainstTheSameLimits() {
+        // setUp made one lookup
+        for (int i = 1; i < BridgeService.LOOKUPS_PER_MINUTE; i++) {
+            TestExtension.Answer answer = extension.candidates("https", "g1thub.com", 443);
+            assertNull(answer.error());
+            assertEquals("github.com", answer.json().path("lookalike").path("host").asText());
+        }
+        assertEquals("RATE_LIMITED", extension.candidates("https", "g1thub.com", 443).error());
+        int done = BridgeService.LOOKUPS_PER_MINUTE;
+        while (done < BridgeService.LOOKUPS_PER_UNLOCK) {
+            fixture.advance(Duration.ofMinutes(1));
+            for (int i = 0; i < BridgeService.LOOKUPS_PER_MINUTE && done < BridgeService.LOOKUPS_PER_UNLOCK; i++, done++) {
+                assertNull(extension.candidates("https", "github-login.example", 443).error());
+            }
+        }
+        fixture.advance(Duration.ofMinutes(1));
+        assertEquals("CONFIRM_IN_APP", extension.candidates("https", "g1thub.com", 443).error());
+    }
+
+    @Test
     void releasedSecretsAppearAsNoticesUntilSeenAlsoAcrossALock() {
         password();
         secondLater();

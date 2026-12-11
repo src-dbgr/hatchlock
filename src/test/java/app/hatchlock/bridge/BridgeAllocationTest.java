@@ -101,6 +101,13 @@ class BridgeAllocationTest {
     }
 
     @Test
+    void aLookupWithALookalikeStaysWithinTheBudget() {
+        long cost = lookups("g1thub.com", 400, 50);
+        System.out.println("bridge allocation: lookup with a lookalike " + cost + " bytes");
+        assertTrue(cost < BridgeService.REQUEST_ALLOCATION_BUDGET, cost + " bytes");
+    }
+
+    @Test
     void aSecretStaysWithinTheBudget() {
         List<Long> costs = new ArrayList<>();
         for (int i = 0; i < 300; i++) {
