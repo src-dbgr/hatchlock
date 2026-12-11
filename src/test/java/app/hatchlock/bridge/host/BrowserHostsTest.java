@@ -349,8 +349,9 @@ class BrowserHostsTest {
         assertEquals(BrowserHosts.State.DEVELOPMENT, status(status, "Chrome").state());
         assertEquals(BrowserHosts.State.DEVELOPMENT, status(status, "Firefox").state());
         assertEquals(BrowserHosts.State.NOT_FOUND, status(status, "Brave").state());
-        assertEquals(BrowserHosts.NOT_PUBLISHED, status.refusal(), "normal setup is still refused");
-        assertEquals(BrowserHosts.NOT_PUBLISHED, hosts.setup().refusal());
+        assertEquals(BrowserHosts.NOT_PUBLISHED_DEVELOPMENT, status.refusal(),
+                "normal setup is still refused, and the notice says that the development registrations work");
+        assertEquals(BrowserHosts.NOT_PUBLISHED_DEVELOPMENT, hosts.setup().refusal());
         assertEquals(BrowserHosts.State.DEVELOPMENT, status(hosts.status(), "Edge").state(), "and leaves them alone");
 
         assertEquals(Optional.empty(), hosts.recheck(), "the check at start keeps them");

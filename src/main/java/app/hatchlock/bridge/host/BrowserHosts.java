@@ -132,6 +132,15 @@ public final class BrowserHosts {
             + " registers no browser: its extension ids are still placeholders, and a placeholder add-on id could be"
             + " claimed by someone else's add-on.";
 
+    /**
+     * {@link #NOT_PUBLISHED} while a browser is set up for the development build: those registrations work, only the
+     * normal setup is refused.
+     */
+    static final String NOT_PUBLISHED_DEVELOPMENT = "The Hatchlock browser extension is not published yet. The"
+            + " browsers marked as such are set up for its development build (hatch browser setup --dev); the normal"
+            + " setup registers no browser until the extension is published, because a placeholder add-on id could be"
+            + " claimed by someone else's add-on.";
+
     /** What {@code hatch browser setup --dev} warns before it registers the development ids. */
     public static final String DEVELOPMENT_WARNING = "Development registration: this registers the development"
             + " build of the Hatchlock extension (the unpacked extension), not the published one. Anyone who loads"
@@ -315,6 +324,9 @@ public final class BrowserHosts {
             }
             browsers.add(new BrowserStatus(location.browser().label(), found, state,
                     manifestPath(location).toString(), named));
+        }
+        if (NOT_PUBLISHED.equals(refusal) && browsers.stream().anyMatch(b -> b.state() == State.DEVELOPMENT)) {
+            refusal = NOT_PUBLISHED_DEVELOPMENT;
         }
         return new Report(installation.map(i -> i.top().toString()).orElse(null),
                 placeholderIds || installation.isPresent() ? refusal : notInstalled(), placeholderIds,
