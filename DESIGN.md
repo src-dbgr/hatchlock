@@ -1768,7 +1768,8 @@ read or one of another caller (`UNPAIRED`), and a vault without browser access (
 `K_h` and `K_enc` come from HKDF-SHA-256 over `K_p` with both nonces as salt and `I` and `O` in the
 info, on the wipeable `Hmac` of 7.2; the PRK and `K_h` are wiped at once, and the hello MAC over
 the transcript proves to the extension that this program holds the pairing. Known-answer vectors
-in docs/API.md fix the construction. Messages are AES-256-GCM on Bouncy Castle's engine (never JCE
+(`bridge-vectors.json`, the same file in the extension's repository, checked by both) fix the
+construction, the message format and the rejections. Messages are AES-256-GCM on Bouncy Castle's engine (never JCE
 `Cipher`, which copies keys) with `KeyParameter`, keyed once per session and re-initialised with a
 null key per message, the nonce `dir || s`, and strict sequence numbers per direction: any failure
 ends the session. At its end the key is wiped through `KeyParameter.getKey()`, the GHASH key `H`

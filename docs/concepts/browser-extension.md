@@ -319,8 +319,9 @@ K_enc             = HKDF-SHA-256(IKM = K_p, salt = n_e || n_a, info = "hatchlock
 the pairing record's `O` and refuses a mismatch. `I` binds the session to the instance that
 answers: a session key of one instance is useless at another. The `hello` MAC lets the extension
 check that it talks to a Hatchlock that holds its pairing, not to some other program behind the
-host name. All strings are ASCII; the exact encoding is fixed with known-answer vectors when
-implemented, as for the other derivations (DESIGN 2.2). `K_h` and `K_enc` are the only session keys.
+host name. All strings are ASCII; the exact encoding is fixed with known-answer vectors, as for the
+other derivations (DESIGN 2.2): `src/test/resources/vectors/bridge-vectors.json`, which the
+extension checks as well. `K_h` and `K_enc` are the only session keys.
 
 ### 4.3 Messages
 
