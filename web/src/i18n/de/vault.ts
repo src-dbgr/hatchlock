@@ -33,7 +33,6 @@ export const vault: Translation<typeof source> = {
   "vault.filter.nav": "Einträge filtern",
   "vault.filter.chipName": "{name}, {count}",
   "vault.filter.all": "Alle",
-  "vault.filter.allName": "Alle Einträge",
   "vault.filter.favorites": "Favoriten",
   "vault.filter.expiring": "Läuft ab",
   "vault.filter.expiringName": "Abgelaufen oder läuft innert 30 Tagen ab",
@@ -45,6 +44,7 @@ export const vault: Translation<typeof source> = {
   "vault.empty.importFile": "Aus einer Datei importieren",
   "vault.empty.importToken": "Token importieren",
 
+  "vault.footer.slashShortcut": "Taste / springt zur Suche",
   "vault.footer.locks":
     "Sperrt nach {duration} ohne Aktivität · Kopierte Passwörter werden nach 20 s aus der Zwischenablage gelöscht",
 

@@ -10,9 +10,13 @@
   --bg-hover: #f0f2f5;
   --border: #dfe2e7;
   --border-strong: #c5cad3;
+  /* Boundary of text inputs, selects and other controls without a label inside: at least
+     3:1 against the page and the control (WCAG 1.4.11). */
+  --border-input: #858c98;
   --text: #16181d;
   --text-muted: #5b6270;
-  --text-faint: #7d8492;
+  /* Still body-text contrast (4.5:1 on every surface, WCAG 1.4.3): contrast.test.ts checks. */
+  --text-faint: #636a77;
 
   /* Brand: deep teal (app icon tile #14897f -> #0b5e57). Success is a yellow-green so it
      stays distinct from the teal accent. */
@@ -49,9 +53,10 @@
     --bg-hover: #1e222a;
     --border: #2a2f39;
     --border-strong: #3a404c;
+    --border-input: #6b7280;
     --text: #e9ebef;
     --text-muted: #a1a8b5;
-    --text-faint: #7f8796;
+    --text-faint: #8b93a1;
 
     --accent: #2dd4bf;
     --accent-hover: #5eead4;
@@ -346,7 +351,7 @@ select {
   width: 100%;
   min-height: 40px;
   padding: 8px 12px;
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--border-input);
   border-radius: var(--radius-sm);
   background: var(--bg-elevated);
   color: var(--text);
@@ -360,9 +365,13 @@ select {
 }
 
 .input:focus-visible {
-  outline: none;
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 28%, transparent);
+  /* transparent, not none: forced-colors mode (Windows high contrast) drops the box-shadow and
+     paints the outline instead */
+  outline: 2px solid transparent;
+  border-color: var(--focus);
+  box-shadow:
+    0 0 0 1px var(--focus),
+    0 0 0 4px color-mix(in srgb, var(--accent) 28%, transparent);
 }
 
 .input[aria-invalid="true"] {
@@ -463,7 +472,7 @@ select.input {
 }
 
 .check input:focus-visible {
-  outline: none;
+  outline: 2px solid transparent;
 }
 
 .card {

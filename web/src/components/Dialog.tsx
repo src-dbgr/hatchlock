@@ -5,6 +5,15 @@ import { CloseIcon } from "./Icons";
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
+/**
+ * Whether a control can take the focus as shown: rendered (not in a hidden view or a closed
+ * <details>). Without layout (checkVisibility missing, as in jsdom) the markup decides.
+ */
+function shown(el: HTMLElement): boolean {
+  if (typeof el.checkVisibility === "function") return el.checkVisibility();
+  return el.closest("[hidden], details:not([open]) > :not(summary)") === null;
+}
+
 interface DialogProps {
   title: string;
   description?: ReactNode;
@@ -80,7 +89,7 @@ export function Dialog({ title, description, onClose, busy = false, tone = "defa
 
   const onKeyDown = (e: KeyboardEvent<HTMLDialogElement>) => {
     if (e.key !== "Tab" || !ref.current) return;
-    const items = [...ref.current.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => el.offsetParent !== null);
+    const items = [...ref.current.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(shown);
     const first = items[0];
     const last = items[items.length - 1];
     if (!first || !last) return;

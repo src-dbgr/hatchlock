@@ -86,6 +86,7 @@ The [user guide](docs/user-guide.md) explains every step in detail.
 - [How it works and security](docs/security.md): the construction, threats, limits and post-quantum status.
 - [DESIGN.md](DESIGN.md): the security design and the reasoning behind every choice.
 - [SECURITY.md](SECURITY.md): reporting vulnerabilities, the cryptography and its review.
+- [Accessibility](docs/accessibility.md): the WCAG 2.2 AA audit of the web app and how the tests keep it.
 - [Vault file format](docs/vault-format-7.md), [HTTP API](docs/API.md), [Releasing](docs/RELEASING.md), [Contributing](CONTRIBUTING.md), [Changelog](CHANGELOG.md).
 
 ## Security in brief
