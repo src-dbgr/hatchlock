@@ -162,7 +162,8 @@ export interface BrowserHostStatus {
   browser: string;
   /** The browser has run as this user (its profile folder exists). */
   found: boolean;
-  state: "NOT_FOUND" | "NOT_SET_UP" | "SET_UP" | "OTHER";
+  /** DEVELOPMENT: registered with the development ids of the extension (hatch browser setup --dev). */
+  state: "NOT_FOUND" | "NOT_SET_UP" | "SET_UP" | "DEVELOPMENT" | "OTHER";
   manifest: string;
   /** The relay a registration names; null if none or unreadable. */
   relay: string | null;

@@ -1,6 +1,9 @@
 package app.hatchlock.bridge.host;
 
 import app.hatchlock.cli.BrowserCli;
+import app.hatchlock.cli.VaultCli;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.EnabledOnOs;
@@ -8,6 +11,7 @@ import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
@@ -96,9 +100,13 @@ class BrowserHostsTest {
     }
 
     private static CliResult cli(List<String> arguments, BrowserHosts hosts) {
+        return cli(arguments, false, hosts);
+    }
+
+    private static CliResult cli(List<String> arguments, boolean development, BrowserHosts hosts) {
         java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
         java.io.ByteArrayOutputStream err = new java.io.ByteArrayOutputStream();
-        int exit = BrowserCli.run(arguments, hosts, new java.io.PrintStream(out, true, java.nio.charset.StandardCharsets.UTF_8),
+        int exit = BrowserCli.run(arguments, development, hosts, new java.io.PrintStream(out, true, java.nio.charset.StandardCharsets.UTF_8),
                 new java.io.PrintStream(err, true, java.nio.charset.StandardCharsets.UTF_8));
         return new CliResult(exit, out.toString(java.nio.charset.StandardCharsets.UTF_8),
                 err.toString(java.nio.charset.StandardCharsets.UTF_8));
@@ -293,6 +301,251 @@ class BrowserHostsTest {
         assertTrue(refused.err().contains("Not set up: " + installation.top() + " is writable by everyone."), refused.err());
         assertNotEquals(0, cli(List.of("install"), linux(installation)).exit());
         assertNotEquals(0, cli(List.of("setup", "now"), linux(installation)).exit());
+    }
+
+    /** As this version ships: the store ids are placeholders. */
+    private BrowserHosts linuxWithPlaceholders(Installation installation) {
+        return new BrowserHosts(Installation.Os.LINUX, home, Map.of(), Optional.of(installation), installationCheck(),
+                manifestCheck(), null, new PlainFiles(), true);
+    }
+
+    private static final Path CHROME_MANIFEST = Path.of(".config/google-chrome/NativeMessagingHosts/app.hatchlock.bridge.json");
+    private static final Path EDGE_MANIFEST = Path.of(".config/microsoft-edge/NativeMessagingHosts/app.hatchlock.bridge.json");
+    private static final Path FIREFOX_MANIFEST = Path.of(".mozilla/native-messaging-hosts/app.hatchlock.bridge.json");
+
+    private void linuxBrowsers() throws IOException {
+        Files.createDirectories(home.resolve(".config").resolve("google-chrome"));
+        Files.createDirectories(home.resolve(".config").resolve("microsoft-edge"));
+        Files.createDirectories(home.resolve(".mozilla").resolve("firefox"));
+    }
+
+    @Test
+    void developmentSetupWritesExactlyTheDevelopmentIdsWhileNormalSetupStillRefuses() throws IOException {
+        linuxBrowsers();
+        Installation installation = linuxInstallation("hatchlock");
+        BrowserHosts hosts = linuxWithPlaceholders(installation);
+        assertEquals(BrowserHosts.NOT_PUBLISHED, hosts.setup().refusal());
+        assertFalse(Files.exists(home.resolve(CHROME_MANIFEST)), "normal setup writes nothing");
+
+        BrowserHosts.Report report = hosts.setupDevelopment();
+        assertNull(report.refusal());
+        assertEquals(3, report.changes().size(), report.changes().toString());
+        assertTrue(report.changes().getFirst().startsWith("Chrome: set up for the development build ("), report.changes().toString());
+        ObjectMapper json = new ObjectMapper();
+        for (Path chromium : List.of(CHROME_MANIFEST, EDGE_MANIFEST)) {
+            JsonNode manifest = json.readTree(home.resolve(chromium).toFile());
+            assertEquals(List.of("chrome-extension://mhcopiloajlhhfohjljlihddjfkhhnij/"),
+                    json.convertValue(manifest.path("allowed_origins"), List.class), chromium.toString());
+            assertTrue(manifest.path("allowed_extensions").isMissingNode());
+            assertEquals(installation.relay().toString(), manifest.path("path").asText());
+            assertEquals("Hatchlock browser bridge (development build of the extension)", manifest.path("description").asText());
+        }
+        JsonNode firefox = json.readTree(home.resolve(FIREFOX_MANIFEST).toFile());
+        assertEquals(List.of("{886c2afe-c3e4-4e42-aef0-1959e5d81be4}"),
+                json.convertValue(firefox.path("allowed_extensions"), List.class));
+        assertTrue(firefox.path("allowed_origins").isMissingNode());
+
+        BrowserHosts.Report status = hosts.status();
+        assertEquals(BrowserHosts.State.DEVELOPMENT, status(status, "Chrome").state());
+        assertEquals(BrowserHosts.State.DEVELOPMENT, status(status, "Firefox").state());
+        assertEquals(BrowserHosts.State.NOT_FOUND, status(status, "Brave").state());
+        assertEquals(BrowserHosts.NOT_PUBLISHED, status.refusal(), "normal setup is still refused");
+        assertEquals(BrowserHosts.NOT_PUBLISHED, hosts.setup().refusal());
+        assertEquals(BrowserHosts.State.DEVELOPMENT, status(hosts.status(), "Edge").state(), "and leaves them alone");
+
+        assertEquals(Optional.empty(), hosts.recheck(), "the check at start keeps them");
+        assertTrue(Files.exists(home.resolve(FIREFOX_MANIFEST)));
+
+        assertEquals(List.of("Chrome: removed", "Edge: removed", "Firefox: removed"), hosts.remove().changes());
+        assertFalse(Files.exists(home.resolve(CHROME_MANIFEST)));
+        assertFalse(Files.exists(home.resolve(FIREFOX_MANIFEST)));
+    }
+
+    @Test
+    void developmentSetupFollowsTheRulesOfTheInstallation() throws IOException {
+        linuxBrowsers();
+        BrowserHosts none = new BrowserHosts(Installation.Os.LINUX, home, Map.of(), Optional.empty(),
+                installationCheck(), manifestCheck(), null, new PlainFiles(), true);
+        assertTrue(none.setupDevelopment().refusal().contains("only from an installed Hatchlock"));
+        Installation installation = linuxInstallation("shared");
+        refusedInstallations.put(installation.top(), "is writable by everyone");
+        assertTrue(linuxWithPlaceholders(installation).setupDevelopment().refusal().contains("is writable by everyone"));
+        assertFalse(Files.exists(home.resolve(CHROME_MANIFEST)), "nothing written");
+        refusedInstallations.clear();
+        refusedManifests.put(home.resolve(FIREFOX_MANIFEST), "is writable by the group users");
+        BrowserHosts.Report report = linuxWithPlaceholders(installation).setupDevelopment();
+        assertTrue(report.changes().contains("Firefox: not set up. " + home.resolve(FIREFOX_MANIFEST)
+                + " is writable by the group users."), report.changes().toString());
+        assertFalse(Files.exists(home.resolve(FIREFOX_MANIFEST)));
+    }
+
+    @Test
+    void theCheckAtStartAppliesEveryCheckToADevelopmentRegistration() throws IOException {
+        linuxBrowsers();
+        Installation installation = linuxInstallation("hatchlock");
+        BrowserHosts hosts = linuxWithPlaceholders(installation);
+        hosts.setupDevelopment();
+        refusedManifests.put(home.resolve(EDGE_MANIFEST), "is writable by the group users");
+        String notice = hosts.recheck().orElseThrow();
+        assertTrue(notice.contains("Edge: " + home.resolve(EDGE_MANIFEST) + " is writable by the group users"), notice);
+        assertFalse(Files.exists(home.resolve(EDGE_MANIFEST)));
+        assertTrue(Files.exists(home.resolve(CHROME_MANIFEST)), "the others stay");
+
+        refusedInstallations.put(installation.top(), "is writable by everyone");
+        assertTrue(hosts.recheck().orElseThrow().contains("is writable by everyone"));
+        assertFalse(Files.exists(home.resolve(CHROME_MANIFEST)));
+        assertFalse(Files.exists(home.resolve(FIREFOX_MANIFEST)));
+
+        // a development manifest that names no installation (a relay of a build folder) is removed as well
+        refusedInstallations.clear();
+        Path firefox = home.resolve(FIREFOX_MANIFEST);
+        Files.write(firefox, HostManifests.manifest(HostManifests.Browser.FIREFOX,
+                home.resolve("build").resolve("hatchlock-bridge"), HostManifests.Ids.DEVELOPMENT));
+        assertTrue(hosts.recheck().orElseThrow().contains("is not the relay of a Hatchlock installation"));
+        assertFalse(Files.exists(firefox));
+    }
+
+    @Test
+    void theCheckAtStartRemovesManifestsThatAreNotExactlyOurs() throws IOException {
+        linuxBrowsers();
+        Installation installation = linuxInstallation("hatchlock");
+        BrowserHosts hosts = linuxWithPlaceholders(installation);
+        hosts.setupDevelopment();
+        String relay = new ObjectMapper().writeValueAsString(installation.relay().toString());
+
+        // tampered: another extension added next to the development id
+        Path chrome = home.resolve(CHROME_MANIFEST);
+        Files.writeString(chrome, Files.readString(chrome).replace("\"chrome-extension://mhcopiloajlhhfohjljlihddjfkhhnij/\"",
+                "\"chrome-extension://mhcopiloajlhhfohjljlihddjfkhhnij/\", \"chrome-extension://abcdefghijklmnopabcdefghijklmnop/\""));
+        // written by hand as an extension's README would: the development id, this relay, another description
+        Path firefox = home.resolve(FIREFOX_MANIFEST);
+        Files.writeString(firefox, "{\"name\":\"app.hatchlock.bridge\",\"description\":\"Hatchlock bridge (dev)\","
+                + "\"path\":" + relay + ",\"type\":\"stdio\","
+                + "\"allowed_extensions\":[\"{886c2afe-c3e4-4e42-aef0-1959e5d81be4}\"]}");
+        // the placeholder store ids, which setup never writes while they are placeholders
+        Path edge = home.resolve(EDGE_MANIFEST);
+        Files.write(edge, HostManifests.manifest(HostManifests.Browser.EDGE, installation.relay()));
+        assertEquals(BrowserHosts.State.OTHER, status(hosts.status(), "Chrome").state());
+        assertEquals(BrowserHosts.State.OTHER, status(hosts.status(), "Edge").state());
+        assertEquals(BrowserHosts.State.OTHER, status(hosts.status(), "Firefox").state());
+
+        String notice = hosts.recheck().orElseThrow();
+        assertTrue(notice.contains("Chrome: its manifest is not one that Hatchlock writes"), notice);
+        assertTrue(notice.contains("Firefox: its manifest is not one that Hatchlock writes"), notice);
+        assertTrue(notice.contains("Edge: its manifest allows the placeholder extension ids"), notice);
+        assertFalse(Files.exists(chrome));
+        assertFalse(Files.exists(edge));
+        assertFalse(Files.exists(firefox));
+
+        // once the store ids are final, a manifest of them is ours again
+        BrowserHosts released = linux(installation);
+        released.setup();
+        assertEquals(Optional.empty(), released.recheck());
+        assertEquals(BrowserHosts.State.SET_UP, status(released.status(), "Edge").state());
+    }
+
+    @Test
+    void removeTakesBackBothKindsAndEachSetupReplacesTheOther() throws IOException {
+        linuxBrowsers();
+        Installation installation = linuxInstallation("hatchlock");
+        BrowserHosts released = linux(installation);
+        released.setup();
+        released.setupDevelopment();
+        assertEquals(BrowserHosts.State.DEVELOPMENT, status(released.status(), "Chrome").state());
+        released.setup();
+        assertEquals(BrowserHosts.State.SET_UP, status(released.status(), "Chrome").state());
+        Files.write(home.resolve(EDGE_MANIFEST), HostManifests.manifest(HostManifests.Browser.EDGE,
+                installation.relay(), HostManifests.Ids.DEVELOPMENT));
+        assertEquals(BrowserHosts.State.DEVELOPMENT, status(released.status(), "Edge").state());
+        assertEquals(Optional.empty(), released.recheck(), "both kinds are kept");
+        assertEquals(List.of("Chrome: removed", "Edge: removed", "Firefox: removed"), released.remove().changes());
+        assertFalse(Files.exists(home.resolve(EDGE_MANIFEST)));
+        assertEquals(List.of("Nothing was registered."), released.remove().changes());
+    }
+
+    @Test
+    void theCommandLineRegistersTheDevelopmentIdsOnlyWithDevAndAWarning() throws IOException {
+        linuxBrowsers();
+        Installation installation = linuxInstallation("hatchlock");
+        CliResult refused = cli(List.of("setup"), linuxWithPlaceholders(installation));
+        assertEquals(1, refused.exit());
+        assertFalse(refused.err().contains("WARNING"), refused.err());
+        assertFalse(Files.exists(home.resolve(CHROME_MANIFEST)));
+
+        CliResult dev = cli(List.of("setup"), true, linuxWithPlaceholders(installation));
+        assertEquals(0, dev.exit(), dev.err());
+        assertTrue(dev.err().startsWith("WARNING: Development registration:"), dev.err());
+        assertTrue(dev.err().contains("unpacked extension"), dev.err());
+        assertTrue(dev.err().contains("public development key"), dev.err());
+        assertTrue(dev.err().contains("claims its Firefox add-on id on AMO"), dev.err());
+        assertTrue(dev.err().contains("only on a development machine"), dev.err());
+        assertFalse(dev.err().contains("Not set up"), dev.err());
+        assertTrue(dev.out().contains("Chrome: set up for the development build ("), dev.out());
+        assertTrue(dev.out().contains("Firefox   set up for the development build of the extension"), dev.out());
+
+        CliResult status = cli(List.of("status"), linuxWithPlaceholders(installation));
+        assertEquals(0, status.exit());
+        assertTrue(status.out().contains("Chrome    set up for the development build"), status.out());
+        assertEquals(VaultCli.USAGE, cli(List.of("status"), true, linuxWithPlaceholders(installation)).exit());
+        assertEquals(VaultCli.USAGE, cli(List.of("remove"), true, linuxWithPlaceholders(installation)).exit());
+        assertEquals(VaultCli.USAGE, cli(List.of(), true, linuxWithPlaceholders(installation)).exit());
+        assertTrue(Files.exists(home.resolve(CHROME_MANIFEST)), "a refused --dev changes nothing");
+
+        CliResult removed = cli(List.of("remove"), linuxWithPlaceholders(installation));
+        assertEquals(0, removed.exit());
+        assertTrue(removed.out().contains("Chrome: removed"), removed.out());
+        assertFalse(Files.exists(home.resolve(CHROME_MANIFEST)));
+
+        BrowserHosts none = new BrowserHosts(Installation.Os.LINUX, home, Map.of(), Optional.empty(),
+                installationCheck(), manifestCheck(), null, new PlainFiles(), true);
+        CliResult outside = cli(List.of("setup"), true, none);
+        assertEquals(1, outside.exit());
+        assertTrue(outside.err().contains("Not set up: Browsers can be set up only from an installed Hatchlock"), outside.err());
+    }
+
+    @Test
+    void windowsRegistersTheDevelopmentIdsUnderTheBrowsersKeyAndChecksThemAgain() throws IOException {
+        Path local = home.resolve("AppData").resolve("Local");
+        Files.createDirectories(local.resolve("Microsoft").resolve("Edge").resolve("User Data"));
+        Files.createDirectories(home.resolve("AppData").resolve("Roaming").resolve("Mozilla").resolve("Firefox"));
+        MemoryRegistry registry = new MemoryRegistry();
+        Path top = home.resolve("Programs").resolve("Hatchlock");
+        Installation installation = new Installation(Installation.Os.WINDOWS, top, top.resolve("hatchlock-bridge.exe"),
+                top.resolve("Hatchlock.exe"));
+        BrowserHosts hosts = new BrowserHosts(Installation.Os.WINDOWS, home, Map.of("LOCALAPPDATA", local.toString(),
+                "APPDATA", home.resolve("AppData").resolve("Roaming").toString()), Optional.of(installation),
+                installationCheck(), manifestCheck(), registry, new PlainFiles(), true);
+        assertEquals(BrowserHosts.NOT_PUBLISHED, hosts.setup().refusal());
+        assertTrue(registry.keys.isEmpty());
+
+        BrowserHosts.Report report = hosts.setupDevelopment();
+        assertEquals(BrowserHosts.State.DEVELOPMENT, status(report, "Edge").state());
+        assertEquals(BrowserHosts.State.DEVELOPMENT, status(report, "Firefox").state());
+        Path hostsFolder = local.resolve("Hatchlock").resolve("NativeMessagingHosts");
+        Path edge = hostsFolder.resolve("app.hatchlock.bridge.edge.json");
+        Path firefox = hostsFolder.resolve("app.hatchlock.bridge.firefox.json");
+        String edgeKey = "Software\\Microsoft\\Edge\\NativeMessagingHosts\\app.hatchlock.bridge";
+        String firefoxKey = "Software\\Mozilla\\NativeMessagingHosts\\app.hatchlock.bridge";
+        assertEquals(Map.of(edgeKey, edge.toString(), firefoxKey, firefox.toString()), registry.keys);
+        assertArrayEquals(HostManifests.manifest(HostManifests.Browser.EDGE, installation.relay(),
+                HostManifests.Ids.DEVELOPMENT), Files.readAllBytes(edge));
+        assertArrayEquals(HostManifests.manifest(HostManifests.Browser.FIREFOX, installation.relay(),
+                HostManifests.Ids.DEVELOPMENT), Files.readAllBytes(firefox));
+        assertEquals(Optional.empty(), hosts.recheck());
+
+        // the key now names a manifest written by hand elsewhere: the key goes, that file is left alone
+        Path byHand = Files.writeString(home.resolve("by-hand.json"), new String(HostManifests.manifest(
+                HostManifests.Browser.FIREFOX, installation.relay(), HostManifests.Ids.DEVELOPMENT),
+                StandardCharsets.UTF_8).replace("(development build of the extension)", "dev"));
+        registry.keys.put(firefoxKey, byHand.toString());
+        assertTrue(hosts.recheck().orElseThrow().contains("Firefox: its manifest is not one that Hatchlock writes"));
+        assertEquals(Map.of(edgeKey, edge.toString()), registry.keys);
+        assertTrue(Files.exists(byHand));
+
+        assertEquals(List.of("Edge: removed"), hosts.remove().changes());
+        assertTrue(registry.keys.isEmpty());
+        assertFalse(Files.exists(edge));
+        assertFalse(Files.exists(firefox));
     }
 
     @Test

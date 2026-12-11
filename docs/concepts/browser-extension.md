@@ -4,8 +4,9 @@
 is built (DESIGN 9.17, 9.18 and 9.19: matcher, bridge socket, pairing, sessions, the bridge API, the
 Browsers area of the web UI, the relay `hatchlock-bridge`, the host registration with
 `hatch browser setup` and *Set up browsers*, the installation check and the detached start); the
-extension itself is not, and the extension ids in the host manifests are placeholders until the
-store listings exist. It decides the
+extension itself is not, and the store ids in the host manifests are placeholders until the
+store listings exist; developers register the ids of the extension's unpacked development build with
+`hatch browser setup --dev` (DESIGN 9.19). It decides the
 architecture and is meant to be attacked: every channel, key and rule is
 stated so that a review can check it. Section numbers of the form "DESIGN 10" refer to
 [DESIGN.md](../../DESIGN.md), which describes what the code does; "API" refers to

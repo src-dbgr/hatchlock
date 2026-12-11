@@ -146,5 +146,46 @@ class HostManifestsTest {
         assertTrue(Caller.parse("chromium:" + ExtensionIds.CHROME_WEB_STORE).isPresent());
         assertTrue(Caller.parse("chromium:" + ExtensionIds.EDGE_ADD_ONS).isPresent());
         assertTrue(Caller.parse("gecko:" + ExtensionIds.FIREFOX).isPresent());
+        assertEquals("chromium:mhcopiloajlhhfohjljlihddjfkhhnij",
+                Caller.parse("chromium:" + ExtensionIds.DEVELOPMENT_CHROMIUM).orElseThrow().value());
+        assertEquals("gecko:{886c2afe-c3e4-4e42-aef0-1959e5d81be4}",
+                Caller.parse("gecko:" + ExtensionIds.DEVELOPMENT_FIREFOX).orElseThrow().value());
+    }
+
+    @Test
+    void developmentManifestsAllowTheDevelopmentIdsOnly() throws Exception {
+        Path relay = p("/opt/hatchlock/bin/hatchlock-bridge");
+        JsonNode chrome = JSON.readTree(HostManifests.manifest(HostManifests.Browser.CHROME, relay,
+                HostManifests.Ids.DEVELOPMENT));
+        assertEquals("app.hatchlock.bridge", chrome.path("name").asText());
+        assertEquals("Hatchlock browser bridge (development build of the extension)", chrome.path("description").asText());
+        assertEquals(relay.toString(), chrome.path("path").asText());
+        assertEquals(List.of("chrome-extension://mhcopiloajlhhfohjljlihddjfkhhnij/"),
+                JSON.convertValue(chrome.path("allowed_origins"), List.class));
+        assertEquals(5, chrome.size());
+        JsonNode firefox = JSON.readTree(HostManifests.manifest(HostManifests.Browser.FIREFOX, relay,
+                HostManifests.Ids.DEVELOPMENT));
+        assertEquals(List.of("{886c2afe-c3e4-4e42-aef0-1959e5d81be4}"),
+                JSON.convertValue(firefox.path("allowed_extensions"), List.class));
+        assertTrue(firefox.path("allowed_origins").isMissingNode());
+    }
+
+    @Test
+    void tellsWhichManifestOfOursItIs() {
+        Path relay = p("/opt/hatchlock/bin/hatchlock-bridge");
+        byte[] store = HostManifests.manifest(HostManifests.Browser.EDGE, relay);
+        byte[] development = HostManifests.manifest(HostManifests.Browser.EDGE, relay, HostManifests.Ids.DEVELOPMENT);
+        assertEquals(java.util.Optional.of(HostManifests.Ids.STORE), HostManifests.idsOf(store, HostManifests.Browser.EDGE, relay));
+        assertEquals(java.util.Optional.of(HostManifests.Ids.DEVELOPMENT),
+                HostManifests.idsOf(development, HostManifests.Browser.EDGE, relay));
+        assertFalse(HostManifests.isCurrent(development, HostManifests.Browser.EDGE, relay), "not the store ids");
+        assertTrue(HostManifests.idsOf(development, HostManifests.Browser.FIREFOX, relay).isEmpty());
+        // written by hand: the development id and this relay, but another description
+        String byHand = "{\"name\":\"app.hatchlock.bridge\",\"description\":\"Hatchlock\",\"path\":"
+                + JSON.valueToTree(relay.toString()) + ",\"type\":\"stdio\",\"allowed_origins\":"
+                + "[\"chrome-extension://mhcopiloajlhhfohjljlihddjfkhhnij/\"]}";
+        assertTrue(HostManifests.idsOf(byHand.getBytes(UTF_8), HostManifests.Browser.EDGE, relay).isEmpty());
+        assertTrue(HostManifests.idsOf("[]".getBytes(UTF_8), HostManifests.Browser.EDGE, relay).isEmpty());
+        assertTrue(HostManifests.idsOf(new byte[0], HostManifests.Browser.EDGE, relay).isEmpty());
     }
 }
