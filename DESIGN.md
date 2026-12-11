@@ -1734,8 +1734,11 @@ for the logins of a page's origin through the bridge of 9.18, which uses this ma
   binary searches for rule 6, whose walk through the index stops after 32 entries (the rest of so crowded a
   neighbourhood is not checked): no scan of the vault. It runs only when a lookup found nothing: 40 to 520
   bytes, about 1.9 KiB when ICU converts an A-label, the same for 20 and for 40 000 websites
-  (`HostIndexMemoryTest`, same budgets as a lookup). The shaded jar keeps `confusables.cfu` for it
-  (`ShadedJarIT`).
+  (`HostIndexMemoryTest`, same budgets as a lookup). The shaded jar keeps `confusables.cfu` for it and
+  leaves out ICU's Bidi classes: `SpoofChecker` needs them only for `getBidiSkeleton`, which is never called,
+  and they refer to `java.awt.font`, which would pull `java.desktop` into the runtime image. `ShadedJarIT`
+  checks that jdeps finds no `java.desktop` and runs the check in a JVM limited to the image's modules
+  (`LookalikeModuleCheck`).
 
 ### 9.18 The browser bridge
 

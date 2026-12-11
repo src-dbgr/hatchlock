@@ -258,6 +258,19 @@
                                         <include>com/ibm/icu/impl/data/icudata/pnames.icu</include>
                                         <include>com/ibm/icu/impl/data/icudata/confusables.cfu</include>
                                     </includes>
+                                    <!-- the Unicode Bidi algorithm: SpoofChecker refers to it only for
+                                         getBidiSkeleton, which Hatchlock never calls (getSkeleton does not), and
+                                         it refers to java.awt.font, which would pull java.desktop into the
+                                         runtime image; ShadedJarIT checks that it stays out and that skeletons
+                                         work without it -->
+                                    <excludes>
+                                        <exclude>com/ibm/icu/text/Bidi.class</exclude>
+                                        <exclude>com/ibm/icu/text/Bidi$*.class</exclude>
+                                        <exclude>com/ibm/icu/text/BidiClassifier.class</exclude>
+                                        <exclude>com/ibm/icu/text/BidiLine.class</exclude>
+                                        <exclude>com/ibm/icu/text/BidiRun.class</exclude>
+                                        <exclude>com/ibm/icu/text/BidiWriter.class</exclude>
+                                    </excludes>
                                 </filter>
                             </filters>
                             <transformers>
