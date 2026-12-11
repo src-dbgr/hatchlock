@@ -859,7 +859,8 @@ public final class BridgeService {
         }
         lookupTimes.addLast(now);
         lookupsThisUnlock++; // a lookup is never activity: it does not keep the vault unlocked
-        List<HostIndex.Candidate> matches = vault.hostIndex().match(origin);
+        HostIndex index = vault.hostIndex();
+        List<HostIndex.Candidate> matches = index.match(origin);
         Map<String, Ref> refs = new HashMap<>();
         ObjectNode answer = JSON.createObjectNode();
         answer.put("type", "candidates");
@@ -891,6 +892,10 @@ public final class BridgeService {
             size += itemSize;
             list.add(item);
             refs.put(ref, new Ref(match.entry(), origin, match.matchedHost(), match.kind()));
+        }
+        if (matches.isEmpty()) {
+            // one saved registrable domain the page imitates, for the popup's warning; never an entry's data
+            index.lookalike(origin).ifPresent(site -> answer.put("lookalike", site));
         }
         session.refs.put(origin, refs);
         while (session.refs.size() > MAX_REF_ORIGINS) {

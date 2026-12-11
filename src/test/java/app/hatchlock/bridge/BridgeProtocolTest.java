@@ -83,6 +83,27 @@ class BridgeProtocolTest {
     }
 
     @Test
+    void aPageWithoutCandidatesThatImitatesASavedSiteNamesThatSiteOnly() {
+        TestExtension extension = fixture.paired(CHROME);
+        for (String host : new String[]{"g1thub.com", "github.co", "github.com.evil.example", "github-login.example",
+                "xn--gthub-n2e.com"}) {
+            JsonNode json = extension.candidates("https", host, 443).json();
+            assertEquals(0, json.path("candidates").size(), host);
+            assertEquals("github.com", json.path("lookalike").asText(), host);
+            assertFalse(json.toString().contains("octo") || json.toString().contains("GitHub"),
+                    "never a title or username of the imitated site: " + json);
+            java.util.Set<String> names = new java.util.HashSet<>();
+            json.fieldNames().forEachRemaining(names::add);
+            assertEquals(java.util.Set.of("type", "vault", "candidates", "lookalike"), names, host);
+        }
+        for (String[] page : new String[][]{{"https", "github.com"}, {"https", "gist.github.com"},
+                {"http", "github.com"}, {"https", "example.org"}, {"https", "127.0.0.1"}}) {
+            JsonNode json = extension.candidates(page[0], page[1], page[0].equals("https") ? 443 : 80).json();
+            assertTrue(json.path("lookalike").isMissingNode(), page[1] + ": " + json);
+        }
+    }
+
+    @Test
     void aRefIsValidForItsOwnOriginAndSessionOnly() {
         TestExtension extension = fixture.paired(CHROME);
         String ref = extension.firstRef("github.com");

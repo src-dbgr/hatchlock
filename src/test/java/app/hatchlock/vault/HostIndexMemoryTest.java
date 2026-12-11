@@ -118,6 +118,53 @@ class HostIndexMemoryTest {
         assertTrue(unicode <= IDNA_LOOKUP_BUDGET, unicode + " bytes");
     }
 
+    /** The bytes one lookalike check (origin, then the check) allocates, averaged like {@link #perLookup}. */
+    private static long perLookalike(HostIndex index, String host, String expected) {
+        Origin origin = Origin.of("https", host, -1).orElseThrow();
+        for (int i = 0; i < ROUNDS; i++) {
+            assertEquals(java.util.Optional.ofNullable(expected), index.lookalike(Origin.of("https", host, -1)
+                    .orElseThrow()), host);
+        }
+        long start = allocated();
+        int found = 0;
+        for (int i = 0; i < ROUNDS; i++) {
+            found += index.lookalike(Origin.of("https", host, -1).orElseThrow()).isPresent() ? 1 : 0;
+        }
+        long bytes = (allocated() - start) / ROUNDS;
+        assertEquals(expected == null ? 0 : ROUNDS, found, origin.host());
+        return bytes;
+    }
+
+    /**
+     * The lookalike check runs only when a page gets no candidate, beside the lookup: a bounded amount of work on the
+     * page's host (one skeleton, table lookups), the same in a small and a large vault.
+     */
+    @Test
+    void aLookalikeCheckCostsTheSameInASmallAndALargeVault() {
+        HostIndex small = index(10, 0);
+        HostIndex large = index(20_000, 0);
+        String[][] pages = {
+                {"examp1e.com", "example.com"},                // homograph
+                {"example.co.uk", "example.com"},              // another suffix
+                {"example.com.login.evil.test", "example.com"}, // embedded domain
+                {"secure-example-login.test", "example.com"},  // embedded label
+                {"exmaple.com", "example.com"},                // one transposition
+                {"nothing-alike.org", null},
+                {"site-7.test", null},
+                {"\u0435xample.com", "example.com"},          // Cyrillic e: ICU converts the host both ways
+        };
+        for (String[] page : pages) {
+            long smallBytes = perLookalike(small, page[0], page[1]);
+            long largeBytes = perLookalike(large, page[0], page[1]);
+            System.out.printf(Locale.ROOT, "lookalike %s: %d bytes with 22 websites, %d with 40002%n", page[0],
+                    smallBytes, largeBytes);
+            long budget = page[0].startsWith("\u0435") ? IDNA_LOOKUP_BUDGET : LOOKUP_BUDGET;
+            assertTrue(smallBytes <= budget, page[0] + ": " + smallBytes);
+            assertTrue(largeBytes <= budget, page[0] + ": " + largeBytes);
+            assertTrue(Math.abs(largeBytes - smallBytes) <= 64, page[0] + ": " + smallBytes + " / " + largeBytes);
+        }
+    }
+
     /** What building the index costs, printed for DESIGN.md; it happens once per unlock and change, not per lookup. */
     @Test
     void buildingTheIndex() {

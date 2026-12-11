@@ -1695,6 +1695,31 @@ for the logins of a page's origin through the bridge of 9.18, which uses this ma
   result: 88 to 192 bytes for zero or one candidate, about 2.2 KiB for 50, about 0.7 KiB when ICU
   converts the page's host, the same for a vault of 20 and of 40 000 websites
   (`HostIndexMemoryTest` fixes 4 KiB, and 8 KiB with ICU, per lookup).
+* **Lookalikes** (`Lookalikes`, concept 6.4). A page that gets no candidate may imitate a saved site; the
+  `candidates` answer then names that site's registrable domain (`lookalike`, docs/API.md), and the popup
+  warns instead of saying "No logins". It never becomes a candidate. The saved registrable domains are those of
+  every indexed website (`match: host` included; `never`, unknown rules, the trash, IP addresses, `localhost`
+  and public suffixes not). Hosts are compared by their confusable skeleton (UTS 39, ICU4J's `SpoofChecker`,
+  A-labels converted to Unicode first, `rn` folded back to `m` so an edit beside an `m` stays one edit; a
+  character whose skeleton is a dot keeps the labels in place). A page whose registrable domain is saved never
+  gets one. Otherwise the first rule that finds a saved domain decides: (1) the page's registrable domain has
+  the skeleton of a saved one (`github.com` with a Cyrillic i, `paypa1.com`); (2) its registrable label has
+  the skeleton of a saved label of at least 4 characters (`github.co`); (3) a saved registrable domain stands as
+  whole labels or between hyphens in front of the page's public suffix (`github.com.evil.example`); (4) a saved
+  label of at least 4 characters is a proper hyphen-separated part of the page's registrable label
+  (`github-login.example`, `login-github.example`); (5) the page's registrable label is one substitution,
+  insertion, deletion or neighbour transposition away from a saved label of at least 5 characters
+  (`g1thub.com`, `githb.com`, `gihtub.com`). Within rules 3 and 4 the longest match wins; then, in every rule,
+  the shortest saved domain and then the first in ASCII order: the answer is deterministic. **Cost:** built with
+  the host index, once per saved registrable domain: its skeleton, its label's skeleton (two `HostTable`s), and
+  for rule 5 the 64-bit hashes of the label skeleton and of its one-character deletions, packed with the
+  domain's index into one sorted `long[]` (symmetric deletion; a hit is verified with an exact one-edit check,
+  so a hash collision cannot produce a false warning). About 0.8 KiB more per saved domain while building. A
+  check computes one skeleton of the page's host, then rule 1 and 2 are one table lookup each, rules 3 and 4 at
+  most (parts of the host) × 8 region lookups, rule 5 (label length + 1) binary searches: no scan of the
+  vault, no allocation but the skeleton. It runs only when a lookup found nothing: 40 to 400 bytes, about
+  1.6 KiB when ICU converts an A-label, the same for 20 and for 40 000 websites (`HostIndexMemoryTest`, same
+  budgets as a lookup). The shaded jar keeps `confusables.cfu` for it (`ShadedJarIT`).
 
 ### 9.18 The browser bridge
 
@@ -1789,7 +1814,8 @@ time), so *Remove* in any instance ends the sessions of all instances at their n
 `candidates` matches the origin with the host index of 9.17 and answers title, username, matched
 host, kind, re-prompt flag and whether there is a one-time code, with a random `ref` per session
 and origin, as many candidates (best first) as fit one frame once sealed (`truncated` says that
-some were left out; no answer is ever larger than a frame); `secret` recomputes the match for the origin in the request and answers only if the
+some were left out; no answer is ever larger than a frame), and, only when there is none, at most one
+`lookalike` domain (9.17); `secret` recomputes the match for the origin in the request and answers only if the
 same entry matches the same way. A password comes from `VaultService.bridgePassword` as `char[]`, a
 code from `bridgeCode` as digits (`Totp.digits`, never a `String`), and both go into a secret
 frame in an owned array that is sealed and wiped. `copyTotp` hands the digits to the system

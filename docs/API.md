@@ -1259,10 +1259,23 @@ Plaintext of the extension's requests (JSON):
 
 | Request | Answer (sealed) |
 |---|---|
-| `{"type":"candidates","scheme":"https","host":"example.com","port":443}` | `{"type":"candidates","vault":"<name>","candidates":[{"ref","title","username","matchedHost","match":"exact" \| "site","reprompt","hasTotp"}]}`, at most 50 (DESIGN.md 9.17), best first, and only as many as fit one frame once sealed: then `"truncated": true`. `ref` is a random handle for this session and this origin (the refs of the last 4 origins are kept) |
+| `{"type":"candidates","scheme":"https","host":"example.com","port":443}` | `{"type":"candidates","vault":"<name>","candidates":[{"ref","title","username","matchedHost","match":"exact" \| "site","reprompt","hasTotp"}]}`, at most 50 (DESIGN.md 9.17), best first, and only as many as fit one frame once sealed: then `"truncated": true`. `ref` is a random handle for this session and this origin (the refs of the last 4 origins are kept). Only when the list is empty: optionally `"lookalike":"<registrable domain>"` (below) |
 | `{"type":"secret","ref":"…","scheme":"https","host":"example.com","port":443,"what":"password" \| "username" \| "totp"}` | a **secret frame** (below). Answered only if the app finds the same match again for this origin |
 | `{"type":"copyTotp","ref":"…","scheme":"https","host":"example.com","port":443}` | `{"type":"ok"}`; the app copies the code to the system clipboard as `hatch totp --copy` does (cleared after 20 s if it still holds it). The code never enters the browser |
 | `{"type":"unpair"}` | `{"type":"ok"}`; the pairing's file is deleted and the session ends |
+
+**`lookalike`** (an optional field added within `proto=1`; an extension that does not know it ignores it):
+a page that gets no candidate but strongly resembles a saved site gets that site's registrable domain,
+ASCII (A-labels) and without a trailing dot, e.g. `{"type":"candidates","vault":"work","candidates":[],
+"lookalike":"github.com"}` for `g1thub.com`. At most one domain, never with candidates, and never a title,
+username or anything else of an entry; never for a page whose registrable domain is saved (on any scheme or
+port), for IP addresses, `localhost` or public suffixes. The rules, in order (DESIGN.md 9.17): the same
+confusable skeleton (UTS 39) as a saved registrable domain; the same registrable label under another public
+suffix; a saved registrable domain embedded in front of the page's public suffix, or a saved label of at least
+4 characters between hyphens in the page's registrable label; one edit (substitution, insertion, deletion,
+transposition) from a saved label of at least 5 characters. The extension shows it as a warning that names both
+hosts and offers nothing to fill; it ignores a value that is not a string of a canonical host of at most 253
+characters, or that is the page's host or a parent of it.
 
 A sealed answer that begins with `{` is JSON; one that begins with `0x00` is a secret frame:
 `0x00`, then two fields of a 4-byte big-endian length and their bytes: `what` (ASCII) and the
