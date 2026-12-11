@@ -203,9 +203,11 @@ class InstallationCheckTest {
     void readsARealLinuxAccessControlList(@TempDir Path temp) throws Exception {
         Path file = Files.createFile(temp.resolve("f"));
         assertFalse(LinuxAcl.present(file), "a new file has no ACL");
+        Path tool = Path.of("/usr/bin/setfacl");
+        assumeTrue(Files.isExecutable(tool), "no setfacl on this system");
         Process setfacl;
         try {
-            setfacl = new ProcessBuilder("setfacl", "-m", "u:root:rw", file.toString()).redirectErrorStream(true).start();
+            setfacl = new ProcessBuilder(tool.toString(), "-m", "u:root:rw", file.toString()).redirectErrorStream(true).start();
         } catch (IOException e) {
             assumeTrue(false, "no setfacl on this system");
             return;
