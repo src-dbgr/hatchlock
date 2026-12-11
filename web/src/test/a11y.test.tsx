@@ -227,7 +227,7 @@ describe("keyboard: list", () => {
   it("opens an entry with Enter and Space on its row; the toggle says so", async () => {
     installMock();
     const user = await openVault();
-    const row = screen.getByRole("button", { name: (name) => name.startsWith("github.com") });
+    const row = screen.getByRole("button", { name: (name) => name.startsWith("Bank") });
     row.focus();
     await user.keyboard("{Enter}");
     expect(row.getAttribute("aria-expanded")).toBe("true");
