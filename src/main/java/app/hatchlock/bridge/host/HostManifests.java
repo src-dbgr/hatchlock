@@ -45,6 +45,8 @@ public final class HostManifests {
 
     public static final String HOST_NAME = "app.hatchlock.bridge";
     static final String DESCRIPTION = "Hatchlock browser bridge";
+    /** The description of a development registration: what tells it apart from a registration of the store ids. */
+    static final String DEVELOPMENT_DESCRIPTION = "Hatchlock browser bridge (development build of the extension)";
     private static final ObjectMapper JSON = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
 
     /** The browsers the app registers the host for. */
@@ -64,6 +66,14 @@ public final class HostManifests {
         public boolean gecko() {
             return this == FIREFOX;
         }
+    }
+
+    /** Which extension ids a manifest allows ({@link ExtensionIds}). */
+    public enum Ids {
+        /** The ids of the store listings: {@code hatch browser setup}, the Browsers dialog. */
+        STORE,
+        /** The ids of the unpacked development build: {@code hatch browser setup --dev} only. */
+        DEVELOPMENT
     }
 
     /**
@@ -150,17 +160,25 @@ public final class HostManifests {
         return value != null && !value.isBlank() && Path.of(value).isAbsolute() ? Path.of(value) : fallback;
     }
 
-    /** The manifest for one browser and a relay. */
+    /** The manifest of the store ids for one browser and a relay. */
     public static byte[] manifest(Browser browser, Path relay) {
+        return manifest(browser, relay, Ids.STORE);
+    }
+
+    /** The manifest for one browser, a relay and a set of extension ids. */
+    public static byte[] manifest(Browser browser, Path relay, Ids ids) {
+        boolean development = ids == Ids.DEVELOPMENT;
         Map<String, Object> manifest = new LinkedHashMap<>();
         manifest.put("name", HOST_NAME);
-        manifest.put("description", DESCRIPTION);
+        manifest.put("description", development ? DEVELOPMENT_DESCRIPTION : DESCRIPTION);
         manifest.put("path", relay.toString());
         manifest.put("type", "stdio");
         if (browser.gecko()) {
-            manifest.put("allowed_extensions", ExtensionIds.firefoxExtensions());
+            manifest.put("allowed_extensions", development ? ExtensionIds.developmentFirefoxExtensions()
+                    : ExtensionIds.firefoxExtensions());
         } else {
-            manifest.put("allowed_origins", ExtensionIds.chromiumOrigins());
+            manifest.put("allowed_origins", development ? ExtensionIds.developmentChromiumOrigins()
+                    : ExtensionIds.chromiumOrigins());
         }
         try {
             return (JSON.writeValueAsString(manifest) + "\n").getBytes(UTF_8);
@@ -184,12 +202,30 @@ public final class HostManifests {
         }
     }
 
-    /** Whether a manifest is exactly what {@link #manifest} writes for this browser and relay. */
+    /** Whether a manifest is exactly what {@link #manifest} writes for this browser and relay (store ids). */
     public static boolean isCurrent(byte[] content, Browser browser, Path relay) {
+        return idsOf(content, browser, relay).equals(Optional.of(Ids.STORE));
+    }
+
+    /**
+     * Which manifest of ours this is for the browser and relay: the ids whose {@link #manifest} it equals as JSON
+     * (every field and every allowed id); empty if it equals none, for example a manifest written by hand that
+     * allows other extensions or says something else.
+     */
+    public static Optional<Ids> idsOf(byte[] content, Browser browser, Path relay) {
         try {
-            return JSON.readTree(content).equals(JSON.readTree(manifest(browser, relay)));
+            JsonNode node = JSON.readTree(content);
+            if (node == null) {
+                return Optional.empty();
+            }
+            for (Ids ids : Ids.values()) {
+                if (node.equals(JSON.readTree(manifest(browser, relay, ids)))) {
+                    return Optional.of(ids);
+                }
+            }
+            return Optional.empty();
         } catch (IOException | RuntimeException e) {
-            return false;
+            return Optional.empty();
         }
     }
 }

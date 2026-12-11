@@ -189,7 +189,8 @@ public final class Main {
             return PassphraseSuggestion.run(ConsoleTerminal.create(), Randomness.drbg(), arguments); // no vault needed
         }
         if (command.equals("browser")) {
-            return BrowserCli.run(arguments.positional(), BrowserHosts.forCurrentUser(), System.out, System.err);
+            return BrowserCli.run(arguments.positional(), arguments.flag("--dev"), BrowserHosts.forCurrentUser(),
+                    System.out, System.err);
         }
         if (NewKeyFile.isRequested(arguments)) {
             return NewKeyFile.run(ConsoleTerminal.create(), Randomness.drbg(), arguments); // no vault needed

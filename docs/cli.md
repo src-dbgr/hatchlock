@@ -135,6 +135,7 @@ hatch browser            # the same as hatch browser status
 hatch browser status     # the browsers of your user account and whether each may connect
 hatch browser setup      # register the browser connection for every browser found
 hatch browser remove     # remove the registration from every browser
+hatch browser setup --dev   # developers of the extension only: register its unpacked development build
 ```
 
 * **Which browsers:** Chrome, Edge, Brave, Chromium and Firefox, each when it has run as your user
@@ -153,11 +154,28 @@ hatch browser remove     # remove the registration from every browser
   where to put Hatchlock). On macOS Hatchlock must be in `/Applications` or `~/Applications`.
   Otherwise setup refuses, names the path and says what to do; the exit code is `1`.
 * **Checked again:** every start of the app checks each registration again and removes one whose
-  installation others could now change (or that names no installation any more), and says so. The
-  relay checks its own installation at every start and does nothing if the check fails.
-* **Not yet:** while the extension is not published, its ids in this version are placeholders and
-  `setup` registers no browser (it says so, exit code `1`): a placeholder Firefox add-on id could be
-  claimed by someone else's add-on. `status` and `remove` work.
+  installation others could now change (or that names no installation any more), and one whose file
+  is not exactly what `setup` or `setup --dev` writes (for example written by hand, or with other
+  extension ids added), and says so. The relay checks its own installation at every start and does
+  nothing if the check fails.
+* **Not yet:** while the extension is not published, its store ids in this version are placeholders
+  and `setup` registers no browser (it says so, exit code `1`): a placeholder Firefox add-on id could
+  be claimed by someone else's add-on. `status` and `remove` work.
+* **Development build (`--dev`):** for developers of the extension. `hatch browser setup --dev`
+  registers the ids of the extension's unpacked development build instead of the store ids:
+  `chrome-extension://mhcopiloajlhhfohjljlihddjfkhhnij/` for Chrome, Edge, Brave and Chromium (the id
+  that the public development key in the extension's repository gives) and the add-on id
+  `{886c2afe-c3e4-4e42-aef0-1959e5d81be4}` for Firefox. It prints a warning first: these ids are
+  public, so anyone who loads an unpacked extension with that key, or claims the Firefox id on AMO
+  before the extension is published there, is the same caller to Hatchlock and can ask to pair. Use
+  it only on a development machine. Everything else is as for `setup`: only from an installed
+  package, only if the installation check passes, the same files and checks; it also works while the
+  store ids are placeholders, and it replaces a registration of the store ids (and `setup` replaces a
+  development one). `status` shows such a registration as "set up for the development build of the
+  extension", the check at start keeps it while it passes every check, and `remove` takes it back
+  like any other. `--dev` applies to `setup` only (with `status` or `remove` the exit code is `2`);
+  the app's *Browsers* dialog does not offer it. Do not write a manifest for `app.hatchlock.bridge`
+  by hand: the next start of the app removes it.
 * **Another copy:** `status` shows a registration of another copy of Hatchlock (an older folder, a
   moved one) as such; `setup` replaces it with this one.
 

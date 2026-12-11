@@ -1903,7 +1903,26 @@ manifest is `{"name":"app.hatchlock.bridge","description","path":<the relay>,"ty
 `ExtensionIds` only, until the store listings exist. While they are (`ExtensionIds.PLACEHOLDERS`),
 setup registers no browser and the status says why: a Firefox add-on id is a free string that anyone
 could claim on AMO for an add-on that would then be the canonical caller. *Remove* and the check at
-start work as below. Per user, no administrator rights:
+start work as below.
+
+**Development ids.** `ExtensionIds` also holds the ids that the extension's repository fixed for its
+unpacked development build: `mhcopiloajlhhfohjljlihddjfkhhnij` for the Chromium browsers (from the
+public development key committed there; caller `chromium:mhcopiloajlhhfohjljlihddjfkhhnij`) and
+`{886c2afe-c3e4-4e42-aef0-1959e5d81be4}` for Firefox (caller
+`gecko:{886c2afe-c3e4-4e42-aef0-1959e5d81be4}`). Only `hatch browser setup --dev`
+(`BrowserHosts.setupDevelopment`) registers them, after a warning on standard error; neither the API
+nor the Browsers dialog offers it. Its manifests are those of setup with these ids alone in
+`allowed_origins` / `allowed_extensions` and the description `Hatchlock browser bridge (development
+build of the extension)`, so that a development registration and a registration of the store ids are
+told apart by their content (`HostManifests.Ids`, `idsOf`; state `DEVELOPMENT` in the status). It
+needs an installation and the installation check like setup, writes and checks the same files, and
+works while the store ids are placeholders. Normal setup still refuses while they are: the
+development ids do not make the store ids known, and they are public on purpose, so they protect
+nothing against another extension: an unpacked extension with the public key, or an add-on that
+claims the GUID on AMO before the extension is published there, is the same canonical caller. That
+is acceptable on a developer's machine, where the developer loads the extension and confirms the
+pairing in the app, and is why the mode stays behind an explicit command-line flag. Per user, no
+administrator rights:
 
 | Browser | macOS (`~/Library/Application Support/…`) | Linux (`$XDG_CONFIG_HOME` or `~/.config/…`) | Windows key under `HKEY_CURRENT_USER` |
 |---|---|---|---|
@@ -1925,9 +1944,17 @@ then checked as well (the manifest and its folder like the installation, the fol
 folders above an installation), and a registration that fails is taken back. *Remove* deletes every
 manifest of the host name and every key, also those of another copy. At every start of the web app
 (`BrowserHosts.recheck`, from `Main`) each registration is checked again: one whose manifest cannot
-be read, whose relay is not the relay of an installation, whose installation fails the check or
-whose manifest others could change is removed, and the app prints why and shows it in the Browsers
-dialog. The `.deb` installs no system-wide manifests.
+be read, whose relay is not the relay of an installation, that is not exactly (as JSON: every field,
+every allowed id) a manifest setup or `setup --dev` writes for the relay it names, that has the store
+ids while they are placeholders, whose installation fails the check or whose manifest others could
+change is removed, and the app prints why and shows it in the Browsers dialog. A development
+registration that passes is kept (state `DEVELOPMENT`, not `OTHER`). A manifest written by hand, for
+example from an extension's README, is therefore removed at the next start even when it names this
+installation's relay and the development ids: its `allowed_origins` could name any extension, and the
+app does not trust what it did not write; `setup --dev` writes the same registration in the checked
+form. A manifest of ours that names the relay of another installation which passes the check is kept
+and shown as `OTHER` ("another copy"); setup replaces it. The `.deb` installs no system-wide
+manifests.
 
 **Installation check** (`bridge/host/InstallationCheck`, concept 10.2 with review N1). Trusted
 owners: the user and root; on Windows also SYSTEM, Administrators and TrustedInstaller. Trusted

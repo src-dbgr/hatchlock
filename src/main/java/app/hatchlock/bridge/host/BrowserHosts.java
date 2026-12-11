@@ -27,10 +27,15 @@ import java.util.function.Function;
  *       folder exists, owner-only and atomically, and on Windows sets the browser's key under
  *       {@code HKEY_CURRENT_USER} to it; then it checks each written manifest and its folders the same way, and
  *       takes back a registration that fails.</li>
- *   <li><b>Remove</b> deletes every manifest of the host name and every key, wherever the browser is.</li>
- *   <li><b>At every start</b> of the app ({@link #recheck}) every registration is checked again: one whose relay is
- *       gone, whose installation others could now change, or whose manifest others could change, is removed, and
- *       the app says why.</li>
+ *   <li><b>Development setup</b> ({@link #setupDevelopment}, {@code hatch browser setup --dev} only) does the same
+ *       with the development ids of the extension ({@link ExtensionIds}) and a description of its own, also while
+ *       the store ids are placeholders.</li>
+ *   <li><b>Remove</b> deletes every manifest of the host name and every key, wherever the browser is, of either
+ *       kind.</li>
+ *   <li><b>At every start</b> of the app ({@link #recheck}) every registration is checked again: one that is not
+ *       exactly a manifest Hatchlock writes (store or development ids, for the relay it names), one with the store
+ *       ids while they are placeholders, one whose relay is gone, whose installation others could now change, or
+ *       whose manifest others could change, is removed, and the app says why.</li>
  * </ul>
  * Nothing needs administrator rights; nothing outside the user's own folders and registry hive is written.
  */
@@ -42,8 +47,10 @@ public final class BrowserHosts {
         NOT_FOUND,
         /** The browser is there, and the host is not registered. */
         NOT_SET_UP,
-        /** The host is registered for this installation. */
+        /** The host is registered for this installation, with the store ids. */
         SET_UP,
+        /** The host is registered for this installation with the development ids ({@code setup --dev}). */
+        DEVELOPMENT,
         /** A registration of the host name that is not this installation's (another copy, a moved folder, old ids). */
         OTHER
     }
@@ -125,17 +132,39 @@ public final class BrowserHosts {
             + " registers no browser: its extension ids are still placeholders, and a placeholder add-on id could be"
             + " claimed by someone else's add-on.";
 
+    /** What {@code hatch browser setup --dev} warns before it registers the development ids. */
+    public static final String DEVELOPMENT_WARNING = "Development registration: this registers the development"
+            + " build of the Hatchlock extension (the unpacked extension), not the published one. Anyone who loads"
+            + " an unpacked extension with the public development key, or claims its Firefox add-on id on AMO before"
+            + " the extension is published there, is the same caller and can ask to pair. Use it only on a"
+            + " development machine; hatch browser remove takes it back.";
+
     /** The state of every browser. */
     public synchronized Report status() {
-        return report(placeholderIds ? NOT_PUBLISHED
-                : installation.flatMap(installationCheck).map(this::advice).orElse(null), List.of());
+        return report(statusRefusal(), List.of());
     }
 
-    /** Registers the host for every browser found; refuses as a whole if the installation fails its check. */
+    /**
+     * Registers the host with the store ids for every browser found; refuses as a whole while the store ids are
+     * placeholders or if the installation fails its check.
+     */
     public synchronized Report setup() {
         if (placeholderIds) {
             return report(NOT_PUBLISHED, List.of());
         }
+        return register(HostManifests.Ids.STORE);
+    }
+
+    /**
+     * Registers the host with the development ids for every browser found ({@code hatch browser setup --dev}):
+     * also while the store ids are placeholders, otherwise under the same rules as {@link #setup}. Replaces a
+     * registration of the store ids.
+     */
+    public synchronized Report setupDevelopment() {
+        return register(HostManifests.Ids.DEVELOPMENT);
+    }
+
+    private Report register(HostManifests.Ids ids) {
         if (installation.isEmpty()) {
             return report(notInstalled(), List.of());
         }
@@ -151,7 +180,7 @@ public final class BrowserHosts {
             }
             String name = location.browser().label();
             try {
-                files.write(location.manifest(), HostManifests.manifest(location.browser(), relay));
+                files.write(location.manifest(), HostManifests.manifest(location.browser(), relay, ids));
                 if (location.registryKey() != null) {
                     registry.setDefaultValue(location.registryKey(), location.manifest().toString());
                 }
@@ -160,7 +189,8 @@ public final class BrowserHosts {
                     unregister(location);
                     changes.add(name + ": not set up. " + written.get().message());
                 } else {
-                    changes.add(name + ": set up (" + location.manifest() + ")");
+                    changes.add(name + (ids == HostManifests.Ids.DEVELOPMENT ? ": set up for the development build ("
+                            : ": set up (") + location.manifest() + ")");
                 }
             } catch (IOException | RuntimeException e) {
                 try {
@@ -176,6 +206,11 @@ public final class BrowserHosts {
                     + " Start the browser once, then set up again.");
         }
         return report(null, changes);
+    }
+
+    private String statusRefusal() {
+        return placeholderIds ? NOT_PUBLISHED
+                : installation.flatMap(installationCheck).map(this::advice).orElse(null);
     }
 
     /** Removes every registration of the host, for every browser. */
@@ -194,13 +229,14 @@ public final class BrowserHosts {
         if (changes.isEmpty()) {
             changes.add("Nothing was registered.");
         }
-        return report(placeholderIds ? NOT_PUBLISHED
-                : installation.flatMap(installationCheck).map(this::advice).orElse(null), changes);
+        return report(statusRefusal(), changes);
     }
 
     /**
-     * The check at every start of the app: removes each registration whose relay is gone or not part of an
-     * installation, whose installation others could change, or whose manifest others could change.
+     * The check at every start of the app: removes each registration that is not exactly a manifest Hatchlock
+     * writes (a manifest written by hand, other extension ids, other fields), that has the store ids while they are
+     * placeholders, whose relay is gone or not part of an installation, whose installation others could change, or
+     * whose manifest others could change. A development registration that passes all of this is kept.
      *
      * @return what was removed and why; empty if nothing was
      */
@@ -226,7 +262,7 @@ public final class BrowserHosts {
             return Optional.empty();
         }
         notice = "Hatchlock removed its browser registration: " + String.join("; ", removed)
-                + ". Move Hatchlock to a private location and set up browsers again.";
+                + ". Set up browsers again; if others could change a path, move Hatchlock to a private location first.";
         return Optional.of(notice);
     }
 
@@ -239,6 +275,13 @@ public final class BrowserHosts {
                 .filter(i -> i.relay().equals(relay.get()));
         if (named.isEmpty()) {
             return Optional.of(relay.get() + " is not the relay of a Hatchlock installation");
+        }
+        Optional<HostManifests.Ids> ids = HostManifests.idsOf(content, location.browser(), relay.get());
+        if (ids.isEmpty()) {
+            return Optional.of("its manifest is not one that Hatchlock writes (other extension ids or other fields)");
+        }
+        if (ids.get() == HostManifests.Ids.STORE && placeholderIds) {
+            return Optional.of("its manifest allows the placeholder extension ids");
         }
         Optional<InstallationCheck.Refusal> refusal = installationCheck.apply(named.get());
         if (refusal.isPresent()) {
@@ -262,8 +305,11 @@ public final class BrowserHosts {
             String named = null;
             if (content.isPresent()) {
                 named = HostManifests.relayOf(content.get()).map(Path::toString).orElse(null);
-                state = relay != null && HostManifests.isCurrent(content.get(), location.browser(), relay)
-                        ? State.SET_UP : State.OTHER;
+                Optional<HostManifests.Ids> ids = relay == null ? Optional.empty()
+                        : HostManifests.idsOf(content.get(), location.browser(), relay);
+                state = ids.isEmpty() ? State.OTHER
+                        : ids.get() == HostManifests.Ids.DEVELOPMENT ? State.DEVELOPMENT
+                        : placeholderIds ? State.OTHER : State.SET_UP;
             } else {
                 state = found ? State.NOT_SET_UP : State.NOT_FOUND;
             }

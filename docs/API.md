@@ -1132,7 +1132,7 @@ the focus; the server's `TOO_EARLY` holds without the UI.
 |---|---|
 | `GET /api/browsers/hosts` | `200` the report below |
 | `POST /api/browsers/hosts/setup` | `200` the report: registers the relay of this installation for every browser found, or refuses as a whole (`refusal`) outside an installation or when others could change it |
-| `POST /api/browsers/hosts/remove` | `200` the report: removes every registration of `app.hatchlock.bridge` |
+| `POST /api/browsers/hosts/remove` | `200` the report: removes every registration of `app.hatchlock.bridge`, development registrations included |
 
 ```json
 { "installation": "/Applications/Hatchlock.app",
@@ -1151,8 +1151,10 @@ the focus; the server's `TOO_EARLY` holds without the UI.
 * `placeholderIds`: the extension ids are still placeholders; then setup registers nothing and
   `refusal` says that the extension is not published yet.
 * `browsers`: Chrome, Edge, Brave, Chromium, Firefox. `found`: the browser's profile folder exists.
-  `state`: `NOT_FOUND`, `NOT_SET_UP`, `SET_UP` (registered for this installation) or `OTHER` (a
-  registration of the host name for another copy or older ids; `relay` names it).
+  `state`: `NOT_FOUND`, `NOT_SET_UP`, `SET_UP` (registered for this installation), `DEVELOPMENT`
+  (registered for this installation with the ids of the extension's development build, by
+  `hatch browser setup --dev`; the API cannot set this up) or `OTHER` (a registration of the host name
+  for another copy, older ids or a manifest Hatchlock did not write; `relay` names it).
 * `changes`: one line per browser for setup and remove.
 * `notice`: what the check at the app's start removed, and why.
 

@@ -17,6 +17,7 @@ const HOST_STATE: Record<BrowserHostStatus["state"], string> = {
   NOT_FOUND: "not found",
   NOT_SET_UP: "not set up",
   SET_UP: "set up",
+  DEVELOPMENT: "set up for the development build of the extension",
   OTHER: "set up for another copy of Hatchlock",
 };
 
@@ -156,7 +157,7 @@ export function BrowsersDialog({ onClose }: { onClose: () => void }) {
                 >
                   Set up browsers
                 </button>
-                {hosts.browsers.some((b) => b.state === "SET_UP" || b.state === "OTHER") ? (
+                {hosts.browsers.some((b) => b.state === "SET_UP" || b.state === "DEVELOPMENT" || b.state === "OTHER") ? (
                   <button
                     type="button"
                     className="button button-sm button-danger-ghost"

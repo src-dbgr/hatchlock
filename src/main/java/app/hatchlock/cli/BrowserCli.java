@@ -6,25 +6,48 @@ import java.io.PrintStream;
 import java.util.List;
 
 /**
- * {@code hatch browser [status|setup|remove]}: the registration of the browser connection
- * (docs/concepts/browser-extension.md 10.2), without a vault.
+ * {@code hatch browser [status|setup [--dev]|remove]}: the registration of the browser connection
+ * (docs/concepts/browser-extension.md 10.2), without a vault. {@code setup --dev} registers the development ids of
+ * the extension, after a warning; the web app does not offer it.
  */
 public final class BrowserCli {
 
     private BrowserCli() {
     }
 
-    /** @return the exit code: 0, 1 if setup was refused, {@link VaultCli#USAGE} for an unknown action */
+    /** Without {@code --dev}. */
     public static int run(List<String> positional, BrowserHosts hosts, PrintStream out, PrintStream err) {
+        return run(positional, false, hosts, out, err);
+    }
+
+    /**
+     * @param development {@code --dev}: setup registers the development ids
+     * @return the exit code: 0, 1 if setup was refused, {@link VaultCli#USAGE} for an unknown action or
+     * {@code --dev} with another action than setup
+     */
+    public static int run(List<String> positional, boolean development, BrowserHosts hosts, PrintStream out,
+                          PrintStream err) {
         String action = positional.isEmpty() ? "status" : positional.getFirst();
         if (positional.size() > 1) {
             err.println("hatch browser takes one action: status, setup or remove.");
             return VaultCli.USAGE;
         }
+        if (development && !action.equals("setup")) {
+            err.println("--dev applies to hatch browser setup only; status and remove cover development"
+                    + " registrations as well.");
+            return VaultCli.USAGE;
+        }
         BrowserHosts.Report report;
         switch (action) {
             case "status" -> report = hosts.status();
-            case "setup" -> report = hosts.setup();
+            case "setup" -> {
+                if (development) {
+                    err.println("WARNING: " + BrowserHosts.DEVELOPMENT_WARNING);
+                    report = hosts.setupDevelopment();
+                } else {
+                    report = hosts.setup();
+                }
+            }
             case "remove" -> report = hosts.remove();
             default -> {
                 err.println("Unknown action \"" + action + "\": use hatch browser status, setup or remove.");
@@ -61,6 +84,7 @@ public final class BrowserCli {
             case NOT_FOUND -> "not found";
             case NOT_SET_UP -> "not set up";
             case SET_UP -> "set up";
+            case DEVELOPMENT -> "set up for the development build of the extension (hatch browser setup --dev)";
             case OTHER -> "registered for another copy of Hatchlock"
                     + (browser.relay() == null ? "" : ": " + browser.relay()) + " (set up again to use this one)";
         };

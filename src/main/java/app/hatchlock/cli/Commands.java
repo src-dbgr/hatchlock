@@ -262,13 +262,16 @@ public final class Commands {
                     hatch token
                       Generates tokens, shows the password of a token
                       (interactive, without a vault)."""),
-            command("browser", Set.of(), """
+            command("browser", Set.of("--dev"), """
                     hatch browser [status]       the browsers of this user and whether the Hatchlock
                                                  extension may connect to this installation
                     hatch browser setup          register the browser connection (native messaging host)
                                                  for every browser found: Chrome, Edge, Brave, Chromium,
                                                  Firefox. Only for your user, no administrator rights;
                                                  refused if others could change the installation
+                    hatch browser setup --dev    for developers of the extension: register its unpacked
+                                                 development build instead (public ids; development
+                                                 machines only)
                     hatch browser remove         remove the registration from every browser
                       Works without a vault. Pairing a browser happens in the app."""),
             command("help", Set.of(), """
