@@ -610,6 +610,9 @@ class RelayTest {
         }
         relay.send(attach(live.get(Relay.MAX_ATTACHED).handle()));
         assertEquals(error("TOO_MANY"), relay.receive());
+        // the fake app accepts on its own thread: wait for the attached ones, then make sure no further one arrives
+        waitFor(() -> shared.open() == Relay.MAX_ATTACHED, "the attached connections are accepted");
+        Thread.sleep(200);
         assertEquals(Relay.MAX_ATTACHED, shared.open(), "no connection for the refused attach");
         relay.send(detach(live.getFirst().handle()));
         relay.receive();
