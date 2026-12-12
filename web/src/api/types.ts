@@ -117,6 +117,10 @@ export interface BrowserConfirmation {
   what: string | null;
   /** A daily cap of the pairing is reached (60 secrets, or 30 saved logins), not only the budget of this unlock. */
   daily: boolean;
+  /** "write": "create" (a new login) or "update" (replaces the password of `entry`); null for other kinds. */
+  action?: "create" | "update" | null;
+  /** "write": why it needs a click: "unlock", "daily", "entryDaily" (the login's replacement of the day was used), "historyFull" (the oldest previous password would be dropped). */
+  reason?: "unlock" | "daily" | "entryDaily" | "historyFull" | null;
 }
 
 /** What GET /api/state tells about the bridge; pairing, notices, confirmations and browserAccess only while unlocked. */

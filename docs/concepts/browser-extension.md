@@ -771,17 +771,22 @@ page load or form submit, and never from page content alone.
   rules; a confirmation field must hold the same password) at the click and sends `save`; the app
   proposes a **stored** login, or an update of the exact login of this origin and username, and the
   popup shows the target for confirmation. An update keeps the old password as previous password 1.
-  The same password answers `unchanged`. No automatic capture on form submit (reading every
+  The same password is not written but answered as an update (the app's notice says unchanged). No automatic capture on form submit (reading every
   submitted form needs a content script on every page and turns a page's fake form into an
   injection path).
 * **Scope:** a pairing scope `write`, off by default, granted separately in the app (asked on the
   first write, once per unlock, with what it allows; a switch per pairing under *Browsers*).
 * **Limits:** one write every 2 s, 10 per unlock, 30 per pairing and day, then *Allow once* in the
   app per write; proposals count as lookups; a generated password counts as a secret (5.2).
+* **History:** a login's password is replaced through the bridge at most once a day, and never when
+  that would drop a previous password (5 are kept), without *Allow once* in the app naming the login.
+  The undo this offers is bounded: the replaced password is the newest previous password until the
+  user changes it again; older ones age out of the 5 slots only with the app's consent.
 * **Where:** only the page's origin from the tabs API and the probe; a new login only for `https`
   pages; an update only of an exact match (6.3 rule 1) with the same username; never another origin's
   login, a `site` match or a lookalike (a strong lookalike gets nothing saved); never a re-prompt
-  login, a read-only vault or a vault with "No browser access".
+  login, a read-only vault or a vault with "No browser access". *Save* never writes a typed password
+  into a generated login; *generate* may give a generated or stored login a new password (a rotation).
 * **Values are plain text:** the KeePassXC 2.8.0 finding (entry references injected through entries
   the extension creates) is a reminder that every write path is an injection path [15]. Hatchlock
   interprets no value; values from the page are checked as plain text (lengths, no control or format
@@ -978,7 +983,7 @@ remains after it.
 | 27 | supply chain of the PSL snapshot | a wrong list merges two sites | medium | the list comes from publicsuffix.org with the release, its diff is reviewed in the release PR; **accepted**: the stale-list window is one release | a stale list until the next release |
 | 28 | broken or compromised relay, or a bug in it | delivers a frame of instance A on B's channel, or reorders frames | medium | the relay labels a frame by the connection it came from, not by its content; `I` and `O` are in the HKDF info of `K_enc` and in the hello MAC, and each channel accepts only the next sequence number, so a misdelivered or reordered frame does not open and ends that session (`SESSION_ENDED`); an answer on a channel that asked nothing ends that channel; instance messages for an instance without a channel are dropped (3.2, 4.2, 4.3) | a relay can always stop or delay sessions (availability only); it never sees a secret in clear but `K_p` once (4.1) |
 | 29 | compromised extension, or one in a loop | attaches to many instances, floods one port, or makes one instance block the others | low | at most 8 attaches per relay and a second attach of one instance refused; at most 1 MiB waiting per instance, more ends that attach alone; at most 16 requests of the relay's own waiting, each further one answered `BUSY` in its turn and a flood ending the relay; `status` answers within 4 seconds however many instances hang, and in the extension a request of the relay's own that times out fails alone; a frame that is not JSON ends its attach alone; every instance still takes at most 4 connections (3.2). A further port starts a further relay: the browser allows that, so the instance's 4 connections, not the relay, are the real bound | availability only |
-| 30 | compromised Hatchlock extension, or a page that fools it | writes: plants logins or references, overwrites passwords, uses `save` as an oracle for a saved password, fills a phishing site's login into the vault | high | scope `write` off by default and granted only in the app; two steps with the target shown; exact origin and username only, `https` for new logins, no strong lookalike, no re-prompt or generated target; plain-text values without placeholders; 1 write per 2 s, 10 per unlock, 30 a day, then a click in the app; `unchanged` counts as a write; every write shown in the app; old passwords kept as previous passwords (9) | up to 10 writes per unlock and 30 a day of the pairing's choosing on origins it names, each visible in the app and undoable from the previous passwords; **medium, accepted** |
+| 30 | compromised Hatchlock extension, or a page that fools it | writes: plants logins or references, overwrites passwords and flushes their history, uses `save` as an oracle for a saved password, saves a phishing site's login | high | scope `write` off by default and granted only in the app; two steps with the target shown; exact origin and username only, `https` for new logins, no strong lookalike, no re-prompt target, no typed password or passphrase into a generated login (`generate` may rotate a generated or stored one); target checked again at the confirmation; plain-text values without placeholders; 1 write per 2 s, 10 per unlock, 30 a day, then a click in the app; **one replacement of a login's password per day** and **none that drops a previous password** without a click in the app naming the login; an identical password is answered `updated` and counted (no oracle); every write shown in the app (9) | per unlock up to 10 new logins on origins the extension names, and per login at most one replaced password a day, whose predecessor stays in the history (up to 5 kept; dropping one needs the app); visible as it happens; **medium, accepted** |
 
 The critical and high findings that a naive design would leave open, and how this one closes them:
 

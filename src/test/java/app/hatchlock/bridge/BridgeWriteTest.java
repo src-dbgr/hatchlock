@@ -202,11 +202,162 @@ class BridgeWriteTest {
         try (Password previous = fixture.vault.previousPassword(fixture.github, 0)) {
             assertEquals("github-password", new String(previous.characters()), "previous password 1");
         }
-        next();
+    }
+
+    @Test
+    void anUnchangedPasswordLooksUpdatedToTheBrowserAndIsShownAsUnchangedInTheApp() throws Exception {
+        grantWrite();
         TestExtension.Answer same = extension.confirmWrite(token(extension.save("github.com", "octo",
-                "new-github-password")), "github.com");
-        assertEquals("unchanged", same.json().path("action").asText());
-        assertEquals("unchanged", fixture.service.activity().getFirst().what(), "counted and shown as well");
+                "github-password")), "github.com");
+        assertEquals("updated", same.json().path("action").asText(), "no equality oracle towards the browser");
+        assertEquals("unchanged", fixture.service.activity().getFirst().what(), "the app says what happened");
+        try (Password previous = fixture.vault.previousPassword(fixture.github, 0)) {
+            fail("nothing was written: " + previous.length());
+        } catch (RuntimeException expected) {
+            // no previous password: the password was not replaced
+        }
+        next();
+        assertEquals("CONFIRM_IN_APP", extension.confirmWrite(token(extension.save("github.com", "octo", "other")),
+                "github.com").error(), "counted as the login's replacement of the day all the same");
+    }
+
+    // ------------------------------------------------------------------ the history of a login (H1)
+
+    private BridgeService.ConfirmationView waiting() {
+        return fixture.service.uiState().confirmations().getLast();
+    }
+
+    private void allowLast() {
+        String id = waiting().id(); // shown in the app now
+        fixture.advance(Duration.ofSeconds(2));
+        assertEquals(BridgeService.Decision.DONE, fixture.service.allow(id));
+    }
+
+    @Test
+    void sixSavesOnOneLoginStopAfterTheFirstReplacementOfTheDay() throws Exception {
+        grantWrite();
+        assertEquals("updated", extension.confirmWrite(token(extension.save("github.com", "octo", "p1")), "github.com")
+                .json().path("action").asText());
+        for (int i = 2; i <= 6; i++) {
+            next();
+            String token = token(extension.save("github.com", "octo", "p" + i));
+            assertEquals("CONFIRM_IN_APP", extension.confirmWrite(token, "github.com").error(), "write " + i);
+        }
+        assertEquals("p1", password(fixture.github));
+        try (Password previous = fixture.vault.previousPassword(fixture.github, 0)) {
+            assertEquals("github-password", new String(previous.characters()), "the history is intact");
+        }
+        BridgeService.ConfirmationView asked = waiting();
+        assertEquals(1, fixture.service.uiState().confirmations().size(), "one request, however often asked");
+        assertEquals("write", asked.kind());
+        assertEquals("update", asked.action());
+        assertEquals("entryDaily", asked.reason());
+        assertEquals("GitHub", asked.entry(), "names the login whose password would be replaced");
+        allowLast();
+        next();
+        String token = token(extension.save("github.com", "octo", "p7"));
+        assertNull(extension.confirmWrite(token, "github.com").error(), "allowed once");
+        assertEquals("p7", password(fixture.github));
+        next();
+        assertEquals("CONFIRM_IN_APP", extension.confirmWrite(token(extension.save("github.com", "octo", "p8")),
+                "github.com").error(), "once only");
+        // the next day: one replacement again
+        fixture.advance(Duration.ofDays(1));
+        assertNull(extension.confirmWrite(token(extension.save("github.com", "octo", "p9")), "github.com").error());
+    }
+
+    @Test
+    void generateOnAKnownLoginIsLimitedTheSameWay() throws Exception {
+        grantWrite();
+        assertNull(extension.confirmWrite(token(extension.generate("github.com", "octo", "")), "github.com").error());
+        next();
+        assertEquals("CONFIRM_IN_APP", extension.confirmWrite(token(extension.generate("github.com", "octo", "")),
+                "github.com").error());
+        assertEquals("generate", waiting().what());
+    }
+
+    @Test
+    void aReplacementThatWouldDropTheOldestPreviousPasswordNeedsTheApp() throws Exception {
+        grantWrite();
+        for (int i = 1; i <= app.hatchlock.vault.Entry.MAX_HISTORY; i++) {
+            fixture.vault.setStoredPassword(fixture.github, ("in-app-" + i).toCharArray());
+        }
+        String token = token(extension.save("github.com", "octo", "from-browser"));
+        assertEquals("CONFIRM_IN_APP", extension.confirmWrite(token, "github.com").error());
+        assertEquals("historyFull", waiting().reason());
+        assertEquals("in-app-5", password(fixture.github));
+        allowLast();
+        assertNull(extension.confirmWrite(token, "github.com").error());
+        assertEquals("from-browser", password(fixture.github));
+    }
+
+    @Test
+    void anUnreadableRecordOfReplacementsFailsClosed() throws Exception {
+        grantWrite();
+        fixture.files.files.put(PairingStore.REPLACED, "garbage".getBytes(StandardCharsets.US_ASCII));
+        assertEquals("CONFIRM_IN_APP", extension.confirmWrite(token(extension.save("github.com", "octo", "x")),
+                "github.com").error());
+        next();
+        assertNull(extension.confirmWrite(token(extension.save("new.example", "ann", "x")), "new.example").error(),
+                "a new login replaces nothing");
+        // a record that cannot be written: the login counts as replaced for the rest of the day
+        fixture.files.files.remove(PairingStore.REPLACED);
+        fixture.files.failing.add(PairingStore.REPLACED);
+        next();
+        assertNull(extension.confirmWrite(token(extension.save("github.com", "octo", "y")), "github.com").error());
+        next();
+        assertEquals("CONFIRM_IN_APP", extension.confirmWrite(token(extension.save("github.com", "octo", "z")),
+                "github.com").error());
+    }
+
+    @Test
+    void anAllowanceIsBoundToSaveOrGenerateAndToCreateOrUpdate() throws Exception {
+        grantWrite();
+        assertNull(extension.confirmWrite(token(extension.save("github.com", "octo", "p1")), "github.com").error());
+        next();
+        assertEquals("CONFIRM_IN_APP", extension.confirmWrite(token(extension.save("github.com", "octo", "p2")),
+                "github.com").error());
+        allowLast(); // allows one save of GitHub, not a generate
+        assertEquals("CONFIRM_IN_APP", extension.confirmWrite(token(extension.generate("github.com", "octo", "")),
+                "github.com").error());
+        assertEquals("p1", password(fixture.github));
+    }
+
+    @Test
+    void anAllowanceIsUsedOnlyOnceEveryCheckPassed() throws Exception {
+        grantWrite();
+        assertNull(extension.confirmWrite(token(extension.save("github.com", "octo", "p1")), "github.com").error());
+        next();
+        String token = token(extension.save("github.com", "octo", "p2"));
+        assertEquals("CONFIRM_IN_APP", extension.confirmWrite(token, "github.com").error());
+        allowLast();
+        // room for a request (160 KiB), not for a write (1 MiB and more)
+        app.hatchlock.vault.HeapCheck.setForTest(() -> 0L, () -> 4L * 1024 * 1024);
+        try {
+            assertEquals("MEMORY_LOW", extension.confirmWrite(token, "github.com").error());
+        } finally {
+            app.hatchlock.vault.HeapCheck.resetForTest();
+        }
+        assertNull(extension.confirmWrite(token, "github.com").error(), "the allowance is still there");
+        assertEquals("p2", password(fixture.github));
+    }
+
+    @Test
+    void theTargetIsCheckedAgainAtTheConfirmation() throws Exception {
+        grantWrite();
+        // protected after the proposal
+        String token = token(extension.save("github.com", "octo", "changed"));
+        app.hatchlock.vault.EntryDetails details = fixture.vault.details(fixture.github);
+        fixture.vault.editEntry(fixture.github, app.hatchlock.vault.EntryContent.of(details).withReprompt(true));
+        assertEquals("REPROMPT", extension.confirmWrite(token, "github.com").error());
+        assertTrue(fixture.service.activity().isEmpty(), "nothing written");
+        // generated after the proposal
+        UUID shop = fixture.shop;
+        token = token(extension.save("accounts.shop.example", "joe", "typed"));
+        fixture.vault.rotate(shop, app.hatchlock.password.PasswordPolicy.DEFAULT);
+        assertEquals("GENERATED_ENTRY", extension.confirmWrite(token, "accounts.shop.example").error());
+        assertEquals(Entry.Kind.GENERATED, fixture.vault.entries().stream().filter(e -> e.id().equals(shop))
+                .findFirst().orElseThrow().kind());
     }
 
     @Test

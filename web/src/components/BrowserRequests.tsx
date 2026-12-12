@@ -220,9 +220,10 @@ function ConfirmationRequest({ confirmation: c }: { confirmation: BrowserConfirm
   } else if (c.kind === "writeScope") {
     text = t("security.request.writeScope", { who });
   } else if (c.kind === "write") {
-    text = c.what === "generate"
-      ? t("security.request.writeGenerate", { who, host: c.host ?? "", entry: c.entry ?? c.host ?? "" })
-      : t("security.request.writeSave", { who, host: c.host ?? "", entry: c.entry ?? c.host ?? "" });
+    const values = { who, host: c.host ?? "", entry: c.entry ?? c.host ?? "" };
+    text = c.action === "update"
+      ? t(c.what === "generate" ? "security.request.writeGenerateUpdate" : "security.request.writeSaveUpdate", values)
+      : t(c.what === "generate" ? "security.request.writeGenerateCreate" : "security.request.writeSaveCreate", values);
   } else if (c.kind === "reprompt") {
     text = t("security.request.reprompt", { who, entry: c.entry ?? "", host: c.host ?? "" });
   } else {
@@ -239,9 +240,13 @@ function ConfirmationRequest({ confirmation: c }: { confirmation: BrowserConfirm
         ? t("security.request.limitDaily")
         : t("security.request.limitUnlock")
       : c.kind === "write"
-        ? c.daily
-          ? t("security.request.writeLimitDaily")
-          : t("security.request.writeLimitUnlock")
+        ? c.reason === "historyFull"
+          ? t("security.request.writeLimitHistory", { entry: c.entry ?? "" })
+          : c.reason === "entryDaily"
+            ? t("security.request.writeLimitEntry")
+            : c.daily
+              ? t("security.request.writeLimitDaily")
+              : t("security.request.writeLimitUnlock")
         : c.kind === "writeScope"
           ? t("security.request.writeScopeHint")
           : null;

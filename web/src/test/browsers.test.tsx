@@ -151,8 +151,8 @@ describe("browser requests at the top of the vault", () => {
     mock.server.bridge.confirm("writeScope", firefox, null, null, null, false);
     renderApp();
     const request = await screen.findByRole("region", { name: "Browser request" });
-    expect(request.textContent).toContain("Firefox (“Firefox at home”) asks to save a login in your vault");
-    expect(request.textContent).toContain("only on your click in the extension");
+    expect(request.textContent).toContain("Firefox (“Firefox at home”) asks to save logins in your vault");
+    expect(request.textContent).toContain("can create logins and replace the saved passwords of the websites it names");
     const allow = within(request).getByRole("button", { name: "Allow saving logins" });
     await waitFor(() => expect((allow as HTMLButtonElement).disabled).toBe(false), { timeout: 2500 });
     await user.click(allow);
@@ -164,12 +164,33 @@ describe("browser requests at the top of the vault", () => {
     const mock = installMock();
     mock.server.bridge.demo();
     mock.server.bridge.confirmations = [];
-    mock.server.bridge.confirm("write", mock.server.bridge.pairings[0]!, null, "new.example", "save", false);
+    const c = mock.server.bridge.confirm("write", mock.server.bridge.pairings[0]!, "new.example", "new.example", "save", false);
+    c.action = "create";
+    c.reason = "unlock";
     renderApp();
     const request = await screen.findByRole("region", { name: "Browser request" });
-    expect(request.textContent).toContain("asks to save a login for “new.example” on new.example");
+    expect(request.textContent).toContain("asks to save a new login for new.example.");
     expect(request.textContent).toContain("saved 10 logins since the unlock");
     expect(within(request).getByRole("button", { name: "Allow once" })).toBeTruthy();
+  });
+
+  it("names the login whose password a browser asks to replace, and why it needs a click", async () => {
+    const mock = installMock();
+    mock.server.bridge.demo();
+    mock.server.bridge.confirmations = [];
+    const update = mock.server.bridge.confirm("write", mock.server.bridge.pairings[0]!, "GitHub", "github.com", "save", false);
+    update.action = "update";
+    update.reason = "entryDaily";
+    const generate = mock.server.bridge.confirm("write", mock.server.bridge.pairings[0]!, "Mail", "mail.example", "generate", false);
+    generate.action = "update";
+    generate.reason = "historyFull";
+    renderApp();
+    await waitFor(() => expect(screen.getAllByRole("region", { name: "Browser request" })).toHaveLength(2));
+    const [first, second] = screen.getAllByRole("region", { name: "Browser request" });
+    expect(first!.textContent).toContain("asks to replace the password of “GitHub” on github.com.");
+    expect(first!.textContent).toContain("already replaced this login’s password today");
+    expect(second!.textContent).toContain("asks to replace the password of “Mail” on mail.example with a generated one.");
+    expect(second!.textContent).toContain("“Mail” already keeps 5 previous passwords; replacing its password drops the oldest one.");
   });
 
   it("shows saved and generated logins as notices of their own", async () => {

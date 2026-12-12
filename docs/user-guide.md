@@ -216,7 +216,9 @@ logins*, or *Allow saving logins* when the browser first asks), the extension's 
   *Confirm*. Hatchlock saves the login first, then fills the new password into the form.
 
 Nothing is saved without your click, only for the website the tab shows, new logins only on `https`
-pages, and never into a login with re-prompt or a read-only vault. Every save shows in the app.
+pages, and never into a login with re-prompt or a read-only vault. Every save shows in the app. A
+browser replaces a login's password at most once a day, and never so that the oldest of its 5
+previous passwords is dropped, unless you click *Allow once* in the app.
 
 ## Several vaults
 

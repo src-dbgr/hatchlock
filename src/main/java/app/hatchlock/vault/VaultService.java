@@ -591,6 +591,16 @@ public interface VaultService {
     }
 
     /**
+     * Whether a login keeps the most previous passwords it can ({@link Entry#MAX_HISTORY}): replacing its password
+     * would drop the oldest, so the bridge asks the user in the app first.
+     *
+     * @throws java.util.NoSuchElementException if there is no such entry
+     */
+    default boolean bridgeHistoryFull(UUID id) {
+        throw new UnsupportedOperationException("This vault has no bridge");
+    }
+
+    /**
      * Whether a login's password is generated from a token (the default kind) rather than stored: the bridge saves a
      * typed password only into a stored one (docs/concepts/browser-extension.md 9).
      *

@@ -1380,9 +1380,12 @@ below). Every endpoint needs the session token and an unlocked vault (`423` othe
   until marked as seen, across locks, until the app quits; shown only while unlocked.
 * `confirmations`: requests that wait for the user. `kind`: `secret` (beyond 20 secrets per unlock,
   or beyond 60 per pairing and day: `daily`), `lookups` (beyond 200 lookups per unlock), `reprompt`
-  (an entry with the re-prompt flag), `write` (a save or generate beyond 10 writes per unlock, or 30
-  per pairing and day, or a generated password beyond the secret budgets: `daily`; `what` is `save`
-  or `generate`) and `writeScope` (the first write of a pairing that may not save logins yet; it is
+  (an entry with the re-prompt flag), `write` (`what`: `save` or `generate`; `action`: `create`, or
+  `update` naming the login in `entry` whose password would be replaced; `reason`: `unlock` beyond
+  10 writes per unlock, `daily` beyond 30 per pairing and day or a generated password beyond the
+  secret budgets (also `daily: true`), `entryDaily` the login's replacement of the day is used,
+  `historyFull` the oldest previous password would be dropped; *Allow once* allows that one write
+  only: that pairing, origin, login, save or generate, create or update) and `writeScope` (the first write of a pairing that may not save logins yet; it is
   asked once per unlock, and *Refuse* keeps it from asking again until the next unlock). Ended by
   every lock.
 
@@ -1394,7 +1397,7 @@ below). Every endpoint needs the session token and an unlocked vault (`423` othe
 | `POST /api/browsers/pairings/remove-all` | `200 { "removed": 2 }` |
 | `POST /api/browsers/pairing/cancel` | `204`: the pending pairing ends |
 | `POST /api/browsers/notices/seen` | body `{ "ids": ["…"] }`, or `{ "ids": null }` for all → `204` |
-| `POST /api/browsers/confirmations/{id}/allow` | `204`: "Allow once" (one secret of that entry for that pairing and origin, within 2 minutes; for `write`, one write for that pairing and origin), "Allow 200 more lookups", or for `writeScope` "Allow saving logins" (the pairing's scope is turned on). `409 TOO_EARLY` within the first second after the request was first shown in a state answer; `404` for a re-prompt request |
+| `POST /api/browsers/confirmations/{id}/allow` | `204`: "Allow once" (one secret of that entry for that pairing and origin, within 2 minutes; for `write`, that one write: pairing, origin, login, save or generate, create or update), "Allow 200 more lookups", or for `writeScope` "Allow saving logins" (the pairing's scope is turned on). `409 TOO_EARLY` within the first second after the request was first shown in a state answer; `404` for a re-prompt request |
 | `POST /api/browsers/confirmations/{id}/refuse` | `204` |
 | `POST /api/browsers/confirmations/{id}/remove-pairing` | `204`: removes the pairing that made the request |
 | `POST /api/browsers/confirmations/{id}/reprompt` | secret frame with a re-entry ("Re-entry") → `204`: a grant for this entry, pairing and origin, valid 2 minutes for one fill (the password, and the code within the same minute), ended by any lock. Like every re-entry it also opens the app's own re-prompt window, which the bridge ignores. `401 WRONG_MASTER` |
@@ -1591,7 +1594,7 @@ Plaintext of the extension's requests (JSON):
 | `{"type":"unpair"}` | `{"type":"ok"}`; the pairing's file is deleted and the session ends |
 | `save` (a request frame, below) | `{"type":"proposal",…}`; nothing is written yet ("Saving and generating") |
 | `{"type":"generate","scheme","host","port","username":"…"}`, optionally `"length":20,"classes":"luds"` or `"words":6` | `{"type":"proposal",…}` |
-| `{"type":"write.confirm","token":"…","scheme","host","port"}` | `save`: `{"type":"saved","action":"created" \| "updated" \| "unchanged","title":"…"}`; `generate`: a secret frame with `what` `password` |
+| `{"type":"write.confirm","token":"…","scheme","host","port"}` | `save`: `{"type":"saved","action":"created" \| "updated","title":"…"}`; `generate`: a secret frame with `what` `password` |
 | `{"type":"write.cancel","token":"…"}` | `{"type":"ok"}`; the proposal and its password are dropped |
 
 **`lookalike`** (an optional field added within `proto=1`; an extension that does not know it ignores it):
@@ -1665,12 +1668,23 @@ writes:
 
 * `save`, create: a **stored** login. Update: the new password replaces the stored one and the old
   one becomes *previous password 1* (as *Set password* in the app). The same password as saved:
-  `unchanged`, nothing written (counted as a write all the same, so this answer is no cheap
-  password oracle).
+  nothing is written, but the answer is `updated` all the same and it counts as the write and as the
+  login's replacement of the day, so the browser never learns whether a password was the saved one
+  (the app's notice and *Browser activity* say `unchanged`).
 * `generate`, create: the login is written **before** its password leaves the app (a failed fill or
   sign-up never loses it), then the password comes as a secret frame for one fill. Update: a new
-  password for the target (a new token, *Rotate*; the old one becomes previous password 1). The
-  released password counts against the secret budgets.
+  password for the target, stored or generated (a new token, *Rotate*; the old one becomes previous
+  password 1); a passphrase only for a stored target. The released password counts against the
+  secret budgets.
+* **The history of a login is protected:** through the bridge a login's password is replaced at most
+  **once per calendar day** (all pairings and instances; the file `pairings/replaced`, `date=…` and one
+  entry id per line, written under its lock; unreadable, malformed or unwritable counts as replaced),
+  and never when its history is full (5 previous passwords: a replacement would drop the oldest).
+  Either needs *Allow once* in the app, which names the login (`CONFIRM_IN_APP`). So a compromised
+  extension cannot push the current and the previous passwords out of the history.
+* At the confirmation the target is checked again: still the same login, not re-prompt-protected,
+  and (for a typed password or a passphrase) still stored; an allowance is used only once every
+  check, the memory check included, has passed.
 
 **Refusals** (sealed; the session stays): `NO_WRITE` (the pairing may not save logins; the app asks
 the user once per unlock, "Allow saving logins"), `READ_ONLY`, `NO_ACCESS`, `NOT_SECURE` (a new login
@@ -1680,7 +1694,8 @@ only for an `https` page; an `http` page may update its own exact `http` login o
 password or a passphrase never replaces a generated one here), `INVALID_VALUE`, `NOT_FOUND`,
 `CONFIRM_IN_APP`, `RATE_LIMITED`, `MEMORY_LOW`.
 
-**Values are plain text.** Hatchlock interprets no value, but a value saved from a page must stay
+**Values are plain text.** Hatchlock interprets no value (the placeholder check is defence in depth
+for other tools, not something Hatchlock needs), but a value saved from a page must stay
 inert in every tool an export may reach (the KeePassXC 2.8.0 finding, entry references planted
 through an extension). Refused with `INVALID_VALUE`: a username over 256 or a password over 1024
 UTF-16 code units, an empty password, invalid UTF-8, unpaired surrogates, control and format
@@ -1710,6 +1725,8 @@ rewrites the file).
 | proposals (`save`, `generate`) | count as lookups: 10 a minute, 200 per unlock | as lookups |
 | writes (`write.confirm`) | one every 2 seconds | `RATE_LIMITED` (the proposal stays) |
 | writes per unlock (all pairings together) | 10 | `CONFIRM_IN_APP`; *Allow once* in the app for each further write |
+| replacements of one login's password (all pairings, file `pairings/replaced`) | 1 per calendar day | `CONFIRM_IN_APP` naming the login |
+| a replacement that would drop a previous password (history full, 5) | none without the app | `CONFIRM_IN_APP` naming the login |
 | writes per pairing and calendar day (all instances, file `pairings/<id>.writes`, as `.day`) | 30 | `CONFIRM_IN_APP`, whatever the unlock budget says |
 | a confirmed `generate` | also one secret of the budgets above (1 a second, 20 per unlock, 60 a day) | `CONFIRM_IN_APP` (one *Allow once* covers the write and its password) |
 | memory | `HeapCheck` before each write with 1 MiB plus 4 KiB per indexed website (the host index is built again after a write, within the write) | `MEMORY_LOW` |

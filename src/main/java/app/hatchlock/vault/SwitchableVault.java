@@ -406,6 +406,11 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     }
 
     @Override
+    public synchronized boolean bridgeHistoryFull(UUID id) {
+        return current.bridgeHistoryFull(id);
+    }
+
+    @Override
     public synchronized boolean bridgeGenerated(UUID id) {
         return current.bridgeGenerated(id);
     }

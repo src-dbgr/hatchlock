@@ -1873,8 +1873,15 @@ as `setStoredPassword` does for a saved one). The pairing needs the scope "may s
 first write raises, once per unlock, or the switch under *Browsers*). Limits of their own: one write
 every 2 seconds, 10 per unlock, 30 per pairing and day (`<id>.writes`, as `.day`, fail closed), then
 *Allow once* per write; proposals count as lookups; a generated password also counts as a secret;
-`HeapCheck` before each write with 1 MiB plus 4 KiB per indexed website, since the host index is built again after a change and the write does it (measured: about 3.8 MB for a write in a vault of 2 060 logins, against a budget of 9.5 MB; a proposal about 16 KiB). With 10 writes per unlock (more only with a click each), writes add at most about 40 MB in such a vault. An unchanged password answers `unchanged` but counts as a
-write, so equality tests are bounded by the write budget. Every write is a notice and a line of
+`HeapCheck` before each write with 1 MiB plus 4 KiB per indexed website, since the host index is built again after a change and the write does it (measured: about 3.8 MB for a write in a vault of 2 060 logins, against a budget of 9.5 MB; a proposal about 16 KiB). With 10 writes per unlock (more only with a click each), writes add at most about 40 MB in such a vault. An unchanged password is not written, but the browser is answered `updated` and it counts as a write
+and as the login's replacement of the day (the app's notice says `unchanged`), so the bridge is no
+equality oracle. A login's password is replaced through the bridge at most once per calendar day
+(`pairings/replaced`: the date and the entry ids, under its lock, fail closed) and never when its
+history is full (a replacement would drop the oldest previous password); either needs *Allow once*
+naming the login, so a compromised extension cannot flush a login's history. At `write.confirm` the
+target is checked again (same login, no re-prompt, still stored for a typed password or a
+passphrase), and an allowance (bound to pairing, origin, login, save or generate, create or update)
+is used up only after every check and the heap check passed. Every write is a notice and a line of
 *Browser activity*.
 
 **Visibility.** Every released secret becomes a notice in `GET /api/state` until the user marks it

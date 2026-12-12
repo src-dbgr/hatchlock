@@ -144,6 +144,11 @@ public final class BridgeService {
     /** The first byte of a sealed request that is a request frame (a JSON request begins with {@code '{'}). */
     static final byte REQUEST_FRAME = 0x00;
     static final String SAVE = "save";
+    /** Why a write needs a click in the app (the confirmation's {@code reason}). */
+    static final String REASON_UNLOCK = "unlock";
+    static final String REASON_DAY = "daily";
+    static final String REASON_ENTRY_DAY = "entryDaily";
+    static final String REASON_HISTORY = "historyFull";
     static final String GENERATE = "generate";
     /**
      * A placeholder or reference as KeePass-style tools interpret them ({@code {REF:P@I:…}}, {@code {USERNAME}},
@@ -213,7 +218,7 @@ public final class BridgeService {
 
     /** A request that waits for the user in the app. */
     public record ConfirmationView(String id, String kind, String browser, String label, String entry, String host,
-                                   String what, boolean daily) {
+                                   String what, boolean daily, String action, String reason) {
     }
 
     /**
@@ -383,10 +388,13 @@ public final class BridgeService {
         final Origin origin;
         final String what;
         final boolean daily;
+        /** Writes: create or update, and why it needs the click (null for other kinds). */
+        final String action;
+        final String reason;
         long shownNanos = -1;
 
         Confirmation(String id, Kind kind, Session session, UUID entry, String entryTitle, Origin origin, String what,
-                     boolean daily) {
+                     boolean daily, String action, String reason) {
             this.id = id;
             this.kind = kind;
             this.pairingId = session.pairingId;
@@ -397,11 +405,14 @@ public final class BridgeService {
             this.origin = origin;
             this.what = what;
             this.daily = daily;
+            this.action = action;
+            this.reason = reason;
         }
 
-        boolean sameRequest(Kind kind, String pairingId, UUID entry, Origin origin, String what) {
+        boolean sameRequest(Kind kind, String pairingId, UUID entry, Origin origin, String what, String action) {
             return this.kind == kind && this.pairingId.equals(pairingId) && Objects.equals(this.entry, entry)
-                    && Objects.equals(this.origin, origin) && Objects.equals(this.what, what);
+                    && Objects.equals(this.origin, origin) && Objects.equals(this.what, what)
+                    && Objects.equals(this.action, action);
         }
     }
 
@@ -483,6 +494,8 @@ public final class BridgeService {
     private final Map<String, LocalDate> overWriteCap = new HashMap<>();
     /** Pairings whose request for the write scope the user refused in this unlock: not asked again until a lock. */
     private final Set<String> scopeRefused = new java.util.HashSet<>();
+    /** Logins whose replacement could not be recorded, and the day: treated as replaced until the day ends. */
+    private final Map<UUID, LocalDate> replacedCap = new HashMap<>();
     private long lastSecretNanos;
     private boolean anySecret;
     private final ArrayDeque<Long> lookupTimes = new ArrayDeque<>();
@@ -1237,6 +1250,18 @@ public final class BridgeService {
         return null;
     }
 
+    /** Whether {@link #useAllowance} would find one, without using it up. */
+    private boolean hasAllowance(String pairingId, UUID entry, Origin origin, String what, long now) {
+        allowances.removeIf(a -> now - a.expiresNanos() > 0);
+        for (Allowance allowance : allowances) {
+            if (allowance.pairingId().equals(pairingId) && Objects.equals(allowance.entry(), entry)
+                    && Objects.equals(allowance.origin(), origin) && allowance.what().equals(what)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private boolean useAllowance(String pairingId, UUID entry, Origin origin, String what, long now) {
         allowances.removeIf(a -> now - a.expiresNanos() > 0);
         for (Iterator<Allowance> it = allowances.iterator(); it.hasNext(); ) {
@@ -1252,8 +1277,19 @@ public final class BridgeService {
 
     private void confirm(Kind kind, Session session, UUID entry, String title, Origin origin, String what,
                          boolean daily) {
+        confirm(kind, session, entry, title, origin, what, daily, null, null);
+    }
+
+    /** A write that waits for the user: what (save or generate), create or update, and why. */
+    private void confirm(Kind kind, Session session, UUID entry, String title, Origin origin, String what,
+                         String action, String reason) {
+        confirm(kind, session, entry, title, origin, what, REASON_DAY.equals(reason), action, reason);
+    }
+
+    private void confirm(Kind kind, Session session, UUID entry, String title, Origin origin, String what,
+                         boolean daily, String action, String reason) {
         for (Confirmation existing : confirmations) {
-            if (existing.sameRequest(kind, session.pairingId, entry, origin, what)) {
+            if (existing.sameRequest(kind, session.pairingId, entry, origin, what, action)) {
                 return;
             }
         }
@@ -1263,7 +1299,7 @@ public final class BridgeService {
         byte[] id = new byte[8];
         random.nextBytes(id);
         confirmations.add(new Confirmation(HexFormat.of().formatHex(id), kind, session, entry, title, origin, what,
-                daily));
+                daily, action, reason));
     }
 
     // ------------------------------------------------------------------ writes (concept 9)
@@ -1497,30 +1533,58 @@ public final class BridgeService {
                 || generate && anySecret && now - lastSecretNanos < SECRET_INTERVAL_NANOS) {
             return error(BridgeError.RATE_LIMITED);
         }
-        boolean writeDaily = store.writeCount(session.pairingId, today()) >= WRITES_PER_DAY
-                || today().equals(overWriteCap.get(session.pairingId));
-        boolean secretDaily = generate && (store.dayCount(session.pairingId, today()) >= SECRETS_PER_DAY
-                || today().equals(overCap.get(session.pairingId)));
-        boolean viaAllowance = false;
-        if (writeDaily || writesThisUnlock >= WRITES_PER_UNLOCK || secretDaily
-                || generate && secretsThisUnlock >= SECRETS_PER_UNLOCK) {
-            viaAllowance = useAllowance(session.pairingId, pending.target, origin, WHAT_WRITE, now);
-            if (!viaAllowance) {
-                confirm(Kind.WRITE, session, pending.target, pending.title, origin, pending.kind,
-                        writeDaily || secretDaily);
-                return error(BridgeError.CONFIRM_IN_APP);
-            }
-        }
+        // the target as it is now: the same login (or still none), and still one a write may change
         Target target = target(origin, pending.username);
         if (target.error != null || !Objects.equals(target.entry, pending.target)) {
             session.dropProposal();
             return error(BridgeError.NOT_FOUND); // the vault changed since the proposal: propose again
+        }
+        if (pending.target != null) {
+            BridgeLogin login;
+            try {
+                login = vault.bridgeLogin(pending.target);
+            } catch (NoSuchElementException e) {
+                session.dropProposal();
+                return error(BridgeError.NOT_FOUND);
+            }
+            if (login.reprompt()) {
+                session.dropProposal();
+                return error(BridgeError.REPROMPT); // protected since the proposal
+            }
+            if (vault.bridgeGenerated(pending.target) && (!generate || pending.words > 0)) {
+                session.dropProposal();
+                return error(BridgeError.GENERATED_ENTRY); // became generated since the proposal
+            }
+        }
+        // the budgets: what needs a click in the app; the most specific reason is shown there
+        String reason = null;
+        if (pending.target != null && vault.bridgeHistoryFull(pending.target)) {
+            reason = REASON_HISTORY; // a replacement would drop the oldest previous password
+        } else if (pending.target != null && (store.replacedToday(pending.target, today())
+                || today().equals(replacedCap.get(pending.target)))) {
+            reason = REASON_ENTRY_DAY; // one replacement of a login's password per day through the bridge
+        } else if (store.writeCount(session.pairingId, today()) >= WRITES_PER_DAY
+                || today().equals(overWriteCap.get(session.pairingId))
+                || generate && (store.dayCount(session.pairingId, today()) >= SECRETS_PER_DAY
+                || today().equals(overCap.get(session.pairingId)))) {
+            reason = REASON_DAY;
+        } else if (writesThisUnlock >= WRITES_PER_UNLOCK || generate && secretsThisUnlock >= SECRETS_PER_UNLOCK) {
+            reason = REASON_UNLOCK;
+        }
+        String action = pending.target == null ? "create" : "update";
+        String allowanceWhat = WHAT_WRITE + ":" + pending.kind + ":" + action;
+        if (reason != null && !hasAllowance(session.pairingId, pending.target, origin, allowanceWhat, now)) {
+            confirm(Kind.WRITE, session, pending.target, pending.title, origin, pending.kind, action, reason);
+            return error(BridgeError.CONFIRM_IN_APP);
         }
         try {
             HeapCheck.require(writeBudget());
         } catch (HeapCheck.Refused e) {
             return error(BridgeError.MEMORY_LOW);
         }
+        // every check passed: only now is an allowance used up
+        boolean viaAllowance = reason != null && useAllowance(session.pairingId, pending.target, origin,
+                allowanceWhat, now);
         session.proposal = null; // this write owns it now
         try {
             return generate ? writeGenerated(session, pending, viaAllowance, now)
@@ -1552,6 +1616,15 @@ public final class BridgeService {
         }
     }
 
+    /** Records that a login's password was replaced through the bridge today (fails closed if it cannot). */
+    private void replaced(UUID entry) {
+        try {
+            store.countReplacement(entry, today());
+        } catch (IOException e) {
+            replacedCap.put(entry, today());
+        }
+    }
+
     /** What one write may allocate in this vault: the transaction and the host index built again after it. */
     long writeBudget() {
         return WRITE_ALLOCATION_BUDGET + INDEX_BYTES_PER_WEBSITE * (vault.hostIndex().websites() + 1);
@@ -1576,16 +1649,17 @@ public final class BridgeService {
                 same = current.matches(pending.password); // constant time
             }
             if (same) {
-                what = "unchanged";
+                what = "unchanged"; // shown in the app only: the extension learns "updated" either way
             } else {
                 vault.setStoredPassword(pending.target, pending.password); // the old one becomes previous password 1
                 what = "updated";
             }
+            replaced(pending.target); // counted alike, so that no answer or later limit tells the two apart
         }
         wrote(session, title, pending.origin, what, now);
         ObjectNode answer = JSON.createObjectNode();
         answer.put("type", "saved");
-        answer.put("action", what.equals("saved") ? "created" : what);
+        answer.put("action", what.equals("saved") ? "created" : "updated");
         answer.put("title", title);
         return bytes(answer);
     }
@@ -1600,8 +1674,10 @@ public final class BridgeService {
                         : vault.createLogin(content(pending), List.of(), pending.policy).id();
             } else if (passphrase != null) {
                 vault.setStoredPassword(id, passphrase);
+                replaced(id);
             } else {
                 vault.rotate(id, pending.policy); // the old password becomes previous password 1
+                replaced(id);
             }
             wrote(session, pending.title, pending.origin, pending.target == null ? "generated" : "regenerated", now);
             anySecret = true; // the new password is a released secret: it counts against the secret budgets
@@ -1708,7 +1784,7 @@ public final class BridgeService {
                 views.add(new ConfirmationView(confirmation.id, confirmation.kind.wire,
                         confirmation.browser, confirmation.label, confirmation.entryTitle,
                         confirmation.origin == null ? null : confirmation.origin.host(), confirmation.what,
-                        confirmation.daily));
+                        confirmation.daily, confirmation.action, confirmation.reason));
             }
             confirmationViews = List.copyOf(views);
         }
@@ -1828,8 +1904,9 @@ public final class BridgeService {
         if (confirmation.kind == Kind.LOOKUPS) {
             lookupLimit = lookupsThisUnlock + LOOKUPS_PER_UNLOCK;
         } else if (confirmation.kind == Kind.WRITE) {
-            allowances.add(new Allowance(confirmation.pairingId, confirmation.entry, confirmation.origin, WHAT_WRITE,
-                    now + ALLOWANCE_NANOS));
+            // one write of this kind (save or generate) and action (create or update) of this login on this origin
+            allowances.add(new Allowance(confirmation.pairingId, confirmation.entry, confirmation.origin,
+                    WHAT_WRITE + ":" + confirmation.what + ":" + confirmation.action, now + ALLOWANCE_NANOS));
         } else {
             allowances.add(new Allowance(confirmation.pairingId, confirmation.entry, confirmation.origin,
                     confirmation.what, now + ALLOWANCE_NANOS));
@@ -1863,7 +1940,7 @@ public final class BridgeService {
         confirmations.removeIf(c -> c.pairingId.equals(id) && c.kind == Kind.WRITE_SCOPE);
         if (!write) {
             confirmations.removeIf(c -> c.pairingId.equals(id) && c.kind == Kind.WRITE);
-            allowances.removeIf(a -> a.pairingId().equals(id) && a.what().equals(WHAT_WRITE));
+            allowances.removeIf(a -> a.pairingId().equals(id) && a.what().startsWith(WHAT_WRITE + ":"));
             for (Connection connection : connections) {
                 if (connection.session != null && connection.session.pairingId.equals(id)) {
                     connection.session.dropProposal();

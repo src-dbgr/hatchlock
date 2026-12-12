@@ -29,6 +29,8 @@ export interface MockConfirmation {
   host: string | null;
   what: string | null;
   daily: boolean;
+  action?: "create" | "update" | null;
+  reason?: "unlock" | "daily" | "entryDaily" | "historyFull" | null;
   pairingId: string;
 }
 

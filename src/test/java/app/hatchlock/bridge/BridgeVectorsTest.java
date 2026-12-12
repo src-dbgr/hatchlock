@@ -698,6 +698,15 @@ class BridgeVectorsTest {
                             "new-github-password".getBytes(UTF_8)), "advance3s"));
             writeStep(steps, replay, extension, "write.confirm (updated)", List.of(bytes("writes/notice 2", 8)), ++s,
                     ascii("{\"type\":\"write.confirm\",\"token\":\"" + token + "\"," + github + "}"), null);
+            // the same password again: the browser learns "updated" all the same (no equality oracle)
+            String shop = "\"scheme\":\"https\",\"host\":\"accounts.shop.example\",\"port\":443";
+            replay.fixture.advance(java.time.Duration.ofSeconds(3));
+            token = token(writeStep(steps, replay, extension, "save (same password)",
+                    List.of(bytes("writes/token same", 16)), ++s, TestExtension.requestFrame("{\"type\":\"save\","
+                            + shop + ",\"username\":\"joe\"}", "shop-password".getBytes(UTF_8)), "advance3s"));
+            writeStep(steps, replay, extension, "write.confirm (same password, answered updated)",
+                    List.of(bytes("writes/notice same", 8)), ++s,
+                    ascii("{\"type\":\"write.confirm\",\"token\":\"" + token + "\"," + shop + "}"), null);
             String signup = "\"scheme\":\"https\",\"host\":\"signup.example\",\"port\":443";
             token = token(writeStep(steps, replay, extension, "generate (proposal)",
                     List.of(bytes("writes/token 3", 16)), ++s, ascii("{\"type\":\"generate\"," + signup
@@ -758,7 +767,8 @@ class BridgeVectorsTest {
     void theWritesExchangeReplaysAgainstTheApp() throws Exception {
         JsonNode writes = vectors().get("writes");
         assertEquals(List.of("pair.begin", "pair.confirm", "hello", "save (no write scope)", "save (new login)",
-                "write.confirm (created)", "save (update)", "write.confirm (updated)", "generate (proposal)",
+                "write.confirm (created)", "save (update)", "write.confirm (updated)", "save (same password)",
+                "write.confirm (same password, answered updated)", "generate (proposal)",
                 "write.cancel", "write.confirm (cancelled)", "save (placeholder in the username)", "save (lookalike)"),
                 names(writes.get("steps")));
         try (Replay replay = new Replay()) {
