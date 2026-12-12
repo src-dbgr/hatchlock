@@ -142,6 +142,24 @@ class BrowsersApiTest {
     }
 
     @Test
+    void mayASaveLoginsIsOffByDefaultAndSwitchedPerPairing() throws Exception {
+        String id = pair("Laptop");
+        assertFalse(JSON.readTree(send("GET", "/api/browsers", null).body()).path("pairings").path(0).path("write")
+                .asBoolean(true), "off by default");
+        HttpResponse<String> on = send("PUT", "/api/browsers/pairings/" + id + "/write", "{\"enabled\":true}");
+        assertEquals(200, on.statusCode(), on.body());
+        assertTrue(JSON.readTree(on.body()).path("write").asBoolean());
+        assertTrue(JSON.readTree(send("GET", "/api/browsers", null).body()).path("pairings").path(0).path("write")
+                .asBoolean());
+        assertTrue(Files.readString(PairingFolderPath.of(id)).contains("\nwrite=1\n"));
+        assertEquals(400, send("PUT", "/api/browsers/pairings/" + id + "/write", "{}").statusCode());
+        assertEquals(404, send("PUT", "/api/browsers/pairings/" + "0".repeat(32) + "/write", "{\"enabled\":true}")
+                .statusCode());
+        assertEquals(200, send("PUT", "/api/browsers/pairings/" + id + "/write", "{\"enabled\":false}").statusCode());
+        assertFalse(Files.readString(PairingFolderPath.of(id)).contains("write=1"));
+    }
+
+    @Test
     void removeAllRemovesEveryPairing() throws Exception {
         pair("One");
         assertEquals(1, JSON.readTree(send("POST", "/api/browsers/pairings/remove-all", null).body()).path("removed").asInt());

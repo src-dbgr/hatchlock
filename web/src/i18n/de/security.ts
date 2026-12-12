@@ -107,6 +107,12 @@ export const security: Translation<typeof source> = {
   "security.browsers.activity.what.password": "Passwort",
   "security.browsers.activity.what.totp": "Einmalcode",
   "security.browsers.activity.what.copiedCode": "Einmalcode, kopiert",
+  "security.browsers.activity.writeLine": "{time} · {browser} («{label}») · {what}: «{entry}» auf {host}",
+  "security.browsers.activity.what.saved": "neues Login gespeichert",
+  "security.browsers.activity.what.updated": "Passwort aktualisiert",
+  "security.browsers.activity.what.unchanged": "Passwort erneut gespeichert, unverändert",
+  "security.browsers.activity.what.generated": "neues Login mit erzeugtem Passwort",
+  "security.browsers.activity.what.regenerated": "neues Passwort erzeugt",
 
   // Browser requests. The "what" words carry their article (accusative): "möchte {what}", "hat {what} … erhalten".
   "security.request.what.password": "das Passwort",
@@ -114,6 +120,24 @@ export const security: Translation<typeof source> = {
   "security.request.what.copiedCode": "den Einmalcode (kopiert)",
   "security.request.what.username": "den Benutzernamen",
   "security.request.what.secret": "das Geheimnis",
+  "security.request.what.saved": "neues Login gespeichert",
+  "security.request.what.updated": "Passwort aktualisiert",
+  "security.request.what.unchanged": "Passwort erneut gespeichert, unverändert",
+  "security.request.what.generated": "neues Login mit erzeugtem Passwort",
+  "security.request.what.regenerated": "neues Passwort erzeugt",
+  "security.notices.writeLine": "{time} {browser} («{label}»): {what}, «{entry}» auf {host}",
+  "security.request.writeScope": "Der Browser {who} möchte ein Login in Ihrem Tresor speichern. Bisher darf er Logins nur lesen.",
+  "security.request.writeScopeHint":
+    "Mit «Speichern von Logins erlauben» darf dieser Browser ab jetzt Logins speichern und Passwörter erzeugen, jeweils nur auf Ihren Klick in der Erweiterung, für alle Tresore auf diesem Computer. Unter «Browser» können Sie es wieder ausschalten.",
+  "security.request.allowWrite": "Speichern von Logins erlauben",
+  "security.request.writeSave": "Der Browser {who} möchte ein Login für «{entry}» auf {host} speichern.",
+  "security.request.writeGenerate": "Der Browser {who} möchte ein Passwort für «{entry}» auf {host} erzeugen.",
+  "security.request.writeLimitUnlock": "Er hat seit dem Entsperren 10 Logins gespeichert; jedes weitere braucht Ihren Klick hier.",
+  "security.request.writeLimitDaily": "Er hat sein Tageslimit erreicht (30 gespeicherte Logins oder 60 Passwörter); jedes weitere braucht Ihren Klick hier.",
+  "security.browsers.pairings.write": "Darf Logins speichern",
+  "security.browsers.pairings.writeLabel": "{label} ({browser}) darf Logins speichern",
+  "security.browsers.pairings.writeHint":
+    "Ein Browser, der Logins speichern darf, kann auf Ihren Klick in der Erweiterung Logins anlegen und Passwörter der angezeigten Website ersetzen; jedes Speichern erscheint unter «Browser-Aktivität».",
   "security.pairing.heading": "Ein Browser möchte sich verbinden",
   "security.pairing.text":
     "{browser} («{label}») möchte sich {scope} verbinden, die während der Anfrage entsperrt sind. Erweiterung {caller}.",

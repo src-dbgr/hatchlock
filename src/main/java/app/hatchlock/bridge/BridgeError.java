@@ -46,5 +46,19 @@ public enum BridgeError {
     /** The app has too little free memory; nothing was done. */
     MEMORY_LOW,
     /** The app cannot do it here (no clipboard, the bridge is not ready). */
-    UNAVAILABLE
+    UNAVAILABLE,
+    /** The pairing may not save logins: the app asks the user ("may save logins", off by default). */
+    NO_WRITE,
+    /** The open vault is read-only, or the login was written by a newer version: nothing is saved. */
+    READ_ONLY,
+    /** A new login only for an {@code https} page; an {@code http} page may only update its own exact login. */
+    NOT_SECURE,
+    /** The page imitates a saved site (a strong lookalike): no login is saved for it. */
+    LOOKALIKE,
+    /** Several logins of this origin have this username: change it in the app. */
+    AMBIGUOUS,
+    /** The login's password is generated from a token: a typed password is not saved into it here. */
+    GENERATED_ENTRY,
+    /** A value from the page is not plain text (a control character, a placeholder), empty or too long. */
+    INVALID_VALUE
 }

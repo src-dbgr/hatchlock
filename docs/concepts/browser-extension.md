@@ -48,7 +48,8 @@ Non-goals (this concept):
   are entered in the Hatchlock app only (section 4.4).
 * Filling without a user gesture (no "fill on page load", ever).
 * Cards, identities and other entry kinds (later, section 11).
-* Saving logins and generating passwords from the page: outlined only (section 9).
+* Saving logins or generating passwords by themselves (on page load or form submit): only on a click in
+  the extension's UI (section 9).
 * Safari and mobile browsers (section 10.4, 10.5).
 * Passkeys (WebAuthn) for websites.
 
@@ -399,7 +400,9 @@ and the HTTP API does not accept bridge credentials.
   request is answered only if the app computes the same match again for the origin in the request
   (same entry, same rules); a `ref` from another session or another origin is refused.
 * **No listing, no search, no bulk.** There is no request that returns more than the candidates of
-  one origin, and no request that returns more than one secret. There is no write request in the MVP.
+  one origin, and no request that returns more than one secret. The write requests of section 9
+  (`save`, `generate`, `write.confirm`, `write.cancel`) need the pairing scope `write` and reach only
+  the page's own origin; a proposal tells no more than a lookup does.
 * **The URL is the browser's**, not the page's: the background takes it from the tabs API (the
   active tab's `url`, readable under `activeTab`) and checks it against the origin the document
   itself reports through the probe of 7.2 (`self.origin`); it never takes a URL from page content
@@ -410,7 +413,8 @@ and the HTTP API does not accept bridge credentials.
 ### 5.2 User gesture
 
 `candidates` is sent when the user opens the popup; `secret` and `copyTotp` only in response to a
-click in the popup (section 7.2). The app cannot verify a gesture; it is a rule of the extension,
+click in the popup (section 7.2); `save`, `generate` and `write.confirm` only in response to clicks
+in the popup (section 9). The app cannot verify a gesture; it is a rule of the extension,
 enforced in the extension's code. The app adds limits that hold even against a compromised
 extension, counted **per unlock** (all pairings together; every lock resets them, nothing refills
 with time):
@@ -748,22 +752,43 @@ As built (extension repository, `src/page/inline.ts`, `src/background/inline.ts`
 * **Remote code:** none (MV3 forbids remotely hosted code); the extension loads nothing from the network and
   needs no host permission for any server.
 
-## 9. Saving logins and generating passwords (later phase, outline)
+## 9. Saving logins and generating passwords
 
-* **Generate and fill:** on a sign-up page, the popup offers *Generate a password for this site*.
-  The app creates a **generated** entry (a token, the default kind, README) for the page's origin and
-  the username the user types in the popup, then returns the password for one fill. The entry
+As built (app: `BridgeService`, DESIGN 9.18 "Writes"; protocol: API.md "Saving and generating";
+extension: popup, `src/page/inject.ts`). Both act only on a click in the extension's own UI, never on
+page load or form submit, and never from page content alone.
+
+* **Generate and fill:** on a sign-up or change-password page (a `new-password` field, a password with
+  its confirmation, or a field named as a new password), the popup offers *Generate a password for
+  this site* with the app's defaults (32 characters of all classes) or chosen length, classes or
+  passphrase words, and a username the user types or edits (prefilled from a visible email or
+  username field). The app proposes the target (a new login for the page's origin, or the exact login
+  of this origin and username, whose password it replaces); on *Confirm* it writes the login (a
+  **generated** login, a token, the default kind, README; a passphrase is stored) and only then
+  returns the password for one fill into the new-password field and its confirmation. The entry
   exists before the password is used, so a failed sign-up leaves an entry, never a lost password.
-* **Save a login:** *Save this login* in the popup, on the user's click, reads the username and
-  password from the visible login form (7.3 rules) and sends `save` to the app, which creates a
-  **stored** entry, or proposes an update of an existing one, and asks for confirmation **in the
-  popup** with the target entry shown. No automatic capture on form submit in that phase (reading
-  every submitted form needs a content script on every page and turns a page's fake form into an
+* **Save a login:** *Save this login* reads the username and password from the visible form (7.3
+  rules; a confirmation field must hold the same password) at the click and sends `save`; the app
+  proposes a **stored** login, or an update of the exact login of this origin and username, and the
+  popup shows the target for confirmation. An update keeps the old password as previous password 1.
+  The same password answers `unchanged`. No automatic capture on form submit (reading every
+  submitted form needs a content script on every page and turns a page's fake form into an
   injection path).
-* Both need a new pairing scope `write`, granted separately in the app, and their own rate limits.
-  The KeePassXC 2.8.0 finding (entry references injected through entries the extension creates)
-  is a reminder that every write path is an injection path: values from the page are plain text and
-  never interpreted [15].
+* **Scope:** a pairing scope `write`, off by default, granted separately in the app (asked on the
+  first write, once per unlock, with what it allows; a switch per pairing under *Browsers*).
+* **Limits:** one write every 2 s, 10 per unlock, 30 per pairing and day, then *Allow once* in the
+  app per write; proposals count as lookups; a generated password counts as a secret (5.2).
+* **Where:** only the page's origin from the tabs API and the probe; a new login only for `https`
+  pages; an update only of an exact match (6.3 rule 1) with the same username; never another origin's
+  login, a `site` match or a lookalike (a strong lookalike gets nothing saved); never a re-prompt
+  login, a read-only vault or a vault with "No browser access".
+* **Values are plain text:** the KeePassXC 2.8.0 finding (entry references injected through entries
+  the extension creates) is a reminder that every write path is an injection path [15]. Hatchlock
+  interprets no value; values from the page are checked as plain text (lengths, no control or format
+  characters, no `{NAME}`/`{NAME:` placeholders) so that they stay inert in any tool an export reaches.
+* **Secrets:** the typed password crosses the bridge in a binary request frame and is held by the app
+  as `char[]` only until the confirmation (at most 2 minutes); the extension keeps it in the
+  background's memory for one request and stores nothing.
 
 ## 10. Distribution
 
@@ -907,7 +932,7 @@ document; copy TOTP through the app; fill a code into a one-time-code field; sta
 Hatchlock*, *Open Hatchlock*; pairing and disconnect. Permissions `nativeMessaging`, `activeTab`,
 `scripting`, `storage`.
 
-**Phase 2:** inline menu under the rules of 7.4 (built, opt-in); generate and fill; save a login (9);
+**Phase 2:** inline menu under the rules of 7.4 (built, opt-in); generate and fill, save a login (9, built);
 same-origin and cross-origin iframe filling with the frame's origin (6.6); shared-credential groups (6.5);
 cards and identities into payment and address forms (with their own field checks and a re-prompt
 default for cards).
@@ -953,6 +978,7 @@ remains after it.
 | 27 | supply chain of the PSL snapshot | a wrong list merges two sites | medium | the list comes from publicsuffix.org with the release, its diff is reviewed in the release PR; **accepted**: the stale-list window is one release | a stale list until the next release |
 | 28 | broken or compromised relay, or a bug in it | delivers a frame of instance A on B's channel, or reorders frames | medium | the relay labels a frame by the connection it came from, not by its content; `I` and `O` are in the HKDF info of `K_enc` and in the hello MAC, and each channel accepts only the next sequence number, so a misdelivered or reordered frame does not open and ends that session (`SESSION_ENDED`); an answer on a channel that asked nothing ends that channel; instance messages for an instance without a channel are dropped (3.2, 4.2, 4.3) | a relay can always stop or delay sessions (availability only); it never sees a secret in clear but `K_p` once (4.1) |
 | 29 | compromised extension, or one in a loop | attaches to many instances, floods one port, or makes one instance block the others | low | at most 8 attaches per relay and a second attach of one instance refused; at most 1 MiB waiting per instance, more ends that attach alone; at most 16 requests of the relay's own waiting, each further one answered `BUSY` in its turn and a flood ending the relay; `status` answers within 4 seconds however many instances hang, and in the extension a request of the relay's own that times out fails alone; a frame that is not JSON ends its attach alone; every instance still takes at most 4 connections (3.2). A further port starts a further relay: the browser allows that, so the instance's 4 connections, not the relay, are the real bound | availability only |
+| 30 | compromised Hatchlock extension, or a page that fools it | writes: plants logins or references, overwrites passwords, uses `save` as an oracle for a saved password, fills a phishing site's login into the vault | high | scope `write` off by default and granted only in the app; two steps with the target shown; exact origin and username only, `https` for new logins, no strong lookalike, no re-prompt or generated target; plain-text values without placeholders; 1 write per 2 s, 10 per unlock, 30 a day, then a click in the app; `unchanged` counts as a write; every write shown in the app; old passwords kept as previous passwords (9) | up to 10 writes per unlock and 30 a day of the pairing's choosing on origins it names, each visible in the app and undoable from the previous passwords; **medium, accepted** |
 
 The critical and high findings that a naive design would leave open, and how this one closes them:
 

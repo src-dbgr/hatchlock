@@ -97,23 +97,25 @@ export interface BrowserNotice {
   label: string;
   entry: string;
   host: string;
-  /** "password", "totp" or "copiedCode". */
+  /** "password", "totp", "copiedCode"; for logins the browser saved: "saved", "updated", "unchanged", "generated", "regenerated". */
   what: string;
 }
 
 /**
  * A request of a browser that waits for the user: a secret beyond a budget ("secret", Allow once), 200 more
- * lookups ("lookups"), or an entry with re-prompt ("reprompt", needs the master passphrase).
+ * lookups ("lookups"), an entry with re-prompt ("reprompt", needs the master passphrase), a login to save or
+ * generate beyond the write budget ("write", Allow once; `what` is "save" or "generate"), or the first save of a
+ * pairing that may not save logins yet ("writeScope", Allow turns on "may save logins").
  */
 export interface BrowserConfirmation {
   id: string;
-  kind: "secret" | "lookups" | "reprompt";
+  kind: "secret" | "lookups" | "reprompt" | "write" | "writeScope";
   browser: string;
   label: string;
   entry: string | null;
   host: string | null;
   what: string | null;
-  /** The pairing's cap of 60 secrets a day is reached (not only the 20 of this unlock). */
+  /** A daily cap of the pairing is reached (60 secrets, or 30 saved logins), not only the budget of this unlock. */
   daily: boolean;
 }
 
@@ -140,6 +142,8 @@ export interface BrowserPairing {
   /** Dates (YYYY-MM-DD), last use to the day. */
   created: string;
   lastUsed: string;
+  /** "May save logins": the browser may save logins and generate passwords into unlocked vaults (off by default). */
+  write: boolean;
 }
 
 /** One release in Browser activity (memory only, the last 100). */

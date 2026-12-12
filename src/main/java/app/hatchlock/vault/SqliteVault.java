@@ -1273,6 +1273,12 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     }
 
     @Override
+    public synchronized boolean bridgeGenerated(UUID id) {
+        requireUnlocked();
+        return existing(id).entry().kind() == Entry.Kind.GENERATED;
+    }
+
+    @Override
     public synchronized Password bridgePassword(UUID id, boolean granted) {
         requireUnlocked();
         StoredEntry entry = existing(id);

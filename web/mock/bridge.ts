@@ -22,7 +22,7 @@ export interface MockNotice {
 
 export interface MockConfirmation {
   id: string;
-  kind: "secret" | "lookups" | "reprompt";
+  kind: "secret" | "lookups" | "reprompt" | "write" | "writeScope";
   browser: string;
   label: string;
   entry: string | null;
@@ -39,6 +39,8 @@ export interface MockPairing {
   caller: string;
   created: string;
   lastUsed: string;
+  /** "May save logins" (off by default). */
+  write: boolean;
 }
 
 /** "Allow once" works only this long after the request was first shown (GET /api/state). */
@@ -76,8 +78,8 @@ export class MockBridge {
   /** A bridge with something in every part, for the dev server (MOCK_BRIDGE=demo) and tests. */
   demo(): this {
     const today = new Date(this.now()).toISOString().slice(0, 10);
-    this.pairings.push({ id: nextId(32), label: "Work profile", browser: "Chrome", caller: CHROME, created: "2026-11-02", lastUsed: today });
-    this.pairings.push({ id: nextId(32), label: "Firefox at home", browser: "Firefox", caller: FIREFOX, created: "2026-10-20", lastUsed: "2026-12-01" });
+    this.pairings.push({ id: nextId(32), label: "Work profile", browser: "Chrome", caller: CHROME, created: "2026-11-02", lastUsed: today, write: true });
+    this.pairings.push({ id: nextId(32), label: "Firefox at home", browser: "Firefox", caller: FIREFOX, created: "2026-10-20", lastUsed: "2026-12-01", write: false });
     this.sessions = 1;
     this.release(this.pairings[0]!, "GitHub", "github.com", "password");
     this.confirm("secret", this.pairings[0]!, "Bank", "bank.example", "password", false);
@@ -207,7 +209,16 @@ export class MockBridge {
     if (shown === undefined || this.now() - shown < MOCK_ALLOW_DELAY_MS) {
       throw new HttpError(409, "Look at the request for a second before you allow it.", "TOO_EARLY");
     }
+    if (confirmation.kind === "writeScope") this.setWrite(confirmation.pairingId, true);
     this.drop(id);
+  }
+
+  /** "May save logins" of a pairing (PUT /api/browsers/pairings/{id}/write). */
+  setWrite(id: string, write: boolean): void {
+    const pairing = this.pairings.find((p) => p.id === id);
+    if (!pairing) throw new HttpError(404, "Not found");
+    pairing.write = write;
+    this.confirmations = this.confirmations.filter((c) => c.pairingId !== id || c.kind !== "writeScope");
   }
 
   refuse(id: string): void {

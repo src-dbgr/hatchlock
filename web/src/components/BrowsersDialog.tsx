@@ -12,7 +12,15 @@ const WHAT = {
   password: "security.browsers.activity.what.password",
   totp: "security.browsers.activity.what.totp",
   copiedCode: "security.browsers.activity.what.copiedCode",
+  saved: "security.browsers.activity.what.saved",
+  updated: "security.browsers.activity.what.updated",
+  unchanged: "security.browsers.activity.what.unchanged",
+  generated: "security.browsers.activity.what.generated",
+  regenerated: "security.browsers.activity.what.regenerated",
 } as const satisfies Record<string, MessageKey>;
+
+/** What a browser saved or generated (concept 9): shown with a line of its own. */
+const WRITES = new Set(["saved", "updated", "unchanged", "generated", "regenerated"]);
 
 /** What a browser got, in words; an unknown kind as it came. */
 function whatLabel(what: string): string {
@@ -85,6 +93,11 @@ export function BrowsersDialog({ onClose }: { onClose: () => void }) {
     run(async () => {
       await api.removePairing(id);
       notify(t("security.browsers.pairings.removed", { label }), "success");
+    });
+
+  const setWrite = (id: string, write: boolean) =>
+    run(async () => {
+      await api.setPairingWrite(id, write);
     });
 
   const removeAll = () =>
@@ -214,6 +227,16 @@ export function BrowsersDialog({ onClose }: { onClose: () => void }) {
                         {t("security.browsers.pairings.dates", { created: formatDate(p.created), lastUsed: formatDate(p.lastUsed) })}
                       </div>
                       <div className="small mono browser-caller">{p.caller}</div>
+                      <label className="check-label small">
+                        <input
+                          type="checkbox"
+                          checked={p.write}
+                          disabled={busy}
+                          onChange={(e) => void setWrite(p.id, e.target.checked)}
+                          aria-label={t("security.browsers.pairings.writeLabel", { label: p.label, browser: p.browser })}
+                        />
+                        {t("security.browsers.pairings.write")}
+                      </label>
                     </div>
                     <button
                       type="button"
@@ -228,6 +251,9 @@ export function BrowsersDialog({ onClose }: { onClose: () => void }) {
                 ))}
               </ul>
             )}
+            {data.pairings.length > 0 ? (
+              <p className="field-hint">{t("security.browsers.pairings.writeHint")}</p>
+            ) : null}
             {data.pairings.length > 1 ? (
               <button type="button" className="button button-sm button-danger-ghost" onClick={() => void removeAll()} disabled={busy}>
                 {t("security.browsers.pairings.removeAll")}
@@ -243,7 +269,7 @@ export function BrowsersDialog({ onClose }: { onClose: () => void }) {
               <ul className="browser-activity small">
                 {data.activity.map((a, i) => (
                   <li key={`${a.time}-${i}`}>
-                    {rich("security.browsers.activity.line", {
+                    {rich(WRITES.has(a.what) ? "security.browsers.activity.writeLine" : "security.browsers.activity.line", {
                       time: <time dateTime={a.time}>{dateTime(a.time)}</time>,
                       browser: a.browser,
                       label: a.label,

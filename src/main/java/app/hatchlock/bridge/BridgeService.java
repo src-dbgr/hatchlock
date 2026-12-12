@@ -1,8 +1,15 @@
 package app.hatchlock.bridge;
 
+import app.hatchlock.crypto.PassphraseGenerator;
 import app.hatchlock.crypto.Utf8;
+import app.hatchlock.message.Code;
+import app.hatchlock.message.RefusedException;
+import app.hatchlock.password.CharacterClass;
 import app.hatchlock.password.Password;
+import app.hatchlock.password.PasswordPolicy;
 import app.hatchlock.vault.BridgeLogin;
+import app.hatchlock.vault.EntryContent;
+import app.hatchlock.vault.VaultReadOnlyException;
 import app.hatchlock.vault.HeapCheck;
 import app.hatchlock.vault.HostIndex;
 import app.hatchlock.vault.Origin;
@@ -111,6 +118,40 @@ public final class BridgeService {
     static final String WHAT_PASSWORD = "password";
     static final String WHAT_USERNAME = "username";
     static final String WHAT_TOTP = "totp";
+    /** The {@code what} of an allowance for one more write beyond the write budget. */
+    static final String WHAT_WRITE = "write";
+
+    // ---- writes (concept 9): "save this login" and "generate a password for this site"
+    /** Logins saved or generated per unlock (all pairings together), then {@code CONFIRM_IN_APP}. */
+    static final int WRITES_PER_UNLOCK = 10;
+    /** Logins saved or generated per pairing and calendar day (all instances), then {@code CONFIRM_IN_APP}. */
+    static final int WRITES_PER_DAY = 30;
+    /** At most one write every 2 seconds. */
+    static final long WRITE_INTERVAL_NANOS = Duration.ofSeconds(2).toNanos();
+    /** A proposal waits this long for its {@code write.confirm}. */
+    static final long PROPOSAL_NANOS = Duration.ofMinutes(2).toNanos();
+    /**
+     * What one write may allocate besides rebuilding the host index (a transaction of the vault); with
+     * {@link #INDEX_BYTES_PER_WEBSITE} per indexed website for the rebuild, checked against the heap before it.
+     */
+    public static final long WRITE_ALLOCATION_BUDGET = 1024 * 1024;
+    /** What rebuilding the host index costs per website, at most ({@code BridgeAllocationTest} measures it). */
+    public static final long INDEX_BYTES_PER_WEBSITE = 4 * 1024;
+    /** The longest username a browser may save, in UTF-16 code units. */
+    static final int MAX_USERNAME = 256;
+    /** The longest password a browser may save, in UTF-16 code units. */
+    static final int MAX_SAVED_PASSWORD = 1024;
+    /** The first byte of a sealed request that is a request frame (a JSON request begins with {@code '{'}). */
+    static final byte REQUEST_FRAME = 0x00;
+    static final String SAVE = "save";
+    static final String GENERATE = "generate";
+    /**
+     * A placeholder or reference as KeePass-style tools interpret them ({@code {REF:P@I:…}}, {@code {USERNAME}},
+     * {@code {S:…}}, {@code {T-REPLACE-RX:…}}, {@code {CMD:…}}): Hatchlock interprets nothing, but a value saved from
+     * a page must stay inert in every tool an export may reach (the KeePassXC 2.8.0 finding, concept 9).
+     */
+    private static final java.util.regex.Pattern PLACEHOLDER = java.util.regex.Pattern.compile(
+            "\\{[A-Za-z][A-Za-z0-9_-]*[:}]");
     /** The first byte of a sealed answer that is a secret frame (a JSON answer begins with {@code '{'}). */
     static final byte SECRET_FRAME = 0x00;
 
@@ -185,7 +226,7 @@ public final class BridgeService {
 
     /** A pairing as the settings list it. */
     public record PairingView(String id, String label, String browser, String caller, String created,
-                              String lastUsed) {
+                              String lastUsed, boolean write) {
     }
 
     /** One entry of "Browser activity". */
@@ -231,6 +272,8 @@ public final class BridgeService {
         long received;
         long sent;
         final LinkedHashMap<Origin, Map<String, Ref>> refs = new LinkedHashMap<>(8, 0.75f, true);
+        /** The one proposal waiting for {@code write.confirm}; a new one replaces it (and wipes its password). */
+        PendingWrite proposal;
 
         Session(PairingStore.Pairing pairing, byte[] key, SessionCipher cipher, long serial) {
             this.pairingId = pairing.id();
@@ -246,6 +289,52 @@ public final class BridgeService {
             Arrays.fill(key, (byte) 0);
             cipher.close();
             refs.clear();
+            dropProposal();
+        }
+
+        void dropProposal() {
+            if (proposal != null) {
+                proposal.wipe();
+                proposal = null;
+            }
+        }
+    }
+
+    /**
+     * A write the popup shows for confirmation: a login to create for the origin, or the login {@code target} to
+     * update; a typed password (save) is held only here, as an owned {@code char[]}, until it is written or dropped.
+     */
+    private static final class PendingWrite {
+        final String token;
+        final String kind;
+        final Origin origin;
+        final String username;
+        final UUID target;
+        final String title;
+        final PasswordPolicy policy;
+        final int words;
+        final long createdNanos;
+        char[] password;
+
+        PendingWrite(String token, String kind, Origin origin, String username, UUID target, String title,
+                     PasswordPolicy policy, int words, char[] password, long createdNanos) {
+            this.token = token;
+            this.kind = kind;
+            this.origin = origin;
+            this.username = username;
+            this.target = target;
+            this.title = title;
+            this.policy = policy;
+            this.words = words;
+            this.password = password;
+            this.createdNanos = createdNanos;
+        }
+
+        void wipe() {
+            if (password != null) {
+                Arrays.fill(password, '\0');
+                password = null;
+            }
         }
     }
 
@@ -269,7 +358,19 @@ public final class BridgeService {
         }
     }
 
-    private enum Kind { SECRET, LOOKUPS, REPROMPT }
+    private enum Kind {
+        SECRET("secret"), LOOKUPS("lookups"), REPROMPT("reprompt"),
+        /** a write beyond the write budget (or a generated password beyond the secret budget) */
+        WRITE("write"),
+        /** the first write of a pairing without the scope "may save logins" */
+        WRITE_SCOPE("writeScope");
+
+        final String wire;
+
+        Kind(String wire) {
+            this.wire = wire;
+        }
+    }
 
     private static final class Confirmation {
         final String id;
@@ -375,6 +476,13 @@ public final class BridgeService {
     private int secretsThisUnlock;
     private int lookupsThisUnlock;
     private int lookupLimit = LOOKUPS_PER_UNLOCK;
+    private int writesThisUnlock;
+    private long lastWriteNanos;
+    private boolean anyWrite;
+    /** Pairings whose write count could not be written, and the day: over their write cap until the day ends. */
+    private final Map<String, LocalDate> overWriteCap = new HashMap<>();
+    /** Pairings whose request for the write scope the user refused in this unlock: not asked again until a lock. */
+    private final Set<String> scopeRefused = new java.util.HashSet<>();
     private long lastSecretNanos;
     private boolean anySecret;
     private final ArrayDeque<Long> lookupTimes = new ArrayDeque<>();
@@ -545,6 +653,8 @@ public final class BridgeService {
         secretsThisUnlock = 0;
         lookupsThisUnlock = 0;
         lookupLimit = LOOKUPS_PER_UNLOCK;
+        writesThisUnlock = 0;
+        scopeRefused.clear();
         lookupTimes.clear();
         confirmations.clear();
         allowances.clear();
@@ -761,14 +871,33 @@ public final class BridgeService {
                 return endWith(connection, BridgeError.UNPAIRED);
             }
             JsonNode request;
-            try {
-                request = JSON.readTree(plaintext);
-            } catch (IOException e) {
-                return seal(session, error(BridgeError.BAD_REQUEST));
+            int valueAt = -1;
+            int valueLength = 0;
+            if (plaintext.length > 0 && plaintext[0] == REQUEST_FRAME) {
+                // a request frame: a JSON head without a secret, then the secret value as UTF-8 bytes (never JSON,
+                // so it never becomes a String): 0x00, length + head, length + value
+                int headLength = lengthAt(plaintext, 1);
+                int valueField = 5 + headLength;
+                valueLength = headLength < 2 ? -1 : lengthAt(plaintext, valueField);
+                if (valueLength < 0 || (long) valueField + 4 + valueLength != plaintext.length) {
+                    return seal(session, error(BridgeError.BAD_REQUEST));
+                }
+                valueAt = valueField + 4;
+                try {
+                    request = JSON.readTree(plaintext, 5, headLength);
+                } catch (IOException e) {
+                    return seal(session, error(BridgeError.BAD_REQUEST));
+                }
+            } else {
+                try {
+                    request = JSON.readTree(plaintext);
+                } catch (IOException e) {
+                    return seal(session, error(BridgeError.BAD_REQUEST));
+                }
             }
             String type = request == null || !request.isObject() ? null : text(request, "type", 20);
-            if (type == null) {
-                return seal(session, error(BridgeError.BAD_REQUEST));
+            if (type == null || valueAt >= 0 != SAVE.equals(type)) {
+                return seal(session, error(BridgeError.BAD_REQUEST)); // only save is a frame, and save only one
             }
             if (type.equals("unpair")) {
                 return unpair(connection, session);
@@ -782,6 +911,10 @@ public final class BridgeService {
                     case "candidates" -> candidates(session, request);
                     case "secret" -> secret(session, request, false);
                     case "copyTotp" -> secret(session, request, true);
+                    case SAVE -> save(session, request, plaintext, valueAt, valueLength);
+                    case GENERATE -> generate(session, request);
+                    case "write.confirm" -> confirmWrite(session, request);
+                    case "write.cancel" -> cancelWrite(session, request);
                     default -> error(BridgeError.BAD_REQUEST);
                 };
             } catch (IllegalStateException e) {
@@ -850,19 +983,10 @@ public final class BridgeService {
         if (origin == null) {
             return error(BridgeError.BAD_REQUEST);
         }
-        long now = nanos.getAsLong();
-        while (!lookupTimes.isEmpty() && now - lookupTimes.peekFirst() >= Duration.ofMinutes(1).toNanos()) {
-            lookupTimes.removeFirst();
+        BridgeError refused = lookup(session);
+        if (refused != null) {
+            return error(refused);
         }
-        if (lookupTimes.size() >= LOOKUPS_PER_MINUTE) {
-            return error(BridgeError.RATE_LIMITED);
-        }
-        if (lookupsThisUnlock >= lookupLimit) {
-            confirm(Kind.LOOKUPS, session, null, null, null, null, false);
-            return error(BridgeError.CONFIRM_IN_APP);
-        }
-        lookupTimes.addLast(now);
-        lookupsThisUnlock++; // a lookup is never activity: it does not keep the vault unlocked
         HostIndex index = vault.hostIndex();
         List<HostIndex.Candidate> matches = index.match(origin);
         Map<String, Ref> refs = new HashMap<>();
@@ -909,6 +1033,27 @@ public final class BridgeService {
             oldest.remove();
         }
         return bytes(answer);
+    }
+
+    /**
+     * Counts one lookup (a list of candidates, or a write proposal, which tells whether a login exists): at most 10 a
+     * minute and 200 per unlock. Null if it may go on.
+     */
+    private BridgeError lookup(Session session) {
+        long now = nanos.getAsLong();
+        while (!lookupTimes.isEmpty() && now - lookupTimes.peekFirst() >= Duration.ofMinutes(1).toNanos()) {
+            lookupTimes.removeFirst();
+        }
+        if (lookupTimes.size() >= LOOKUPS_PER_MINUTE) {
+            return BridgeError.RATE_LIMITED;
+        }
+        if (lookupsThisUnlock >= lookupLimit) {
+            confirm(Kind.LOOKUPS, session, null, null, null, null, false);
+            return BridgeError.CONFIRM_IN_APP;
+        }
+        lookupTimes.addLast(now);
+        lookupsThisUnlock++; // a lookup is never activity: it does not keep the vault unlocked
+        return null;
     }
 
     private String newRef() {
@@ -1063,10 +1208,15 @@ public final class BridgeService {
         if (!viaAllowance && secretsThisUnlock <= SECRETS_PER_UNLOCK) {
             hooks.activity(); // only within the budget: an extension cannot keep the vault unlocked
         }
+        show(session, login.title(), origin, copied ? "copiedCode" : what);
+    }
+
+    /** A notice in the app until it is seen, and a line of Browser activity (memory only). */
+    private void show(Session session, String title, Origin origin, String what) {
         byte[] id = new byte[8];
         random.nextBytes(id);
         Notice notice = new Notice(HexFormat.of().formatHex(id), clock.instant(), session.browser, session.label,
-                login.title(), origin.host(), copied ? "copiedCode" : what);
+                title, origin.host(), what);
         notices.put(notice.id(), notice);
         while (notices.size() > MAX_NOTICES) {
             notices.remove(notices.keySet().iterator().next());
@@ -1091,8 +1241,8 @@ public final class BridgeService {
         allowances.removeIf(a -> now - a.expiresNanos() > 0);
         for (Iterator<Allowance> it = allowances.iterator(); it.hasNext(); ) {
             Allowance allowance = it.next();
-            if (allowance.pairingId().equals(pairingId) && allowance.entry().equals(entry)
-                    && allowance.origin().equals(origin) && allowance.what().equals(what)) {
+            if (allowance.pairingId().equals(pairingId) && Objects.equals(allowance.entry(), entry)
+                    && Objects.equals(allowance.origin(), origin) && allowance.what().equals(what)) {
                 it.remove();
                 return true;
             }
@@ -1114,6 +1264,420 @@ public final class BridgeService {
         random.nextBytes(id);
         confirmations.add(new Confirmation(HexFormat.of().formatHex(id), kind, session, entry, title, origin, what,
                 daily));
+    }
+
+    // ------------------------------------------------------------------ writes (concept 9)
+
+    /**
+     * {@code save} (a request frame whose value is the typed password): proposes to create a stored login for the
+     * origin, or to update this origin's exact login with this username. Nothing is written before
+     * {@code write.confirm}.
+     */
+    private byte[] save(Session session, JsonNode request, byte[] plaintext, int valueAt, int valueLength) {
+        char[] password;
+        try {
+            password = Utf8.decode(plaintext, valueAt, valueLength);
+        } catch (IllegalArgumentException e) {
+            return error(BridgeError.INVALID_VALUE);
+        }
+        try {
+            if (!plainText(password, MAX_SAVED_PASSWORD) || password.length == 0) {
+                return error(BridgeError.INVALID_VALUE);
+            }
+            byte[] answer = propose(session, request, SAVE, null, 0, password);
+            password = null; // the proposal owns it now (or propose wiped it)
+            return answer;
+        } finally {
+            if (password != null) {
+                Arrays.fill(password, '\0');
+            }
+        }
+    }
+
+    /**
+     * {@code generate}: proposes a login with a new password for the origin (or a new password for this origin's
+     * exact login with this username). Options: {@code length} and {@code classes} (a token, the default kind), or
+     * {@code words} (a passphrase, stored); none: the app's default (32 characters of all classes).
+     */
+    private byte[] generate(Session session, JsonNode request) {
+        PasswordPolicy policy = null;
+        int words = 0;
+        JsonNode wordsNode = request.get("words");
+        JsonNode lengthNode = request.get("length");
+        String classes = text(request, "classes", 4);
+        if (wordsNode != null) {
+            if (lengthNode != null || request.has("classes") || !wordsNode.isInt()
+                    || wordsNode.asInt() < PassphraseGenerator.MIN_WORDS
+                    || wordsNode.asInt() > PassphraseGenerator.MAX_WORDS) {
+                return error(BridgeError.INVALID_VALUE);
+            }
+            words = wordsNode.asInt();
+        } else if (lengthNode == null && !request.has("classes")) {
+            policy = PasswordPolicy.DEFAULT;
+        } else {
+            if (lengthNode == null || !lengthNode.isInt() || classes == null || !classes.matches("[luds]{1,4}")) {
+                return error(BridgeError.INVALID_VALUE);
+            }
+            try {
+                policy = new PasswordPolicy(lengthNode.asInt(), CharacterClass.parse(classes));
+            } catch (IllegalArgumentException e) {
+                return error(BridgeError.INVALID_VALUE); // too short, too long or too weak
+            }
+        }
+        return propose(session, request, GENERATE, policy, words, null);
+    }
+
+    /**
+     * The checks and the proposal common to save and generate. Takes ownership of {@code password}: it is wiped
+     * here unless it becomes the session's proposal.
+     */
+    private byte[] propose(Session session, JsonNode request, String kind, PasswordPolicy policy, int words,
+                           char[] password) {
+        try {
+            Origin origin = origin(request);
+            String username = text(request, "username", MAX_USERNAME);
+            if (origin == null || username == null) {
+                return error(username == null && request.has("username") ? BridgeError.INVALID_VALUE
+                        : BridgeError.BAD_REQUEST);
+            }
+            if (!plainText(username.toCharArray(), MAX_USERNAME)) {
+                return error(BridgeError.INVALID_VALUE);
+            }
+            username = username.strip();
+            BridgeError refused = writeRefused(session);
+            if (refused == null) {
+                refused = lookup(session);
+            }
+            if (refused != null) {
+                return error(refused);
+            }
+            Target target = target(origin, username);
+            if (target.error != null) {
+                return error(target.error);
+            }
+            HostIndex.Lookalike lookalike = null;
+            if (target.entry == null) {
+                if (!origin.secure()) {
+                    return error(BridgeError.NOT_SECURE); // a new login only for an https page
+                }
+                lookalike = vault.hostIndex().lookalike(origin).orElse(null);
+                if (lookalike != null && lookalike.strong()) {
+                    ObjectNode answer = errorNode(BridgeError.LOOKALIKE);
+                    answer.put("host", lookalike.site());
+                    return bytes(answer);
+                }
+            } else {
+                BridgeLogin login = vault.bridgeLogin(target.entry);
+                if (login.reprompt()) {
+                    return error(BridgeError.REPROMPT); // a protected login is changed in the app only
+                }
+                boolean generated = vault.bridgeGenerated(target.entry);
+                if (generated && (SAVE.equals(kind) || words > 0)) {
+                    return error(BridgeError.GENERATED_ENTRY); // a typed password never replaces a token here
+                }
+            }
+            String title = target.entry == null ? origin.host() : target.title;
+            session.dropProposal();
+            PendingWrite pending = new PendingWrite(newRef(), kind, origin, username, target.entry, title, policy,
+                    words, password, nanos.getAsLong());
+            password = null;
+            session.proposal = pending;
+            ObjectNode answer = JSON.createObjectNode();
+            answer.put("type", "proposal");
+            answer.put("token", pending.token);
+            answer.put("kind", kind);
+            answer.put("action", target.entry == null ? "create" : "update");
+            answer.put("title", title);
+            answer.put("username", username);
+            answer.put("host", origin.host());
+            if (lookalike != null) {
+                answer.putObject("lookalike").put("host", lookalike.site()).put("kind", "weak");
+            }
+            return bytes(answer);
+        } finally {
+            if (password != null) {
+                Arrays.fill(password, '\0');
+            }
+        }
+    }
+
+    /** The login a write for this origin and username goes to: none (create), one, or an error. */
+    private record Target(UUID entry, String title, BridgeError error) {
+    }
+
+    /**
+     * Only an exact match of this origin (DESIGN 9.17: same host, the scheme and port rules of the index) with the
+     * same username (trimmed, case-insensitive) is ever updated: never a login of another host, a site match or a
+     * lookalike. Two such logins: {@code AMBIGUOUS}.
+     */
+    private Target target(Origin origin, String username) {
+        UUID found = null;
+        String title = null;
+        for (HostIndex.Candidate candidate : vault.hostIndex().match(origin)) {
+            if (candidate.kind() != HostIndex.Kind.EXACT) {
+                continue;
+            }
+            BridgeLogin login;
+            try {
+                login = vault.bridgeLogin(candidate.entry());
+            } catch (NoSuchElementException e) {
+                continue;
+            }
+            if (login.username().strip().equalsIgnoreCase(username)) {
+                if (found != null) {
+                    return new Target(null, null, BridgeError.AMBIGUOUS);
+                }
+                found = candidate.entry();
+                title = login.title();
+            }
+        }
+        return new Target(found, title, null);
+    }
+
+    /**
+     * Null if this pairing may write into this vault now; else why not. Without the scope the app asks the user once
+     * per unlock (unless refused in it).
+     */
+    private BridgeError writeRefused(Session session) {
+        if (vault.readOnly().isPresent()) {
+            return BridgeError.READ_ONLY;
+        }
+        boolean scope;
+        try (PairingStore.Loaded loaded = store.load(session.pairingId)) {
+            scope = loaded != null && loaded.pairing().write();
+        }
+        if (!scope) {
+            if (!scopeRefused.contains(session.pairingId)) {
+                confirm(Kind.WRITE_SCOPE, session, null, null, null, null, false);
+            }
+            return BridgeError.NO_WRITE;
+        }
+        return null;
+    }
+
+    /** {@code write.cancel}: drops the session's proposal (and wipes its password). */
+    private byte[] cancelWrite(Session session, JsonNode request) {
+        String token = text(request, "token", 32);
+        if (token == null) {
+            return error(BridgeError.BAD_REQUEST);
+        }
+        if (session.proposal != null && session.proposal.token.equals(token)) {
+            session.dropProposal();
+        }
+        return ok();
+    }
+
+    /**
+     * {@code write.confirm}: writes the session's proposal, after all checks again (scope, read-only, the target
+     * still the same, budgets). Save answers {@code saved}; generate answers the new password as a secret frame, for
+     * one fill, after the login holding it has been written.
+     */
+    private byte[] confirmWrite(Session session, JsonNode request) {
+        Origin origin = origin(request);
+        String token = text(request, "token", 32);
+        if (origin == null || token == null) {
+            return error(BridgeError.BAD_REQUEST);
+        }
+        PendingWrite pending = session.proposal;
+        long now = nanos.getAsLong();
+        if (pending != null && now - pending.createdNanos > PROPOSAL_NANOS) {
+            session.dropProposal();
+            pending = null;
+        }
+        if (pending == null || !MessageDigest.isEqual(pending.token.getBytes(US_ASCII), token.getBytes(US_ASCII))
+                || !pending.origin.equals(origin)) {
+            return error(BridgeError.NOT_FOUND);
+        }
+        BridgeError refused = writeRefused(session);
+        if (refused != null) {
+            return error(refused);
+        }
+        boolean generate = GENERATE.equals(pending.kind);
+        if (anyWrite && now - lastWriteNanos < WRITE_INTERVAL_NANOS
+                || generate && anySecret && now - lastSecretNanos < SECRET_INTERVAL_NANOS) {
+            return error(BridgeError.RATE_LIMITED);
+        }
+        boolean writeDaily = store.writeCount(session.pairingId, today()) >= WRITES_PER_DAY
+                || today().equals(overWriteCap.get(session.pairingId));
+        boolean secretDaily = generate && (store.dayCount(session.pairingId, today()) >= SECRETS_PER_DAY
+                || today().equals(overCap.get(session.pairingId)));
+        boolean viaAllowance = false;
+        if (writeDaily || writesThisUnlock >= WRITES_PER_UNLOCK || secretDaily
+                || generate && secretsThisUnlock >= SECRETS_PER_UNLOCK) {
+            viaAllowance = useAllowance(session.pairingId, pending.target, origin, WHAT_WRITE, now);
+            if (!viaAllowance) {
+                confirm(Kind.WRITE, session, pending.target, pending.title, origin, pending.kind,
+                        writeDaily || secretDaily);
+                return error(BridgeError.CONFIRM_IN_APP);
+            }
+        }
+        Target target = target(origin, pending.username);
+        if (target.error != null || !Objects.equals(target.entry, pending.target)) {
+            session.dropProposal();
+            return error(BridgeError.NOT_FOUND); // the vault changed since the proposal: propose again
+        }
+        try {
+            HeapCheck.require(writeBudget());
+        } catch (HeapCheck.Refused e) {
+            return error(BridgeError.MEMORY_LOW);
+        }
+        session.proposal = null; // this write owns it now
+        try {
+            return generate ? writeGenerated(session, pending, viaAllowance, now)
+                    : writeSaved(session, pending, now);
+        } catch (VaultReadOnlyException e) {
+            return error(BridgeError.READ_ONLY);
+        } catch (RefusedException e) {
+            if (e.code() == Code.GENERATED_PASSWORD) {
+                return error(BridgeError.GENERATED_ENTRY);
+            }
+            if (e.code() == Code.ENTRY_READ_ONLY) {
+                return error(BridgeError.READ_ONLY);
+            }
+            if (vault.unlockSerial() == 0) {
+                throw e;
+            }
+            return error(BridgeError.NOT_FOUND);
+        } catch (NoSuchElementException e) {
+            return error(BridgeError.NOT_FOUND);
+        } catch (ReEntryRequiredException e) {
+            return error(BridgeError.REPROMPT);
+        } catch (IllegalArgumentException e) {
+            return error(BridgeError.INVALID_VALUE); // a rule of the vault format refused a value
+        } finally {
+            pending.wipe();
+            if (vault.unlockSerial() != 0) {
+                vault.hostIndex(); // built again here, within the write's budget, not in the next lookup's
+            }
+        }
+    }
+
+    /** What one write may allocate in this vault: the transaction and the host index built again after it. */
+    long writeBudget() {
+        return WRITE_ALLOCATION_BUDGET + INDEX_BYTES_PER_WEBSITE * (vault.hostIndex().websites() + 1);
+    }
+
+    private static EntryContent content(PendingWrite pending) {
+        // the title and the website come from the origin the browser reported (tabs API and probe), never from page
+        // content; the username is plain text checked above; nothing else of the page is stored
+        return new EntryContent(EntryContent.LOGIN, pending.title, pending.username,
+                List.of(pending.origin.toString()), "", List.of(), false, null, false);
+    }
+
+    private byte[] writeSaved(Session session, PendingWrite pending, long now) {
+        String what;
+        String title = pending.title;
+        if (pending.target == null) {
+            vault.createStoredLogin(content(pending), List.of(), pending.password);
+            what = "saved";
+        } else {
+            boolean same;
+            try (Password current = vault.bridgePassword(pending.target, false)) {
+                same = current.matches(pending.password); // constant time
+            }
+            if (same) {
+                what = "unchanged";
+            } else {
+                vault.setStoredPassword(pending.target, pending.password); // the old one becomes previous password 1
+                what = "updated";
+            }
+        }
+        wrote(session, title, pending.origin, what, now);
+        ObjectNode answer = JSON.createObjectNode();
+        answer.put("type", "saved");
+        answer.put("action", what.equals("saved") ? "created" : what);
+        answer.put("title", title);
+        return bytes(answer);
+    }
+
+    private byte[] writeGenerated(Session session, PendingWrite pending, boolean viaAllowance, long now) {
+        UUID id = pending.target;
+        char[] passphrase = pending.words > 0 ? new PassphraseGenerator(random).generate(pending.words) : null;
+        try {
+            // the login exists before its password leaves the app: a failed fill or sign-up never loses it
+            if (id == null) {
+                id = passphrase != null ? vault.createStoredLogin(content(pending), List.of(), passphrase).id()
+                        : vault.createLogin(content(pending), List.of(), pending.policy).id();
+            } else if (passphrase != null) {
+                vault.setStoredPassword(id, passphrase);
+            } else {
+                vault.rotate(id, pending.policy); // the old password becomes previous password 1
+            }
+            wrote(session, pending.title, pending.origin, pending.target == null ? "generated" : "regenerated", now);
+            anySecret = true; // the new password is a released secret: it counts against the secret budgets
+            lastSecretNanos = now;
+            secretsThisUnlock++;
+            try {
+                store.countSecret(session.pairingId, today());
+            } catch (IOException e) {
+                overCap.put(session.pairingId, today());
+            }
+            if (!viaAllowance && secretsThisUnlock <= SECRETS_PER_UNLOCK) {
+                hooks.activity();
+            }
+            try (Password value = passphrase != null ? new Password(passphrase.clone())
+                    : vault.bridgePassword(id, false)) {
+                return secretFrame(WHAT_PASSWORD, value.characters());
+            }
+        } finally {
+            if (passphrase != null) {
+                Arrays.fill(passphrase, '\0');
+            }
+        }
+    }
+
+    /** Counts a write, and shows it in the app (a notice until seen, and in Browser activity). */
+    private void wrote(Session session, String title, Origin origin, String what, long now) {
+        anyWrite = true;
+        lastWriteNanos = now;
+        writesThisUnlock++;
+        try {
+            store.countWrite(session.pairingId, today());
+        } catch (IOException e) {
+            overWriteCap.put(session.pairingId, today());
+        }
+        show(session, title, origin, what);
+    }
+
+    /**
+     * Whether a value from the page is plain text that can be stored as it is: at most {@code max} UTF-16 code units,
+     * no control or format character (C0, C1, DEL, bidi controls, line and paragraph separators), no unpaired
+     * surrogate, no private-use character, and no placeholder or reference ({@link #PLACEHOLDER}). Hatchlock never
+     * interprets a value; this keeps a page from planting one that another tool would.
+     */
+    static boolean plainText(char[] value, int max) {
+        if (value.length > max) {
+            return false;
+        }
+        for (int i = 0; i < value.length; i++) {
+            char c = value[i];
+            if (Character.isHighSurrogate(c)) {
+                if (i + 1 >= value.length || !Character.isLowSurrogate(value[i + 1])) {
+                    return false;
+                }
+                int type = Character.getType(Character.toCodePoint(c, value[++i]));
+                if (type == Character.PRIVATE_USE || type == Character.UNASSIGNED) {
+                    return false;
+                }
+                continue;
+            }
+            int type = Character.getType(c);
+            if (Character.isLowSurrogate(c) || type == Character.CONTROL || type == Character.FORMAT
+                    || type == Character.LINE_SEPARATOR || type == Character.PARAGRAPH_SEPARATOR
+                    || type == Character.PRIVATE_USE || type == Character.UNASSIGNED) {
+                return false;
+            }
+        }
+        return !PLACEHOLDER.matcher(java.nio.CharBuffer.wrap(value)).find();
+    }
+
+    private static int lengthAt(byte[] bytes, int at) {
+        if (at < 0 || at + 4 > bytes.length) {
+            return -1;
+        }
+        long length = (bytes[at] & 0xffL) << 24 | (bytes[at + 1] & 0xff) << 16 | (bytes[at + 2] & 0xff) << 8
+                | bytes[at + 3] & 0xff;
+        return length > MAX_MESSAGE ? -1 : (int) length;
     }
 
     // ------------------------------------------------------------------ the app's UI
@@ -1141,7 +1705,7 @@ public final class BridgeService {
                 if (confirmation.shownNanos < 0) {
                     confirmation.shownNanos = now;
                 }
-                views.add(new ConfirmationView(confirmation.id, confirmation.kind.name().toLowerCase(java.util.Locale.ROOT),
+                views.add(new ConfirmationView(confirmation.id, confirmation.kind.wire,
                         confirmation.browser, confirmation.label, confirmation.entryTitle,
                         confirmation.origin == null ? null : confirmation.origin.host(), confirmation.what,
                         confirmation.daily));
@@ -1186,7 +1750,7 @@ public final class BridgeService {
             return List.of();
         }
         return store.list().stream().map(p -> new PairingView(p.id(), p.label(), p.browser(), p.caller().value(),
-                p.created().toString(), p.lastUsed().toString())).toList();
+                p.created().toString(), p.lastUsed().toString(), p.write())).toList();
     }
 
     /** The last released secrets, newest first (in memory only). */
@@ -1248,9 +1812,24 @@ public final class BridgeService {
         if (confirmation.shownNanos < 0 || now - confirmation.shownNanos < ALLOW_DELAY_NANOS) {
             return Decision.TOO_EARLY;
         }
+        if (confirmation.kind == Kind.WRITE_SCOPE) {
+            try {
+                if (!store.setWrite(confirmation.pairingId, true)) {
+                    confirmations.remove(confirmation);
+                    return Decision.NOT_FOUND;
+                }
+            } catch (IOException e) {
+                throw new java.io.UncheckedIOException(e);
+            }
+            confirmations.remove(confirmation);
+            return Decision.DONE;
+        }
         confirmations.remove(confirmation);
         if (confirmation.kind == Kind.LOOKUPS) {
             lookupLimit = lookupsThisUnlock + LOOKUPS_PER_UNLOCK;
+        } else if (confirmation.kind == Kind.WRITE) {
+            allowances.add(new Allowance(confirmation.pairingId, confirmation.entry, confirmation.origin, WHAT_WRITE,
+                    now + ALLOWANCE_NANOS));
         } else {
             allowances.add(new Allowance(confirmation.pairingId, confirmation.entry, confirmation.origin,
                     confirmation.what, now + ALLOWANCE_NANOS));
@@ -1265,7 +1844,35 @@ public final class BridgeService {
             return Decision.NOT_FOUND;
         }
         confirmations.remove(confirmation);
+        if (confirmation.kind == Kind.WRITE_SCOPE) {
+            scopeRefused.add(confirmation.pairingId); // not asked again until the next unlock
+        }
         return Decision.DONE;
+    }
+
+    /**
+     * "May save logins" in the Browsers dialog: grants or withdraws the write scope of a pairing. Withdrawing it drops
+     * the proposals of its sessions at once.
+     *
+     * @return false if there is no such pairing
+     */
+    public synchronized boolean setWriteScope(String id, boolean write) throws IOException {
+        if (store == null || !PairingStore.validId(id) || !store.setWrite(id, write)) {
+            return false;
+        }
+        confirmations.removeIf(c -> c.pairingId.equals(id) && c.kind == Kind.WRITE_SCOPE);
+        if (!write) {
+            confirmations.removeIf(c -> c.pairingId.equals(id) && c.kind == Kind.WRITE);
+            allowances.removeIf(a -> a.pairingId().equals(id) && a.what().equals(WHAT_WRITE));
+            for (Connection connection : connections) {
+                if (connection.session != null && connection.session.pairingId.equals(id)) {
+                    connection.session.dropProposal();
+                }
+            }
+        } else {
+            scopeRefused.remove(id);
+        }
+        return true;
     }
 
     /**

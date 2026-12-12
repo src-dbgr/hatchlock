@@ -630,6 +630,11 @@ export const api = {
     (await json<{ browserAccess: boolean }>(await request("PUT", "/api/settings/browser-access", { kind: "json", value: { enabled } })))
       .browserAccess,
 
+  /** "May save logins" of one pairing. */
+  setPairingWrite: async (id: string, enabled: boolean): Promise<boolean> =>
+    (await json<{ write: boolean }>(await request("PUT", `/api/browsers/pairings/${encodeURIComponent(id)}/write`, { kind: "json", value: { enabled } })))
+      .write,
+
   removePairing: async (id: string): Promise<void> => {
     await request("DELETE", `/api/browsers/pairings/${encodeURIComponent(id)}`);
   },
