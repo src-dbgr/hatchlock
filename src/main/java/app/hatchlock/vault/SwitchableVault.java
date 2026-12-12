@@ -406,6 +406,21 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     }
 
     @Override
+    public synchronized List<BridgeItem> bridgeItems(String kind) {
+        return current.bridgeItems(kind);
+    }
+
+    @Override
+    public synchronized BridgeItem bridgeItem(UUID id, String kind) {
+        return current.bridgeItem(id, kind);
+    }
+
+    @Override
+    public synchronized BridgeFields bridgeFields(UUID id, String kind, java.util.Set<String> roles, boolean granted) {
+        return current.bridgeFields(id, kind, roles, granted);
+    }
+
+    @Override
     public synchronized boolean bridgeHistoryFull(UUID id) {
         return current.bridgeHistoryFull(id);
     }

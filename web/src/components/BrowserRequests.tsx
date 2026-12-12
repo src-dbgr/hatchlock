@@ -23,6 +23,8 @@ const WHAT = {
   copiedPassword: "security.request.what.copiedPassword",
   copiedUsername: "security.request.what.copiedUsername",
   username: "security.request.what.username",
+  card: "security.request.what.card",
+  identity: "security.request.what.identity",
   saved: "security.request.what.saved",
   websiteAdded: "security.request.what.websiteAdded",
   updated: "security.request.what.updated",
