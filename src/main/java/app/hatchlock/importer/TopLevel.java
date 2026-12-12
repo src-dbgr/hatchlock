@@ -22,10 +22,12 @@ import java.util.Set;
  * @param validation     the bytes of {@code encKeyValidation_DO_NOT_EDIT} between its quotes, null if absent
  * @param data           the bytes of {@code data} between its quotes, null if absent
  * @param vaults         whether there is an object {@code vaults} (a Proton Pass export, {@link ProtonPassJson})
+ * @param attachments    where the array {@value BitwardenJsonExport#ATTACHMENTS_KEY} of this app's export is in the
+ *                       file's bytes (from its {@code [} to after its {@code ]}), null if absent
  */
 record TopLevel(boolean encrypted, boolean passwordProtected, boolean items, String salt, Long kdfType,
                 Long kdfIterations, Long kdfMemory, Long kdfParallelism, Range validation, Range data,
-                boolean vaults) {
+                boolean vaults, Range attachments) {
 
     /** A string value in the file: bytes {@code from} (after the opening quote) to {@code to} (the closing quote). */
     record Range(int from, int to) {
@@ -61,6 +63,7 @@ record TopLevel(boolean encrypted, boolean passwordProtected, boolean items, Str
         Long parallelism = null;
         Range validation = null;
         Range data = null;
+        Range attachments = null;
         Set<String> seen = new HashSet<>();
         try (JsonParser parser = factory.createParser(file)) {
             if (parser.nextToken() != JsonToken.START_OBJECT) {
@@ -94,6 +97,20 @@ record TopLevel(boolean encrypted, boolean passwordProtected, boolean items, Str
                     case "encKeyValidation_DO_NOT_EDIT" -> validation = token == JsonToken.VALUE_STRING
                             ? range(parser, file, true) : null;
                     case "data" -> data = token == JsonToken.VALUE_STRING ? range(parser, file, true) : null;
+                    case BitwardenJsonExport.ATTACHMENTS_KEY -> {
+                        if (token != JsonToken.START_ARRAY) {
+                            throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.JSON_INVALID,
+                                    "The attachments of the export are not a list", java.util.Map.of("problem", "unreadable"));
+                        }
+                        long from = parser.currentTokenLocation().getByteOffset();
+                        parser.skipChildren(); // the base64 is skipped, not decoded
+                        long to = parser.currentLocation().getByteOffset();
+                        if (from < 0 || to <= from || to > file.length) {
+                            throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.JSON_INVALID,
+                                    "The JSON could not be read (attachments position)", java.util.Map.of("problem", "unreadable"));
+                        }
+                        attachments = new Range((int) from, (int) to);
+                    }
                     default -> {
                     }
                 }
@@ -107,7 +124,7 @@ record TopLevel(boolean encrypted, boolean passwordProtected, boolean items, Str
             throw SecretJson.invalidJson(e);
         }
         return new TopLevel(encrypted, passwordProtected, items, salt, kdfType, iterations, memory, parallelism,
-                validation, data, vaults);
+                validation, data, vaults, attachments);
     }
 
     private static Long number(JsonParser parser, JsonToken token) throws IOException {

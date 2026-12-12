@@ -466,6 +466,11 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     }
 
     @Override
+    public synchronized int attachmentInto(UUID id, UUID attachmentId, byte[] buffer) {
+        return current.attachmentInto(id, attachmentId, buffer);
+    }
+
+    @Override
     public synchronized long attachmentRoom() {
         return current.attachmentRoom();
     }

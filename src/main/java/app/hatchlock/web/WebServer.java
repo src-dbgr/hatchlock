@@ -158,6 +158,7 @@ public final class WebServer implements AutoCloseable {
         });
         server.createContext("/", this::handle);
         server.setExecutor(executor);
+        ApiHandler.sweepImportFiles(); // ciphertext left by an encrypted import that could not delete it
     }
 
     /** The pairings folder of the current user; null if it cannot be used (the bridge then says so). */

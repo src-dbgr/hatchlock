@@ -76,6 +76,8 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.time.LocalDate;
@@ -1290,7 +1292,9 @@ final class ApiHandler implements HttpHandler {
         requireUnlocked();
         Http.requireContentType(exchange, "application/octet-stream");
         CsvQuery query = CsvQuery.parse(exchange.getRequestURI().getRawQuery());
-        byte[] csv = Http.readBody(exchange, app.hatchlock.importer.BitwardenJson.MAX_OWN_EXPORT_BYTES); // CSV and other JSON: 5 MiB, checked by their readers
+        int max = app.hatchlock.importer.BitwardenJson.MAX_OWN_EXPORT_FILE_BYTES; // CSV and other JSON: 5 MiB, checked by their readers
+        requireHeapForImport(exchange, max);
+        byte[] csv = Http.readBody(exchange, max);
         try {
             previewOrImport(exchange, query, csv);
         } finally {
@@ -1300,31 +1304,205 @@ final class ApiHandler implements HttpHandler {
 
     /**
      * Import of an encrypted file: an age file with a passphrase (this app's encrypted export, CSV or JSON
-     * inside) or a password-protected Bitwarden export. Frame: (1) the passphrase, (2) the file. It is
-     * decrypted here, then previewed or imported exactly like an unencrypted file; the decrypted content and
-     * the passphrase are wiped.
+     * inside) or a password-protected Bitwarden or Proton Pass export. Frame: (1) the passphrase, (2) the file.
+     * <p>
+     * The body is never held whole: the frame is read from the request stream, the passphrase into memory and the
+     * file straight into a private temporary file (owner only, ciphertext only, deleted when the request ends). An age
+     * file is then decrypted as a stream, twice ({@link ImportFile.Opened}): once for the entries, once for the
+     * attachments, which go straight into the arrays the import keeps (none in a preview). The other encrypted
+     * formats (at most 16 MiB) are read from the file and decrypted as before. The passphrase and every decrypted byte
+     * are wiped.
      */
     private void importAge(HttpExchange exchange) throws IOException, AgeException {
         requireUnlocked();
         Http.requireContentType(exchange, "application/octet-stream");
         CsvQuery query = CsvQuery.parse(exchange.getRequestURI().getRawQuery());
-        byte[] body = Http.readBody(exchange, ImportFile.MAX_FILE_BYTES + 4096);
-        byte[] csv = null;
-        try (SecretFrame frame = SecretFrame.parse(body, 2)) {
-            Arrays.fill(body, (byte) 0);
-            if (frame.isEmpty(0)) {
+        long declared = Http.declaredLength(exchange);
+        if (declared > ImportFile.MAX_FILE_BYTES + 4096L) {
+            throw new Http.BodyTooLargeException();
+        }
+        HeapCheck.require(IMPORT_STREAM_BYTES); // the buffers of the streams; the content has checks of its own
+        byte[] passphraseBytes = null;
+        java.nio.file.Path temp = null;
+        try {
+            InputStream in = exchange.getRequestBody(); // closed by the exchange
+            passphraseBytes = frameField(in, MAX_PASSPHRASE_FIELD);
+            if (passphraseBytes.length == 0) { // before the file is copied
                 throw new InvalidInputException(Code.VALUE_REQUIRED, "The export passphrase is required", Map.of("what", "exportPassphrase"));
             }
-            try (Secret passphrase = AgeFile.passphraseFromUtf8(frame.field(0).clone())) {
-                csv = ImportFile.decrypt(frame.field(1), passphrase);
+            long fileLength = frameLength(in);
+            if (fileLength > ImportFile.MAX_FILE_BYTES) {
+                throw importFileTooLarge();
             }
-            previewOrImport(exchange, query, csv);
+            temp = privateTempFile();
+            copyExactly(in, temp, fileLength);
+            if (in.read() != -1) {
+                throw new InvalidInputException(Code.MALFORMED_REQUEST, "Malformed request");
+            }
+            try (Secret passphrase = AgeFile.passphraseFromUtf8(passphraseBytes.clone())) {
+                if (ImportFile.isAgeFile(temp)) {
+                    try (ImportFile.Opened opened = ImportFile.open(temp, passphrase)) {
+                        previewOrImport(exchange, query, keep -> ImportFile.plan(opened, vault.entries(),
+                                query.duplicates(), vault.attachmentRoom(), keep));
+                    }
+                    return;
+                }
+                if (fileLength > app.hatchlock.importer.BitwardenJson.MAX_OWN_EXPORT_BYTES) {
+                    throw importFileTooLarge(); // the other encrypted formats: at most 16 MiB
+                }
+                byte[] file = java.nio.file.Files.readAllBytes(temp);
+                byte[] csv = null;
+                try {
+                    csv = ImportFile.decrypt(file, passphrase);
+                    byte[] content = csv;
+                    previewOrImport(exchange, query, keep -> ImportFile.plan(content, vault.entries(), query.duplicates(),
+                            vault.attachmentRoom(), keep));
+                } finally {
+                    Arrays.fill(file, (byte) 0);
+                    if (csv != null) {
+                        Arrays.fill(csv, (byte) 0);
+                    }
+                }
+            }
         } finally {
-            Arrays.fill(body, (byte) 0);
-            if (csv != null) {
-                Arrays.fill(csv, (byte) 0);
+            if (passphraseBytes != null) {
+                Arrays.fill(passphraseBytes, (byte) 0);
+            }
+            if (temp != null) {
+                try {
+                    java.nio.file.Files.deleteIfExists(temp);
+                } catch (IOException e) {
+                    // never masks the outcome of the request; the startup sweep removes it (sweepImportFiles)
+                }
             }
         }
+    }
+
+    /**
+     * The owner a file this process creates gets, as the file system reports it: compared with the owner of a stale
+     * file, it means the same on every system (a name looked up from {@code user.name} does not on Windows, where an
+     * owner is {@code DOMAIN\\user} or a group such as Administrators).
+     */
+    private static java.nio.file.attribute.UserPrincipal ownerOfNewFile(java.nio.file.Path folder) throws IOException {
+        java.nio.file.Path probe = java.nio.file.Files.createTempFile(folder, "hatchlock-owner-", ".probe");
+        try {
+            return java.nio.file.Files.getOwner(probe, java.nio.file.LinkOption.NOFOLLOW_LINKS);
+        } finally {
+            java.nio.file.Files.deleteIfExists(probe);
+        }
+    }
+
+    /** Prefix of the temporary files of an encrypted import ({@link #privateTempFile}). */
+    static final String IMPORT_FILE_PREFIX = "hatchlock-import-";
+
+    /**
+     * Deletes the temporary files an encrypted import of this user left behind (a crash or a failed delete): files
+     * named {@code hatchlock-import-*.tmp} in the temporary folder that this user owns and that were last written
+     * more than an hour ago (another instance of the app, for another vault, may be importing right now). They hold
+     * ciphertext only. Called once when the server starts; failures are ignored.
+     */
+    static void sweepImportFiles() {
+        java.nio.file.Path folder = java.nio.file.Path.of(System.getProperty("java.io.tmpdir"));
+        try (java.nio.file.DirectoryStream<java.nio.file.Path> files = java.nio.file.Files.newDirectoryStream(folder,
+                IMPORT_FILE_PREFIX + "*.tmp")) {
+            java.nio.file.attribute.UserPrincipal me = null;
+            for (java.nio.file.Path file : files) {
+                try {
+                    if (me == null) {
+                        me = ownerOfNewFile(folder);
+                    }
+                    java.time.Instant written = java.nio.file.Files.getLastModifiedTime(file,
+                            java.nio.file.LinkOption.NOFOLLOW_LINKS).toInstant();
+                    if (java.nio.file.Files.isRegularFile(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                            && written.isBefore(java.time.Instant.now().minus(java.time.Duration.ofHours(1)))
+                            && me.equals(java.nio.file.Files.getOwner(file, java.nio.file.LinkOption.NOFOLLOW_LINKS))) {
+                        java.nio.file.Files.deleteIfExists(file);
+                    }
+                } catch (IOException | UnsupportedOperationException e) {
+                    // left for the next start
+                }
+            }
+        } catch (IOException e) {
+            // no temporary folder to sweep
+        }
+    }
+
+    /** The buffers an encrypted import streams through: the request, the file, two age chunks and the reader. */
+    static final long IMPORT_STREAM_BYTES = 2L * 1024 * 1024;
+    /** Longest passphrase field of an encrypted import. */
+    private static final int MAX_PASSPHRASE_FIELD = 64 * 1024;
+
+    private static InvalidInputException importFileTooLarge() {
+        int mib = app.hatchlock.importer.BitwardenJson.MAX_OWN_EXPORT_FILE_BYTES >> 20;
+        return new InvalidInputException(Code.IMPORT_FILE_TOO_LARGE, "The file is larger than " + mib + " MiB",
+                Map.of("max", mib));
+    }
+
+    /** The length of the next field of a secret frame read from a stream (four bytes, big-endian). */
+    private static long frameLength(InputStream in) throws IOException {
+        byte[] length = in.readNBytes(4);
+        if (length.length != 4) {
+            throw new InvalidInputException(Code.MALFORMED_REQUEST, "Malformed request");
+        }
+        return ((long) (length[0] & 0xFF) << 24) | ((length[1] & 0xFF) << 16) | ((length[2] & 0xFF) << 8)
+                | (length[3] & 0xFF);
+    }
+
+    /** The next field of a secret frame read from a stream, at most {@code max} bytes; the caller wipes it. */
+    private static byte[] frameField(InputStream in, int max) throws IOException {
+        long length = frameLength(in);
+        if (length > max) {
+            throw new InvalidInputException(Code.MALFORMED_REQUEST, "Malformed request");
+        }
+        byte[] field = in.readNBytes((int) length);
+        if (field.length != length) {
+            Arrays.fill(field, (byte) 0);
+            throw new InvalidInputException(Code.MALFORMED_REQUEST, "Malformed request");
+        }
+        return field;
+    }
+
+    /**
+     * A new, empty temporary file only the owner can read and write (POSIX {@code rw-------}; elsewhere the user's own
+     * temporary folder), for the ciphertext of an import. The caller deletes it.
+     */
+    private static java.nio.file.Path privateTempFile() throws IOException {
+        java.nio.file.Path temp;
+        if (java.nio.file.FileSystems.getDefault().supportedFileAttributeViews().contains("posix")) {
+            temp = java.nio.file.Files.createTempFile(IMPORT_FILE_PREFIX, ".tmp",
+                    java.nio.file.attribute.PosixFilePermissions.asFileAttribute(
+                            java.nio.file.attribute.PosixFilePermissions.fromString("rw-------")));
+        } else {
+            temp = java.nio.file.Files.createTempFile(IMPORT_FILE_PREFIX, ".tmp");
+        }
+        return temp;
+    }
+
+    /** Copies exactly {@code length} bytes of {@code in} into {@code file} through one buffer of 64 KiB. */
+    private static void copyExactly(InputStream in, java.nio.file.Path file, long length) throws IOException {
+        byte[] buffer = new byte[64 * 1024];
+        try (OutputStream out = java.nio.file.Files.newOutputStream(file, java.nio.file.StandardOpenOption.WRITE,
+                java.nio.file.StandardOpenOption.TRUNCATE_EXISTING)) {
+            long left = length;
+            while (left > 0) {
+                int read = in.read(buffer, 0, (int) Math.min(buffer.length, left));
+                if (read < 0) {
+                    throw new InvalidInputException(Code.MALFORMED_REQUEST, "Malformed request");
+                }
+                out.write(buffer, 0, read);
+                left -= read;
+            }
+        }
+    }
+
+    /**
+     * The heap check before the body of an import is read (up to 64 MiB with attachments): the body, the frame's copy
+     * of it, the decrypted content and the attachments decoded from it are about four times its size, what
+     * {@link HeapCheck} asks room for. Refused before a byte is read; a body without a length counts as {@code max}.
+     */
+    private static void requireHeapForImport(HttpExchange exchange, int max) {
+        long declared = Http.declaredLength(exchange);
+        HeapCheck.require(declared >= 0 && declared <= max ? declared : max);
     }
 
     /**
@@ -1332,7 +1510,18 @@ final class ApiHandler implements HttpHandler {
      * caller wipes it).
      */
     private void previewOrImport(HttpExchange exchange, CsvQuery query, byte[] csv) throws IOException {
-        try (ImportPreview plan = ImportFile.plan(csv, vault.entries(), query.duplicates(), vault.attachmentRoom())) {
+        previewOrImport(exchange, query, keep -> ImportFile.plan(csv, vault.entries(), query.duplicates(),
+                vault.attachmentRoom(), keep));
+    }
+
+    /** The plan of an import file: {@code keepAttachments} false for a preview (they are checked, not kept). */
+    @FunctionalInterface
+    private interface Planner {
+        ImportPreview plan(boolean keepAttachments);
+    }
+
+    private void previewOrImport(HttpExchange exchange, CsvQuery query, Planner planner) throws IOException {
+        try (ImportPreview plan = planner.plan(!query.preview())) {
             if (query.preview()) {
                 List<CsvItemDto> items = new ArrayList<>(plan.count());
                 for (int i = 0; i < plan.count(); i++) {
@@ -1404,13 +1593,11 @@ final class ApiHandler implements HttpHandler {
     }
 
     /**
-     * Encrypted complete export: every entry of every kind as Bitwarden JSON ({@link BitwardenJsonExport}),
-     * encrypted to an age file with the export passphrase. Frame and checks as for {@code /api/export/age}.
+     * Encrypted complete export: every entry of every kind as Bitwarden JSON ({@link BitwardenJsonExport}), with the
+     * attachments, encrypted to an age file with the export passphrase. Frame and checks as for {@code /api/export/age}.
      */
     private void exportJsonAge(HttpExchange exchange) throws IOException, WrongMasterException, WrongKeyFileException {
         requireUnlocked();
-        byte[] file;
-        int count;
         List<String> skipped = new ArrayList<>();
         List<Notice> warnings = new ArrayList<>(); // what Bitwarden would refuse, a file too large for the import
         int last = ReEntryFields.MASTER_FIELDS;
@@ -1423,17 +1610,9 @@ final class ApiHandler implements HttpHandler {
                 AgeFile.requireStrongEnough(passphrase);
                 vault.verifyReEntry(reEntry.reEntry());
                 List<Entry> entries = vault.entries();
-                count = entries.size();
-                byte[] json = BitwardenJsonExport.build(vault, entries, skipped, warnings);
-                try {
-                    file = AgeFile.encrypt(json, passphrase, exportLogN, random);
-                } finally {
-                    Arrays.fill(json, (byte) 0);
-                }
+                sendStreamedExport(exchange, ".json.age", entries, skipped, warnings, passphrase);
             }
         }
-        setExportWarnings(exchange, warnings);
-        sendExport(exchange, "application/octet-stream", ".json.age", count, skipped, file);
     }
 
     /**
@@ -1459,7 +1638,7 @@ final class ApiHandler implements HttpHandler {
 
     /**
      * Encrypted complete export of chosen entries only, e.g. to give some logins to another person: the same
-     * Bitwarden JSON as {@code /api/export/json-age}, holding just these entries, always encrypted (there is no
+     * Bitwarden JSON as {@code /api/export/json-age}, holding just these entries and their attachments, always encrypted (there is no
      * plain variant: a file to hand over should not carry secrets in plain text). Frame: a re-entry (three
      * fields), (4) the export passphrase, (5) the ids of the entries, UTF-8, separated by commas. The ids and the
      * passphrase are checked before the master; an id that is not (or no longer) an entry of the list is
@@ -1467,8 +1646,6 @@ final class ApiHandler implements HttpHandler {
      */
     private void exportSelected(HttpExchange exchange) throws IOException, WrongMasterException, WrongKeyFileException {
         requireUnlocked();
-        byte[] file;
-        int count;
         List<String> skipped = new ArrayList<>();
         List<Notice> warnings = new ArrayList<>();
         int last = ReEntryFields.MASTER_FIELDS;
@@ -1485,17 +1662,9 @@ final class ApiHandler implements HttpHandler {
                 if (entries.size() != ids.size()) {
                     throw new NoSuchElementException("An entry of the selection is gone");
                 }
-                count = entries.size();
-                byte[] json = BitwardenJsonExport.build(vault, entries, skipped, warnings);
-                try {
-                    file = AgeFile.encrypt(json, passphrase, exportLogN, random);
-                } finally {
-                    Arrays.fill(json, (byte) 0);
-                }
+                sendStreamedExport(exchange, "-selection.json.age", entries, skipped, warnings, passphrase);
             }
         }
-        setExportWarnings(exchange, warnings);
-        sendExport(exchange, "application/octet-stream", "-selection.json.age", count, skipped, file);
     }
 
     /** Most entries one selection may name: as many as a vault holds at most is far below. */
@@ -1554,6 +1723,52 @@ final class ApiHandler implements HttpHandler {
             exchange.getResponseHeaders().set("X-Export-Skipped", percentEncoded(Http.JSON.writeValueAsString(skipped)));
         }
         Http.send(exchange, 200, contentType, body);
+    }
+
+    /**
+     * Sends the encrypted complete export of {@code entries} as a stream: the entries are built first (their warnings
+     * and skipped values go into the headers), then the response declares the exact length of the age file and the
+     * JSON is encrypted chunk by chunk into it, each attachment read, encoded and wiped on the way
+     * ({@link BitwardenJsonExport.Streamed}). Neither the JSON nor the age file is ever whole in memory. An
+     * attachment that turns out damaged while the body is being sent cannot be left out of a declared length: the
+     * response is cut off, so the download fails instead of giving a file without it (the vault names the damaged
+     * attachment when it is downloaded).
+     */
+    private void sendStreamedExport(HttpExchange exchange, String extension, List<Entry> entries, List<String> skipped,
+                                    List<Notice> warnings, Secret passphrase) throws IOException {
+        try (BitwardenJsonExport.Streamed export = BitwardenJsonExport.stream(vault, entries, skipped, warnings, true);
+             AgeFile.Encryptor encryptor = AgeFile.encryptor(passphrase, exportLogN, random)) {
+            long length = encryptor.fileLength(export.length());
+            Http.endRequestBody(exchange);
+            com.sun.net.httpserver.Headers headers = exchange.getResponseHeaders();
+            Http.securityHeaders(headers);
+            headers.set("Content-Type", "application/octet-stream");
+            headers.set("Content-Disposition", "attachment; filename=\"hatchlock-" + currentVaultName() + "-"
+                    + LocalDate.now() + extension + "\"");
+            headers.set("X-Export-Entries", Integer.toString(entries.size()));
+            if (!skipped.isEmpty()) {
+                headers.set("X-Export-Skipped", percentEncoded(Http.JSON.writeValueAsString(skipped)));
+            }
+            setExportWarnings(exchange, warnings);
+            exchange.sendResponseHeaders(200, length);
+            OutputStream body = exchange.getResponseBody();
+            AgeFile.Stream age = null;
+            try {
+                age = encryptor.open(body);
+                export.writeTo(age, false, skipped);
+                age.close(); // complete: only now the last chunk is sealed
+                body.close();
+            } catch (RuntimeException | IOException e) {
+                // never seal a partial content; the headers are sent, so no error response is possible any more:
+                // the cut body fails the download
+                if (age != null) {
+                    age.abort();
+                }
+                exchange.close();
+                return;
+            }
+            exchange.close();
+        }
     }
 
     /**

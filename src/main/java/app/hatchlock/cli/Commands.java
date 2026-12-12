@@ -228,7 +228,9 @@ public final class Commands {
                       Readable only by you, never overwrites a file.
                       --format json  complete (default): every kind of entry with its fields,
                                      tags, previous passwords and tokens, as Bitwarden JSON;
-                                     Bitwarden and hatch import read it. No attachments.
+                                     Bitwarden and hatch import read it. With the
+                                     attachments (hatch import only); --plain leaves
+                                     them out.
                       --format csv   Bitwarden CSV: logins and notes, for other managers
                                      (the default for a file named .csv or .csv.age)
                       --plain        in plain text instead (asks you to type the vault name)

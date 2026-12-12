@@ -26,12 +26,12 @@ final class Http {
 
     /**
      * Most bytes of an unread request body that are discarded before an early answer to an
-     * authenticated request: the largest accepted body (a complete JSON export of Hatchlock's
-     * own) and 8 MiB more, so a file a little too large for the import is still answered with
+     * authenticated request: the largest accepted body (a complete export of Hatchlock's own
+     * with attachments) and 8 MiB more, so a file a little too large for the import is still answered with
      * 413. A larger body is cut off. Discarding reads into one small buffer, so it costs no heap.
      * Requests without a valid token never get anything discarded.
      */
-    static final long MAX_DISCARDED_BYTES = app.hatchlock.importer.BitwardenJson.MAX_OWN_EXPORT_BYTES + 8L * 1024 * 1024;
+    static final long MAX_DISCARDED_BYTES = app.hatchlock.importer.ImportFile.MAX_FILE_BYTES + 8L * 1024 * 1024;
 
     /** Discarding stops after this time, also below {@link #MAX_DISCARDED_BYTES} (slow senders). */
     static final long MAX_DISCARD_NANOS = TimeUnit.SECONDS.toNanos(2);
@@ -80,12 +80,33 @@ final class Http {
         if (declared > maxBytes) {
             throw new BodyTooLargeException();
         }
-        // Small start, grown on demand: under the non-collecting Epsilon GC every allocation counts
-        byte[] buffer = new byte[declared >= 0 ? (int) declared + 1 : 1024];
-        int length = 0;
         // Not closed here: after a too large body the rest must stay readable for
         // endRequestBody, and the exchange closes the stream itself.
         InputStream in = exchange.getRequestBody();
+        if (declared >= 0) {
+            // exactly the declared length: one array, no copy (the server's stream ends after Content-Length)
+            byte[] body = new byte[(int) declared];
+            int length = 0;
+            boolean done = false;
+            try {
+                int read;
+                while (length < body.length && (read = in.read(body, length, body.length - length)) != -1) {
+                    length += read;
+                }
+                if (length == body.length) {
+                    done = true;
+                    return body;
+                }
+                return Arrays.copyOf(body, length); // shorter than declared: what came
+            } finally {
+                if (!done) {
+                    Arrays.fill(body, (byte) 0);
+                }
+            }
+        }
+        // Small start, grown on demand: under the non-collecting Epsilon GC every allocation counts
+        byte[] buffer = new byte[1024];
+        int length = 0;
         try {
             int read;
             while ((read = in.read(buffer, length, buffer.length - length)) != -1) {

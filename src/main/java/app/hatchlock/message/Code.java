@@ -170,6 +170,7 @@ public enum Code {
     ZIP_INVALID,
 
     // ---- warnings of an import or export (warningDetails, X-Export-Notices) ----
+    ATTACHMENTS_WITHOUT_ITEM,
     EXPORT_TITLE_TOO_LONG,
     EXPORT_TOO_LARGE_TO_IMPORT,
     EXPORT_VALUE_TOO_LONG,

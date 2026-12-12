@@ -67,8 +67,8 @@ export const VARIANTS: Readonly<Record<string, Readonly<Record<string, readonly 
   ITEM_ATTACHMENTS: { app: ["protonPass"] },
   LOST_IN_TRASH: { app: ["protonPass", "onePassword"] },
   LOST_ATTACHMENTS: { app: ["protonPass"] },
-  ITEM_ATTACHMENT_LEFT_OUT: { problem: ["missing", "tooLarge", "beyond", "vaultFull"] },
-  LOST_ATTACHMENT_FILES: { problem: ["missing", "tooLarge", "beyond", "vaultFull"] },
+  ITEM_ATTACHMENT_LEFT_OUT: { problem: ["missing", "tooLarge", "beyond", "vaultFull", "damaged"] },
+  LOST_ATTACHMENT_FILES: { problem: ["missing", "tooLarge", "beyond", "vaultFull", "damaged"] },
   ZIP_INVALID: { problem: ["damaged", "zip64", "split", "encrypted", "method", "tooManyFiles", "twice", "path"] },
   PGP_UNSUPPORTED: { problem: ["noIntegrity", "publicKey", "signed", "notPassphrase", "algorithm"] },
 };

@@ -23,13 +23,23 @@ How to back up your vaults, move them to a new computer and export your entries.
     folder; what Bitwarden has no place for is kept in custom fields named `hatchlock-…`;
     values longer than Bitwarden takes are split into several fields, which Hatchlock joins
     again). A password Bitwarden cannot take is named when you export. Hatchlock imports its
-    own complete export up to 16 MiB (about 25 000 logins); every other file up to 5 MiB.
+    own complete export up to 16 MiB of entries (about 25 000 logins) and 48 MiB of attachments
+    (the 32 MiB a vault may hold, in base64: about 43 MiB), 64 MiB in all; every other file up
+    to 5 MiB.
   - **CSV** (`--format csv`, or a file named `.csv`/`.csv.age`): logins and notes in
     Bitwarden's CSV format for managers that read only CSV; cards and identities become
     logins with their fields as text, previous passwords and tags are left out.
 
-  Neither contains attachments or entries in the trash: only a backup of the vault file has
-  attachments. Each can be
+  Neither contains entries in the trash. **Attachments** are only in the *encrypted* complete
+  export (and in an encrypted selection): after the entries, in a part of the file that only
+  Hatchlock reads (`hatchlock-attachments`: name, size, SHA-512 and the content in base64 of each
+  file; Bitwarden ignores it and imports the entries without them). The unencrypted export and the
+  CSV leave them out: attachments do not belong on a disk in plain text. On import every attachment
+  is checked against its size and SHA-512 and written in the same transaction as its entry; one that
+  is damaged, beyond 10 per entry or 1 MiB, or beyond the room of the vault (32 MiB in all) is left
+  out and named in the preview, and its entry comes over without it. An encrypted export with
+  attachments is about four thirds of their size larger, so with a full vault up to about 45 MiB.
+  Each can be
   - **Encrypted (default, recommended):** encrypted with an export
     passphrase you choose (at least 12 characters; the browser applies the same
     strength check as for the master passphrase), in the open
@@ -56,7 +66,7 @@ How to back up your vaults, move them to a new computer and export your entries.
   **A selection is not a backup.** *Export selected…* in the browser and `hatch export <file>
   --select …`, `--tag …` or `--favorites` write only the chosen entries, always encrypted, to give them
   to someone (see [Share some logins with someone](user-guide.md#share-some-logins-with-someone)). Such a
-  file is missing every other entry, and like every export it has no attachments: for a backup, copy the
+  file is missing every other entry (it does have the attachments of its entries): for a backup, copy the
   vault file (above) or export everything.
   A generated entry carries its token in a Bitwarden custom field
   (`hatchlock-token`). On import, such an entry becomes a generated entry again

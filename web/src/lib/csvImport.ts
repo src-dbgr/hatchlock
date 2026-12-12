@@ -5,11 +5,12 @@ import { t } from "../i18n";
 
 export const MAX_CSV_BYTES = 5 * 1024 * 1024;
 /**
- * An encrypted export holding up to 5 MiB of CSV: 5 MiB + 128 KiB, the same limit as the
- * server's (AgeFile.FILE_OVERHEAD_BYTES: room for the age header and the 16-byte tags). A file
- * within it whose content is still too large gets the server's AGE_TOO_LARGE.
+ * An encrypted export: up to 64 MiB + 128 KiB, the server's limit (ImportFile.MAX_FILE_BYTES: Hatchlock's complete
+ * export with 16 MiB of entries and 48 MiB of attachments, and room for the age header and the 16-byte tags). A file
+ * within it whose content is still too large for what it holds (more than 5 MiB of CSV) gets the server's
+ * AGE_TOO_LARGE or IMPORT_FILE_TOO_LARGE.
  */
-export const MAX_AGE_BYTES = MAX_CSV_BYTES + 128 * 1024;
+export const MAX_AGE_BYTES = 64 * 1024 * 1024 + 128 * 1024;
 /**
  * A password-protected Bitwarden export holding up to 5 MiB: its content is base64 (four thirds) inside
  * some JSON, the server's limit (BitwardenEncrypted.MAX_FILE_BYTES).
@@ -193,7 +194,8 @@ export function csvFileProblem(file: { name: string; size: number }): string | n
   if (file.size === 0) return t("io.import.fileEmpty");
   if (/\.1pux$/i.test(file.name)) return file.size > MAX_PROTON_BYTES ? t("io.import.fileTooLargeOnePassword") : null;
   if (/\.(zip|pgp)$/i.test(file.name)) return file.size > MAX_PROTON_BYTES ? t("io.import.fileTooLargeProton") : null;
-  const limit = /\.age$/i.test(file.name) ? MAX_AGE_BYTES : /\.json$/i.test(file.name) ? MAX_ENCRYPTED_JSON_BYTES : MAX_CSV_BYTES;
+  if (/\.age$/i.test(file.name)) return file.size > MAX_AGE_BYTES ? t("io.import.fileTooLargeAge") : null;
+  const limit = /\.json$/i.test(file.name) ? MAX_ENCRYPTED_JSON_BYTES : MAX_CSV_BYTES;
   if (file.size > limit) return t("io.import.fileTooLarge");
   if (!/\.(csv|json|age)$/i.test(file.name)) return t("io.import.fileType");
   return null;

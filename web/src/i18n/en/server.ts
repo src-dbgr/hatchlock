@@ -335,6 +335,12 @@ export const server = {
   "server.ITEM_ATTACHMENT_LEFT_OUT.tooLarge": "{where}: an attachment larger than 1 MiB not imported.",
   "server.ITEM_ATTACHMENT_LEFT_OUT.beyond": "{where}: an attachment beyond the 10 an entry may have not imported.",
   "server.ITEM_ATTACHMENT_LEFT_OUT.vaultFull": "{where}: an attachment beyond the 32 MiB a vault may hold not imported.",
+  "server.ITEM_ATTACHMENT_LEFT_OUT.damaged":
+    "{where}: an attachment whose content does not match its size or SHA-512 not imported (the file is damaged or was changed).",
+  "server.ATTACHMENTS_WITHOUT_ITEM": {
+    one: "{count} attachment of no entry in the file not imported.",
+    other: "{count} attachments of no entry in the file not imported.",
+  },
   "server.ITEM_ATTACHMENTS.protonPass": { one: "{where}: {count} attachment not imported.", other: "{where}: {count} attachments not imported." },
   "server.ITEM_UNKNOWN_FIELD_TYPE": "{where}: a custom field of a type this version does not know not imported.",
   "server.ITEM_ATTACHMENTS": { one: "{where}: {count} attachment not imported (an export file does not contain them).", other: "{where}: {count} attachments not imported (an export file does not contain them)." },
@@ -420,6 +426,7 @@ export const server = {
   "server.LOST_ATTACHMENT_FILES.tooLarge": "Attachments larger than 1 MiB",
   "server.LOST_ATTACHMENT_FILES.beyond": "Attachments beyond 10 per entry",
   "server.LOST_ATTACHMENT_FILES.vaultFull": "Attachments beyond the 32 MiB a vault may hold",
+  "server.LOST_ATTACHMENT_FILES.damaged": "Attachments whose content does not match its size or SHA-512",
   "server.LOST_ATTACHMENTS.protonPass": "Attachments (Proton Pass exports them as separate files, not imported)",
   "server.LOST_ALIASES": "Alias settings (only the alias address is kept; the alias stays at Proton)",
   "server.LOST_ANDROID_APPS": "Linked Android apps",

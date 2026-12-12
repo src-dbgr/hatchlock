@@ -28,11 +28,15 @@ frontend (static files) and this JSON API under `/api`.
   Other requests get `403`.
 - **No CORS.** The server never sends CORS headers. `OPTIONS` returns `403`.
 - **Body limit.** Request bodies are limited to 64 KiB; larger bodies get
-  `413`. Only the import of a file accepts up to 16 MiB (`POST /api/import/csv`: 5 MiB of CSV or JSON,
-  16 MiB for Hatchlock's own complete export, a Proton Pass ZIP archive or a 1PUX file), and the import of an
-  encrypted file (`POST /api/import/encrypted`, alias `/api/import/age`) the larger of 5 MiB + 128 KiB
-  (an age file) and 5 MiB in base64 plus 64 KiB (a password-protected Bitwarden export), plus 4 KiB for
-  the frame; an age file within that limit whose content is larger than 5 MiB gets `400 AGE_TOO_LARGE`. The upload of an attachment
+  `413`. Only the import of a file accepts more (`POST /api/import/csv`: 5 MiB of CSV or JSON,
+  16 MiB for a Proton Pass ZIP archive or a 1PUX file, 64 MiB for Hatchlock's own complete export: 16 MiB of
+  entries and 48 MiB of attachments), and the import of an encrypted file (`POST /api/import/encrypted`, alias
+  `/api/import/age`) 64 MiB + 128 KiB (an age file of Hatchlock's complete export with attachments) plus 4 KiB
+  for the frame; an age file whose content is too large for what it holds gets `400 AGE_TOO_LARGE` or
+  `400 IMPORT_FILE_TOO_LARGE`. Before the body of `POST /api/import/csv` is read, the heap check refuses it with
+  `409 MEMORY_LOW` if the used heap plus four times its length would pass 80 %; `POST /api/import/encrypted` never
+  holds its body: it streams the file into a private temporary file and an age file is decrypted from there as a
+  stream (DESIGN.md 9.10). The upload of an attachment
   (`POST /api/entries/{id}/attachments`) accepts 1 MiB + 4 KiB (the file and its
   frame). Whenever the server answers
   without reading the whole request body (`413`, `415`, early `4xx`), it sends
@@ -261,7 +265,7 @@ below are all the server sends (a test checks this list against the server and t
 | `MASTER_REQUIRED` | 400 |  | a token made outside this vault needs the master (`POST /api/entries/import`) |
 | `MASTER_RE_ENTRY_ONLY` | 400 |  | a re-entry of a kind this version does not take |
 | `MASTER_TOO_SHORT` | 400 | `min` | a new master passphrase is too short |
-| `MEMORY_LOW` | 409 |  | the heap check refused moving a file (see "Attachments", import) |
+| `MEMORY_LOW` | 409 |  | the heap check refused moving a file (see "Attachments", import, the complete export with attachments) |
 | `METHOD_NOT_ALLOWED` | 405 |  | method not allowed for this path |
 | `NEWER_SLOT` | 409 | `slot`: `master` · `recovery` | the slot was written by a newer version |
 | `NOTE_TOO_LARGE` | 400 | `max` (bytes) | the secret body of a note too long |
@@ -366,12 +370,13 @@ below are all the server sends (a test checks this list against the server and t
 
 | Code | Data | Meaning |
 |---|---|---|
+| `ATTACHMENTS_WITHOUT_ITEM` | `count` | attachments of a complete export whose `item` is no item of the file, left out |
 | `EXPORT_TITLE_TOO_LONG` | `title` | a title longer than Bitwarden imports |
-| `EXPORT_TOO_LARGE_TO_IMPORT` | `size`, `max` (MiB) | the export is larger than this app imports |
+| `EXPORT_TOO_LARGE_TO_IMPORT` | `size`, `max` (MiB) | the export (or its entries without the attachments) is larger than this app imports |
 | `EXPORT_VALUE_TOO_LONG` | `title`, `what`: `password` · `previousPassword`, `max` (bytes) | a value longer than Bitwarden imports |
 | `ITEM_ARCHIVED` | `item`, `title` | an archived 1Password item, imported with the tag `archived` |
 | `ITEM_ATTACHMENTS` | `item`, `title`, `count`; `app`: `protonPass` | attachments left out |
-| `ITEM_ATTACHMENT_LEFT_OUT` | `item`, `title`, `problem`: `missing` · `tooLarge` · `beyond` · `vaultFull` | an attachment of a 1PUX file left out: not in the archive, larger than 1 MiB, beyond 10 per entry, beyond the room of the vault |
+| `ITEM_ATTACHMENT_LEFT_OUT` | `item`, `title`, `problem`: `missing` · `tooLarge` · `beyond` · `vaultFull` · `damaged` | an attachment of a 1PUX file or of this app's complete export left out: not in the archive, larger than 1 MiB, beyond 10 per entry, beyond the room of the vault, or (complete export) its content does not match its size or SHA-512, or it is not readable |
 | `ITEM_BREAKS_RULE` | `item`, `title`; `cause` (the code of the rule) if known | item skipped: it breaks a rule of the vault |
 | `ITEM_EXPIRY_INVALID` | `item`, `title`, `field` | an expiry that is not a date |
 | `ITEM_FIELDS_BEYOND` | `item`, `title`, `count`, `max` | fields beyond the limit left out |
@@ -426,7 +431,7 @@ A warning of a JSON import names the item by its number (`item`, from 1) and its
 | `LOST_ANDROID_APPS` |  | Android apps linked to a Proton Pass login |
 | `LOST_ARCHIVED` |  | archived items |
 | `LOST_ATTACHMENTS` | `app`: `protonPass` | attachments |
-| `LOST_ATTACHMENT_FILES` | `problem`: `missing` · `tooLarge` · `beyond` · `vaultFull` | attachments of a 1PUX file left out, by reason |
+| `LOST_ATTACHMENT_FILES` | `problem`: `missing` · `tooLarge` · `beyond` · `vaultFull` · `damaged` | attachments of a 1PUX file or of a complete export left out, by reason |
 | `LOST_BAD_EXPIRY` | `field` | expiry dates that are not dates |
 | `LOST_BAD_TOKEN` |  | tokens that are not readable |
 | `LOST_BREAKS_RULE` |  | items that break a rule of the vault |
@@ -888,8 +893,8 @@ Only for `STORED` entries. Body: the new password as raw UTF-8 bytes
 ### Import
 
 #### `POST /api/import/csv?mode=preview` and `?mode=import`
-Body: the file as raw bytes (`application/octet-stream`, at most 5 MiB, or 16 MiB for this app's own complete
-export, recognised by its field `hatchlock-kind`, and for a ZIP archive): a CSV export, a JSON export
+Body: the file as raw bytes (`application/octet-stream`, at most 5 MiB, or 16 MiB for a ZIP archive, or for this
+app's own complete export, recognised by its field `hatchlock-kind`, 16 MiB of entries plus 48 MiB of attachments): a CSV export, a JSON export
 (Bitwarden's unencrypted JSON, or this app's complete export, `POST /api/export/json`), a Proton Pass ZIP archive
 or a 1Password 1PUX file, recognised by the content (a JSON file starts with `{`, a ZIP archive with `PK`; a 1PUX
 file has `export.data`). JSON: see "JSON import" below; the rest of this section describes
@@ -1045,8 +1050,8 @@ only from `files/` (one level), nothing is written to disk; nesting at most 16 l
 (`age -p`), or a password-protected Bitwarden export. Body: secret frame with two fields:
 1. the export passphrase or password (UTF-8, taken exactly as typed: not normalised,
    not trimmed, as age and Bitwarden do),
-2. the file (at most 5 MiB of content; this app's complete export and a Proton Pass export, the ZIP archive or
-   a single `.pgp` file, at most 16 MiB).
+2. the file (at most 5 MiB of content; a Proton Pass export, the ZIP archive or a single `.pgp` file, at most
+   16 MiB; this app's complete export 16 MiB of entries and 48 MiB of attachments, 64 MiB in all).
 
 Query, preview, response and the import itself are those of
 `POST /api/import/csv`: the server decrypts the file (scrypt, about 1.4 s; or Bitwarden's KDF),
@@ -1106,10 +1111,11 @@ Two contents, each encrypted (age) or plain:
   tag as the folder, and the custom fields `hatchlock-token` (as in the CSV), `hatchlock-tags` (all tags,
   comma separated), `hatchlock-expires`, `hatchlock-kind`, `hatchlock-urls` (websites of an entry that is
   not a login) and `hatchlock-fields` (a JSON array: kind, label, role and source of every field in order).
-  `POST /api/export/json-age`, `POST /api/export/json`.
+  `POST /api/export/json-age`, `POST /api/export/json`. The encrypted forms (`json-age`, `selected`) also hold
+  the attachments, see "Attachments in the complete export" below; the plain one does not.
 - **CSV**: logins and notes for other managers, `POST /api/export/age`, `POST /api/export/csv`, below.
 
-Neither holds attachments (only a vault backup does) or entries in the trash. The CSV exports write every
+Neither holds entries in the trash; only the encrypted complete export holds attachments. The CSV exports write every
 entry with its current password (generated ones
 derived) as a CSV file in Bitwarden's format (`folder,favorite,type,name,notes,
 fields,reprompt,login_uri,login_username,login_password,login_totp`; every
@@ -1129,13 +1135,14 @@ Response: `200` with the file as the body and the headers
 - `X-Export-Warnings` – complete export only, always present: a JSON array (encoded like `X-Export-Skipped`)
   of what Bitwarden's server would refuse (`"<title>: the password is longer than Bitwarden imports …"`:
   longer field values and notes are split into several custom fields instead, which this app's import joins
-  again) and a note if the file is larger than this app's import reads (16 MiB); usually `[]`,
+  again) and a note if the file is larger than this app's import reads (16 MiB of entries, 48 MiB of
+  attachments); usually `[]`,
 - `X-Export-Notices` – complete export only, always present: the same warnings with their codes, a JSON array of
   `{ "reason", "data", "message" }` encoded the same way (see "Message codes"),
 - `X-Export-Skipped` – only if values were left out: a password, hidden or TOTP value whose secret
-  record cannot be opened (missing, damaged, not text) never fails the whole export; it is left out
-  (an empty `login_password`, the field missing) and named here as a JSON array of
-  `"<title>: <label>"` (`"<title>: password"`), percent-encoded UTF-8: read it with
+  record cannot be opened (missing, damaged, not text) or an attachment that does not open never fails the
+  whole export; it is left out (an empty `login_password`, the field missing) and named here as a JSON array of
+  `"<title>: <label>"` (`"<title>: password"`, `"<title>: attachment <name>"`), percent-encoded UTF-8: read it with
   `JSON.parse(decodeURIComponent(value))` and show it to the user,
 - `Cache-Control: no-store` like every response.
 
@@ -1154,12 +1161,45 @@ strength rule of a new master passphrase (DESIGN.md §6.2), and recommends a
 passphrase other than the master; the server enforces only the length.
 
 #### `POST /api/export/json-age` – complete, encrypted (recommended)
-As `POST /api/export/age` (same frame, checks and errors), with the complete JSON inside the age file.
+As `POST /api/export/age` (same frame, checks and errors), with the complete JSON and the attachments inside the
+age file. The response is streamed with its exact `Content-Length`: neither the JSON nor the age file is ever
+whole in the app's memory. With attachments the export first checks that the heap has room for twice their size
+(`409 MEMORY_LOW` otherwise, nothing read). An attachment that turns out damaged while the body is being sent cannot
+be left out of the declared length: the response is cut off and the download fails (download the attachment on its
+own to see which; `hatch export` leaves it out and names it).
+
+#### Attachments in the complete export
+The encrypted complete export (`json-age`, `selected`, `hatch export`) adds, after `items`, a top-level member of
+its own that Bitwarden ignores (it reads `folders` and `items` only), so the Bitwarden part stays as it was:
+
+```json
+"hatchlock-attachments": [
+  {"item": "<the id of its item>", "name": "scan.pdf", "size": 183402,
+   "sha512": "<128 lower-case hex digits of the content>", "data": "<the content in base64 with padding>"}
+]
+```
+
+One object per attachment, in the order of the entries and of their attachments; `data` is standard base64
+(RFC 4648, section 4) without line breaks; the import also accepts `\/` for a slash, as JSON writers may write
+it, and no other escape. Without attachments the member is absent and the file is
+the one of earlier versions byte for byte. The plain export (`POST /api/export/json`) never has it. Size: the 32
+MiB of attachments a vault may hold are about 43 MiB of base64, so such a file has up to about 59 MiB with 16 MiB
+of entries (the import reads 16 MiB of entries and 48 MiB of attachments).
+
+The import reads the member after the items and by streaming (the base64 is never part of the JSON tree): each
+attachment goes to the item whose `id` it names, after the checks of format 7 (at most 10 per entry, 1 MiB
+each, the room left in the vault; the attachments of a duplicate that is skipped are not read) and of its
+content: the base64 is decoded strictly to exactly `size` bytes and its SHA-512 compared with `sha512`. The
+`data` of an attachment must come after its `item`, `name`, `size` and `sha512` (as this app writes it). A preview
+checks every attachment and keeps none; the import keeps those it takes. What
+fails is left out and named (`ITEM_ATTACHMENT_LEFT_OUT`, `LOST_ATTACHMENT_FILES`; an attachment of an item that is
+not in the file: `ATTACHMENTS_WITHOUT_ITEM`), its entry is imported without it. The rest are written in the
+import's one transaction. Files of earlier versions, without the member, import as before.
 
 #### `POST /api/export/selected` – selected entries, complete, encrypted
 The complete export of chosen entries only, to give some logins to another person: the same JSON as
-`POST /api/export/json-age`, holding just these entries (with their fields, one-time codes, tags and previous
-passwords), always in an age file. `POST /api/import/encrypted` in another vault brings back exactly these
+`POST /api/export/json-age`, holding just these entries (with their fields, one-time codes, tags, previous
+passwords and attachments), always in an age file. `POST /api/import/encrypted` in another vault brings back exactly these
 entries. There is no plain variant: a file meant to be handed over should not carry secrets in plain text.
 Body: secret frame with five fields: (1)–(3) a re-entry, (4) the export passphrase (as for
 `POST /api/export/age`), (5) the ids of the entries (UTF-8, separated by commas; an id given twice counts once).
