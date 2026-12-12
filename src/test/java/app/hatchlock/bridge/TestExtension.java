@@ -62,7 +62,7 @@ public final class TestExtension {
     public void pair(String browser, String label) {
         JsonNode begun = clear("{\"type\":\"pair.begin\",\"browser\":\"" + browser + "\",\"label\":" + quote(label) + "}");
         assertEquals("pair.pending", begun.path("type").asText(), begun.toString());
-        String code = service.uiState().pairing().code();
+        String code = String.valueOf(service.uiState().pairing().code());
         JsonNode paired = clear("{\"type\":\"pair.confirm\",\"code\":\"" + code + "\"}");
         assertEquals("paired", paired.path("type").asText(), paired.toString());
         pairingId = paired.path("pairingId").asText();

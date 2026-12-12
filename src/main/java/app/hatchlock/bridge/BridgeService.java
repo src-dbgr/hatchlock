@@ -19,6 +19,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.annotation.JsonSerialize;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -207,8 +208,30 @@ public final class BridgeService {
 
     // ---- views for the app's UI (serialised as JSON by the web API) ----
 
-    /** A pairing waiting for its code. */
-    public record PendingView(String browser, String label, String caller, String code, String expires) {
+    /**
+     * A pairing waiting for its code. {@code code} is the UI's own copy of the six digits: serialised straight
+     * from the array into the JSON buffer (never a {@link String}), and wiped by {@link #wipe} once it was sent.
+     */
+    public record PendingView(String browser, String label, String caller,
+                              @JsonSerialize(using = DigitsSerializer.class) char[] code, String expires) {
+
+        /** Wipes this view's copy of the code. */
+        public void wipe() {
+            Arrays.fill(code, '\0');
+        }
+    }
+
+    /** Writes a {@code char[]} as a JSON string directly from the array, without a {@link String} in between. */
+    static final class DigitsSerializer extends com.fasterxml.jackson.databind.ser.std.StdSerializer<char[]> {
+        DigitsSerializer() {
+            super(char[].class);
+        }
+
+        @Override
+        public void serialize(char[] value, com.fasterxml.jackson.core.JsonGenerator generator,
+                              com.fasterxml.jackson.databind.SerializerProvider provider) throws IOException {
+            generator.writeString(value, 0, value.length);
+        }
     }
 
     /** A released secret the user has not marked as seen. */
@@ -227,6 +250,13 @@ public final class BridgeService {
      */
     public record UiState(boolean available, String unavailable, int sessions, PendingView pairing,
                           List<NoticeView> notices, List<ConfirmationView> confirmations, Boolean browserAccess) {
+
+        /** Wipes the copy of the pairing code this state carries, if any: call it once the state was sent. */
+        public void wipe() {
+            if (pairing != null) {
+                pairing.wipe();
+            }
+        }
     }
 
     /** A pairing as the settings list it. */
@@ -343,9 +373,10 @@ public final class BridgeService {
         }
     }
 
+    /** The pending pairing; its code is an owned {@code char[]}, wiped when the pairing ends ({@link #dropPending}). */
     private static final class Pending {
         final Connection connection;
-        final String code;
+        final char[] code;
         final String browser;
         final String label;
         final Caller caller;
@@ -353,7 +384,7 @@ public final class BridgeService {
         int attempts;
         boolean shown;
 
-        Pending(Connection connection, String code, String browser, String label, Caller caller, Instant expires) {
+        Pending(Connection connection, char[] code, String browser, String label, Caller caller, Instant expires) {
             this.connection = connection;
             this.code = code;
             this.browser = browser;
@@ -564,7 +595,7 @@ public final class BridgeService {
         connection.closed = true;
         endSession(connection);
         if (pending != null && pending.connection == connection) {
-            pending = null;
+            dropPending();
         }
         connections.remove(connection);
     }
@@ -640,6 +671,31 @@ public final class BridgeService {
      */
     public synchronized void sweep() {
         observeUnlock();
+        if (pending != null && !clock.instant().isBefore(pending.expires)) {
+            dropPending(); // an expired code is wiped within a second, not only at the next request
+        }
+    }
+
+    /** Ends the pending pairing, if any, and wipes its code. */
+    private void dropPending() {
+        if (pending != null) {
+            Arrays.fill(pending.code, '\0');
+            pending = null;
+        }
+    }
+
+    /** Compares the typed code with the pending one in constant time (both six ASCII digits). */
+    private static boolean sameDigits(String typed, char[] code) {
+        int difference = typed.length() ^ code.length;
+        for (int i = 0; i < code.length; i++) {
+            difference |= (i < typed.length() ? typed.charAt(i) : 0) ^ code[i];
+        }
+        return difference == 0;
+    }
+
+    /** Tests: the pending pairing's own code array (wiped when the pairing ends), or null. */
+    synchronized char[] pendingCodeForTest() {
+        return pending == null ? null : pending.code;
     }
 
     /**
@@ -672,7 +728,7 @@ public final class BridgeService {
         confirmations.clear();
         allowances.clear();
         grants.clear();
-        pending = null;
+        dropPending();
     }
 
     // ------------------------------------------------------------------ messages in clear
@@ -705,7 +761,7 @@ public final class BridgeService {
         }
         Instant nowInstant = clock.instant();
         if (pending != null && !nowInstant.isBefore(pending.expires)) {
-            pending = null;
+            dropPending();
         }
         if (pending != null && pending.connection != connection) {
             return error(BridgeError.PAIRING_BUSY);
@@ -721,7 +777,13 @@ public final class BridgeService {
         }
         anyPairBegin = true;
         lastPairBeginNanos = now;
-        String code = String.format("%06d", random.nextInt(1_000_000));
+        char[] code = new char[6];
+        int number = random.nextInt(1_000_000);
+        for (int i = code.length - 1; i >= 0; i--) {
+            code[i] = (char) ('0' + number % 10); // six digits, leading zeros kept, never a String
+            number /= 10;
+        }
+        dropPending(); // a new pair.begin of the same connection replaces its pairing
         Pending started = new Pending(connection, code, browser, Labels.clean(rawLabel), connection.caller,
                 nowInstant.plus(PAIRING_TTL));
         pending = started;
@@ -747,28 +809,28 @@ public final class BridgeService {
             return error(BridgeError.NO_PENDING_PAIRING); // also: another connection's pairing, never confirmed here
         }
         if (!clock.instant().isBefore(current.expires)) {
-            pending = null;
+            dropPending();
             return error(BridgeError.NO_PENDING_PAIRING);
         }
         if (serial == 0) {
-            pending = null;
+            dropPending();
             return error(BridgeError.LOCKED);
         }
         String code = text(request, "code", 6);
         if (code == null || !code.matches("\\d{6}")) {
             return error(BridgeError.BAD_REQUEST);
         }
-        if (!MessageDigest.isEqual(code.getBytes(US_ASCII), current.code.getBytes(US_ASCII))) {
+        if (!sameDigits(code, current.code)) {
             current.attempts++;
             if (current.attempts >= PAIRING_ATTEMPTS) {
-                pending = null;
+                dropPending();
                 return error(BridgeError.PAIRING_FAILED);
             }
             ObjectNode answer = errorNode(BridgeError.WRONG_CODE);
             answer.put("attemptsLeft", PAIRING_ATTEMPTS - current.attempts);
             return bytes(answer);
         }
-        pending = null;
+        dropPending();
         byte[] id = new byte[16];
         random.nextBytes(id);
         String pairingId = HexFormat.of().formatHex(id);
@@ -1763,7 +1825,7 @@ public final class BridgeService {
         observeUnlock();
         boolean unlocked = serial != 0;
         if (pending != null && !clock.instant().isBefore(pending.expires)) {
-            pending = null;
+            dropPending();
         }
         PendingView pairing = null;
         List<NoticeView> noticeViews = List.of();
@@ -1771,7 +1833,7 @@ public final class BridgeService {
         if (unlocked) {
             if (pending != null) {
                 pending.shown = true;
-                pairing = new PendingView(pending.browser, pending.label, pending.caller.value(), pending.code,
+                pairing = new PendingView(pending.browser, pending.label, pending.caller.value(), pending.code.clone(),
                         pending.expires.toString());
             }
             noticeViews = notices.values().stream().map(Notice::view).toList();
@@ -1862,7 +1924,7 @@ public final class BridgeService {
 
     /** Cancels the pending pairing, if any. */
     public synchronized void cancelPairing() {
-        pending = null;
+        dropPending();
     }
 
     /** Marks notices as seen: those of {@code ids}, or all if {@code ids} is null. */

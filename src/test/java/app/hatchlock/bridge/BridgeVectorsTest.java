@@ -572,7 +572,7 @@ class BridgeVectorsTest {
         try (Replay replay = new Replay(); SessionCipher extension = new SessionCipher(kenc)) {
             clear(steps, replay, "pair.begin", List.of(codeBytes),
                     "{\"type\":\"pair.begin\",\"browser\":\"Chrome\",\"label\":\"Chrome\"}");
-            String code = replay.fixture.service.uiState().pairing().code();
+            String code = String.valueOf(replay.fixture.service.uiState().pairing().code());
             clear(steps, replay, "pair.confirm", List.of(pairingIdBytes, kp),
                     "{\"type\":\"pair.confirm\",\"code\":\"" + code + "\"}");
             ObjectNode hello = clear(steps, replay, "hello", List.of(na), "{\"type\":\"hello\",\"pairingId\":\""
@@ -673,7 +673,7 @@ class BridgeVectorsTest {
         try (Replay replay = new Replay(); SessionCipher extension = new SessionCipher(kenc)) {
             clear(steps, replay, "pair.begin", List.of(codeBytes),
                     "{\"type\":\"pair.begin\",\"browser\":\"Chrome\",\"label\":\"Chrome\"}");
-            String code = replay.fixture.service.uiState().pairing().code();
+            String code = String.valueOf(replay.fixture.service.uiState().pairing().code());
             clear(steps, replay, "pair.confirm", List.of(pairingIdBytes, kp),
                     "{\"type\":\"pair.confirm\",\"code\":\"" + code + "\"}");
             replay.fixture.advance(java.time.Duration.ofSeconds(31));
@@ -1050,7 +1050,7 @@ class BridgeVectorsTest {
             relayStep(steps, env, "attach A", null, List.of(), attachRequest("attach", INSTANCE));
             relayStep(steps, env, "pair.begin (A)", INSTANCE, List.of(codeBytes),
                     to(INSTANCE, "{\"type\":\"pair.begin\",\"browser\":\"Chrome\",\"label\":\"Chrome\"}"));
-            String code = env.a.fixture.service.uiState().pairing().code();
+            String code = String.valueOf(env.a.fixture.service.uiState().pairing().code());
             relayStep(steps, env, "pair.confirm (A)", INSTANCE, List.of(pairingIdBytes, kp),
                     to(INSTANCE, "{\"type\":\"pair.confirm\",\"code\":\"" + code + "\"}"));
             relayStep(steps, env, "hello (A)", INSTANCE, List.of(naA), to(INSTANCE, helloRequest(pairingId, INSTANCE, neA)));
