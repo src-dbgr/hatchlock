@@ -23,6 +23,8 @@ const WHAT = {
   copiedPassword: "security.request.what.copiedPassword",
   copiedUsername: "security.request.what.copiedUsername",
   username: "security.request.what.username",
+  card: "security.request.what.card",
+  identity: "security.request.what.identity",
   saved: "security.request.what.saved",
   websiteAdded: "security.request.what.websiteAdded",
   updated: "security.request.what.updated",
@@ -229,6 +231,8 @@ function ConfirmationRequest({ confirmation: c }: { confirmation: BrowserConfirm
     text = t("security.request.lookups", { who });
   } else if (c.kind === "writeScope") {
     text = t("security.request.writeScope", { who });
+  } else if (c.kind === "identityScope") {
+    text = t("security.request.identityScope", { who });
   } else if (c.kind === "write") {
     const values = { who, host: c.host ?? "", entry: c.entry ?? c.host ?? "" };
     text = c.action === "update"
@@ -245,7 +249,9 @@ function ConfirmationRequest({ confirmation: c }: { confirmation: BrowserConfirm
     });
   }
   const limit =
-    c.kind === "secret"
+    c.kind === "secret" && c.reason === "card"
+      ? t("security.request.cardEach")
+      : c.kind === "secret"
       ? c.daily
         ? t("security.request.limitDaily")
         : t("security.request.limitUnlock")
@@ -259,7 +265,9 @@ function ConfirmationRequest({ confirmation: c }: { confirmation: BrowserConfirm
               : t("security.request.writeLimitUnlock")
         : c.kind === "writeScope"
           ? t("security.request.writeScopeHint")
-          : null;
+          : c.kind === "identityScope"
+            ? t("security.request.identityScopeHint")
+            : null;
 
   return (
     <section className="browser-request warning" aria-label={t("security.request.label")}>
@@ -284,7 +292,9 @@ function ConfirmationRequest({ confirmation: c }: { confirmation: BrowserConfirm
                 ? t("security.request.allowLookups")
                 : c.kind === "writeScope"
                   ? t("security.request.allowWrite")
-                  : t("security.request.allowOnce")}
+                  : c.kind === "identityScope"
+                    ? t("security.request.allowIdentities")
+                    : t("security.request.allowOnce")}
             </button>
           )}
           <button type="button" className="button button-sm" onClick={() => void act(() => api.refuseBrowserRequest(c.id))} disabled={busy}>

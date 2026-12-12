@@ -602,7 +602,10 @@ public final class BitwardenJson {
                 }
                 fields.subList(MAX_FIELDS, fields.size()).clear();
             }
-            EntryContent content = new EntryContent(kind, title, username, urls, notes, tags, favorite, expires, reprompt);
+            EntryContent content = new EntryContent(kind, title, username, urls, notes, tags, favorite, expires,
+                    // a card from another manager asks for the master first, as a new one; this app's own export
+                    // (with its own fields) keeps the flag it carries
+                    reprompt || EntryContent.CARD.equals(kind) && own.isEmpty());
             if (password != null && !kind.equals(EntryContent.LOGIN)) {
                 // a password of a login imported as another kind cannot happen (kind is login if there is one)
                 Arrays.fill(password, '\0');

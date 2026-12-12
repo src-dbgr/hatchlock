@@ -2049,6 +2049,36 @@ origin, the same match still, or the picked login while its choice lasts) and mu
 `RATE_LIMITED` and nothing set) and counts as a lookup; the answer is a bare `ok`. The UI opens the check only
 if no other dialog is open, else it shows a notice.
 
+**Cards and identities** (concept 5.7; docs/API.md "Cards and identities"). `items` (type, the origin and
+`kinds`: `card`, `identity` or both, nothing else) lists at most 10 cards and 10 identities outside the trash,
+favourites first, then by title (`SqliteVault.bridgeItems`, `vault/BridgeItem`): a card's title, re-prompt flag,
+brand (at most 40 characters) and the card number hint of 9.3.1 of the format (empty while the vault's hint is
+off), an identity's title and flag; never a field's value. A card for an `http` page is refused (`NOT_SECURE`),
+both kinds on a page that imitates a saved site (a strong lookalike, `LOOKALIKE`); one `items` is one lookup.
+Its refs are kept beside the logins' refs of the same origin (a lookup of either kind replaces only its own).
+`values` (type, `ref`, the origin and `parts`, at most 18 distinct autocomplete tokens of the ref's kind) checks
+the ref as `secret` does (this session and origin, an item of the same kind still outside the trash) and the
+page's rules again, then opens only the roles the parts need (`SqliteVault.bridgeFields`, `vault/BridgeFields`:
+text and date values as they are, hidden ones into owned arrays) and computes the parts (`bridge/FormParts`):
+the card number's ASCII digits and the security code in `char[]`; the expiry as `YYYY-MM`, `MM` or `YYYY`; names
+split at the last space only when they have two words; an address split into street lines, postal code, city,
+region and country only when a postal line is recognised ("8001 Zürich", "D-10115 Berlin", "Springfield, IL
+62701") after a street line, else none of its parts. `card.pin` and `id.document` are no part. A value over 500
+characters is left out. The answer is one secret frame (`valuesFrame`) whose `what` is the kind and whose value
+lists the parts as length-prefixed name and UTF-8 value, built in one owned array with every UTF-8 copy wiped;
+none of the parts asked for: `NO_VALUE`, nothing released, but a lookup and the second's secret (no free oracle).
+A `values` is one secret of the budgets above (one a second, 20 per unlock, 60 a day, *Allow once* beyond), a
+notice and a line of *Browser activity* (`card`, `identity`). Every card's `values` needs an allowance of its own
+(the confirmation `secret`/`card` with `reason` `card`, naming the card and the page; *Allow once* is for this card,
+pairing and origin, one fill within 2 minutes), whatever the card's flags and the budgets say; a card with the
+re-prompt flag needs the grant of 5.4 instead (one fill), which is its confirmation. New cards (web UI) and imported
+ones (Bitwarden, Proton Pass, 1Password) get the re-prompt flag. An identity's `values` needs the pairing's scope
+"may fill identities" (`identities=1` in its file, `PairingStore.setIdentities`), off by default and asked once
+per unlock like the write scope (`Kind.IDENTITY_SCOPE`, `NO_IDENTITIES`); an identity with the re-prompt flag
+needs the grant as well. `items` filters and orders the entries before it builds the first 11
+(`bridgeItems(kind, limit)`); `BridgeAllocationTest` measures the largest `items` (about 80 KB) and `values` with
+all 18 parts at their longest (about 120 KB) against the request budget.
+
 **Visibility.** Every released secret becomes a notice in `GET /api/state` until the user marks it
 as seen, across locks, in memory until the app quits (shown only while unlocked); *Browser
 activity* keeps the last 100 in memory. No log file is written.

@@ -14,6 +14,8 @@ const WHAT = {
   copiedCode: "security.browsers.activity.what.copiedCode",
   copiedPassword: "security.browsers.activity.what.copiedPassword",
   copiedUsername: "security.browsers.activity.what.copiedUsername",
+  card: "security.browsers.activity.what.card",
+  identity: "security.browsers.activity.what.identity",
   saved: "security.browsers.activity.what.saved",
   updated: "security.browsers.activity.what.updated",
   unchanged: "security.browsers.activity.what.unchanged",
@@ -111,6 +113,11 @@ export function BrowsersDialog({ onClose }: { onClose: () => void }) {
   const setWrite = (id: string, write: boolean) =>
     run(async () => {
       await api.setPairingWrite(id, write);
+    });
+
+  const setIdentities = (id: string, identities: boolean) =>
+    run(async () => {
+      await api.setPairingIdentities(id, identities);
     });
 
   const removeAll = () =>
@@ -249,6 +256,16 @@ export function BrowsersDialog({ onClose }: { onClose: () => void }) {
                           aria-label={t("security.browsers.pairings.writeLabel", { label: p.label, browser: p.browser })}
                         />
                         {t("security.browsers.pairings.write")}
+                      </label>
+                      <label className="check-label small">
+                        <input
+                          type="checkbox"
+                          checked={p.identities}
+                          disabled={busy}
+                          onChange={(e) => void setIdentities(p.id, e.target.checked)}
+                          aria-label={t("security.browsers.pairings.identitiesLabel", { label: p.label, browser: p.browser })}
+                        />
+                        {t("security.browsers.pairings.identities")}
                       </label>
                     </div>
                     <button

@@ -425,6 +425,13 @@ export class MockServer {
       bridge.setWrite(w[1]!, enabled);
       return json(200, { write: enabled });
     }
+    const ids = /^\/api\/browsers\/pairings\/([0-9a-f]{32})\/identities$/.exec(path);
+    if (ids && method === "PUT") {
+      const enabled = (parseJson(body) as { enabled?: unknown }).enabled;
+      if (typeof enabled !== "boolean") return error(400, "enabled is required");
+      bridge.setIdentities(ids[1]!, enabled);
+      return json(200, { identities: enabled });
+    }
     const p = /^\/api\/browsers\/pairings\/([0-9a-f]{32})$/.exec(path);
     if (p && method === "DELETE") {
       bridge.remove(p[1]!);

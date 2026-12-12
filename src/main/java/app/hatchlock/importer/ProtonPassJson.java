@@ -383,7 +383,8 @@ public final class ProtonPassJson {
 
             limitFields();
             boolean favorite = item.get("pinned") instanceof Bool(boolean value) && value;
-            EntryContent entry = new EntryContent(kind, title, username, urls, notes, itemTags(), favorite, null, false);
+            EntryContent entry = new EntryContent(kind, title, username, urls, notes, itemTags(), favorite, null,
+                    EntryContent.CARD.equals(kind)); // an imported card asks for the master first, as a new one
             return ImportItem.entry(entry, kind.equals(EntryContent.LOGIN) ? password : null, null, List.of(), fields,
                     index);
         }

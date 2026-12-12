@@ -1361,6 +1361,106 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         }
     }
 
+    /** The order of {@link #bridgeItems}: favourites first, then by title ignoring case, then by id. */
+    private static final java.util.Comparator<StoredEntry> BRIDGE_ITEM_ORDER = java.util.Comparator
+            .comparing((StoredEntry entry) -> !entry.v2().favorite())
+            .thenComparing(entry -> entry.v2().title(), String.CASE_INSENSITIVE_ORDER)
+            .thenComparing(StoredEntry::id);
+    /** A card number hint as lists show it: four ASCII digits. */
+    private static final java.util.regex.Pattern LAST4 = java.util.regex.Pattern.compile("[0-9]{4}");
+
+    @Override
+    public synchronized List<BridgeItem> bridgeItems(String kind, int limit) {
+        requireUnlocked();
+        requireBridgeKind(kind);
+        // the entries of the kind are filtered and ordered first; only the ones returned are built
+        List<StoredEntry> found = new ArrayList<>();
+        for (StoredEntry entry : entries.values()) {
+            if (!inTrash(entry) && entry.v2().kind().equals(kind)) {
+                found.add(entry);
+            }
+        }
+        found.sort(BRIDGE_ITEM_ORDER);
+        List<BridgeItem> items = new ArrayList<>(Math.min(found.size(), Math.max(limit, 0)));
+        for (StoredEntry entry : found.subList(0, Math.min(found.size(), Math.max(limit, 0)))) {
+            items.add(bridgeItemOf(entry));
+        }
+        return List.copyOf(items);
+    }
+
+    @Override
+    public synchronized BridgeItem bridgeItem(UUID id, String kind) {
+        requireUnlocked();
+        return bridgeItemOf(bridgeEntry(id, kind));
+    }
+
+    @Override
+    public synchronized BridgeFields bridgeFields(UUID id, String kind, java.util.Set<String> roles, boolean granted) {
+        requireUnlocked();
+        StoredEntry entry = bridgeEntry(id, kind);
+        requireBridgeGrant(entry, granted);
+        java.util.LinkedHashMap<String, char[]> values = new java.util.LinkedHashMap<>();
+        try {
+            for (EntryV2.Field field : entry.v2().fields()) {
+                String role = field.role();
+                if (!roles.contains(role) || values.containsKey(role)) {
+                    continue; // the first field of each role, as the app shows it
+                }
+                switch (field.kind()) {
+                    case EntryV2.Field.TEXT, EntryV2.Field.DATE -> {
+                        if (field.value() != null) {
+                            values.put(role, field.value().toCharArray());
+                        }
+                    }
+                    case EntryV2.Field.HIDDEN -> values.put(role, openHidden(id, field));
+                    default -> {
+                        // a one-time code or a field of a later kind is never a value of a form
+                    }
+                }
+            }
+            return new BridgeFields(values);
+        } catch (RuntimeException e) {
+            values.values().forEach(v -> Arrays.fill(v, '\0'));
+            throw e;
+        }
+    }
+
+    private static void requireBridgeKind(String kind) {
+        if (!EntryV2.CARD.equals(kind) && !EntryV2.IDENTITY.equals(kind)) {
+            throw new IllegalArgumentException("Only cards and identities are items of the bridge");
+        }
+    }
+
+    /** A card or an identity outside the trash, of exactly this kind. */
+    private StoredEntry bridgeEntry(UUID id, String kind) {
+        requireBridgeKind(kind);
+        StoredEntry entry = existing(id);
+        if (inTrash(entry) || !entry.v2().kind().equals(kind)) {
+            throw new NoSuchElementException("No " + kind + " with id " + id);
+        }
+        return entry;
+    }
+
+    private static BridgeItem bridgeItemOf(StoredEntry entry) {
+        EntryV2 v2 = entry.v2();
+        String brand = "";
+        String last4 = "";
+        if (v2.kind().equals(EntryV2.CARD)) {
+            for (EntryV2.Field field : v2.fields()) {
+                if (brand.isEmpty() && field.role().equals("card.brand") && field.kind().equals(EntryV2.Field.TEXT)
+                        && field.value() != null) {
+                    String trimmed = field.value().strip();
+                    brand = trimmed.length() <= BridgeItem.MAX_BRAND ? trimmed : "";
+                }
+                if (last4.isEmpty() && field.role().equals("card.number") && field.kind().equals(EntryV2.Field.HIDDEN)
+                        && field.hint() != null && LAST4.matcher(field.hint()).matches()) {
+                    last4 = field.hint(); // what the app's lists show; empty while the vault's hint is off
+                }
+            }
+        }
+        return new BridgeItem(entry.id(), v2.kind(), v2.title(), brand, last4, v2.reprompt(), v2.favorite());
+    }
+
     /** The first one-time code field of an entry, or null. */
     private static EntryV2.Field firstTotp(EntryV2 v2) {
         for (EntryV2.Field field : v2.fields()) {

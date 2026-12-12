@@ -355,7 +355,10 @@ export function NewKindEntryForm({
   const [notes, setNotes] = useState("");
   const [values, setValues] = useState<Record<string, string>>({});
   const [hiddenFilled, setHiddenFilled] = useState(false);
-  const [reprompt, setReprompt] = useState(false);
+  // a new card asks for the master passphrase before its number is shown, copied or filled into a browser's form
+  // (docs/concepts/browser-extension.md 5.7); the user may turn it off for the card
+  const repromptDefault = kind === "card";
+  const [reprompt, setReprompt] = useState(repromptDefault);
   const [tags, setTags] = useState("");
   const [expires, setExpires] = useState("");
   const [favorite, setFavorite] = useState(false);
@@ -415,7 +418,7 @@ export function NewKindEntryForm({
     },
   );
 
-  const dirty = title !== "" || cleanUrls(urls).length > 0 || notes !== "" || Object.values(values).some((v) => v !== "") || hiddenFilled || bodyFilled || reprompt || tags !== "" || favorite || expires !== "" || extra.dirty;
+  const dirty = title !== "" || cleanUrls(urls).length > 0 || notes !== "" || Object.values(values).some((v) => v !== "") || hiddenFilled || bodyFilled || reprompt !== repromptDefault || tags !== "" || favorite || expires !== "" || extra.dirty;
   const description = kindDescription(kind);
   useEffect(() => onState({ busy, dirty, description }), [busy, dirty, description, onState]);
 

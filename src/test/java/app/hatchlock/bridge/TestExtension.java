@@ -214,6 +214,34 @@ public final class TestExtension {
                 + "\",\"port\":443,\"what\":\"" + what + "\"}");
     }
 
+    /** {@code items}: the cards or identities a page's form may take ({@code kinds} as a JSON array's content). */
+    Answer items(String scheme, String host, int port, String kinds) {
+        return request("{\"type\":\"items\",\"scheme\":\"" + scheme + "\",\"host\":\"" + host + "\",\"port\":" + port
+                + ",\"kinds\":[" + kinds + "]}");
+    }
+
+    /** {@code values}: the parts ({@code parts} as a JSON array's content) of one card or identity. */
+    Answer values(String ref, String scheme, String host, int port, String parts) {
+        return request("{\"type\":\"values\",\"ref\":\"" + ref + "\",\"scheme\":\"" + scheme + "\",\"host\":\""
+                + host + "\",\"port\":" + port + ",\"parts\":[" + parts + "]}");
+    }
+
+    /** The parts of a values frame's value: name and value (UTF-8), in order. */
+    static java.util.LinkedHashMap<String, String> parts(byte[] value) {
+        java.util.LinkedHashMap<String, String> out = new java.util.LinkedHashMap<>();
+        int at = 0;
+        while (at < value.length) {
+            int nameLength = length(value, at);
+            String name = new String(value, at + 4, nameLength, US_ASCII);
+            at += 4 + nameLength;
+            int valueLength = length(value, at);
+            out.put(name, new String(value, at + 4, valueLength, UTF_8));
+            at += 4 + valueLength;
+        }
+        assertEquals(value.length, at, "nothing after the last part");
+        return out;
+    }
+
     /** {@code copy}: the app copies {@code what} to its clipboard; the answer never holds the value. */
     Answer copy(String ref, String host, String what) {
         return request("{\"type\":\"copy\",\"ref\":\"" + ref + "\",\"scheme\":\"https\",\"host\":\"" + host

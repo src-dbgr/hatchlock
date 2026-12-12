@@ -169,6 +169,66 @@ class BridgeAllocationTest {
     }
 
     @Test
+    void theLargestItemsLookupStaysWithinTheBudget() {
+        // more cards and identities than one answer lists, with the longest titles in 3-byte UTF-8 and a brand
+        for (int i = 0; i < 40; i++) {
+            String tail = String.format("%03d", i);
+            fixture.card("€".repeat(197) + tail, null, "4111 1111 1111 " + (1000 + i), null, null, null,
+                    "€".repeat(40), false);
+            fixture.identity("€".repeat(197) + tail, false, "id.email", "e" + i + "@example.org");
+        }
+        freshSession();
+        List<Long> costs = new ArrayList<>();
+        for (int i = 0; i < 400; i++) {
+            if (i > 0 && i % 150 == 0) {
+                freshSession();
+            }
+            fixture.advance(Duration.ofSeconds(7));
+            long cost = measure(extension.next("{\"type\":\"items\",\"scheme\":\"https\",\"host\":\""
+                    + LONGEST_HOST + "\",\"port\":443,\"kinds\":[\"card\",\"identity\"]}"));
+            if (i >= 350) {
+                costs.add(cost);
+            }
+        }
+        long max = Collections.max(costs);
+        System.out.println("bridge allocation: the largest items lookup " + max + " bytes");
+        assertTrue(max < BridgeService.REQUEST_ALLOCATION_BUDGET * 9 / 10, max + " bytes: a margin of 10 %");
+    }
+
+    @Test
+    void theLargestValuesFillStaysWithinTheBudget() throws Exception {
+        // every part an identity may give, each as long as allowed (500 characters, 3-byte UTF-8), the address at the
+        // format's 1 000 characters of a text field
+        String half = "€".repeat(249);
+        fixture.identity("Largest", false, "id.name", half + " " + half, "id.email", "€".repeat(500),
+                "id.phone", "€".repeat(500), "id.company", "€".repeat(500), "id.birthdate", "1990-07-04",
+                "id.address", "€".repeat(300) + "\n" + "€".repeat(300) + "\n" + "€".repeat(200) + "\n8001 "
+                        + "€".repeat(100) + "\n" + "€".repeat(60) + "\n" + "€".repeat(30));
+        for (BridgeService.PairingView pairing : fixture.service.pairings()) {
+            fixture.service.setIdentityScope(pairing.id(), true);
+        }
+        String parts = String.join(",", FormParts.IDENTITY_PARTS.keySet().stream().map(p -> "\"" + p + "\"").toList());
+        List<Long> costs = new ArrayList<>();
+        for (int i = 0; i < 300; i++) {
+            if (i % 15 == 0) {
+                freshSession();
+            }
+            fixture.advance(Duration.ofSeconds(7));
+            String ref = extension.items("https", "shop.example", 443, "\"identity\"").json().get("identities")
+                    .get(0).get("ref").asText();
+            fixture.advance(Duration.ofSeconds(7));
+            long cost = measure(extension.next("{\"type\":\"values\",\"ref\":\"" + ref + "\",\"scheme\":\"https\","
+                    + "\"host\":\"shop.example\",\"port\":443,\"parts\":[" + parts + "]}"));
+            if (i >= 250) {
+                costs.add(cost);
+            }
+        }
+        long max = Collections.max(costs);
+        System.out.println("bridge allocation: the largest values fill " + max + " bytes");
+        assertTrue(max < BridgeService.REQUEST_ALLOCATION_BUDGET, max + " bytes");
+    }
+
+    @Test
     void theHeapCheckRefusesARequestWithoutRoomForIt() {
         app.hatchlock.vault.HeapCheck.setForTest(() -> 80L * 1024 * 1024 - 100 * 1024, () -> 100L * 1024 * 1024);
         try {

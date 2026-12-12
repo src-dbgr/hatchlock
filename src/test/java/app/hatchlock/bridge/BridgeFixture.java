@@ -189,6 +189,48 @@ public final class BridgeFixture implements AutoCloseable {
                 reprompt), fields, password.toCharArray()).id();
     }
 
+    /** A card with the built-in fields of the app's form (docs/vault-format-7.md 9.6); null values are left out. */
+    UUID card(String title, String holder, String number, String expiry, String cvv, String pin, String brand,
+              boolean reprompt) {
+        List<FieldDraft> fields = new ArrayList<>();
+        if (holder != null) {
+            fields.add(FieldDraft.text("Cardholder", "card.holder", holder));
+        }
+        if (number != null) {
+            fields.add(FieldDraft.hidden("Number", "card.number", number.toCharArray()));
+        }
+        if (expiry != null) {
+            fields.add(FieldDraft.date("Expiry", "card.expiry", expiry));
+        }
+        if (cvv != null) {
+            fields.add(FieldDraft.hidden("Security code", "card.cvv", cvv.toCharArray()));
+        }
+        if (pin != null) {
+            fields.add(FieldDraft.hidden("PIN", "card.pin", pin.toCharArray()));
+        }
+        if (brand != null) {
+            fields.add(FieldDraft.text("Brand", "card.brand", brand));
+        }
+        return vault.createEntry(new EntryContent("card", title, "", List.of(), "", List.of(), false, null, reprompt),
+                fields).id();
+    }
+
+    /** An identity; {@code fields} alternate role and value ({@code id.document} becomes a hidden field). */
+    UUID identity(String title, boolean reprompt, String... fields) {
+        List<FieldDraft> drafts = new ArrayList<>();
+        for (int i = 0; i < fields.length; i += 2) {
+            String role = fields[i];
+            String value = fields[i + 1];
+            drafts.add(switch (role) {
+                case "id.document" -> FieldDraft.hidden("Passport", role, value.toCharArray());
+                case "id.birthdate" -> FieldDraft.date("Birth date", role, value);
+                default -> FieldDraft.text(role, role, value);
+            });
+        }
+        return vault.createEntry(new EntryContent("identity", title, "", List.of(), "", List.of(), false, null,
+                reprompt), drafts).id();
+    }
+
     /** Runs the vault's pending pass of the password check: the flags of the candidates are ready. */
     void healthReady() {
         TestVaults.awaitHealth(vault);
