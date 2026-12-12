@@ -201,4 +201,19 @@ class KeePassImportApiTest {
         assertEquals(404, send("GET", "/api/import/jobs/" + job, null).statusCode(), "dropped with the old session");
         assertEquals(0, read(send("GET", "/api/entries", null)).size());
     }
+
+    @Test
+    void anImportThatRanAcrossALockIsReportedAfterTheUnlock() throws Exception {
+        String job = startJob("import", "kp", null, KdbxTestFiles.database("kp", null, 10, false));
+        for (int i = 0; i < 600 && read(send("GET", "/api/entries", null)).size() < 2; i++) {
+            Thread.sleep(10); // the transaction has committed, its outcome is not fetched yet
+        }
+        assertEquals(204, send("POST", "/api/lock", null).statusCode());
+        assertEquals(423, send("GET", "/api/import/jobs/" + job, null).statusCode());
+        assertEquals(204, send("POST", "/api/unlock", KdbxTestFiles.concat(new byte[]{0, 0}, MASTER.getBytes(UTF_8)))
+                .statusCode());
+        HttpResponse<byte[]> outcome = send("GET", "/api/import/jobs/" + job, null);
+        assertEquals(200, outcome.statusCode(), "not lost with the session: no second import by mistake");
+        assertEquals(2, read(outcome).get("result").get("imported").asInt());
+    }
 }

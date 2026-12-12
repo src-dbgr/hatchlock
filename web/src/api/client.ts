@@ -78,6 +78,17 @@ export class KeePassCancelled extends Error {
   }
 }
 
+/**
+ * Asking for the outcome of a KeePass import failed after the job had started (the vault locked, the app was not
+ * reachable): its entries may have been imported. `cause` is the error itself.
+ */
+export class KeePassOutcomeUnknown extends Error {
+  constructor(override readonly cause: unknown) {
+    super("outcome unknown");
+    this.name = "KeePassOutcomeUnknown";
+  }
+}
+
 export type UnlockFailure = "keyFileRequired" | "wrongKeyFile" | "wrongMaster";
 
 /** Maps the unlock error reasons; a 401 without a reason counts as a wrong passphrase. */
@@ -502,7 +513,12 @@ export const api = {
         }
         throw new KeePassCancelled();
       }
-      const status = await json<KeePassJobStatus<T>>(await request("GET", `/api/import/jobs/${job}`));
+      let status: KeePassJobStatus<T>;
+      try {
+        status = await json<KeePassJobStatus<T>>(await request("GET", `/api/import/jobs/${job}`));
+      } catch (err) {
+        throw mode === "import" ? new KeePassOutcomeUnknown(err) : err;
+      }
       if (status.state === "done") return status.result;
       onProgress({ phase: status.phase, elapsedMillis: status.elapsedMillis, estimateMillis: status.estimateMillis });
       await new Promise<void>((resolve) => {

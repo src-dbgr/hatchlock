@@ -449,4 +449,42 @@ class KdbxAttackTest {
         long verify = ImportMemoryTest.allocated() - before;
         assertTrue(verify < 256 << 10, (verify >> 10) + " KiB for " + (large.length >> 10) + " KiB in blocks of 1 KiB");
     }
+
+    /** A database whose XML is exactly {@code xml} (any bytes, any encoding). */
+    private static byte[] withRawXml(byte[] xml) {
+        KdbxFixtures.Builder builder = KdbxFixtures.builder().xml(xml("", ""));
+        int inner = 5 + 4 + 5 + 64 + 5; // stream id, stream key, end
+        builder.payloadHook = plain -> KdbxFixtures.concat(Arrays.copyOf(plain, inner), xml);
+        return builder.build();
+    }
+
+    @Test
+    void onlyUtf8ReachesTheParser() {
+        String comment = "<!--" + "\u013c\u013e\u0122".repeat(2_000_000) + "-->"; // ļľĢ: low bytes < > "
+        String doc = xml(comment, entry("", "Title", "t", "*Password", "p"));
+        java.nio.charset.Charset utf16le = java.nio.charset.StandardCharsets.UTF_16LE;
+        List<byte[]> documents = List.of(
+                KdbxFixtures.concat(new byte[]{(byte) 0xFF, (byte) 0xFE}, doc.getBytes(utf16le)), // UTF-16LE with BOM
+                doc.getBytes(utf16le), // without BOM: 3C 00 3F 00
+                doc.getBytes(java.nio.charset.StandardCharsets.UTF_16), // UTF-16BE with BOM
+                doc.replace("encoding=\"utf-8\"", "encoding=\"UTF-16\"").getBytes(utf16le),
+                doc.replace("encoding=\"utf-8\"", "encoding=\"UTF-16\"").getBytes(UTF_8),
+                doc.replace("encoding=\"utf-8\"", "encoding=\"ISO-2022-JP\"").getBytes(UTF_8),
+                // ISO-2022-JP: an escape sequence starts double-byte text in which " and > are no characters
+                KdbxFixtures.concat("<?xml version=\"1.0\"?><KeePassFile><Meta><X a=\"".getBytes(UTF_8),
+                        new byte[]{0x1B, '$', 'B', '"', '>', 0x1B, '(', 'B'}, "\"/></Meta></KeePassFile>".getBytes(UTF_8)));
+        for (byte[] document : documents) {
+            byte[] file = withRawXml(document);
+            IllegalArgumentException e = refused(file);
+            assertEquals(Code.KDBX_INVALID, code(e));
+            assertEquals("xml", problem(e));
+            long allocated = allocation(file);
+            assertTrue(allocated < 24L << 20, (allocated >> 20) + " MiB");
+        }
+        String plain = xml("", entry("", "Title", "t", "Password", "p")); // raw: no protected value
+        try (EntryImportResult result = read(withRawXml(plain.replace("encoding=\"utf-8\"", "encoding=\"UTF-8\"")
+                .getBytes(UTF_8)))) {
+            assertEquals(1, result.items().size(), "UTF-8 declared in any case is read");
+        }
+    }
 }

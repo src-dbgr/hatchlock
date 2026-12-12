@@ -1062,7 +1062,8 @@ MEMORY_LOW` if the heap has no room for four times the declared body). Jobs run 
 the phase `waiting` means the job waits until the one before (a cancelled Argon2 run that cannot be stopped) has
 ended, and a job cancelled while it waits never starts. A job belongs to the vault and the unlock session it was
 started in: a lock (also the automatic one), an unlock and a switch of vault cancel it, and an import does not begin
-in another session.
+in another session. An import whose transaction began keeps its outcome across a lock: the next poll after the
+unlock gets it.
 
 - `GET /api/import/jobs/{job}` while it runs: `200 {"state": "running", "phase": "starting" | "key" | "reading",
   "elapsedMillis", "estimateMillis"}`; `estimateMillis` is the expected time of the key derivation (memory × passes,
@@ -1094,8 +1095,9 @@ the final empty block and nothing after it: altered, truncated, reordered or ext
 matched), GZip with a running cap of 256 MiB on the inflated bytes, the inner header (ChaCha20 or Salsa20 inner
 stream; at most 1 000 binaries, each kept only up to 1 MiB and within the vault's room) and the XML. The XML is
 read with the JDK's StAX parser: DTDs and external entities off, no entity replacement, no resolver; a document
-type or an entity reference refuses the file (`KDBX_INVALID` `dtd`), nothing is expanded, no file is read. Before
-the parser, a guard on the bytes refuses comments, CDATA sections and processing instructions (KeePass writes none;
+type or an entity reference refuses the file (`KDBX_INVALID` `dtd`), nothing is expanded, no file is read. Only UTF-8
+is read (KeePass writes nothing else): NUL, ESC, the bytes of a UTF-16 byte order mark and a declaration naming
+another encoding refuse the file. Before the parser, a guard on the bytes refuses comments, CDATA sections and processing instructions (KeePass writes none;
 the XML declaration at the start is allowed) and caps a tag with its attributes at 64 KiB and a text between tags
 at 2 MiB (`limit` `tag`, `text`), so no single token can make the parser's buffers grow. Depth at
 most 64 elements, 2 000 000 elements, 50 000 entries (`IMPORT_TOO_MANY_ITEMS`), 1 000 strings and 1 000 older

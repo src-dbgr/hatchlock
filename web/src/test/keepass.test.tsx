@@ -77,4 +77,19 @@ describe("import of a KeePass database", () => {
     expect(await within(dialog).findByRole("button", { name: "Open and preview" })).toBeTruthy();
     expect(toasts().some((t) => t.includes("Nothing was imported"))).toBe(true);
   });
+
+  it("says the import may have run when its outcome cannot be fetched", async () => {
+    const { mock, user, dialog } = await openImport();
+    await user.upload(within(dialog).getByLabelText("File to import"), new File([mockKeePassFile(CSV, "kp pw")], "db.kdbx"));
+    await user.type(await within(dialog).findByLabelText("Password of the database"), "kp pw");
+    await user.click(within(dialog).getByRole("button", { name: "Open and preview" }));
+    await within(dialog).findByText("KeePass (KDBX 4)");
+    mock.overrides.push((method, url) =>
+      method === "GET" && url.startsWith("/api/import/jobs/")
+        ? new Response(JSON.stringify({ error: "Internal error", reason: "INTERNAL_ERROR" }), { status: 500 })
+        : null,
+    );
+    await user.click(within(dialog).getByRole("button", { name: /^Import 1 entry/ }));
+    await waitFor(() => expect(toasts().some((t) => t.includes("may have completed"))).toBe(true));
+  });
 });

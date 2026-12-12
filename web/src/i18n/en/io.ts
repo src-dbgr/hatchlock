@@ -37,6 +37,7 @@ export const io = {
   "io.import.decryptingKeePass": "Opening the database…",
   "io.import.keepassKey": "Deriving the key of the database – about {seconds} s",
   "io.import.keepassWaiting": "Waiting until the import before it has ended…",
+  "io.import.keepassMaybeImported": "The import may have completed. Check the vault before you import the database again.",
   "io.import.keepassReading": "Reading the entries…",
   "io.import.keepassProgress": "Progress of opening the database",
   "io.import.openAndPreview": "Open and preview",

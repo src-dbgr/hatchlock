@@ -1,5 +1,5 @@
 import { useEffect, useId, useReducer, useRef, type ChangeEvent, type FormEvent } from "react";
-import { api, ApiError, hasReason, isReadOnlyRefusal, KeePassCancelled } from "../api/client";
+import { api, ApiError, hasReason, isReadOnlyRefusal, KeePassCancelled, KeePassOutcomeUnknown } from "../api/client";
 import type { CsvImportResult, CsvPreview, DuplicateMode, KeePassProgress } from "../api/types";
 import { useApp } from "../context";
 import {
@@ -306,6 +306,11 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
           notify(t("io.import.cancelled"), "info");
         }
         return;
+      }
+      if (err instanceof KeePassOutcomeUnknown) {
+        // the import may have run: a second one would add every entry again
+        notify(t("io.import.keepassMaybeImported"), "info");
+        err = err.cause;
       }
       // The file stays chosen (preview kept); the state shows the vault as read-only.
       if (isReadOnlyRefusal(err)) void refreshInfo();

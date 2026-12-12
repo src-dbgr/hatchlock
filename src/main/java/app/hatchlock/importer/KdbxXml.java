@@ -137,7 +137,7 @@ final class KdbxXml {
                                   ImportProgress progress) {
         XMLStreamReader reader;
         try {
-            reader = factory().createXMLStreamReader(new Guard(xml));
+            reader = factory().createXMLStreamReader(new Guard(xml), "UTF-8"); // UTF-8 only: the guard reads bytes
         } catch (XMLStreamException e) {
             throw malformed();
         }
@@ -1397,6 +1397,7 @@ final class KdbxXml {
         private long position;
         private boolean declarationAllowed = true;
         private int previous;
+        private final StringBuilder declaration = new StringBuilder();
 
         Guard(InputStream in) {
             this.in = in;
@@ -1422,6 +1423,11 @@ final class KdbxXml {
 
         private void check(int b) {
             position++;
+            // UTF-8 only (KeePass writes nothing else): in UTF-16 or ISO-2022-JP the byte checks below would not see
+            // the characters, so NUL, ESC and the bytes of another byte order mark refuse the file
+            if (b == 0x00 || b == 0x1B || b == 0xFE || b == 0xFF) {
+                throw KdbxFile.invalid("xml", "The content of the KeePass database is not UTF-8");
+            }
             switch (state) {
                 case TEXT -> {
                     if (b == '<') {
@@ -1463,7 +1469,9 @@ final class KdbxXml {
                     if (++length > MAX_DECLARATION_BYTES) {
                         throw limit("tag", MAX_DECLARATION_BYTES);
                     }
+                    declaration.append((char) b);
                     if (b == '>' && previous == '?') {
+                        requireUtf8(declaration.toString());
                         state = TEXT;
                         length = 0;
                     }
@@ -1476,6 +1484,19 @@ final class KdbxXml {
                 }
             }
             previous = b;
+        }
+
+        /** The XML declaration names no encoding, or UTF-8. */
+        private static void requireUtf8(String declaration) {
+            java.util.regex.Matcher encoding = java.util.regex.Pattern
+                    .compile("encoding\\s*=\\s*[\"']([^\"']*)[\"']").matcher(declaration);
+            if (encoding.find() && !encoding.group(1).strip().equalsIgnoreCase("UTF-8")
+                    && !encoding.group(1).strip().equalsIgnoreCase("UTF8")) {
+                throw KdbxFile.invalid("xml", "The content of the KeePass database is not UTF-8");
+            }
+            if (!encoding.find(0) && declaration.contains("encoding")) {
+                throw KdbxFile.invalid("xml", "The XML declaration of the KeePass database is malformed");
+            }
         }
 
         private void tag(int b) {

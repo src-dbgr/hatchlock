@@ -1369,7 +1369,8 @@ final class ApiHandler implements HttpHandler {
             + app.hatchlock.importer.KdbxImport.MAX_KEY_FILE_BYTES + 64 * 1024;
 
     /** The KeePass import running, waiting or finished and not fetched yet. */
-    private volatile KeePassJob keePassJob;
+    private final java.util.concurrent.atomic.AtomicReference<KeePassJob> keePassJob =
+            new java.util.concurrent.atomic.AtomicReference<>();
     /**
      * The one worker of KeePass imports: a job cancelled while it waits is skipped, so cancel and start again never
      * queue key derivations; at most one runs, holding the KDF memory.
@@ -1475,7 +1476,7 @@ final class ApiHandler implements HttpHandler {
         requireUnlocked();
         Http.requireContentType(exchange, "application/octet-stream");
         CsvQuery query = CsvQuery.parse(exchange.getRequestURI().getRawQuery());
-        KeePassJob running = keePassJob;
+        KeePassJob running = keePassJob.get();
         if (running != null && !running.finished && !running.progress.cancelled()) {
             throw new RefusedException(Code.IMPORT_RUNNING, "Another KeePass import is running (in another tab?):"
                     + " cancel it or wait until it has ended");
@@ -1509,7 +1510,11 @@ final class ApiHandler implements HttpHandler {
         byte[] random = new byte[16];
         new SecureRandom().nextBytes(random);
         KeePassJob job = new KeePassJob(java.util.HexFormat.of().formatHex(random), query, session.get());
-        keePassJob = job;
+        if (!keePassJob.compareAndSet(running, job)) { // another start won the race
+            frame.close();
+            throw new RefusedException(Code.IMPORT_RUNNING, "Another KeePass import is running (in another tab?):"
+                    + " cancel it or wait until it has ended");
+        }
         try {
             keePassWorker.execute(() -> job.run(frame));
         } catch (java.util.concurrent.RejectedExecutionException e) {
@@ -1525,7 +1530,7 @@ final class ApiHandler implements HttpHandler {
      * import whose transaction began is not stopped: the answer is then its result, as for {@code GET}.
      */
     private void routeKeePassJob(HttpExchange exchange, String method, String id, boolean cancel) throws IOException {
-        KeePassJob job = keePassJob;
+        KeePassJob job = keePassJob.get();
         if (job == null || !job.id.equals(id)) {
             throw new NotFoundException();
         }
@@ -1534,7 +1539,7 @@ final class ApiHandler implements HttpHandler {
                 throw new NotFoundException();
             }
             if (!job.cancel()) {
-                keePassJob = null;
+                keePassJob.compareAndSet(job, null);
                 Http.sendNoContent(exchange);
                 return;
             }
@@ -1543,7 +1548,7 @@ final class ApiHandler implements HttpHandler {
         }
         if (!job.finished) {
             VaultService.State state = vault.state();
-            if (state != VaultService.State.UNLOCKED || job.session != session.get()) {
+            if (state != VaultService.State.UNLOCKED || job.session != session.get() && !job.committing) {
                 dropKeePassJob();
                 if (state != VaultService.State.UNLOCKED) {
                     throw new NotUnlockedException(state);
@@ -1556,7 +1561,10 @@ final class ApiHandler implements HttpHandler {
                     progress.estimateMillis(), null));
             return;
         }
-        keePassJob = null; // fetched once
+        if (job.committing) {
+            requireUnlocked(); // an import that ran across a lock is reported once the vault is open again
+        }
+        keePassJob.compareAndSet(job, null); // fetched once
         if (job.failure != null) {
             throw job.failure;
         }
@@ -1577,9 +1585,11 @@ final class ApiHandler implements HttpHandler {
 
     /** Cancels the job, if any, and forgets it and its result. */
     private void dropKeePassJob() {
-        KeePassJob job = keePassJob;
-        keePassJob = null;
-        if (job != null) {
+        KeePassJob job = keePassJob.get();
+        if (job == null || job.committing) {
+            return; // an import whose transaction began keeps its outcome, reported after the next unlock
+        }
+        if (keePassJob.compareAndSet(job, null)) {
             job.progress.cancel();
         }
     }

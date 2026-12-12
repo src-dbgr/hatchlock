@@ -1226,7 +1226,8 @@ billion-laughs document nor an external entity is ever expanded or read; depth, 
 counts are capped. The caps on counts alone did not bound memory: a single attribute, comment, processing
 instruction or CDATA section of 200 MB, compressed into a 190 KiB file, made the parser's buffers grow to about
 1 GiB per pass, and 200 values of a million characters about 1.4 GiB (found by a security review). So a guard on
-the bytes in front of StAX refuses comments, CDATA and processing instructions (KeePass writes none) and caps a
+the bytes in front of StAX reads UTF-8 only (NUL, ESC, other byte order marks and a declaration of another
+encoding refuse the file: in UTF-16 or ISO-2022-JP its byte checks would not see the characters) and refuses comments, CDATA and processing instructions (KeePass writes none) and caps a
 tag with its attributes at 64 KiB and a text between tags at 2 MiB; a value is kept only up to 64 Ki characters
 and an entry only up to 28 000 characters of values (twice what format 7 can store), beyond which its values are
 read past without a copy and the entry is left out; at most 96 MiB of values are copied per pass, and the heap

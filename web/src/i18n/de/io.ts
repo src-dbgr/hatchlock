@@ -35,6 +35,7 @@ export const io: Translation<typeof source> = {
   "io.import.decryptingKeePass": "Die Datenbank wird geöffnet…",
   "io.import.keepassKey": "Der Schlüssel der Datenbank wird abgeleitet – etwa {seconds} s",
   "io.import.keepassWaiting": "Es wird gewartet, bis der vorherige Import beendet ist…",
+  "io.import.keepassMaybeImported": "Der Import wurde möglicherweise abgeschlossen. Prüfen Sie den Tresor, bevor Sie die Datenbank erneut importieren.",
   "io.import.keepassReading": "Die Einträge werden gelesen…",
   "io.import.keepassProgress": "Fortschritt beim Öffnen der Datenbank",
   "io.import.openAndPreview": "Öffnen und Vorschau",
