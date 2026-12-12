@@ -17,10 +17,11 @@ export const io: Translation<typeof source> = {
   "io.import.how.other": "eine CSV-Datei mit Kopfzeile und den Spalten name/site, url, username und password",
   "io.import.jsonNote":
     "Ein JSON-Export enthält jede Art von Eintrag (Logins, Notizen, Karten, Identitäten, SSH-Schlüssel) mit seinen Feldern, " +
-    "Ordner als Tags, Favoriten und frühere Passwörter. Anhänge und Passkeys gehören nicht dazu.",
+    "Ordner als Tags, Favoriten und frühere Passwörter. Passkeys gehören nicht dazu, Anhänge nur zu einem verschlüsselten vollständigen Export von Hatchlock.",
 
   "io.import.fileEmpty": "Die Datei ist leer.",
   "io.import.fileTooLarge": "Die Datei ist grösser als 5 MiB.",
+  "io.import.fileTooLargeAge": "Die Datei ist grösser als 64 MiB, mehr als Hatchlock auf einmal importiert.",
   "io.import.fileTooLargeProton": "Die Datei ist grösser als 16 MiB. Exportieren Sie erneut aus Proton Pass, ohne Dateianhänge.",
   "io.import.fileTooLargeOnePassword":
     "Die Datei ist grösser als 16 MiB, mehr als Hatchlock auf einmal importiert. Entfernen Sie grosse Anhänge aus 1Password, oder exportieren Sie einen Tresor nach dem anderen.",
@@ -63,7 +64,7 @@ export const io: Translation<typeof source> = {
   "io.import.plainWarning":
     "Ein unverschlüsselter Export enthält Ihre Passwörter im Klartext. Löschen Sie ihn nach dem Import (und leeren Sie den Papierkorb).",
   "io.import.fileLabel": "Zu importierende Datei",
-  "io.import.fileHint": "Höchstens 5 MiB (ein Export von Proton Pass oder 1Password 16 MiB). Gespeichert wird erst, wenn Sie die Vorschau bestätigen.",
+  "io.import.fileHint": "Höchstens 5 MiB (ein Export von Proton Pass oder 1Password 16 MiB, ein verschlüsselter Export von Hatchlock 64 MiB). Gespeichert wird erst, wenn Sie die Vorschau bestätigen.",
   "io.import.reading": "{fileName} wird gelesen…",
   "io.import.notTakenOver": "Nicht übernommen",
   "io.import.itemsLabel": "Einträge in der Datei",
@@ -75,7 +76,7 @@ export const io: Translation<typeof source> = {
   "io.import.skipDuplicates": "Duplikate überspringen",
   "io.import.importDuplicates": "Duplikate auch importieren",
   "io.import.savedNote":
-    "Importierte Passwörter werden verschlüsselt im Tresor gespeichert und als «gespeichert» markiert. Einträge, die aus diesem Tresor mit einem generierten Passwort exportiert wurden, kommen als generierte Einträge zurück. Nur ein Export von 1Password (.1pux) bringt Anhänge mit; andere Exportdateien enthalten keine.",
+    "Importierte Passwörter werden verschlüsselt im Tresor gespeichert und als «gespeichert» markiert. Einträge, die aus diesem Tresor mit einem generierten Passwort exportiert wurden, kommen als generierte Einträge zurück. Nur ein Export von 1Password (.1pux) und ein verschlüsselter vollständiger Export von Hatchlock bringen Anhänge mit; andere Exportdateien enthalten keine.",
   "io.import.importing": "Wird importiert…",
   "io.import.deleteReminder": "Löschen Sie jetzt die exportierte Datei – sie enthält Ihre Passwörter im Klartext.",
 
@@ -85,11 +86,11 @@ export const io: Translation<typeof source> = {
   },
   "io.export.title": "Einträge exportieren",
   "io.export.description":
-    "Jeder Eintrag mit seinem aktuellen Passwort. Anhänge werden nicht exportiert: Sie sind nur in Sicherungen des Tresors enthalten.",
+    "Jeder Eintrag mit seinem aktuellen Passwort. Anhänge enthält nur der verschlüsselte vollständige Export: Der unverschlüsselte Export und die CSV lassen sie weg.",
   "io.export.content": "Inhalt",
   "io.export.json": "Vollständig (JSON, empfohlen)",
   "io.export.jsonHint":
-    "Jeder Eintrag jeder Art mit seinen Feldern, Tags, Favoriten und früheren Passwörtern, im JSON-Format von Bitwarden: hier ohne Verlust wieder importieren oder in Bitwarden.",
+    "Jeder Eintrag jeder Art mit seinen Feldern, Tags, Favoriten, früheren Passwörtern und (nur verschlüsselt) Anhängen, im JSON-Format von Bitwarden: hier ohne Verlust wieder importieren oder in Bitwarden (ohne die Anhänge).",
   "io.export.csv": "Logins und Notizen (CSV)",
   "io.export.csvHint":
     "Für 1Password, Proton Pass, Browser und andere Manager, die das CSV von Bitwarden lesen. Karten und Identitäten werden zu Logins, frühere Passwörter und Tags fallen weg.",
@@ -126,7 +127,7 @@ export const io: Translation<typeof source> = {
   },
   "io.exportSelected.listName": "Ausgewählte Einträge",
   "io.exportSelected.contains":
-    "Mit allen Feldern, Einmalcodes, Tags und früheren Passwörtern. Nicht enthalten: Anhänge und alle anderen Einträge. Immer verschlüsselt: Eine Datei zum Weitergeben soll ihre Passwörter niemandem zeigen, der sie unterwegs in die Hände bekommt.",
+    "Mit allen Feldern, Einmalcodes, Tags, früheren Passwörtern und Anhängen. Nicht enthalten: alle anderen Einträge. Immer verschlüsselt: Eine Datei zum Weitergeben soll ihre Passwörter niemandem zeigen, der sie unterwegs in die Hände bekommt.",
   "io.exportSelected.reprompt": {
     one: "{count} davon fragt nach dem Master-Passwort, bevor Geheimnisse angezeigt werden: Das Master-Passwort unten bestätigt ihn.",
     other: "{count} davon fragen nach dem Master-Passwort, bevor Geheimnisse angezeigt werden: Das Master-Passwort unten bestätigt sie.",

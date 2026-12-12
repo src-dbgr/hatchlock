@@ -24,10 +24,11 @@ public final class ImportFile {
 
     /**
      * Largest file accepted: an age file or a password-protected export of 5 MiB of content, or this app's complete
-     * export, plain or as an age file, of up to {@link BitwardenJson#MAX_OWN_EXPORT_BYTES} (a large vault). Every
-     * other content is limited to 5 MiB by its reader.
+     * export, plain or as an age file, of up to {@link BitwardenJson#MAX_OWN_EXPORT_FILE_BYTES} (a large vault with
+     * its attachments). A ZIP archive and an OpenPGP message are limited to
+     * {@link BitwardenJson#MAX_OWN_EXPORT_BYTES}, every other content to 5 MiB by its reader.
      */
-    public static final int MAX_FILE_BYTES = Math.max(AgeFile.maxFileLength(BitwardenJson.MAX_OWN_EXPORT_BYTES),
+    public static final int MAX_FILE_BYTES = Math.max(AgeFile.maxFileLength(BitwardenJson.MAX_OWN_EXPORT_FILE_BYTES),
             BitwardenEncrypted.MAX_FILE_BYTES);
 
     private ImportFile() {
@@ -72,11 +73,12 @@ public final class ImportFile {
      */
     public static Type typeOf(byte[] file) {
         if (file.length > MAX_FILE_BYTES) {
-            throw BitwardenJson.fileTooLarge(BitwardenJson.MAX_OWN_EXPORT_BYTES / (1024 * 1024));
+            throw BitwardenJson.fileTooLarge(BitwardenJson.MAX_OWN_EXPORT_FILE_BYTES / (1024 * 1024));
         }
         if (AgeFile.looksLikeAge(file)) {
             return Type.AGE;
         }
+        requireArchiveSize(file);
         if (OpenPgpSymmetric.looksLikePgp(file)) {
             return Type.PROTON_PASS_ENCRYPTED;
         }
@@ -111,8 +113,21 @@ public final class ImportFile {
             case PROTON_PASS_ENCRYPTED -> ProtonPassExport.decrypt(file, passphrase);
             // an age file (a complete export of a large vault may hold more than 5 MiB; the reader of its content
             // limits anything else to 5 MiB), or AgeException NOT_AN_AGE_FILE
-            default -> AgeFile.decrypt(file, passphrase, BitwardenJson.MAX_OWN_EXPORT_BYTES);
+            default -> AgeFile.decrypt(file, passphrase, BitwardenJson.MAX_OWN_EXPORT_FILE_BYTES);
         };
+    }
+
+    /** The entries an import skips as duplicates, null if it skips none: their attachments need no room and are not read. */
+    private static ImportDuplicates skippedDuplicates(List<Entry> existing, DuplicateMode mode) {
+        return mode == DuplicateMode.SKIP ? ImportDuplicates.of(existing.stream().map(Entry::draft).toList()) : null;
+    }
+
+    /** A ZIP archive or an OpenPGP message (Proton Pass, 1PUX) keeps its limit of 16 MiB: only this app's export grew. */
+    private static void requireArchiveSize(byte[] file) {
+        if (file.length > BitwardenJson.MAX_OWN_EXPORT_BYTES
+                && (ProtonPassExport.isZip(file) || OpenPgpSymmetric.looksLikePgp(file))) {
+            throw BitwardenJson.fileTooLarge(BitwardenJson.MAX_OWN_EXPORT_BYTES / (1024 * 1024));
+        }
     }
 
     /**
@@ -129,7 +144,8 @@ public final class ImportFile {
      *
      * @param content        not modified; the caller wipes it
      * @param attachmentRoom bytes of attachments the vault can still take ({@code VaultService.attachmentRoom}):
-     *                       the attachments of a 1PUX export beyond it are left out and named in the preview
+     *                       the attachments of a 1PUX export or of this app's complete export beyond it are left
+     *                       out and named in the preview
      * @return the preview; the caller closes it
      * @throws IllegalArgumentException for a file that cannot be read, or an encrypted one
      * @throws HeapCheck.Refused        if the app has too little memory to read it now
@@ -138,11 +154,9 @@ public final class ImportFile {
         if (AgeFile.looksLikeAge(content) || OpenPgpSymmetric.looksLikePgp(content)) {
             throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.EXPORT_NEEDS_PASSWORD, "This is an encrypted export: give its passphrase");
         }
+        requireArchiveSize(content);
         if (ProtonPassExport.isZip(content) && OnePasswordExport.is1pux(ZipArchive.entries(content))) {
-            // a duplicate the import skips needs no room for its attachments: they are not even read
-            ImportDuplicates skipped = mode == DuplicateMode.SKIP
-                    ? ImportDuplicates.of(existing.stream().map(Entry::draft).toList()) : null;
-            EntryImportResult result = OnePasswordExport.parse(content, attachmentRoom, skipped);
+            EntryImportResult result = OnePasswordExport.parse(content, attachmentRoom, skippedDuplicates(existing, mode));
             try {
                 return EntryImportPlan.of(result, existing, mode);
             } catch (RuntimeException | Error e) {
@@ -168,7 +182,7 @@ public final class ImportFile {
             }
         }
         if (BitwardenJson.looksLikeJson(content)) {
-            EntryImportResult result = BitwardenJson.parse(content);
+            EntryImportResult result = BitwardenJson.parse(content, attachmentRoom, skippedDuplicates(existing, mode));
             try {
                 return EntryImportPlan.of(result, existing, mode);
             } catch (RuntimeException | Error e) {

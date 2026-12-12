@@ -4,11 +4,14 @@ import app.hatchlock.message.Code;
 import app.hatchlock.message.Notice;
 import app.hatchlock.password.Password;
 import app.hatchlock.token.TokenCodec;
+import app.hatchlock.vault.AttachmentDamagedException;
+import app.hatchlock.vault.AttachmentInfo;
 import app.hatchlock.vault.Entry;
 import app.hatchlock.vault.EntryContent;
 import app.hatchlock.vault.EntryDetails;
 import app.hatchlock.vault.EntryExport;
 import app.hatchlock.vault.FieldDraft;
+import app.hatchlock.vault.HeapCheck;
 import app.hatchlock.vault.VaultCorruptedException;
 import app.hatchlock.vault.VaultService;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -46,14 +49,30 @@ import static java.nio.charset.StandardCharsets.UTF_8;
  * (a JSON array with the kind, label and role of every field in order and where its value is: so the entry
  * comes back exactly, also where Bitwarden has no field kind for it).
  * <p>
- * Not exported, as in the CSV export: entries in the trash, attachments, and values the vault cannot open
- * (a damaged secret record), which are named in {@code skipped}. Re-prompt entries need the export's re-entry first.
- * Passwords and hidden values never become Strings: the JSON is built in a {@code byte[]} that the caller
- * wipes, and every intermediate buffer is wiped.
+ * <b>Attachments</b> ({@code withAttachments}: the encrypted exports only) follow the items in a top-level member of
+ * this app, {@value #ATTACHMENTS_KEY}: one object per attachment, in the order of the entries and of their
+ * attachments, {@code {"item": <the id of its item>, "name": …, "size": <bytes>, "sha512": <128 lower-case hex
+ * digits of the content>, "data": <the content in base64 with padding (RFC 4648, section 4), no line breaks>}}.
+ * Bitwarden reads only {@code folders} and {@code items} and ignores the member, so the Bitwarden part of the file
+ * stays as it was; without attachments the member is absent and the file is byte for byte the one of earlier
+ * versions. The plain export never has it: files on disk in plain text are not where attachments belong.
+ * <p>
+ * Not exported, as in the CSV export: entries in the trash, and values the vault cannot open (a damaged secret
+ * record or attachment), which are named in {@code skipped}. Re-prompt entries need the export's re-entry first.
+ * Passwords, hidden values and attachments never become Strings: the JSON is built in a {@code byte[]} that the
+ * caller wipes, and every intermediate buffer is wiped.
  */
 public final class BitwardenJsonExport {
 
     static final String URLS_FIELD = BitwardenJson.URLS_FIELD;
+    /** The top-level member with the attachments (see the class description). */
+    public static final String ATTACHMENTS_KEY = "hatchlock-attachments";
+    /**
+     * Heap an export allocates per byte of attachment, measured (ImportMemoryTest: the content read
+     * from the vault and its sealed chunks, the base64 in the JSON buffer, the file copied out of it and encrypted)
+     * with a margin; the heap check before an export with attachments asks for this much room.
+     */
+    static final int EXPORT_BYTES_PER_ATTACHMENT_BYTE = 8;
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final Pattern MONTH = Pattern.compile("([0-9]{4})-([0-9]{2})");
     /** Roles that a Bitwarden card or identity has a place for. */
@@ -79,17 +98,44 @@ public final class BitwardenJsonExport {
      * larger than this app's import reads ({@link BitwardenJson#MAX_OWN_EXPORT_BYTES}).
      */
     public static byte[] build(VaultService vault, List<Entry> entries, List<String> skipped, List<Notice> warnings) {
-        byte[] file = buildFile(vault, entries, skipped, warnings);
-        if (file.length > BitwardenJson.MAX_OWN_EXPORT_BYTES) {
-            warnings.add(Notice.of(Code.EXPORT_TOO_LARGE_TO_IMPORT, "The export has " + (file.length >> 20)
-                    + " MiB, more than Hatchlock imports (" + (BitwardenJson.MAX_OWN_EXPORT_BYTES >> 20) + " MiB): it cannot"
-                    + " be imported into Hatchlock as one file. Keep a backup of the vault file to restore it.",
-                    Map.of("size", file.length >> 20, "max", BitwardenJson.MAX_OWN_EXPORT_BYTES >> 20)));
+        return build(vault, entries, skipped, warnings, false);
+    }
+
+    /**
+     * {@link #build(VaultService, List, List, List)}, with {@code withAttachments} also the attachments of the entries
+     * ({@value #ATTACHMENTS_KEY}; for the encrypted exports only). An attachment the vault cannot open is left out and
+     * named in {@code skipped} ({@code "<title>: attachment <name>"}).
+     *
+     * @throws app.hatchlock.vault.HeapCheck.Refused if the app has too little memory for the attachments right now;
+     *                                               nothing was read
+     */
+    public static byte[] build(VaultService vault, List<Entry> entries, List<String> skipped, List<Notice> warnings,
+                               boolean withAttachments) {
+        Built built = buildFile(vault, entries, skipped, warnings, withAttachments);
+        byte[] file = built.file();
+        int rest = file.length - built.attachmentBytes();
+        if (rest > BitwardenJson.MAX_OWN_EXPORT_BYTES) {
+            warnings.add(tooLargeToImport(rest, BitwardenJson.MAX_OWN_EXPORT_BYTES));
+        } else if (built.attachmentBytes() > BitwardenJson.MAX_ATTACHMENTS_SECTION_BYTES) {
+            warnings.add(tooLargeToImport(file.length, BitwardenJson.MAX_OWN_EXPORT_FILE_BYTES));
         }
         return file;
     }
 
-    private static byte[] buildFile(VaultService vault, List<Entry> entries, List<String> skipped, List<Notice> warnings) {
+    private static Notice tooLargeToImport(int size, int max) {
+        return Notice.of(Code.EXPORT_TOO_LARGE_TO_IMPORT, "The export has " + (size >> 20)
+                + " MiB, more than Hatchlock imports (" + (max >> 20) + " MiB): it cannot"
+                + " be imported into Hatchlock as one file. Keep a backup of the vault file to restore it.",
+                Map.of("size", size >> 20, "max", max >> 20));
+    }
+
+    /** The file, and how many of its bytes the member {@value #ATTACHMENTS_KEY} takes (0 if it has none). */
+    private record Built(byte[] file, int attachmentBytes) {
+    }
+
+    private static Built buildFile(VaultService vault, List<Entry> entries, List<String> skipped, List<Notice> warnings,
+                                   boolean withAttachments) {
+        List<Attached> attached = withAttachments ? attachedTo(vault, entries) : List.of();
         try (JsonBuffer out = new JsonBuffer()) {
             Map<String, String> folders = new LinkedHashMap<>();
             List<EntryDetails> details = new ArrayList<>(entries.size());
@@ -120,8 +166,114 @@ public final class BitwardenJsonExport {
                     item(out, vault, entry, details.get(i), export, folders, skipped, warnings);
                 }
             }
-            out.ascii("\n]}\n");
-            return out.toByteArray();
+            out.ascii("\n]");
+            int start = out.length();
+            attachments(out, vault, attached, skipped);
+            int attachmentBytes = out.length() - start;
+            out.ascii("}\n");
+            return new Built(out.toByteArray(), attachmentBytes);
+        }
+    }
+
+    // ---- attachments
+
+    /** An attachment to export, with its entry. */
+    private record Attached(Entry entry, AttachmentInfo info) {
+    }
+
+    /**
+     * The attachments of the entries, in their order, after the heap check for what exporting them costs: nothing of
+     * them is read yet.
+     */
+    private static List<Attached> attachedTo(VaultService vault, List<Entry> entries) {
+        List<Attached> attached = new ArrayList<>();
+        long bytes = 0;
+        for (Entry entry : entries) {
+            for (AttachmentInfo info : vault.attachments(entry.id())) {
+                attached.add(new Attached(entry, info));
+                bytes += info.size();
+            }
+        }
+        if (bytes > 0) {
+            HeapCheck.require(bytes * EXPORT_BYTES_PER_ATTACHMENT_BYTE / HeapCheck.COST_FACTOR);
+        }
+        return attached;
+    }
+
+    /**
+     * Writes {@code ,"hatchlock-attachments":[…]} if at least one attachment opens; nothing otherwise. Each content is
+     * read, written as base64 straight into the buffer and wiped.
+     */
+    private static void attachments(JsonBuffer out, VaultService vault, List<Attached> attached, List<String> skipped) {
+        if (attached.isEmpty()) {
+            return;
+        }
+        // the exact size of the file: one allocation instead of doublings, and handed out without a copy
+        long room = HEADER.length() + "\n]".length() + "}\n".length();
+        try (JsonBuffer meta = new JsonBuffer(1024)) {
+            for (int i = 0; i < attached.size(); i++) {
+                meta.clear();
+                metadata(meta, attached.get(i), attached.get(i).info().size());
+                room += (i == 0 ? 0 : 2) + meta.length() + base64Length(attached.get(i).info().size()) + "\"}".length();
+            }
+        }
+        out.reserve((int) Math.min(room, Integer.MAX_VALUE - 1024L));
+        boolean first = true;
+        for (Attached a : attached) {
+            byte[] content;
+            try {
+                content = vault.attachment(a.entry().id(), a.info().id());
+            } catch (AttachmentDamagedException | VaultCorruptedException e) {
+                if (vault.state() != VaultService.State.UNLOCKED) {
+                    throw e;
+                }
+                skipped.add(a.entry().draft().site() + ": attachment " + a.info().name());
+                continue;
+            }
+            try {
+                out.ascii(first ? HEADER : ",\n");
+                first = false;
+                metadata(out, a, content.length);
+                out.hex(sha512(content));
+                out.ascii("\",\"data\":\"");
+                out.base64(content);
+                out.ascii("\"}");
+            } finally {
+                Arrays.fill(content, (byte) 0);
+            }
+        }
+        if (!first) {
+            out.ascii("\n]");
+        }
+    }
+
+    private static final String HEADER = ",\"" + ATTACHMENTS_KEY + "\":[\n";
+
+    /**
+     * The start of an attachment, up to its data: {@code {"item":…,"name":…,"size":…,"sha512":"<digest>","data":"} with
+     * the 128 digits of the digest counted but not written (the caller writes them).
+     */
+    private static void metadata(JsonBuffer out, Attached a, long size) {
+        out.ascii("{\"item\":");
+        out.string(a.entry().id().toString());
+        out.ascii(",\"name\":");
+        out.string(a.info().name());
+        out.ascii(",\"size\":" + size + ",\"sha512\":\"");
+        if (out.counting) {
+            out.length += 128 + "\",\"data\":\"".length();
+        }
+    }
+
+    /** Characters of the base64 of {@code bytes} bytes, with padding. */
+    static long base64Length(long bytes) {
+        return (bytes + 2) / 3 * 4;
+    }
+
+    static byte[] sha512(byte[] content) {
+        try {
+            return java.security.MessageDigest.getInstance("SHA-512").digest(content);
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
         }
     }
 
@@ -525,8 +677,30 @@ public final class BitwardenJsonExport {
 
     /** A growing byte buffer for JSON that wipes every array it discards, and itself on close. */
     static final class JsonBuffer implements AutoCloseable {
-        private byte[] bytes = new byte[8192];
+        private static final char[] HEX = "0123456789abcdef".toCharArray();
+        private static final char[] BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".toCharArray();
+        private byte[] bytes;
         private int length;
+        /** Set once {@link #toByteArray()} gave out the buffer itself: the caller wipes it. */
+        private boolean handedOver;
+        /** Only counts what the size of the metadata of an attachment would be ({@link #metadata}). */
+        private final boolean counting;
+
+        JsonBuffer() {
+            this.bytes = new byte[8192];
+            this.counting = false;
+        }
+
+        /** A buffer that only counts: what {@link #metadata} writes into it is measured, then {@link #clear}ed. */
+        private JsonBuffer(int capacity) {
+            this.bytes = new byte[capacity];
+            this.counting = true;
+        }
+
+        void clear() {
+            Arrays.fill(bytes, 0, Math.min(length, bytes.length), (byte) 0);
+            length = 0;
+        }
 
         void ascii(String text) {
             for (int i = 0; i < text.length(); i++) {
@@ -580,6 +754,48 @@ public final class BitwardenJsonExport {
             put((byte) '"');
         }
 
+        /** {@code bytes} as lower-case hex digits (not quoted). */
+        void hex(byte[] bytes) {
+            for (byte b : bytes) {
+                put((byte) HEX[(b >> 4) & 0xf]);
+                put((byte) HEX[b & 0xf]);
+            }
+        }
+
+        /** {@code content} in base64 with padding (RFC 4648, section 4), not quoted; no copy of it is made. */
+        void base64(byte[] content) {
+            int i = 0;
+            for (; i + 3 <= content.length; i += 3) {
+                int n = (content[i] & 0xff) << 16 | (content[i + 1] & 0xff) << 8 | (content[i + 2] & 0xff);
+                put((byte) BASE64[n >>> 18]);
+                put((byte) BASE64[n >>> 12 & 0x3f]);
+                put((byte) BASE64[n >>> 6 & 0x3f]);
+                put((byte) BASE64[n & 0x3f]);
+            }
+            int left = content.length - i;
+            if (left > 0) {
+                int n = (content[i] & 0xff) << 16 | (left == 2 ? (content[i + 1] & 0xff) << 8 : 0);
+                put((byte) BASE64[n >>> 18]);
+                put((byte) BASE64[n >>> 12 & 0x3f]);
+                put((byte) (left == 2 ? BASE64[n >>> 6 & 0x3f] : '='));
+                put((byte) '=');
+            }
+        }
+
+        int length() {
+            return length;
+        }
+
+        /** Makes room for {@code extra} more bytes at once (a large export: one allocation, not a series of doublings). */
+        void reserve(int extra) {
+            long needed = (long) length + extra;
+            if (needed > bytes.length && needed < Integer.MAX_VALUE - 16) {
+                byte[] larger = Arrays.copyOf(bytes, (int) needed);
+                Arrays.fill(bytes, (byte) 0);
+                bytes = larger;
+            }
+        }
+
         private void escape(char c) {
             ascii(String.format("\\u%04x", (int) c));
         }
@@ -593,13 +809,20 @@ public final class BitwardenJsonExport {
             bytes[length++] = b;
         }
 
+        /** The bytes written: the buffer itself if it is exactly full (then {@link #close()} leaves it), else a copy. */
         byte[] toByteArray() {
+            if (length == bytes.length) {
+                handedOver = true;
+                return bytes;
+            }
             return Arrays.copyOf(bytes, length);
         }
 
         @Override
         public void close() {
-            Arrays.fill(bytes, (byte) 0);
+            if (!handedOver) {
+                Arrays.fill(bytes, (byte) 0);
+            }
         }
     }
 

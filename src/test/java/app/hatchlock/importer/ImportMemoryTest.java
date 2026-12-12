@@ -3,6 +3,7 @@ package app.hatchlock.importer;
 import app.hatchlock.FastTestKdf;
 import app.hatchlock.crypto.Secret;
 import app.hatchlock.vault.DuplicateMode;
+import app.hatchlock.vault.HeapCheck;
 import app.hatchlock.vault.SqliteVault;
 import app.hatchlock.vault.TestVaults;
 import org.junit.jupiter.api.Test;
@@ -11,6 +12,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.lang.management.ManagementFactory;
 import java.nio.file.Path;
 import java.security.SecureRandom;
+import java.util.List;
 import java.util.Locale;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -30,6 +32,17 @@ class ImportMemoryTest {
      */
     public static void main(String[] args) throws Exception {
         java.nio.file.Path folder = java.nio.file.Files.createTempDirectory("hatchlock-import-memory");
+        if (args.length > 0 && args[0].equals("attachments")) {
+            // a vault with 32 MiB of attachments: its encrypted export, then preview and import into a new vault
+            Runtime runtime = Runtime.getRuntime();
+            long before = runtime.totalMemory() - runtime.freeMemory();
+            AttachmentCosts costs = attachmentCosts(folder);
+            long after = runtime.totalMemory() - runtime.freeMemory();
+            System.out.printf(Locale.ROOT, "32 MiB of attachments, file %d MiB: export %d MiB, preview %d MiB, import %d MiB;"
+                            + " heap used +%d MiB in all (with filling the vault)%n", costs.fileBytes() >> 20,
+                    costs.exportBytes() >> 20, costs.previewBytes() >> 20, costs.importBytes() >> 20, (after - before) >> 20);
+            return;
+        }
         for (boolean compact : new boolean[]{false, true}) {
             byte[] file = bitwardenLogins(CsvReader.MAX_INPUT_BYTES - 4096, compact);
             try (SqliteVault vault = new SqliteVault(folder.resolve(compact + ".db"), new FastTestKdf(), new SecureRandom())) {
@@ -54,6 +67,108 @@ class ImportMemoryTest {
                         compact ? "compact" : "pretty", count, (afterPreview - before) >> 20, (afterImport - before) >> 20);
             }
         }
+    }
+
+    // ------------------------------------------------------------------ a vault full of attachments
+
+    private static final int MIB = 1024 * 1024;
+
+    /** A vault with the 32 MiB of attachments a vault may hold: 32 files of 1 MiB on four logins. */
+    static SqliteVault fullOfAttachments(Path file) throws Exception {
+        SqliteVault vault = new SqliteVault(file, new FastTestKdf(), new SecureRandom());
+        try (Secret master = Secret.fromPassphrase("a long master passphrase".toCharArray())) {
+            TestVaults.create(vault, master);
+        }
+        byte[] content = new byte[MIB];
+        app.hatchlock.vault.Entry entry = null;
+        for (int i = 0; i < 32; i++) {
+            if (i % 10 == 0) {
+                entry = vault.addStored(new app.hatchlock.vault.EntryDraft("Files " + i, "https://files" + i + ".example",
+                        "user", ""), ("pw-" + i).toCharArray());
+            }
+            new SecureRandom().nextBytes(content);
+            vault.attach(entry.id(), "file " + i + ".bin", content);
+        }
+        assertEquals(0, vault.attachmentRoom());
+        return vault;
+    }
+
+    /** What exporting, previewing and importing a full vault of attachments cost, measured on this thread. */
+    record AttachmentCosts(long exportBytes, int fileBytes, long previewBytes, long importBytes, long parseBytes) {
+    }
+
+    /**
+     * The complete encrypted export of a vault with 32 MiB of attachments, then its preview and its import into a new
+     * vault as the web app does them (two requests: each decrypts the file and parses it).
+     */
+    static AttachmentCosts attachmentCosts(Path folder) throws Exception {
+        try (SqliteVault source = fullOfAttachments(folder.resolve("source.db"));
+             SqliteVault target = new SqliteVault(folder.resolve("target.db"), new FastTestKdf(), new SecureRandom());
+             Secret passphrase = app.hatchlock.age.AgeFile.passphrase("an export passphrase".toCharArray())) {
+            try (Secret master = Secret.fromPassphrase("a long master passphrase".toCharArray())) {
+                TestVaults.create(target, master);
+            }
+            // classes loaded once (the export, age, the attachment reader): not part of what each run costs
+            byte[] warmUp = BitwardenJsonExport.build(source, source.entries().subList(0, 1), new java.util.ArrayList<>(),
+                    new java.util.ArrayList<>(), false);
+            try (ImportPreview plan = ImportFile.plan(warmUp, target.entries(), DuplicateMode.SKIP, 0)) {
+                assertEquals(1, plan.count());
+            }
+            long start = allocated();
+            byte[] json = BitwardenJsonExport.build(source, source.entries(), new java.util.ArrayList<>(),
+                    new java.util.ArrayList<>(), true);
+            byte[] file = app.hatchlock.age.AgeFile.encrypt(json, passphrase, 10, new SecureRandom());
+            java.util.Arrays.fill(json, (byte) 0);
+            long exportBytes = allocated() - start;
+
+            start = allocated();
+            byte[] content = ImportFile.decrypt(file, passphrase);
+            long parseStart = allocated();
+            try (ImportPreview preview = ImportFile.plan(content, target.entries(), DuplicateMode.SKIP,
+                    target.attachmentRoom())) {
+                assertEquals(List.of(), preview.warnings());
+            }
+            long parseBytes = allocated() - parseStart;
+            java.util.Arrays.fill(content, (byte) 0);
+            long previewBytes = allocated() - start;
+
+            start = allocated();
+            content = ImportFile.decrypt(file, passphrase);
+            try (ImportPreview plan = ImportFile.plan(content, target.entries(), DuplicateMode.SKIP,
+                    target.attachmentRoom())) {
+                assertEquals(4, plan.importInto(target).imported());
+            }
+            java.util.Arrays.fill(content, (byte) 0);
+            long importBytes = allocated() - start;
+            assertEquals(0, target.attachmentRoom(), "every attachment came back");
+            return new AttachmentCosts(exportBytes, file.length, previewBytes, importBytes, parseBytes);
+        }
+    }
+
+    /**
+     * What the export of a full vault of attachments, and its preview and import, may each cost (DESIGN.md 9.10):
+     * measured on macOS 154, 75 and 198 MiB for the 32 MiB (2026-12), with room for about 15 % more elsewhere. One
+     * more copy of the file (42 MiB) in the export or the preview passes its budget.
+     */
+    static final long ATTACHMENT_EXPORT_BUDGET = 184L << 20;
+    static final long ATTACHMENT_PREVIEW_BUDGET = 112L << 20;
+    static final long ATTACHMENT_IMPORT_BUDGET = 256L << 20;
+
+    @Test
+    void aVaultFullOfAttachmentsExportsAndImportsWithinItsBudget() throws Exception {
+        AttachmentCosts costs = attachmentCosts(dir);
+        System.out.printf(Locale.ROOT, "32 MiB of attachments: file %d MiB, export %d MiB, preview %d MiB (parse %d MiB),"
+                        + " import %d MiB%n", costs.fileBytes() >> 20, costs.exportBytes() >> 20, costs.previewBytes() >> 20,
+                costs.parseBytes() >> 20, costs.importBytes() >> 20);
+        assertTrue(costs.fileBytes() < BitwardenJson.MAX_OWN_EXPORT_FILE_BYTES, "the file imports");
+        assertTrue(costs.exportBytes() < ATTACHMENT_EXPORT_BUDGET, "export " + (costs.exportBytes() >> 20) + " MiB");
+        assertTrue(costs.previewBytes() < ATTACHMENT_PREVIEW_BUDGET, "preview " + (costs.previewBytes() >> 20) + " MiB");
+        assertTrue(costs.importBytes() < ATTACHMENT_IMPORT_BUDGET, "import " + (costs.importBytes() >> 20) + " MiB");
+        // the heap checks ask for at least what they guard: the export before it reads an attachment, the parse
+        long attachments = 32L * MIB;
+        assertTrue(attachments * BitwardenJsonExport.EXPORT_BYTES_PER_ATTACHMENT_BYTE >= costs.exportBytes());
+        assertTrue((long) costs.fileBytes() * HeapCheck.COST_FACTOR >= costs.parseBytes(), "parse "
+                + (costs.parseBytes() >> 20) + " MiB");
     }
 
     /**

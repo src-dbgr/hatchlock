@@ -349,6 +349,12 @@ export const server: Translation<typeof source> = {
   "server.ITEM_ATTACHMENT_LEFT_OUT.tooLarge": "{where}: ein Anhang grösser als 1 MiB nicht importiert.",
   "server.ITEM_ATTACHMENT_LEFT_OUT.beyond": "{where}: ein Anhang über die 10 hinaus, die ein Eintrag haben darf, nicht importiert.",
   "server.ITEM_ATTACHMENT_LEFT_OUT.vaultFull": "{where}: ein Anhang über die 32 MiB hinaus, die ein Tresor fassen darf, nicht importiert.",
+  "server.ITEM_ATTACHMENT_LEFT_OUT.damaged":
+    "{where}: ein Anhang, dessen Inhalt nicht zu seiner Grösse oder seinem SHA-512 passt, nicht importiert (die Datei ist beschädigt oder wurde verändert).",
+  "server.ATTACHMENTS_WITHOUT_ITEM": {
+    one: "{count} Anhang ohne Eintrag in der Datei nicht importiert.",
+    other: "{count} Anhänge ohne Eintrag in der Datei nicht importiert.",
+  },
   "server.ITEM_ATTACHMENTS.protonPass": { one: "{where}: {count} Anhang nicht importiert.", other: "{where}: {count} Anhänge nicht importiert." },
   "server.ITEM_UNKNOWN_FIELD_TYPE": "{where}: ein benutzerdefiniertes Feld eines Typs, den diese Version nicht kennt, nicht importiert.",
   "server.ITEM_ATTACHMENTS": {
@@ -443,6 +449,7 @@ export const server: Translation<typeof source> = {
   "server.LOST_ATTACHMENT_FILES.tooLarge": "Anhänge grösser als 1 MiB",
   "server.LOST_ATTACHMENT_FILES.beyond": "Anhänge über 10 pro Eintrag hinaus",
   "server.LOST_ATTACHMENT_FILES.vaultFull": "Anhänge über die 32 MiB hinaus, die ein Tresor fassen darf",
+  "server.LOST_ATTACHMENT_FILES.damaged": "Anhänge, deren Inhalt nicht zu Grösse oder SHA-512 passt",
   "server.LOST_ATTACHMENTS.protonPass": "Anhänge (Proton Pass exportiert sie als eigene Dateien, nicht importiert)",
   "server.LOST_ALIASES": "Alias-Einstellungen (nur die Alias-Adresse wird übernommen; der Alias bleibt bei Proton)",
   "server.LOST_ANDROID_APPS": "Verknüpfte Android-Apps",

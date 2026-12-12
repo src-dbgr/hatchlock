@@ -1290,7 +1290,9 @@ final class ApiHandler implements HttpHandler {
         requireUnlocked();
         Http.requireContentType(exchange, "application/octet-stream");
         CsvQuery query = CsvQuery.parse(exchange.getRequestURI().getRawQuery());
-        byte[] csv = Http.readBody(exchange, app.hatchlock.importer.BitwardenJson.MAX_OWN_EXPORT_BYTES); // CSV and other JSON: 5 MiB, checked by their readers
+        int max = app.hatchlock.importer.BitwardenJson.MAX_OWN_EXPORT_FILE_BYTES; // CSV and other JSON: 5 MiB, checked by their readers
+        requireHeapForImport(exchange, max);
+        byte[] csv = Http.readBody(exchange, max);
         try {
             previewOrImport(exchange, query, csv);
         } finally {
@@ -1308,6 +1310,7 @@ final class ApiHandler implements HttpHandler {
         requireUnlocked();
         Http.requireContentType(exchange, "application/octet-stream");
         CsvQuery query = CsvQuery.parse(exchange.getRequestURI().getRawQuery());
+        requireHeapForImport(exchange, ImportFile.MAX_FILE_BYTES + 4096);
         byte[] body = Http.readBody(exchange, ImportFile.MAX_FILE_BYTES + 4096);
         byte[] csv = null;
         try (SecretFrame frame = SecretFrame.parse(body, 2)) {
@@ -1325,6 +1328,16 @@ final class ApiHandler implements HttpHandler {
                 Arrays.fill(csv, (byte) 0);
             }
         }
+    }
+
+    /**
+     * The heap check before the body of an import is read (up to 64 MiB with attachments): the body, the frame's copy
+     * of it, the decrypted content and the attachments decoded from it are about four times its size, what
+     * {@link HeapCheck} asks room for. Refused before a byte is read; a body without a length counts as {@code max}.
+     */
+    private static void requireHeapForImport(HttpExchange exchange, int max) {
+        long declared = Http.declaredLength(exchange);
+        HeapCheck.require(declared >= 0 && declared <= max ? declared : max);
     }
 
     /**
@@ -1404,8 +1417,8 @@ final class ApiHandler implements HttpHandler {
     }
 
     /**
-     * Encrypted complete export: every entry of every kind as Bitwarden JSON ({@link BitwardenJsonExport}),
-     * encrypted to an age file with the export passphrase. Frame and checks as for {@code /api/export/age}.
+     * Encrypted complete export: every entry of every kind as Bitwarden JSON ({@link BitwardenJsonExport}), with the
+     * attachments, encrypted to an age file with the export passphrase. Frame and checks as for {@code /api/export/age}.
      */
     private void exportJsonAge(HttpExchange exchange) throws IOException, WrongMasterException, WrongKeyFileException {
         requireUnlocked();
@@ -1424,7 +1437,7 @@ final class ApiHandler implements HttpHandler {
                 vault.verifyReEntry(reEntry.reEntry());
                 List<Entry> entries = vault.entries();
                 count = entries.size();
-                byte[] json = BitwardenJsonExport.build(vault, entries, skipped, warnings);
+                byte[] json = BitwardenJsonExport.build(vault, entries, skipped, warnings, true);
                 try {
                     file = AgeFile.encrypt(json, passphrase, exportLogN, random);
                 } finally {
@@ -1459,7 +1472,7 @@ final class ApiHandler implements HttpHandler {
 
     /**
      * Encrypted complete export of chosen entries only, e.g. to give some logins to another person: the same
-     * Bitwarden JSON as {@code /api/export/json-age}, holding just these entries, always encrypted (there is no
+     * Bitwarden JSON as {@code /api/export/json-age}, holding just these entries and their attachments, always encrypted (there is no
      * plain variant: a file to hand over should not carry secrets in plain text). Frame: a re-entry (three
      * fields), (4) the export passphrase, (5) the ids of the entries, UTF-8, separated by commas. The ids and the
      * passphrase are checked before the master; an id that is not (or no longer) an entry of the list is
@@ -1486,7 +1499,7 @@ final class ApiHandler implements HttpHandler {
                     throw new NoSuchElementException("An entry of the selection is gone");
                 }
                 count = entries.size();
-                byte[] json = BitwardenJsonExport.build(vault, entries, skipped, warnings);
+                byte[] json = BitwardenJsonExport.build(vault, entries, skipped, warnings, true);
                 try {
                     file = AgeFile.encrypt(json, passphrase, exportLogN, random);
                 } finally {

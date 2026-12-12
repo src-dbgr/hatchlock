@@ -124,7 +124,10 @@ describe("csv file check", () => {
 
   it("accepts an encrypted export (.age) with room for the encryption overhead", () => {
     expect(csvFileProblem({ name: "hatchlock-vault-2026-12-05.csv.age", size: MAX_CSV_BYTES + 1000 })).toBeNull();
-    expect(csvFileProblem({ name: "x.age", size: MAX_AGE_BYTES + 1 })).toBe("The file is larger than 5 MiB.");
+    expect(csvFileProblem({ name: "hatchlock-vault-2026-12-12.json.age", size: 60 * 1024 * 1024 })).toBeNull(); // with attachments
+    expect(csvFileProblem({ name: "x.age", size: MAX_AGE_BYTES + 1 })).toBe(
+      "The file is larger than 64 MiB, more than Hatchlock imports at once.",
+    );
   });
 
   it("recognises a password-protected Bitwarden export by its bytes", () => {

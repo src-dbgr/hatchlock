@@ -135,7 +135,7 @@ symbols). The app shows the resulting strength and warns below 128 bits.
 | **Change password** | For saved entries: type in a new existing password. |
 | **Edit / Delete** | Changes title, username, websites (the first is the main one), notes, tags, favourite, expiry date and re-prompt. *Delete* moves the entry to the trash (*Undo* in the message); *Trash* restores it or deletes it for good, and an unlock deletes it 30 days later. |
 | **Fields** | Your own text, hidden, date and one-time code (TOTP) fields: add, change, reorder, remove. Hidden values show only on *Show* (hidden again after 10 s) or *Copy*; a card shows only the last four digits of its number. A one-time code shows while the entry is open, with the seconds left; add one by pasting its key or `otpauth://` address, or, in browsers that can read QR codes themselves (no library, nothing leaves the page), from a screenshot of the QR code. |
-| **Attachments** | Small files on an entry (at most 1 MiB each, 10 per entry), kept encrypted in the vault; downloaded as a file, never opened in the page. |
+| **Attachments** | Small files on an entry (at most 1 MiB each, 10 per entry), kept encrypted in the vault; downloaded as a file, never opened in the page. A backup of the vault file and the encrypted complete export (also of selected entries) carry them; the unencrypted export does not. |
 | **Tags, favourites, expiry** | Filter the list by a tag (instead of folders), by favourites (always listed first) or by what has expired or expires within 30 days. |
 | **Sort by** | Next to the search: by name (A–Z, Z–A, in the language of the page: "Ärzte" with the A, "Bank 2" before "Bank 10"), by creation or by last change (newest or oldest first). Favourites stay first; the order applies within the favourites and within the rest, to the search results and to the selection for the export. *Expiring* keeps the earliest expiry first (the order only breaks ties). The choice is kept in this browser (it is no secret). There is no "last used" on purpose: it would write the vault on every copy. |
 | **Check passwords** | The password report, computed on this computer: weak, shared and year-old passwords (and leaked ones, see below). *Possible duplicates* lists logins with the same username for the same site, by name or web address, as an import from several password managers leaves them; *Move to trash* removes one after a confirmation (restorable from the trash). |
@@ -315,8 +315,8 @@ hatch export favs.json.age --favorites           # every favourite (combine with
 
 **What the file holds:** the same as the complete export, for these entries only: every kind, all fields
 (hidden values and one-time code keys included), websites, notes, tags, favourite, re-prompt, expiry and
-previous passwords. Not in it: attachments (they are only in a vault backup), entries in the trash, and
-anything about your other entries. Entries with re-prompt are included; the master passphrase you type for
+previous passwords, and the attachments of these entries (each checked by its SHA-512 when it is imported). Not
+in it: entries in the trash, and anything about your other entries. Entries with re-prompt are included; the master passphrase you type for
 the export confirms them.
 
 **Always encrypted.** A selection has no unencrypted variant (no `--plain`): such a file is made to be
@@ -328,8 +328,9 @@ it another way than the file: in person or by phone, not in the same message.
 file and the passphrase. They import it with *Import / Export → Import from a file…* or
 `hatch import shared.json.age`, which asks for the passphrase and shows the entries before importing.
 They get exactly the shared entries, with saved passwords (a generated password cannot be derived in
-another vault, so it arrives as a saved one). Without Hatchlock, the official `age` tool decrypts the
-file (`age -d`), and Bitwarden imports the JSON inside.
+another vault, so it arrives as a saved one), and the attachments, as far as their vault has room (32 MiB in
+all, at most 10 per entry; what does not fit is named in the preview). Without Hatchlock, the official `age`
+tool decrypts the file (`age -d`), and Bitwarden imports the JSON inside (without the attachments).
 
 After sharing, the logins are known to someone else: change a password later only if you want to take
 access away again, and delete the file when it has arrived. A selection is not a backup of your vault

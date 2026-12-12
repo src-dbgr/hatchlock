@@ -63,8 +63,10 @@ import java.util.regex.Pattern;
  *       {@code hatchlock-expires}, {@code hatchlock-kind} and {@code hatchlock-fields} (the order, labels,
  *       kinds and roles of the fields, so that an entry comes back exactly as it was exported).</li>
  * </ul>
+ * The attachments of this app's encrypted complete export ({@value BitwardenJsonExport#ATTACHMENTS_KEY}) are read
+ * by {@link ExportAttachments}, after the items and without putting their base64 into the tree.
  * Never imported: ids (every entry gets new ones), {@code ext} and {@code crit} (concept entry-model-2,
- * 8.2), attachments and passkeys (named in the warnings), items in the trash, item types this version does
+ * 8.2), the attachments of Bitwarden's items and passkeys (named in the warnings), items in the trash, item types this version does
  * not know. An invalid one-time code is left out with a warning; an item that would break a rule of the
  * vault (e.g. the byte limit of an entry) is left out with a warning naming the rule, so that the import
  * never fails after the preview. Warnings name the item by its position and title, never a value.
@@ -177,7 +179,7 @@ public final class BitwardenJson {
      *                                  open it), invalid JSON or a file that is no Bitwarden export
      */
     public static Type type(byte[] file) {
-        requireSize(file, Math.max(BitwardenEncrypted.MAX_FILE_BYTES, MAX_OWN_EXPORT_BYTES));
+        requireSize(file, Math.max(BitwardenEncrypted.MAX_FILE_BYTES, MAX_OWN_EXPORT_FILE_BYTES));
         return type(TopLevel.scan(file)); // streamed: neither the items nor a large string are read into memory
     }
 
@@ -212,13 +214,39 @@ public final class BitwardenJson {
      * @throws HeapCheck.Refused             if the app has too little memory to read it now
      */
     public static EntryImportResult parse(byte[] json) {
+        return parse(json, ImportItem.MAX_VAULT_ATTACHMENT_BYTES, null);
+    }
+
+    /**
+     * Parses an unencrypted export, with the attachments of this app's complete export ({@link ExportAttachments}).
+     *
+     * @param json           not modified; the caller wipes it
+     * @param attachmentRoom bytes of attachments the vault can still take: attachments beyond it are left out and
+     *                       named
+     * @param duplicates     the entries an import skips as duplicates (their attachments are not read), or null
+     * @return the items; the caller closes the result
+     * @throws IllegalArgumentException      for invalid JSON, a broken limit, or an encrypted file
+     * @throws HeapCheck.Refused             if the app has too little memory to read it now
+     */
+    public static EntryImportResult parse(byte[] json, long attachmentRoom, app.hatchlock.vault.ImportDuplicates duplicates) {
         requireSize(json, maxInputBytes(json));
-        if (type(TopLevel.scan(json)) != Type.PLAIN) { // first, without reading the items
+        TopLevel top = TopLevel.scan(json);
+        if (type(top) != Type.PLAIN) { // first, without reading the items
             throw new InvalidInputException(Code.EXPORT_NEEDS_PASSWORD, "This export is password-protected: give its password");
         }
-        HeapCheck.require((long) json.length * PARSE_BYTES_PER_BYTE / HeapCheck.COST_FACTOR);
-        try (SecretJson.Document document = SecretJson.parse(json)) {
-            return new Reader(document.root()).read();
+        int section = top.attachments() == null ? 0 : top.attachments().length();
+        if (section > MAX_ATTACHMENTS_SECTION_BYTES || json.length - section > Math.min(maxInputBytes(json), MAX_OWN_EXPORT_BYTES)) {
+            throw fileTooLarge(section > MAX_ATTACHMENTS_SECTION_BYTES ? MAX_OWN_EXPORT_FILE_BYTES >> 20
+                    : Math.min(maxInputBytes(json), MAX_OWN_EXPORT_BYTES) >> 20);
+        }
+        // the tree of the entries, and the attachments decoded one by one (about one byte per byte of base64)
+        HeapCheck.require(((long) (json.length - section) * PARSE_BYTES_PER_BYTE + section) / HeapCheck.COST_FACTOR);
+        try (SecretJson.Document document = SecretJson.parse(json, SecretJson.MAX_DEPTH, BitwardenJsonExport.ATTACHMENTS_KEY)) {
+            Reader reader = new Reader(document.root());
+            if (top.attachments() != null) {
+                reader.attachments = new ExportAttachments(json, attachmentRoom, duplicates);
+            }
+            return reader.read();
         }
     }
 
@@ -240,6 +268,8 @@ public final class BitwardenJson {
         private final NotImported.Counter values = new NotImported.Counter();
         private int skipped;
         private boolean hatchlock;
+        /** The attachments of this app's export, if it has any; read after the items. */
+        private ExportAttachments attachments;
 
         Reader(Obj root) {
             this.root = root;
@@ -259,6 +289,9 @@ public final class BitwardenJson {
                     if (i % BUDGET_INTERVAL == BUDGET_INTERVAL - 1) {
                         HeapCheck.require(0); // still below 80 % of the heap: else stop before the next items
                     }
+                    if (attachments != null && list.get(i) instanceof Obj any) {
+                        attachments.seen(text(any.get("id")));
+                    }
                     if (!(list.get(i) instanceof Obj item)) {
                         warnings.add(Notice.of(Code.ITEM_NOT_AN_OBJECT, "Item " + (i + 1) + ": not an object, skipped",
                                 Map.of("item", i + 1)));
@@ -277,6 +310,9 @@ public final class BitwardenJson {
                         imported.check();
                         items.add(imported);
                         values.addAll(reader.lost);
+                        if (attachments != null) {
+                            attachments.item(text(item.get("id")), items.size() - 1, i + 1);
+                        }
                     } catch (IllegalArgumentException e) {
                         imported.close();
                         Map<String, Object> data = new java.util.LinkedHashMap<>(whereData(i + 1, imported.draft().site()));
@@ -286,6 +322,9 @@ public final class BitwardenJson {
                         skippedItems.add(BREAKS_RULE);
                         skipped++;
                     }
+                }
+                if (attachments != null) {
+                    attachments.read(items, warnings, values);
                 }
                 done = true;
                 NotImported.Counter all = new NotImported.Counter();
@@ -1256,16 +1295,28 @@ public final class BitwardenJson {
     }
 
     /**
-     * The largest JSON file an import reads: 5 MiB as for every import, and up to {@link #MAX_OWN_EXPORT_BYTES} for
-     * this app's complete export (recognised by its field {@code hatchlock-kind} near the start), which a large
-     * vault can exceed.
+     * The largest JSON file an import reads: 5 MiB as for every import, and up to {@link #MAX_OWN_EXPORT_FILE_BYTES}
+     * for this app's complete export (recognised by its field {@code hatchlock-kind} near the start), which a large
+     * vault can exceed: {@link #MAX_OWN_EXPORT_BYTES} of entries and {@link #MAX_ATTACHMENTS_SECTION_BYTES} of
+     * attachments, each checked by {@link #parse}.
      */
     static int maxInputBytes(byte[] json) {
-        return isOwnExport(json) ? MAX_OWN_EXPORT_BYTES : CsvReader.MAX_INPUT_BYTES;
+        return isOwnExport(json) ? MAX_OWN_EXPORT_FILE_BYTES : CsvReader.MAX_INPUT_BYTES;
     }
 
-    /** Largest complete export of this app that an import reads (a vault of about 25 000 logins). */
+    /**
+     * Largest complete export of this app that an import reads, without its attachments (a vault of about 25 000
+     * logins). Also the limit of a ZIP archive and of the JSON of the other apps' exports that share it.
+     */
     public static final int MAX_OWN_EXPORT_BYTES = 16 * 1024 * 1024;
+    /**
+     * Largest member {@value BitwardenJsonExport#ATTACHMENTS_KEY} of a complete export that an import reads: the 32 MiB
+     * of attachments a vault may hold are 42.7 MiB of base64; the rest leaves room for the names, sizes and SHA-512 of
+     * thousands of them.
+     */
+    public static final int MAX_ATTACHMENTS_SECTION_BYTES = 48 * 1024 * 1024;
+    /** Largest complete export of this app that an import reads, with its attachments. */
+    public static final int MAX_OWN_EXPORT_FILE_BYTES = MAX_OWN_EXPORT_BYTES + MAX_ATTACHMENTS_SECTION_BYTES;
 
     private static final byte[] OWN_MARKER = ("\"" + "hatchlock-kind" + "\"").getBytes(java.nio.charset.StandardCharsets.US_ASCII);
 

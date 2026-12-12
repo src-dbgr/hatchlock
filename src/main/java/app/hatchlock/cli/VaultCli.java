@@ -1801,8 +1801,10 @@ public final class VaultCli {
                 }
                 plan.warnings().forEach(warning -> terminal.warning(warning.message()));
                 if (plan instanceof app.hatchlock.importer.EntryImportPlan
-                        && !plan.format().equals(app.hatchlock.importer.OnePasswordJson.FORMAT)) {
-                    terminal.note("Attachments are not part of an export file: they come back only from a vault backup.");
+                        && !plan.format().equals(app.hatchlock.importer.OnePasswordJson.FORMAT)
+                        && !plan.format().equals(app.hatchlock.importer.BitwardenJson.HATCHLOCK_FORMAT)) {
+                    terminal.note("Attachments are not part of this export file: only a 1Password export (.1pux) and an"
+                            + " encrypted complete export of Hatchlock bring them.");
                 }
                 int toImport = plan.toImport();
                 if (args.flag("--dry-run")) {
@@ -1838,16 +1840,18 @@ public final class VaultCli {
 
     /**
      * A CSV, JSON or ZIP file (Proton Pass, 1PUX) or an encrypted export (age, password-protected Bitwarden, Proton
-     * Pass), at most 16 MiB.
+     * Pass), at most 64 MiB (this app's complete export with attachments), after the heap check for it.
      */
     private static byte[] readImportFile(Path file) {
         try {
             if (!Files.isRegularFile(file)) {
                 throw new IllegalArgumentException("There is no file " + file);
             }
-            if (Files.size(file) > ImportFile.MAX_FILE_BYTES) {
-                throw new IllegalArgumentException("The file is larger than " + app.hatchlock.importer.BitwardenJson.MAX_OWN_EXPORT_BYTES / (1024 * 1024) + " MiB");
+            long size = Files.size(file);
+            if (size > ImportFile.MAX_FILE_BYTES) {
+                throw new IllegalArgumentException("The file is larger than " + app.hatchlock.importer.BitwardenJson.MAX_OWN_EXPORT_FILE_BYTES / (1024 * 1024) + " MiB");
             }
+            app.hatchlock.vault.HeapCheck.require(size); // the file, its decrypted content and the attachments in it
             return Files.readAllBytes(file);
         } catch (IOException e) {
             throw new IllegalArgumentException("Cannot read " + file + ": " + e.getMessage(), e);
@@ -1927,7 +1931,8 @@ public final class VaultCli {
                 byte[] csv = withReprompt(() -> {
                     skipped.clear();
                     warnings.clear();
-                    return json ? BitwardenJsonExport.build(vault, entries, skipped, warnings) : CsvExport.build(vault, entries, skipped);
+                    return json ? BitwardenJsonExport.build(vault, entries, skipped, warnings, true)
+                            : CsvExport.build(vault, entries, skipped);
                 });
                 try {
                     content = AgeFile.encrypt(csv, passphrase, exportLogN, random);
@@ -1945,7 +1950,8 @@ public final class VaultCli {
         }
         String count = entries.size() + " entr" + (entries.size() == 1 ? "y" : "ies");
         String format = (selecting ? "selected entries, " : "") + (json ? "complete Bitwarden JSON" : "Bitwarden CSV");
-        String left = json ? " Attachments are not exported (they are kept only in vault backups)."
+        String left = json ? (plain ? " Attachments are not in a plain export: the encrypted export (without --plain)"
+                + " has them." : " Attachments are included (hatch import brings them back; Bitwarden skips them).")
                 : " Previous passwords, tags, cards, identities and attachments are not exported in CSV: use --format json.";
         if (plain) {
             terminal.info("Exported " + count + " to " + file + " (" + format + ", readable only by you)." + left);
