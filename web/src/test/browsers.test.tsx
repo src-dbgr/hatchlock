@@ -225,7 +225,7 @@ describe("Search in Hatchlock: choosing a login for a browser's page", () => {
     const before = mock.calls.length;
     await user.type(within(dialog).getByLabelText("Search logins"), "bank");
     expect(mock.calls.slice(before).filter((c) => c.url.includes("/api/browsers"))).toEqual([]); // no query leaves the tab
-    const options = within(dialog).getAllByRole("radio");
+    const options = await within(dialog).findAllByRole("radio");
     expect(options).toHaveLength(1);
     await user.click(options[0]!);
     await within(dialog).findByText("Saved websites of “Bank”: bank.example");
@@ -279,7 +279,7 @@ describe("Search in Hatchlock: choosing a login for a browser's page", () => {
     renderApp();
     const dialog = await screen.findByRole("dialog", { name: "Choose a login for the browser" });
     await user.type(within(dialog).getByLabelText("Search logins"), "bank");
-    await user.click(within(dialog).getAllByRole("radio")[0]!);
+    await user.click((await within(dialog).findAllByRole("radio"))[0]!);
     await within(dialog).findByText("Saved websites of “Bank”: bank.example");
     await user.click(within(dialog).getByRole("checkbox", { name: "Add this website to the entry" }));
     expect(within(dialog).queryByRole("alert")).toBeNull();
@@ -296,7 +296,7 @@ describe("Search in Hatchlock: choosing a login for a browser's page", () => {
     mock.server.bridge.askPick("https://new.example");
     renderApp();
     const dialog = await screen.findByRole("dialog", { name: "Choose a login for the browser" });
-    await user.click(within(dialog).getAllByRole("radio")[0]!);
+    await user.click((await within(dialog).findAllByRole("radio"))[0]!);
     const use = within(dialog).getByRole("button", { name: "Use this login" });
     await new Promise((r) => setTimeout(r, 1200));
     expect(use.getAttribute("aria-disabled")).toBe("true");
