@@ -110,6 +110,25 @@ class OnePasswordExportTest {
     }
 
     @Test
+    void aVeryLongExtensionStillGivesDistinctNames() throws Exception {
+        String name = "a." + "x".repeat(252);
+        Map<String, byte[]> files = new LinkedHashMap<>();
+        files.put("files/long1__" + name, "one".getBytes(UTF_8));
+        files.put("files/long2__" + name, "two".getBytes(UTF_8));
+        files.put("files/long3__" + name, "three".getBytes(UTF_8));
+        files.put(OnePasswordExport.DATA, OnePasswordFixtures.oneVault(
+                withFiles("Long", "long1/" + name, "long2/" + name, "long3/" + name)));
+        try (EntryImportPlan plan = plan(OnePasswordFixtures.zip(files))) {
+            List<String> names = plan.items().getFirst().attachments().stream().map(ImportItem.Attachment::name).toList();
+            assertEquals(3, names.size());
+            assertEquals(3, new java.util.HashSet<>(names).size(), names.toString());
+            names.forEach(n -> assertTrue(n.length() <= 255, n));
+            assertTrue(names.get(1).endsWith(" (2)"), "the extension does not fit beside the number: dropped");
+            plan.items().forEach(ImportItem::check);
+        }
+    }
+
+    @Test
     void attachmentsBeyondTheRoomOfTheVaultAreLeftOut() throws Exception {
         long room = OnePasswordFixtures.RECOVERY_CODES.length + 5L; // the first fits, the contract (12 bytes) not
         try (EntryImportPlan plan = plan(OnePasswordFixtures.export(), room)) {
@@ -236,6 +255,28 @@ class OnePasswordExportTest {
         try (ImportPreview again = ImportFile.plan(zip, vault.entries(), DuplicateMode.SKIP, vault.attachmentRoom())) {
             assertEquals(26, again.duplicates(), "the second import finds every entry in the vault");
             assertEquals(0, again.toImport());
+        }
+    }
+
+    @Test
+    void duplicatesTheImportSkipsUseNoRoomForTheirAttachments() throws Exception {
+        SqliteVault vault = vault();
+        byte[] zip = OnePasswordFixtures.export();
+        try (ImportPreview plan = ImportFile.plan(zip, vault.entries(), DuplicateMode.SKIP, vault.attachmentRoom())) {
+            plan.importInto(vault);
+        }
+        try (EntryImportPlan again = (EntryImportPlan) ImportFile.plan(zip, vault.entries(), DuplicateMode.SKIP, 0)) {
+            assertEquals(26, again.duplicates());
+            assertTrue(again.items().stream().allMatch(item -> item.attachments().isEmpty()), "never read");
+            assertTrue(again.warnings().stream().noneMatch(w -> w.code() == Code.ITEM_ATTACHMENT_LEFT_OUT),
+                    "a skipped duplicate reports no lack of room");
+            assertTrue(again.notImported().stream().noneMatch(n -> n.what().code() == Code.LOST_ATTACHMENT_FILES));
+        }
+        long room = OnePasswordFixtures.RECOVERY_CODES.length;
+        try (EntryImportPlan add = (EntryImportPlan) ImportFile.plan(zip, vault.entries(), DuplicateMode.ADD, room)) {
+            assertEquals(1, add.items().stream().mapToInt(item -> item.attachments().size()).sum(),
+                    "added again, duplicates need their room: the contract does not fit");
+            assertTrue(add.notImported().stream().anyMatch(n -> n.what().data().equals(Map.of("problem", "vaultFull"))));
         }
     }
 

@@ -15,6 +15,7 @@ import app.hatchlock.vault.EntryContent;
 import app.hatchlock.vault.FieldDraft;
 import app.hatchlock.vault.HeapCheck;
 import app.hatchlock.vault.Hosts;
+import app.hatchlock.vault.ImportDuplicates;
 import app.hatchlock.vault.ImportItem;
 
 import java.time.Instant;
@@ -63,7 +64,8 @@ import java.util.Set;
  *   <li>fields of sections by the type of their value: {@code string}, {@code url}, {@code phone}, {@code menu},
  *       {@code gender}, {@code reference}, {@code email} and {@code address} as text; {@code concealed} and
  *       {@code creditCardNumber} hidden (also a few values 1Password keeps as plain text that are secrets: account
- *       and routing number, IBAN, licence key, the number of a passport, licence or social security card);
+ *       and routing number, IBAN, licence key, membership number, the number of a passport, licence or social
+ *       security card);
  *       {@code totp} a one-time code; {@code date} (Unix time) and {@code monthYear} ({@code YYYYMM}) dates;
  *       {@code sshKey} the private key hidden, public key, fingerprint and key type as text; {@code file} an
  *       attachment; a string of an unknown type hidden. A field of a section of the user's own (not one of the
@@ -71,7 +73,7 @@ import java.util.Set;
  *   <li>{@code passwordHistory} → previous passwords of a login, the newest five.</li>
  *   <li>attachments ({@code file} fields, and the file of a Document) → attachments of the entry, read from
  *       {@code files/}, as far as the limits of the vault allow: 1 MiB per file, 10 per entry, and the room left in
- *       the vault's 32 MiB, in the order of the file.</li>
+ *       the vault's 32 MiB, in the order of the file; the files of a duplicate the import skips are not read.</li>
  *   <li>the vault name and the tags → tags; an archived item gets the tag {@code archived} as well;
  *       {@code favIndex} → favourite; the websites of {@code overview.url} and {@code overview.urls}.</li>
  * </ul>
@@ -92,6 +94,9 @@ public final class OnePasswordJson {
 
     /** The value of the data field {@code app} that picks the 1Password text of a shared code. */
     static final Map<String, Object> ONE_PASSWORD = Map.of("app", "onePassword");
+
+    /** Longest name of an attachment (docs/vault-format-7.md, 14.1). */
+    private static final int MAX_ATTACHMENT_NAME = 255;
 
     /** The tag of an archived item. */
     static final String ARCHIVED_TAG = "archived";
@@ -151,6 +156,8 @@ public final class OnePasswordJson {
             "100", Set.of("reg_code"),
             "101", Set.of("accountNo", "routingNo", "iban"),
             "103", Set.of("number"),
+            "104", Set.of("number"),
+            "105", Set.of("membership_no"),
             "106", Set.of("number"),
             "108", Set.of("number"));
 
@@ -187,11 +194,13 @@ public final class OnePasswordJson {
      * @param json           not modified; the caller wipes it
      * @param files          the attachments of the archive
      * @param attachmentRoom bytes of attachments the vault can still take
+     * @param skipped        the accounts of the vault whose duplicates the import skips (null: duplicates are
+     *                       added): the attachments of such an item are not read and use none of the room
      * @return the items; the caller closes the result
      * @throws IllegalArgumentException for invalid JSON, a broken limit or JSON that is no 1PUX export
      * @throws HeapCheck.Refused        if the app has too little memory to read it now
      */
-    static EntryImportResult parse(byte[] json, Files files, long attachmentRoom) {
+    static EntryImportResult parse(byte[] json, Files files, long attachmentRoom, ImportDuplicates skipped) {
         if (json.length > MAX_JSON_BYTES) {
             throw BitwardenJson.fileTooLarge(MAX_JSON_BYTES / (1024 * 1024));
         }
@@ -201,7 +210,7 @@ public final class OnePasswordJson {
                 throw OnePasswordExport.notAnExport("The " + OnePasswordExport.DATA
                         + " of this ZIP file is not a 1Password export (it has no \"accounts\")");
             }
-            return new Reader(document.root(), files, attachmentRoom).read();
+            return new Reader(document.root(), files, attachmentRoom, skipped).read();
         }
     }
 
@@ -211,6 +220,7 @@ public final class OnePasswordJson {
         private final Obj root;
         private final Files files;
         private final long attachmentRoom;
+        private final ImportDuplicates skippedDuplicates;
         private long attachmentBytes;
         private final List<Notice> warnings = new ArrayList<>();
         private final List<ImportItem> items = new ArrayList<>();
@@ -219,7 +229,8 @@ public final class OnePasswordJson {
         private int skipped;
         private int index;
 
-        Reader(Obj root, Files files, long attachmentRoom) {
+        Reader(Obj root, Files files, long attachmentRoom, ImportDuplicates skippedDuplicates) {
+            this.skippedDuplicates = skippedDuplicates;
             this.root = root;
             this.files = files;
             this.attachmentRoom = Math.max(0, attachmentRoom);
@@ -316,6 +327,8 @@ public final class OnePasswordJson {
         private final Set<String> rolesUsed = new HashSet<>();
         private final List<ImportItem.Attachment> attachments = new ArrayList<>();
         private final Set<String> attachmentNames = new HashSet<>();
+        /** the attachments of the item, read once it is known whether the import skips it as a duplicate */
+        private final List<Obj> pendingFiles = new ArrayList<>();
 
         ItemReader(Reader file, Obj item, int index, String vaultName) {
             super(file.warnings, index);
@@ -421,7 +434,7 @@ public final class OnePasswordJson {
             sections(details.get("sections"));
             Obj document = object(details.get("documentAttributes"));
             if (document != null) {
-                attachment(document);
+                pendingFiles.add(document);
             }
 
             List<String> urls = List.of();
@@ -471,13 +484,20 @@ public final class OnePasswordJson {
             boolean favorite = item.get("favIndex") instanceof Num(String literal) && !literal.startsWith("-")
                     && !literal.matches("0+(\\.0*)?");
             EntryContent entry = new EntryContent(kind, title, username, urls, notes, tags(names), favorite, null, false);
+            if (!pendingFiles.isEmpty() && (file.skippedDuplicates == null
+                    || !file.skippedDuplicates.matches(ImportItem.draftOf(entry)))) {
+                pendingFiles.forEach(this::attachment); // a duplicate the import skips: its files are never read
+            }
             return ImportItem.entry(entry, kind.equals(EntryContent.LOGIN) ? password : null, null, history, fields,
                     attachments, index);
         }
 
         // ---- fields
 
-        /** A form field of a login other than the username and the password: a password field hidden, else text. */
+        /**
+         * A form field of a login other than the username and the password: hidden if it is a password field (type
+         * {@code P}, designation password, or named password without a type), else text.
+         */
         private void loginField(Obj field) {
             String label = stripped(BitwardenJson.text(field.get("name")));
             if (label.isEmpty()) {
@@ -486,7 +506,10 @@ public final class OnePasswordJson {
             if (label.isEmpty()) {
                 label = "Form field";
             }
-            if ("P".equals(BitwardenJson.text(field.get("fieldType")))) {
+            String type = stripped(BitwardenJson.text(field.get("fieldType")));
+            String designation = stripped(BitwardenJson.text(field.get("designation")));
+            if (type.equals("P") || designation.equalsIgnoreCase("password")
+                    || type.isEmpty() && label.equalsIgnoreCase("password")) {
                 hidden(label, "", field.get("value"));
             } else {
                 text(label, "", BitwardenJson.text(field.get("value")));
@@ -636,7 +659,7 @@ public final class OnePasswordJson {
                 }
                 case "file" -> {
                     if (content instanceof Obj attachment) {
-                        attachment(attachment);
+                        pendingFiles.add(attachment);
                     }
                 }
                 case "passkey" -> {
@@ -778,10 +801,14 @@ public final class OnePasswordJson {
             String unique = name;
             for (int n = 2; !attachmentNames.add(unique); n++) {
                 int dot = name.lastIndexOf('.');
-                String stem = dot > 0 ? name.substring(0, dot) : name;
                 String extension = dot > 0 ? name.substring(dot) : "";
-                String suffix = " (" + n + ")" + extension;
-                unique = ImportItem.attachmentName(BitwardenJson.truncate(stem, 255 - suffix.length()).strip() + suffix);
+                String number = " (" + n + ")";
+                if (number.length() + extension.length() > MAX_ATTACHMENT_NAME - 1) {
+                    extension = ""; // an extension too long to keep beside the number: dropped
+                }
+                String stem = extension.isEmpty() ? name : name.substring(0, dot);
+                int room = Math.max(1, MAX_ATTACHMENT_NAME - number.length() - extension.length());
+                unique = ImportItem.attachmentName(BitwardenJson.truncate(stem, room).strip() + number + extension);
             }
             return unique;
         }

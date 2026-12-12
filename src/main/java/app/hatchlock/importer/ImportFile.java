@@ -6,6 +6,7 @@ import app.hatchlock.crypto.Secret;
 import app.hatchlock.vault.DuplicateMode;
 import app.hatchlock.vault.Entry;
 import app.hatchlock.vault.HeapCheck;
+import app.hatchlock.vault.ImportDuplicates;
 import app.hatchlock.vault.ImportItem;
 
 import java.util.Arrays;
@@ -138,7 +139,10 @@ public final class ImportFile {
             throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.EXPORT_NEEDS_PASSWORD, "This is an encrypted export: give its passphrase");
         }
         if (ProtonPassExport.isZip(content) && OnePasswordExport.is1pux(ZipArchive.entries(content))) {
-            EntryImportResult result = OnePasswordExport.parse(content, attachmentRoom);
+            // a duplicate the import skips needs no room for its attachments: they are not even read
+            ImportDuplicates skipped = mode == DuplicateMode.SKIP
+                    ? ImportDuplicates.of(existing.stream().map(Entry::draft).toList()) : null;
+            EntryImportResult result = OnePasswordExport.parse(content, attachmentRoom, skipped);
             try {
                 return EntryImportPlan.of(result, existing, mode);
             } catch (RuntimeException | Error e) {

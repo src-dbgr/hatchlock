@@ -54,11 +54,12 @@ public final class OnePasswordExport {
      *
      * @param zip            not modified; the caller wipes it
      * @param attachmentRoom bytes of attachments the vault can still take: attachments beyond it are left out
+     * @param skipped        the accounts whose duplicates the import skips, or null ({@link OnePasswordJson#parse})
      * @return the items with their attachments; the caller closes the result
      * @throws IllegalArgumentException for an archive that is no 1PUX export, damaged, out of bounds or with a path
      *                                  that leaves the archive
      */
-    static EntryImportResult parse(byte[] zip, long attachmentRoom) {
+    static EntryImportResult parse(byte[] zip, long attachmentRoom, app.hatchlock.vault.ImportDuplicates skipped) {
         List<ZipArchive.Entry> entries = ZipArchive.entries(zip);
         requireSafePaths(entries);
         ZipArchive.Entry data = ZipArchive.find(entries, DATA);
@@ -71,7 +72,7 @@ public final class OnePasswordExport {
             if (!BitwardenJson.looksLikeJson(json)) { // never another archive inside: no recursion
                 throw notAnExport("The " + DATA + " of this ZIP file is not JSON");
             }
-            return OnePasswordJson.parse(json, new Files(zip, entries), attachmentRoom);
+            return OnePasswordJson.parse(json, new Files(zip, entries), attachmentRoom, skipped);
         } finally {
             Arrays.fill(json, (byte) 0);
         }
@@ -140,8 +141,8 @@ public final class OnePasswordExport {
                 String rest = entry.name().substring(FILES.length() + documentId.length());
                 if (fileName != null && rest.replaceFirst("^_+", "").equals(fileName)) {
                     if (found != null) {
-                        throw new InvalidInputException(Code.ZIP_INVALID, "The ZIP archive has the file "
-                                + entry.name() + " twice", Map.of("problem", "twice"));
+                        throw new InvalidInputException(Code.ZIP_INVALID, "The ZIP archive has an attachment twice",
+                                Map.of("problem", "twice"));
                     }
                     found = entry;
                 }

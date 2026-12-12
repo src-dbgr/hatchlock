@@ -1015,15 +1015,15 @@ support page and the open-source importers of Bitwarden and KeePassXC. Mapping b
   category → `other` with the warning `ITEM_UNKNOWN_CATEGORY`.
 - section fields by the type of their value: `string`, `url`, `phone`, `menu`, `gender`, `reference`, `email`
   (the address; a provider as a second field), `address` (one text) → text; `concealed`, `creditCardNumber` →
-  hidden, and also account and routing number, IBAN, licence key and document numbers, which 1Password keeps as
-  plain text; `totp` → one-time code; `date` (Unix time, the day in UTC) and `monthYear` (`YYYY-MM`) → date;
+  hidden, and also account and routing number, IBAN, licence key, membership number and document and licence
+  numbers, which 1Password keeps as plain text; `totp` → one-time code; `date` (Unix time, the day in UTC) and `monthYear` (`YYYY-MM`) → date;
   `sshKey` → the private key hidden, public key, fingerprint and key type as text; `file` → an attachment; a
   string of an unknown type → hidden. A field of a section the user added is labelled "section: field".
 - `passwordHistory` → previous passwords of a login, the newest five by `time`.
 - attachments (`file` fields, and the file of a Document) → attachments of the entry, in the import's one
   transaction, as far as the limits allow: 1 MiB per file, 10 per entry, and the room left in the vault's 32 MiB
-  (`VaultService.attachmentRoom` at the preview; if the vault has filled up by the import, `400
-  ATTACHMENTS_FULL` and nothing is imported). Names are made valid for an attachment (reserved characters become
+  (`VaultService.attachmentRoom` at the preview; the files of a duplicate the import skips are not read and use
+  none of it; if the vault has filled up by the import, `400 ATTACHMENTS_FULL` and nothing is imported). Names are made valid for an attachment (reserved characters become
   `_`) and distinct (`a (2).txt`).
 - the vault name and `overview.tags` → tags, an archived item (`state` `archived`) also the tag `archived`
   (`ITEM_ARCHIVED`); `favIndex` above 0 → favourite; `overview.url` and `overview.urls` → websites.

@@ -78,8 +78,7 @@ public final class ImportItem implements AutoCloseable {
         this.fields = List.copyOf(fields);
         this.attachments = List.copyOf(attachments);
         this.line = line;
-        this.draft = EntryDraft.stored(titleOf(content), content.urls().isEmpty() ? "" : content.urls().getFirst(),
-                content.username(), "");
+        this.draft = draftOf(content);
     }
 
     /**
@@ -168,6 +167,15 @@ public final class ImportItem implements AutoCloseable {
 
     /** High bits of the ids {@link #check()} makes up for the entry it checks. */
     private static final long PLACEHOLDER = 0x6861746368636b31L;
+
+    /**
+     * The login view an item with this content has ({@link #draft()}): what the duplicate check compares, known
+     * before the item is made (an importer leaves out the attachments of a duplicate it skips).
+     */
+    public static EntryDraft draftOf(EntryContent content) {
+        return EntryDraft.stored(titleOf(content), content.urls().isEmpty() ? "" : content.urls().getFirst(),
+                content.username(), "");
+    }
 
     static String titleOf(EntryContent content) {
         return content.title().isEmpty() ? LoginView.UNTITLED : content.title();

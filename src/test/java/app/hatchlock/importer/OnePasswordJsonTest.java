@@ -241,6 +241,22 @@ class OnePasswordJsonTest {
     }
 
     @Test
+    void everyPasswordFormFieldStaysHidden() throws Exception {
+        byte[] json = OnePasswordFixtures.oneVault("{\"categoryUuid\":\"001\",\"overview\":{\"title\":\"Form\"},"
+                + "\"details\":{\"loginFields\":["
+                + "{\"value\":\"first-secret\",\"name\":\"pw\",\"fieldType\":\"P\",\"designation\":\"password\"},"
+                + "{\"value\":\"second-secret\",\"name\":\"pw2\",\"fieldType\":\"T\",\"designation\":\"password\"},"
+                + "{\"value\":\"third-secret\",\"name\":\"Password\"},"
+                + "{\"value\":\"plain\",\"name\":\"code\",\"fieldType\":\"T\"}]}}");
+        try (EntryImportPlan plan = plan(OnePasswordFixtures.zip(Map.of(OnePasswordExport.DATA, json)))) {
+            ImportItem form = plan.items().getFirst();
+            assertArrayEquals("first-secret".toCharArray(), form.password());
+            assertEquals(List.of("hidden|pw2||second-secret", "hidden|Password||third-secret", "text|code||plain"),
+                    fields(form));
+        }
+    }
+
+    @Test
     void datesAndMonths() {
         assertEquals("1990-01-01", OnePasswordJson.unixDate(new SecretJson.Num("631152000")));
         assertEquals("1990-01-01", OnePasswordJson.unixDate(new SecretJson.Num("631152000000")), "milliseconds");
