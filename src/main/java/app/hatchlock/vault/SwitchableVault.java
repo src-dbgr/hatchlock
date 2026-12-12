@@ -446,6 +446,11 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     }
 
     @Override
+    public synchronized int bridgeHealth(UUID id) {
+        return current.bridgeHealth(id);
+    }
+
+    @Override
     public synchronized TagRename renameTag(String from, String to) {
         return current.renameTag(from, to);
     }

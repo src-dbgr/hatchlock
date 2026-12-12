@@ -27,10 +27,16 @@ function rememberedBreachFile(): string {
  * is stored or sent elsewhere.
  */
 export function HealthDialog({
+  focus,
   onClose,
   onShow,
   onTrashed,
 }: {
+  /**
+   * The id of an entry to point at ("Open in Hatchlock" in the browser extension): its rows are marked as the
+   * current ones, and the first one's button gets the focus once the report is there.
+   */
+  focus?: string | undefined;
   onClose: () => void;
   onShow: (id: string) => void;
   /** An entry of the report was moved to the trash. */
@@ -48,6 +54,7 @@ export function HealthDialog({
   const [fileError, setFileError] = useState<string | null>(null);
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
+  const listsRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -65,6 +72,13 @@ export function HealthDialog({
       cancelled = true;
     };
   }, [handleError]); // once per opening
+
+  useEffect(() => {
+    if (health === null || focus === undefined) return;
+    const row = listsRef.current?.querySelector<HTMLElement>('.health-item[aria-current="true"]');
+    row?.scrollIntoView?.({ block: "nearest" });
+    row?.querySelector<HTMLButtonElement>("button")?.focus();
+  }, [health, focus]);
 
   const checkFile = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -124,7 +138,7 @@ export function HealthDialog({
   const reused = [...groups.values()];
   const duplicates = health?.duplicates ?? [];
   const row = (issue: HealthIssue, detail: string | null) => (
-    <li key={issue.id} className="health-item">
+    <li key={issue.id} className="health-item" aria-current={issue.id === focus ? "true" : undefined}>
       <span className="health-entry">
         <span className="health-title">{issue.title}</span>
         {issue.username ? <span className="muted"> {issue.username}</span> : null}
@@ -188,7 +202,7 @@ export function HealthDialog({
           )}
         </div>
         {health === null ? null : (
-          <div className="health">
+          <div className="health" ref={listsRef}>
             {leaked.length > 0 ? (
               <section aria-labelledby="health-leaked">
                 <h3 id="health-leaked">{t("io.health.leaked", { count: leaked.length })}</h3>

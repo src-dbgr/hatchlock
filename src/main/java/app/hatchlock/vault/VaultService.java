@@ -685,6 +685,18 @@ public interface VaultService {
         throw new UnsupportedOperationException("This vault has no password report");
     }
 
+    /**
+     * The findings of the password report for one login, for the browser bridge's {@code candidates} (DESIGN.md
+     * 9.18): a mask of {@link HealthFlag#bit()}s; 0 for none, and for an entry without a password, in the trash or
+     * unknown. Taken from the report of this unlock: the vault computes it on the first call after the unlock or a
+     * change of entries (or takes it from the user's own check) and keeps only these flags, so a lookup costs a map
+     * access. {@link HealthFlag#BREACHED} comes only from the user's last check with a Pwned Passwords file in this
+     * unlock, for passwords not changed since: never a file read here.
+     */
+    default int bridgeHealth(UUID id) {
+        return 0;
+    }
+
     // ---- attachments of format 7 (docs/vault-format-7.md, section 14) ----
 
     /**

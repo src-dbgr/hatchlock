@@ -43,7 +43,7 @@ type DialogState =
   | { kind: "security" }
   | { kind: "browsers" }
   | { kind: "renameTag"; tag: string; count: number }
-  | { kind: "health" }
+  | { kind: "health"; focus?: string }
   | { kind: EntryAction; entry: Entry }
   | null;
 
@@ -152,6 +152,18 @@ export function Vault() {
       if (isReadOnlyRefusal(err)) void refreshInfo();
     }
   };
+
+  // "Open in Hatchlock" beside a login's findings in the browser: the password check, at that entry, in one tab
+  const healthFocus = info.bridge?.healthFocus ?? null;
+  const shownFocus = useRef<string | null>(null);
+  useEffect(() => {
+    if (healthFocus === null || shownFocus.current === healthFocus.id) return;
+    shownFocus.current = healthFocus.id;
+    setDialog({ kind: "health", focus: healthFocus.entry });
+    api.healthFocusShown(healthFocus.id).catch(() => {
+      // another tab showed it first, or it expired: this one shows it anyway
+    });
+  }, [healthFocus]);
 
   /** From the password report: the entry, opened and in view (the search and the filter cleared). */
   const showEntry = (id: string) => {
@@ -566,7 +578,7 @@ export function Vault() {
         ) : null}
         {dialog?.kind === "security" ? <SecurityDialog onClose={closeDialog} /> : null}
         {dialog?.kind === "browsers" ? <BrowsersDialog onClose={closeDialog} /> : null}
-        {dialog?.kind === "health" ? <HealthDialog onClose={closeDialog} onShow={showEntry} onTrashed={(trashed) => setEntries((list) => (list ?? []).filter((e) => e.id !== trashed.id))} /> : null}
+        {dialog?.kind === "health" ? <HealthDialog focus={dialog.focus} onClose={closeDialog} onShow={showEntry} onTrashed={(trashed) => setEntries((list) => (list ?? []).filter((e) => e.id !== trashed.id))} /> : null}
         {dialog?.kind === "renameTag" ? <RenameTagDialog tag={dialog.tag} count={dialog.count} onClose={closeDialog} onRenamed={tagRenamed} /> : null}
         {dialog?.kind === "quit" ? (
           <ConfirmDialog title={t("vault.quit.title")} confirmLabel={t("vault.quit.confirm")} onClose={closeDialog} onConfirm={quit}>

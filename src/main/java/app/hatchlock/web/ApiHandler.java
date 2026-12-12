@@ -105,7 +105,7 @@ final class ApiHandler implements HttpHandler {
     private static final Pattern FIELD_PATH = Pattern.compile(
             "/api/entries/([0-9a-fA-F-]{36})/fields(?:/([0-9a-fA-F-]{36})(/value|/code)?)?");
     private static final Pattern BROWSER_PATH = Pattern.compile(
-            "/api/browsers/(pairings|confirmations|picks)/([0-9a-f]{16}|[0-9a-f]{32})(/allow|/refuse|/reprompt|/remove-pairing|/write|/choose|/cancel|/sites)?");
+            "/api/browsers/(pairings|confirmations|picks|health)/([0-9a-f]{16}|[0-9a-f]{32})(/allow|/refuse|/reprompt|/remove-pairing|/write|/choose|/cancel|/sites|/shown)?");
     private static final Pattern ATTACHMENT_PATH = Pattern.compile(
             "/api/entries/([0-9a-fA-F-]{36})/attachments(?:/([0-9a-fA-F-]{36})(/content)?)?");
 
@@ -1931,7 +1931,8 @@ final class ApiHandler implements HttpHandler {
      * {@code DELETE /api/browsers/pairings/{id}}, {@code POST /api/browsers/confirmations/{id}/allow},
      * {@code …/refuse}, {@code …/remove-pairing}, {@code …/reprompt} (with a re-entry) and
      * {@code PUT /api/browsers/pairings/{id}/write} ("may save logins"), {@code POST /api/browsers/picks/{id}/choose}
-     * and {@code …/cancel} ("Search in Hatchlock").
+     * and {@code …/cancel} ("Search in Hatchlock"), {@code POST /api/browsers/health/{id}/shown} (the password
+     * check a browser asked for was shown).
      */
     private void routeBrowser(HttpExchange exchange, String method, String collection, String id, String action)
             throws IOException, WrongMasterException, WrongKeyFileException {
@@ -1982,6 +1983,7 @@ final class ApiHandler implements HttpHandler {
                 return;
             }
             case "POST picks/cancel" -> decision = bridge.cancelPick(id);
+            case "POST health/shown" -> decision = bridge.healthFocusShown(id);
             case "POST confirmations/allow" -> decision = bridge.allow(id);
             case "POST confirmations/refuse" -> decision = bridge.refuse(id);
             case "POST confirmations/remove-pairing" -> {

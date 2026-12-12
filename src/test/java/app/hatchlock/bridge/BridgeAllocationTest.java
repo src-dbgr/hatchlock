@@ -98,6 +98,9 @@ class BridgeAllocationTest {
                 + " bytes");
         assertTrue(one < BridgeService.REQUEST_ALLOCATION_BUDGET, one + " bytes");
         assertTrue(fifty < BridgeService.REQUEST_ALLOCATION_BUDGET, fifty + " bytes");
+        fixture.advance(Duration.ofSeconds(7));
+        assertTrue(extension.candidates("https", "example.com", 443).json().path("candidates").get(0).has("health"),
+                "the measured lookups list the password check's flags (weak passwords)");
     }
 
     @Test

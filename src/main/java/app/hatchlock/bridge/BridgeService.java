@@ -11,6 +11,7 @@ import app.hatchlock.vault.BridgeCode;
 import app.hatchlock.vault.BridgeLogin;
 import app.hatchlock.vault.EntryContent;
 import app.hatchlock.vault.EntryDetails;
+import app.hatchlock.vault.HealthFlag;
 import app.hatchlock.vault.VaultReadOnlyException;
 import app.hatchlock.vault.HeapCheck;
 import app.hatchlock.vault.HostIndex;
@@ -185,6 +186,10 @@ public final class BridgeService {
     static final long PICK_BACKOFF_FIRST = Duration.ofMinutes(1).toNanos();
     static final long PICK_BACKOFF_MAX = Duration.ofMinutes(16).toNanos();
     static final String PICK = "pick";
+    /** The request that opens the app's password check at one candidate. */
+    static final String HEALTH_SHOW = "health.show";
+    /** How long the app's UI may take to show the password check a browser asked for. */
+    static final Duration HEALTH_FOCUS_TTL = Duration.ofMinutes(1);
     /** The {@code match} of the login the user chose in the app. */
     static final String MATCH_PICKED = "picked";
 
@@ -292,7 +297,7 @@ public final class BridgeService {
      */
     public record UiState(boolean available, String unavailable, int sessions, PendingView pairing,
                           List<NoticeView> notices, List<ConfirmationView> confirmations, Boolean browserAccess,
-                          PickView pick) {
+                          PickView pick, HealthFocusView healthFocus) {
 
         /** Wipes the copy of the pairing code this state carries, if any: call it once the state was sent. */
         public void wipe() {
@@ -300,6 +305,17 @@ public final class BridgeService {
                 pairing.wipe();
             }
         }
+    }
+
+    /**
+     * A browser asked to see the password check of one login ({@code health.show}): the UI opens it at the entry and
+     * says so with {@code POST /api/browsers/health/{id}/shown}.
+     */
+    public record HealthFocusView(String id, String entry, String expires) {
+    }
+
+    /** What {@code health.show} asked for, until the UI showed it or it expired. */
+    private record HealthFocus(String id, UUID entry, Instant expires) {
     }
 
     /** A pairing as the settings list it. */
@@ -673,6 +689,8 @@ public final class BridgeService {
     private final LinkedHashMap<String, Notice> notices = new LinkedHashMap<>();
     /** The one open picker (all pairings together), or null. */
     private Pick pick;
+    /** The login whose password check a browser asked to see in the app ({@code health.show}), or null. */
+    private HealthFocus healthFocus;
     /** What the user chose in pickers: at most one per session. */
     private final List<Picked> picked = new ArrayList<>();
     /** When each pairing last opened a picker. */
@@ -872,6 +890,7 @@ public final class BridgeService {
         dropPending();
         pick = null;
         picked.clear();
+        healthFocus = null;
     }
 
     // ------------------------------------------------------------------ messages in clear
@@ -1135,6 +1154,7 @@ public final class BridgeService {
                     case "write.confirm" -> confirmWrite(session, request);
                     case "write.cancel" -> cancelWrite(session, request);
                     case PICK -> pick(session, request);
+                    case HEALTH_SHOW -> healthShow(session, request);
                     default -> error(BridgeError.BAD_REQUEST);
                 };
             } catch (IllegalStateException e) {
@@ -1223,7 +1243,7 @@ public final class BridgeService {
             BridgeLogin login = pickable(chosen.entry);
             if (login != null) {
                 String ref = newRef();
-                ObjectNode item = candidate(ref, login, origin.host(), MATCH_PICKED);
+                ObjectNode item = candidate(ref, login, origin.host(), MATCH_PICKED, health(chosen.entry, login));
                 size += bytes(item).length + 1;
                 list.add(item);
                 refs.put(ref, Ref.chosen(chosen.entry, origin));
@@ -1239,7 +1259,7 @@ public final class BridgeService {
             }
             String ref = newRef();
             ObjectNode item = candidate(ref, login, match.matchedHost(),
-                    match.kind() == HostIndex.Kind.EXACT ? "exact" : "site");
+                    match.kind() == HostIndex.Kind.EXACT ? "exact" : "site", health(match.entry(), login));
             int itemSize = bytes(item).length + 1;
             if (size + itemSize > MAX_PLAINTEXT) {
                 answer.put("truncated", true); // the sealed answer must fit one frame; best candidates come first
@@ -1263,7 +1283,7 @@ public final class BridgeService {
         return bytes(answer);
     }
 
-    private static ObjectNode candidate(String ref, BridgeLogin login, String matchedHost, String match) {
+    private static ObjectNode candidate(String ref, BridgeLogin login, String matchedHost, String match, int health) {
         ObjectNode item = JSON.createObjectNode();
         item.put("ref", ref);
         item.put("title", login.title());
@@ -1272,7 +1292,41 @@ public final class BridgeService {
         item.put("match", match);
         item.put("reprompt", login.reprompt());
         item.put("hasTotp", login.hasTotp());
+        int known = health & (HEALTH_ARRAYS.length - 1);
+        if (known != 0) {
+            item.set("health", HEALTH_ARRAYS[known]); // flags only, in the order of HealthFlag
+        }
         return item;
+    }
+
+    /**
+     * The {@code health} array of every mask of {@link HealthFlag}s, built once: a lookup adds a field, not a list
+     * of nodes per candidate (the lookup's allocation budget). Never changed after this.
+     */
+    private static final ArrayNode[] HEALTH_ARRAYS = healthArrays();
+
+    private static ArrayNode[] healthArrays() {
+        HealthFlag[] flags = HealthFlag.values();
+        ArrayNode[] arrays = new ArrayNode[1 << flags.length];
+        for (int mask = 0; mask < arrays.length; mask++) {
+            arrays[mask] = JSON.createArrayNode();
+            for (HealthFlag flag : flags) {
+                if ((mask & flag.bit()) != 0) {
+                    arrays[mask].add(flag.wire());
+                }
+            }
+        }
+        return arrays;
+    }
+
+    /**
+     * The password check's findings for a candidate (DESIGN.md 9.18): none for a login with the re-prompt flag,
+     * whose password the browser may only use after the master password was entered again in the app; what the
+     * check found out about it (weak, shared, leaked) is derived from that password, so it stays in the app as
+     * well. Every other login: the vault's cached flags, a map access per candidate.
+     */
+    private int health(UUID entry, BridgeLogin login) {
+        return login.reprompt() ? 0 : vault.bridgeHealth(entry);
     }
 
     /**
@@ -2289,6 +2343,52 @@ public final class BridgeService {
         return Decision.DONE;
     }
 
+    // ------------------------------------------------------------------ "Open in Hatchlock" at a password check
+
+    /**
+     * {@code health.show}: the popup's "Open in Hatchlock" beside a candidate's findings. The app opens its UI (as
+     * {@code open} does, at most once per {@link #OPEN_INTERVAL_NANOS} together with it) at the password check of
+     * that login ({@code healthFocus} in {@code GET /api/state}). Only a ref of this session and origin that still
+     * names the same match; the answer is a bare {@code ok}: nothing of the check, the entry or the vault comes
+     * back. Not a lookup (it reveals nothing the candidates did not), and it needs no re-prompt: the browser gets
+     * nothing, and the user is in the app.
+     */
+    private byte[] healthShow(Session session, JsonNode request) {
+        Origin origin = origin(request);
+        String refText = text(request, "ref", 32);
+        if (origin == null || refText == null || request.size() != 5) {
+            return error(BridgeError.BAD_REQUEST); // type, ref and the origin, nothing else
+        }
+        Map<String, Ref> refs = session.refs.get(origin);
+        Ref ref = refs == null ? null : refs.get(refText);
+        long now = nanos.getAsLong();
+        if (ref == null) {
+            return error(BridgeError.NOT_FOUND);
+        }
+        if (ref.picked()) {
+            Picked chosen = picked(session, origin, now);
+            if (chosen == null || !chosen.entry.equals(ref.entry()) || pickable(ref.entry()) == null) {
+                return error(BridgeError.NOT_FOUND);
+            }
+        } else if (!stillMatches(ref, origin)) {
+            return error(BridgeError.NOT_FOUND); // a ref of another session or origin, or a changed entry
+        }
+        byte[] id = new byte[8];
+        random.nextBytes(id);
+        healthFocus = new HealthFocus(HexFormat.of().formatHex(id), ref.entry(), clock.instant().plus(HEALTH_FOCUS_TTL));
+        openUi(now); // an open tab of the app shows it at its next state, a new one at its first
+        return ok();
+    }
+
+    /** The UI showed the password check a browser asked for ({@code health.show}). */
+    public synchronized Decision healthFocusShown(String id) {
+        if (healthFocus == null || !healthFocus.id.equals(id)) {
+            return Decision.NOT_FOUND;
+        }
+        healthFocus = null;
+        return Decision.DONE;
+    }
+
     /** The user closed the picker without a choice: the browser gets nothing. */
     public synchronized Decision cancelPick(String id) {
         if (pick == null || !pick.id.equals(id)) {
@@ -2309,6 +2409,7 @@ public final class BridgeService {
         }
         PendingView pairing = null;
         PickView pickView = null;
+        HealthFocusView focusView = null;
         List<NoticeView> noticeViews = List.of();
         List<ConfirmationView> confirmationViews = List.of();
         if (unlocked) {
@@ -2325,6 +2426,13 @@ public final class BridgeService {
                 }
                 pickView = new PickView(pick.id, pick.session.browser, pick.session.label, pick.origin.toString(),
                         pick.origin.host(), pick.origin.secure(), pick.lookalike, pick.expires.toString());
+            }
+            if (healthFocus != null && !clock.instant().isBefore(healthFocus.expires)) {
+                healthFocus = null;
+            }
+            if (healthFocus != null) {
+                focusView = new HealthFocusView(healthFocus.id, healthFocus.entry.toString(),
+                        healthFocus.expires.toString());
             }
             List<ConfirmationView> views = new ArrayList<>();
             for (Confirmation confirmation : confirmations) {
@@ -2347,7 +2455,7 @@ public final class BridgeService {
             }
         }
         return new UiState(instance != null, unavailable, sessions(), pairing, noticeViews, confirmationViews, access,
-                pickView);
+                pickView, focusView);
     }
 
     /** The sessions open in the current unlock. */
