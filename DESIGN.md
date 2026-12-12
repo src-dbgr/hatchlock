@@ -1983,10 +1983,46 @@ Hatchlock*): three unlocked instances cost four JVMs, about 44 + 3 × 53 = 203 M
 no CDS archive (jlink writes none unless asked); 31 ms with the default CDS archive that
 `jlink --generate-cds-archive` writes (two archives, 28 MB more on disk); 23 ms with an AOT cache
 of a training run (`-XX:AOTCache`, JDK 25, 13 MB). `status`, `attach` and the first frame: 73, 49
-and 37 ms. Neither ships yet: the CDS archive is one jlink option but makes the runtime half again
-as large, and the AOT cache must be made on each system from the image's own runtime and the exact
-jar at packaging time; both are left for later. The start is paid once per browser session, since
-the extension keeps its one port open.
+and 37 ms. The CDS archive is not used: it makes the runtime half again as large and gains less
+than the AOT cache, which ships (below). The start is paid once per browser session, since the
+extension keeps its one port open.
+
+**AOT cache of the relay** (packaging/RelayCache.java, JDK 25: JEP 483, 514, 515). Packaging makes
+`hatchlock-bridge.aot` on each system from the image's own runtime and its exact jar, and the relay
+launcher names it (`-XX:AOTCache=$APPDIR/hatchlock-bridge.aot`). The image has no `java` (jlink
+`--strip-native-commands`), so the relay launcher itself runs both phases, `-XX:AOTMode=record`
+(training) and `-XX:AOTMode=create` (assembly), with its own options from `hatchlock-bridge.cfg` and
+only the AOT options added (the one-step `-XX:AOTCacheOutput` starts a `java` of the runtime for the
+assembly, which the image lacks). The training takes the real start path: a copy of the image in a
+temporary home folder (macOS: in its `Applications`, so the installation check passes), a stand-in
+instance next to it (bridge file, held lock and socket in folders made private by the app's own code,
+a socket that answers `status` with LOCKED), and the requests of a browser: `status`, `attach`, a
+message for the instance, `detach` and a request of protocol 1; no network, no `open`. Packaging fails
+if the relay's JVM cannot use the cache (`-XX:AOTMode=on`) and prints how many classes came from it
+(2,020 of 2,032 on macOS). `java packaging/Package.java --measure-relay` prints the start with and
+without it; CI runs it on Linux, macOS and Windows.
+
+| (median of 9 starts, start to the first `status` answer) | with the cache | without | cache, image |
+|---|---|---|---|
+| macOS 27, Apple M-series, no instance running | 57 ms | 141 ms | 19.6 MB, 102.8 MB |
+| macOS 27, Apple M-series, one instance running | 68 ms | 165 ms | |
+
+These starts include the installation check (above: about 130 ms without the cache). The JVM accepts
+the cache only for the same JVM build, the same options that shape it (collector, heap size, module
+options), and the jar at the same place relative to the runtime with the same size and modification
+time (seconds); the image may move (trained in a temporary copy, used in `/Applications`). Otherwise
+(missing, damaged, from another JVM build, another jar) it writes `[aot]` lines on standard error and
+starts without the cache, as fast as before; the relay's `-XX:+DisplayVMOutputToStderr` and
+`-Xlog:all=warning:stderr` keep them off standard output, the browser's pipe (`RelayAotCacheTest`;
+tried by hand: a missing, truncated or foreign file, a cache of another HotSpot build, a jar with a
+new time). The jar's time: it is rounded down to even seconds before the training (what a zip entry's
+DOS time holds); jpackage copies the image for each installer without the files' times, so a
+post-image script (`.sh` for the `.dmg` and `.deb`, `.wsf` for the `.msi`) gives the jar its time
+back, and Package.java checks it in each built `.dmg`, `.deb` and `.msi` (unpacked with `msiexec
+/a`). The `.tar.gz` keeps it, the `.zip` stores it; an unzip tool that only reads the DOS time in
+another time zone than the build's (UTC in CI) shifts it, and that relay starts without the cache.
+Not reproducible byte for byte: two assemblies from the same training differ (the JVM's own data),
+and the cache depends on the jar's time; every other file of the image is as before.
 
 **Detached start** (`bridge/relay/DetachedStart`, `WindowsStart`). `open` without a live instance
 starts the installed app without arguments, at most once per 10 seconds per relay and across relays

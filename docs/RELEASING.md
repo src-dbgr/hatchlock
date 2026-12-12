@@ -212,12 +212,18 @@ On the OS you want a package for (jpackage cannot cross-build), with the tools f
 java packaging/Package.java               # mvn package -DskipTests, then the packages
 java packaging/Package.java --no-build    # reuse target/hatchlock.jar (what the workflow does after mvn verify)
 java packaging/Package.java --image-only  # only the app image, fastest check
+java packaging/Package.java --measure-relay # the relay's start with and without its AOT cache
 java packaging/Package.java --help        # all options
 ```
 
 Without `--no-build` the script builds the jar itself **without running the tests**, for a
 quick local package. Releases never take that path: the workflow runs `mvn -B verify` first
 and packages that tested jar with `--no-build`.
+
+Every app image gets the relay's AOT cache (`hatchlock-bridge.aot`, DESIGN.md 9.19), made by a
+training run of the image's own relay; packaging fails if the relay's JVM cannot use it, or if the
+jar in a built `.dmg`, `.deb` or `.msi` lost its modification time (the cache would be stale). The
+cache is not byte-for-byte reproducible.
 
 Without mise activated, prefix each command with `mise x --`. The output is in
 `target/dist`, the app image in `target/jpackage/image`. Quick check of a macOS image:

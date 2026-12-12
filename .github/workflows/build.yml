@@ -49,10 +49,16 @@ jobs:
         run: python3 -I src/test/resources/vectors/check_format7_vectors.py
       - name: Package the app image and start it
         # the same jpackage step as a release (module check against jdeps included), so a
-        # packaging problem shows up here and not only when a release tag is pushed
+        # packaging problem shows up here and not only when a release tag is pushed; on Linux
+        # and Windows also the .deb and .msi, whose jar must keep its time for the relay's AOT
+        # cache (Package.java checks it in each; the .dmg is checked by a release)
         shell: bash
         run: |
-          java packaging/Package.java --no-build --image-only
+          if [ "${RUNNER_OS}" = "macOS" ]; then
+            java packaging/Package.java --no-build --image-only
+          else
+            java packaging/Package.java --no-build ${{ runner.os == 'Windows' && '--require-msi' || '' }}
+          fi
           case "${RUNNER_OS}" in
             macOS)   hatch="target/jpackage/image/Hatchlock.app/Contents/MacOS/hatch" ;;
             Windows) hatch="target/jpackage/image/Hatchlock/hatch.exe" ;;
@@ -60,6 +66,9 @@ jobs:
           esac
           "$hatch" --version
           "$hatch" --help > /dev/null
+      - name: Relay start with and without its AOT cache
+        # fails if the relay's JVM does not use the cache (-XX:AOTMode=on); prints the times
+        run: java packaging/Package.java --measure-relay
 #      - name: Analyze
 #        if: runner.os == 'Linux'
 #        env:

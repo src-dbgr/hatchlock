@@ -1,5 +1,6 @@
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.lang.reflect.Field;
 import java.net.URL;
 import java.net.URLClassLoader;
@@ -17,6 +18,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -33,6 +35,7 @@ import javax.xml.parsers.DocumentBuilderFactory;
  *   java packaging/Package.java --no-build    # use the existing target/hatchlock.jar
  *   java packaging/Package.java --image-only  # only the app image (quick local check)
  *   java packaging/Package.java --require-msi # Windows: fail instead of falling back to the zip only
+ *   java packaging/Package.java --measure-relay # the relay's start with and without its AOT cache
  *   java packaging/Package.java --print-version
  *   java packaging/Package.java --help
  * </pre>
@@ -46,6 +49,9 @@ import javax.xml.parsers.DocumentBuilderFactory;
  * The hardening JVM flags are read from {@code HardenedJvm.FLAGS} in the built jar and baked
  * into the launchers, so the packaged app starts hardened and never relaunches itself (the
  * runtime image has no bin/java to relaunch with anyway).
+ * <p>
+ * The relay launcher {@code hatchlock-bridge} gets an AOT cache ({@code hatchlock-bridge.aot}, JDK 25) made from a
+ * training run of the image's own relay; see RelayCache.java next to this file (DESIGN.md 9.19).
  */
 public class Package {
 
@@ -90,6 +96,9 @@ public class Package {
               --no-build       use the existing target/hatchlock.jar (e.g. after mvn verify)
               --image-only     only the app image in target/jpackage/image (quick local check)
               --require-msi    Windows: fail if no .msi can be built (default: warn, zip only)
+              --measure-relay  only measure the relay of the existing app image: start to its first
+                               status answer with and without its AOT cache, and check that the
+                               JVM uses the cache (fails if not)
               --print-version  print the version from pom.xml and exit
               --help           print this help and exit
             """;
@@ -97,7 +106,8 @@ public class Package {
     public static void main(String[] args) throws Exception {
         Set<String> options = Set.of(args);
         for (String option : options) {
-            if (!Set.of("--no-build", "--image-only", "--require-msi", "--print-version", "--help").contains(option)) {
+            if (!Set.of("--no-build", "--image-only", "--require-msi", "--measure-relay", "--print-version", "--help")
+                    .contains(option)) {
                 fail("Unknown option " + option + "\n\n" + USAGE);
             }
         }
@@ -114,6 +124,14 @@ public class Package {
             return;
         }
         String appVersion = numericVersion(version);
+        if (options.contains("--measure-relay")) {
+            Path image = WORK.resolve("image").resolve(OS == Os.MAC ? APP_NAME + ".app" : APP_NAME);
+            if (!Files.isDirectory(image)) {
+                fail("No app image in " + image + " - build it first (--image-only).");
+            }
+            RelayCache.measure(image, 9);
+            return;
+        }
 
         if (!options.contains("--no-build")) {
             run(ROOT, maven("-B", "-q", "package", "-DskipTests"));
@@ -143,17 +161,28 @@ public class Package {
 
         Path image = appImage(input, appVersion, flags, relayFlags);
         makeOwnerWritable(image);
-        System.out.println("App image: " + image);
+        long cache = RelayCache.create(image);
+        if (OS == Os.MAC) {
+            // jpackage signed the bundle ad hoc; the cache is a new file in it
+            run(ROOT, List.of("codesign", "--sign", "-", "--force", image.toString()));
+            run(ROOT, List.of("codesign", "--verify", "--strict", image.toString()));
+        }
+        System.out.printf(Locale.ROOT, "App image: %s, %.1f MB (%.1f MB of it the relay's AOT cache)%n", image,
+                size(image) / 1e6, cache / 1e6);
         if (options.contains("--image-only")) {
             return;
         }
 
         String base = PACKAGE_NAME + "-" + version + "-" + osName() + "-" + arch();
         switch (OS) {
-            case MAC -> installer("dmg", image, appVersion, base);
+            case MAC -> {
+                installer("dmg", image, appVersion, base);
+                checkJarTimeInDmg(image, DIST.resolve(base + ".dmg"));
+            }
             case LINUX -> {
                 archive(image, DIST.resolve(base + ".tar.gz"));
                 installer("deb", image, appVersion, base);
+                checkJarTimeInDeb(image, DIST.resolve(base + ".deb"));
             }
             case WINDOWS -> {
                 archive(image, DIST.resolve(base + ".zip"));
@@ -166,6 +195,9 @@ public class Package {
                         fail("No .msi built (is WiX installed?): " + e.getMessage());
                     }
                     System.err.println("WARNING: no .msi built (is WiX installed?) - only the zip: " + e.getMessage());
+                }
+                if (Files.isRegularFile(DIST.resolve(base + ".msi"))) {
+                    checkJarTimeInMsi(image, DIST.resolve(base + ".msi"));
                 }
             }
         }
@@ -206,7 +238,7 @@ public class Package {
         // secret in clear but the pairing key once); a console program on Windows, since the browser talks to it
         // through standard input and output; no shortcut or menu entry anywhere
         Files.writeString(relayProperties, "main-class=" + RELAY_CLASS + "\n"
-                + "java-options=" + String.join(" ", relayFlags) + "\n"
+                + "java-options=" + String.join(" ", relayFlags) + " " + RelayCache.OPTION + "\n"
                 + switch (OS) {
                     case WINDOWS -> "win-console=true\nwin-shortcut=false\nwin-menu=false\n";
                     case LINUX -> "linux-shortcut=false\n";
@@ -253,6 +285,11 @@ public class Package {
                 "--vendor", VENDOR,
                 "--description", DESCRIPTION,
                 "--about-url", ABOUT_URL));
+        // run in jpackage's copy of the image: gives the jar its time back, which the relay's AOT cache checks
+        Path resources = Files.createDirectories(WORK.resolve("resources-" + type));
+        Path script = resources.resolve(APP_NAME + "-post-image." + (OS == Os.WINDOWS ? "wsf" : "sh"));
+        Files.writeString(script, RelayCache.postImageScript(image));
+        command.addAll(List.of("--resource-dir", resources.toString()));
         switch (OS) {
             // the GPL needs no acceptance: no license dialog in the .dmg/.msi, only the deb copyright file
             case LINUX -> command.addAll(List.of(
@@ -279,6 +316,65 @@ public class Package {
                     .orElseThrow(() -> new IllegalStateException("jpackage produced no ." + type));
         }
         Files.move(built, DIST.resolve(base + "." + type), StandardCopyOption.REPLACE_EXISTING);
+    }
+
+    /** The jar in the .dmg must have the image jar's time (the post-image script), else the cache is stale. */
+    static void checkJarTimeInDmg(Path image, Path dmg) throws Exception {
+        Path mount = WORK.resolve("dmg-check");
+        Files.createDirectories(mount);
+        run(ROOT, List.of("hdiutil", "attach", "-nobrowse", "-readonly", "-noverify", "-mountpoint", mount.toString(),
+                dmg.toString()));
+        try {
+            RelayCache.checkJarTime(image, RelayCache.appFolder(mount.resolve(image.getFileName())).resolve(JAR),
+                    dmg.getFileName().toString());
+        } finally {
+            run(ROOT, List.of("hdiutil", "detach", mount.toString()));
+        }
+    }
+
+    /**
+     * The jar of the .msi, unpacked by an administrative installation ({@code msiexec /a}, the files only, nothing
+     * installed or registered), must have the image jar's time, else the cache is stale.
+     */
+    static void checkJarTimeInMsi(Path image, Path msi) throws Exception {
+        Path unpacked = WORK.resolve("msi-check");
+        deleteRecursively(unpacked);
+        Files.createDirectories(unpacked);
+        run(ROOT, List.of("msiexec", "/a", msi.toString(), "/qn", "TARGETDIR=" + unpacked));
+        Path jar;
+        try (Stream<Path> files = Files.walk(unpacked)) {
+            jar = files.filter(file -> file.getFileName().toString().equals(JAR)).findFirst()
+                    .orElseThrow(() -> new IllegalStateException("no " + JAR + " in " + msi));
+        }
+        RelayCache.checkJarTime(image, jar, msi.getFileName().toString());
+    }
+
+    /** The jar in the .deb must have the image jar's time (the post-image script), else the cache is stale. */
+    static void checkJarTimeInDeb(Path image, Path deb) throws Exception {
+        Process dpkg = new ProcessBuilder("dpkg-deb", "--fsys-tarfile", deb.toString())
+                .redirectError(ProcessBuilder.Redirect.INHERIT).start();
+        long time;
+        try (var tar = dpkg.getInputStream()) {
+            time = RelayCache.tarEntryTime(tar, "/lib/app/" + JAR);
+            tar.transferTo(OutputStream.nullOutputStream());
+        }
+        if (dpkg.waitFor() != 0) {
+            fail("dpkg-deb --fsys-tarfile failed for " + deb);
+        }
+        long expected = Files.getLastModifiedTime(RelayCache.appFolder(image).resolve(JAR)).to(TimeUnit.SECONDS);
+        RelayCache.checkJarTime(expected, time, deb.getFileName().toString());
+    }
+
+    static long size(Path dir) throws IOException {
+        try (Stream<Path> files = Files.walk(dir)) {
+            long total = 0;
+            for (Path file : files.toList()) {
+                if (Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
+                    total += Files.size(file);
+                }
+            }
+            return total;
+        }
     }
 
     /** jdeps must not find a module that is missing in {@link #MODULES}. */
@@ -353,7 +449,10 @@ public class Package {
                 if (Files.isDirectory(file)) {
                     zip.putNextEntry(new ZipEntry(name + "/"));
                 } else {
-                    zip.putNextEntry(new ZipEntry(name));
+                    // with the file's time: the relay's AOT cache is only used with the jar's own time
+                    ZipEntry entry = new ZipEntry(name);
+                    entry.setLastModifiedTime(Files.getLastModifiedTime(file));
+                    zip.putNextEntry(entry);
                     Files.copy(file, zip);
                 }
                 zip.closeEntry();
