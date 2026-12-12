@@ -31,6 +31,24 @@ public final class TestVaults {
         }
     }
 
+    /**
+     * The vault's passes of the password check for the browser bridge run only when the test asks
+     * ({@link #awaitHealth}), on the test's thread; call it before the vault is created or unlocked.
+     */
+    public static void manualHealth(SqliteVault vault) {
+        vault.manualHealthForTest();
+    }
+
+    /** What the vault's passes of the password check for the bridge may allocate per unlock. */
+    public static void healthBudget(SqliteVault vault, long bytes) {
+        vault.healthBudgetForTest(bytes);
+    }
+
+    /** Runs the vault's pending pass of the password check for the bridge, if any. */
+    public static void awaitHealth(SqliteVault vault) {
+        vault.computePendingHealth();
+    }
+
     /** The two groups of an offer, typed correctly. */
     public static RecoveryConfirmation.Groups confirm(RecoveryCodeOffer offer) {
         return new RecoveryConfirmation.Groups(group(offer, offer.firstGroup()), group(offer, offer.secondGroup()));

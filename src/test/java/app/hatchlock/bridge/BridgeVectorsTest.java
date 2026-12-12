@@ -1008,6 +1008,7 @@ class BridgeVectorsTest {
         ArrayNode steps = health.putArray("steps");
         try (Replay replay = new Replay(); SessionCipher extension = new SessionCipher(kenc)) {
             healthLogins(replay.fixture);
+            replay.fixture.healthReady();
             clear(steps, replay, "pair.begin", List.of(codeBytes),
                     "{\"type\":\"pair.begin\",\"browser\":\"Chrome\",\"label\":\"Chrome\"}");
             String code = String.valueOf(replay.fixture.service.uiState().pairing().code());
@@ -1054,6 +1055,7 @@ class BridgeVectorsTest {
                 names(health.get("steps")));
         try (Replay replay = new Replay()) {
             healthLogins(replay.fixture);
+            replay.fixture.healthReady();
             int i = 0;
             for (JsonNode step : health.get("steps")) {
                 if (i++ == 2) {

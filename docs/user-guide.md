@@ -264,8 +264,9 @@ another.
 **Password check in the popup.** Beside a login, the popup shows what *Check passwords* finds about its
 password: *Weak password*, *Used elsewhere*, *Over a year old* and, after you checked against a Pwned
 Passwords file in this unlock, *Found in a leak*. *Open in Hatchlock* opens the app's *Check passwords* at
-that login, so you can change the password there. The browser gets these labels only, never the password or
-anything derived from it beyond them, and none for a login with re-prompt.
+that login, so you can change the password there (if another dialog is open, a notice tells you instead). The
+browser gets these labels only, never the password or anything derived from it beyond them; none for a login
+with re-prompt, and none for a password the extension saved or generated until you run *Check passwords*.
 
 ## Several vaults
 

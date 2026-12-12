@@ -183,6 +183,7 @@ export const security: Translation<typeof source> = {
   "security.request.allowedOnce":
     "Einmal erlaubt. Füllen Sie die Anmeldung innerhalb von zwei Minuten erneut im Browser aus.",
   "security.pick.title": "Login für den Browser wählen",
+  "security.healthFocus.later": "Ein Browser möchte die Passwortprüfung für {title} zeigen. Öffnen Sie «Passwörter prüfen», wenn Sie hier fertig sind.",
   "security.pick.description": "{who} hat für diese Seite kein Login und bittet Sie, hier eines zu wählen: {origin}",
   "security.pick.http": "Diese Seite ist nicht verschlüsselt (http). Wählen Sie nur ein Login, wenn Sie diese Adresse erwarten.",
   "security.pick.lookalike":

@@ -403,7 +403,7 @@ class BridgeWriteTest {
         String token = token(extension.save("github.com", "octo", "p2"));
         assertEquals("CONFIRM_IN_APP", extension.confirmWrite(token, "github.com").error());
         allowLast();
-        // room for a request (160 KiB), not for a write (1 MiB and more)
+        // room for a request (256 KiB), not for a write (1 MiB and more)
         app.hatchlock.vault.HeapCheck.setForTest(() -> 0L, () -> 4L * 1024 * 1024);
         try {
             assertEquals("MEMORY_LOW", extension.confirmWrite(token, "github.com").error());

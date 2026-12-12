@@ -152,6 +152,7 @@ export const io = {
   "io.health.leaked": "Leaked ({count})",
   "io.health.leakedHint": "Found in known data leaks: attackers try these first, however strong they look.",
   "io.health.seen": { one: "seen {count} time", other: "seen {count} times" },
+  "io.health.seenEarlier": "found by your last check against the file since unlocking",
   "io.health.weak": "Weak ({count})",
   "io.health.weakHint": "Guessable with ordinary hardware: a common password, a pattern, or too few characters.",
   "io.health.bits": "{bits} bits",

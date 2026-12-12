@@ -159,10 +159,17 @@ export function Vault() {
   useEffect(() => {
     if (healthFocus === null || shownFocus.current === healthFocus.id) return;
     shownFocus.current = healthFocus.id;
-    setDialog({ kind: "health", focus: healthFocus.entry });
+    if (dialog === null) {
+      setDialog({ kind: "health", focus: healthFocus.entry });
+    } else {
+      // never over what the user is doing: a notice instead, and the check stays one click away
+      const title = (entries ?? []).find((e) => e.id === healthFocus.entry)?.site ?? "";
+      notify(t("security.healthFocus.later", { title }), "info");
+    }
     api.healthFocusShown(healthFocus.id).catch(() => {
       // another tab showed it first, or it expired: this one shows it anyway
     });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only a new request opens or notifies
   }, [healthFocus]);
 
   /** From the password report: the entry, opened and in view (the search and the filter cleared). */

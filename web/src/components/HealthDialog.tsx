@@ -128,7 +128,7 @@ export function HealthDialog({
     window.setTimeout(() => duplicatesHeading.current?.focus(), 0); // its button, which had the focus, is gone
   };
 
-  const leaked = health?.issues.filter((i) => i.breached > 0) ?? [];
+  const leaked = health?.issues.filter((i) => i.breached > 0 || i.breachedEarlier === true) ?? [];
   const old = (health?.issues.filter((i) => i.old) ?? []).sort((a, b) => (a.setAt ?? "").localeCompare(b.setAt ?? ""));
   const weak = health?.issues.filter((i) => i.weak) ?? [];
   const groups = new Map<number, HealthIssue[]>();
@@ -207,7 +207,7 @@ export function HealthDialog({
               <section aria-labelledby="health-leaked">
                 <h3 id="health-leaked">{t("io.health.leaked", { count: leaked.length })}</h3>
                 <p className="field-hint">{t("io.health.leakedHint")}</p>
-                <ul className="health-list">{leaked.map((i) => row(i, t("io.health.seen", { count: i.breached })))}</ul>
+                <ul className="health-list">{leaked.map((i) => row(i, i.breached > 0 ? t("io.health.seen", { count: i.breached }) : t("io.health.seenEarlier")))}</ul>
               </section>
             ) : null}
             {weak.length > 0 ? (

@@ -1407,13 +1407,17 @@ refused (byte limit, largest revision, a damaged secret, read-only) are skipped 
 #### `GET /api/health` – the password report
 → `200 { "checked": 42, "issues": [ { "id": "…", "title": "Shop", "username": "ann", "generated": false,
 "bits": 31, "weak": true, "reuseGroup": 0, "reuseCount": 1, "breached": 0, "setAt": "2024-03-01T09:30:00Z",
-"old": true } ], "skipped": [], "breachChecked": false }`. The login
+"old": true, "breachedEarlier": false } ], "skipped": [], "breachChecked": false }`. The login
 passwords outside the trash that are weak (below 60 bits: exact for a generated password, estimated
 otherwise) or shared by several entries (`reuseGroup` > 0, the same number for every entry that shares
 one), weakest first. Never a password or a hash of one; nothing is written (DESIGN.md 9.16).
 `skipped`: titles of entries whose password could not be opened. `breached` is 0 and `breachChecked`
 false here. `setAt`: when the password was set, `null` if not known (vault-format-7.md 12.1); `old`:
 set more than a year ago, and such an entry is listed even if its password is fine otherwise.
+`breachedEarlier`: the user's last check against a Pwned Passwords file since the unlock found this
+password and it was not changed since (also listed then), so that the report says what the browser
+extension shows (`breached` in "Browser bridge"). The report opens every password once: without room
+in the heap for it (section 10 of DESIGN.md), `409 MEMORY_LOW`, as for `POST`.
 `duplicates`: logins outside the trash that are possibly for the same account, e.g. after importing
 from several password managers: `[ { "entries": [ { "id": "…", "title": "GitHub", "username": "ann",
 "url": "https://github.com", "kind": "STORED", "updated": "2025-01-10T08:00:00Z" }, … ],
@@ -1502,8 +1506,10 @@ below). Every endpoint needs the session token and an unlocked vault (`423` othe
   browser access is turned off. While it is set, the tab asks for the state every 2 seconds.
 * `healthFocus`: a browser's *Open in Hatchlock* beside a login's findings (`health.show` in "Browser
   bridge"), or `null`: the tab opens *Check passwords* with the rows of that entry marked as the current ones
-  and tells the app with `…/health/{id}/shown`, so other tabs do not open it again. Dropped after `expires`
-  (1 minute) and by every lock. Only the entry's id: the browser learns nothing of what the check shows.
+  and tells the app with `…/health/{id}/shown`, so other tabs do not open it again; a tab that shows another
+  dialog shows a notice instead. Dropped after `expires` (1 minute), with the session that asked, when the
+  vault's browser access is turned off, and by every lock or vault switch. Only the entry's id: the browser
+  learns nothing of what the check shows.
 
 | Request | Answer |
 |---|---|
@@ -1741,24 +1747,30 @@ still shows that vault's lookalike (known, accepted).
 **`health`** (an optional field added within `proto=1`; an extension that does not know it ignores it): the
 findings of the app's password check ("Check passwords", `hatch health`; DESIGN.md 9.16) about a
 candidate's password, as flags only, in this order: `weak` (below 60 bits), `reused` (another login outside
-the trash has the same password), `old` (set more than a year ago), `breached` (found in a Pwned Passwords
-file: only after the user checked against one in the app during this unlock, and only while the password is
-unchanged since; a lookup never reads the file). For example `"health":["weak","reused"]`. Absent when there is
-no finding, and always absent for a login with the re-prompt flag (`"reprompt":true`): what the check found
-out is derived from that password, which the browser may use only after the master password was entered again
-in the app. No password, hash, strength in bits or number of other entries crosses the bridge. The app keeps
-the flags of the report for the unlock and computes them again only after a change of entries (or takes them
-from the user's own check), so a lookup costs a map access per candidate; the first lookup with a candidate after
-an unlock or a change opens every password once (about 5 KB per login and 25 ms for 2 000 logins), within a
-budget per unlock (DESIGN.md 9.18). The extension accepts only an array of at most 4 distinct strings, drops
-unknown flags and ignores a malformed value.
+the trash without re-prompt has the same password), `old` (set more than a year ago), `breached` (found in a
+Pwned Passwords file: only after the user checked against one in the app during this unlock, and only while
+the password is unchanged since; a lookup never reads the file). For example `"health":["weak","reused"]`.
+Absent when there is no finding; always absent for a login with the re-prompt flag (`"reprompt":true`), whose
+password and what follows from it stay in the app until the master password is entered again; and absent for
+a login whose password the bridge set (`save`, `generate`) since the user last ran the check in the app,
+which until then is also no partner of another login's `reused`: else a browser could save a guess and read
+from the next lookups whether another login has it. Re-prompt logins and other kinds are never partners
+either. No password, hash, strength in bits or number of other entries crosses the bridge. The app computes
+the flags on a thread of its own after every unlock and change of entries (or takes them from the user's own
+check) and keeps only them; a lookup uses the last ready flags (none for an entry changed since) and never
+waits for a pass. When the app had no room for a pass (its budget per unlock or the heap, DESIGN.md 9.18), the
+answer carries `"healthUnavailable":true` and no flags, until the user's own check or the next unlock. The
+extension accepts only an array of at most 4 distinct strings, drops unknown flags and ignores a malformed
+value; it takes `healthUnavailable` only as `true`.
 
 **`health.show`**: the popup's *Open in Hatchlock* beside a candidate's findings. Only a `ref` of this session
-and origin that still names the same match (else `NOT_FOUND`); the app opens its own address in the browser
-(as `open` does, at most once per 10 seconds together with it; a tab of the app that is open already shows it
-at its next state) and its password check at that login (`healthFocus` in `GET /api/state`). The answer is a
-bare `ok`: nothing of the check, the entry or the vault comes back, no URL carries anything, and it is not a
-lookup.
+and origin that still names the same match, of a login whose candidate lists findings (`NOT_FOUND` otherwise,
+so always for a re-prompt login). At most once per 10 seconds together with `open` and `pick`
+(`RATE_LIMITED`, and nothing is set), and each one counts as a lookup (10 a minute, 200 per unlock). The app
+opens its own address in the browser and its password check at that login (`healthFocus` in
+`GET /api/state`; a tab of the app that is open already shows it at its next state, or a notice if it shows
+another dialog). The answer is a bare `ok`: nothing of the check, the entry or the vault comes back, and no
+URL carries anything.
 
 A sealed answer that begins with `{` is JSON; one that begins with `0x00` is a secret frame:
 `0x00`, then two fields of a 4-byte big-endian length and their bytes: `what` (ASCII) and the

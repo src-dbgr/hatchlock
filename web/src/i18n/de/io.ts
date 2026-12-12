@@ -156,6 +156,7 @@ export const io: Translation<typeof source> = {
   "io.health.leaked": "Geleakt ({count})",
   "io.health.leakedHint": "In bekannten Datenlecks gefunden: Angreifer probieren diese zuerst, egal wie stark sie aussehen.",
   "io.health.seen": { one: "{count}-mal gesehen", other: "{count}-mal gesehen" },
+  "io.health.seenEarlier": "bei Ihrer letzten Prüfung mit der Datei seit dem Entsperren gefunden",
   "io.health.weak": "Schwach ({count})",
   "io.health.weakHint": "Mit gewöhnlicher Hardware zu erraten: ein häufiges Passwort, ein Muster oder zu wenige Zeichen.",
   "io.health.bits": "{bits} Bit",

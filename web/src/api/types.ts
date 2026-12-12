@@ -350,6 +350,8 @@ export interface HealthIssue {
   reuseCount: number;
   /** How often the password appears in the Pwned Passwords file; 0 if not, or not checked. */
   breached: number;
+  /** Found by the user's last check against a Pwned Passwords file in this unlock, password unchanged since (a report without the file). */
+  breachedEarlier?: boolean;
   /** When the password was set (ISO instant); null if not known. */
   setAt: string | null;
   /** Set more than a year ago. */

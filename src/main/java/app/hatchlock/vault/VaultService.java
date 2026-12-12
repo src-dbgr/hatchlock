@@ -688,12 +688,29 @@ public interface VaultService {
     /**
      * The findings of the password report for one login, for the browser bridge's {@code candidates} (DESIGN.md
      * 9.18): a mask of {@link HealthFlag#bit()}s; 0 for none, and for an entry without a password, in the trash or
-     * unknown. Taken from the report of this unlock: the vault computes it on the first call after the unlock or a
-     * change of entries (or takes it from the user's own check) and keeps only these flags, so a lookup costs a map
-     * access. {@link HealthFlag#BREACHED} comes only from the user's last check with a Pwned Passwords file in this
+     * unknown. Taken from the last ready flags of this unlock, which the vault computes on its own thread after the
+     * unlock and every change of entries (or takes from the user's own check): a lookup costs a map access and never
+     * waits. {@link HealthFlag#BREACHED} comes only from the user's last check with a Pwned Passwords file in this
      * unlock, for passwords not changed since: never a file read here.
      */
     default int bridgeHealth(UUID id) {
+        return 0;
+    }
+
+    /** Whether the bridge's flags could not be computed (no room in the unlock's budget or the heap). */
+    default boolean bridgeHealthUnavailable() {
+        return false;
+    }
+
+    /**
+     * The bridge set this login's password (a save or a generate): it carries no flags, and is no partner of
+     * another's reuse, until the user's own check in the app.
+     */
+    default void markBridgeWritten(UUID id) {
+    }
+
+    /** What one pass of the password report over this vault may allocate, for the heap check; 0 if unknown. */
+    default long healthPassCost() {
         return 0;
     }
 

@@ -435,7 +435,8 @@ final class ApiHandler implements HttpHandler {
     }
 
     record HealthIssueDto(String id, String title, String username, boolean generated, int bits, boolean weak,
-                          int reuseGroup, int reuseCount, long breached, String setAt, boolean old) {
+                          int reuseGroup, int reuseCount, long breached, String setAt, boolean old,
+                          boolean breachedEarlier) {
     }
 
     /** An entry of a group of possible duplicates; kind is GENERATED or STORED. */
@@ -452,7 +453,7 @@ final class ApiHandler implements HttpHandler {
             return new HealthDto(health.checked(), health.issues().stream()
                     .map(i -> new HealthIssueDto(i.id().toString(), i.title(), i.username(), i.generated(), i.bits(),
                             i.weak(), i.reuseGroup(), i.reuseCount(), i.breached(),
-                            i.setAt() == null ? null : i.setAt().toString(), i.old()))
+                            i.setAt() == null ? null : i.setAt().toString(), i.old(), i.breachedEarlier()))
                     .toList(), health.skipped(), health.breachChecked(), health.duplicates().stream()
                     .map(d -> new DuplicateDto(d.entries().stream()
                             .map(m -> new DuplicateEntryDto(m.id().toString(), m.title(), m.username(), m.url(),
@@ -756,6 +757,7 @@ final class ApiHandler implements HttpHandler {
             case "POST /api/tags/rename" -> renameTag(exchange);
             case "GET /api/health" -> {
                 requireUnlocked();
+                HeapCheck.require(vault.healthPassCost()); // the report opens every password once (409 MEMORY_LOW)
                 Http.sendJson(exchange, 200, HealthDto.of(vault.passwordHealth()));
             }
             case "POST /api/health" -> passwordHealthWithBreaches(exchange);
@@ -2038,6 +2040,7 @@ final class ApiHandler implements HttpHandler {
                     Map.of("problem", "path", "file", request.breachFile().strip()));
         }
         PasswordHealth health;
+        HeapCheck.require(vault.healthPassCost()); // the report opens every password once (409 MEMORY_LOW)
         try (app.hatchlock.health.BreachList breaches = app.hatchlock.health.BreachList.open(path)) {
             health = vault.passwordHealth(breaches);
         } catch (java.io.UncheckedIOException e) {

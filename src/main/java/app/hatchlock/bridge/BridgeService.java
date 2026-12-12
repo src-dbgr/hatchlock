@@ -18,7 +18,6 @@ import app.hatchlock.vault.HostIndex;
 import app.hatchlock.vault.Origin;
 import app.hatchlock.vault.ReEntryRequiredException;
 import app.hatchlock.vault.VaultService;
-import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -29,6 +28,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.bouncycastle.crypto.InvalidCipherTextException;
 
 import java.io.IOException;
+import java.io.OutputStream;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.time.Clock;
@@ -89,10 +89,12 @@ public final class BridgeService {
     /** The most bridge connections at a time. */
     public static final int MAX_CONNECTIONS = 4;
     /**
-     * What one request may allocate at most ({@code BridgeAllocationTest} measures it); the heap check before every
-     * request makes sure the app's memory has room for it.
+     * What one request may allocate at most ({@code BridgeAllocationTest} measures it): the largest lookup, an
+     * answer of one whole frame (titles and usernames of the longest length in 3-byte UTF-8, the longest host), is
+     * about 216 KiB, its plaintext, ciphertext and envelope once each; the heap check before every request makes
+     * sure the app's memory has room for it.
      */
-    public static final long REQUEST_ALLOCATION_BUDGET = 160 * 1024;
+    public static final long REQUEST_ALLOCATION_BUDGET = 256 * 1024;
 
     static final int SECRETS_PER_UNLOCK = 20;
     static final int SECRETS_PER_DAY = 60;
@@ -315,7 +317,7 @@ public final class BridgeService {
     }
 
     /** What {@code health.show} asked for, until the UI showed it or it expired. */
-    private record HealthFocus(String id, UUID entry, Instant expires) {
+    private record HealthFocus(String id, Session session, UUID entry, Instant expires) {
     }
 
     /** A pairing as the settings list it. */
@@ -1197,10 +1199,10 @@ public final class BridgeService {
     /** The envelope {@code {"s":<sequence>,"c":"<base64 of ciphertext and tag>"}} of a sealed answer. */
     static byte[] envelope(long sequence, byte[] ciphertext) {
         byte[] head = ("{\"s\":" + sequence + ",\"c\":\"").getBytes(US_ASCII);
-        byte[] body = BASE64.encode(ciphertext);
-        byte[] out = new byte[head.length + body.length + 2];
+        int body = (ciphertext.length + 2) / 3 * 4;
+        byte[] out = new byte[head.length + body + 2];
         System.arraycopy(head, 0, out, 0, head.length);
-        System.arraycopy(body, 0, out, head.length, body.length);
+        base64(ciphertext, out, head.length); // straight into the envelope: no second copy of the body
         out[out.length - 2] = '"';
         out[out.length - 1] = '}';
         return out;
@@ -1233,9 +1235,12 @@ public final class BridgeService {
         ObjectNode answer = JSON.createObjectNode();
         answer.put("type", "candidates");
         answer.put("vault", hooks.vaultName());
+        if (vault.bridgeHealthUnavailable()) {
+            answer.put("healthUnavailable", true); // the password check could not run: the popup says "not checked"
+        }
         ArrayNode list = answer.putArray("candidates");
         // room for {"truncated":true} and the list's brackets beside what the empty answer holds
-        int size = bytes(answer).length + 32;
+        int size = length(answer) + 32;
         Picked chosen = picked(session, origin, nanos.getAsLong());
         boolean pickedListed = false;
         if (chosen != null && matches.stream().noneMatch(m -> m.entry().equals(chosen.entry))) {
@@ -1243,9 +1248,10 @@ public final class BridgeService {
             BridgeLogin login = pickable(chosen.entry);
             if (login != null) {
                 String ref = newRef();
-                ObjectNode item = candidate(ref, login, origin.host(), MATCH_PICKED, health(chosen.entry, login));
-                size += bytes(item).length + 1;
-                list.add(item);
+                ObjectNode item = candidate(ref, login, origin.host(), MATCH_PICKED);
+                int health = health(chosen.entry, login);
+                size += length(item) + 1 + HEALTH_FIELD_LENGTHS.get(health);
+                list.add(withHealth(item, health));
                 refs.put(ref, Ref.chosen(chosen.entry, origin));
                 pickedListed = true;
             }
@@ -1259,14 +1265,15 @@ public final class BridgeService {
             }
             String ref = newRef();
             ObjectNode item = candidate(ref, login, match.matchedHost(),
-                    match.kind() == HostIndex.Kind.EXACT ? "exact" : "site", health(match.entry(), login));
-            int itemSize = bytes(item).length + 1;
+                    match.kind() == HostIndex.Kind.EXACT ? "exact" : "site");
+            int health = health(match.entry(), login);
+            int itemSize = length(item) + 1 + HEALTH_FIELD_LENGTHS.get(health);
             if (size + itemSize > MAX_PLAINTEXT) {
                 answer.put("truncated", true); // the sealed answer must fit one frame; best candidates come first
                 break;
             }
             size += itemSize;
-            list.add(item);
+            list.add(withHealth(item, health));
             refs.put(ref, Ref.matched(match.entry(), origin, match.matchedHost(), match.kind()));
         }
         if (matches.isEmpty() && !pickedListed) {
@@ -1283,7 +1290,7 @@ public final class BridgeService {
         return bytes(answer);
     }
 
-    private static ObjectNode candidate(String ref, BridgeLogin login, String matchedHost, String match, int health) {
+    private static ObjectNode candidate(String ref, BridgeLogin login, String matchedHost, String match) {
         ObjectNode item = JSON.createObjectNode();
         item.put("ref", ref);
         item.put("title", login.title());
@@ -1292,31 +1299,42 @@ public final class BridgeService {
         item.put("match", match);
         item.put("reprompt", login.reprompt());
         item.put("hasTotp", login.hasTotp());
-        int known = health & (HEALTH_ARRAYS.length - 1);
-        if (known != 0) {
-            item.set("health", HEALTH_ARRAYS[known]); // flags only, in the order of HealthFlag
+        return item;
+    }
+
+    /** The candidate with its {@code health}, written as prepared text: flags only, in the order of HealthFlag. */
+    private static ObjectNode withHealth(ObjectNode item, int health) {
+        if (health != 0) {
+            item.putRawValue("health", HEALTH_RAW.get(health));
         }
         return item;
     }
 
     /**
-     * The {@code health} array of every mask of {@link HealthFlag}s, built once: a lookup adds a field, not a list
-     * of nodes per candidate (the lookup's allocation budget). Never changed after this.
+     * The {@code health} array of every mask of {@link HealthFlag}s as prepared JSON text, and the length of the
+     * field it makes ({@code ,"health":[…]}), built once and never changed: a lookup adds a field, not a list of nodes
+     * per candidate, and measures it without writing it (the lookup's allocation budget).
      */
-    private static final ArrayNode[] HEALTH_ARRAYS = healthArrays();
+    private static final List<com.fasterxml.jackson.databind.util.RawValue> HEALTH_RAW;
+    private static final List<Integer> HEALTH_FIELD_LENGTHS;
 
-    private static ArrayNode[] healthArrays() {
+    static {
         HealthFlag[] flags = HealthFlag.values();
-        ArrayNode[] arrays = new ArrayNode[1 << flags.length];
-        for (int mask = 0; mask < arrays.length; mask++) {
-            arrays[mask] = JSON.createArrayNode();
+        List<com.fasterxml.jackson.databind.util.RawValue> raw = new ArrayList<>();
+        List<Integer> lengths = new ArrayList<>();
+        for (int mask = 0; mask < 1 << flags.length; mask++) {
+            StringBuilder text = new StringBuilder("[");
             for (HealthFlag flag : flags) {
                 if ((mask & flag.bit()) != 0) {
-                    arrays[mask].add(flag.wire());
+                    text.append(text.length() > 1 ? "," : "").append('"').append(flag.wire()).append('"');
                 }
             }
+            text.append(']');
+            raw.add(new com.fasterxml.jackson.databind.util.RawValue(text.toString()));
+            lengths.add(mask == 0 ? 0 : ",\"health\":".length() + text.length());
         }
-        return arrays;
+        HEALTH_RAW = List.copyOf(raw);
+        HEALTH_FIELD_LENGTHS = List.copyOf(lengths);
     }
 
     /**
@@ -1326,7 +1344,7 @@ public final class BridgeService {
      * well. Every other login: the vault's cached flags, a map access per candidate.
      */
     private int health(UUID entry, BridgeLogin login) {
-        return login.reprompt() ? 0 : vault.bridgeHealth(entry);
+        return login.reprompt() ? 0 : vault.bridgeHealth(entry) & (HEALTH_RAW.size() - 1);
     }
 
     /**
@@ -2009,7 +2027,7 @@ public final class BridgeService {
         String what;
         String title = pending.title;
         if (pending.target == null) {
-            vault.createStoredLogin(content(pending), List.of(), pending.password);
+            vault.markBridgeWritten(vault.createStoredLogin(content(pending), List.of(), pending.password).id());
             what = "saved";
         } else {
             boolean same;
@@ -2023,6 +2041,9 @@ public final class BridgeService {
                 what = "updated";
             }
             replaced(pending.target); // counted alike, so that no answer or later limit tells the two apart
+            // no flags, and no partner of another's reuse, until the user's own check: else a browser could save a
+            // guess and read in the next lookups whether another login has it (unchanged and updated alike)
+            vault.markBridgeWritten(pending.target);
         }
         wrote(session, title, pending.origin, what, now);
         ObjectNode answer = JSON.createObjectNode();
@@ -2047,6 +2068,7 @@ public final class BridgeService {
                 vault.rotate(id, pending.policy); // the old password becomes previous password 1
                 replaced(id);
             }
+            vault.markBridgeWritten(id); // as a save: flagged again after the user's own check
             wrote(session, pending.title, pending.origin, pending.target == null ? "generated" : "regenerated", now);
             anySecret = true; // the new password is a released secret: it counts against the secret budgets
             lastSecretNanos = now;
@@ -2347,11 +2369,11 @@ public final class BridgeService {
 
     /**
      * {@code health.show}: the popup's "Open in Hatchlock" beside a candidate's findings. The app opens its UI (as
-     * {@code open} does, at most once per {@link #OPEN_INTERVAL_NANOS} together with it) at the password check of
-     * that login ({@code healthFocus} in {@code GET /api/state}). Only a ref of this session and origin that still
-     * names the same match; the answer is a bare {@code ok}: nothing of the check, the entry or the vault comes
-     * back. Not a lookup (it reveals nothing the candidates did not), and it needs no re-prompt: the browser gets
-     * nothing, and the user is in the app.
+     * {@code open} does) at the password check of that login ({@code healthFocus} in {@code GET /api/state}). Only a
+     * ref of this session and origin that still names the same match, of a login whose candidate lists findings (so
+     * never a re-prompt login: {@code NOT_FOUND}); at most once per {@link #OPEN_INTERVAL_NANOS} together with
+     * {@code open} and {@code pick} ({@code RATE_LIMITED}, and then nothing is set); each one a lookup of the lookup
+     * budget. The answer is a bare {@code ok}: nothing of the check, the entry or the vault comes back.
      */
     private byte[] healthShow(Session session, JsonNode request) {
         Origin origin = origin(request);
@@ -2373,11 +2395,36 @@ public final class BridgeService {
         } else if (!stillMatches(ref, origin)) {
             return error(BridgeError.NOT_FOUND); // a ref of another session or origin, or a changed entry
         }
+        BridgeLogin login;
+        try {
+            login = vault.bridgeLogin(ref.entry());
+        } catch (NoSuchElementException e) {
+            return error(BridgeError.NOT_FOUND);
+        }
+        if (health(ref.entry(), login) == 0) {
+            return error(BridgeError.NOT_FOUND); // no findings listed (none, or a re-prompt login): nothing to show
+        }
+        if (anyOpen && now - lastOpenNanos < OPEN_INTERVAL_NANOS) {
+            return error(BridgeError.RATE_LIMITED); // with open and pick: the app comes to the front once in 10 s
+        }
+        BridgeError refused = lookup(session);
+        if (refused != null) {
+            return error(refused);
+        }
         byte[] id = new byte[8];
         random.nextBytes(id);
-        healthFocus = new HealthFocus(HexFormat.of().formatHex(id), ref.entry(), clock.instant().plus(HEALTH_FOCUS_TTL));
+        healthFocus = new HealthFocus(HexFormat.of().formatHex(id), session, ref.entry(),
+                clock.instant().plus(HEALTH_FOCUS_TTL));
         openUi(now); // an open tab of the app shows it at its next state, a new one at its first
         return ok();
+    }
+
+    private boolean browserAccessOn() {
+        try {
+            return vault.browserAccess();
+        } catch (RuntimeException e) {
+            return false; // locked meanwhile
+        }
     }
 
     /** The UI showed the password check a browser asked for ({@code health.show}). */
@@ -2427,8 +2474,8 @@ public final class BridgeService {
                 pickView = new PickView(pick.id, pick.session.browser, pick.session.label, pick.origin.toString(),
                         pick.origin.host(), pick.origin.secure(), pick.lookalike, pick.expires.toString());
             }
-            if (healthFocus != null && !clock.instant().isBefore(healthFocus.expires)) {
-                healthFocus = null;
+            if (healthFocus != null && (!clock.instant().isBefore(healthFocus.expires) || !browserAccessOn())) {
+                healthFocus = null; // expired, or browser access turned off (as a picker)
             }
             if (healthFocus != null) {
                 focusView = new HealthFocusView(healthFocus.id, healthFocus.entry.toString(),
@@ -2659,6 +2706,9 @@ public final class BridgeService {
             if (pick != null && pick.session == session) {
                 pick = null; // nobody would receive the choice
             }
+            if (healthFocus != null && healthFocus.session == session) {
+                healthFocus = null; // as a picker: it ends with the session that asked
+            }
             picked.removeIf(p -> p.session == session);
         }
     }
@@ -2724,11 +2774,78 @@ public final class BridgeService {
         return "{\"type\":\"ok\"}".getBytes(US_ASCII);
     }
 
+    private static final byte[] BASE64_DIGITS =
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".getBytes(US_ASCII);
+
+    /** Standard base64 with padding (as {@code Base64.getEncoder()}), written into {@code out} from {@code at}. */
+    static void base64(byte[] in, byte[] out, int at) {
+        int i = 0;
+        for (; i + 3 <= in.length; i += 3) {
+            int v = (in[i] & 0xff) << 16 | (in[i + 1] & 0xff) << 8 | in[i + 2] & 0xff;
+            out[at++] = BASE64_DIGITS[v >>> 18];
+            out[at++] = BASE64_DIGITS[v >>> 12 & 63];
+            out[at++] = BASE64_DIGITS[v >>> 6 & 63];
+            out[at++] = BASE64_DIGITS[v & 63];
+        }
+        int rest = in.length - i;
+        if (rest > 0) {
+            int v = (in[i] & 0xff) << 16 | (rest == 2 ? (in[i + 1] & 0xff) << 8 : 0);
+            out[at++] = BASE64_DIGITS[v >>> 18];
+            out[at++] = BASE64_DIGITS[v >>> 12 & 63];
+            out[at++] = rest == 2 ? BASE64_DIGITS[v >>> 6 & 63] : (byte) '=';
+            out[at] = '=';
+        }
+    }
+
+    /**
+     * The JSON of an answer in one array of its exact length: measured first ({@link #length}), then written into it,
+     * without the builder's segments and their copy (a lookup's allocation budget).
+     */
     private static byte[] bytes(JsonNode node) {
+        byte[] out = new byte[length(node)];
+        write(node, new ArrayOutput(out, 0));
+        return out;
+    }
+
+    /** The length of a node's JSON, counted while it is written nowhere. */
+    private static int length(JsonNode node) {
+        ArrayOutput counter = new ArrayOutput(null, 0);
+        write(node, counter);
+        return counter.at;
+    }
+
+    private static void write(JsonNode node, OutputStream out) {
         try {
-            return JSON.writeValueAsBytes(node);
-        } catch (JsonProcessingException e) {
+            JSON.writeValue(out, node);
+        } catch (IOException e) {
             throw new IllegalStateException(e);
+        }
+    }
+
+    /** Writes into an array from an offset, or only counts ({@code array} null). */
+    private static final class ArrayOutput extends OutputStream {
+        private final byte[] array;
+        private int at;
+
+        ArrayOutput(byte[] array, int at) {
+            this.array = array;
+            this.at = at;
+        }
+
+        @Override
+        public void write(int b) {
+            if (array != null) {
+                array[at] = (byte) b;
+            }
+            at++;
+        }
+
+        @Override
+        public void write(byte[] b, int off, int len) {
+            if (array != null) {
+                System.arraycopy(b, off, array, at, len);
+            }
+            at += len;
         }
     }
 }

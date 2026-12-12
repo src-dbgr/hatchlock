@@ -44,6 +44,7 @@ class BridgeAllocationTest {
             fixture.login("Example " + i, "user" + i, "password-" + i, false,
                     List.of("https://host-" + i + ".example.com"), List.of());
         }
+        fixture.healthReady();
         extension = fixture.paired(CHROME);
     }
 
@@ -68,6 +69,7 @@ class BridgeAllocationTest {
     private void freshSession() {
         fixture.advance(Duration.ofDays(1)); // past the daily cap of the pairing
         fixture.relock();
+        fixture.healthReady();
         extension.hello(INSTANCE);
     }
 
@@ -101,6 +103,41 @@ class BridgeAllocationTest {
         fixture.advance(Duration.ofSeconds(7));
         assertTrue(extension.candidates("https", "example.com", 443).json().path("candidates").get(0).has("health"),
                 "the measured lookups list the password check's flags (weak passwords)");
+    }
+
+    /** The longest host the URL Standard allows in a page (253 characters, labels of at most 63). */
+    static final String LONGEST_HOST = "a".repeat(63) + "." + "b".repeat(63) + "." + "c".repeat(63) + "."
+            + "d".repeat(56) + ".test";
+
+    @Test
+    void theLargestLookupStaysWithinTheBudget() {
+        // the worst case: titles and usernames of the longest length in 3-byte UTF-8, the longest host, all
+        // with every flag the bridge may list at once from a pass (weak, reused): the answer is cut at one frame
+        for (int i = 0; i < 60; i++) {
+            String tail = String.format("%03d", i);
+            fixture.login("€".repeat(197) + tail, "€".repeat(197) + tail, "password", false,
+                    List.of("https://" + LONGEST_HOST), List.of());
+        }
+        fixture.healthReady();
+        freshSession();
+        long cost = lookups(LONGEST_HOST, 400, 50);
+        fixture.advance(Duration.ofSeconds(7));
+        TestExtension.Answer answer = extension.candidates("https", LONGEST_HOST, 443);
+        System.out.println("bridge allocation: the largest lookup (" + answer.json().path("candidates").size()
+                + " candidates, truncated " + answer.json().path("truncated").asBoolean() + ") " + cost + " bytes");
+        assertTrue(answer.json().path("candidates").get(0).has("health"));
+        assertTrue(cost < BridgeService.REQUEST_ALLOCATION_BUDGET * 9 / 10, cost + " bytes: a margin of 10 %");
+    }
+
+    @Test
+    void theEnvelopeWritesStandardBase64WithoutACopy() {
+        java.util.Random random = new java.util.Random(5);
+        for (int length = 0; length < 70; length++) {
+            byte[] data = new byte[length];
+            random.nextBytes(data);
+            String expected = "{\"s\":7,\"c\":\"" + java.util.Base64.getEncoder().encodeToString(data) + "\"}";
+            assertEquals(expected, new String(BridgeService.envelope(7, data), java.nio.charset.StandardCharsets.US_ASCII));
+        }
     }
 
     @Test
