@@ -314,6 +314,22 @@ export class MockServer {
       const content = vault.exportJson();
       return exportResponse("application/octet-stream", ".json.age", dir.info().vault.name, vault.size(), mockAge(content, pass), vault.lastExportSkipped, vault.exportJsonNotices());
     }
+    if (route === "POST /api/export/selected") {
+      vault.requireUnlocked();
+      const fields = frameFields(body, RE_ENTRY_FIELDS + 2);
+      const reEntry = readReEntry(fields, 0);
+      const pass = utf8(fields[RE_ENTRY_FIELDS]!);
+      const idText = utf8(fields[RE_ENTRY_FIELDS + 1]!).trim();
+      if (idText === "") throw new HttpError(400, "Select at least one entry to export", "NO_ENTRIES_SELECTED");
+      const ids = new Set(idText.split(",").map((id) => id.trim()));
+      if (pass === "") throw new HttpError(400, "The export passphrase is required");
+      if ([...pass].length < 12) throw new HttpError(400, "The export passphrase needs at least 12 characters");
+      await this.delay(1500);
+      vault.verifyReEntry(reEntry.keyFile, reEntry.master);
+      await this.delay(1500);
+      const content = vault.exportJson(ids);
+      return exportResponse("application/octet-stream", "-selection.json.age", dir.info().vault.name, ids.size, mockAge(content, pass), vault.lastExportSkipped, vault.exportJsonNotices(ids));
+    }
     if (route === "POST /api/export/json") {
       vault.requireUnlocked();
       const reEntry = readReEntry(frameFields(body, RE_ENTRY_FIELDS), 0);
@@ -718,6 +734,7 @@ const OCTET_ROUTES = new Set([
   "POST /api/import/encrypted",
   "POST /api/export/age",
   "POST /api/export/json-age",
+  "POST /api/export/selected",
   "POST /api/export/json",
   "POST /api/export/csv",
   "POST /api/reprompt",

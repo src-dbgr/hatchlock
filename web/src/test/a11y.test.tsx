@@ -105,6 +105,26 @@ describe("axe: dialogs", () => {
     });
   });
 
+  it("selection mode of the list and the export of selected entries, in English and German", async () => {
+    installMock();
+    const user = await openVault();
+    await user.click(screen.getByRole("button", { name: "Import / Export" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Export selected…" }));
+    const bar = await screen.findByRole("region", { name: "Selection for the export" });
+    await expectNoViolations("selection mode, nothing selected");
+    await user.click(screen.getByRole("checkbox", { name: "Select Jane Doe" }));
+    await user.click(screen.getByRole("checkbox", { name: "Select github.com" }));
+    await expectNoViolations("selection mode, two selected");
+    await checkDialog(user, "Export selected entries", async () => user.click(within(bar).getByRole("button", { name: "Export selected…" })));
+    await act(() => setLanguage("de"));
+    await screen.findByRole("region", { name: "Auswahl für den Export" });
+    await expectNoViolations("selection mode, German");
+    await user.click(screen.getByRole("button", { name: "Ausgewählte exportieren…" }));
+    await screen.findByRole("dialog", { name: "Ausgewählte Einträge exportieren" });
+    await expectNoViolations("export of selected entries, German");
+    await act(() => setLanguage("en"));
+  });
+
   it("new entry of every kind", async () => {
     installMock();
     const user = await openVault();
@@ -199,6 +219,8 @@ describe("keyboard: dialogs", () => {
     await user.keyboard("{ArrowDown}");
     expect(document.activeElement).toBe(await screen.findByRole("menuitem", { name: "Import from a file…" }));
     await user.keyboard("{End}");
+    expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Export selected…" }));
+    await user.keyboard("{ArrowUp}");
     expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Export…" }));
     await user.keyboard("{Enter}");
     escape(await screen.findByRole("dialog", { name: "Export entries" }));
@@ -214,7 +236,7 @@ describe("keyboard: dialogs", () => {
     await user.keyboard("{Enter}");
     expect(menuButton.getAttribute("aria-expanded")).toBe("true");
     await user.keyboard("{ArrowUp}"); // wraps to the last item
-    expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Export…" }));
+    expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Export selected…" }));
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("menu")).toBeNull();
     expect(document.activeElement).toBe(menuButton);

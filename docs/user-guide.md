@@ -122,7 +122,7 @@ symbols). The app shows the resulting strength and warns below 128 bits.
 | **Attachments** | Small files on an entry (at most 1 MiB each, 10 per entry), kept encrypted in the vault; downloaded as a file, never opened in the page. |
 | **Tags, favourites, expiry** | Filter the list by a tag (instead of folders), by favourites (always listed first) or by what has expired or expires within 30 days. |
 | **Check passwords** | The password report, computed on this computer: weak, shared and year-old passwords (and leaked ones, see below). *Possible duplicates* lists logins with the same username for the same site, by name or web address, as an import from several password managers leaves them; *Move to trash* removes one after a confirmation (restorable from the trash). |
-| **Import / Export** | Import a CSV export of another password manager (logins), an encrypted Hatchlock export (`.age`) or an `spm1:` token. *Export…* downloads all entries (not those in the trash) with their passwords and fields, encrypted with a passphrase (recommended) or as plain CSV; it asks for the master passphrase again. A damaged value never stops an export: it is left out and named. |
+| **Import / Export** | Import a CSV export of another password manager (logins), an encrypted Hatchlock export (`.age`) or an `spm1:` token. *Export…* downloads all entries (not those in the trash) with their passwords and fields, encrypted with a passphrase (recommended) or as plain CSV; it asks for the master passphrase again. *Export selected…* writes only the entries you tick (see *Share some logins with someone* below). A damaged value never stops an export: it is left out and named. |
 | **Security** | Change the master passphrase; add, replace or remove the key file; create a new recovery code (each asks for the master passphrase). Shows whether the vault has a recovery code and when it was created. No password changes. |
 | **Browsers** | The browser profiles paired with this computer for the Hatchlock browser extension (for all vaults, with their last use; *Remove*), *No browser access* for the open vault, and *Browser activity*. When a browser asks to pair, the code to type into the extension shows at the top of the vault; so do the passwords and codes sent to browsers until you mark them as *Seen*, and requests that need you: *Allow once* beyond 20 secrets per unlock or 60 per browser and day, and the master passphrase for an entry with re-prompt. *May save logins* per browser (off by default) lets the extension save a login or generate a password for the website it shows, on your click; the first time a browser asks, the app asks you (*Allow saving logins*). Every save appears under *Browser activity*; beyond 10 saves per unlock or 30 per browser and day, each needs *Allow once*. *Set up browsers* registers the browser connection for the browsers of your user account (see *Setting up browsers* below). The extension itself is not released yet. |
 | **Vault ▾** | Switch vaults or create a new one. *Manage vaults…* renames, backs up or deletes (moves to the trash) a vault. |
@@ -258,3 +258,50 @@ file `<name>.db` in `~/.hatchlock/`; the first one is called `vault`.
   vault. *Manage vaults…* and `hatch vaults` list such files as "Possible sync
   conflict copies"; Hatchlock never changes them. Restore one under a new name
   to look at it, and delete it yourself when you no longer need it.
+
+## Share some logins with someone
+
+To give a few logins (or cards, notes, other entries) to another person who uses Hatchlock, export just
+those entries into an encrypted file and give them the file and, separately, its passphrase. No server and
+no account are involved: the file is the only thing that travels.
+
+**In the browser:**
+
+1. *Import / Export → Export selected…* turns on selection: every entry gets a checkbox.
+2. Tick the entries to share. Search and the filters (tags, favourites) work as usual; *Select all shown*
+   ticks every entry the list shows now. The bar above the list counts what is selected. Ticked entries
+   stay ticked while you search for more.
+3. *Export selected…* opens the export: choose a passphrase (twice, with the strength meter and
+   *Suggest a passphrase*), type your master passphrase, and download the file
+   (`hatchlock-<vault>-<date>-selection.json.age`). *Done* leaves the selection.
+
+**On the command line:** choose the entries the way `hatch list` does; the command lists them and asks
+before it writes the file:
+
+```sh
+hatch export shared.json.age --select github     # entries that contain "github"
+hatch export family.json.age --tag family        # every entry with the tag "family"
+hatch export favs.json.age --favorites           # every favourite (combine with --tag or --select)
+```
+
+**What the file holds:** the same as the complete export, for these entries only: every kind, all fields
+(hidden values and one-time code keys included), websites, notes, tags, favourite, re-prompt, expiry and
+previous passwords. Not in it: attachments (they are only in a vault backup), entries in the trash, and
+anything about your other entries. Entries with re-prompt are included; the master passphrase you type for
+the export confirms them.
+
+**Always encrypted.** A selection has no unencrypted variant (no `--plain`): such a file is made to be
+handed over, and on its way (mail, chat, USB stick, a download folder) a plain file would show its
+passwords to everyone who gets hold of it. Choose a passphrase other than your master passphrase, and tell
+it another way than the file: in person or by phone, not in the same message.
+
+**What the other person needs:** Hatchlock with a vault of their own (they create one if needed), the
+file and the passphrase. They import it with *Import / Export → Import from a file…* or
+`hatch import shared.json.age`, which asks for the passphrase and shows the entries before importing.
+They get exactly the shared entries, with saved passwords (a generated password cannot be derived in
+another vault, so it arrives as a saved one). Without Hatchlock, the official `age` tool decrypts the
+file (`age -d`), and Bitwarden imports the JSON inside.
+
+After sharing, the logins are known to someone else: change a password later only if you want to take
+access away again, and delete the file when it has arrived. A selection is not a backup of your vault
+(see [Backup, new computer, export](backup.md)).

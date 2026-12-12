@@ -57,6 +57,7 @@ export const server = {
   "server.WRONG_MASTER": "Wrong master passphrase.",
   "server.WRONG_KEY_FILE": "Wrong key file.",
   "server.KEY_FILE_REQUIRED": "This vault needs its key file.",
+  "server.NO_ENTRIES_SELECTED": "Select at least one entry to export.",
   "server.NO_KEY_FILE": "The vault has no key file.",
   "server.NO_KEY_FILE_GIVEN": "The app was not started with a key file (--keyfile).",
   "server.KEY_FILE_INVALID.notKeyFile": "This is not a Hatchlock key file.",

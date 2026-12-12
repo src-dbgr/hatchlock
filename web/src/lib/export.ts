@@ -18,6 +18,11 @@ export function exportFileName(vault: string, date: Date, format: ExportFormat, 
   return `hatchlock-${vault}-${day}.${content}${format === "encrypted" ? ".age" : ""}`;
 }
 
+/** "hatchlock-<vault>-<YYYY-MM-DD>-selection.json.age": an export of selected entries, always encrypted and complete. */
+export function selectionFileName(vault: string, date: Date): string {
+  return exportFileName(vault, date, "encrypted", "json").replace(/\.json\.age$/, "-selection.json.age");
+}
+
 const pad = (n: number): string => String(n).padStart(2, "0");
 
 /** Media type of the download. */

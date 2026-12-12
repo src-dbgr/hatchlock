@@ -275,3 +275,116 @@ describe("complete export and JSON import", () => {
     expect(text(parseSecretFrame(preview.body, 2)[0]!)).toBe("bw password");
   });
 });
+
+describe("export of selected entries", () => {
+  async function startSelection() {
+    const mock = installMock();
+    const user = userEvent.setup();
+    renderApp();
+    await waitForVault();
+    await screen.findByText("github.com");
+    expect(screen.queryByRole("checkbox", { name: "Select github.com" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Import / Export" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Export selected…" }));
+    const bar = await screen.findByRole("region", { name: "Selection for the export" });
+    return { mock, user, bar };
+  }
+
+  it("selects entries by checkbox and all shown after a search, and exports exactly those, encrypted", async () => {
+    const { mock, user, bar } = await startSelection();
+    const downloads = captureDownloads();
+    await waitFor(() => expect(document.activeElement).toBe(within(bar).getByRole("checkbox", { name: "Select all shown" })));
+    expect(within(bar).getByRole("status").textContent).toBe("Tick the entries to export.");
+    expect((within(bar).getByRole("button", { name: "Export selected…" }) as HTMLButtonElement).disabled).toBe(true);
+
+    await user.click(screen.getByRole("checkbox", { name: "Select Visa" }));
+    expect(within(bar).getByRole("status").textContent).toBe("1 selected");
+
+    // a search: "Select all shown" ticks only what the list shows; the earlier tick stays
+    await user.type(screen.getByRole("searchbox"), "netflix");
+    await user.click(within(bar).getByRole("checkbox", { name: "Select all shown" }));
+    expect((screen.getByRole("checkbox", { name: "Select netflix.com" }) as HTMLInputElement).checked).toBe(true);
+    expect(within(bar).getByRole("status").textContent).toBe("2 selected (1 of them not shown by the search or filter)");
+    await user.clear(screen.getByRole("searchbox"));
+    expect((screen.getByRole("checkbox", { name: "Select Visa" }) as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByRole("checkbox", { name: "Select github.com" }) as HTMLInputElement).checked).toBe(false);
+    const all = within(bar).getByRole("checkbox", { name: "Select all shown" }) as HTMLInputElement;
+    expect(all.checked).toBe(false);
+    expect(all.indeterminate).toBe(true);
+
+    await user.click(within(bar).getByRole("button", { name: "Export selected…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Export selected entries" });
+    expect(within(dialog).queryByRole("radio")).toBeNull(); // always complete and encrypted
+    const listed = within(within(dialog).getByRole("list", { name: "Selected entries" })).getAllByRole("listitem").map((li) => li.textContent);
+    expect(listed).toHaveLength(2);
+    expect(listed.some((l) => l?.startsWith("Visa"))).toBe(true);
+    expect(listed.some((l) => l?.startsWith("netflix.com"))).toBe(true);
+
+    await user.click(within(dialog).getByRole("button", { name: "Suggest a passphrase" }));
+    const suggested = await waitFor(() => {
+      const value = (within(dialog).getByLabelText("Export passphrase") as HTMLInputElement).value;
+      expect(value).not.toBe("");
+      return value;
+    });
+    await user.type(within(dialog).getByLabelText("Master passphrase"), SAMPLE_MASTER);
+    await user.click(within(dialog).getByRole("button", { name: "Export 2 entries" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    const call = mock.callsTo("POST", "/api/export/selected")[0]!;
+    const fields = parseSecretFrame(call.body, 5).map(text);
+    expect(fields.slice(0, 4)).toEqual([KIND_MASTER, "", SAMPLE_MASTER, suggested]);
+    const ids = fields[4]!.split(",");
+    expect(ids).toHaveLength(2);
+    expect(mock.callsTo("POST", "/api/export/json-age")).toHaveLength(0);
+    expect(downloads.names[0]).toMatch(/^hatchlock-vault-\d{4}-\d{2}-\d{2}-selection\.json\.age$/);
+    expect((await downloads.blobs[0]!.text()).startsWith("age-encryption.org/v1\n")).toBe(true);
+    expect(toasts().some((t) => /^2 entries exported to hatchlock-vault-.*-selection\.json\.age/.test(t))).toBe(true);
+    // done: the selection mode ends
+    expect(screen.queryByRole("region", { name: "Selection for the export" })).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: "Select Visa" })).toBeNull();
+  });
+
+  it("works by keyboard, names entries with re-prompt, and Done leaves the selection", async () => {
+    const { user, bar } = await startSelection();
+    await waitFor(() => expect(document.activeElement).toBe(within(bar).getByRole("checkbox", { name: "Select all shown" })));
+    await user.keyboard(" ");
+    expect(within(bar).getByRole("status").textContent).toMatch(/^\d+ selected$/);
+    await user.keyboard(" ");
+    expect(within(bar).getByRole("status").textContent).toBe("Tick the entries to export.");
+    const jane = screen.getByRole("checkbox", { name: "Select Jane Doe" });
+    jane.focus();
+    await user.keyboard(" ");
+    expect((jane as HTMLInputElement).checked).toBe(true);
+    await user.click(within(bar).getByRole("button", { name: "Export selected…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Export selected entries" });
+    expect(within(dialog).getByText(/1 of them asks for the master passphrase before showing secrets/)).toBeTruthy();
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(jane.isConnected && (jane as HTMLInputElement).checked).toBe(true); // a cancelled export keeps the selection
+
+    await user.click(within(bar).getByRole("button", { name: "Done" }));
+    expect(screen.queryByRole("region", { name: "Selection for the export" })).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("heading", { level: 1 })));
+  });
+
+  it("reports an entry that is gone meanwhile", async () => {
+    const { mock, user } = await startSelection();
+    await user.click(screen.getByRole("checkbox", { name: "Select Visa" }));
+    // deleted in another tab or on the command line meanwhile: the server answers as the real one does
+    mock.overrides.push((method, url) =>
+      method === "POST" && url === "/api/export/selected"
+        ? new Response(JSON.stringify({ error: "Entry not found", reason: "ENTRY_NOT_FOUND" }), { status: 404, headers: { "Content-Type": "application/json" } })
+        : null,
+    );
+    await user.click(screen.getByRole("button", { name: "Export selected…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Export selected entries" });
+    await user.click(within(dialog).getByRole("button", { name: "Suggest a passphrase" }));
+    await waitFor(() => expect((within(dialog).getByLabelText("Export passphrase") as HTMLInputElement).value).not.toBe(""));
+    await user.type(within(dialog).getByLabelText("Master passphrase"), SAMPLE_MASTER);
+    await user.click(within(dialog).getByRole("button", { name: "Export 1 entry" }));
+    await waitFor(() => expect(mock.callsTo("POST", "/api/export/selected")).toHaveLength(1));
+    await waitFor(() => expect(formError()).toBe("The entry was not found (it may have been deleted meanwhile)."));
+    // the list is loaded again, so that an entry deleted elsewhere drops out of the selection
+    await waitFor(() => expect(mock.callsTo("GET", "/api/entries").length).toBeGreaterThan(1));
+  });
+});

@@ -1352,9 +1352,9 @@ export class MockVault {
    * The warnings of a complete export (X-Export-Notices): a title longer than Bitwarden imports (the real
    * server counts the bytes of Bitwarden's encrypted name; the mock warns from 500 bytes of UTF-8 on).
    */
-  exportJsonNotices(): { reason: string; data: Record<string, unknown>; message: string }[] {
+  exportJsonNotices(ids?: ReadonlySet<string>): { reason: string; data: Record<string, unknown>; message: string }[] {
     return [...this.entries.values()]
-      .filter((e) => e.trashed === null && new TextEncoder().encode(e.site).length > 500)
+      .filter((e) => e.trashed === null && (ids === undefined || ids.has(e.id)) && new TextEncoder().encode(e.site).length > 500)
       .map((e) => ({
         reason: "EXPORT_TITLE_TOO_LONG",
         data: { title: e.site.slice(0, 60) },
@@ -1362,11 +1362,16 @@ export class MockVault {
       }));
   }
 
-  exportJson(): string {
+  /** The complete export; with `ids` only these entries (404 if one is not in the list). */
+  exportJson(ids?: ReadonlySet<string>): string {
     this.requireUnlocked();
     const skipped: string[] = [];
     const types: Record<string, number> = { login: 1, note: 2, card: 3, identity: 4 };
-    const items = [...this.entries.values()].filter((e) => e.trashed === null).map((e) => {
+    const listed = [...this.entries.values()].filter((e) => e.trashed === null);
+    if (ids !== undefined && [...ids].some((id) => !listed.some((e) => e.id === id))) {
+      throw new HttpError(404, "Entry not found", "ENTRY_NOT_FOUND");
+    }
+    const items = listed.filter((e) => ids === undefined || ids.has(e.id)).map((e) => {
       const c = e.current;
       const password = c === null ? null : c.kind === "STORED" ? c.password : derive(this.seedSecret, c.token, c.policy);
       const fields: { name: string; value: string; type: number }[] = [];

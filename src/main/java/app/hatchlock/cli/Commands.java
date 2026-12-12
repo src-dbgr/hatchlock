@@ -211,7 +211,8 @@ public final class Commands {
                                              same site and username, or same username at
                                              the same web address (default: skip)
                       --yes                  do not ask for confirmation"""),
-            vaultCommand("export", new Needs("the file to write", 1), Set.of("--plain", "--yes", "--format"), """
+            vaultCommand("export", new Needs("the file to write", 1),
+                    Set.of("--plain", "--yes", "--format", "--select", "--tag", "--favorites"), """
                     hatch export <file> [--format json|csv] [--plain] [--yes]
                       Writes ALL entries with their current passwords, encrypted with a
                       passphrase you choose (age format: open it with hatch import or age -d).
@@ -222,7 +223,17 @@ public final class Commands {
                       --format csv   Bitwarden CSV: logins and notes, for other managers
                                      (the default for a file named .csv or .csv.age)
                       --plain        in plain text instead (asks you to type the vault name)
-                      --yes          with --plain: do not ask for the vault name"""),
+                      --yes          do not ask: for the vault name (--plain), or to confirm
+                                     the entries of a selection
+                    hatch export <file> [--select <word> ...] [--tag <tag>] [--favorites] [--yes]
+                      Writes only the chosen entries, e.g. to give some logins to someone:
+                      complete and encrypted as above, chosen like hatch list does. It shows
+                      them and asks before writing. Always encrypted (no --plain, no CSV):
+                      the file is meant to be handed over, so give the passphrase separately.
+                      The other person imports it with hatch import or in the Hatchlock app.
+                      --select <word> ...  entries that contain every word
+                      --tag <tag>          entries with this tag
+                      --favorites          only favourites"""),
             vaultCommand("export-csv", new Needs("the file to write", 1), Set.of("--yes"), """
                     hatch export-csv <file> [--yes]
                       The same as hatch export <file> --plain: ALL entries with their passwords

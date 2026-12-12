@@ -98,8 +98,12 @@ class CompleteExportApiTest {
     }
 
     private String createCard() throws Exception {
+        return createCard("Visa");
+    }
+
+    private String createCard(String title) throws Exception {
         HttpResponse<byte[]> created = raw("/api/entries/kinds", frame(
-                "{\"kind\":\"card\",\"title\":\"Visa\",\"urls\":[],\"notes\":\"n\",\"tags\":[\"bank\",\"cards\"],"
+                "{\"kind\":\"card\",\"title\":\"" + title + "\",\"urls\":[],\"notes\":\"n\",\"tags\":[\"bank\",\"cards\"],"
                         + "\"favorite\":true,\"expires\":\"2029-03\",\"fields\":[{\"kind\":\"text\",\"label\":\"Holder\","
                         + "\"role\":\"card.holder\",\"value\":\"Jane\"},{\"kind\":\"hidden\",\"label\":\"Number\","
                         + "\"role\":\"card.number\"}]}", CARD_NUMBER));
@@ -153,6 +157,52 @@ class CompleteExportApiTest {
         assertTrue(details.get("favorite").asBoolean());
         assertEquals("2029-03", details.get("expires").asText());
         assertEquals("4242", details.get("fields").get(1).get("hint").asText());
+    }
+
+    @Test
+    void aSelectionExportsOnlyTheChosenEntriesEncrypted() throws Exception {
+        String visa = createCard("Visa");
+        createCard("Mastercard");
+        String amex = createCard("Amex");
+        String ids = visa + "," + amex + "," + visa; // twice counts once
+
+        HttpResponse<byte[]> none = raw("/api/export/selected", frame(M, "", MASTER, EXPORT_PASSPHRASE, ""));
+        assertEquals(400, none.statusCode());
+        assertEquals("NO_ENTRIES_SELECTED", read(none).get("reason").asText());
+        assertEquals(400, raw("/api/export/selected", frame(M, "", MASTER, EXPORT_PASSPHRASE, "not-an-id")).statusCode());
+        HttpResponse<byte[]> gone = raw("/api/export/selected",
+                frame(M, "", MASTER, EXPORT_PASSPHRASE, visa + "," + java.util.UUID.randomUUID()));
+        assertEquals(404, gone.statusCode());
+        assertEquals("ENTRY_NOT_FOUND", read(gone).get("reason").asText());
+        HttpResponse<byte[]> weak = raw("/api/export/selected", frame(M, "", MASTER + "x", "short", ids));
+        assertEquals(400, weak.statusCode(), "the passphrase before the master");
+        assertEquals("EXPORT_PASSPHRASE_TOO_SHORT", read(weak).get("reason").asText());
+        assertEquals(401, raw("/api/export/selected", frame(M, "", MASTER + "x", EXPORT_PASSPHRASE, ids)).statusCode());
+        assertEquals(400, raw("/api/export/selected", frame(M, "", MASTER, EXPORT_PASSPHRASE)).statusCode(), "five fields");
+
+        HttpResponse<byte[]> encrypted = raw("/api/export/selected", frame(M, "", MASTER, EXPORT_PASSPHRASE, ids));
+        assertEquals(200, encrypted.statusCode(), text(encrypted));
+        assertEquals("application/octet-stream", encrypted.headers().firstValue("Content-Type").orElseThrow());
+        assertTrue(encrypted.headers().firstValue("Content-Disposition").orElseThrow().endsWith("-selection.json.age\""));
+        assertEquals("2", encrypted.headers().firstValue("X-Export-Entries").orElseThrow());
+        assertEquals("%5B%5D", encrypted.headers().firstValue("X-Export-Notices").orElseThrow());
+        String age = new String(encrypted.body(), ISO_8859_1);
+        assertTrue(age.startsWith("age-encryption.org/v1\n"));
+        assertFalse(age.contains(CARD_NUMBER));
+
+        // the existing import reads it: exactly the two chosen entries, both duplicates while they are here
+        HttpResponse<byte[]> preview = raw("/api/import/encrypted?mode=preview",
+                SecretFrameTest.frame(EXPORT_PASSPHRASE.getBytes(UTF_8), encrypted.body()));
+        assertEquals(200, preview.statusCode(), text(preview));
+        JsonNode items = read(preview).get("items");
+        assertEquals(2, items.size());
+        assertEquals(java.util.Set.of("Visa", "Amex"), java.util.Set.of(items.get(0).get("site").asText(), items.get(1).get("site").asText()));
+        assertEquals(2, read(preview).get("duplicates").asInt());
+        assertEquals("Hatchlock (complete export)", read(preview).get("format").asText());
+
+        // an entry in the trash is no longer in the list: refused, nothing exported
+        assertEquals(204, send("DELETE", "/api/entries/" + amex, null, null).statusCode());
+        assertEquals(404, raw("/api/export/selected", frame(M, "", MASTER, EXPORT_PASSPHRASE, ids)).statusCode());
     }
 
     @Test

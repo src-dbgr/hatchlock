@@ -37,6 +37,7 @@ type DialogState =
   | { kind: "import" }
   | { kind: "csv" }
   | { kind: "export" }
+  | { kind: "exportSelected" }
   | { kind: "quit" }
   | { kind: "security" }
   | { kind: "browsers" }
@@ -242,6 +243,35 @@ export function Vault() {
     else setDialog({ kind, entry });
   };
 
+  // Selection mode (export of chosen entries): ids only, in memory, kept while searching and filtering.
+  const [selecting, setSelecting] = useState(false);
+  const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
+  const selectAllRef = useRef<HTMLInputElement>(null);
+  const selectedEntries = useMemo(() => (entries ?? []).filter((e) => selected.has(e.id)).sort(compareFavoritesFirst), [entries, selected]);
+  const selectedShown = visible.filter((e) => selected.has(e.id)).length;
+  const startSelecting = () => {
+    setSelecting(true);
+    setShowTrash(false);
+    window.setTimeout(() => selectAllRef.current?.focus(), 0);
+  };
+  const stopSelecting = () => {
+    setSelecting(false);
+    setSelected(new Set());
+    window.setTimeout(() => headingRef.current?.focus(), 0);
+  };
+  const choose = (ids: readonly string[], on: boolean) =>
+    setSelected((current) => {
+      const next = new Set(current);
+      for (const id of ids) {
+        if (on) next.add(id);
+        else next.delete(id);
+      }
+      return next;
+    });
+  useEffect(() => {
+    if (selectAllRef.current) selectAllRef.current.indeterminate = selectedShown > 0 && selectedShown < visible.length;
+  });
+
   const [showTrash, setShowTrash] = useState(false);
   const trashButtonRef = useRef<HTMLButtonElement>(null);
   const closeTrash = () => {
@@ -309,6 +339,7 @@ export function Vault() {
                       { label: t("vault.list.importFileMenu"), onSelect: () => setDialog({ kind: "csv" }), disabled: readOnly, ...(readOnlyTitle ? { title: readOnlyTitle } : {}), ...menuReason },
                       { label: t("vault.list.importTokenMenu"), onSelect: () => setDialog({ kind: "import" }), disabled: readOnly, ...(readOnlyTitle ? { title: readOnlyTitle } : {}), ...menuReason },
                       { label: t("vault.list.exportMenu"), onSelect: () => setDialog({ kind: "export" }) },
+                      ...(total > 0 ? [{ label: t("vault.list.exportSelectedMenu"), onSelect: startSelecting }] : []),
                     ]}
                   />
                   <button type="button" className="button button-primary" onClick={() => setDialog({ kind: "add" })} disabled={readOnly} title={readOnlyTitle} {...ro.a11y}>
@@ -369,6 +400,36 @@ export function Vault() {
                 />
               ) : null}
 
+              {selecting && total > 0 ? (
+                <section className="selection-bar" aria-label={t("vault.select.region")}>
+                  <label className="check-label">
+                    <input
+                      ref={selectAllRef}
+                      type="checkbox"
+                      checked={visible.length > 0 && selectedShown === visible.length}
+                      disabled={visible.length === 0}
+                      onChange={(e) => choose(visible.map((v) => v.id), e.target.checked)}
+                    />{" "}
+                    {t("vault.select.all")}
+                  </label>
+                  <p className="selection-status" role="status">
+                    {selectedEntries.length === 0
+                      ? t("vault.select.noneYet")
+                      : selectedEntries.length > selectedShown
+                        ? `${t("vault.select.count", { count: selectedEntries.length })} (${t("vault.select.hidden", { count: selectedEntries.length - selectedShown })})`
+                        : t("vault.select.count", { count: selectedEntries.length })}
+                  </p>
+                  <div className="selection-actions">
+                    <button type="button" className="button button-primary button-sm" disabled={selectedEntries.length === 0} onClick={() => setDialog({ kind: "exportSelected" })}>
+                      {t("vault.select.export")}
+                    </button>
+                    <button type="button" className="button button-sm" onClick={stopSelecting}>
+                      {t("vault.select.done")}
+                    </button>
+                  </div>
+                </section>
+              ) : null}
+
               {entries === null ? (
                 <ul className="entries" aria-label={t("vault.list.loading")}>
                   {[0, 1, 2].map((i) => (
@@ -404,6 +465,7 @@ export function Vault() {
                         onAction={onAction}
                         onToggleFavorite={() => void toggleFavorite(entry)}
                         onFilterTag={(tag) => setFilter({ kind: "tag", tag })}
+                        {...(selecting ? { selection: { selected: selected.has(entry.id), onChange: (on: boolean) => choose([entry.id], on) } } : {})}
                       />
                     ))}
                   </ul>
@@ -448,6 +510,9 @@ export function Vault() {
           />
         ) : null}
         {dialog?.kind === "export" ? <ExportDialog onClose={closeDialog} /> : null}
+        {dialog?.kind === "exportSelected" ? (
+          <ExportDialog onClose={closeDialog} selection={selectedEntries} onExported={stopSelecting} onEntryGone={reloadEntries} />
+        ) : null}
         {dialog?.kind === "changePassword" ? (
           <ChangePasswordDialog
             entry={dialog.entry}

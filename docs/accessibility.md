@@ -6,7 +6,7 @@ December 2026, what was fixed, and how the tests keep it so.
 ## Scope and method
 
 Every screen and dialog, in light and dark mode, in English and German: unlock, create vault,
-recovery, vault list, every entry kind (opened, edit, fields, attachments, passwords), trash, import
+recovery, vault list (also its selection mode for the export of chosen entries), every entry kind (opened, edit, fields, attachments, passwords), trash, import
 (file, token), export, password health, security, browsers, manage vaults, the menus, the toasts and
 the language switch.
 
@@ -50,6 +50,9 @@ either theme, at either width.
   to the control that opened the dialog (also from a menu item).
 - **Names, roles, states:** icon buttons have names; toggles use `aria-pressed`, disclosures
   `aria-expanded`/`aria-controls`; decorative icons are hidden.
+- **Selection mode** (*Export selected…*): a native checkbox per entry, named "Select <title>"; "Select all
+  shown" is a native checkbox too (mixed state when some shown entries are ticked); the count is a status
+  region; entering the mode moves the focus to "Select all shown", *Done* back to the list heading.
 - **Live regions:** toasts live in a polite and an assertive region that exist before any toast;
   errors use `role="alert"`; a toast stays while hovered or focused.
 - **Target size (2.5.8):** every other target is at least 24 × 24 px, or 24 px apart from its

@@ -114,6 +114,26 @@ export const io = {
   "io.export.exportEncrypted": "Export encrypted file",
   "io.export.exportPlain": "Export {format} in plain text",
   "io.export.skipped": "Left out of the export because they are damaged and could not be opened: {names}.",
+  "io.exportSelected.title": "Export selected entries",
+  "io.exportSelected.description": {
+    one: "The selected entry, complete and encrypted: to give it to someone who uses Hatchlock.",
+    other: "The {count} selected entries, complete and encrypted: to give them to someone who uses Hatchlock.",
+  },
+  "io.exportSelected.listName": "Selected entries",
+  "io.exportSelected.contains":
+    "With all fields, one-time codes, tags and previous passwords. Not included: attachments and every other entry. Always encrypted: a file to hand over should not show its passwords to whoever gets hold of it.",
+  "io.exportSelected.reprompt": {
+    one: "{count} of them asks for the master passphrase before showing secrets: the master passphrase below confirms it.",
+    other: "{count} of them ask for the master passphrase before showing secrets: the master passphrase below confirms them.",
+  },
+  "io.exportSelected.passphraseNote":
+    "The other person needs this passphrase to import the file. Do not use your master passphrase, and tell it another way than the file: in person or by phone, not in the same message.",
+  "io.exportSelected.masterHint": "Confirms that it is you: an unlocked vault alone is not enough to export passwords.",
+  "io.exportSelected.export": { one: "Export {count} entry", other: "Export {count} entries" },
+  "io.exportSelected.exported": {
+    one: "{count} entry exported to {fileName} (in your downloads). The other person imports it with Import / Export → Import from a file… and the passphrase.",
+    other: "{count} entries exported to {fileName} (in your downloads). The other person imports it with Import / Export → Import from a file… and the passphrase.",
+  },
   "io.export.plainReminder": "The {format} file contains all your passwords in plain text. Import it where you need it, then delete it.",
 
   // password health

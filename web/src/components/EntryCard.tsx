@@ -42,6 +42,8 @@ interface EntryCardProps {
   onToggleFavorite?: () => void;
   /** Shows only the entries with this tag. */
   onFilterTag?: (tag: string) => void;
+  /** In the selection mode of the list (export of chosen entries): whether this entry is ticked. */
+  selection?: { selected: boolean; onChange: (selected: boolean) => void };
 }
 
 /** "current" or "h0", "h1", … for previous passwords. */
@@ -51,7 +53,7 @@ type SecretKey = string;
 
 const keyFor = (history?: number): PasswordKey => (history === undefined ? "current" : `h${history}`);
 
-export function EntryCard({ entry, expanded, onToggle, onAction, onToggleFavorite, onFilterTag }: EntryCardProps) {
+export function EntryCard({ entry, expanded, onToggle, onAction, onToggleFavorite, onFilterTag, selection }: EntryCardProps) {
   const { info, clipboard, notify, handleError } = useApp();
   const { t } = useI18n();
   const { revealed, show, hide } = useReveal();
@@ -153,8 +155,19 @@ export function EntryCard({ entry, expanded, onToggle, onAction, onToggleFavorit
   const shown = (key: PasswordKey) => (revealed?.key === `${version}#${key}` ? revealed.value : null);
 
   return (
-    <li id={`entry-${entry.id}`} className={`entry${expanded ? " is-expanded" : ""}`}>
+    <li id={`entry-${entry.id}`} className={`entry${expanded ? " is-expanded" : ""}${selection?.selected ? " is-selected" : ""}`}>
       <div className="entry-row">
+        {selection ? (
+          <label className="entry-select">
+            <input
+              type="checkbox"
+              className="entry-select-box"
+              checked={selection.selected}
+              onChange={(e) => selection.onChange(e.target.checked)}
+              aria-label={t("vault.select.entry", { site: entry.site })}
+            />
+          </label>
+        ) : null}
         <div className={`entry-avatar${isLogin ? "" : ` entry-avatar-kind kind-${details.kind}`}`} aria-hidden="true">
           {isLogin ? initial(entry.site) : <KindIcon kind={details.kind} />}
         </div>

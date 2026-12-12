@@ -52,6 +52,12 @@ How to back up your vaults, move them to a new computer and export your entries.
     a spreadsheet.
 
   Files are written readable only by you and never overwrite an existing file.
+
+  **A selection is not a backup.** *Export selected…* in the browser and `hatch export <file>
+  --select …`, `--tag …` or `--favorites` write only the chosen entries, always encrypted, to give them
+  to someone (see [Share some logins with someone](user-guide.md#share-some-logins-with-someone)). Such a
+  file is missing every other entry, and like every export it has no attachments: for a backup, copy the
+  vault file (above) or export everything.
   A generated entry carries its token in a Bitwarden custom field
   (`hatchlock-token`). On import, such an entry becomes a generated entry again
   only if the vault has the token's key (the vault that exported it derives it

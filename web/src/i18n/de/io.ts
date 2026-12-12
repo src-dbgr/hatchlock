@@ -117,6 +117,27 @@ export const io: Translation<typeof source> = {
   "io.export.exportEncrypted": "Verschlüsselte Datei exportieren",
   "io.export.exportPlain": "{format} im Klartext exportieren",
   "io.export.skipped": "Nicht exportiert, weil beschädigt und nicht zu öffnen: {names}.",
+  "io.exportSelected.title": "Ausgewählte Einträge exportieren",
+  "io.exportSelected.description": {
+    one: "Der ausgewählte Eintrag, vollständig und verschlüsselt: um ihn jemandem zu geben, der Hatchlock verwendet.",
+    other: "Die {count} ausgewählten Einträge, vollständig und verschlüsselt: um sie jemandem zu geben, der Hatchlock verwendet.",
+  },
+  "io.exportSelected.listName": "Ausgewählte Einträge",
+  "io.exportSelected.contains":
+    "Mit allen Feldern, Einmalcodes, Tags und früheren Passwörtern. Nicht enthalten: Anhänge und alle anderen Einträge. Immer verschlüsselt: Eine Datei zum Weitergeben soll ihre Passwörter niemandem zeigen, der sie unterwegs in die Hände bekommt.",
+  "io.exportSelected.reprompt": {
+    one: "{count} davon fragt nach dem Master-Passwort, bevor Geheimnisse angezeigt werden: Das Master-Passwort unten bestätigt ihn.",
+    other: "{count} davon fragen nach dem Master-Passwort, bevor Geheimnisse angezeigt werden: Das Master-Passwort unten bestätigt sie.",
+  },
+  "io.exportSelected.passphraseNote":
+    "Die andere Person braucht diese Passphrase, um die Datei zu importieren. Verwenden Sie nicht Ihr Master-Passwort, und teilen Sie sie auf einem anderen Weg mit als die Datei: persönlich oder am Telefon, nicht in derselben Nachricht.",
+  "io.exportSelected.masterHint":
+    "Bestätigt, dass Sie es sind: Ein entsperrter Tresor allein genügt nicht, um Passwörter zu exportieren.",
+  "io.exportSelected.export": { one: "{count} Eintrag exportieren", other: "{count} Einträge exportieren" },
+  "io.exportSelected.exported": {
+    one: "{count} Eintrag nach {fileName} exportiert (in Ihren Downloads). Die andere Person importiert ihn mit Import / Export → Aus einer Datei importieren… und der Passphrase.",
+    other: "{count} Einträge nach {fileName} exportiert (in Ihren Downloads). Die andere Person importiert sie mit Import / Export → Aus einer Datei importieren… und der Passphrase.",
+  },
   "io.export.plainReminder":
     "Die {format}-Datei enthält alle Ihre Passwörter im Klartext. Importieren Sie sie, wo Sie sie brauchen, und löschen Sie sie danach.",
 

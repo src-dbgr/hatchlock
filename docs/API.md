@@ -272,6 +272,7 @@ below are all the server sends (a test checks this list against the server and t
 | `NOT_A_PROTON_PASS_EXPORT` | 400 |  | a ZIP archive without `Proton Pass/data.json` (or `data.pgp`), or an encrypted file that holds no Proton Pass export |
 | `NOT_FOUND` | 404 |  | unknown path, or an endpoint this server does not offer |
 | `NOT_RECOVERING` | 409 |  | `POST /api/recover/finish` without a recover flow |
+| `NO_ENTRIES_SELECTED` | 400 |  | an export of selected entries names none |
 | `NO_KEY_FILE` | 409 |  | the vault has no key file |
 | `NO_KEY_FILE_GIVEN` | 400 |  | key file choice 2 without `--keyfile` at start |
 | `NO_KEY_FOR_TOKEN` | 409 |  | the vault has no key for the token |
@@ -1107,6 +1108,20 @@ passphrase other than the master; the server enforces only the length.
 
 #### `POST /api/export/json-age` – complete, encrypted (recommended)
 As `POST /api/export/age` (same frame, checks and errors), with the complete JSON inside the age file.
+
+#### `POST /api/export/selected` – selected entries, complete, encrypted
+The complete export of chosen entries only, to give some logins to another person: the same JSON as
+`POST /api/export/json-age`, holding just these entries (with their fields, one-time codes, tags and previous
+passwords), always in an age file. `POST /api/import/encrypted` in another vault brings back exactly these
+entries. There is no plain variant: a file meant to be handed over should not carry secrets in plain text.
+Body: secret frame with five fields: (1)–(3) a re-entry, (4) the export passphrase (as for
+`POST /api/export/age`), (5) the ids of the entries (UTF-8, separated by commas; an id given twice counts once).
+The selection and the export passphrase are checked before the master. → `200` as `POST /api/export/json-age`
+(`X-Export-Entries` the number of selected entries, `X-Export-Warnings`, `X-Export-Notices`, `X-Export-Skipped`),
+`Content-Disposition` with `-selection.json.age`.
+· `400 NO_ENTRIES_SELECTED` field (5) empty · `400` an id that is not a UUID · `404 ENTRY_NOT_FOUND` an id that is
+not an entry of the list (deleted or moved to the trash meanwhile; nothing is exported) · otherwise the errors of
+`POST /api/export/age`. The re-entry also opens entries with the re-prompt flag, as for every export.
 
 #### `POST /api/export/json` – complete, plain text
 As `POST /api/export/csv`, with the complete JSON: `application/json; charset=utf-8`.

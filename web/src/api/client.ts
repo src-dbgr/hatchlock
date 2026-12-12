@@ -472,6 +472,13 @@ export const api = {
       await sendSecret("POST", content === "json" ? "/api/export/json-age" : "/api/export/age", buildSecretFrame([...reEntryFields(reEntry), passphrase])),
     ),
 
+  /**
+   * Encrypted complete export of the chosen entries only (POST /api/export/selected). Secret frame: re-entry,
+   * export passphrase, the entry ids separated by commas. Always encrypted. The caller zeroes the returned bytes.
+   */
+  exportSelected: async (reEntry: ReEntry, passphrase: string, ids: readonly string[]): Promise<ExportFile> =>
+    exportFile(await sendSecret("POST", "/api/export/selected", buildSecretFrame([...reEntryFields(reEntry), passphrase, ids.join(",")]))),
+
   /** Unencrypted export (the complete Bitwarden JSON, or Bitwarden CSV, in plain text). Secret frame: re-entry. */
   exportPlain: async (reEntry: ReEntry, content: "json" | "csv" = "csv"): Promise<ExportFile> =>
     exportFile(await sendSecret("POST", content === "json" ? "/api/export/json" : "/api/export/csv", buildSecretFrame(reEntryFields(reEntry)))),
