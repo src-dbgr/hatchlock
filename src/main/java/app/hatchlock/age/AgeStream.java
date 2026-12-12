@@ -214,11 +214,32 @@ final class AgeStream {
                 seal(true);
                 sink.flush();
             } finally {
-                scrub(cipher);
-                Arrays.fill(key.getKey(), (byte) 0);
-                Arrays.fill(plaintext, (byte) 0);
-                Arrays.fill(sealed, (byte) 0);
+                wipe();
             }
+        }
+
+        /**
+         * Ends the stream without sealing a last chunk: what was written stays a truncated file that no age reader
+         * accepts. Wipes the buffers and the key. For a content that failed half-way; {@link #close()} after it does
+         * nothing.
+         */
+        void abort() {
+            if (closed) {
+                return;
+            }
+            closed = true;
+            wipe();
+        }
+
+        boolean closed() {
+            return closed;
+        }
+
+        private void wipe() {
+            scrub(cipher);
+            Arrays.fill(key.getKey(), (byte) 0);
+            Arrays.fill(plaintext, (byte) 0);
+            Arrays.fill(sealed, (byte) 0);
         }
     }
 
@@ -303,14 +324,15 @@ final class AgeStream {
                 throw damaged(last ? "the file is truncated or a chunk failed its check"
                         : "a chunk of the encrypted content failed its check");
             }
-            remaining -= length;
+            if (last && source.read() != -1) {
+                Arrays.fill(plaintext, (byte) 0);
+                throw damaged("data after the end of the encrypted content");
+            }
+            remaining -= length; // only now: a chunk is handed out after every check passed
             counter++;
             position = 0;
             available = length - TAG;
             finished = last;
-            if (last && source.read() != -1) {
-                throw damaged("data after the end of the encrypted content");
-            }
         }
 
         @Override

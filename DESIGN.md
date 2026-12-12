@@ -1139,11 +1139,15 @@ content in standard base64 with padding. Decisions:
   buffer of at most 1 MiB (`VaultService.attachmentInto`: chunks and digest checked by the vault), its SHA-512 and
   base64 (48 KiB at a time) written, the buffer wiped. An attachment that turns out damaged while the body is being
   sent cannot be left out of a declared length: the response is cut off and the download fails (the vault names the
-  attachment when it is downloaded on its own); `hatch export` leaves it out and names it. The heap check before the
+  attachment when it is downloaded on its own); `hatch export` leaves it out and names it. The last chunk is sealed
+  only after the whole content was written: a write that fails half-way aborts the stream (`AgeFile.Stream.abort`:
+  key, buffers and cipher state wiped, nothing sealed), so a failure never yields a shorter file that decrypts, and
+  an encryptor opens one stream only (its file key and payload nonce are never used twice). The heap check before the
   first attachment asks for twice their size and 4 MiB (`EXPORT_BYTES_PER_ATTACHMENT_BYTE`, `EXPORT_BUFFER_BYTES`).
 * *Import, streamed.* `POST /api/import/encrypted` reads its frame from the request stream: the passphrase into
   memory, the file straight into a temporary file only the owner can read (`rw-------`, ciphertext only, deleted
-  when the request ends). An age file is opened once (`AgeFile.decryptor`: header, work factor, size, file key and
+  when the request ends; a file a crash left behind is deleted by the next start, once it is an hour old, so that
+  another instance's running import is not touched). An age file is opened once (`AgeFile.decryptor`: header, work factor, size, file key and
   header MAC) and decrypted twice as a stream (`ImportFile.Opened`): pass 1 keeps the content with the attachments
   replaced by `[]` (`ExportJsonStream.withoutAttachments`; a CSV as it is), which is parsed as before; pass 2 reads
   the attachments (`ExportJsonStream.attachments`) and decodes each one that will be imported straight into an

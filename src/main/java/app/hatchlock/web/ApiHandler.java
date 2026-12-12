@@ -1327,6 +1327,9 @@ final class ApiHandler implements HttpHandler {
         try {
             InputStream in = exchange.getRequestBody(); // closed by the exchange
             passphraseBytes = frameField(in, MAX_PASSPHRASE_FIELD);
+            if (passphraseBytes.length == 0) { // before the file is copied
+                throw new InvalidInputException(Code.VALUE_REQUIRED, "The export passphrase is required", Map.of("what", "exportPassphrase"));
+            }
             long fileLength = frameLength(in);
             if (fileLength > ImportFile.MAX_FILE_BYTES) {
                 throw importFileTooLarge();
@@ -1335,9 +1338,6 @@ final class ApiHandler implements HttpHandler {
             copyExactly(in, temp, fileLength);
             if (in.read() != -1) {
                 throw new InvalidInputException(Code.MALFORMED_REQUEST, "Malformed request");
-            }
-            if (passphraseBytes.length == 0) {
-                throw new InvalidInputException(Code.VALUE_REQUIRED, "The export passphrase is required", Map.of("what", "exportPassphrase"));
             }
             try (Secret passphrase = AgeFile.passphraseFromUtf8(passphraseBytes.clone())) {
                 if (ImportFile.isAgeFile(temp)) {
@@ -1369,8 +1369,48 @@ final class ApiHandler implements HttpHandler {
                 Arrays.fill(passphraseBytes, (byte) 0);
             }
             if (temp != null) {
-                java.nio.file.Files.deleteIfExists(temp);
+                try {
+                    java.nio.file.Files.deleteIfExists(temp);
+                } catch (IOException e) {
+                    // never masks the outcome of the request; the startup sweep removes it (sweepImportFiles)
+                }
             }
+        }
+    }
+
+    /** Prefix of the temporary files of an encrypted import ({@link #privateTempFile}). */
+    static final String IMPORT_FILE_PREFIX = "hatchlock-import-";
+
+    /**
+     * Deletes the temporary files an encrypted import of this user left behind (a crash or a failed delete): files
+     * named {@code hatchlock-import-*.tmp} in the temporary folder that this user owns and that were last written
+     * more than an hour ago (another instance of the app, for another vault, may be importing right now). They hold
+     * ciphertext only. Called once when the server starts; failures are ignored.
+     */
+    static void sweepImportFiles() {
+        java.nio.file.Path folder = java.nio.file.Path.of(System.getProperty("java.io.tmpdir"));
+        try (java.nio.file.DirectoryStream<java.nio.file.Path> files = java.nio.file.Files.newDirectoryStream(folder,
+                IMPORT_FILE_PREFIX + "*.tmp")) {
+            java.nio.file.attribute.UserPrincipal me = null;
+            for (java.nio.file.Path file : files) {
+                try {
+                    if (me == null) {
+                        me = folder.getFileSystem().getUserPrincipalLookupService()
+                                .lookupPrincipalByName(System.getProperty("user.name"));
+                    }
+                    java.time.Instant written = java.nio.file.Files.getLastModifiedTime(file,
+                            java.nio.file.LinkOption.NOFOLLOW_LINKS).toInstant();
+                    if (java.nio.file.Files.isRegularFile(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                            && written.isBefore(java.time.Instant.now().minus(java.time.Duration.ofHours(1)))
+                            && me.equals(java.nio.file.Files.getOwner(file, java.nio.file.LinkOption.NOFOLLOW_LINKS))) {
+                        java.nio.file.Files.deleteIfExists(file);
+                    }
+                } catch (IOException | UnsupportedOperationException e) {
+                    // left for the next start
+                }
+            }
+        } catch (IOException e) {
+            // no temporary folder to sweep
         }
     }
 
@@ -1416,11 +1456,11 @@ final class ApiHandler implements HttpHandler {
     private static java.nio.file.Path privateTempFile() throws IOException {
         java.nio.file.Path temp;
         if (java.nio.file.FileSystems.getDefault().supportedFileAttributeViews().contains("posix")) {
-            temp = java.nio.file.Files.createTempFile("hatchlock-import-", ".tmp",
+            temp = java.nio.file.Files.createTempFile(IMPORT_FILE_PREFIX, ".tmp",
                     java.nio.file.attribute.PosixFilePermissions.asFileAttribute(
                             java.nio.file.attribute.PosixFilePermissions.fromString("rw-------")));
         } else {
-            temp = java.nio.file.Files.createTempFile("hatchlock-import-", ".tmp");
+            temp = java.nio.file.Files.createTempFile(IMPORT_FILE_PREFIX, ".tmp");
         }
         return temp;
     }
@@ -1699,13 +1739,18 @@ final class ApiHandler implements HttpHandler {
             setExportWarnings(exchange, warnings);
             exchange.sendResponseHeaders(200, length);
             OutputStream body = exchange.getResponseBody();
+            AgeFile.Stream age = null;
             try {
-                OutputStream age = encryptor.open(body);
+                age = encryptor.open(body);
                 export.writeTo(age, false, skipped);
-                age.close();
+                age.close(); // complete: only now the last chunk is sealed
                 body.close();
             } catch (RuntimeException | IOException e) {
-                // the headers are sent: no error response is possible any more; the cut body fails the download
+                // never seal a partial content; the headers are sent, so no error response is possible any more:
+                // the cut body fails the download
+                if (age != null) {
+                    age.abort();
+                }
                 exchange.close();
                 return;
             }

@@ -236,6 +236,7 @@ public final class AgeFile {
         private final byte[] fileKey;
         private final byte[] nonce;
         private final byte[] header;
+        private boolean opened;
 
         private Encryptor(byte[] fileKey, byte[] nonce, byte[] header) {
             this.fileKey = fileKey;
@@ -252,14 +253,51 @@ public final class AgeFile {
          * Writes the header to {@code sink} and returns the stream of the content; its {@code close()} seals the last
          * chunk (and does not close {@code sink}). The content must be written once.
          */
-        public OutputStream open(OutputStream sink) throws IOException {
+        public Stream open(OutputStream sink) throws IOException {
+            if (opened) {
+                throw new IllegalStateException("An encryptor seals one file: a second stream would reuse its key and nonce");
+            }
+            opened = true;
             sink.write(header);
-            return new AgeStream.SealingStream(fileKey, nonce, sink);
+            return new Stream(new AgeStream.SealingStream(fileKey, nonce, sink));
         }
 
         @Override
         public void close() {
             Arrays.fill(fileKey, (byte) 0);
+        }
+    }
+
+    /**
+     * The content stream of an {@link Encryptor}: {@link #close()} seals the last chunk, {@link #abort()} ends it
+     * without (a content that failed half-way must never become a valid, shorter file).
+     */
+    public static final class Stream extends OutputStream {
+        private final AgeStream.SealingStream sealing;
+
+        private Stream(AgeStream.SealingStream sealing) {
+            this.sealing = sealing;
+        }
+
+        @Override
+        public void write(int b) throws IOException {
+            sealing.write(b);
+        }
+
+        @Override
+        public void write(byte[] data, int offset, int count) throws IOException {
+            sealing.write(data, offset, count);
+        }
+
+        /** Seals the last chunk; the content is complete. */
+        @Override
+        public void close() throws IOException {
+            sealing.close();
+        }
+
+        /** Ends without sealing a last chunk and wipes the key and buffers; {@link #close()} after it does nothing. */
+        public void abort() {
+            sealing.abort();
         }
     }
 

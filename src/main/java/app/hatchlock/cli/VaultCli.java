@@ -1816,6 +1816,25 @@ public final class VaultCli {
     }
 
 
+    /**
+     * Writes the export through the encryptor: the last chunk is sealed only after the whole content is written;
+     * on any failure the stream is aborted, so no shorter but valid file can come of it (the caller deletes it).
+     */
+    static void sealedExport(BitwardenJsonExport.Streamed export, AgeFile.Encryptor encryptor, java.io.OutputStream out,
+                             List<String> skipped) throws IOException {
+        AgeFile.Stream age = encryptor.open(out);
+        boolean written = false;
+        try {
+            export.writeTo(age, true, skipped);
+            written = true;
+        } finally {
+            if (!written) {
+                age.abort();
+            }
+        }
+        age.close();
+    }
+
     /** Shows the preview of an import (format, counts, warnings) and imports after confirmation; {@code --dry-run} stops. */
     private void previewAndImport(Arguments args, DuplicateMode mode, ImportPreview plan, boolean encrypted) {
         terminal.info("Format: " + plan.format());
@@ -1961,11 +1980,7 @@ public final class VaultCli {
                         try (BitwardenJsonExport.Streamed export = BitwardenJsonExport.stream(vault, entries, skipped,
                                 warnings, true);
                              AgeFile.Encryptor encryptor = AgeFile.encryptor(passphrase, exportLogN, random)) {
-                            CsvExport.writeNewFile(file, out -> {
-                                try (java.io.OutputStream age = encryptor.open(out)) {
-                                    export.writeTo(age, true, skipped);
-                                }
-                            });
+                            CsvExport.writeNewFile(file, out -> sealedExport(export, encryptor, out, skipped));
                         } catch (IOException e) {
                             throw new IllegalArgumentException("Cannot write " + file + ": " + e.getMessage(), e);
                         }

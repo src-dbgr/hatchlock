@@ -149,6 +149,7 @@ final class ExportJsonStream {
         }
 
         byte[] toArray() {
+            HeapCheck.require(length / HeapCheck.COST_FACTOR + 1); // the copy handed out
             return Arrays.copyOf(bytes, length);
         }
 
