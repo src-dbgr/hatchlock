@@ -15,6 +15,7 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.stream.Stream;
@@ -29,14 +30,23 @@ import javax.xml.parsers.DocumentBuilderFactory;
  * <p>
  * Run from the project root with the JDK from mise.toml (Java 25):
  * <pre>
- *   java packaging/Package.java               # mvn package -DskipTests + packages
- *   java packaging/Package.java --no-build    # use the existing target/hatchlock.jar
- *   java packaging/Package.java --image-only  # only the app image (quick local check)
- *   java packaging/Package.java --require-msi # Windows: fail instead of falling back to the zip only
+ *   java packaging/Package.java                          # mvn package -DskipTests, then the app image only
+ *   java packaging/Package.java --no-build               # use the existing target/hatchlock.jar
+ *   java packaging/Package.java --image-only             # the same as no option (the default)
+ *   java packaging/Package.java --no-build --installers  # CI only: the app image and the installers
+ *   java packaging/Package.java --installers --require-msi # Windows: fail instead of falling back to the zip only
  *   java packaging/Package.java --print-version
  *   java packaging/Package.java --help
  * </pre>
- * Output in target/dist:
+ * By default only the app image is built (target/jpackage/image). The installers are built only
+ * with {@code --installers}, and only in CI ({@code CI=true} or {@code GITHUB_ACTIONS=true}) or
+ * locally with the extra {@code --allow-local-installers} (see {@link #mode}): on macOS jpackage's
+ * .dmg step mounts a disk image and drives Finder through an AppleScript, which opens a Finder
+ * window with the app next to a link to /Applications; a local run has ended with a development
+ * build in /Applications/Hatchlock.app. The .dmg uses packaging/macos/Hatchlock-dmg-setup.scpt
+ * instead of jpackage's own script (see {@link #MAC_RESOURCES}).
+ * <p>
+ * Installers, in target/dist:
  * <ul>
  *   <li>macOS: hatchlock-VERSION-macos-ARCH.dmg</li>
  *   <li>Windows: hatchlock-VERSION-windows-x64.zip (app image) and .msi if WiX is installed
@@ -84,26 +94,102 @@ public class Package {
     static final String USAGE = """
             Usage: java packaging/Package.java [options]   (from the project root)
 
-            Builds the native packages for this OS into target/dist.
+            Builds the native app image for this OS; the installers (target/dist) only in CI.
 
-              (no option)      mvn package -DskipTests, then the packages
+              (no option)      mvn package -DskipTests, then only the app image in
+                               target/jpackage/image (the safe local default)
               --no-build       use the existing target/hatchlock.jar (e.g. after mvn verify)
-              --image-only     only the app image in target/jpackage/image (quick local check)
-              --require-msi    Windows: fail if no .msi can be built (default: warn, zip only)
+              --image-only     the same as no option: only the app image
+              --installers     also the installers in target/dist (.dmg; .msi and .zip;
+                               .deb and .tar.gz). Only in CI (CI=true or GITHUB_ACTIONS=true).
+              --allow-local-installers
+                               with --installers: allow them outside CI. Not recommended: on
+                               macOS jpackage's .dmg step mounts a disk image and drives
+                               Finder with an AppleScript, and a local run has replaced the
+                               installed /Applications/Hatchlock.app with a development
+                               build. Installers are built by the release workflow.
+              --require-msi    with --installers, Windows: fail if no .msi can be built
+                               (default: warn, zip only)
               --print-version  print the version from pom.xml and exit
               --help           print this help and exit
             """;
 
+    static final String INSTALLERS = "--installers";
+    static final String ALLOW_LOCAL_INSTALLERS = "--allow-local-installers";
+    static final Set<String> OPTIONS = Set.of("--no-build", "--image-only", INSTALLERS, ALLOW_LOCAL_INSTALLERS,
+            "--require-msi", "--print-version", "--help");
+
+    /**
+     * jpackage resources for the .dmg: Hatchlock-dmg-setup.scpt replaces jpackage's DMG setup
+     * script (same layout; the link to /Applications is only made inside the mounted image).
+     */
+    static final Path MAC_RESOURCES = Path.of("packaging", "macos");
+
+    /** What a run builds: only the app image (the default), or the installers too. */
+    enum Mode { IMAGE_ONLY, INSTALLERS }
+
+    /**
+     * Whether a run builds the installers: only with {@code --installers}, and then only in CI
+     * ({@link #isCi}) or with {@code --allow-local-installers}. Everything else builds only the app
+     * image.
+     *
+     * @throws IllegalArgumentException with the message for the user, if the options contradict
+     *         each other or ask for installers outside CI without {@code --allow-local-installers}
+     */
+    static Mode mode(Set<String> options, Map<String, String> env) {
+        boolean installers = options.contains(INSTALLERS);
+        if (installers && options.contains("--image-only")) {
+            throw new IllegalArgumentException("--image-only and --installers exclude each other.");
+        }
+        if (!installers) {
+            for (String option : List.of(ALLOW_LOCAL_INSTALLERS, "--require-msi")) {
+                if (options.contains(option)) {
+                    throw new IllegalArgumentException(option + " only applies together with --installers.");
+                }
+            }
+            return Mode.IMAGE_ONLY;
+        }
+        if (!isCi(env) && !options.contains(ALLOW_LOCAL_INSTALLERS)) {
+            throw new IllegalArgumentException("""
+                    --installers is for CI only (neither CI=true nor GITHUB_ACTIONS=true is set).
+                    On macOS jpackage's .dmg step mounts a disk image and drives Finder with an
+                    AppleScript; a local run has replaced the installed /Applications/Hatchlock.app
+                    with a development build. Installers are built by the release workflow; locally
+                    build the app image (no option). To build them here anyway, add
+                    --allow-local-installers.""");
+        }
+        return Mode.INSTALLERS;
+    }
+
+    /** Whether this runs in CI: {@code CI=true} (set by most CI systems) or {@code GITHUB_ACTIONS=true}. */
+    static boolean isCi(Map<String, String> env) {
+        return "true".equalsIgnoreCase(env.getOrDefault("CI", "").strip())
+                || "true".equalsIgnoreCase(env.getOrDefault("GITHUB_ACTIONS", "").strip());
+    }
+
     public static void main(String[] args) throws Exception {
-        Set<String> options = Set.of(args);
+        Set<String> options = Set.copyOf(Arrays.asList(args));
         for (String option : options) {
-            if (!Set.of("--no-build", "--image-only", "--require-msi", "--print-version", "--help").contains(option)) {
+            if (!OPTIONS.contains(option)) {
                 fail("Unknown option " + option + "\n\n" + USAGE);
             }
         }
         if (options.contains("--help")) {
             System.out.print(USAGE);
             return;
+        }
+        Mode mode = Mode.IMAGE_ONLY;
+        try {
+            mode = mode(options, System.getenv());
+        } catch (IllegalArgumentException e) {
+            fail(e.getMessage());
+        }
+        if (mode == Mode.INSTALLERS && !isCi(System.getenv())) {
+            System.err.println("WARNING: building installers outside CI (--allow-local-installers)."
+                    + (OS == Os.MAC ? " The .dmg step mounts a disk image and runs a Finder AppleScript that"
+                            + " opens a window with Hatchlock.app next to a link to /Applications; a local"
+                            + " run has replaced /Applications/Hatchlock.app with a development build."
+                            + " Leave that window alone and check /Applications afterwards." : ""));
         }
         if (!Files.isRegularFile(ROOT.resolve("pom.xml"))) {
             fail("Run this from the project root (where pom.xml is).");
@@ -144,7 +230,8 @@ public class Package {
         Path image = appImage(input, appVersion, flags, relayFlags);
         makeOwnerWritable(image);
         System.out.println("App image: " + image);
-        if (options.contains("--image-only")) {
+        if (mode == Mode.IMAGE_ONLY) {
+            System.out.println("Only the app image (the default); the installers are built in CI with --installers.");
             return;
         }
 
@@ -269,8 +356,8 @@ public class Package {
                     "--win-menu-group", APP_NAME,
                     "--win-shortcut-prompt",
                     "--win-upgrade-uuid", WINDOWS_UPGRADE_UUID));
-            case MAC -> {
-            }
+            // our DMG setup script (MAC_RESOURCES) instead of jpackage's
+            case MAC -> command.addAll(List.of("--resource-dir", MAC_RESOURCES.toAbsolutePath().toString()));
         }
         jpackage(command);
         Path built;

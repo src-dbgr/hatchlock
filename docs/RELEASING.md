@@ -13,7 +13,7 @@ On every push to `main` the *Release* workflow runs Release Please. It keeps one
 that pull request makes Release Please tag `vX.Y.Z` and create the GitHub Release with
 the notes **as a draft**. The same workflow run then builds and tests on Linux, macOS and
 Windows (`mvn -B verify`, all tests), packages the tested jar with `jpackage`
-(`Package.java --no-build`, with its own Java runtime, so users need neither Java nor
+(`Package.java --no-build --installers`, with its own Java runtime, so users need neither Java nor
 Maven nor Node), attests the build provenance of every file, uploads the files and
 `SHA256SUMS.txt` to the draft, checks that every file is there and only then
 **publishes** the release. So a published release (and the *latest* release the README
@@ -59,7 +59,7 @@ the job that attests, `contents` to the job that uploads the files and publishes
    request is merged (see [below](#refresh-the-public-suffix-list)).
 4. **Check locally** (optional), the same steps as the workflow on the release branch:
    `mvn clean verify`, then `java packaging/Package.java --no-build` (see below) and start
-   the package once.
+   the app image once. The installers themselves are built only by the workflow.
 5. **Merge the release pull request** (squash). Release Please creates the tag `vX.Y.Z`
    and the GitHub Release with the notes as a draft; the packages follow in the same
    workflow run.
@@ -209,18 +209,43 @@ On the OS you want a package for (jpackage cannot cross-build), with the tools f
 `mise.toml`:
 
 ```sh
-java packaging/Package.java               # mvn package -DskipTests, then the packages
-java packaging/Package.java --no-build    # reuse target/hatchlock.jar (what the workflow does after mvn verify)
-java packaging/Package.java --image-only  # only the app image, fastest check
+java packaging/Package.java               # mvn package -DskipTests, then the app image
+java packaging/Package.java --no-build    # reuse target/hatchlock.jar (after mvn verify)
+java packaging/Package.java --image-only  # the same as no option (kept for scripts)
 java packaging/Package.java --help        # all options
 ```
 
 Without `--no-build` the script builds the jar itself **without running the tests**, for a
-quick local package. Releases never take that path: the workflow runs `mvn -B verify` first
-and packages that tested jar with `--no-build`.
+quick local check. Releases never take that path: the workflow runs `mvn -B verify` first
+and packages that tested jar with `--no-build --installers`.
 
-Without mise activated, prefix each command with `mise x --`. The output is in
-`target/dist`, the app image in `target/jpackage/image`. Quick check of a macOS image:
+**Locally the script builds only the app image** (`target/jpackage/image`), the same
+jpackage step and module check as a release. The installers (`.dmg`; `.msi` and `.zip`;
+`.deb` and `.tar.gz`, in `target/dist`) are built only with `--installers`, and only in CI
+(`CI=true` or `GITHUB_ACTIONS=true`); elsewhere `--installers` stops with an error unless
+`--allow-local-installers` is added too, which prints a warning. Build installers in CI,
+not on your machine. The reason is the macOS `.dmg` step: jpackage creates a read-write disk
+image of the app, mounts it below `target/jpackage`, and runs an AppleScript with `osascript`
+that makes Finder open the volume in a window (Hatchlock.app next to a link to
+`/Applications`, the usual drag-to-install layout), arranges it, and creates that link with
+`ln -s`. A local run of this step on a developer Mac has ended with a development build in
+`/Applications/Hatchlock.app`, replacing the installed app. jpackage's own code (JDK 25,
+`MacDmgPackager` and `DMGsetup.scpt`) copies nothing into the install location; the only
+thing it writes there is the link, and with a plain `ln -s` an `Applications` link that
+already exists in the folder makes `ln` put the new link *into* `/Applications`. How the
+whole app got there is not known; the likeliest explanations are the Finder window that
+pops up mid-build looking exactly like an installer (a drag or a Finder action on it
+installs the build) or a stray mount. Hence: no installers on a machine with a real
+installation. For the `.dmg`, `Package.java` passes `--resource-dir packaging/macos`, so
+jpackage uses `packaging/macos/Hatchlock-dmg-setup.scpt` instead of its own script: the
+same layout, but the link is only created inside the mounted image (the folder must be a
+mount point, the link must not exist yet, and `ln -n` never follows an existing link).
+When jpackage is updated, compare this file with the new `DMGsetup.scpt`
+(`jimage extract --include 'regex:.*DMGsetup.*' "$JAVA_HOME/lib/modules"`).
+
+Without mise activated, prefix each command with `mise x --`. The app image is in
+`target/jpackage/image`, the installers of a CI run in `target/dist`. Quick check of a macOS
+image:
 
 ```sh
 app="target/jpackage/image/Hatchlock.app/Contents/MacOS"
