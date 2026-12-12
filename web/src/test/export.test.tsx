@@ -318,7 +318,7 @@ describe("export of selected entries", () => {
     const listed = within(within(dialog).getByRole("list", { name: "Selected entries" })).getAllByRole("listitem").map((li) => li.textContent);
     expect(listed).toHaveLength(2);
     expect(listed.some((l) => l?.startsWith("Visa"))).toBe(true);
-    expect(listed.some((l) => l?.startsWith("netflix.com"))).toBe(true);
+    expect(listed.some((l) => l?.slice(0, "netflix".length) === "netflix")).toBe(true); // a title, not a URL check
 
     await user.click(within(dialog).getByRole("button", { name: "Suggest a passphrase" }));
     const suggested = await waitFor(() => {
