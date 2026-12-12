@@ -189,6 +189,12 @@ export const server: Translation<typeof source> = {
   "server.INVALID_TOKEN.parameters": "Das Token hat Parameter, die diese Version nicht unterstützt.",
   "server.TOKEN_OWN_SALT": "Dieses Token kann nicht importiert werden: Sein Salt ist einer der eigenen Schlüssel des Tresors.",
   "server.NO_KEY_FOR_TOKEN": "Der Tresor hat keinen Schlüssel für dieses Token.",
+  "server.NO_ROTATION": "Es gibt keine Rotationsliste: Der Tresor wurde nicht neu verschlüsselt, oder seine Liste wurde abgeschlossen.",
+  "server.REKEY_KEYRING_FULL":
+    "Der Tresor kann den Schlüssel der Passwörter von vor dem Neuverschlüsseln nicht aufbewahren: Sein Schlüsselbund ist voll ({max} Schlüssel). Schliessen Sie die Rotation des vorherigen Neuverschlüsselns ab («Passwörter von vor dem Neuverschlüsseln vergessen») oder löschen Sie Einträge mit Tokens, die ausserhalb des Tresors entstanden sind, und verschlüsseln Sie dann neu.",
+  "server.REKEY_REMOVES_SLOTS":
+    "Das Neuverschlüsseln entfernt die {passkeys} Passkey(s) und {devices} Gerät(e), die diesen Tresor öffnen; diese Version kann sie nicht behalten. Bestätigen Sie, dass sie entfernt werden (fügen Sie sie danach wieder hinzu).",
+  "server.ROTATION_OPEN": "{open} Einträge stehen noch auf der Rotationsliste: Ändern Sie zuerst ihre Passwörter auf den Websites und haken Sie sie ab.",
   "server.KEYRING_FULL":
     "Der Tresor kann die Schlüssel von höchstens {max} verschiedenen Tokens aufnehmen, die ausserhalb entstanden sind. Löschen Sie Einträge mit solchen Tokens, oder fügen Sie das Passwort mit einem neuen Token hinzu.",
   "server.TAG_EMPTY.tag": "Wählen Sie den Tag, den Sie umbenennen möchten.",

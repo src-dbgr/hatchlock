@@ -140,7 +140,7 @@ symbols). The app shows the resulting strength and warns below 128 bits.
 | **Sort by** | Next to the search: by name (A–Z, Z–A, in the language of the page: "Ärzte" with the A, "Bank 2" before "Bank 10"), by creation or by last change (newest or oldest first). Favourites stay first; the order applies within the favourites and within the rest, to the search results and to the selection for the export. *Expiring* keeps the earliest expiry first (the order only breaks ties). The choice is kept in this browser (it is no secret). There is no "last used" on purpose: it would write the vault on every copy. |
 | **Check passwords** | The password report, computed on this computer: weak, shared and year-old passwords (and leaked ones, see below). *Possible duplicates* lists logins with the same username for the same site, by name or web address, as an import from several password managers leaves them; *Move to trash* removes one after a confirmation (restorable from the trash). |
 | **Import / Export** | Import a CSV export of another password manager (logins), an encrypted Hatchlock export (`.age`) or an `spm1:` token. *Export…* downloads all entries (not those in the trash) with their passwords and fields, encrypted with a passphrase (recommended) or as plain CSV; it asks for the master passphrase again. *Export selected…* writes only the entries you tick (see *Share some logins with someone* below). A damaged value never stops an export: it is left out and named. |
-| **Security** | Change the master passphrase; add, replace or remove the key file; create a new recovery code (each asks for the master passphrase). Shows whether the vault has a recovery code and when it was created. No password changes. |
+| **Security** | Change the master passphrase; add, replace or remove the key file; create a new recovery code (each asks for the master passphrase). Shows whether the vault has a recovery code and when it was created. No password changes. *Something leaked?* re-keys the vault (see below). |
 | **Browsers** | The browser profiles paired with this computer for the Hatchlock browser extension (for all vaults, with their last use; *Remove*), *No browser access* for the open vault, and *Browser activity*. When a browser asks to pair, the code to type into the extension shows at the top of the vault; so do the passwords and codes sent to browsers until you mark them as *Seen*, and requests that need you: *Allow once* beyond 20 secrets per unlock or 60 per browser and day, and the master passphrase for an entry with re-prompt. *May save logins* per browser (off by default) lets the extension save a login or generate a password for the website it shows, on your click; the first time a browser asks, the app asks you (*Allow saving logins*). Every save appears under *Browser activity*; beyond 10 saves per unlock or 30 per browser and day, each needs *Allow once*. *Set up browsers* registers the browser connection for the browsers of your user account (see *Setting up browsers* below). The extension itself is not released yet. |
 | **Vault ▾** | Switch vaults or create a new one. *Manage vaults…* renames, backs up or deletes (moves to the trash) a vault. |
 | **Lock / Quit** | Lock wipes all keys from memory. Quit also stops the app. |
@@ -151,6 +151,42 @@ choose one yourself, use *Language* at the bottom of any screen, also on the loc
 is kept in this browser, and *Browser language* follows the browser again. What the app reports
 (errors, import warnings, the hints on a new passphrase) follows the language too; the status texts of
 the browser connection's setup are still in English. The command line (`hatch`) stays in English.
+
+## Something leaked? Re-key the vault
+
+Changing the master passphrase or the recovery code protects the vault file from then on, but not
+copies of the file made before: a copy opens with the secrets of its time and gives the vault's data
+key, which opens the current file too. If a copy of the vault file may be in other hands together
+with a secret that opens it (cloud sync, backups, a lost laptop, a master passphrase someone saw), or
+malware ran while the vault was unlocked, **re-key** it: *Security → Something leaked?* in the browser
+app, or `hatch rekey` in a terminal.
+
+1. **What became known?** If only your master passphrase or recovery code was seen and no copy of
+   the file can have left this computer, the app sends you to *Change master passphrase* or *New
+   recovery code* instead: that is enough, and no password changes.
+2. **Re-key.** Type the current master passphrase and a **new** one (the old one may be known too);
+   the key file stays unless you remove it. The app shows a new recovery code; write it down and type
+   two of its groups. Then, in one step, the vault gets a new data key, the new master passphrase and
+   the new recovery code, and every record is sealed anew. If anything goes wrong, even a crash or a
+   power cut half-way, nothing changes: the old master passphrase still opens the vault as before.
+   **Every password stays the same** for now, so nothing breaks. Passkeys and devices that opened the
+   vault are removed (add them again later); this version cannot keep them.
+3. **Make a new backup** (*Make a backup now*). Your backups from before still open with the old
+   master passphrase and recovery code and give everything they held; the app lists the backups it
+   knows and offers to move them to the trash folder. Delete old copies wherever else you keep them.
+4. **Work through the rotation list.** Every entry that was in the vault is on it; a banner shows how
+   many are open. For each login: *Rotate* (a new password in the vault; the old one stays under
+   *Previous passwords*), change the password on the website, then *Changed at the site*. Notes,
+   cards and other entries: change their secrets (security answers, other recovery codes, one-time
+   code keys) at their source, then check them off. *No longer used* deletes an entry for good. Until
+   every site has a new password, whoever has an old copy can still log in there.
+5. **Forget the old passwords.** When the list is empty, *Forget passwords from before the re-key*
+   removes the previous passwords of those entries for good. The vault file then holds nothing
+   derived from the former key, unless an entry still uses a password from before.
+
+On the command line: `hatch rekey`, then `hatch rotation` (the open entries), `hatch rotate <entry>`,
+`hatch rotation done <entry>` and, at the end, `hatch rotation forget`. A vault with passkeys is
+re-keyed in the browser app.
 
 ## Optional: check for leaked passwords, offline
 
@@ -193,8 +229,8 @@ stick. **You decide** whether to use one:
 (\*) This holds for the vault file from the moment it is protected. Copies and
 backups made *before* you added the key file still open with the master
 passphrase alone, and the key inside them also opens the current vault. If
-such a copy may be in the wrong hands, create a new vault with a key file and
-move your entries there.
+such a copy may be in the wrong hands, re-key the vault (see *Something leaked?*
+below) and turn the key file on.
 
 Turn it on when you create the vault, or later under **Security** in the
 browser app (`hatch keyfile on <file>` on the command line). Adding, replacing or

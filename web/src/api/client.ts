@@ -27,6 +27,9 @@ import type {
   PolicyStrength,
   ReEntry,
   RecoveryOffer,
+  RekeyOutcome,
+  RotationList,
+  ForgetOutcome,
   StateInfo,
   VaultList,
 } from "./types";
@@ -396,6 +399,34 @@ export const api = {
   setMaster: async (reEntry: ReEntry, keyFile: KeyFileChoice, master: string): Promise<void> => {
     await sendSecret("PUT", "/api/vault/master", buildSecretFrame([...reEntryFields(reEntry), ...keyFileChoiceFields(keyFile), master]));
   },
+
+  /**
+   * The first step of a re-key (POST /api/vault/rekey/new): checks the re-entry, the new master slot spec and the
+   * consent to remove passkey and device slots, and answers the new recovery code. Writes nothing.
+   */
+  offerRekey: async (reEntry: ReEntry, keyFile: KeyFileChoice, master: string, removeOtherSlots: boolean): Promise<RecoveryOffer> =>
+    recoveryOffer(
+      await sendSecret("POST", "/api/vault/rekey/new",
+        buildSecretFrame([...reEntryFields(reEntry), ...keyFileChoiceFields(keyFile), master, Uint8Array.of(removeOtherSlots ? 1 : 0)])),
+    ),
+
+  /** The re-key (POST /api/vault/rekey): the fields of offerRekey and the two groups of the offered code. */
+  rekey: async (reEntry: ReEntry, keyFile: KeyFileChoice, master: string, removeOtherSlots: boolean, groups: [string, string]): Promise<RekeyOutcome> =>
+    json<RekeyOutcome>(
+      await sendSecret("POST", "/api/vault/rekey",
+        buildSecretFrame([...reEntryFields(reEntry), ...keyFileChoiceFields(keyFile), master, Uint8Array.of(removeOtherSlots ? 1 : 0), groups[0], groups[1]])),
+    ),
+
+  /** The open rotation list of the last re-key; 409 NO_ROTATION without one. */
+  rotation: async (): Promise<RotationList> => json<RotationList>(await request("GET", "/api/rotation")),
+
+  /** Checks an entry off the rotation list ("Changed at the site"). */
+  rotationDone: async (id: string): Promise<void> => {
+    await request("POST", `/api/rotation/${encodeURIComponent(id)}/done`);
+  },
+
+  /** The forget step: removes the previous passwords from before the re-key and closes the list. */
+  forgetBeforeRekey: async (): Promise<ForgetOutcome> => json<ForgetOutcome>(await request("POST", "/api/rotation/forget")),
 
   /** Keep-alive: counts as activity for the server's idle lock. */
   ping: async (): Promise<void> => {
