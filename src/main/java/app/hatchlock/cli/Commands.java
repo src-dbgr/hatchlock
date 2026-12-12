@@ -255,6 +255,21 @@ public final class Commands {
                       Changes the master passphrase. No password changes. Copies of the vault made
                       before still open with the old one: it lists them and offers to move them to
                       the trash folder (--trash-backups: without asking)."""),
+            vaultCommand("rekey", Set.of("--new-keyfile", "--no-keyfile", "--trash-backups"), """
+                    hatch rekey [--new-keyfile <file> | --no-keyfile] [--trash-backups]
+                      Something leaked and a copy of the vault file may be elsewhere (sync, backups, a
+                      lost laptop), or malware ran while it was unlocked: a new data key, a new master
+                      passphrase and a new recovery code, in one step. Every password stays the same;
+                      every entry goes on a rotation list (hatch rotation) of passwords to change at
+                      their sites. Copies from before still open with the old secrets. The key file
+                      stays, unless --new-keyfile replaces it or --no-keyfile removes it. Vaults with
+                      passkeys: re-key in the web app.
+                      --trash-backups   move the copies made before to the trash folder without asking"""),
+            vaultCommand("rotation", Set.of("--yes"), """
+                    hatch rotation                 the entries still to rotate after a re-key
+                    hatch rotation done <entry>    check one off: its password was changed at the site
+                    hatch rotation forget [--yes]  once none is open: remove the previous passwords from
+                                                   before the re-key, for good, and close the list"""),
             vaultCommand("keyfile", Set.of("--trash-backups"), """
                     hatch keyfile               show whether the vault uses a key file
                     hatch keyfile new <file>    write a new key file (works without a vault)

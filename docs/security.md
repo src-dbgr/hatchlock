@@ -59,7 +59,10 @@ Details are in [DESIGN.md](../DESIGN.md) and [SECURITY.md](../SECURITY.md).
   file does not protect exports.
 - **Changing the master passphrase does not protect old copies** of the vault
   file: they still open with the old passphrase. Delete old backups if the
-  old passphrase may be known.
+  old passphrase may be known. A **re-key** (*Security → Something leaked?*)
+  gives the vault a new key, so that old copies no longer open it; the copies
+  themselves still open, and their passwords stay valid at the sites until you
+  change them there (the rotation list guides you).
 - **In the browser,** the master passphrase and shown passwords become
   JavaScript strings that cannot be wiped. The `hatch` commands avoid the
   browser entirely.

@@ -73,6 +73,8 @@ export interface StateInfo {
   slots: SlotSummary;
   /** While unlocked: the vault's recovery code, never the code itself; null otherwise. */
   recoveryCode: RecoveryCodeInfo | null;
+  /** While unlocked after a re-key: the open rotation list (since when, how many entries open); else null. */
+  rotation?: RotationState | null;
   /** The browser bridge (docs/API.md "Browsers"); absent in states of servers without it. */
   bridge?: BridgeInfo;
 }
@@ -264,6 +266,50 @@ export interface ReEntry {
  * The key file of a new master slot (PUT /api/vault/master): none, this key file (trimmed text
  * bytes, zeroed by the caller), or the one the app was started with (--keyfile).
  */
+/** GET /api/state "rotation": the open rotation list of the last re-key. */
+export interface RotationState {
+  /** ISO-8601: when the re-key was made. */
+  since: string;
+  open: number;
+}
+
+/** What a re-key did (POST /api/vault/rekey). */
+export interface RekeyOutcome {
+  since: string;
+  open: number;
+  removedPasskeys: number;
+  removedDevices: number;
+  recoverySequence: number;
+}
+
+/** One open entry of the rotation list (GET /api/rotation); never a secret. */
+export interface RotationItem {
+  id: string;
+  kind: string;
+  title: string;
+  username: string;
+  url: string;
+  /** a login with a password: rotate it in the vault, then at the site */
+  password: boolean;
+  generated: boolean;
+  /** its password was set after the re-key: still to change at the site */
+  rotated: boolean;
+  trashed: boolean;
+  readOnly: boolean;
+}
+
+export interface RotationList {
+  since: string;
+  items: RotationItem[];
+}
+
+/** What the forget step did (POST /api/rotation/forget). */
+export interface ForgetOutcome {
+  previousRemoved: number;
+  stillOld: number;
+  keysKept: number;
+}
+
 export type KeyFileChoice = { kind: "none" } | { kind: "file"; bytes: Uint8Array } | { kind: "preloaded" };
 
 export interface VaultList {

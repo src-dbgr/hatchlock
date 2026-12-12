@@ -284,6 +284,7 @@ below are all the server sends (a test checks this list against the server and t
 | `NO_MASTER` | 409 |  | the vault has no master slot |
 | `NO_PASSWORD` | 409 |  | the entry has no password |
 | `NO_RECOVERY_CODE` | 409 |  | the vault has no recovery code yet |
+| `NO_ROTATION` | 409 |  | `GET /api/rotation`, a check-off or the forget step without an open rotation list (no re-key, or its list was closed) |
 | `NO_SUCH_PREVIOUS_PASSWORD` | 404 |  | no such previous password |
 | `NO_SUCH_VAULT` | 404 |  | the vault does not exist |
 | `NO_TRASH` | 409 |  | a vault of format 6 has no trash |
@@ -322,8 +323,11 @@ below are all the server sends (a test checks this list against the server and t
 | `RECOVERY_CODE_NOT_SAVED` | 500 |  | the commit failed; the code shown was never stored; the previous code stays valid |
 | `RECOVERY_CODE_TYPO` | 400 | `problem`: `LENGTH` (`length`) · `CHARACTER` (`letterU`: true for a U) · `CHECKSUM`; `group` (1 to 11) when the typo can be located | not a well-formed code, found before any key derivation |
 | `RECOVERY_CONFIRMATION_REQUIRED` | 400 |  | the two groups are missing |
+| `REKEY_KEYRING_FULL` | 409 | `max` | a re-key would need one key more in the keyring than it holds: finish the rotation of the previous re-key ("forget") or delete entries with foreign tokens first |
+| `REKEY_REMOVES_SLOTS` | 409 | `passkeys`, `devices` | the vault has passkey or device slots, which a re-key of this version removes; the request did not consent |
 | `RE_ENTRY_REQUIRED` | 400 | `purpose`: `reprompt` (`title`) · `recoveryCode` · `browser` (`title`) | a re-entry is needed: an entry with `reprompt` is not open (see `POST /api/reprompt`), or a new recovery code |
-| `SAME_MASTER` | 400 |  | see `PUT /api/vault/master` |
+| `ROTATION_OPEN` | 409 | `open` | the forget step while writable entries are still open on the rotation list |
+| `SAME_MASTER` | 400 |  | see `PUT /api/vault/master`; a re-key always needs a new master passphrase |
 | `SAME_NAME` | 400 |  | rename to the same name |
 | `SLOT_POLICY` | 409 | `problem`: `unknownSlot` · `tooMany` · `noRecovery` · `noMaster` | a change would leave a set of key slots the design does not allow |
 | `TAG_EMPTY` | 400 | `what`: `tag` · `newName` | `POST /api/tags/rename` with an empty tag |
@@ -569,6 +573,7 @@ vectors: `src/test/resources/app/hatchlock/web/challenge-v2-vectors.txt`.
   "readOnly": null,
   "slots": { "master": true, "keyFile": false, "passkeys": 0, "recovery": true, "devices": 0, "unknown": 0 },
   "recoveryCode": { "exists": true, "sequence": 1, "created": "2026-12-06T10:00:00Z" },
+  "rotation": null,
   "bridge": { "available": true, "unavailable": null, "sessions": 0, "pairing": null,
               "notices": [], "confirmations": [], "browserAccess": true } }
 ```
@@ -581,6 +586,9 @@ vectors: `src/test/resources/app/hatchlock/web/challenge-v2-vectors.txt`.
   state that holds keys or an offered code); the frontend sends the keep-alive ping on user
   activity while a code is shown. After a reload the frontend no longer has
   the new code, so it offers to start again (lock, then the code again).
+- `rotation`: while unlocked and a re-key's rotation list is open, `{"since": "<ISO-8601>", "open": 12}`
+  (see "Re-key and rotation"); `null` otherwise. `open` counts the entries still open, without building
+  the list.
 - `recoveryCode`: while unlocked, `null` otherwise: whether the vault has a recovery code (every
   vault gets one when it is created), its number (1 for the first, one more for each new one) and
   when it was created. Never the code.
@@ -788,6 +796,72 @@ without `--keyfile`, or another choice byte: `400`. **No password changes**: the
 the same, only the master slot is new (one transaction). → `204` · `409 VAULT_READ_ONLY` ·
 `423` locked. Takes about 3 s (two Argon2id runs; one when only the key file changes). The
 command line (`hatch master`, `hatch keyfile on|off`) does the same.
+
+### Re-key and rotation
+A re-key (concept [unlock-and-recovery](concepts/unlock-and-recovery.md), section 9; DESIGN.md 9.20) gives
+the vault a new random data key, a new token salt, a new master slot and a new recovery slot, and seals every
+record anew, in **one** transaction. Every password stays readable and identical: the former data key goes into
+the keyring under the former token salt. Passkey and device slots are removed (this version cannot re-wrap
+them; the request must consent). The state gets a rotation list: every entry of the vault at the re-key.
+
+#### `POST /api/vault/rekey/new` – check everything and offer the new recovery code
+Vault must be unlocked and writable. Body: secret frame with seven fields:
+
+1. – 3. a re-entry (see "Re-entry");
+4. – 6. the master slot spec as for `PUT /api/vault/master`: key file choice (`0x00` none, `0x01` field 5,
+   `0x02` the key file given at start), key file text, the **new** master passphrase;
+7. consent, one byte: `0x01` the vault's passkey and device slots may be removed, `0x00` not.
+
+Checked in this order, nothing written: `minMasterLength` (`400`), the key file choice (`400`), a new master
+that is the re-entry's after NFC (`400 SAME_MASTER`, before any Argon2id run), passkey or device slots without
+consent (`409 REKEY_REMOVES_SLOTS`), room in the keyring for the former data key (`409 REKEY_KEYRING_FULL`),
+then the re-entry (`401 WRONG_MASTER`, `401 WRONG_KEY_FILE`, `400 KEY_FILE_REQUIRED`). → `200` with a new
+recovery code exactly as `POST /api/slots/recovery/new` (the code as `text/plain`, `X-Recovery-Groups`,
+`X-Recovery-Sequence`); it replaces any code offered before. · `409 VAULT_READ_ONLY` · `423`.
+
+#### `POST /api/vault/rekey` – re-key
+Body: the seven fields of `POST /api/vault/rekey/new`, then (8) and (9) the two groups of the offered code as
+typed. Everything is checked again (the re-entry too: one Argon2id run), the groups before any key derivation
+(`400 RECOVERY_CODE_CONFIRMATION`; `409 RECOVERY_CODE_EXPIRED` without an offer), the heap before anything is
+read (`409 MEMORY_LOW`). Then the re-key runs as one SQLite transaction; any failure leaves the file as it was
+(`500 RECOVERY_CODE_NOT_SAVED`: the code shown opens nothing, the old master and code stay valid; `422
+ATTACHMENT_DAMAGED` if a chunk does not open: delete that attachment first). → `200`:
+
+```json
+{ "since": "2026-12-12T10:00:00.123456Z", "open": 214, "removedPasskeys": 0, "removedDevices": 0,
+  "recoverySequence": 3 }
+```
+
+The vault stays unlocked under the new key. The browser bridge ends every session opened before (a new unlock
+number, as a lock does); pairings stay (concept browser-extension 4.1). Takes a few seconds: three Argon2id
+runs (re-entry, new master, recovery code) and every record sealed anew.
+
+#### `GET /api/rotation` – the rotation list
+Vault must be unlocked. → `200`, the open entries sorted by title, never a secret:
+
+```json
+{ "since": "2026-12-12T10:00:00.123456Z",
+  "items": [ { "id": "…", "kind": "login", "title": "GitHub", "username": "octo", "url": "https://github.com/login",
+               "password": true, "generated": true, "rotated": false, "trashed": false, "readOnly": false } ] }
+```
+
+An entry is open if it existed at the re-key (`created` not after `since`) and has not been checked off since
+(docs/vault-format-7.md, 12.2 and 16). `rotated`: its current password was set after the re-key (rotated in
+the vault, still to change at the site). `readOnly`: written by a newer Hatchlock; it cannot be rotated or
+checked off here. · `409 NO_ROTATION` · `423`.
+
+#### `POST /api/rotation/{id}/done` → `204` – "Changed at the site"
+Checks the entry off: its `ext` gets `rotationDone` with the time, `rev` + 1. Nothing happens for an entry
+that is not open. · `404 ENTRY_NOT_FOUND` · `409 ENTRY_READ_ONLY` · `409 NO_ROTATION` · `409 VAULT_READ_ONLY`.
+Rotating (`POST /api/entries/{id}/rotate`), copying and deleting use the ordinary endpoints.
+
+#### `POST /api/rotation/forget` – forget the passwords from before the re-key
+Only when no writable entry is open (`409 ROTATION_OPEN` with `open`). Removes the previous passwords of every
+entry from before the re-key (their secret records deleted), the check marks, and the rotation list from the
+state, in one transaction; the keyring keeps only the keys a current password still needs. Irreversible: the
+frontend asks first. → `200 {"previousRemoved": 9, "stillOld": 1, "keysKept": 0}`: `stillOld` entries still use
+a password set before the re-key; `keysKept` keys stay in the keyring because a current password needs them
+(the former data key, or a key of a token made outside the vault).
 
 ### `GET /api/vault/backups` – copies that open with an earlier master passphrase
 Vault must be unlocked. → `200 {"files": ["/…/backups/vault-20261201T101500Z.db"]}`: the

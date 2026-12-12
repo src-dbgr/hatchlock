@@ -9,4 +9,9 @@ public final class SameMasterException extends IllegalArgumentException {
     public SameMasterException() {
         super("The new master passphrase is the same as the current one.");
     }
+
+    /** With its own message (a re-key, which always needs a new master passphrase). */
+    public SameMasterException(String message) {
+        super(message);
+    }
 }

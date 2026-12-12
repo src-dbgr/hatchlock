@@ -198,6 +198,31 @@ export class MockServer {
       vault.setMaster(reEntry.keyFile, reEntry.master, newKeyFile, next);
       return empty();
     }
+    if (route === "POST /api/vault/rekey/new" || route === "POST /api/vault/rekey") {
+      vault.requireUnlocked();
+      const commit = route === "POST /api/vault/rekey";
+      const fields = frameFields(body, RE_ENTRY_FIELDS + 4 + (commit ? 2 : 0));
+      const reEntry = readReEntry(fields, 0);
+      const newKeyFile = vault.newKeyFileOf(choiceOf(fields[RE_ENTRY_FIELDS]!), ascii(fields[RE_ENTRY_FIELDS + 1]!));
+      const next = utf8(fields[RE_ENTRY_FIELDS + 2]!);
+      const consentField = fields[RE_ENTRY_FIELDS + 3]!;
+      if (consentField.length !== 1 || consentField[0]! > 1) throw new HttpError(400, "Malformed request", "MALFORMED_REQUEST");
+      const consent = consentField[0] === 1;
+      if (!commit) {
+        await this.delay(1000);
+        return offerResponse(vault.offerRekey(reEntry.keyFile, reEntry.master, next, consent));
+      }
+      await this.delay(3000);
+      return json(200, vault.rekey(reEntry.keyFile, reEntry.master, newKeyFile, next, consent,
+        utf8(fields[RE_ENTRY_FIELDS + 4]!), utf8(fields[RE_ENTRY_FIELDS + 5]!)));
+    }
+    if (route === "GET /api/rotation") return json(200, vault.rotationList());
+    if (route === "POST /api/rotation/forget") return json(200, vault.forgetBeforeRekey());
+    const rotationDone = /^POST \/api\/rotation\/([^/]+)\/done$/.exec(route);
+    if (rotationDone !== null) {
+      vault.rotationDone(rotationDone[1]!);
+      return empty();
+    }
     if (route === "GET /api/vault/backups") return json(200, { files: vault.listOldCopies() });
     if (route === "POST /api/vault/backups/trash") {
       return json(200, { trashed: vault.trashOldCopies(parseJson(body), `${dir.directory}/.trash`) });
@@ -758,6 +783,8 @@ const OCTET_ROUTES = new Set([
   "POST /api/recover/finish",
   "POST /api/unlock",
   "PUT /api/vault/master",
+  "POST /api/vault/rekey/new",
+  "POST /api/vault/rekey",
   "POST /api/entries/stored",
   "POST /api/entries/import-with-master",
   "POST /api/import/csv",
