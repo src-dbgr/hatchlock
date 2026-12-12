@@ -19,8 +19,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
-import java.util.function.Consumer;
 import java.util.function.LongSupplier;
+import java.util.function.Predicate;
 
 /**
  * Local web server for the frontend and the API: loopback only, random port, a small
@@ -90,7 +90,9 @@ public final class WebServer implements AutoCloseable {
     private final ApiHandler api;
     private final BridgeService bridge;
     /** Copies a username, password or code for the bridge's copy; null: no clipboard */
-    private volatile Consumer<char[]> clipboard;
+    private volatile Predicate<char[]> clipboard;
+    /** Clears what {@link #clipboard} copied and is still there (a lock, a vault switch) */
+    private volatile Runnable clipboardClear = () -> { };
     private final StaticHandler files;
     private final int idleLockSeconds;
     /** true when the heap is used beyond {@link #MEMORY_BUDGET}; replaceable in tests */
@@ -198,12 +200,14 @@ public final class WebServer implements AutoCloseable {
         }
 
         @Override
-        public void copy(char[] text) {
-            Consumer<char[]> target = clipboard;
-            if (target == null) {
-                throw new IllegalStateException("No clipboard");
-            }
-            target.accept(text);
+        public boolean copy(char[] text) {
+            Predicate<char[]> target = clipboard;
+            return target != null && target.test(text);
+        }
+
+        @Override
+        public void clearCopies() {
+            clipboardClear.run();
         }
 
         @Override
@@ -229,9 +233,13 @@ public final class WebServer implements AutoCloseable {
         api.browserHosts(hosts);
     }
 
-    /** How the bridge's {@code copy} copies a value (the system clipboard, cleared after 20 s if unchanged). */
-    public void clipboard(Consumer<char[]> target) {
+    /**
+     * How the bridge's {@code copy} copies a value (the system clipboard, cleared after 20 s if unchanged; false: no
+     * clipboard) and how a lock clears what is still there.
+     */
+    public void clipboard(Predicate<char[]> target, Runnable clearAll) {
         this.clipboard = target;
+        this.clipboardClear = clearAll;
     }
 
     /** For tests: encrypted exports with a lower scrypt work factor (fast, little memory). */

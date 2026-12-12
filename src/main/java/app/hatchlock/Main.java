@@ -417,7 +417,7 @@ public final class Main {
                 System.err.println(e.getMessage());
                 return OptionalInt.of(1);
             }
-            server.clipboard(BackgroundCopy::copy);
+            server.clipboard(BackgroundCopy::copy, BackgroundCopy::clearAll);
             // the browser registrations are checked at every start: one that others could now change is removed
             BrowserHosts hosts = BrowserHosts.forCurrentUser();
             hosts.recheck().ifPresent(System.err::println);

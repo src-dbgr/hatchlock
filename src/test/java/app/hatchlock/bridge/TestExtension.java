@@ -220,6 +220,12 @@ public final class TestExtension {
                 + "\",\"port\":443,\"what\":\"" + what + "\"}");
     }
 
+    /** {@code copy} with {@code "confirmed"}: the popup's confirmation of a {@code site} match. */
+    Answer copy(String ref, String host, String what, boolean confirmed) {
+        return request("{\"type\":\"copy\",\"ref\":\"" + ref + "\",\"scheme\":\"https\",\"host\":\"" + host
+                + "\",\"port\":443,\"what\":\"" + what + "\",\"confirmed\":" + confirmed + "}");
+    }
+
     Answer copyTotp(String ref, String host) {
         return request("{\"type\":\"copyTotp\",\"ref\":\"" + ref + "\",\"scheme\":\"https\",\"host\":\"" + host
                 + "\",\"port\":443}");

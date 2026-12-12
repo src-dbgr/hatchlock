@@ -96,11 +96,12 @@ class BackgroundCopyTest {
     }
 
     @Test
-    void aClipboardThatCannotBeWrittenFailsAtOnceAndStartsNoThread() {
+    void aClipboardThatCannotBeWrittenFailsAtOnceStartsNoThreadAndIsClearedAsFarAsPossible() {
+        int[] clears = {0};
         Clipboard broken = new Clipboard() {
             @Override
             public void write(char[] text) {
-                throw new IllegalStateException("no clipboard tool");
+                throw new IllegalStateException("the clipboard tool did not finish");
             }
 
             @Override
@@ -110,10 +111,44 @@ class BackgroundCopyTest {
 
             @Override
             public void clear() {
-                fail("nothing to clear");
+                clears[0]++; // the tool may have taken the text before it hung
             }
         };
         assertThrows(IllegalStateException.class,
                 () -> BackgroundCopy.copy(broken, "x".toCharArray(), d -> fail("no wait")));
+        assertEquals(1, clears[0]);
+    }
+
+    @Test
+    void clearAllEndsTheWaitAndClearsAtOnceALockOfTheApp() throws Exception {
+        FakeClipboard clipboard = new FakeClipboard();
+        CountDownLatch waiting = new CountDownLatch(1);
+        Thread clearer = BackgroundCopy.copy(clipboard, "correct horse".toCharArray(), delay -> {
+            waiting.countDown();
+            Thread.sleep(delay); // the real wait of 20 s, ended by the interrupt
+        });
+        assertTrue(waiting.await(10, TimeUnit.SECONDS));
+        assertEquals("correct horse", clipboard.text());
+        BackgroundCopy.clearAll();
+        clearer.join(10_000);
+        assertFalse(clearer.isAlive(), "well before 20 s");
+        assertEquals("", clipboard.text());
+        assertEquals(1, clipboard.clears);
+    }
+
+    @Test
+    void clearAllLeavesWhatTheUserCopiedMeanwhile() throws Exception {
+        FakeClipboard clipboard = new FakeClipboard();
+        CountDownLatch waiting = new CountDownLatch(1);
+        Thread clearer = BackgroundCopy.copy(clipboard, "482913".toCharArray(), delay -> {
+            waiting.countDown();
+            Thread.sleep(delay);
+        });
+        assertTrue(waiting.await(10, TimeUnit.SECONDS));
+        clipboard.write("a note".toCharArray());
+        BackgroundCopy.clearAll();
+        clearer.join(10_000);
+        assertEquals("a note", clipboard.text());
+        assertEquals(0, clipboard.clears);
     }
 }

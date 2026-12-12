@@ -7,6 +7,7 @@ import app.hatchlock.message.RefusedException;
 import app.hatchlock.password.CharacterClass;
 import app.hatchlock.password.Password;
 import app.hatchlock.password.PasswordPolicy;
+import app.hatchlock.vault.BridgeCode;
 import app.hatchlock.vault.BridgeLogin;
 import app.hatchlock.vault.EntryContent;
 import app.hatchlock.vault.EntryDetails;
@@ -214,12 +215,18 @@ public final class BridgeService {
 
         /**
          * Copies a value (a username, a password or a code) to the system clipboard and clears it after 20 s if it
-         * still holds it; the array is not modified, the caller wipes it.
+         * still holds it; the array is not modified, the caller wipes it. The clipboard tool runs on the calling
+         * thread, so the bridge waits for it (at most 10 s, then the tool is killed).
          *
-         * @throws IllegalStateException if there is no clipboard
+         * @return false if there is no clipboard: nothing was written
+         * @throws IllegalStateException if the clipboard tool failed or hung: the value may have reached it
          */
-        default void copy(char[] text) {
-            throw new IllegalStateException("No clipboard");
+        default boolean copy(char[] text) {
+            return false;
+        }
+
+        /** Clears at once what {@link #copy} put on the clipboard and is still there (a lock, a vault switch). */
+        default void clearCopies() {
         }
 
         /** The name of the open vault. */
@@ -648,6 +655,8 @@ public final class BridgeService {
     /** Logins whose replacement could not be recorded, and the day: treated as replaced until the day ends. */
     private final Map<UUID, LocalDate> replacedCap = new HashMap<>();
     private long lastSecretNanos;
+    /** Something was copied for a browser in this unlock: a lock clears the clipboard. */
+    private boolean copiedThisUnlock;
     private boolean anySecret;
     private final ArrayDeque<Long> lookupTimes = new ArrayDeque<>();
     private final ArrayDeque<Long> clearTimes = new ArrayDeque<>();
@@ -841,6 +850,10 @@ public final class BridgeService {
             return;
         }
         serial = current;
+        if (copiedThisUnlock) {
+            copiedThisUnlock = false;
+            hooks.clearCopies(); // a lock or a vault switch clears what the app copied for a browser, if unchanged
+        }
         for (Connection connection : connections) {
             if (connection.session != null && connection.session.serial != current) {
                 endSession(connection); // every lock ends every session, its keys wiped at once
@@ -1336,6 +1349,16 @@ public final class BridgeService {
         }
         boolean copy = release != Release.FRAME;
         boolean counted = !what.equals(WHAT_USERNAME);
+        JsonNode confirmed = request.get("confirmed");
+        if (confirmed != null && (!copy || !confirmed.isBoolean())) {
+            return error(BridgeError.BAD_REQUEST);
+        }
+        if (copy && counted && !ref.picked() && ref.kind() == HostIndex.Kind.SITE
+                && (confirmed == null || !confirmed.booleanValue())) {
+            // a password or a code of another host of the site: only after the popup's confirmation naming both
+            // hosts, as for a fill; a rule of the extension, checked here too
+            return error(BridgeError.CONFIRM_SITE);
+        }
         if (copy && !counted) {
             // a username is listed anyway, but a copy changes the clipboard: it counts as a lookup (10 a minute,
             // 200 per unlock), not as a secret, and needs no re-prompt grant
@@ -1369,12 +1392,17 @@ public final class BridgeService {
         }
         Instant at = clock.instant();
         Password value;
+        int period = 0;
         try {
-            value = switch (what) {
-                case WHAT_USERNAME -> new Password(login.username().toCharArray()); // shown in the list anyway
-                case WHAT_PASSWORD -> vault.bridgePassword(ref.entry(), grant != null);
-                default -> vault.bridgeCode(ref.entry(), grant != null, at);
-            };
+            switch (what) {
+                case WHAT_USERNAME -> value = new Password(login.username().toCharArray()); // shown in the list anyway
+                case WHAT_PASSWORD -> value = vault.bridgePassword(ref.entry(), grant != null);
+                default -> {
+                    BridgeCode code = vault.bridgeTotp(ref.entry(), grant != null, at); // the code and its period
+                    value = code.digits();
+                    period = code.period();
+                }
+            }
         } catch (ReEntryRequiredException e) {
             return error(BridgeError.REPROMPT);
         } catch (NoSuchElementException e) {
@@ -1386,16 +1414,22 @@ public final class BridgeService {
             return error(what.equals(WHAT_PASSWORD) ? BridgeError.NO_PASSWORD : BridgeError.NOT_FOUND);
         }
         try (value) {
-            byte[] answer;
+            byte[] answer = null;
             if (copy) {
-                int period = what.equals(WHAT_TOTP) && release == Release.COPY
-                        ? vault.bridgeCodePeriod(ref.entry()) : 0;
+                boolean written;
                 try {
-                    hooks.copy(value.characters());
+                    written = hooks.copy(value.characters());
                 } catch (RuntimeException e) {
-                    return error(BridgeError.UNAVAILABLE);
+                    written = true; // the tool failed or hung after it got the value: counted, fail closed
+                    answer = error(BridgeError.UNAVAILABLE);
                 }
-                answer = release == Release.COPY_TOTP ? ok() : copied(what, period, at);
+                if (!written) {
+                    return error(BridgeError.UNAVAILABLE); // no clipboard: nothing left the vault, nothing counted
+                }
+                copiedThisUnlock = true;
+                if (answer == null) {
+                    answer = release == Release.COPY_TOTP ? ok() : copied(what, what.equals(WHAT_TOTP) ? period : 0, at);
+                }
             } else {
                 answer = secretFrame(what, value.characters());
             }

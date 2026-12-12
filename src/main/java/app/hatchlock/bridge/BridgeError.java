@@ -31,6 +31,11 @@ public enum BridgeError {
     RATE_LIMITED,
     /** The {@code ref} is unknown, belongs to another origin, or no longer matches. */
     NOT_FOUND,
+    /**
+     * A copy of the password or the code of a login of another host of the site (a {@code site} match) without the
+     * popup's confirmation that names both hosts ({@code "confirmed": true}).
+     */
+    CONFIRM_SITE,
     /** The login has no password. */
     NO_PASSWORD,
     /** The login has no one-time code. */

@@ -1845,8 +1845,18 @@ the clipboard tool reads the value from its standard input) and answers only wha
 for a code, its period and the seconds left: the value never crosses the bridge. A copied password
 or code is a secret of the limits below (budget, re-prompt grant, activity) exactly like a fill; a
 copied username is a lookup, since it is listed anyway but each copy changes the clipboard. Every
-copy is a notice and a line of *Browser activity*; without a clipboard the answer is `UNAVAILABLE`
-and nothing is counted.
+copy is a notice and a line of *Browser activity*. A password or code of a `site` match needs the
+popup's confirmation (`"confirmed": true`, else `CONFIRM_SITE`). The period comes from the same
+decryption as the code (`VaultService.bridgeTotp`). Without a clipboard tool the answer is
+`UNAVAILABLE` and nothing is counted; a tool that fails or hangs after it got the value is killed after
+10 s (`destroyForcibly`), the clipboard is cleared as far as that still works, and the release is
+counted (fail closed). The tools run by absolute path (`/usr/bin/pbcopy`, `%SystemRoot%\System32\clip.exe`
+and the system PowerShell; on Linux the first of `/usr/bin`, `/bin`, `/usr/local/bin`), never from
+`PATH`. Each copy registers its shutdown hook before its clearing thread starts; a lock or vault switch
+(seen by the bridge within a second) interrupts every waiting clearer, which clears at once if the
+clipboard is unchanged; a crash or SIGKILL leaves the value. The clipboard tool runs under the
+bridge's lock, so a hanging tool holds other bridge requests for up to 10 s (accepted: it bounds
+itself and fails closed).
 
 **Limits** (`BridgeService`): one secret a second; 20 per unlock (all pairings), then each further
 one needs *Allow once* in the app; 60 per pairing and calendar day across unlocks and instances;

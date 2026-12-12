@@ -636,12 +636,13 @@ public interface VaultService {
     }
 
     /**
-     * The period in seconds of the entry's first one-time code field (the field {@link #bridgeCode} reads), for the
-     * bridge's {@code copy} answer: how long the copied code stays valid. Not a secret; the code is never part of it.
+     * As {@link #bridgeCode}, together with the period of the field (for the bridge's {@code copy} answer: how long
+     * the copied code stays valid), from one decryption of the field. The caller closes it.
      *
      * @throws java.util.NoSuchElementException if the entry has no one-time code
+     * @throws ReEntryRequiredException         if the entry has the re-prompt flag and {@code granted} is false
      */
-    default int bridgeCodePeriod(UUID id) {
+    default BridgeCode bridgeTotp(UUID id, boolean granted, java.time.Instant at) {
         throw new UnsupportedOperationException("This vault has no bridge");
     }
 

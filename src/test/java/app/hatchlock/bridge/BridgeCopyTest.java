@@ -81,9 +81,9 @@ class BridgeCopyTest {
 
     @Test
     void theCodeAnswersItsPeriodAndTheSecondsLeftNeverTheCode() {
-        String shop = extension.firstRef("shop.example");
+        String shop = extension.firstRef("accounts.shop.example");
         long epoch = fixture.clock.now.getEpochSecond();
-        TestExtension.Answer answer = extension.copy(shop, "shop.example", "totp");
+        TestExtension.Answer answer = extension.copy(shop, "accounts.shop.example", "totp");
         JsonNode json = answer.json();
         assertEquals("copied", json.path("type").asText());
         assertEquals("totp", json.path("what").asText());
@@ -98,8 +98,8 @@ class BridgeCopyTest {
 
     @Test
     void copyTotpIsTheEarlierFormOfACodeCopyAndStillAnswersOk() {
-        String shop = extension.firstRef("shop.example");
-        TestExtension.Answer answer = extension.copyTotp(shop, "shop.example");
+        String shop = extension.firstRef("accounts.shop.example");
+        TestExtension.Answer answer = extension.copyTotp(shop, "accounts.shop.example");
         assertEquals("{\"type\":\"ok\"}", answer.json().toString());
         assertEquals(1, fixture.hooks.copied.size());
         assertEquals("copiedCode", fixture.service.activity().getFirst().what());
@@ -211,19 +211,72 @@ class BridgeCopyTest {
 
     @Test
     void everyCopyIsANoticeAndALineOfBrowserActivity() {
-        String shop = extension.firstRef("shop.example");
+        String shop = extension.firstRef("accounts.shop.example");
         extension.copy(github, "github.com", "username");
         extension.copy(github, "github.com", "password");
         secondLater();
-        extension.copy(shop, "shop.example", "totp");
+        extension.copy(shop, "accounts.shop.example", "totp");
         BridgeService.UiState state = fixture.service.uiState();
         assertEquals(List.of("copiedUsername", "copiedPassword", "copiedCode"),
                 state.notices().stream().map(BridgeService.NoticeView::what).toList());
         assertEquals(List.of("GitHub", "GitHub", "Shop"),
                 state.notices().stream().map(BridgeService.NoticeView::entry).toList());
-        assertEquals("shop.example", state.notices().get(2).host());
+        assertEquals("accounts.shop.example", state.notices().get(2).host());
         assertEquals(List.of("copiedCode", "copiedPassword", "copiedUsername"),
                 fixture.service.activity().stream().map(BridgeService.ActivityView::what).toList(), "newest first");
+    }
+
+    @Test
+    void aSiteMatchNeedsThePopupsConfirmationForItsPasswordAndCodeButNotItsUsername() {
+        String shop = extension.firstRef("shop.example"); // accounts.shop.example: a site match
+        assertEquals("CONFIRM_SITE", extension.copy(shop, "shop.example", "password").error());
+        assertEquals("CONFIRM_SITE", extension.copy(shop, "shop.example", "totp").error());
+        assertEquals("CONFIRM_SITE", extension.copy(shop, "shop.example", "password", false).error());
+        assertEquals("CONFIRM_SITE", extension.copyTotp(shop, "shop.example").error(), "the earlier form too");
+        assertTrue(fixture.hooks.copied.isEmpty(), "nothing copied, nothing counted");
+        assertTrue(fixture.service.activity().isEmpty());
+        assertEquals("copied", extension.copy(shop, "shop.example", "username").json().path("type").asText(),
+                "a username is listed anyway");
+        assertEquals("copied", extension.copy(shop, "shop.example", "password", true).json().path("type").asText());
+        assertEquals(List.of("joe", "shop-password"), fixture.hooks.copied);
+        secondLater();
+        assertNull(extension.copy(github, "github.com", "password", false).error(), "an exact match needs no flag");
+        assertEquals("BAD_REQUEST", extension.request("{\"type\":\"copy\",\"ref\":\"" + shop
+                + "\",\"scheme\":\"https\",\"host\":\"shop.example\",\"port\":443,\"what\":\"password\","
+                + "\"confirmed\":\"yes\"}").error(), "a boolean only");
+        assertEquals("BAD_REQUEST", extension.request("{\"type\":\"secret\",\"ref\":\"" + shop
+                + "\",\"scheme\":\"https\",\"host\":\"shop.example\",\"port\":443,\"what\":\"password\","
+                + "\"confirmed\":true}").error(), "only a copy carries it");
+    }
+
+    @Test
+    void aClipboardToolThatFailsAfterItGotTheValueCountsTheReleaseFailClosed() {
+        fixture.hooks.clipboardFails = true;
+        assertEquals("UNAVAILABLE", extension.copy(github, "github.com", "password").error());
+        assertEquals(1, fixture.store.dayCount(extension.pairingId, today()), "counted: it may be on the clipboard");
+        assertEquals("copiedPassword", fixture.service.activity().getFirst().what(), "and shown");
+        assertEquals("RATE_LIMITED", extension.copy(github, "github.com", "password").error());
+    }
+
+    @Test
+    void aLockOrAVaultSwitchClearsWhatWasCopied() {
+        fixture.vault.lockVault();
+        fixture.service.sweep();
+        assertEquals(0, fixture.hooks.clears, "nothing was copied");
+        fixture.unlock();
+        extension.hello(INSTANCE);
+        github = extension.firstRef("github.com");
+        extension.copy(github, "github.com", "password");
+        fixture.vault.lockVault();
+        fixture.service.sweep(); // within a second of the lock
+        assertEquals(1, fixture.hooks.clears);
+        fixture.unlock();
+        extension.hello(INSTANCE);
+        github = extension.firstRef("github.com");
+        extension.copy(github, "github.com", "username");
+        fixture.relock(); // a lock and an unlock (as a switch: another unlock serial)
+        fixture.service.sweep();
+        assertEquals(2, fixture.hooks.clears);
     }
 
     @Test

@@ -8,7 +8,7 @@ the file differs from what the implementation produces. The same file is in both
 * app: `src/test/resources/vectors/bridge-vectors.json`
 * extension: `test/vectors/bridge-vectors.json`
 
-SHA-256: `6ff95367bc5b49bc8f180879a29482c1cbee2fb388b17c0fb028007d7a7318bd`
+SHA-256: `4ebbb90933dcc9a94c45d2071c5f57d8c7c79bdd545f4bdf4dc9fa008c3ea211`
 
 Both test suites check that this line names the file's hash, so a copy that differs in one
 repository fails there. The vectors describe the protocol as it is; they are written anew only
