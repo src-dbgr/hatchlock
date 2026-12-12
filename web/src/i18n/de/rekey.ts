@@ -30,6 +30,8 @@ export const rekey: Translation<typeof en> = {
     "Danach geschützt: Wer den bisherigen Schlüssel, das alte Master-Passwort oder den alten Wiederherstellungscode oder eine Kopie der Datei von vorher hat, kann den Tresor von nun an nicht mehr öffnen, auch nichts, was Sie später hinzufügen oder ändern.",
   "rekey.explain.notProtected":
     "Nicht geschützt: Eine Kopie von vorher (ein Backup, der Verlauf einer Synchronisation, ein verlorener Laptop) öffnet sich weiterhin mit den Geheimnissen ihrer Zeit, und die Passwörter darin bleiben auf den Websites gültig, bis Sie sie dort ändern.",
+  "rekey.explain.sync":
+    "Liegt der Tresorordner in einem Cloud-Speicher (iCloud, Dropbox, OneDrive …), pausieren Sie jetzt dessen Synchronisation und setzen Sie sie nach dem Neuverschlüsseln fort. Sein Versionsverlauf behält Kopien von vorher ohnehin.",
   "rekey.explain.rotate":
     "Das Leck ist erst geschlossen, wenn jede Website ein neues Passwort hat. Nach dem Neuverschlüsseln steht jeder Eintrag auf einer Rotationsliste, die Sie abarbeiten.",
   "rekey.form.keyFileStays": "Die Schlüsseldatei bleibt dieselbe.",
@@ -97,7 +99,7 @@ export const rekey: Translation<typeof en> = {
   "rotation.checkedOff": "{title} ist abgehakt.",
   "rotation.unused": "Nicht mehr verwendet",
   "rotation.unusedLabel": "{title} wird nicht mehr verwendet",
-  "rotation.unusedConfirm": "«{title}» mit seinen Passwörtern, Feldern und Anhängen endgültig löschen? Das kann nicht rückgängig gemacht werden.",
+  "rotation.unusedConfirm": "«{title}» mit seinen Passwörtern, Feldern und Anhängen endgültig löschen? Das kann nicht rückgängig gemacht werden. Das Löschen ändert das Passwort auf der Website nicht: Besteht das Konto noch, ändern Sie dort das Passwort oder schliessen Sie das Konto.",
   "rotation.unusedYes": "Endgültig löschen",
   "rotation.deleted": "«{title}» wurde gelöscht. Schliessen Sie auch das Konto auf der Website, falls es noch besteht.",
   "rotation.notesHint":

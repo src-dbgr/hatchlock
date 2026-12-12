@@ -156,12 +156,13 @@ class RekeyApiTest {
         assertTrue(list.get("items").get(0).get("generated").asBoolean());
         assertFalse(list.toString().contains(passwordA), "the list carries no secret");
 
-        assertReason(post("/api/rotation/forget", null), 409, "ROTATION_OPEN");
+        assertReason(post("/api/rotation/forget", frame(M, "", NEW_MASTER)), 409, "ROTATION_OPEN");
         assertEquals(204, post("/api/rotation/" + a + "/done", null).statusCode());
         assertEquals(204, post("/api/rotation/" + b + "/done", null).statusCode());
         assertEquals(404, post("/api/rotation/00000000-0000-4000-8000-000000000000/done", null).statusCode());
         assertEquals(0, JSON.readTree(get("/api/state").body()).get("rotation").get("open").asInt());
-        HttpResponse<String> forgot = post("/api/rotation/forget", null);
+        assertReason(post("/api/rotation/forget", frame(M, "", MASTER)), 401, "WRONG_MASTER");
+        HttpResponse<String> forgot = post("/api/rotation/forget", frame(M, "", NEW_MASTER));
         assertEquals(200, forgot.statusCode(), forgot.body());
         assertEquals(2, JSON.readTree(forgot.body()).get("stillOld").asInt());
         assertTrue(JSON.readTree(get("/api/state").body()).get("rotation").isNull());

@@ -809,7 +809,11 @@ final class ApiHandler implements HttpHandler {
             case "GET /api/rotation" -> rotation(exchange);
             case "POST /api/rotation/forget" -> {
                 requireUnlocked();
-                ForgetOutcome outcome = vault.forgetBeforeRekey();
+                ForgetOutcome outcome;
+                try (SecretFrame frame = readFrame(exchange, ReEntryFields.MASTER_FIELDS);
+                     ReEntryFields reEntry = ReEntryFields.read(frame, 0, preloadedKeyFile)) {
+                    outcome = vault.forgetBeforeRekey(reEntry.reEntry());
+                }
                 Http.sendJson(exchange, 200, new ForgetDto(outcome.previousRemoved(), outcome.stillOld(), outcome.keysKept()));
             }
             case "GET /api/vault/backups" -> Http.sendJson(exchange, 200, new BackupsDto(oldCopies().stream().map(Path::toString).toList()));
@@ -1194,10 +1198,11 @@ final class ApiHandler implements HttpHandler {
         requireUnlocked();
         try (SecretFrame frame = readFrame(exchange, REKEY_FIELDS);
              ReEntryFields reEntry = ReEntryFields.read(frame, 0, preloadedKeyFile);
-             KeyFile ignored = newKeyFileOf(frame, ReEntryFields.MASTER_FIELDS);
+             KeyFile newKeyFile = newKeyFileOf(frame, ReEntryFields.MASTER_FIELDS);
              Secret next = frame.passphrase(ReEntryFields.MASTER_FIELDS + 2, "new master passphrase")) {
             MasterPassphrase.requireStrongEnough(next);
-            sendOffer(exchange, vault.offerRekey(reEntry.reEntry(), next, removeOtherSlots(frame, REKEY_FIELDS - 1)));
+            sendOffer(exchange, vault.offerRekey(reEntry.reEntry(), next, newKeyFile,
+                    removeOtherSlots(frame, REKEY_FIELDS - 1)));
         }
     }
 

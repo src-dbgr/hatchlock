@@ -75,7 +75,7 @@ class RekeyCliTest {
         ok("rotation done github", NEW_MASTER);
         ok("rotation done shop", NEW_MASTER);
         assertTrue(String.join("\n", ok("rotation", NEW_MASTER).output).contains("Every entry is checked off"));
-        ScriptedTerminal forgot = ok("rotation forget --yes", NEW_MASTER);
+        ScriptedTerminal forgot = ok("rotation forget --yes", NEW_MASTER, NEW_MASTER); // unlock, then the re-entry
         assertTrue(String.join("\n", forgot.output).contains("1 previous passwords removed"), forgot.output.toString());
         assertTrue(String.join("\n", ok("rotation", NEW_MASTER).output).contains("has no rotation list"));
     }

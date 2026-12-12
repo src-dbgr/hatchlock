@@ -685,14 +685,24 @@ final class VaultRepository {
      * everything back: SQLite's rollback journal (journal mode {@code DELETE}, {@code synchronous = FULL}) leaves the
      * file as it was also after a crash or a kill in the middle, and the next open rolls the hot journal back.
      *
+     * @param committed set once the transaction is committed: a failure after it (closing the connection) does not
+     *                  undo the re-key, and the caller must not report that nothing changed
      * @return the manifest record written
      */
     byte[] rekey(byte[] expectedManifest, byte[] tokenSalt, List<byte[]> removedSlots, List<Slot> addedSlots,
-                 byte[] keyring, byte[] state, Resealer resealer, Function<Resealed, byte[]> manifest) {
+                 byte[] keyring, byte[] state, Resealer resealer, Function<Resealed, byte[]> manifest,
+                 java.util.concurrent.atomic.AtomicBoolean committed) {
         requireWritable();
         try (Connection connection = connectForWrite()) {
             try (Statement pragmas = connection.createStatement()) {
-                pragmas.execute("PRAGMA synchronous = FULL"); // SQLite's default; stated, as the re-key relies on it
+                // Keep every re-sealed page in SQLite's page cache (native memory, not the Java heap) until the commit:
+                // nothing reaches the vault file before it, so a crash, a kill or a power cut half-way leaves the file
+                // untouched (and a sync client never sees a half re-keyed file). The cache is bounded by the file.
+                long kib = Math.max(2048, 2 * Files.size(file) / 1024 + 8192);
+                pragmas.execute("PRAGMA cache_size = -" + kib);
+                pragmas.execute("PRAGMA cache_spill = OFF");
+            } catch (IOException e) {
+                throw new VaultStorageException("Cannot read the size of " + file, e);
             }
             connection.setAutoCommit(false); // BEGIN IMMEDIATE
             try {
@@ -760,6 +770,7 @@ final class VaultRepository {
                     expectOneRow(update.executeUpdate());
                 }
                 connection.commit();
+                committed.set(true); // from here on the file is the re-keyed one, whatever happens to the connection
                 return sealedManifest;
             } catch (SQLException | RuntimeException | Error e) {
                 connection.rollback();
@@ -1131,11 +1142,24 @@ final class VaultRepository {
             pragmas.execute("PRAGMA journal_mode = DELETE");
             pragmas.execute("PRAGMA secure_delete = ON");
             pragmas.execute("PRAGMA foreign_keys = ON");
+            durable(pragmas);
         } catch (SQLException e) {
             connection.close();
             throw e;
         }
         return connection;
+    }
+
+    /**
+     * Durability of every connection that may write (a transaction, or the rollback of a hot journal): {@code
+     * synchronous = FULL} (SQLite's default, stated), and on macOS {@code fullfsync} and {@code checkpoint_fullfsync},
+     * so that a sync reaches the disk itself and not only its cache (F_FULLFSYNC). Without them a power cut on macOS
+     * can lose or reorder writes that SQLite believed durable, the journal included. Other systems ignore the two.
+     */
+    private static void durable(Statement pragmas) throws SQLException {
+        pragmas.execute("PRAGMA synchronous = FULL");
+        pragmas.execute("PRAGMA fullfsync = ON");
+        pragmas.execute("PRAGMA checkpoint_fullfsync = ON");
     }
 
     private Connection connect() throws SQLException {
@@ -1157,6 +1181,7 @@ final class VaultRepository {
             pragmas.execute("PRAGMA journal_mode = DELETE");
             pragmas.execute("PRAGMA secure_delete = ON");
             pragmas.execute("PRAGMA foreign_keys = ON");
+            durable(pragmas);
         } catch (SQLException e) {
             connection.close();
             throw e;

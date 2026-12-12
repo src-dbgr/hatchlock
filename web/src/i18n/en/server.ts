@@ -183,6 +183,8 @@ export const server = {
   "server.INVALID_TOKEN.parameters": "The token has parameters this version does not support.",
   "server.TOKEN_OWN_SALT": "This token cannot be imported: its salt is one of the vault’s own keys.",
   "server.NO_KEY_FOR_TOKEN": "The vault has no key for this token.",
+  "server.REKEY_OFFER_MISMATCH":
+    "The re-key asks for another new master passphrase, key file or removal of slots than the recovery code was offered for. Nothing was changed; start the re-key again.",
   "server.NO_ROTATION": "There is no rotation list: the vault has not been re-keyed, or its list was closed.",
   "server.REKEY_KEYRING_FULL":
     "The vault cannot keep the key of the passwords from before the re-key: its keyring is full ({max} keys). Finish the rotation of the previous re-key (“Forget passwords from before the re-key”), or delete entries with tokens made outside the vault, then re-key.",

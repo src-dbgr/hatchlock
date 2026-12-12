@@ -33,6 +33,8 @@ export const rekey = {
     "Protected afterwards: whoever has the former key, the old master passphrase or recovery code, or a copy of the file from before, cannot open the vault from now on, nor anything you add or change later.",
   "rekey.explain.notProtected":
     "Not protected: a copy from before (a backup, sync history, a lost laptop) still opens with the secrets of its time, and the passwords in it stay valid at the sites until you change them there.",
+  "rekey.explain.sync":
+    "If the vault folder is in a cloud drive (iCloud, Dropbox, OneDrive …), pause its syncing now and resume it after the re-key. Its version history keeps copies from before in any case.",
   "rekey.explain.rotate":
     "The leak is closed only when every site has a new password. After the re-key, every entry is on a rotation list that you work through.",
   "rekey.form.keyFileStays": "The key file stays the same.",
@@ -103,7 +105,7 @@ export const rekey = {
   "rotation.checkedOff": "{title} is checked off.",
   "rotation.unused": "No longer used",
   "rotation.unusedLabel": "{title} is no longer used",
-  "rotation.unusedConfirm": "Delete “{title}” for good, with its passwords, fields and attachments? This cannot be undone.",
+  "rotation.unusedConfirm": "Delete “{title}” for good, with its passwords, fields and attachments? This cannot be undone. Deleting does not change the password at the site: if the account still exists, change its password or close it there.",
   "rotation.unusedYes": "Delete for good",
   "rotation.deleted": "“{title}” deleted. Close the account at the site too, if it still exists.",
   "rotation.notesHint":

@@ -425,8 +425,12 @@ export const api = {
     await request("POST", `/api/rotation/${encodeURIComponent(id)}/done`);
   },
 
-  /** The forget step: removes the previous passwords from before the re-key and closes the list. */
-  forgetBeforeRekey: async (): Promise<ForgetOutcome> => json<ForgetOutcome>(await request("POST", "/api/rotation/forget")),
+  /**
+   * The forget step: removes the previous passwords from before the re-key and closes the list. It removes passwords
+   * for good, so it brings a re-entry, like an export.
+   */
+  forgetBeforeRekey: async (reEntry: ReEntry): Promise<ForgetOutcome> =>
+    json<ForgetOutcome>(await sendSecret("POST", "/api/rotation/forget", buildSecretFrame(reEntryFields(reEntry)))),
 
   /** Keep-alive: counts as activity for the server's idle lock. */
   ping: async (): Promise<void> => {

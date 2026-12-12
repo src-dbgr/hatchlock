@@ -217,7 +217,10 @@ export class MockServer {
         utf8(fields[RE_ENTRY_FIELDS + 4]!), utf8(fields[RE_ENTRY_FIELDS + 5]!)));
     }
     if (route === "GET /api/rotation") return json(200, vault.rotationList());
-    if (route === "POST /api/rotation/forget") return json(200, vault.forgetBeforeRekey());
+    if (route === "POST /api/rotation/forget") {
+      const reEntry = readReEntry(frameFields(body, RE_ENTRY_FIELDS), 0);
+      return json(200, vault.forgetBeforeRekey(reEntry.keyFile, reEntry.master));
+    }
     const rotationDone = /^POST \/api\/rotation\/([^/]+)\/done$/.exec(route);
     if (rotationDone !== null) {
       vault.rotationDone(rotationDone[1]!);
@@ -805,6 +808,7 @@ const OCTET_ROUTES = new Set([
   "POST /api/reprompt",
   "POST /api/entries/kinds",
   "POST /api/entries/login",
+  "POST /api/rotation/forget",
 ]);
 
 /** Replaced by PUT /api/vault/master in vault format 6: the server answers 404. */

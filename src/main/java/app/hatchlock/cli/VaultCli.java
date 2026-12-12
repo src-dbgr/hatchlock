@@ -2190,7 +2190,7 @@ public final class VaultCli {
                 }
                 ReEntry.Master reEntry = new ReEntry.Master(current, keyFile);
                 terminal.info("Checking (Argon2id) ...");
-                try (RecoveryCodeOffer offer = vault.offerRekey(reEntry, next, false)) {
+                try (RecoveryCodeOffer offer = vault.offerRekey(reEntry, next, newKeyFile, false)) {
                     showRecoveryCode(offer);
                     RekeyOutcome[] outcome = new RekeyOutcome[1];
                     confirmRecoveryCode(offer, confirmation -> {
@@ -2271,7 +2271,12 @@ public final class VaultCli {
                     terminal.info("Nothing changed.");
                     return;
                 }
-                ForgetOutcome outcome = vault.forgetBeforeRekey();
+                ForgetOutcome outcome;
+                // it removes passwords for good: the master again, like an export
+                try (Secret master = Prompts.master(terminal, "Master passphrase (to confirm):");
+                     KeyFile keyFile = vault.requiresKeyFile() ? KeyFile.read(keyFilePath) : null) {
+                    outcome = vault.forgetBeforeRekey(new ReEntry.Master(master, keyFile));
+                }
                 terminal.info(outcome.previousRemoved() + " previous passwords removed; the rotation list is closed.");
                 if (outcome.stillOld() > 0) {
                     terminal.warning(outcome.stillOld() + " entries still use a password set before the re-key"

@@ -277,6 +277,7 @@ export function RekeyDialog({
               <AlertIcon /> {t("rekey.explain.notProtected")}
             </p>
             <p className="small">{t("rekey.explain.rotate")}</p>
+            <p className="small">{t("rekey.explain.sync")}</p>
           </section>
           <PassphraseInput
             label={t("security.field.currentMaster")}

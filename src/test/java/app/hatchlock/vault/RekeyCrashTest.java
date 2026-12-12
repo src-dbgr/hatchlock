@@ -24,8 +24,9 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * A re-key killed in another process (concept unlock-and-recovery 9.2, "in one transaction"): killed half-way, inside
- * the transaction, the next open rolls the hot journal back and the vault opens with the former master and holds
- * everything as before; killed after the commit, it opens with the new master only and holds everything too.
+ * the transaction, the vault file is byte for byte as before (the re-sealed pages wait in SQLite's page cache for the
+ * commit) and opens with the former master with everything in it; killed after the commit, it opens with the new
+ * master only and holds everything too.
  */
 class RekeyCrashTest {
 
@@ -47,7 +48,7 @@ class RekeyCrashTest {
             TestVaults.create(vault, master);
         }
         Entry entry = vault.add(new EntryDraft("github.com", "", "alice", ""), PasswordPolicy.DEFAULT);
-        // 4 MiB: more than SQLite's page cache (2 MiB), so a re-key half-way has already written pages into the file
+        // 4 MiB: more than SQLite's default page cache (2 MiB), which would spill re-sealed pages into the file
         byte[] content = new byte[1 << 20];
         RANDOM.nextBytes(content);
         AttachmentInfo first = vault.attach(entry.id(), "a.bin", content);
@@ -116,9 +117,9 @@ class RekeyCrashTest {
             process.destroyForcibly();
             assertTrue(process.waitFor(30, TimeUnit.SECONDS));
         }
-        assertFalse(java.util.Arrays.equals(before, Files.readAllBytes(file())),
-                "the killed re-key had written re-sealed pages into the file itself");
-        check(filled, RekeyTest.OLD, RekeyTest.NEW); // the open rolls the hot journal back
+        assertArrayEquals(before, Files.readAllBytes(file()),
+                "4 MiB re-sealed, yet nothing reached the vault file: the pages wait in SQLite's cache for the commit");
+        check(filled, RekeyTest.OLD, RekeyTest.NEW); // the open ignores or rolls back what the journal holds
         assertArrayEquals(before, Files.readAllBytes(file()), "the file is byte for byte the one before the re-key");
     }
 

@@ -1078,6 +1078,10 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         if (pendingCode != null) {
             pendingCode.close();
         }
+        wipe(pendingRekeyBinding);
+        wipe(pendingRekeyNonce);
+        pendingRekeyBinding = null;
+        pendingRekeyNonce = null;
         pendingCode = null;
         pendingPurpose = null;
     }
@@ -1291,6 +1295,26 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         return entry;
     }
 
+    /**
+     * The {@code since} of a new rotation list: 1 ms after the latest of now, every entry's {@code created} (the trash
+     * included) and every check mark, so that every entry of the vault is on the list whatever the clocks of the
+     * devices that wrote it said (docs/vault-format-7.md 16).
+     */
+    private Instant rotationStart() {
+        Instant latest = Instant.now();
+        for (StoredEntry stored : entries.values()) {
+            Instant created = stored.v2().created();
+            Instant done = RotationDone.at(stored.v2());
+            if (created.isAfter(latest)) {
+                latest = created;
+            }
+            if (done != null && done.isAfter(latest)) {
+                latest = done;
+            }
+        }
+        return latest.plusMillis(1);
+    }
+
     private int countSlots(SlotKind kind) {
         int count = 0;
         for (Slot slot : slots) {
@@ -1326,12 +1350,41 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     }
 
     @Override
-    public synchronized RecoveryCodeOffer offerRekey(ReEntry reEntry, Secret newMaster, boolean removeOtherSlots)
+    public synchronized RecoveryCodeOffer offerRekey(ReEntry reEntry, Secret newMaster, KeyFile newKeyFile,
+                                                     boolean removeOtherSlots)
             throws WrongMasterException, WrongKeyFileException {
         ReEntry.Master entry = rekeyPreflight(reEntry, newMaster, removeOtherSlots);
         verifyMaster(entry.passphrase(), entry.keyFile());
-        return offer(Purpose.REKEY, nextRecoverySequence(slots));
+        RecoveryCodeOffer offer = offer(Purpose.REKEY, nextRecoverySequence(slots));
+        pendingRekeyNonce = randomBytes(32);
+        pendingRekeyBinding = rekeyBinding(pendingRekeyNonce, newMaster, newKeyFile, removeOtherSlots);
+        return offer;
     }
+
+    /**
+     * What a re-key's code was offered for: SHA-512 over a random nonce of the offer, the new master (NFC, UTF-8), the
+     * new key file's id (or none), the consent and the numbers of passkey and device slots it removes. The re-key
+     * itself must bring the same, so that a code confirmed for one choice cannot commit another. The nonce keeps the
+     * digest from being a fixed function of the master; it lives only while the code is offered and is wiped with it.
+     */
+    private byte[] rekeyBinding(byte[] nonce, Secret newMaster, KeyFile newKeyFile, boolean removeOtherSlots) {
+        java.security.MessageDigest sha = Manifest.newSha512();
+        sha.update(nonce);
+        byte[] length = java.nio.ByteBuffer.allocate(4).putInt(newMaster.bytes().length).array();
+        sha.update(length);
+        sha.update(newMaster.bytes());
+        sha.update(newKeyFile == null ? new byte[] {0} : new byte[] {1});
+        if (newKeyFile != null) {
+            sha.update(newKeyFile.id());
+        }
+        sha.update(java.nio.ByteBuffer.allocate(9).put((byte) (removeOtherSlots ? 1 : 0))
+                .putInt(countSlots(SlotKind.PASSKEY)).putInt(countSlots(SlotKind.DEVICE)).array());
+        return sha.digest();
+    }
+
+    /** The binding of the offered re-key code (see {@link #rekeyBinding}) and its nonce; null when none is offered. */
+    private byte[] pendingRekeyBinding;
+    private byte[] pendingRekeyNonce;
 
     @Override
     public synchronized RekeyOutcome rekey(ReEntry reEntry, Secret newMaster, KeyFile newKeyFile,
@@ -1339,6 +1392,12 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             throws WrongMasterException, WrongKeyFileException {
         ReEntry.Master entry = rekeyPreflight(reEntry, newMaster, removeOtherSlots);
         RecoveryCode code = confirmedCode(confirmation, Purpose.REKEY); // the typed groups; before any Argon2id run
+        if (pendingRekeyBinding == null || !MessageDigest.isEqual(pendingRekeyBinding,
+                rekeyBinding(pendingRekeyNonce, newMaster, newKeyFile, removeOtherSlots))) {
+            throw new RefusedException(Code.REKEY_OFFER_MISMATCH, "The re-key asks for another new master passphrase,"
+                    + " key file or removal of slots than the recovery code was offered for. Nothing was changed; start"
+                    + " the re-key again.");
+        }
         // what a re-key allocates (DESIGN.md 9.20, measured): about 1.2 times the attachments, as SQLite hands out each
         // chunk record in an array of its own, and about 4 KiB per other record; HeapCheck asks for 4 times this
         HeapCheck.require(attachmentBytesUsed() / 2
@@ -1347,7 +1406,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         int removedPasskeys = countSlots(SlotKind.PASSKEY);
         int removedDevices = countSlots(SlotKind.DEVICE);
         long sequence = pendingSequence;
-        Instant since = Instant.now();
+        Instant since = rotationStart();
         KdfParameters parameters = metadata.kdf();
         byte[] tokenSalt = randomBytes(Token.SALT_LENGTH);
         byte[] kekSalt = randomBytes(Token.SALT_LENGTH);
@@ -1398,32 +1457,51 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             long generation = manifest.generation() + 1;
             byte[] headerDigest = Manifest.tokenHeaderDigest(tokenSalt, parameters);
             Manifest[] committed = new Manifest[1];
+            byte[][] sealedManifests = new byte[1][];
             VaultRepository.Resealed[] rows = new VaultRepository.Resealed[1];
             Secret sealingKey = newRk;
-            byte[] sealedManifest;
+            java.util.concurrent.atomic.AtomicBoolean written = new java.util.concurrent.atomic.AtomicBoolean();
             try {
-                sealedManifest = repository.rekey(manifestRecord, tokenSalt, removedSlots, newSlots, sealedKeyring,
+                repository.rekey(manifestRecord, tokenSalt, removedSlots, newSlots, sealedKeyring,
                         sealedState, resealing, resealed -> {
                             rows[0] = resealed;
                             committed[0] = Manifest.of7(generation, headerDigest, sealedKeyring, sealedState, newSlots,
                                     resealed.entries(), resealed.secrets(), resealed.tombstones(), resealed.attachments(),
                                     resealed.chunkIds());
-                            return sealManifest(sealingKey, committed[0]);
-                        });
-            } catch (VaultStorageException e) {
-                discardPendingCode(); // never stored: it opens nothing
-                String cause = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
-                throw new RecoveryCodeNotSavedException("The re-key could not be saved (" + cause + "). Nothing was"
-                        + " changed: the vault keeps its data key, master passphrase and recovery code. The new recovery"
-                        + " code shown opens nothing: destroy the sheet you just wrote.", e);
+                            sealedManifests[0] = sealManifest(sealingKey, committed[0]);
+                            return sealedManifests[0];
+                        }, written);
+            } catch (RuntimeException | Error e) {
+                if (!written.get()) {
+                    // rolled back: nothing of the re-key is in the file, and the code shown was never stored
+                    discardPendingCode();
+                    if (e instanceof Error error) {
+                        throw error;
+                    }
+                    String cause = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+                    throw new RecoveryCodeNotSavedException("The re-key could not be completed (" + cause + "). Nothing"
+                            + " was changed: the vault keeps its data key, master passphrase and recovery code. The new"
+                            + " recovery code shown opens nothing: destroy the sheet you just wrote.", e);
+                }
+                // committed, and only closing the connection failed: the file is re-keyed, so the memory follows
             } finally {
                 resealing.close();
             }
+            byte[] sealedManifest = sealedManifests[0];
 
             // committed: the memory state follows, under the new keys
             Map<String, SlotMeta> metas = new HashMap<>();
-            for (Slot slot : newSlots) {
-                metas.put(slot.idHex(), SlotMeta.parse(openRecord(newRk, slot.metaAad(), slot.meta(), "The slot meta")));
+            try {
+                for (Slot slot : newSlots) {
+                    metas.put(slot.idHex(), SlotMeta.parse(openRecord(newRk, slot.metaAad(), slot.meta(), "The slot meta")));
+                }
+            } catch (RuntimeException e) {
+                // never "nothing changed" here: the file is re-keyed; lock, so that the next unlock reads it as it is
+                discardPendingCode();
+                lockVault();
+                throw new VaultStorageException("The vault was re-keyed, but Hatchlock could not continue with it ("
+                        + e.getMessage() + "). Unlock it with the new master passphrase; the recovery code you confirmed"
+                        + " is valid.", e);
             }
             closeAll(dataKey, recordKey);
             dataKey = newDk;
@@ -1619,7 +1697,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     }
 
     @Override
-    public synchronized ForgetOutcome forgetBeforeRekey() {
+    public synchronized ForgetOutcome forgetBeforeRekey(ReEntry reEntry) throws WrongMasterException, WrongKeyFileException {
         requireUnlocked();
         requireWritable();
         Instant since = rotationSince();
@@ -1627,6 +1705,10 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         if (open > 0) {
             throw new RefusedException(Code.ROTATION_OPEN, open + " entries are still on the rotation list: change"
                     + " their passwords at the sites and check them off first.", Map.of("open", open));
+        }
+        // it removes passwords for good: a re-entry, like an export (nobody at an unattended screen can do it)
+        switch (Objects.requireNonNull(reEntry, "reEntry")) {
+            case ReEntry.Master master -> verifyMaster(master.passphrase(), master.keyFile());
         }
         Change change = new Change();
         int removed = 0;
@@ -3997,6 +4079,14 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         change.updateEntry(LoginView.view(id, LoginView.revised(entry.v2(), PasswordAge.stamped(entry.v2(), at),
                 Instant.now())));
         change.commit();
+    }
+
+    /** Test hook: rewrites an entry as another writer might (its clock, its marks), without the writer rules. */
+    synchronized void rewriteEntryForTest(UUID id, java.util.function.UnaryOperator<EntryV2> change) {
+        requireUnlocked();
+        Change write = new Change();
+        write.putEntry(LoginView.view(id, change.apply(entries.get(id).v2())), write.write.updatedEntries);
+        write.commit();
     }
 
     /** Test hook: what the passes of {@link #bridgeHealth} may allocate per unlock. */

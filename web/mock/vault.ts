@@ -705,12 +705,13 @@ export class MockVault {
   }
 
   /** POST /api/rotation/forget */
-  forgetBeforeRekey() {
+  forgetBeforeRekey(reEntryKeyFile: string, reEntryMaster: string) {
     this.requireUnlocked();
     this.requireWritable();
     if (this.rotation === null) throw new HttpError(409, "There is no rotation list.", "NO_ROTATION");
     const open = this.rotationOpen().filter((e) => e.readOnly !== true).length;
     if (open > 0) throw new HttpError(409, `${open} entries are still on the rotation list.`, "ROTATION_OPEN", { open });
+    this.checkCredentials(reEntryMaster, reEntryKeyFile);
     let previousRemoved = 0;
     let stillOld = 0;
     for (const e of this.entries.values()) {

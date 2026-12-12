@@ -204,9 +204,10 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     }
 
     @Override
-    public synchronized RecoveryCodeOffer offerRekey(ReEntry reEntry, Secret newMaster, boolean removeOtherSlots)
+    public synchronized RecoveryCodeOffer offerRekey(ReEntry reEntry, Secret newMaster, KeyFile newKeyFile,
+                                                     boolean removeOtherSlots)
             throws WrongMasterException, WrongKeyFileException {
-        return current.offerRekey(reEntry, newMaster, removeOtherSlots);
+        return current.offerRekey(reEntry, newMaster, newKeyFile, removeOtherSlots);
     }
 
     @Override
@@ -232,8 +233,8 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     }
 
     @Override
-    public synchronized ForgetOutcome forgetBeforeRekey() {
-        return current.forgetBeforeRekey();
+    public synchronized ForgetOutcome forgetBeforeRekey(ReEntry reEntry) throws WrongMasterException, WrongKeyFileException {
+        return current.forgetBeforeRekey(reEntry);
     }
 
     @Override

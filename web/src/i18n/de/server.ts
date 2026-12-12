@@ -189,6 +189,8 @@ export const server: Translation<typeof source> = {
   "server.INVALID_TOKEN.parameters": "Das Token hat Parameter, die diese Version nicht unterstützt.",
   "server.TOKEN_OWN_SALT": "Dieses Token kann nicht importiert werden: Sein Salt ist einer der eigenen Schlüssel des Tresors.",
   "server.NO_KEY_FOR_TOKEN": "Der Tresor hat keinen Schlüssel für dieses Token.",
+  "server.REKEY_OFFER_MISMATCH":
+    "Das Neuverschlüsseln verlangt ein anderes neues Master-Passwort, eine andere Schlüsseldatei oder ein anderes Entfernen von Zugängen als das, wofür der Wiederherstellungscode angeboten wurde. Nichts wurde geändert; beginnen Sie das Neuverschlüsseln von vorn.",
   "server.NO_ROTATION": "Es gibt keine Rotationsliste: Der Tresor wurde nicht neu verschlüsselt, oder seine Liste wurde abgeschlossen.",
   "server.REKEY_KEYRING_FULL":
     "Der Tresor kann den Schlüssel der Passwörter von vor dem Neuverschlüsseln nicht aufbewahren: Sein Schlüsselbund ist voll ({max} Schlüssel). Schliessen Sie die Rotation des vorherigen Neuverschlüsselns ab («Passwörter von vor dem Neuverschlüsseln vergessen») oder löschen Sie Einträge mit Tokens, die ausserhalb des Tresors entstanden sind, und verschlüsseln Sie dann neu.",

@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useId, useState } from "react";
-import { api, ApiError, hasReason, isReadOnlyRefusal } from "../api/client";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { api, ApiError, hasReason, isReadOnlyRefusal, UNLOCK_FAILURE_MESSAGES, unlockFailure } from "../api/client";
 import type { Entry, ForgetOutcome, RotationItem, RotationList } from "../api/types";
 import { useApp } from "../context";
 import { formatDate, safeHttpUrl } from "../lib/format";
@@ -7,6 +7,8 @@ import { useI18n } from "../i18n";
 import { Dialog } from "./Dialog";
 import { AlertIcon, ExternalIcon } from "./Icons";
 import { DEFAULT_POLICY } from "./PolicyFields";
+import { KeyFilePicker, useReEntryKeyFile } from "./KeyFilePicker";
+import { PassphraseInput } from "./PassphraseInput";
 
 /**
  * The rotation list after a re-key (concept unlock-and-recovery 9.3; GET /api/rotation): the entries whose secrets
@@ -33,6 +35,10 @@ export function RotationDialog({
   const [confirmDelete, setConfirmDelete] = useState<RotationItem | null>(null);
   const [forget, setForget] = useState<"idle" | "confirm" | "busy">("idle");
   const [forgotten, setForgotten] = useState<ForgetOutcome | null>(null);
+  // the forget step removes passwords for good: the master again (and the key file), like an export
+  const masterRef = useRef<HTMLInputElement>(null);
+  const keyFile = useReEntryKeyFile();
+  const [forgetError, setForgetError] = useState<string | null>(null);
   const listId = useId();
   const readOnly = info.readOnly !== null;
 
@@ -98,18 +104,42 @@ export function RotationDialog({
     });
 
   const runForget = async () => {
+    const master = masterRef.current?.value ?? "";
+    if (master === "") {
+      setForgetError(t("security.error.enterCurrentMaster"));
+      masterRef.current?.focus();
+      return;
+    }
     setForget("busy");
+    setForgetError(null);
+    let bytes: Uint8Array | null = null;
     try {
-      setForgotten(await api.forgetBeforeRekey());
+      const read = await keyFile.read();
+      if (!read.ok) {
+        setForgetError(read.message);
+        return;
+      }
+      bytes = read.bytes;
+      if (masterRef.current) masterRef.current.value = "";
+      setForgotten(await api.forgetBeforeRekey({ master, keyFile: bytes }));
+      setForget("idle");
       setList(null);
       setClosed(true);
       onEntriesChanged();
       await refreshInfo();
     } catch (err) {
-      handleError(err);
-      if (hasReason(err, "ROTATION_OPEN")) await load();
+      const failure = unlockFailure(err);
+      if (failure === "wrongMaster") setForgetError(t("security.error.wrongMaster"));
+      else if (failure !== null) {
+        keyFile.force();
+        setForgetError(UNLOCK_FAILURE_MESSAGES[failure]);
+      } else {
+        handleError(err);
+        if (hasReason(err, "ROTATION_OPEN")) await load();
+      }
     } finally {
-      setForget("idle");
+      bytes?.fill(0);
+      setForget((current) => (current === "busy" ? "confirm" : current));
     }
   };
 
@@ -234,6 +264,21 @@ export function RotationDialog({
                   <p>
                     <AlertIcon /> {t("rotation.forget.confirm")}
                   </p>
+                  <PassphraseInput
+                    label={t("security.field.currentMaster")}
+                    inputRef={masterRef}
+                    disabled={forget === "busy"}
+                    invalid={forgetError !== null}
+                    onInput={() => setForgetError(null)}
+                  />
+                  {keyFile.needed ? (
+                    <KeyFilePicker inputRef={keyFile.inputRef} disabled={forget === "busy"} invalid={false} onChange={() => setForgetError(null)} />
+                  ) : null}
+                  {forgetError !== null ? (
+                    <p className="form-error" role="alert">
+                      {forgetError}
+                    </p>
+                  ) : null}
                   <div className="dialog-actions">
                     <button type="button" className="button" onClick={() => setForget("idle")} disabled={forget === "busy"}>
                       {t("common.cancel")}

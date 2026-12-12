@@ -238,14 +238,16 @@ public interface VaultService {
     /**
      * The first step of a re-key (concept unlock-and-recovery, 9.2): checks everything a re-key needs that the user
      * gave (the re-entry, a new master that is not the current one, that passkey and device slots may be removed,
-     * room in the keyring) and offers the new recovery code, which {@link #rekey} needs confirmed. Writes nothing.
+     * room in the keyring) and offers the new recovery code, which {@link #rekey} needs confirmed. The offer is bound
+     * to the new master, the new key file and the consent: {@link #rekey} with other ones is refused
+     * ({@code REKEY_OFFER_MISMATCH}). Writes nothing.
      *
      * @param removeOtherSlots the user agreed that the vault's passkey and device slots are removed (this version
      *                         cannot re-wrap them); needed only if it has some
      * @throws SameMasterException  if the new master is the current one (a re-key always sets a new one)
      * @throws WrongMasterException if the re-entry does not open the master slot
      */
-    default RecoveryCodeOffer offerRekey(ReEntry reEntry, Secret newMaster, boolean removeOtherSlots)
+    default RecoveryCodeOffer offerRekey(ReEntry reEntry, Secret newMaster, KeyFile newKeyFile, boolean removeOtherSlots)
             throws WrongMasterException, WrongKeyFileException {
         throw new UnsupportedOperationException("This vault cannot be re-keyed");
     }
@@ -298,7 +300,7 @@ public interface VaultService {
      * @throws app.hatchlock.message.RefusedException {@code ROTATION_OPEN} while entries are open, {@code NO_ROTATION}
      *                                                without a re-key
      */
-    default ForgetOutcome forgetBeforeRekey() {
+    default ForgetOutcome forgetBeforeRekey(ReEntry reEntry) throws WrongMasterException, WrongKeyFileException {
         throw new UnsupportedOperationException("This vault cannot be re-keyed");
     }
 

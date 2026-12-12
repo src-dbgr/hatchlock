@@ -324,6 +324,7 @@ below are all the server sends (a test checks this list against the server and t
 | `RECOVERY_CODE_TYPO` | 400 | `problem`: `LENGTH` (`length`) · `CHARACTER` (`letterU`: true for a U) · `CHECKSUM`; `group` (1 to 11) when the typo can be located | not a well-formed code, found before any key derivation |
 | `RECOVERY_CONFIRMATION_REQUIRED` | 400 |  | the two groups are missing |
 | `REKEY_KEYRING_FULL` | 409 | `max` | a re-key would need one key more in the keyring than it holds: finish the rotation of the previous re-key ("forget") or delete entries with foreign tokens first |
+| `REKEY_OFFER_MISMATCH` | 409 |  | `POST /api/vault/rekey` with another new master passphrase, key file or consent than `POST /api/vault/rekey/new` offered the code for; nothing changed |
 | `REKEY_REMOVES_SLOTS` | 409 | `passkeys`, `devices` | the vault has passkey or device slots, which a re-key of this version removes; the request did not consent |
 | `RE_ENTRY_REQUIRED` | 400 | `purpose`: `reprompt` (`title`) · `recoveryCode` · `browser` (`title`) | a re-entry is needed: an entry with `reprompt` is not open (see `POST /api/reprompt`), or a new recovery code |
 | `ROTATION_OPEN` | 409 | `open` | the forget step while writable entries are still open on the rotation list |
@@ -821,11 +822,12 @@ recovery code exactly as `POST /api/slots/recovery/new` (the code as `text/plain
 
 #### `POST /api/vault/rekey` – re-key
 Body: the seven fields of `POST /api/vault/rekey/new`, then (8) and (9) the two groups of the offered code as
-typed. Everything is checked again (the re-entry too: one Argon2id run), the groups before any key derivation
+typed. The new master, the key file and the consent must be those the code was offered for (`409
+REKEY_OFFER_MISMATCH`, nothing changed). Everything is checked again (the re-entry too: one Argon2id run), the groups before any key derivation
 (`400 RECOVERY_CODE_CONFIRMATION`; `409 RECOVERY_CODE_EXPIRED` without an offer), the heap before anything is
 read (`409 MEMORY_LOW`). Then the re-key runs as one SQLite transaction; any failure leaves the file as it was
-(`500 RECOVERY_CODE_NOT_SAVED`: the code shown opens nothing, the old master and code stay valid; `422
-ATTACHMENT_DAMAGED` if a chunk does not open: delete that attachment first). → `200`:
+(`500 RECOVERY_CODE_NOT_SAVED`, also when a chunk does not open: the code shown opens nothing, the old master and
+code stay valid). Pause sync clients of the vault folder during a re-key (DESIGN.md 9.20). → `200`:
 
 ```json
 { "since": "2026-12-12T10:00:00.123456Z", "open": 214, "removedPasskeys": 0, "removedDevices": 0,
@@ -856,7 +858,9 @@ that is not open. · `404 ENTRY_NOT_FOUND` · `409 ENTRY_READ_ONLY` · `409 NO_R
 Rotating (`POST /api/entries/{id}/rotate`), copying and deleting use the ordinary endpoints.
 
 #### `POST /api/rotation/forget` – forget the passwords from before the re-key
-Only when no writable entry is open (`409 ROTATION_OPEN` with `open`). Removes the previous passwords of every
+Body: secret frame with a re-entry (three fields; it removes passwords for good, like an export).
+Only when no writable entry is open (`409 ROTATION_OPEN` with `open`); then the re-entry (`401 WRONG_MASTER`,
+`401 WRONG_KEY_FILE`, `400 KEY_FILE_REQUIRED`). Removes the previous passwords of every
 entry from before the re-key (their secret records deleted), the check marks, and the rotation list from the
 state, in one transaction; the keyring keeps only the keys a current password still needs. Irreversible: the
 frontend asks first. → `200 {"previousRemoved": 9, "stillOld": 1, "keysKept": 0}`: `stillOld` entries still use

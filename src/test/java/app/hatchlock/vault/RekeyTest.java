@@ -146,7 +146,7 @@ class RekeyTest {
                         boolean removeOtherSlots) throws Exception {
         try (Secret old = master(current); Secret fresh = master(next)) {
             ReEntry.Master reEntry = new ReEntry.Master(old, keyFile);
-            try (RecoveryCodeOffer offer = vault.offerRekey(reEntry, fresh, removeOtherSlots)) {
+            try (RecoveryCodeOffer offer = vault.offerRekey(reEntry, fresh, newKeyFile, removeOtherSlots)) {
                 vault.rekey(reEntry, fresh, newKeyFile, removeOtherSlots, TestVaults.confirm(offer));
                 return new String(offer.text());
             }
@@ -330,7 +330,10 @@ class RekeyTest {
                 throw new IllegalStateException("stopped half-way");
             }
         });
-        assertThrows(IllegalStateException.class, () -> rekey(vault, OLD, NEW, null, null, false));
+        RecoveryCodeNotSavedException failed = assertThrows(RecoveryCodeNotSavedException.class,
+                () -> rekey(vault, OLD, NEW, null, null, false));
+        assertTrue(failed.getMessage().contains("opens nothing"), failed.getMessage());
+        assertTrue(failed.getMessage().contains("stopped half-way"), failed.getMessage());
         vault.rekeyChunkHookForTest(n -> { });
         assertArrayEquals(file, fileBytes(), "the transaction was rolled back: the file is byte for byte as before");
         assertEquals(generation, vault.generationForTest());
@@ -360,13 +363,13 @@ class RekeyTest {
         String githubPassword = text(vault.password(github.id()));
         long githubRev = vault.entryV2ForTest(github.id()).rev();
         assertTrue(vault.rotation().isEmpty(), "no re-key yet");
-        assertThrows(RefusedException.class, vault::forgetBeforeRekey);
+        assertThrows(RefusedException.class, () -> forget(vault, OLD));
         int all = vault.entries().size() + vault.trash().size();
 
         RekeyOutcome outcome;
         try (Secret old = master(OLD); Secret fresh = master(NEW)) {
             ReEntry.Master reEntry = new ReEntry.Master(old, null);
-            try (RecoveryCodeOffer offer = vault.offerRekey(reEntry, fresh, false)) {
+            try (RecoveryCodeOffer offer = vault.offerRekey(reEntry, fresh, null, false)) {
                 outcome = vault.rekey(reEntry, fresh, null, false, TestVaults.confirm(offer));
             }
         }
@@ -388,7 +391,7 @@ class RekeyTest {
         RotationList.Item item = item(vault, github.id());
         assertTrue(item.rotated() && item.generated() && item.password());
         assertEquals(githubPassword, text(vault.previousPassword(github.id(), 0)));
-        assertThrows(RefusedException.class, vault::forgetBeforeRekey, "entries are still open");
+        assertThrows(RefusedException.class, () -> forget(vault, NEW), "entries are still open");
 
         // "Changed at the site" checks it off (rev + 1)
         long rev = vault.entryV2ForTest(github.id()).rev();
@@ -405,7 +408,12 @@ class RekeyTest {
         int keyring = vault.keyringSizeForTest();
         assertTrue(keyring >= 2, "the former data key and the imported token's key");
 
-        ForgetOutcome forgotten = vault.forgetBeforeRekey();
+        try (Secret wrong = master("not the master")) {
+            assertThrows(WrongMasterException.class, () -> vault.forgetBeforeRekey(new ReEntry.Master(wrong, null)),
+                    "the forget step needs the master, like an export");
+        }
+        assertTrue(vault.rotation().isPresent());
+        ForgetOutcome forgotten = forget(vault, NEW);
         assertTrue(vault.rotation().isEmpty(), "the list is closed");
         assertTrue(forgotten.previousRemoved() >= 3, "github: two previous, shop: one");
         assertTrue(vault.entryV2ForTest(github.id()).history().isEmpty());
@@ -425,6 +433,56 @@ class RekeyTest {
             reopened.unlockVault(fresh);
         }
         assertTrue(reopened.rotation().isEmpty());
+    }
+
+    private static ForgetOutcome forget(SqliteVault vault, String master) throws Exception {
+        try (Secret secret = master(master)) {
+            return vault.forgetBeforeRekey(new ReEntry.Master(secret, null));
+        }
+    }
+
+    @Test
+    void everyEntryIsOnTheListWhateverTheClocksOfItsWriters() throws Exception {
+        SqliteVault vault = created();
+        Entry ahead = vault.add(new EntryDraft("ahead.example", "", "", ""), PasswordPolicy.DEFAULT);
+        vault.add(new EntryDraft("normal.example", "", "", ""), PasswordPolicy.DEFAULT);
+        // a device whose clock ran a day ahead wrote the entry, and a check mark of an earlier rotation
+        java.time.Instant future = java.time.Instant.now().plus(java.time.Duration.ofDays(1));
+        vault.rewriteEntryForTest(ahead.id(), v2 -> RotationDone.marked(new EntryV2(v2.kind(), v2.title(), v2.username(),
+                v2.urls(), v2.token(), v2.secret(), v2.history(), v2.notes(), v2.fields(), v2.attachments(), v2.tags(),
+                v2.favorite(), v2.expires(), v2.reprompt(), v2.trashed(), v2.rev(), future, v2.updated(), v2.ext(),
+                v2.crit()), future.plusSeconds(60)));
+        RekeyOutcome outcome;
+        try (Secret old = master(OLD); Secret fresh = master(NEW)) {
+            ReEntry.Master reEntry = new ReEntry.Master(old, null);
+            try (RecoveryCodeOffer offer = vault.offerRekey(reEntry, fresh, null, false)) {
+                outcome = vault.rekey(reEntry, fresh, null, false, TestVaults.confirm(offer));
+            }
+        }
+        assertEquals(2, outcome.open(), "both entries, the one from the future and its old check mark included");
+        assertTrue(outcome.since().isAfter(future.plusSeconds(60)));
+        assertEquals(2, vault.rotation().orElseThrow().items().size());
+        vault.rotationDone(ahead.id()); // checked off with this clock: still counts for this re-key
+        assertEquals(1, vault.rotation().orElseThrow().items().size());
+    }
+
+    @Test
+    void theReKeyMustBringWhatItsCodeWasOfferedFor() throws Exception {
+        SqliteVault vault = created();
+        long generation = vault.generationForTest();
+        try (Secret old = master(OLD); Secret fresh = master(NEW); Secret other = master("another new master passphrase");
+             KeyFile keyFile = KeyFile.generate(RANDOM)) {
+            ReEntry.Master reEntry = new ReEntry.Master(old, null);
+            try (RecoveryCodeOffer offer = vault.offerRekey(reEntry, fresh, null, false)) {
+                RefusedException master = assertThrows(RefusedException.class,
+                        () -> vault.rekey(reEntry, other, null, false, TestVaults.confirm(offer)));
+                assertEquals(Code.REKEY_OFFER_MISMATCH, master.code());
+                assertThrows(RefusedException.class, () -> vault.rekey(reEntry, fresh, keyFile, false, TestVaults.confirm(offer)));
+                assertThrows(RefusedException.class, () -> vault.rekey(reEntry, fresh, null, true, TestVaults.confirm(offer)));
+                assertEquals(generation, vault.generationForTest());
+                vault.rekey(reEntry, fresh, null, false, TestVaults.confirm(offer)); // the offered choice still goes through
+            }
+        }
     }
 
     private static RotationList.Item item(SqliteVault vault, UUID id) {
@@ -452,10 +510,10 @@ class RekeyTest {
     void theNewMasterMustDifferAndOtherSlotsNeedConsent() throws Exception {
         SqliteVault vault = created();
         try (Secret old = master(OLD); Secret same = master(OLD)) {
-            assertThrows(SameMasterException.class, () -> vault.offerRekey(new ReEntry.Master(old, null), same, false));
+            assertThrows(SameMasterException.class, () -> vault.offerRekey(new ReEntry.Master(old, null), same, null, false));
         }
         try (Secret wrong = master("not the master"); Secret fresh = master(NEW)) {
-            assertThrows(WrongMasterException.class, () -> vault.offerRekey(new ReEntry.Master(wrong, null), fresh, false));
+            assertThrows(WrongMasterException.class, () -> vault.offerRekey(new ReEntry.Master(wrong, null), fresh, null, false));
         }
         // a passkey and a device slot (written by a later version): removed only with consent
         Random random = new Random(7);
@@ -466,12 +524,12 @@ class RekeyTest {
                 vault.slotForTest(SlotKind.DEVICE, new SlotParams.Device(1).encode())));
         try (Secret old = master(OLD); Secret fresh = master(NEW)) {
             RefusedException refused = assertThrows(RefusedException.class,
-                    () -> vault.offerRekey(new ReEntry.Master(old, null), fresh, false));
+                    () -> vault.offerRekey(new ReEntry.Master(old, null), fresh, null, false));
             assertEquals(Code.REKEY_REMOVES_SLOTS, refused.code());
         }
         try (Secret old = master(OLD); Secret fresh = master(NEW)) {
             ReEntry.Master reEntry = new ReEntry.Master(old, null);
-            try (RecoveryCodeOffer offer = vault.offerRekey(reEntry, fresh, true)) {
+            try (RecoveryCodeOffer offer = vault.offerRekey(reEntry, fresh, null, true)) {
                 RekeyOutcome outcome = vault.rekey(reEntry, fresh, null, true, TestVaults.confirm(offer));
                 assertEquals(1, outcome.removedPasskeys());
                 assertEquals(1, outcome.removedDevices());
@@ -489,7 +547,7 @@ class RekeyTest {
             ReEntry.Master reEntry = new ReEntry.Master(old, null);
             assertThrows(RecoveryCodeExpiredException.class, () -> vault.rekey(reEntry, fresh, null, false,
                     new RecoveryConfirmation.Groups("00000".toCharArray(), "00000".toCharArray())));
-            try (RecoveryCodeOffer offer = vault.offerRekey(reEntry, fresh, false)) {
+            try (RecoveryCodeOffer offer = vault.offerRekey(reEntry, fresh, null, false)) {
                 assertThrows(RecoveryConfirmationException.class, () -> vault.rekey(reEntry, fresh, null, false,
                         new RecoveryConfirmation.Groups("ZZZZZ".toCharArray(), "ZZZZZ".toCharArray())));
                 assertThrows(app.hatchlock.message.InvalidInputException.class, () -> vault.rekey(reEntry, fresh, null,
@@ -537,7 +595,7 @@ class RekeyTest {
         long generation = vault.generationForTest();
         try (Secret current = master("a third master passphrase"); Secret fresh = master("a fourth master passphrase")) {
             RefusedException refused = assertThrows(RefusedException.class,
-                    () -> vault.offerRekey(new ReEntry.Master(current, null), fresh, false));
+                    () -> vault.offerRekey(new ReEntry.Master(current, null), fresh, null, false));
             assertEquals(Code.REKEY_KEYRING_FULL, refused.code());
         }
         assertEquals(generation, vault.generationForTest());
@@ -573,7 +631,7 @@ class RekeyTest {
         SqliteVault readOnly = SqliteVault.open(copy, kdf, RANDOM);
         try (Secret old = master(OLD); Secret fresh = master(NEW)) {
             readOnly.unlockVault(old);
-            assertThrows(VaultReadOnlyException.class, () -> readOnly.offerRekey(new ReEntry.Master(old, null), fresh, false));
+            assertThrows(VaultReadOnlyException.class, () -> readOnly.offerRekey(new ReEntry.Master(old, null), fresh, null, false));
         } finally {
             readOnly.close();
         }

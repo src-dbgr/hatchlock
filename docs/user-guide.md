@@ -164,7 +164,8 @@ app, or `hatch rekey` in a terminal.
 1. **What became known?** If only your master passphrase or recovery code was seen and no copy of
    the file can have left this computer, the app sends you to *Change master passphrase* or *New
    recovery code* instead: that is enough, and no password changes.
-2. **Re-key.** Type the current master passphrase and a **new** one (the old one may be known too);
+2. **Re-key.** If the vault folder is in a cloud drive (iCloud, Dropbox, OneDrive …), pause its syncing first and
+   resume it afterwards; the cloud's version history keeps copies from before in any case. Type the current master passphrase and a **new** one (the old one may be known too);
    the key file stays unless you remove it. The app shows a new recovery code; write it down and type
    two of its groups. Then, in one step, the vault gets a new data key, the new master passphrase and
    the new recovery code, and every record is sealed anew. If anything goes wrong, even a crash or a
@@ -181,7 +182,7 @@ app, or `hatch rekey` in a terminal.
    code keys) at their source, then check them off. *No longer used* deletes an entry for good. Until
    every site has a new password, whoever has an old copy can still log in there.
 5. **Forget the old passwords.** When the list is empty, *Forget passwords from before the re-key*
-   removes the previous passwords of those entries for good. The vault file then holds nothing
+   removes the previous passwords of those entries for good (it asks for the master passphrase again). The vault file then holds nothing
    derived from the former key, unless an entry still uses a password from before.
 
 On the command line: `hatch rekey`, then `hatch rotation` (the open entries), `hatch rotate <entry>`,

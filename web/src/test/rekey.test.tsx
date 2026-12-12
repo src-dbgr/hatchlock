@@ -147,6 +147,14 @@ describe("rotation list", () => {
     await user.click(within(dialog).getByRole("button", { name: "Forget passwords from before the re-key…" }));
     expect(mock.callsTo("POST", "/api/rotation/forget")).toHaveLength(0);
     await user.click(within(dialog).getByRole("button", { name: "Remove them for good" }));
+    expect((await within(dialog).findByRole("alert")).textContent).toMatch(/master passphrase/i);
+    expect(mock.callsTo("POST", "/api/rotation/forget")).toHaveLength(0);
+    await user.type(within(dialog).getByLabelText("Current master passphrase"), "wrong passphrase!!");
+    await user.click(within(dialog).getByRole("button", { name: "Remove them for good" }));
+    await waitFor(() => expect(within(dialog).getByRole("alert").textContent).toMatch(/wrong/i));
+    await user.clear(within(dialog).getByLabelText("Current master passphrase"));
+    await user.type(within(dialog).getByLabelText("Current master passphrase"), NEW_MASTER);
+    await user.click(within(dialog).getByRole("button", { name: "Remove them for good" }));
     await within(dialog).findByText(/previous passwords removed; the rotation list is closed/);
     await waitFor(() => expect(screen.queryByRole("region", { name: "Rotation list" })).toBeNull());
   });

@@ -421,7 +421,11 @@ identities and other entries with fields, one-time codes and small attachments, 
 in a local SQLite database, by default
 `~/.hatchlock/vault.db`. The directory gets permissions `700` and the
 file `600`. Every query is a prepared statement. `secure_delete` overwrites
-deleted rows. This section describes the vault format, format 7 (`PRAGMA user_version = 7`);
+deleted rows. Every connection that may write uses `synchronous = FULL` and, for macOS, `fullfsync` and
+`checkpoint_fullfsync`: a sync then reaches the disk itself, not only its cache, so a power cut cannot lose
+or reorder a commit (or the rollback journal) that SQLite took as durable. Measured on an Apple silicon Mac
+(SSD): an ordinary write transaction of the vault takes about 16 ms instead of under 1 ms; other systems
+ignore the two pragmas. This section describes the vault format, format 7 (`PRAGMA user_version = 7`);
 [docs/vault-format-7.md](docs/vault-format-7.md) specifies it byte for byte, independently of
 the code, and known-answer vectors and fixtures pin it (`format7-vectors.json`,
 `format6-vectors.json` for the key slots and the record encryption, `fixtures/format7/`). Why the
@@ -2341,7 +2345,8 @@ keyring' = the keys of imported tokens still needed || (token salt, m, t, p, DK)
 every entry, secret, tombstone, header and chunk record: open(RK, aad) → seal(RK', aad), same plaintext
 slots'   = a new master slot (a new master passphrase, the key file kept, replaced or removed as chosen)
            + a new recovery slot (a new code, shown and two groups confirmed before the commit)
-state'   = state with rotation = {"since": now, "entries": []};  manifest' = generation + 1, under RK'
+state'   = state with rotation = {"since": T, "entries": []};  manifest' = generation + 1, under RK'
+T        = 1 ms after the latest of now, every entry's created and every rotationDone mark
 ```
 
 * **Passwords stay identical.** A vault token carries its salt; the former tokens now carry the *former* token
@@ -2350,18 +2355,36 @@ state'   = state with rotation = {"since": now, "entries": []};  manifest' = gen
   same. Imported tokens keep their keys; stored passwords and every other value are the same bytes under `RK'`.
   `rev` and `updated` do not change (docs/vault-format-7.md 9.8, 19). New tokens use `DK'` and the new salt.
 * **Re-entry and checks first.** The request brings the current master (one Argon2id run), the new master (which
-  must not be the current one: a leak may include it) and the confirmed groups. Before any key derivation: the new
+  must not be the current one: a leak may include it) and the confirmed groups. The code is offered for one choice:
+  the offer keeps SHA-512 over a random nonce, the new master, the new key file's id and the consent with the
+  numbers of slots it removes (wiped with the offer), and the re-key must bring the same (`REKEY_OFFER_MISMATCH`). Before any key derivation: the new
   master differs, passkey and device slots are removed only with consent (`REKEY_REMOVES_SLOTS`; this version cannot
   touch a passkey, and device slots enrol again, concept 17.11), and the keyring has room for the former `DK`
   (`REKEY_KEYRING_FULL`: imports stop at 159 keys, so a first re-key always fits; a further one needs a place, freed
   by the forget step below). In all three Argon2id runs: re-entry, new master, recovery code.
 * **Atomic and crash safe.** One SQLite transaction (`BEGIN IMMEDIATE`, the manifest compared as in every write,
-  journal mode `DELETE`, `synchronous = FULL`): every row is replaced in place and the manifest written last. A
-  failure, an exception half-way, a crash or a kill rolls back; the next open rolls a hot journal back, and the
-  vault opens with the former master and holds everything as before. `RekeyCrashTest` kills a re-key in another
-  process after 200 chunks, once SQLite has already written re-sealed pages into the file (it checks that), and
-  shows that the file comes back byte for byte; killed after the commit, the new master opens everything. No backup
-  is needed for the re-key itself: until the commit the old file is intact.
+  journal mode `DELETE`, `synchronous = FULL`, `fullfsync`): every row is replaced in place and the manifest written
+  last. The transaction sets `cache_size` to twice the file plus 8 MiB and `cache_spill = OFF`, so the re-sealed
+  pages stay in SQLite's page cache (native memory, not the Java heap, freed with the connection) and nothing reaches
+  the vault file before the commit. What happens:
+  * a failure or an exception half-way: rolled back; the file was never touched;
+  * a crash or a kill before the commit: the file is byte for byte as before (`RekeyCrashTest` kills a re-key in
+    another process after 4 MiB of re-sealed chunks and checks the file before it is opened again); a journal left
+    behind holds only original pages, and the next open rolls it back or ignores it;
+  * a power cut during the commit: SQLite's rollback journal, synced with `F_FULLFSYNC` on macOS before the file is
+    written, lets the next open restore the former file; after the commit returned, the re-keyed file is durable;
+  * killed after the commit: the new master opens everything.
+
+  No backup under the former key is made: it would be one more copy that the former secrets open, which is what
+  the re-key is for. **Sync clients** (a vault folder in a cloud drive) should be paused during a re-key and resumed
+  after it: while the commit writes the file, a sync could upload a file and journal that belong together only on
+  this computer, and the cloud's version history keeps copies from before the re-key in any case (the user guide
+  says so).
+* **Failures are reported as they are.** If the transaction did not commit, the offered code is discarded and the
+  answer says that nothing changed and that the code written down opens nothing (`RECOVERY_CODE_NOT_SAVED`). The
+  repository sets a flag at the commit: a failure after it (closing the connection) is not reported as "nothing
+  changed"; the memory follows the re-keyed file, or, if that fails, the vault is locked and the message says to
+  unlock with the new master.
 * **Memory.** Under the Epsilon GC nothing is freed, so the chunks are never in memory together: each is read,
   opened into one reused plaintext buffer, sealed into one reused record array (`RecordCipher.sealInto`) and
   written before the next is read. Measured (`RekeyMemoryTest`, bytes the thread allocates): **54 MiB** for 2,000
@@ -2381,7 +2404,10 @@ state'   = state with rotation = {"since": now, "entries": []};  manifest' = gen
   there. So the re-key ends with a backup reminder (*Make a backup now*), the list of backups Hatchlock knows with
   the offer to move them to `.trash/` (9.9; nothing is deleted), and the rotation list.
 
-**The rotation list.** Every entry of the vault at the re-key: logins (generated, stored, imported), and the other
+**The rotation list.** Every entry of the vault at the re-key, whatever the clocks of the devices that wrote it: `T`
+lies after every `created` and every earlier check mark (an entry from a clock that ran ahead, or a mark of an
+earlier rotation, is still listed); entries added after the re-key by a clock that runs behind may be listed too,
+which is harmless. That is: logins (generated, stored, imported), and the other
 kinds, whose notes and hidden values were readable in the same way. It is *derived*, not stored: the state record
 holds `rotation = {"since": …, "entries": []}`, and an entry is open if it was created before `since` and its `ext`
 has no `rotationDone` at or after `since` (docs/vault-format-7.md 12.2, 16). A list of ids would not fit into the
@@ -2391,7 +2417,8 @@ the former `DK` in the keyring), change it at the site, **Changed at the site** 
 `rev` + 1), or delete the entry ("no longer used"). Entries in the trash are listed too. Entries a newer Hatchlock
 wrote (read-only) are listed but cannot be checked off here, and do not block the next step.
 
-**Forget.** Once no writable entry is open, "Forget passwords from before the re-key" removes, in one transaction,
+**Forget.** Once no writable entry is open, "Forget passwords from before the re-key" (with a re-entry, like an export:
+it removes passwords for good) removes, in one transaction,
 the previous passwords of every entry from before the re-key (their secret records deleted), the check marks and
 `rotation`; the keyring then keeps only keys a current password needs (`Change.pruneKeyring`). If every login was
 rotated, the former `DK` leaves the keyring with it and the file holds nothing derived from it; otherwise the

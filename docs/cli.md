@@ -103,7 +103,8 @@ An option a command does not use is an error, not ignored.
   with passkey or device slots is refused (re-key it in the browser app). Afterwards it reminds you to
   make a new backup (`hatch vaults backup`) and offers to move the old backups to the trash folder.
 - **`hatch rotation`** lists the open entries; `hatch rotation done <entry>` checks one off ("changed at
-  the site"); `hatch rotation forget` (once none is open; asks first, `--yes` does not) removes the
+  the site"); `hatch rotation forget` (once none is open; asks first, `--yes` does not, and then for the master
+  passphrase again) removes the
   previous passwords from before the re-key and closes the list.
 - **`hatch keyfile new <file>`** needs no vault, so you can create the key file
   before `hatch init --keyfile <file>`.

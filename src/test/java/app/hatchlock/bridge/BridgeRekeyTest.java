@@ -45,7 +45,7 @@ class BridgeRekeyTest {
         try (Secret master = Secret.fromPassphrase(BridgeFixture.MASTER.toCharArray());
              Secret next = Secret.fromPassphrase("the new master passphrase".toCharArray())) {
             ReEntry.Master reEntry = new ReEntry.Master(master, null);
-            try (RecoveryCodeOffer offer = fixture.vault.offerRekey(reEntry, next, false)) {
+            try (RecoveryCodeOffer offer = fixture.vault.offerRekey(reEntry, next, null, false)) {
                 fixture.vault.rekey(reEntry, next, null, false, TestVaults.confirm(offer));
             }
         }
