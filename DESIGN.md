@@ -1999,13 +1999,18 @@ instance next to it (bridge file, held lock and socket in folders made private b
 a socket that answers `status` with LOCKED), and the requests of a browser: `status`, `attach`, a
 message for the instance, `detach` and a request of protocol 1; no network, no `open`. Packaging fails
 if the relay's JVM cannot use the cache (`-XX:AOTMode=on`) and prints how many classes came from it
-(2,020 of 2,032 on macOS). `java packaging/Package.java --measure-relay` prints the start with and
+(about 2,000 of 2,030 on macOS, 2,290 of 2,330 on Linux, 2,340 of 2,470 on Windows). `java packaging/Package.java --measure-relay` prints the start with and
 without it; CI runs it on Linux, macOS and Windows.
 
 | (median of 9 starts, start to the first `status` answer) | with the cache | without | cache, image |
 |---|---|---|---|
-| macOS 27, Apple M-series, no instance running | 57 ms | 141 ms | 19.6 MB, 102.8 MB |
-| macOS 27, Apple M-series, one instance running | 68 ms | 165 ms | |
+| macOS 27, Apple M-series, no instance / one instance running | 59 / 67 ms | 144 / 165 ms | 19.6 MB of 102.8 MB |
+| CI `macos-latest` (arm64) | 77 / 112 ms | 185 / 289 ms | 19.5 MB of 103.1 MB |
+| CI `ubuntu-latest` (x64) | 205 / 225 ms | 361 / 403 ms | 21.1 MB of 116.3 MB |
+| CI `windows-latest` (x64) | 261 / 288 ms | 366 / 416 ms | 21.9 MB of 105.7 MB |
+
+CI runners are shared and noisy (one earlier run on Linux: 157 against 291 ms); the gain there is
+100 to 200 ms per start, on the Mac about 60 %. The image grows by the cache alone, 20 to 22 MB.
 
 These starts include the installation check (above: about 130 ms without the cache). The JVM accepts
 the cache only for the same JVM build, the same options that shape it (collector, heap size, module
