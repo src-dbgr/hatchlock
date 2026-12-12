@@ -229,6 +229,17 @@ public final class BitwardenJson {
      * @throws HeapCheck.Refused             if the app has too little memory to read it now
      */
     public static EntryImportResult parse(byte[] json, long attachmentRoom, app.hatchlock.vault.ImportDuplicates duplicates) {
+        return parse(json, null, attachmentRoom, duplicates, true);
+    }
+
+    /**
+     * {@link #parse(byte[], long, app.hatchlock.vault.ImportDuplicates)} with the attachments read from {@code source}
+     * (an encrypted export decrypted again: {@code json} is then its content with the attachments replaced by
+     * {@code []}, {@link ExportJsonStream#withoutAttachments}); null reads them from {@code json} itself. Without
+     * {@code keepAttachments} (a preview) they are checked and named as for an import, but no item gets them.
+     */
+    static EntryImportResult parse(byte[] json, ExportAttachments.Source source, long attachmentRoom,
+                                   app.hatchlock.vault.ImportDuplicates duplicates, boolean keepAttachments) {
         requireSize(json, maxInputBytes(json));
         TopLevel top = TopLevel.scan(json);
         if (type(top) != Type.PLAIN) { // first, without reading the items
@@ -239,12 +250,13 @@ public final class BitwardenJson {
             throw fileTooLarge(section > MAX_ATTACHMENTS_SECTION_BYTES ? MAX_OWN_EXPORT_FILE_BYTES >> 20
                     : Math.min(maxInputBytes(json), MAX_OWN_EXPORT_BYTES) >> 20);
         }
-        // the tree of the entries, and the attachments decoded one by one (about one byte per byte of base64)
-        HeapCheck.require(((long) (json.length - section) * PARSE_BYTES_PER_BYTE + section) / HeapCheck.COST_FACTOR);
+        // the tree of the entries; each attachment kept has its own heap check when it is decoded
+        HeapCheck.require((long) (json.length - section) * PARSE_BYTES_PER_BYTE / HeapCheck.COST_FACTOR);
         try (SecretJson.Document document = SecretJson.parse(json, SecretJson.MAX_DEPTH, BitwardenJsonExport.ATTACHMENTS_KEY)) {
             Reader reader = new Reader(document.root());
             if (top.attachments() != null) {
-                reader.attachments = new ExportAttachments(json, attachmentRoom, duplicates);
+                reader.attachments = new ExportAttachments(source != null ? source
+                        : () -> new java.io.ByteArrayInputStream(json), attachmentRoom, duplicates, keepAttachments);
             }
             return reader.read();
         }

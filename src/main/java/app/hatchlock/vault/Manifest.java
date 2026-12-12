@@ -185,6 +185,16 @@ final class Manifest {
         return copy7(tombstoneHashes, attachmentHashes, ids);
     }
 
+    /**
+     * Chunks added, at once: the chunks of one attachment copy the set of chunk ids once, not once per chunk (with
+     * thousands of chunks in a vault, a copy per chunk cost about 90 MiB per 32 MiB of attachments imported).
+     */
+    Manifest withChunks(java.util.Collection<String> added) {
+        SortedSet<String> ids = new TreeSet<>(chunkIds);
+        ids.addAll(added);
+        return copy7(tombstoneHashes, attachmentHashes, ids);
+    }
+
     /** A chunk removed. */
     Manifest withoutChunk(String id) {
         SortedSet<String> ids = new TreeSet<>(chunkIds);

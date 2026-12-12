@@ -1758,7 +1758,25 @@ public final class VaultCli {
             throw new IllegalArgumentException("--user, --url and --notes are options of hatch import <site> <token>");
         }
         DuplicateMode mode = DuplicateMode.parse(args.value("--duplicates").orElse("skip"));
-        byte[] csv = readImportFile(Path.of(args.positional().getFirst()));
+        Path path = Path.of(args.positional().getFirst());
+        if (Files.isRegularFile(path) && ImportFile.isAgeFile(path)) {
+            // decrypted as a stream, twice (entries, then attachments): the file is never whole in memory
+            terminal.info("This is an encrypted export (age file).");
+            ImportFile.Opened opened;
+            try (Secret passphrase = AgeFile.passphrase(terminal.readSecret("Passphrase of the export:"))) {
+                terminal.info("Decrypting (scrypt) ...");
+                opened = ImportFile.open(path, passphrase);
+            }
+            try (opened) {
+                unlock();
+                try (ImportPreview plan = ImportFile.plan(opened, vault.entries(), mode, vault.attachmentRoom(),
+                        !args.flag("--dry-run"))) {
+                    previewAndImport(args, mode, plan, true);
+                }
+            }
+            return;
+        }
+        byte[] csv = readImportFile(path);
         ImportFile.Type type;
         try {
             type = ImportFile.typeOf(csv);
@@ -1790,51 +1808,57 @@ public final class VaultCli {
             unlock();
             try (ImportPreview plan = ImportFile.plan(csv, vault.entries(), mode, vault.attachmentRoom())) {
                 Arrays.fill(csv, (byte) 0);
-                terminal.info("Format: " + plan.format());
-                boolean rows = plan instanceof app.hatchlock.importer.ImportPlan; // CSV: logins and rows
-                terminal.info(plan.count() + (rows ? " login(s); " : " entr" + (plan.count() == 1 ? "y; " : "ies; "))
-                        + plan.duplicates() + " already in the vault (same account); " + plan.skipped()
-                        + (rows ? " row(s) skipped." : " item(s) skipped."));
-                if (!plan.notImported().isEmpty()) {
-                    terminal.info("Not taken over:");
-                    plan.notImported().forEach(n -> terminal.info("  " + n));
-                }
-                plan.warnings().forEach(warning -> terminal.warning(warning.message()));
-                if (plan instanceof app.hatchlock.importer.EntryImportPlan
-                        && !plan.format().equals(app.hatchlock.importer.OnePasswordJson.FORMAT)
-                        && !plan.format().equals(app.hatchlock.importer.BitwardenJson.HATCHLOCK_FORMAT)) {
-                    terminal.note("Attachments are not part of this export file: only a 1Password export (.1pux) and an"
-                            + " encrypted complete export of Hatchlock bring them.");
-                }
-                int toImport = plan.toImport();
-                if (args.flag("--dry-run")) {
-                    for (int i = 0; i < plan.count(); i++) {
-                        ImportPreview.Item item = plan.item(i);
-                        terminal.info("  " + siteAndUser(item.title(), item.username())
-                                + (item.kind().equals("login") ? "" : "  [" + item.kind() + "]")
-                                + (plan.isDuplicate(i) ? "  (duplicate" + (mode == DuplicateMode.SKIP ? ", skipped)" : ")") : ""));
-                    }
-                    terminal.info("Dry run: " + toImport + " entr" + (toImport == 1 ? "y" : "ies") + " would be imported. Nothing changed.");
-                    return;
-                }
-                if (toImport == 0) {
-                    terminal.info("Nothing to import.");
-                    return;
-                }
-                if (!confirmed(args, "Import " + toImport + " entr" + (toImport == 1 ? "y" : "ies") + "? [y/N]:")) {
-                    terminal.info("Nothing changed.");
-                    return;
-                }
-                ImportReport report = plan.importInto(vault); // one transaction: all or nothing
-                terminal.info("Imported " + report.imported() + " entr" + (report.imported() == 1 ? "y" : "ies")
-                        + (report.generated() > 0 ? " (" + report.generated() + " restored as generated)" : "")
-                        + (report.duplicatesSkipped() > 0 ? ", skipped " + report.duplicatesSkipped() + " duplicate(s)" : "") + ".");
-                if (!encrypted) {
-                    terminal.warning("The file contains your passwords in plain text - delete it now.");
-                }
+                previewAndImport(args, mode, plan, encrypted);
             }
         } finally {
             Arrays.fill(csv, (byte) 0);
+        }
+    }
+
+
+    /** Shows the preview of an import (format, counts, warnings) and imports after confirmation; {@code --dry-run} stops. */
+    private void previewAndImport(Arguments args, DuplicateMode mode, ImportPreview plan, boolean encrypted) {
+        terminal.info("Format: " + plan.format());
+        boolean rows = plan instanceof app.hatchlock.importer.ImportPlan; // CSV: logins and rows
+        terminal.info(plan.count() + (rows ? " login(s); " : " entr" + (plan.count() == 1 ? "y; " : "ies; "))
+                + plan.duplicates() + " already in the vault (same account); " + plan.skipped()
+                + (rows ? " row(s) skipped." : " item(s) skipped."));
+        if (!plan.notImported().isEmpty()) {
+            terminal.info("Not taken over:");
+            plan.notImported().forEach(n -> terminal.info("  " + n));
+        }
+        plan.warnings().forEach(warning -> terminal.warning(warning.message()));
+        if (plan instanceof app.hatchlock.importer.EntryImportPlan
+                && !plan.format().equals(app.hatchlock.importer.OnePasswordJson.FORMAT)
+                && !plan.format().equals(app.hatchlock.importer.BitwardenJson.HATCHLOCK_FORMAT)) {
+            terminal.note("Attachments are not part of this export file: only a 1Password export (.1pux) and an"
+                    + " encrypted complete export of Hatchlock bring them.");
+        }
+        int toImport = plan.toImport();
+        if (args.flag("--dry-run")) {
+            for (int i = 0; i < plan.count(); i++) {
+                ImportPreview.Item item = plan.item(i);
+                terminal.info("  " + siteAndUser(item.title(), item.username())
+                        + (item.kind().equals("login") ? "" : "  [" + item.kind() + "]")
+                        + (plan.isDuplicate(i) ? "  (duplicate" + (mode == DuplicateMode.SKIP ? ", skipped)" : ")") : ""));
+            }
+            terminal.info("Dry run: " + toImport + " entr" + (toImport == 1 ? "y" : "ies") + " would be imported. Nothing changed.");
+            return;
+        }
+        if (toImport == 0) {
+            terminal.info("Nothing to import.");
+            return;
+        }
+        if (!confirmed(args, "Import " + toImport + " entr" + (toImport == 1 ? "y" : "ies") + "? [y/N]:")) {
+            terminal.info("Nothing changed.");
+            return;
+        }
+        ImportReport report = plan.importInto(vault); // one transaction: all or nothing
+        terminal.info("Imported " + report.imported() + " entr" + (report.imported() == 1 ? "y" : "ies")
+                + (report.generated() > 0 ? " (" + report.generated() + " restored as generated)" : "")
+                + (report.duplicatesSkipped() > 0 ? ", skipped " + report.duplicatesSkipped() + " duplicate(s)" : "") + ".");
+        if (!encrypted) {
+            terminal.warning("The file contains your passwords in plain text - delete it now.");
         }
     }
 
@@ -1928,25 +1952,47 @@ public final class VaultCli {
                     : "Better not your master passphrase: you may need to tell it to someone or keep it with the file.");
             try (Secret passphrase = newExportPassphrase()) {
                 terminal.info("Encrypting (scrypt, " + (Scrypt.memoryBytes(exportLogN) >> 20) + " MiB) ...");
-                byte[] csv = withReprompt(() -> {
-                    skipped.clear();
-                    warnings.clear();
-                    return json ? BitwardenJsonExport.build(vault, entries, skipped, warnings, true)
-                            : CsvExport.build(vault, entries, skipped);
-                });
-                try {
-                    content = AgeFile.encrypt(csv, passphrase, exportLogN, random);
-                } finally {
-                    Arrays.fill(csv, (byte) 0);
+                if (json) {
+                    // streamed into the file: neither the JSON nor the age file is ever whole in memory
+                    content = null;
+                    withReprompt(() -> {
+                        skipped.clear();
+                        warnings.clear();
+                        try (BitwardenJsonExport.Streamed export = BitwardenJsonExport.stream(vault, entries, skipped,
+                                warnings, true);
+                             AgeFile.Encryptor encryptor = AgeFile.encryptor(passphrase, exportLogN, random)) {
+                            CsvExport.writeNewFile(file, out -> {
+                                try (java.io.OutputStream age = encryptor.open(out)) {
+                                    export.writeTo(age, true, skipped);
+                                }
+                            });
+                        } catch (IOException e) {
+                            throw new IllegalArgumentException("Cannot write " + file + ": " + e.getMessage(), e);
+                        }
+                        return null;
+                    });
+                } else {
+                    byte[] csv = withReprompt(() -> {
+                        skipped.clear();
+                        warnings.clear();
+                        return CsvExport.build(vault, entries, skipped);
+                    });
+                    try {
+                        content = AgeFile.encrypt(csv, passphrase, exportLogN, random);
+                    } finally {
+                        Arrays.fill(csv, (byte) 0);
+                    }
                 }
             }
         }
-        try {
-            CsvExport.writeNewFile(file, content);
-        } catch (IOException e) {
-            throw new IllegalArgumentException("Cannot write " + file + ": " + e.getMessage(), e);
-        } finally {
-            Arrays.fill(content, (byte) 0);
+        if (content != null) {
+            try {
+                CsvExport.writeNewFile(file, content);
+            } catch (IOException e) {
+                throw new IllegalArgumentException("Cannot write " + file + ": " + e.getMessage(), e);
+            } finally {
+                Arrays.fill(content, (byte) 0);
+            }
         }
         String count = entries.size() + " entr" + (entries.size() == 1 ? "y" : "ies");
         String format = (selecting ? "selected entries, " : "") + (json ? "complete Bitwarden JSON" : "Bitwarden CSV");

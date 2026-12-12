@@ -146,6 +146,188 @@ final class AgeStream {
         }
     }
 
+    /**
+     * The payload as a stream: the nonce, then each chunk sealed as soon as it is full and more content follows (only
+     * then is it known not to be the last); {@link #close()} seals the last one. One plaintext and one sealed chunk,
+     * reused and wiped at the end; the sink is not closed.
+     */
+    static final class SealingStream extends java.io.OutputStream {
+        private final java.io.OutputStream sink;
+        private final KeyParameter key;
+        private final ChaCha20Poly1305 cipher = new ChaCha20Poly1305();
+        private final byte[] plaintext = new byte[CHUNK];
+        private final byte[] sealed = new byte[SEALED_CHUNK];
+        private int length;
+        private long counter;
+        private boolean closed;
+
+        SealingStream(byte[] fileKey, byte[] nonce, java.io.OutputStream sink) throws java.io.IOException {
+            this.sink = sink;
+            this.key = payloadKey(fileKey, nonce);
+            sink.write(nonce);
+        }
+
+        @Override
+        public void write(int b) throws java.io.IOException {
+            write(new byte[]{(byte) b}, 0, 1);
+        }
+
+        @Override
+        public void write(byte[] data, int offset, int count) throws java.io.IOException {
+            java.util.Objects.checkFromIndexSize(offset, count, data.length);
+            if (closed) {
+                throw new java.io.IOException("closed");
+            }
+            while (count > 0) {
+                if (length == CHUNK) {
+                    seal(false); // more follows: not the last chunk
+                }
+                int n = Math.min(count, CHUNK - length);
+                System.arraycopy(data, offset, plaintext, length, n);
+                length += n;
+                offset += n;
+                count -= n;
+            }
+        }
+
+        private void seal(boolean last) throws java.io.IOException {
+            try {
+                cipher.init(true, new ParametersWithIV(key, chunkNonce(counter, last)));
+                int written = cipher.processBytes(plaintext, 0, length, sealed, 0);
+                written += cipher.doFinal(sealed, written);
+                sink.write(sealed, 0, written);
+            } catch (InvalidCipherTextException e) {
+                throw new IllegalStateException(e); // never when sealing
+            }
+            counter++;
+            length = 0;
+        }
+
+        /** Seals the last chunk (empty only if the whole content is) and wipes the buffers and the key. */
+        @Override
+        public void close() throws java.io.IOException {
+            if (closed) {
+                return;
+            }
+            closed = true;
+            try {
+                seal(true);
+                sink.flush();
+            } finally {
+                scrub(cipher);
+                Arrays.fill(key.getKey(), (byte) 0);
+                Arrays.fill(plaintext, (byte) 0);
+                Arrays.fill(sealed, (byte) 0);
+            }
+        }
+    }
+
+    /**
+     * The payload read from a stream of known length (nonce included): each chunk is verified before its plaintext
+     * is handed out, the last one by its position (the length tells which it is). Errors as {@link #open}, as an
+     * {@link java.io.IOException} with the {@link AgeException} as its cause. One sealed and one plaintext chunk,
+     * reused; {@link #close()} wipes them and closes the source.
+     */
+    static final class OpeningStream extends java.io.InputStream {
+        private final java.io.InputStream source;
+        private final ChaCha20Poly1305 cipher = new ChaCha20Poly1305();
+        private final byte[] sealed = new byte[SEALED_CHUNK];
+        private final byte[] plaintext = new byte[CHUNK];
+        private KeyParameter key;
+        private long remaining;
+        private long counter;
+        private int position;
+        private int available;
+        private boolean finished;
+
+        OpeningStream(byte[] fileKey, java.io.InputStream source, long payloadLength) throws java.io.IOException {
+            this.source = source;
+            if (payloadLength < NONCE_LENGTH) {
+                throw damaged("the payload nonce is missing");
+            }
+            byte[] nonce = source.readNBytes(NONCE_LENGTH);
+            if (nonce.length != NONCE_LENGTH) {
+                throw damaged("the file is truncated");
+            }
+            this.key = payloadKey(fileKey, nonce);
+            this.remaining = payloadLength - NONCE_LENGTH;
+        }
+
+        private static java.io.IOException damaged(String what) {
+            AgeException e = AgeException.damaged(what);
+            return new java.io.IOException(e.getMessage(), e);
+        }
+
+        @Override
+        public int read() throws java.io.IOException {
+            byte[] one = new byte[1];
+            return read(one, 0, 1) < 0 ? -1 : one[0] & 0xff;
+        }
+
+        @Override
+        public int read(byte[] out, int offset, int count) throws java.io.IOException {
+            java.util.Objects.checkFromIndexSize(offset, count, out.length);
+            if (count == 0) {
+                return 0;
+            }
+            while (position == available) {
+                if (finished) {
+                    return -1;
+                }
+                next();
+            }
+            int n = Math.min(count, available - position);
+            System.arraycopy(plaintext, position, out, offset, n);
+            position += n;
+            return n;
+        }
+
+        private void next() throws java.io.IOException {
+            boolean last = remaining <= SEALED_CHUNK;
+            int length = (int) Math.min(remaining, SEALED_CHUNK);
+            if (length < TAG) {
+                throw damaged(counter == 0 ? "the encrypted content is missing" : "the file is truncated");
+            }
+            if (last && length == TAG && counter > 0) {
+                throw damaged("the last chunk is empty");
+            }
+            if (source.readNBytes(sealed, 0, length) != length) {
+                throw damaged("the file is truncated");
+            }
+            cipher.init(false, new ParametersWithIV(key, chunkNonce(counter, last)));
+            int written = cipher.processBytes(sealed, 0, length, plaintext, 0);
+            try {
+                cipher.doFinal(plaintext, written);
+            } catch (InvalidCipherTextException e) {
+                Arrays.fill(plaintext, (byte) 0);
+                throw damaged(last ? "the file is truncated or a chunk failed its check"
+                        : "a chunk of the encrypted content failed its check");
+            }
+            remaining -= length;
+            counter++;
+            position = 0;
+            available = length - TAG;
+            finished = last;
+            if (last && source.read() != -1) {
+                throw damaged("data after the end of the encrypted content");
+            }
+        }
+
+        @Override
+        public void close() throws java.io.IOException {
+            try {
+                source.close();
+            } finally {
+                scrub(cipher);
+                if (key != null) {
+                    Arrays.fill(key.getKey(), (byte) 0);
+                }
+                Arrays.fill(plaintext, (byte) 0);
+                Arrays.fill(sealed, (byte) 0);
+            }
+        }
+    }
+
     static byte[] chunkNonce(long counter, boolean last) {
         byte[] nonce = new byte[12];
         for (int i = 0; i < 8; i++) {

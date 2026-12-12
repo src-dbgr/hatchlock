@@ -33,8 +33,10 @@ frontend (static files) and this JSON API under `/api`.
   entries and 48 MiB of attachments), and the import of an encrypted file (`POST /api/import/encrypted`, alias
   `/api/import/age`) 64 MiB + 128 KiB (an age file of Hatchlock's complete export with attachments) plus 4 KiB
   for the frame; an age file whose content is too large for what it holds gets `400 AGE_TOO_LARGE` or
-  `400 IMPORT_FILE_TOO_LARGE`. Before the body of an import is read, the heap check refuses it with
-  `409 MEMORY_LOW` if the used heap plus four times its length would pass 80 % (DESIGN.md 9.10). The upload of an attachment
+  `400 IMPORT_FILE_TOO_LARGE`. Before the body of `POST /api/import/csv` is read, the heap check refuses it with
+  `409 MEMORY_LOW` if the used heap plus four times its length would pass 80 %; `POST /api/import/encrypted` never
+  holds its body: it streams the file into a private temporary file and an age file is decrypted from there as a
+  stream (DESIGN.md 9.10). The upload of an attachment
   (`POST /api/entries/{id}/attachments`) accepts 1 MiB + 4 KiB (the file and its
   frame). Whenever the server answers
   without reading the whole request body (`413`, `415`, early `4xx`), it sends
@@ -1160,8 +1162,11 @@ passphrase other than the master; the server enforces only the length.
 
 #### `POST /api/export/json-age` – complete, encrypted (recommended)
 As `POST /api/export/age` (same frame, checks and errors), with the complete JSON and the attachments inside the
-age file. With attachments the export first checks that the heap has room for about eight times their size
-(`409 MEMORY_LOW` otherwise, nothing read).
+age file. The response is streamed with its exact `Content-Length`: neither the JSON nor the age file is ever
+whole in the app's memory. With attachments the export first checks that the heap has room for twice their size
+(`409 MEMORY_LOW` otherwise, nothing read). An attachment that turns out damaged while the body is being sent cannot
+be left out of the declared length: the response is cut off and the download fails (download the attachment on its
+own to see which; `hatch export` leaves it out and names it).
 
 #### Attachments in the complete export
 The encrypted complete export (`json-age`, `selected`, `hatch export`) adds, after `items`, a top-level member of
@@ -1175,7 +1180,8 @@ its own that Bitwarden ignores (it reads `folders` and `items` only), so the Bit
 ```
 
 One object per attachment, in the order of the entries and of their attachments; `data` is standard base64
-(RFC 4648, section 4) without line breaks or escapes. Without attachments the member is absent and the file is
+(RFC 4648, section 4) without line breaks; the import also accepts `\/` for a slash, as JSON writers may write
+it, and no other escape. Without attachments the member is absent and the file is
 the one of earlier versions byte for byte. The plain export (`POST /api/export/json`) never has it. Size: the 32
 MiB of attachments a vault may hold are about 43 MiB of base64, so such a file has up to about 59 MiB with 16 MiB
 of entries (the import reads 16 MiB of entries and 48 MiB of attachments).
@@ -1183,7 +1189,9 @@ of entries (the import reads 16 MiB of entries and 48 MiB of attachments).
 The import reads the member after the items and by streaming (the base64 is never part of the JSON tree): each
 attachment goes to the item whose `id` it names, after the checks of format 7 (at most 10 per entry, 1 MiB
 each, the room left in the vault; the attachments of a duplicate that is skipped are not read) and of its
-content: the base64 is decoded strictly to exactly `size` bytes and its SHA-512 compared with `sha512`. What
+content: the base64 is decoded strictly to exactly `size` bytes and its SHA-512 compared with `sha512`. The
+`data` of an attachment must come after its `item`, `name`, `size` and `sha512` (as this app writes it). A preview
+checks every attachment and keeps none; the import keeps those it takes. What
 fails is left out and named (`ITEM_ATTACHMENT_LEFT_OUT`, `LOST_ATTACHMENT_FILES`; an attachment of an item that is
 not in the file: `ATTACHMENTS_WITHOUT_ITEM`), its entry is imported without it. The rest are written in the
 import's one transaction. Files of earlier versions, without the member, import as before.

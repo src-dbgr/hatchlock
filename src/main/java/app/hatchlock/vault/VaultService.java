@@ -743,6 +743,26 @@ public interface VaultService {
         throw new UnsupportedOperationException("This vault has no attachments");
     }
 
+    /**
+     * {@link #attachment}, into {@code buffer} instead of a new array (an export reads every attachment of the vault
+     * through one buffer of 1 MiB): its length. The bytes are handed out only after every check passed; on a failure
+     * the buffer is wiped. The caller wipes the buffer.
+     *
+     * @throws IllegalArgumentException if the buffer is shorter than the attachment
+     */
+    default int attachmentInto(UUID id, UUID attachmentId, byte[] buffer) {
+        byte[] content = attachment(id, attachmentId);
+        try {
+            if (content.length > buffer.length) {
+                throw new IllegalArgumentException("The buffer is too short for the attachment");
+            }
+            System.arraycopy(content, 0, buffer, 0, content.length);
+            return content.length;
+        } finally {
+            java.util.Arrays.fill(content, (byte) 0);
+        }
+    }
+
     /** Removes an attachment: its header and chunks go in the same transaction as the reference ({@code rev + 1}). */
     default void detach(UUID id, UUID attachmentId) {
         throw new UnsupportedOperationException("This vault has no attachments");

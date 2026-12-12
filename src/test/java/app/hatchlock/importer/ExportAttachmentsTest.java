@@ -252,13 +252,13 @@ class ExportAttachmentsTest {
                     case "size" -> big.put("size", MIB - 1);
                     case "base64" -> big.put("data", "*" + data.substring(1));
                     case "padding" -> attachment(file, 1).put("data", "Kg"); // one byte without its "=="
-                    case "escape" -> attachment(file, 1).put("data", "K\\/=="); // not as this app writes it
+                    case "escape" -> attachment(file, 1).put("data", "K\u0067=="); // \\u escapes: never in base64
                     case "missing" -> big.remove("sha512");
                     default -> big.put("size", "1048576");
                 }
                 byte[] json = JSON.writeValueAsBytes(file);
                 if (change.equals("escape")) {
-                    json = new String(json, UTF_8).replace("K\\\\/==", "K\\/==").getBytes(UTF_8);
+                    json = new String(json, UTF_8).replace("Kg==", "K\\u0067==").getBytes(UTF_8);
                 }
                 try (SqliteVault target = created(change + ".db")) {
                     ImportReportAndWarnings result = importInto(target, json);
@@ -362,7 +362,7 @@ class ExportAttachmentsTest {
         assertNull(decode("AQIDBA=", 4, digest), "short");
         assertNull(decode("AQIDBB==", 4, digest), "unused bits");
         assertNull(decode("AQIDBA==", 5, digest), "size");
-        assertNull(decode("AQID\nA==", 4, digest), "a line break");
+        assertNull(decode("AQID\\nA==", 4, digest), "a line break");
         assertNull(decode("AQ=DBA==", 4, digest), "padding inside");
         assertArrayEquals(new byte[0], decode("", 0, MessageDigest.getInstance("SHA-512").digest(new byte[0])));
         byte[] two = {(byte) 0xff, (byte) 0xfe};
@@ -370,9 +370,35 @@ class ExportAttachmentsTest {
         assertNull(decode("//5=", 2, MessageDigest.getInstance("SHA-512").digest(two)), "unused bits of the last");
     }
 
-    private static byte[] decode(String base64, long size, byte[] sha512) {
-        byte[] file = ("\"" + base64 + "\"").getBytes(UTF_8);
-        return ExportAttachments.decode(file, new TopLevel.Range(1, file.length - 1), size, sha512);
+    /** {@code base64} as the data of one attachment of {@code size} bytes, decoded by the stream reader; null if refused. */
+    private static byte[] decode(String base64, long size, byte[] sha512) throws Exception {
+        String json = "{\"items\":[],\"" + BitwardenJsonExport.ATTACHMENTS_KEY + "\":[{\"item\":\"x\",\"name\":\"n\","
+                + "\"size\":" + size + ",\"sha512\":\"" + HexFormat.of().formatHex(sha512) + "\",\"data\":\"" + base64 + "\"}]}";
+        byte[][] result = {null};
+        ExportJsonStream.attachments(new java.io.ByteArrayInputStream(json.getBytes(UTF_8)), new ExportJsonStream.Visitor() {
+            @Override
+            public byte[] target(ExportJsonStream.Meta meta) {
+                return new byte[(int) meta.size];
+            }
+
+            @Override
+            public void attachment(ExportJsonStream.Meta meta, byte[] target, boolean decoded) {
+                if (decoded) {
+                    result[0] = target;
+                }
+            }
+        });
+        return result[0] == null || !MessageDigest.isEqual(MessageDigest.getInstance("SHA-512").digest(result[0]), sha512)
+                ? null : result[0];
+    }
+
+    @Test
+    void aSlashMayBeEscapedNothingElse() throws Exception {
+        byte[] two = {(byte) 0xff, (byte) 0xfe};
+        byte[] digest = MessageDigest.getInstance("SHA-512").digest(two);
+        assertArrayEquals(two, decode("\\/\\/4=", 2, digest), "as a JSON writer may escape a slash");
+        assertNull(decode("\\u002f/4=", 2, digest));
+        assertNull(decode("\\n//4=", 2, digest));
     }
 
     @Test

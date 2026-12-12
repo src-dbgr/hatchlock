@@ -174,6 +174,42 @@ public final class CsvExport {
      * @throws IllegalArgumentException if the file exists already
      * @throws IOException              if it cannot be written
      */
+    /** Writes the content of a new file as a stream. */
+    @FunctionalInterface
+    public interface Content {
+        void writeTo(java.io.OutputStream out) throws IOException;
+    }
+
+    /**
+     * {@link #writeNewFile(Path, byte[])} for a content written as a stream (permissions 600, never overwriting);
+     * if writing fails, the partial file is deleted.
+     */
+    public static void writeNewFile(Path file, Content content) throws IOException {
+        boolean posix = file.toAbsolutePath().getFileSystem().supportedFileAttributeViews().contains("posix");
+        FileAttribute<?>[] attributes = posix
+                ? new FileAttribute<?>[]{PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------"))}
+                : new FileAttribute<?>[0];
+        FileChannel channel;
+        try {
+            channel = FileChannel.open(file, java.util.Set.of(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE),
+                    attributes);
+        } catch (FileAlreadyExistsException e) {
+            throw new IllegalArgumentException("The file " + file + " exists already; an export never overwrites a file", e);
+        }
+        boolean done = false;
+        try (channel; java.io.OutputStream out = new java.io.BufferedOutputStream(
+                java.nio.channels.Channels.newOutputStream(channel), 64 * 1024)) {
+            content.writeTo(out);
+            out.flush();
+            channel.force(true);
+            done = true;
+        } finally {
+            if (!done) {
+                java.nio.file.Files.deleteIfExists(file);
+            }
+        }
+    }
+
     public static void writeNewFile(Path file, byte[] csv) throws IOException {
         boolean posix = file.toAbsolutePath().getFileSystem().supportedFileAttributeViews().contains("posix");
         FileAttribute<?>[] attributes = posix

@@ -163,6 +163,76 @@ class CompleteExportApiTest {
         return raw("/api/entries/" + entry + "/attachments", SecretFrameTest.frame(name.getBytes(UTF_8), content));
     }
 
+    /** Bytes the request threads of the server ("http") allocated so far (HotSpot's per-thread counters). */
+    private static long serverAllocated() {
+        var threads = (com.sun.management.ThreadMXBean) java.lang.management.ManagementFactory.getThreadMXBean();
+        long total = 0;
+        for (Thread thread : Thread.getAllStackTraces().keySet()) {
+            if (thread.getName().equals("http")) {
+                total += Math.max(0, threads.getThreadAllocatedBytes(thread.threadId()));
+            }
+        }
+        return total;
+    }
+
+    /**
+     * What the server's request threads allocate for the export of a vault with the full 32 MiB of attachments and for
+     * its preview and import over HTTP (DESIGN.md 9.10): the age file is streamed into the response and the import body
+     * into a temporary file, so neither costs its size. Measured on macOS 2026-12: export 39, preview 3, import 72 MiB.
+     */
+    static final long HTTP_EXPORT_BUDGET = 56L << 20;
+    static final long HTTP_PREVIEW_BUDGET = 12L << 20;
+    static final long HTTP_IMPORT_BUDGET = 100L << 20;
+
+    @Test
+    void aFullVaultOfAttachmentsGoesThroughHttpWithinItsBudget() throws Exception {
+        java.util.List<String> entries = new java.util.ArrayList<>();
+        byte[] mib = new byte[1024 * 1024];
+        for (int i = 0; i < 32; i++) {
+            if (i % 10 == 0) {
+                entries.add(createCard("Card " + i));
+            }
+            new SecureRandom().nextBytes(mib);
+            assertEquals(201, upload(entries.getLast(), "file " + i + ".bin", mib).statusCode());
+        }
+        // once, for the classes: not part of what a request costs
+        assertEquals(200, raw("/api/export/selected", frame(M, "", MASTER, EXPORT_PASSPHRASE, entries.getFirst()))
+                .statusCode());
+
+        long start = serverAllocated();
+        HttpResponse<byte[]> export = raw("/api/export/json-age", frame(M, "", MASTER, EXPORT_PASSPHRASE));
+        long exportBytes = serverAllocated() - start;
+        assertEquals(200, export.statusCode(), text(export));
+        assertEquals(Long.toString(export.body().length), export.headers().firstValue("Content-Length").orElseThrow());
+        for (String entry : entries) {
+            assertEquals(204, send("DELETE", "/api/entries/" + entry, null, null).statusCode());
+        }
+        byte[] body = SecretFrameTest.frame(EXPORT_PASSPHRASE.getBytes(UTF_8), export.body());
+
+        start = serverAllocated();
+        HttpResponse<byte[]> preview = raw("/api/import/encrypted?mode=preview", body);
+        long previewBytes = serverAllocated() - start;
+        assertEquals(200, preview.statusCode(), text(preview));
+        assertEquals("[]", read(preview).get("warningDetails").toString());
+
+        start = serverAllocated();
+        HttpResponse<byte[]> imported = raw("/api/import/encrypted?mode=import", body);
+        long importBytes = serverAllocated() - start;
+        assertEquals(200, imported.statusCode(), text(imported));
+        assertEquals(4, read(imported).get("imported").asInt());
+        int files = 0;
+        for (JsonNode entry : read(send("GET", "/api/entries", null, null))) {
+            files += read(send("GET", "/api/entries/" + entry.get("id").asText() + "/attachments", null, null)).size();
+        }
+        assertEquals(32, files);
+        System.out.printf(java.util.Locale.ROOT, "over HTTP, 32 MiB of attachments (file %d MiB): export %d MiB, preview"
+                        + " %d MiB, import %d MiB%n", export.body().length >> 20, exportBytes >> 20, previewBytes >> 20,
+                importBytes >> 20);
+        assertTrue(exportBytes < HTTP_EXPORT_BUDGET, "export " + (exportBytes >> 20) + " MiB");
+        assertTrue(previewBytes < HTTP_PREVIEW_BUDGET, "preview " + (previewBytes >> 20) + " MiB");
+        assertTrue(importBytes < HTTP_IMPORT_BUDGET, "import " + (importBytes >> 20) + " MiB");
+    }
+
     /** The attachments of the entries with this title, name → content, downloaded. */
     private java.util.Map<String, byte[]> downloaded(String title) throws Exception {
         java.util.Map<String, byte[]> files = new java.util.TreeMap<>();

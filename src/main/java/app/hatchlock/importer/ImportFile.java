@@ -117,6 +117,79 @@ public final class ImportFile {
         };
     }
 
+    /**
+     * An age file on disk, opened for an import without ever holding it whole: the passphrase is checked and the file
+     * key unwrapped once ({@link AgeFile#decryptor}); pass 1 decrypts it as a stream and keeps the content without
+     * the attachments ({@link ExportJsonStream#withoutAttachments}: the entries, or a CSV as it is); the attachments
+     * are read by a second decryption when the plan gets to them. The file holds only ciphertext; the content kept
+     * is wiped by {@link #close()}, which also wipes the file key. Every chunk is verified before it is used, and
+     * nothing is written to the vault before both passes went through to the end of the file.
+     */
+    public static final class Opened implements AutoCloseable {
+        private final AgeFile.Decryptor decryptor;
+        private final byte[] content;
+
+        private Opened(AgeFile.Decryptor decryptor, byte[] content) {
+            this.decryptor = decryptor;
+            this.content = content;
+        }
+
+        /** The content without the attachments; owned by this object. */
+        public byte[] content() {
+            return content;
+        }
+
+        @Override
+        public void close() {
+            Arrays.fill(content, (byte) 0);
+            decryptor.close();
+        }
+    }
+
+    /** Whether the file on disk starts like an age file (its first bytes only are read). */
+    public static boolean isAgeFile(java.nio.file.Path file) {
+        try (java.io.InputStream in = java.nio.file.Files.newInputStream(file)) {
+            return AgeFile.looksLikeAge(in.readNBytes(1024));
+        } catch (java.io.IOException e) {
+            return false;
+        }
+    }
+
+    /**
+     * Opens an age file on disk for an import ({@link Opened}).
+     *
+     * @throws AgeException             as {@link AgeFile#decrypt} (a wrong passphrase, a damaged or truncated file)
+     * @throws IllegalArgumentException {@code IMPORT_FILE_TOO_LARGE} for more content than an import reads
+     * @throws HeapCheck.Refused        if the app has too little memory for the content without the attachments
+     */
+    public static Opened open(java.nio.file.Path file, Secret passphrase) throws AgeException {
+        AgeFile.Decryptor decryptor;
+        try {
+            if (java.nio.file.Files.size(file) > MAX_FILE_BYTES) {
+                throw BitwardenJson.fileTooLarge(BitwardenJson.MAX_OWN_EXPORT_FILE_BYTES >> 20);
+            }
+            decryptor = AgeFile.decryptor(file, passphrase, BitwardenJson.MAX_OWN_EXPORT_FILE_BYTES);
+        } catch (java.io.IOException e) {
+            throw new IllegalArgumentException("The file cannot be read", e);
+        }
+        boolean done = false;
+        try (java.io.InputStream in = decryptor.stream()) {
+            byte[] content = ExportJsonStream.withoutAttachments(in, BitwardenJson.MAX_OWN_EXPORT_BYTES,
+                    BitwardenJson.MAX_ATTACHMENTS_SECTION_BYTES);
+            done = true;
+            return new Opened(decryptor, content);
+        } catch (java.io.IOException e) {
+            if (e.getCause() instanceof AgeException age) {
+                throw age;
+            }
+            throw new IllegalArgumentException("The file cannot be read", e);
+        } finally {
+            if (!done) {
+                decryptor.close();
+            }
+        }
+    }
+
     /** The entries an import skips as duplicates, null if it skips none: their attachments need no room and are not read. */
     private static ImportDuplicates skippedDuplicates(List<Entry> existing, DuplicateMode mode) {
         return mode == DuplicateMode.SKIP ? ImportDuplicates.of(existing.stream().map(Entry::draft).toList()) : null;
@@ -151,6 +224,31 @@ public final class ImportFile {
      * @throws HeapCheck.Refused        if the app has too little memory to read it now
      */
     public static ImportPreview plan(byte[] content, List<Entry> existing, DuplicateMode mode, long attachmentRoom) {
+        return plan(content, null, existing, mode, attachmentRoom, true);
+    }
+
+    /**
+     * {@link #plan(byte[], List, DuplicateMode, long)}; without {@code keepAttachments} (a preview) the attachments of
+     * this app's export are checked and named, but no item keeps them.
+     */
+    public static ImportPreview plan(byte[] content, List<Entry> existing, DuplicateMode mode, long attachmentRoom,
+                                     boolean keepAttachments) {
+        return plan(content, null, existing, mode, attachmentRoom, keepAttachments);
+    }
+
+    /**
+     * {@link #plan(byte[], List, DuplicateMode, long)} of an encrypted export opened by {@link #open}: its content
+     * without the attachments, which are read from the file again.
+     *
+     * @param keepAttachments false for a preview: the attachments are checked and named, but not kept
+     */
+    public static ImportPreview plan(Opened opened, List<Entry> existing, DuplicateMode mode, long attachmentRoom,
+                                     boolean keepAttachments) {
+        return plan(opened.content(), opened.decryptor::stream, existing, mode, attachmentRoom, keepAttachments);
+    }
+
+    private static ImportPreview plan(byte[] content, ExportAttachments.Source source, List<Entry> existing,
+                                      DuplicateMode mode, long attachmentRoom, boolean keepAttachments) {
         if (AgeFile.looksLikeAge(content) || OpenPgpSymmetric.looksLikePgp(content)) {
             throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.EXPORT_NEEDS_PASSWORD, "This is an encrypted export: give its passphrase");
         }
@@ -182,7 +280,8 @@ public final class ImportFile {
             }
         }
         if (BitwardenJson.looksLikeJson(content)) {
-            EntryImportResult result = BitwardenJson.parse(content, attachmentRoom, skippedDuplicates(existing, mode));
+            EntryImportResult result = BitwardenJson.parse(content, source, attachmentRoom,
+                    skippedDuplicates(existing, mode), keepAttachments);
             try {
                 return EntryImportPlan.of(result, existing, mode);
             } catch (RuntimeException | Error e) {

@@ -109,50 +109,67 @@ class ImportMemoryTest {
                 TestVaults.create(target, master);
             }
             // classes loaded once (the export, age, the attachment reader): not part of what each run costs
-            byte[] warmUp = BitwardenJsonExport.build(source, source.entries().subList(0, 1), new java.util.ArrayList<>(),
-                    new java.util.ArrayList<>(), false);
-            try (ImportPreview plan = ImportFile.plan(warmUp, target.entries(), DuplicateMode.SKIP, 0)) {
+            Path warmUp = folder.resolve("warm-up.json.age");
+            export(source, source.entries().subList(0, 1), passphrase, warmUp);
+            try (ImportFile.Opened opened = ImportFile.open(warmUp, passphrase);
+                 ImportPreview plan = ImportFile.plan(opened, target.entries(), DuplicateMode.SKIP, 0, false)) {
                 assertEquals(1, plan.count());
             }
+            Path file = folder.resolve("all.json.age");
             long start = allocated();
-            byte[] json = BitwardenJsonExport.build(source, source.entries(), new java.util.ArrayList<>(),
-                    new java.util.ArrayList<>(), true);
-            byte[] file = app.hatchlock.age.AgeFile.encrypt(json, passphrase, 10, new SecureRandom());
-            java.util.Arrays.fill(json, (byte) 0);
+            export(source, source.entries(), passphrase, file); // as hatch export: streamed into the file
             long exportBytes = allocated() - start;
 
             start = allocated();
-            byte[] content = ImportFile.decrypt(file, passphrase);
-            long parseStart = allocated();
-            try (ImportPreview preview = ImportFile.plan(content, target.entries(), DuplicateMode.SKIP,
-                    target.attachmentRoom())) {
-                assertEquals(List.of(), preview.warnings());
+            long parseBytes;
+            try (ImportFile.Opened opened = ImportFile.open(file, passphrase)) {
+                long parseStart = allocated();
+                try (ImportPreview preview = ImportFile.plan(opened, target.entries(), DuplicateMode.SKIP,
+                        target.attachmentRoom(), false)) {
+                    assertEquals(List.of(), preview.warnings());
+                }
+                parseBytes = allocated() - parseStart;
             }
-            long parseBytes = allocated() - parseStart;
-            java.util.Arrays.fill(content, (byte) 0);
             long previewBytes = allocated() - start;
 
             start = allocated();
-            content = ImportFile.decrypt(file, passphrase);
-            try (ImportPreview plan = ImportFile.plan(content, target.entries(), DuplicateMode.SKIP,
-                    target.attachmentRoom())) {
+            try (ImportFile.Opened opened = ImportFile.open(file, passphrase);
+                 ImportPreview plan = ImportFile.plan(opened, target.entries(), DuplicateMode.SKIP,
+                         target.attachmentRoom(), true)) {
                 assertEquals(4, plan.importInto(target).imported());
             }
-            java.util.Arrays.fill(content, (byte) 0);
             long importBytes = allocated() - start;
             assertEquals(0, target.attachmentRoom(), "every attachment came back");
-            return new AttachmentCosts(exportBytes, file.length, previewBytes, importBytes, parseBytes);
+            int fileLength = (int) java.nio.file.Files.size(file);
+            return new AttachmentCosts(exportBytes, fileLength, previewBytes, importBytes, parseBytes);
+        }
+    }
+
+    /** The encrypted complete export streamed into a new file, as {@code hatch export} writes it. */
+    static void export(SqliteVault vault, List<app.hatchlock.vault.Entry> entries, Secret passphrase, Path file)
+            throws Exception {
+        try (BitwardenJsonExport.Streamed export = BitwardenJsonExport.stream(vault, entries, new java.util.ArrayList<>(),
+                new java.util.ArrayList<>(), true);
+             app.hatchlock.age.AgeFile.Encryptor encryptor = app.hatchlock.age.AgeFile.encryptor(passphrase, 10,
+                     new SecureRandom())) {
+            CsvExport.writeNewFile(file, out -> {
+                try (java.io.OutputStream age = encryptor.open(out)) {
+                    export.writeTo(age, false, new java.util.ArrayList<>());
+                }
+            });
+            assertEquals(encryptor.fileLength(export.length()), java.nio.file.Files.size(file), "the declared length");
         }
     }
 
     /**
-     * What the export of a full vault of attachments, and its preview and import, may each cost (DESIGN.md 9.10):
-     * measured on macOS 154, 75 and 198 MiB for the 32 MiB (2026-12), with room for about 15 % more elsewhere. One
-     * more copy of the file (42 MiB) in the export or the preview passes its budget.
+     * What the export of a full vault of attachments, and its preview and import, may each cost (DESIGN.md 9.10),
+     * everything streamed: measured on macOS 38, 2 and 71 MiB for the 32 MiB (2026-12). The export is what SQLite
+     * hands out (one array per sealed chunk), the preview a constant (buffers), the import the decoded attachments and
+     * their sealed chunks until the commit. A copy of the file (42 MiB) anywhere passes its budget.
      */
-    static final long ATTACHMENT_EXPORT_BUDGET = 184L << 20;
-    static final long ATTACHMENT_PREVIEW_BUDGET = 112L << 20;
-    static final long ATTACHMENT_IMPORT_BUDGET = 256L << 20;
+    static final long ATTACHMENT_EXPORT_BUDGET = 56L << 20;
+    static final long ATTACHMENT_PREVIEW_BUDGET = 12L << 20;
+    static final long ATTACHMENT_IMPORT_BUDGET = 100L << 20;
 
     @Test
     void aVaultFullOfAttachmentsExportsAndImportsWithinItsBudget() throws Exception {

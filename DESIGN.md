@@ -1122,32 +1122,59 @@ content in standard base64 with padding. Decisions:
   and new files import alike.
 * *SHA-512 and size per attachment, checked on import.* age already authenticates the encrypted file; the digest
   catches a plain file that was damaged or edited, and binds `data` to `size`. The import decodes strictly
-  (canonical base64, exactly `size` bytes; escapes in `data` are refused, base64 needs none), compares the SHA-512
+  (canonical base64, exactly `size` bytes; of the escapes only `\/`, which JSON writers may produce), compares the SHA-512
   in constant time, and checks the limits of format 7 before it decodes anything: 10 per entry, 1 MiB each, the
   room left in the vault (32 MiB with the trash; the attachments of a duplicate the import skips are not read and
   take none), a name the entry does not have yet. What fails is left out and named in the preview
   (`ITEM_ATTACHMENT_LEFT_OUT` with `problem`, `LOST_ATTACHMENT_FILES`; an `item` that is no item of the file:
   `ATTACHMENTS_WITHOUT_ITEM`), and its entry comes over without it. The rest are written in the import's one
   transaction (`importAll`), as for a 1PUX file.
-* *Export.* The export reads one attachment at a time (`VaultService.attachment`, which checks chunks and digest;
-  a damaged one is left out and named in `X-Export-Skipped`), writes its base64 straight into the wiping JSON
-  buffer and wipes the content. The buffer is sized exactly before the attachments are written, so it grows once
-  and is handed out without a copy. A heap check before the first attachment is read asks for 8 bytes per byte of
-  attachment (`BitwardenJsonExport.EXPORT_BYTES_PER_ATTACHMENT_BYTE`).
+* *Export, streamed.* Under the Epsilon GC every array allocated stays, so the encrypted complete export is never
+  whole in memory, neither as JSON nor as age file. The entries are built first in the wiping buffer (at most 16 MiB
+  for an import, usually kilobytes; their warnings and skipped values go into the HTTP headers, which precede the
+  body). The attachments are then only listed: the exact length of the JSON follows from their sizes and names, the
+  age header is made (one scrypt run), and with it the exact length of the file, which the response declares
+  (`Content-Length`). Then the JSON is written through `AgeFile.Encryptor` (one plaintext and one sealed chunk of 64
+  KiB, reused) into the response or, for `hatch export`, into the new file: each attachment is read into one reused
+  buffer of at most 1 MiB (`VaultService.attachmentInto`: chunks and digest checked by the vault), its SHA-512 and
+  base64 (48 KiB at a time) written, the buffer wiped. An attachment that turns out damaged while the body is being
+  sent cannot be left out of a declared length: the response is cut off and the download fails (the vault names the
+  attachment when it is downloaded on its own); `hatch export` leaves it out and names it. The heap check before the
+  first attachment asks for twice their size and 4 MiB (`EXPORT_BYTES_PER_ATTACHMENT_BYTE`, `EXPORT_BUFFER_BYTES`).
+* *Import, streamed.* `POST /api/import/encrypted` reads its frame from the request stream: the passphrase into
+  memory, the file straight into a temporary file only the owner can read (`rw-------`, ciphertext only, deleted
+  when the request ends). An age file is opened once (`AgeFile.decryptor`: header, work factor, size, file key and
+  header MAC) and decrypted twice as a stream (`ImportFile.Opened`): pass 1 keeps the content with the attachments
+  replaced by `[]` (`ExportJsonStream.withoutAttachments`; a CSV as it is), which is parsed as before; pass 2 reads
+  the attachments (`ExportJsonStream.attachments`) and decodes each one that will be imported straight into an
+  array of its size. A preview keeps none: it checks each in one reused buffer of 1 MiB. Every chunk is verified
+  before its plaintext is used, and nothing is written to the vault before both passes went through to the end of
+  the file. Holding the decrypted file for the two passes would have cost its size; spilling plaintext to disk is
+  never an option; one more scrypt run per pass is avoided by unwrapping the file key once. `hatch import` streams
+  an age file the same way from where it lies. The other encrypted formats (Bitwarden, Proton Pass: at most 16 MiB,
+  no attachments) are read from the temporary file and decrypted in memory as before; a plain JSON body is read
+  whole (it is how a decrypted export would come, and the plain export has no attachments).
+* *Writing the attachments.* `importAll` sealed each chunk and copied the manifest's sorted set of chunk ids for
+  every chunk: with thousands of chunks that cost about 90 MiB per 32 MiB imported, and every upload paid its part.
+  The chunks of an attachment are now added to the manifest at once (`Manifest.withChunks`).
 
-*Memory with attachments*, measured with `-XX:+UseEpsilonGC -Xmx3g` (`ImportMemoryTest`, `main` with the argument
-`attachments`; the test asserts the same as allocated bytes) for a vault holding the full 32 MiB (32 files of 1
-MiB): the encrypted export (a 42 MiB file) costs 156 MiB (the contents and their sealed chunks read from SQLite,
-the base64 in the buffer, the age file); the preview 75 MiB (the decrypted file, 42, and the decoded attachments,
-32: the tree of four entries is small); the import 198 MiB (the same, and `importAll` sealing and writing 32 MiB
-of chunks). Over HTTP each import request adds the body and the frame's copy of it (2 × 42 MiB; the body is read
-into one array of its declared length, without a further copy). A full round of export, preview and import therefore
-leaves about 600 MiB on the Epsilon heap, of the roughly 1.4 GiB above the Argon2id pool and below the memory
-budget of 85 %: one or two such rounds per run of the app; before the third the heap checks refuse (`409
-MEMORY_LOW`, nothing changed) and a restart of the app gives the memory back. Every step is guarded before it
-allocates: the import body (four times its declared length, before it is read), the parse (16 bytes per byte of
-entries plus one per byte of attachments), each attachment decoded (its size), `importAll` (the attachments it
-seals) and the export (eight times the attachments).
+*Memory with attachments*, measured as the bytes the working threads allocate (which the Epsilon heap keeps; the
+tests assert budgets: `ImportMemoryTest` for the streams as `hatch` uses them, `CompleteExportApiTest` for the
+request threads of the server), for a vault holding the full 32 MiB (32 files of 1 MiB, a 42 MiB age file):
+
+| step | before streaming | streamed (`hatch`) | streamed (HTTP, server threads) |
+|---|---|---|---|
+| encrypted export | 156 MiB | 38 MiB | 38 MiB |
+| preview of the import | 75 MiB (+ 84 MiB body and frame) | 2 MiB | 2 MiB |
+| import | 198 MiB (+ 84 MiB body and frame) | 71 MiB | 71 MiB |
+
+What remains is what cannot be streamed: the export allocates the sealed chunk records SQLite hands out (one array
+per chunk, the driver has no way to read into a given array), the import the decoded attachments and their sealed
+chunks, which `importAll` writes in one transaction. A full round of export, preview and import costs about 110 MiB
+of the roughly 1.4 GiB above the Argon2id pool and below the memory budget of 85 %: about a dozen rounds per run of
+the app before the heap checks refuse (`409 MEMORY_LOW`, nothing changed). Every step is guarded before it
+allocates: the import (2 MiB of buffers, then the content without attachments as it grows, the parse at 16 bytes
+per byte of entries, each attachment kept at its size, `importAll` at the attachments it seals) and the export.
 
 *Size.* The import reads at most 16 MiB of entries (`BitwardenJson.MAX_OWN_EXPORT_BYTES`, as before) and 48 MiB
 of the member `hatchlock-attachments` (`MAX_ATTACHMENTS_SECTION_BYTES`): 32 MiB of attachments are 42.7 MiB of
@@ -2233,7 +2260,7 @@ the Java backend on `127.0.0.1`. docs/API.md specifies the API.
 | Other users on the machine | loopback only, random port; the token never appears in the process list (the browser opens a private `600` redirect file that is deleted again) |
 | Caching | `Cache-Control: no-store` everywhere; passwords only via `POST` |
 | Forgotten open session | auto-lock after 5 minutes without requests, measured on the wall clock as well, and lock on wake from sleep (below); the tab asks for the state when it becomes visible again; Lock and Quit buttons |
-| Memory | under Epsilon GC the heap only grows. Argon2id and scrypt share one block pool that is reused across runs (9.10), static files are cached, and before and after every request that reaches the app, after every rejected or rate-limited one, and once a second in any case, the server checks the heap: at 85 % the vault locks, a request gets `503` and the server stops, instead of failing in the middle of an operation. The periodic tasks (memory check, auto-lock) survive their own exceptions; an `Error` such as an `OutOfMemoryError` in one of them locks the vault and stops the server. Moving an attachment (upload, download, 9.15) is refused before anything is read if the used heap plus four times its size would pass 80 % (`vault/HeapCheck`, concept entry-model-2 7.4); request bodies are limited to 64 KiB (`Http.MAX_BODY_BYTES`), except the imports (5 MiB; 16 MiB for a ZIP archive; 64 MiB + 128 KiB for this app's complete export with attachments, after a heap check for four times the declared length) and the upload of an attachment (1 MiB + 4 KiB) |
+| Memory | under Epsilon GC the heap only grows. Argon2id and scrypt share one block pool that is reused across runs (9.10), static files are cached, and before and after every request that reaches the app, after every rejected or rate-limited one, and once a second in any case, the server checks the heap: at 85 % the vault locks, a request gets `503` and the server stops, instead of failing in the middle of an operation. The periodic tasks (memory check, auto-lock) survive their own exceptions; an `Error` such as an `OutOfMemoryError` in one of them locks the vault and stops the server. Moving an attachment (upload, download, 9.15) is refused before anything is read if the used heap plus four times its size would pass 80 % (`vault/HeapCheck`, concept entry-model-2 7.4); request bodies are limited to 64 KiB (`Http.MAX_BODY_BYTES`), except the imports (5 MiB; 16 MiB for a ZIP archive; 64 MiB + 128 KiB for this app's complete export with attachments; the plain import after a heap check for four times the declared length, the encrypted one streamed into a private temporary file) and the upload of an attachment (1 MiB + 4 KiB) |
 | Slow or many connections (slowloris) | 4 worker threads; incomplete requests are dropped after 10 s, as are clients that do not read their response within 10 s; at most 32 connections; a rejected request's body is never read (the JDK server drains nothing). The JDK reads these limits once, with the first server of the JVM, so the app's JVM gets them on its command line |
 | A local process flooding the server | requests without the token pass a token bucket (64 at once, 16 per second), so they never block the user's own requests. It cannot protect the memory: every connection costs about 60 KiB that the Epsilon GC never frees, so a flood forces the clean stop of the memory budget within a minute: the vault locks, nothing leaks, the user restarts the app (availability only) |
 | Early answers (413, 415, 403, 423 …) | the unread rest of the body is discarded (up to 24 MiB: the largest accepted body, 16 MiB, and 8 MiB more) and the answer carries `Connection: close`, so a keep-alive client never sends its next request into the old body, and closing sends no TCP reset that could destroy the answer |

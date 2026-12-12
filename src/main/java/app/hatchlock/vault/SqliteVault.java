@@ -2413,6 +2413,30 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         AttachmentHeader header = attachmentHeaders.get(key);
         HeapCheck.require(header.size());
         byte[] content = new byte[(int) header.size()];
+        readAttachment(key, header, content);
+        return content;
+    }
+
+    @Override
+    public synchronized int attachmentInto(UUID id, UUID attachmentId, byte[] buffer) {
+        requireUnlocked();
+        StoredEntry entry = existing(id);
+        String key = attachmentOf(entry, attachmentId);
+        requireReprompt(entry, "an attachment of it is saved");
+        AttachmentHeader header = attachmentHeaders.get(key);
+        if (header.size() > buffer.length) {
+            throw new IllegalArgumentException("The buffer is too short for the attachment");
+        }
+        readAttachment(key, header, buffer);
+        return (int) header.size();
+    }
+
+    /**
+     * Opens the chunks of an attachment into {@code content} (from 0, {@code header.size()} bytes) and checks them
+     * (14.4); on a failure the bytes are wiped and {@link AttachmentDamagedException} is thrown.
+     */
+    private void readAttachment(String key, AttachmentHeader header, byte[] content) {
+        int size = (int) header.size();
         boolean verified = false;
         try {
             int[] filled = {0};
@@ -2430,16 +2454,18 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                     throw new VaultCorruptedException("Chunk " + n + " was modified or is damaged", e);
                 }
             });
-            if (filled[0] != content.length) {
+            if (filled[0] != size) {
                 throw new VaultCorruptedException("The chunks do not add up to the size", null);
             }
             // 14.4 step 2: the SHA-512 of the plaintext against the digest, in constant time
-            byte[] digest = Manifest.sha512(content);
-            if (!java.security.MessageDigest.isEqual(digest, java.util.HexFormat.of().parseHex(header.digest()))) {
+            java.security.MessageDigest sha512 = java.security.MessageDigest.getInstance("SHA-512");
+            sha512.update(content, 0, size);
+            if (!java.security.MessageDigest.isEqual(sha512.digest(), java.util.HexFormat.of().parseHex(header.digest()))) {
                 throw new VaultCorruptedException("The content does not match its digest", null);
             }
             verified = true;
-            return content;
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
         } catch (VaultCorruptedException e) {
             throw new AttachmentDamagedException(header.name(), e);
         } finally {
@@ -2941,14 +2967,16 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         String insertAttachment(UUID entryId, String name, byte[] content) {
             String id = UUID.randomUUID().toString();
             int chunks = AttachmentHeader.chunksFor(content.length);
+            List<String> chunkIds = new ArrayList<>(chunks);
             for (int n = 0; n < chunks; n++) {
                 int from = n * AttachmentHeader.CHUNK_SIZE; // sealed in place: no plaintext copy per chunk
                 int length = Math.min(content.length - from, AttachmentHeader.CHUNK_SIZE);
                 String chunk = AttachmentHeader.chunkId(id, n);
                 write.insertedChunks.put(chunk, RecordCipher.seal(recordKey, AttachmentHeader.chunkAad(id, n, chunks),
                         content, from, length, random));
-                next = flushed().withChunk(chunk);
+                chunkIds.add(chunk);
             }
+            next = flushed().withChunks(chunkIds); // one copy of the set of chunk ids per attachment
             AttachmentHeader header = new AttachmentHeader(name, content.length, chunks,
                     java.util.HexFormat.of().formatHex(Manifest.sha512(content)), Instant.now(), JsonValue.Obj.EMPTY);
             byte[] record = RecordCipher.seal(recordKey, AttachmentHeader.aad(entryId, id), header.encode(), random);
