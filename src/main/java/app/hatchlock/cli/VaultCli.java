@@ -32,6 +32,10 @@ import app.hatchlock.vault.MasterRequiredException;
 import app.hatchlock.vault.NoKeyFileException;
 import app.hatchlock.vault.NoMasterException;
 import app.hatchlock.vault.ReEntry;
+import app.hatchlock.vault.ForgetOutcome;
+import app.hatchlock.vault.RekeyOutcome;
+import app.hatchlock.vault.RotationList;
+import app.hatchlock.vault.SlotSummary;
 import app.hatchlock.vault.ReadOnly;
 import app.hatchlock.vault.SlotPolicyException;
 import app.hatchlock.vault.SameMasterException;
@@ -148,7 +152,7 @@ public final class VaultCli {
     /** Commands that write the vault; on a read-only vault they are refused before anything is asked. */
     private static final Set<String> WRITING = Set.of("init", "add", "rotate", "rm", "import", "set-password", "import-csv",
             "master", "keyfile", "recover", "recovery-code", "field", "new", "attach", "detach", "reprompt",
-            "tag", "favorite", "expires");
+            "tag", "favorite", "expires", "rekey", "rotation");
 
     /** What the recovery code is for and how to keep it (concept 5.4); shown before every new code. */
     static final List<String> RECOVERY_CODE_EXPLANATION = List.of(
@@ -299,6 +303,8 @@ public final class VaultCli {
                 case "export-csv" -> export(args, true);
                 case "master" -> changeMaster();
                 case "keyfile" -> keyFile(args);
+                case "rekey" -> rekey(args);
+                case "rotation" -> rotation(args);
                 default -> throw new IllegalArgumentException("Unknown command \"" + args.command() + "\" - see --help");
             }
             return OK;
@@ -351,6 +357,9 @@ public final class VaultCli {
         }
         if (command.equals("recovery-code")) {
             return !args.positional().isEmpty() && args.positional().getFirst().equals("new");
+        }
+        if (command.equals("rotation")) {
+            return !args.positional().isEmpty() && Set.of("done", "forget").contains(args.positional().getFirst());
         }
         return !((command.equals("import-csv") || command.equals("import")) && args.flag("--dry-run"));
     }
@@ -2126,6 +2135,186 @@ public final class VaultCli {
         terminal.info("Master passphrase changed. No password changed" + (vault.requiresKeyFile() ? "; the key file stays the same." : "."));
         terminal.warning("Backups and copies of the vault file made before still open with the old master passphrase.");
         offerToTrashOldCopies();
+    }
+
+    /**
+     * {@code hatch rekey} (concept unlock-and-recovery 8, 9): what became known decides whether a re-key is needed;
+     * then a new data key, a new master passphrase, a new recovery code (shown and confirmed) and the rotation list,
+     * in one transaction. Master vaults only: passkeys cannot be touched from the terminal, so a vault with passkey or
+     * device slots is pointed to the web app.
+     */
+    private void rekey(Arguments args) throws WrongMasterException, WrongKeyFileException {
+        if (vault.state() == VaultService.State.UNINITIALIZED) {
+            throw new IllegalStateException(hint.noVaultMessage());
+        }
+        Path newKeyFilePath = args.value("--new-keyfile").map(Path::of).orElse(null);
+        boolean noKeyFile = args.flag("--no-keyfile");
+        if (newKeyFilePath != null && noKeyFile) {
+            throw new UsageException("--new-keyfile and --no-keyfile exclude each other.");
+        }
+        requireInteractive("hatch rekey");
+        SlotSummary slotSet = vault.slots();
+        if (slotSet.passkeys() > 0 || slotSet.devices() > 0) {
+            throw new IllegalArgumentException("This vault also opens with " + slotSet.passkeys() + " passkey(s) and "
+                    + slotSet.devices() + " device(s), which the command line cannot touch. Re-key it in the web app"
+                    + " (hatch" + hint.option() + ", Security, \"Something leaked?\"). Nothing was changed.");
+        }
+        REKEY_EXPLANATION.forEach(terminal::info);
+        String answer;
+        try {
+            answer = terminal.readLine("Could a copy of the vault file be elsewhere, or did malware run while it was"
+                    + " unlocked? Re-key now? [y/N]:");
+        } catch (Terminal.EndOfInputException e) {
+            answer = "";
+        }
+        if (!answer.equalsIgnoreCase("y")) {
+            terminal.info("Nothing was changed. If only the master passphrase or the recovery code was seen and no copy"
+                    + " of the file can have left this computer, replacing it is enough: hatch master, hatch"
+                    + " recovery-code new.");
+            return;
+        }
+        try (Secret current = unlockWithMaster("Current master passphrase:");
+             KeyFile keyFile = vault.requiresKeyFile() ? KeyFile.read(keyFilePath) : null;
+             KeyFile newKeyFile = newKeyFilePath != null ? KeyFile.read(newKeyFilePath)
+                     : noKeyFile ? null : keyFile == null ? null : KeyFile.read(keyFilePath)) {
+            if (noKeyFile && keyFile != null) {
+                terminal.warning("The key file is removed: a stolen vault file can then be attacked by guessing the"
+                        + " master passphrase.");
+            }
+            terminal.info("Choose a new master passphrase: the current one may have leaked too. Several random words"
+                    + " are best. For a suggestion: hatch passphrase");
+            try (Secret next = Prompts.newMaster(terminal, "New master passphrase:", "Repeat new master passphrase:")) {
+                if (MasterPassphrase.same(current, next)) {
+                    throw new SameMasterException("A re-key needs a new master passphrase: this is the current one."
+                            + " Nothing was changed.");
+                }
+                ReEntry.Master reEntry = new ReEntry.Master(current, keyFile);
+                terminal.info("Checking (Argon2id) ...");
+                try (RecoveryCodeOffer offer = vault.offerRekey(reEntry, next, false)) {
+                    showRecoveryCode(offer);
+                    RekeyOutcome[] outcome = new RekeyOutcome[1];
+                    confirmRecoveryCode(offer, confirmation -> {
+                        terminal.info("Re-keying: a new data key, every record sealed anew (Argon2id for the new master"
+                                + " passphrase and the recovery code) ...");
+                        outcome[0] = vault.rekey(reEntry, next, newKeyFile, false, confirmation);
+                    });
+                    terminal.info("Done: " + vaultLabel() + " has a new data key, a new master passphrase"
+                            + (newKeyFile == null ? "" : newKeyFilePath != null ? ", the key file " + newKeyFilePath : ", its key file")
+                            + " and recovery code " + offer.sequence() + ". Every password is still the same.");
+                    terminal.warning(outcome[0].open() + " entries were readable with the former key. Their passwords stay"
+                            + " valid at the sites until you change them there: hatch rotation" + hint.option());
+                }
+            }
+        }
+        terminal.warning("Backups of the vault from before the re-key still open with the old master passphrase and"
+                + " recovery code, and give everything they held. Make a new backup now: hatch vaults backup "
+                + Printable.of(hint.name()));
+        offerToTrashOldCopies();
+    }
+
+    /** What a re-key does and does not protect (concept 9.4); shown before {@code hatch rekey} asks anything. */
+    static final List<String> REKEY_EXPLANATION = List.of(
+            "A re-key gives the vault a new data key, a new master passphrase and a new recovery code. Every password",
+            "stays the same, so nothing breaks; the vault puts every entry on a rotation list.",
+            "",
+            "What it protects: whoever has the former key, the old master passphrase or recovery code, or a copy of the",
+            "file from before, cannot open the vault from now on, nor anything you add or change later.",
+            "What it does not: a copy from before (backup, sync history, a lost laptop) still opens with the secrets of",
+            "its time, and the passwords in it stay valid at the sites until you change them there. The leak is closed",
+            "only when every site has a new password: work through the list with hatch rotation.",
+            "");
+
+    /**
+     * {@code hatch rotation}: the open rotation list after a re-key; {@code hatch rotation done <search>} checks an
+     * entry off ("changed at the site"); {@code hatch rotation forget} removes the passwords from before the re-key
+     * once the list is empty (concept 9.3).
+     */
+    private void rotation(Arguments args) throws WrongMasterException, WrongKeyFileException {
+        String action = args.positional().isEmpty() ? "" : args.positional().getFirst();
+        unlock();
+        RotationList list = vault.rotation().orElse(null);
+        if (list == null) {
+            terminal.info(vaultLabel() + " has no rotation list: it has not been re-keyed, or the list was closed.");
+            return;
+        }
+        switch (action) {
+            case "" -> {
+                if (list.items().isEmpty()) {
+                    terminal.info("Every entry is checked off. Remove the passwords from before the re-key with: hatch"
+                            + " rotation forget" + hint.option());
+                    return;
+                }
+                terminal.info(list.items().size() + " entries from before the re-key of " + DATE.format(list.since())
+                        + " are open:");
+                for (RotationList.Item item : list.items()) {
+                    terminal.info("  " + siteAndUser(item.title(), item.username()) + "   " + rotationState(item)
+                            + (item.url().isEmpty() ? "" : "   " + Printable.of(item.url())));
+                }
+                terminal.info("For each: hatch rotate <entry> (new password in the vault), change it at the site, then"
+                        + " hatch rotation done <entry>. Other secrets (notes, cards, codes): change them at their source.");
+            }
+            case "done" -> {
+                if (args.positional().size() < 2) {
+                    throw new IllegalArgumentException("Usage: hatch rotation done <entry>");
+                }
+                RotationList.Item item = selectOpen(list, String.join(" ", args.positional().subList(1, args.positional().size())));
+                vault.rotationDone(item.id());
+                terminal.info("Checked off: " + siteAndUser(item.title(), item.username()) + ". "
+                        + (list.items().size() - 1) + " open.");
+            }
+            case "forget" -> {
+                if (!list.items().isEmpty()) {
+                    throw new IllegalArgumentException(list.items().size() + " entries are still open: check them off"
+                            + " first (hatch rotation" + hint.option() + ").");
+                }
+                if (!confirmed(args, "Remove every previous password from before the re-key, for good? [y/N]:")) {
+                    terminal.info("Nothing changed.");
+                    return;
+                }
+                ForgetOutcome outcome = vault.forgetBeforeRekey();
+                terminal.info(outcome.previousRemoved() + " previous passwords removed; the rotation list is closed.");
+                if (outcome.stillOld() > 0) {
+                    terminal.warning(outcome.stillOld() + " entries still use a password set before the re-key"
+                            + (outcome.keysKept() > 0 ? "; the vault keeps the key it needs" : "") + ".");
+                }
+            }
+            default -> throw new IllegalArgumentException("Usage: hatch rotation [done <entry> | forget]");
+        }
+    }
+
+    private static String rotationState(RotationList.Item item) {
+        String state = item.readOnly() ? "written by a newer Hatchlock"
+                : !item.password() ? "change its secrets at their source"
+                : item.rotated() ? "rotated in the vault: change it at the site"
+                : "to rotate";
+        return item.trashed() ? state + " (in the trash)" : state;
+    }
+
+    /** Exactly one open entry of the list: an exact title wins, a single match is taken, else the user chooses. */
+    private RotationList.Item selectOpen(RotationList list, String search) {
+        List<String> words = Arrays.stream(search.toLowerCase(Locale.ROOT).split("\\s+")).filter(w -> !w.isEmpty()).toList();
+        List<RotationList.Item> candidates = list.items().stream().filter(item -> words.stream().allMatch(word ->
+                item.title().toLowerCase(Locale.ROOT).contains(word) || item.username().toLowerCase(Locale.ROOT).contains(word)
+                        || item.url().toLowerCase(Locale.ROOT).contains(word))).toList();
+        List<RotationList.Item> exact = candidates.stream().filter(item -> item.title().equalsIgnoreCase(search)).toList();
+        if (exact.size() == 1) {
+            return exact.getFirst();
+        }
+        if (candidates.isEmpty()) {
+            throw new NoSuchElementException("No open entry of the rotation list matches \"" + search + "\".");
+        }
+        if (candidates.size() == 1) {
+            return candidates.getFirst();
+        }
+        for (int i = 0; i < candidates.size(); i++) {
+            terminal.info(String.format("%2d  %s", i + 1, siteAndUser(candidates.get(i).title(), candidates.get(i).username())));
+        }
+        String answer = terminal.readLine("Choose [1-" + candidates.size() + "]:");
+        try {
+            return candidates.get(Integer.parseInt(answer) - 1);
+        } catch (NumberFormatException | IndexOutOfBoundsException e) {
+            throw new IllegalArgumentException("Please choose a number between 1 and " + candidates.size() + ".", e);
+        }
     }
 
     /**

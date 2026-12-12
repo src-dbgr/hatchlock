@@ -236,6 +236,73 @@ public interface VaultService {
     }
 
     /**
+     * The first step of a re-key (concept unlock-and-recovery, 9.2): checks everything a re-key needs that the user
+     * gave (the re-entry, a new master that is not the current one, that passkey and device slots may be removed,
+     * room in the keyring) and offers the new recovery code, which {@link #rekey} needs confirmed. Writes nothing.
+     *
+     * @param removeOtherSlots the user agreed that the vault's passkey and device slots are removed (this version
+     *                         cannot re-wrap them); needed only if it has some
+     * @throws SameMasterException  if the new master is the current one (a re-key always sets a new one)
+     * @throws WrongMasterException if the re-entry does not open the master slot
+     */
+    default RecoveryCodeOffer offerRekey(ReEntry reEntry, Secret newMaster, boolean removeOtherSlots)
+            throws WrongMasterException, WrongKeyFileException {
+        throw new UnsupportedOperationException("This vault cannot be re-keyed");
+    }
+
+    /**
+     * Re-keys the vault in one transaction (concept unlock-and-recovery, 9.2): a new random data key and token salt;
+     * the former data key goes into the keyring under the former token salt, so that every password stays readable
+     * and identical; every record (entries, secrets, tombstones, attachment headers and chunks, keyring, state, slot
+     * metas) is sealed anew under the new record key with the same plaintext ({@code rev} unchanged); a new master slot
+     * ({@code newMaster}, with {@code newKeyFile} or none) and a new recovery slot (the code {@link #offerRekey}
+     * offered, its two groups confirmed) replace every slot; the state gets the rotation list. On any failure,
+     * a crash or a kill included, the file stays as it was.
+     *
+     * @throws SameMasterException        if the new master is the current one
+     * @throws RecoveryConfirmationException if the groups do not match the offered code
+     */
+    default RekeyOutcome rekey(ReEntry reEntry, Secret newMaster, KeyFile newKeyFile, boolean removeOtherSlots,
+                               RecoveryConfirmation confirmation) throws WrongMasterException, WrongKeyFileException {
+        throw new UnsupportedOperationException("This vault cannot be re-keyed");
+    }
+
+    /**
+     * How many entries are open on the rotation list of the last re-key, and since when, without building the list
+     * (for the state the web app asks for after every action); empty if there is none or the vault is not unlocked.
+     */
+    default Optional<RotationList.Summary> rotationSummary() {
+        return rotation().map(list -> new RotationList.Summary(list.since(), list.items().size()));
+    }
+
+    /** The open rotation list of the last re-key (concept 9.3); empty if there is none or the vault is not unlocked. */
+    default Optional<RotationList> rotation() {
+        return Optional.empty();
+    }
+
+    /**
+     * Checks an entry off the rotation list ("Changed at the site"): its {@code ext} gets {@code rotationDone}
+     * (docs/vault-format-7.md, 12.2), {@code rev} + 1. Nothing happens if it is not on the list.
+     *
+     * @throws EntryReadOnlyException if a newer Hatchlock wrote the entry
+     */
+    default void rotationDone(java.util.UUID id) {
+        throw new UnsupportedOperationException("This vault cannot be re-keyed");
+    }
+
+    /**
+     * The forget step after a re-key (concept 9.3), once every writable entry is checked off: removes the previous
+     * passwords of every entry from before the re-key (their secret records deleted, the keys of their tokens
+     * dropped from the keyring with the last token that needs them) and closes the rotation list.
+     *
+     * @throws app.hatchlock.message.RefusedException {@code ROTATION_OPEN} while entries are open, {@code NO_ROTATION}
+     *                                                without a re-key
+     */
+    default ForgetOutcome forgetBeforeRekey() {
+        throw new UnsupportedOperationException("This vault cannot be re-keyed");
+    }
+
+    /**
      * Checks a re-entry for a sensitive operation (an export): the vault re-derives the slot key,
      * opens the slot and compares its data key with the one held, in constant time. Changes
      * nothing in the file; nothing derived from it is kept. A successful re-entry opens the entries
