@@ -8,7 +8,7 @@ export const io: Translation<typeof source> = {
   // menu names of other apps stay as in their English UI
   "io.import.how.hatchlock": "Import / Export → Export… → Vollständig (JSON)",
   "io.import.how.bitwarden": "Tools → Export vault → .json, oder .json (Encrypted) mit «Password protected»; .csv geht auch",
-  "io.import.how.onePassword": "File → Export → CSV",
+  "io.import.how.onePassword": "File → Export → das Konto → «1PUX» (.1pux, mit Anhängen); CSV geht auch",
   "io.import.how.apple": "App «Passwörter»: File → Export All Passwords to File; Safari: File → Export → Passwords",
   "io.import.how.proton": "Einstellungen → Exportieren → „PGP-verschlüsselt“ oder „ZIP“, ohne Dateianhänge (.zip); CSV geht auch",
   "io.import.how.chromium": "Settings → Passwords → Export passwords",
@@ -22,7 +22,9 @@ export const io: Translation<typeof source> = {
   "io.import.fileEmpty": "Die Datei ist leer.",
   "io.import.fileTooLarge": "Die Datei ist grösser als 5 MiB.",
   "io.import.fileTooLargeProton": "Die Datei ist grösser als 16 MiB. Exportieren Sie erneut aus Proton Pass, ohne Dateianhänge.",
-  "io.import.fileType": "Wählen Sie eine .json-, .csv- oder .zip-Datei (oder einen verschlüsselten Export, .age oder .pgp).",
+  "io.import.fileTooLargeOnePassword":
+    "Die Datei ist grösser als 16 MiB, mehr als Hatchlock auf einmal importiert. Entfernen Sie grosse Anhänge aus 1Password, oder exportieren Sie einen Tresor nach dem anderen.",
+  "io.import.fileType": "Wählen Sie eine .json-, .csv-, .zip- oder .1pux-Datei (oder einen verschlüsselten Export, .age oder .pgp).",
   "io.import.summary.found": { one: "{count} Eintrag gefunden", other: "{count} Einträge gefunden" },
   "io.import.summary.duplicates": "{count} bereits im Tresor",
   "io.import.summary.skipped": { one: "{count} Zeile übersprungen", other: "{count} Zeilen übersprungen" },
@@ -57,11 +59,11 @@ export const io: Translation<typeof source> = {
   "io.import.decrypting": "Wird entschlüsselt…",
   "io.import.decryptAndPreview": "Entschlüsseln und Vorschau zeigen",
   "io.import.lead":
-    "Wählen Sie einen Export von Hatchlock oder Bitwarden ({json}, auch passwortgeschützt), von Proton Pass ({zip}, auch PGP-verschlüsselt), einen verschlüsselten Export von Hatchlock ({age}) oder einen CSV-Export eines anderen Passwort-Managers oder Browsers.",
+    "Wählen Sie einen Export von Hatchlock oder Bitwarden ({json}, auch passwortgeschützt), von Proton Pass ({zip}, auch PGP-verschlüsselt), von 1Password ({pux}, mit Anhängen), einen verschlüsselten Export von Hatchlock ({age}) oder einen CSV-Export eines anderen Passwort-Managers oder Browsers.",
   "io.import.plainWarning":
     "Ein unverschlüsselter Export enthält Ihre Passwörter im Klartext. Löschen Sie ihn nach dem Import (und leeren Sie den Papierkorb).",
   "io.import.fileLabel": "Zu importierende Datei",
-  "io.import.fileHint": "Höchstens 5 MiB (ein Export von Proton Pass 16 MiB). Gespeichert wird erst, wenn Sie die Vorschau bestätigen.",
+  "io.import.fileHint": "Höchstens 5 MiB (ein Export von Proton Pass oder 1Password 16 MiB). Gespeichert wird erst, wenn Sie die Vorschau bestätigen.",
   "io.import.reading": "{fileName} wird gelesen…",
   "io.import.notTakenOver": "Nicht übernommen",
   "io.import.itemsLabel": "Einträge in der Datei",
@@ -73,7 +75,7 @@ export const io: Translation<typeof source> = {
   "io.import.skipDuplicates": "Duplikate überspringen",
   "io.import.importDuplicates": "Duplikate auch importieren",
   "io.import.savedNote":
-    "Importierte Passwörter werden verschlüsselt im Tresor gespeichert und als «gespeichert» markiert. Einträge, die aus diesem Tresor mit einem generierten Passwort exportiert wurden, kommen als generierte Einträge zurück. Anhänge sind nie Teil einer Exportdatei.",
+    "Importierte Passwörter werden verschlüsselt im Tresor gespeichert und als «gespeichert» markiert. Einträge, die aus diesem Tresor mit einem generierten Passwort exportiert wurden, kommen als generierte Einträge zurück. Nur ein Export von 1Password (.1pux) bringt Anhänge mit; andere Exportdateien enthalten keine.",
   "io.import.importing": "Wird importiert…",
   "io.import.deleteReminder": "Löschen Sie jetzt die exportierte Datei – sie enthält Ihre Passwörter im Klartext.",
 

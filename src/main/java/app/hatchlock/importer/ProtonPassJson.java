@@ -185,7 +185,7 @@ public final class ProtonPassJson {
         }
 
         private void vault(Obj vault) {
-            String vaultName = stripped(BitwardenJson.text(vault.get("name")));
+            String vaultName = ItemBuilder.stripped(BitwardenJson.text(vault.get("name")));
             Map<String, String> folders = new HashMap<>();
             if (vault.get("folders") instanceof Arr(List<Node> list)) {
                 for (Node node : list) {
@@ -226,7 +226,7 @@ public final class ProtonPassJson {
                     Map<String, Object> data = new LinkedHashMap<>(BitwardenJson.whereData(index, imported.draft().site()));
                     Coded.of(e).ifPresent(coded -> data.put("cause", Coded.nested(coded)));
                     warnings.add(Notice.of(Code.ITEM_BREAKS_RULE, BitwardenJson.where(index, imported.draft().site())
-                            + ": not imported, " + lower(BitwardenJson.shown(e.getMessage(), 200)), data));
+                            + ": not imported, " + ItemBuilder.lower(BitwardenJson.shown(e.getMessage(), 200)), data));
                     skippedItems.add(BREAKS_RULE);
                     skipped++;
                 }
@@ -237,36 +237,17 @@ public final class ProtonPassJson {
     // ------------------------------------------------------------------ one item
 
     /** One item: builds its full import item, or returns null (and a warning) if it is skipped. */
-    private static final class ItemReader {
+    private static final class ItemReader extends ItemBuilder {
         private final Obj item;
-        private final int index;
         private final String vaultName;
         private final Map<String, String> folders;
-        private final List<Notice> warnings;
-        private String title = "";
-        /** owned secret arrays of the item in progress; wiped unless the item takes them */
-        private final List<char[]> owned = new ArrayList<>();
-        private final List<FieldDraft> fields = new ArrayList<>();
         private What skippedAs;
-        private final Set<What> lost = new LinkedHashSet<>();
 
         ItemReader(Reader file, Obj item, int index, String vaultName, Map<String, String> folders) {
+            super(file.warnings, index);
             this.item = item;
-            this.index = index;
             this.vaultName = vaultName;
             this.folders = folders;
-            this.warnings = file.warnings;
-        }
-
-        private void warn(Code code, String what) {
-            warn(code, what, Map.of());
-        }
-
-        /** A warning about this item: {@code item} and {@code title} and {@code data}. */
-        private void warn(Code code, String what, Map<String, Object> data) {
-            Map<String, Object> all = new LinkedHashMap<>(BitwardenJson.whereData(index, title));
-            all.putAll(data);
-            warnings.add(Notice.of(code, BitwardenJson.where(index, title) + ": " + what, all));
         }
 
         ImportItem read() {
@@ -275,11 +256,7 @@ public final class ProtonPassJson {
                 result = build();
                 return result;
             } finally {
-                for (char[] chars : owned) {
-                    if (!takenBy(result, chars)) {
-                        Arrays.fill(chars, '\0');
-                    }
-                }
+                wipeUnless(result);
             }
         }
 
@@ -404,15 +381,9 @@ public final class ProtonPassJson {
                 }
             }
 
-            if (fields.size() > BitwardenJson.MAX_FIELDS) {
-                warn(Code.ITEM_FIELDS_BEYOND, (fields.size() - BitwardenJson.MAX_FIELDS) + " field(s) beyond the "
-                        + BitwardenJson.MAX_FIELDS + " an entry may have not imported",
-                        Map.of("count", fields.size() - BitwardenJson.MAX_FIELDS, "max", BitwardenJson.MAX_FIELDS));
-                lost.add(MANY_FIELDS);
-                fields.subList(BitwardenJson.MAX_FIELDS, fields.size()).clear(); // their secrets are wiped with owned
-            }
+            limitFields();
             boolean favorite = item.get("pinned") instanceof Bool(boolean value) && value;
-            EntryContent entry = new EntryContent(kind, title, username, urls, notes, tags(), favorite, null, false);
+            EntryContent entry = new EntryContent(kind, title, username, urls, notes, itemTags(), favorite, null, false);
             return ImportItem.entry(entry, kind.equals(EntryContent.LOGIN) ? password : null, null, List.of(), fields,
                     index);
         }
@@ -552,252 +523,22 @@ public final class ProtonPassJson {
                     candidates.add(stripped(BitwardenJson.text(node)));
                 }
             }
-            List<String> urls = new ArrayList<>();
-            for (String url : new LinkedHashSet<>(candidates)) {
-                if (url.isEmpty()) {
-                    continue;
-                }
-                if (url.length() > BitwardenJson.MAX_URL) {
-                    warn(Code.ITEM_URL_TOO_LONG, "a website longer than " + BitwardenJson.MAX_URL
-                            + " characters not imported", Map.of("max", BitwardenJson.MAX_URL));
-                    lost.add(LONG_URL);
-                } else if (urls.size() == BitwardenJson.MAX_URLS) {
-                    warn(Code.ITEM_URLS_BEYOND, "websites beyond " + BitwardenJson.MAX_URLS + " not imported",
-                            Map.of("max", BitwardenJson.MAX_URLS));
-                    lost.add(MANY_URLS);
-                    break;
-                } else {
-                    urls.add(url);
-                }
-            }
-            return urls;
+            return urls(candidates);
         }
 
         /** The vault and the folder as tags. */
-        private List<String> tags() {
+        private List<String> itemTags() {
             List<String> names = new ArrayList<>();
             names.add(vaultName);
             String folder = folders.get(BitwardenJson.text(item.get("folderId")));
             if (folder != null) {
                 names.add(folder);
             }
-            Set<String> seen = new HashSet<>();
-            List<String> tags = new ArrayList<>();
-            for (String name : names) {
-                String tag = BitwardenJson.tagText(name);
-                if (tag.length() > BitwardenJson.MAX_TAG) {
-                    warn(Code.ITEM_TAG_SHORTENED, "a tag shortened to " + BitwardenJson.MAX_TAG + " characters",
-                            Map.of("max", BitwardenJson.MAX_TAG));
-                    lost.add(SHORTENED);
-                    tag = BitwardenJson.truncate(tag, BitwardenJson.MAX_TAG).strip();
-                }
-                if (tag.isEmpty() || !seen.add(Normalizer.normalize(tag, Normalizer.Form.NFC).toLowerCase(Locale.ROOT))) {
-                    continue;
-                }
-                if (tags.size() == BitwardenJson.MAX_TAGS) {
-                    lost.add(MANY_TAGS);
-                    break;
-                }
-                tags.add(tag);
-            }
-            return tags;
-        }
-
-        private void text(String label, String role, String value) {
-            if (value != null && !value.isBlank()) {
-                addText(label, role, value.strip(), FieldDraft.TEXT);
-            }
-        }
-
-        private void hidden(String label, String role, Node value) {
-            char[] secret = secret(value);
-            if (secret != null && secret.length > 0) {
-                addHidden(label, role, secret);
-            }
-        }
-
-        /** A date ({@code YYYY-MM-DD} or {@code YYYY-MM}, also with a time: the day is taken), as text if it is none. */
-        private void date(String label, String role, String value) {
-            if (value != null && !value.isBlank()) {
-                addText(label, role, value.strip(), FieldDraft.DATE);
-            }
-        }
-
-        /** Whether a one-time code was added; an invalid one is left out with a warning. */
-        private boolean totp(String label, Node value) {
-            char[] secret = secret(value);
-            if (secret == null || secret.length == 0) {
-                return false;
-            }
-            String name = label(label);
-            byte[] utf8 = app.hatchlock.crypto.Secret.encodeUtf8(secret);
-            byte[] uri = null;
-            try {
-                uri = OtpUri.normalise(utf8);
-                char[] chars = Utf8.decode(uri);
-                owned.add(chars);
-                fields.add(FieldDraft.totp(name, "", chars));
-                return true;
-            } catch (InvalidOtpException e) {
-                warn(Code.ITEM_OTP_INVALID, "the one-time code \"" + BitwardenJson.shown(name, 40)
-                        + "\" not imported: " + lower(e.getMessage()),
-                        Map.of("label", BitwardenJson.shown(name, 40), "cause", Coded.nested(e)));
-                lost.add(INVALID_TOTP);
-                return true; // reported: no empty field in its place
-            } catch (Utf8.InvalidUtf8Exception e) {
-                warn(Code.ITEM_OTP_INVALID, "the one-time code \"" + BitwardenJson.shown(name, 40) + "\" not imported",
-                        Map.of("label", BitwardenJson.shown(name, 40)));
-                lost.add(INVALID_TOTP);
-                return true;
-            } finally {
-                Arrays.fill(utf8, (byte) 0);
-                if (uri != null) {
-                    Arrays.fill(uri, (byte) 0);
-                }
-            }
-        }
-
-        private String label(String label) {
-            String stripped = label == null ? "" : label.strip();
-            if (stripped.length() > BitwardenJson.MAX_LABEL) {
-                warn(Code.ITEM_LABEL_SHORTENED, "a field label shortened to " + BitwardenJson.MAX_LABEL + " characters",
-                        Map.of("max", BitwardenJson.MAX_LABEL));
-                lost.add(SHORTENED);
-                return BitwardenJson.truncate(stripped, BitwardenJson.MAX_LABEL).strip();
-            }
-            return stripped;
-        }
-
-        private void addText(String label, String role, String value, String kind) {
-            String name = label(label);
-            if (kind.equals(FieldDraft.DATE)) {
-                String day = value.length() > 10 && BitwardenJson.validDate(value.substring(0, 10))
-                        ? value.substring(0, 10) : value;
-                if (BitwardenJson.validDate(day)) {
-                    fields.add(FieldDraft.date(name, role, day));
-                    return;
-                }
-                role = ""; // a value that is no date keeps no date role
-            }
-            if (value.length() <= BitwardenJson.MAX_TEXT) {
-                fields.add(FieldDraft.text(name, role, value));
-                return;
-            }
-            warn(Code.ITEM_TEXT_AS_HIDDEN, "the value of the field \"" + BitwardenJson.shown(name, 40)
-                    + "\" is longer than " + BitwardenJson.MAX_TEXT + " characters, imported as hidden",
-                    Map.of("label", BitwardenJson.shown(name, 40), "max", BitwardenJson.MAX_TEXT));
-            char[] chars = value.toCharArray();
-            owned.add(chars);
-            addHidden(name, "", chars);
-        }
-
-        /** A hidden value; one longer than a hidden value may be is split into several fields, nothing lost. */
-        private void addHidden(String label, String role, char[] value) {
-            String name = label(label);
-            if (role.equals("note.body") ? BitwardenJson.utf8Length(value) <= BitwardenJson.MAX_NOTE_BODY_BYTES
-                    : value.length <= BitwardenJson.MAX_HIDDEN) {
-                fields.add(FieldDraft.hidden(name, role, value));
-                return;
-            }
-            warn(Code.ITEM_HIDDEN_SPLIT, "the value of the field \"" + BitwardenJson.shown(name, 40)
-                    + "\" is longer than " + BitwardenJson.MAX_HIDDEN + " characters, split into several hidden fields",
-                    Map.of("label", BitwardenJson.shown(name, 40), "max", BitwardenJson.MAX_HIDDEN));
-            split(name, value);
-        }
-
-        private void split(String name, char[] value) {
-            int part = 1;
-            for (int from = 0; from < value.length; part++) {
-                int to = Math.min(value.length, from + BitwardenJson.MAX_HIDDEN);
-                if (to < value.length && Character.isHighSurrogate(value[to - 1])) {
-                    to--;
-                }
-                char[] piece = Arrays.copyOfRange(value, from, to);
-                owned.add(piece);
-                String partLabel = part == 1 ? name
-                        : BitwardenJson.truncate(name, BitwardenJson.MAX_LABEL - 6).strip() + " (" + part + ")";
-                fields.add(FieldDraft.hidden(partLabel, "", piece));
-                from = to;
-            }
-        }
-
-        /**
-         * The text of a Proton Pass note as the secret body of the note (a hidden field with role {@code note.body}),
-         * first among the fields; longer than a body may be, hidden fields "Notes".
-         */
-        private void secretNote(char[] chars) {
-            if (BitwardenJson.utf8Length(chars) <= BitwardenJson.MAX_NOTE_BODY_BYTES) {
-                fields.addFirst(FieldDraft.hidden("Note", "note.body", chars));
-                return;
-            }
-            warn(Code.ITEM_NOTES_AS_FIELDS, "the notes are longer than " + BitwardenJson.MAX_NOTE_BODY_BYTES
-                    + " characters, imported as hidden fields \"Notes\"", Map.of("max", BitwardenJson.MAX_NOTE_BODY_BYTES));
-            int before = fields.size();
-            split("Notes", chars);
-            List<FieldDraft> parts = new ArrayList<>(fields.subList(before, fields.size()));
-            fields.subList(before, fields.size()).clear();
-            fields.addAll(0, parts);
-        }
-
-        /** Notes longer than the notes of an entry may be: the secret body of a note, or hidden fields. */
-        private void longNotes(char[] chars, String kind) {
-            if (kind.equals(EntryContent.NOTE) && BitwardenJson.utf8Length(chars) <= BitwardenJson.MAX_NOTE_BODY_BYTES) {
-                warn(Code.ITEM_NOTES_AS_BODY, "the notes are longer than " + BitwardenJson.MAX_NOTES
-                        + " characters, imported as the secret body of the note", Map.of("max", BitwardenJson.MAX_NOTES));
-                fields.addFirst(FieldDraft.hidden("Note", "note.body", chars));
-                return;
-            }
-            warn(Code.ITEM_NOTES_AS_FIELDS, "the notes are longer than " + BitwardenJson.MAX_NOTES
-                    + " characters, imported as hidden fields \"Notes\"", Map.of("max", BitwardenJson.MAX_NOTES));
-            split("Notes", chars);
-        }
-
-        private String clip(String value, int max, String what) {
-            if (value.length() <= max) {
-                return value;
-            }
-            warn(Code.ITEM_SHORTENED, what + " shortened to " + max + " characters",
-                    Map.of("what", what.equals("the title") ? "title" : "username", "max", max));
-            lost.add(SHORTENED);
-            return BitwardenJson.truncate(value, max).strip();
-        }
-
-        /** An owned copy of a string value, wiped with the item unless the item takes it; null if absent. */
-        private char[] secret(Node node) {
-            if (node instanceof Str(char[] chars)) {
-                char[] copy = chars.clone();
-                owned.add(copy);
-                return copy;
-            }
-            return null;
-        }
-
-        /** Whether {@code item} owns {@code chars} (the same array); false if there is no item. */
-        private static boolean takenBy(ImportItem item, char[] chars) {
-            if (item == null) {
-                return false;
-            }
-            if (item.password() == chars) {
-                return true;
-            }
-            for (FieldDraft field : item.fields()) {
-                if (field.secret() == chars) {
-                    return true;
-                }
-            }
-            return false;
+            return tags(names);
         }
     }
 
     // ------------------------------------------------------------------ helpers
-
-    private static String lower(String message) {
-        return message.isEmpty() ? message : Character.toLowerCase(message.charAt(0)) + message.substring(1);
-    }
-
-    private static String stripped(String text) {
-        return text == null ? "" : text.strip();
-    }
 
     private static Obj object(Node node) {
         return node instanceof Obj object ? object : null;

@@ -143,7 +143,8 @@ final class FormatDetector {
     }
 
     /**
-     * 1Password: the current export is {@code Title,Url,Username,Password,OTPAuth,Favorite,
+     * 1Password (CSV; its complete export, the 1PUX file, is a ZIP archive that {@link ImportFile} recognises by
+     * its content and {@link OnePasswordExport} reads): the current CSV export is {@code Title,Url,Username,Password,OTPAuth,Favorite,
      * Archived,Tags,Notes}; older versions write {@code Title,Website,Username,Password,Notes}.
      * The site is the title. Items with {@code Archived = true} are skipped with a warning (they
      * are hidden in 1Password as well). The one-time code becomes a TOTP field, the tags (separated by

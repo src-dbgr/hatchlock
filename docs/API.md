@@ -29,7 +29,7 @@ frontend (static files) and this JSON API under `/api`.
 - **No CORS.** The server never sends CORS headers. `OPTIONS` returns `403`.
 - **Body limit.** Request bodies are limited to 64 KiB; larger bodies get
   `413`. Only the import of a file accepts up to 16 MiB (`POST /api/import/csv`: 5 MiB of CSV or JSON,
-  16 MiB for Hatchlock's own complete export), and the import of an
+  16 MiB for Hatchlock's own complete export, a Proton Pass ZIP archive or a 1PUX file), and the import of an
   encrypted file (`POST /api/import/encrypted`, alias `/api/import/age`) the larger of 5 MiB + 128 KiB
   (an age file) and 5 MiB in base64 plus 64 KiB (a password-protected Bitwarden export), plus 4 KiB for
   the frame; an age file within that limit whose content is larger than 5 MiB gets `400 AGE_TOO_LARGE`. The upload of an attachment
@@ -206,7 +206,7 @@ below are all the server sends (a test checks this list against the server and t
 | `AGE_TOO_LARGE` | 400 |  | more than 5 MiB of content |
 | `AGE_UNSUPPORTED` | 400 |  | an age file this app does not open (see "encrypted export") |
 | `AGE_WORK_FACTOR_TOO_HIGH` | 400 |  | scrypt work factor above 2^20 |
-| `ATTACHMENTS_FULL` | 400 | `left` (bytes) | the attachments of the vault would pass their limit |
+| `ATTACHMENTS_FULL` | 400 | `left` (bytes) | the attachments of the vault would pass their limit (also an import whose preview was made before the vault filled up: nothing is imported) |
 | `ATTACHMENT_DAMAGED` | 422 | `name` | an attachment failed its checks; nothing of it was sent; the rest of the vault is usable |
 | `ATTACHMENT_EXISTS` | 400 | `name` | the entry has an attachment of that name |
 | `ATTACHMENT_NAME_INVALID` | 400 | `problem`: `dots` · `character` · `control` · `reserved` | a name that is not allowed |
@@ -269,6 +269,7 @@ below are all the server sends (a test checks this list against the server and t
 | `NOT_A_BITWARDEN_EXPORT` | 400 |  | a JSON file without `items` |
 | `NOT_A_COPY` | 400 | `file` | `POST /api/vault/backups/trash` with a file that is not a copy of this vault |
 | `NOT_A_LOGIN` | 409 | `title`, `kind` | a login endpoint on an entry of another kind |
+| `NOT_A_ONE_PASSWORD_EXPORT` | 400 |  | a ZIP archive with `export.data` that is no 1PUX export (not JSON, or no `accounts`) |
 | `NOT_A_PROTON_PASS_EXPORT` | 400 |  | a ZIP archive without `Proton Pass/data.json` (or `data.pgp`), or an encrypted file that holds no Proton Pass export |
 | `NOT_FOUND` | 404 |  | unknown path, or an endpoint this server does not offer |
 | `NOT_RECOVERING` | 409 |  | `POST /api/recover/finish` without a recover flow |
@@ -358,7 +359,7 @@ below are all the server sends (a test checks this list against the server and t
 | `WRONG_KEY_FILE` | 401 |  | wrong key file |
 | `WRONG_MASTER` | 401 |  | wrong master passphrase |
 | `WRONG_RECOVERY_CODE` | 401 |  | the code does not open the vault |
-| `ZIP_INVALID` | 400 | `problem`: `damaged` · `zip64` · `split` · `encrypted` · `method` · `tooManyFiles` (`max`) · `twice` | a ZIP archive this app cannot read |
+| `ZIP_INVALID` | 400 | `problem`: `damaged` · `zip64` · `split` · `encrypted` · `method` · `tooManyFiles` (`max`) · `twice` · `path` (a name that is absolute or has a `..` part) | a ZIP archive this app cannot read |
 
 ### Warnings of an import or export
 
@@ -367,7 +368,9 @@ below are all the server sends (a test checks this list against the server and t
 | `EXPORT_TITLE_TOO_LONG` | `title` | a title longer than Bitwarden imports |
 | `EXPORT_TOO_LARGE_TO_IMPORT` | `size`, `max` (MiB) | the export is larger than this app imports |
 | `EXPORT_VALUE_TOO_LONG` | `title`, `what`: `password` · `previousPassword`, `max` (bytes) | a value longer than Bitwarden imports |
+| `ITEM_ARCHIVED` | `item`, `title` | an archived 1Password item, imported with the tag `archived` |
 | `ITEM_ATTACHMENTS` | `item`, `title`, `count`; `app`: `protonPass` | attachments left out |
+| `ITEM_ATTACHMENT_LEFT_OUT` | `item`, `title`, `problem`: `missing` · `tooLarge` · `beyond` · `vaultFull` | an attachment of a 1PUX file left out: not in the archive, larger than 1 MiB, beyond 10 per entry, beyond the room of the vault |
 | `ITEM_BREAKS_RULE` | `item`, `title`; `cause` (the code of the rule) if known | item skipped: it breaks a rule of the vault |
 | `ITEM_EXPIRY_INVALID` | `item`, `title`, `field` | an expiry that is not a date |
 | `ITEM_FIELDS_BEYOND` | `item`, `title`, `count`, `max` | fields beyond the limit left out |
@@ -375,7 +378,7 @@ below are all the server sends (a test checks this list against the server and t
 | `ITEM_HIDDEN_SPLIT` | `item`, `title`, `label`, `max` | a long hidden value split into several fields |
 | `ITEM_HISTORY_BEYOND` | `item`, `title`, `max` | older previous passwords left out |
 | `ITEM_HISTORY_NOT_LOGIN` | `item`, `title`, `count` | previous passwords of a non-login left out |
-| `ITEM_IN_TRASH` | `item`, `title`; `app`: `protonPass` (the Proton Pass trash) | item in the Bitwarden trash skipped |
+| `ITEM_IN_TRASH` | `item`, `title`; `app`: `protonPass` (the Proton Pass trash) · `onePassword` (the 1Password trash) | item in the Bitwarden trash skipped |
 | `ITEM_KIND_MISMATCH` | `item`, `title`, `field`, `kind` | the kind of `hatchlock-kind` does not fit |
 | `ITEM_LABEL_SHORTENED` | `item`, `title`, `max` | a field label shortened |
 | `ITEM_LAYOUT_MISMATCH` | `item`, `title`, `field` | the field layout does not fit |
@@ -392,6 +395,7 @@ below are all the server sends (a test checks this list against the server and t
 | `ITEM_TEXT_AS_HIDDEN` | `item`, `title`, `label`, `max` | a long text value imported as hidden |
 | `ITEM_TOKEN_IGNORED` | `item`, `title`, `field` | a token on an entry without password |
 | `ITEM_TOKEN_INVALID` | `item`, `title`, `field` | a token that is not valid |
+| `ITEM_UNKNOWN_CATEGORY` | `item`, `title`, `type` | a 1Password category this version does not know, imported as `other` |
 | `ITEM_UNKNOWN_FIELD_TYPE` | `item`, `title` | a custom field of an unknown type left out |
 | `ITEM_UNKNOWN_TYPE` | `item`, `title`, `type` | item of an unknown type skipped |
 | `ITEM_URLS_BEYOND` | `item`, `title`, `max` | websites beyond the limit left out |
@@ -421,6 +425,7 @@ A warning of a JSON import names the item by its number (`item`, from 1) and its
 | `LOST_ANDROID_APPS` |  | Android apps linked to a Proton Pass login |
 | `LOST_ARCHIVED` |  | archived items |
 | `LOST_ATTACHMENTS` | `app`: `protonPass` | attachments |
+| `LOST_ATTACHMENT_FILES` | `problem`: `missing` · `tooLarge` · `beyond` · `vaultFull` | attachments of a 1PUX file left out, by reason |
 | `LOST_BAD_EXPIRY` | `field` | expiry dates that are not dates |
 | `LOST_BAD_TOKEN` |  | tokens that are not readable |
 | `LOST_BREAKS_RULE` |  | items that break a rule of the vault |
@@ -431,7 +436,7 @@ A warning of a JSON import names the item by its number (`item`, from 1) and its
 | `LOST_EXTRA_FIELDS` |  | rows with more fields than the header |
 | `LOST_HISTORY_NOT_LOGIN` |  | previous passwords of non-logins |
 | `LOST_INVALID_OTP` |  | one-time codes that are not valid |
-| `LOST_IN_TRASH` | `app`: `protonPass` (the Proton Pass trash) | items in the Bitwarden trash |
+| `LOST_IN_TRASH` | `app`: `protonPass` (the Proton Pass trash) · `onePassword` (the 1Password trash) | items in the Bitwarden trash |
 | `LOST_ITEM_TYPE` | `type`: `note` · `card` · `identity` · `alias` · `sshKey` · `wifi` · `other` | CSV rows that are not logins, by their type |
 | `LOST_KNOWN_COLUMNS` | `kind`: `autofill` · `times` · `realms` · `formAddresses` · `usageTimes` · `other`; `columns` (their headers) | columns of a known format the import does not read |
 | `LOST_LONG_URL` | `max` | websites too long |
@@ -883,9 +888,10 @@ Only for `STORED` entries. Body: the new password as raw UTF-8 bytes
 
 #### `POST /api/import/csv?mode=preview` and `?mode=import`
 Body: the file as raw bytes (`application/octet-stream`, at most 5 MiB, or 16 MiB for this app's own complete
-export, recognised by its field `hatchlock-kind`): a CSV export, or a JSON export
-(Bitwarden's unencrypted JSON, or this app's complete export, `POST /api/export/json`), recognised by the
-content (a JSON file starts with `{`). JSON: see "JSON import" below; the rest of this section describes
+export, recognised by its field `hatchlock-kind`, and for a ZIP archive): a CSV export, a JSON export
+(Bitwarden's unencrypted JSON, or this app's complete export, `POST /api/export/json`), a Proton Pass ZIP archive
+or a 1Password 1PUX file, recognised by the content (a JSON file starts with `{`, a ZIP archive with `PK`; a 1PUX
+file has `export.data`). JSON: see "JSON import" below; the rest of this section describes
 CSV, and the query, the duplicate rule, the responses and the one transaction are the same for both.
 Optional query `duplicates=skip` (default) or `duplicates=add`. A login is a
 duplicate (`"duplicate": true` in the preview) if the vault already has an
@@ -990,6 +996,47 @@ favourite flag. Skipped or not taken over, and named in `notImported`: items in 
 settings. Limits: the archive at most 16 MiB and 10 000 entries, the JSON at most 16 MiB (its declared size is
 checked before it is inflated, and inflating stops at it), ZIP64, split and encrypted ZIP archives refused,
 nesting at most 14 levels.
+
+#### 1Password export (1PUX)
+A 1Password export in the 1PUX format (`format` `"1Password (1PUX)"`): a ZIP archive with `export.attributes`,
+`export.data` (the JSON: `accounts` → `vaults` → `items`) and the attachments under `files/`, each named by its
+`documentId`, underscores and the file name. 1Password documents the format only in outline; the reader follows its
+support page and the open-source importers of Bitwarden and KeePassXC. Mapping by `categoryUuid`:
+- `001` Login and `005` Password → `login` (the `loginFields` designated username and password, or
+  `details.password`; other form fields as text, hidden for a password field); without a password → `other`.
+- `002` Credit Card → `card` (holder, number, expiry from `monthYear`, CVV, PIN, type as the brand, with roles);
+  `003` Secure Note → `note` (the text as the secret body); `004` Identity → `identity` (first name, initial and
+  last name together as the name, e-mail, default phone, birth date, address, company with roles); `103` Driver
+  License, `106` Passport → `identity` (name, birth date, address, the number hidden with the role
+  `id.document`); `108` Social Security Number → `identity` (name, the number hidden).
+- every other category (`006` Document, `100` Software License, `101` Bank Account, `102` Database, `104`
+  Outdoor License, `105` Membership, `107` Reward Program, `109` Wireless Router, `110` Server, `111` Email
+  Account, `112` API Credential, `113` Medical Record, `114` SSH Key, `115` Crypto Wallet) → `other`; an unknown
+  category → `other` with the warning `ITEM_UNKNOWN_CATEGORY`.
+- section fields by the type of their value: `string`, `url`, `phone`, `menu`, `gender`, `reference`, `email`
+  (the address; a provider as a second field), `address` (one text) → text; `concealed`, `creditCardNumber` →
+  hidden, and also account and routing number, IBAN, licence key, membership number and document and licence
+  numbers, which 1Password keeps as plain text; `totp` → one-time code; `date` (Unix time, the day in UTC) and `monthYear` (`YYYY-MM`) → date;
+  `sshKey` → the private key hidden, public key, fingerprint and key type as text; `file` → an attachment; a
+  string of an unknown type → hidden. A field of a section the user added is labelled "section: field".
+- `passwordHistory` → previous passwords of a login, the newest five by `time`.
+- attachments (`file` fields, and the file of a Document) → attachments of the entry, in the import's one
+  transaction, as far as the limits allow: 1 MiB per file, 10 per entry, and the room left in the vault's 32 MiB
+  (`VaultService.attachmentRoom` at the preview; the files of a duplicate the import skips are not read and use
+  none of it; if the vault has filled up by the import, `400 ATTACHMENTS_FULL` and nothing is imported). Names are made valid for an attachment (reserved characters become
+  `_`) and distinct (`a (2).txt`).
+- the vault name and `overview.tags` → tags, an archived item (`state` `archived`) also the tag `archived`
+  (`ITEM_ARCHIVED`); `favIndex` above 0 → favourite; `overview.url` and `overview.urls` → websites.
+
+Skipped or not taken over, and named in `notImported`: items in the trash (`trashed` true, or `state`
+`trashed` or `deleted`), passkeys, previous passwords beyond five or of an entry that is no login, attachments
+beyond the limits or missing from the archive (`LOST_ATTACHMENT_FILES`), values of an unknown field type that are
+no string, creation and change times. Not kept, as they hold nothing of the user's: the labels of websites,
+1Password's password strength, icons, avatars and Watchtower settings. Limits: the archive at most 16 MiB and
+10 000 entries, `export.data` at most 16 MiB (its declared size checked before it is inflated, inflating stops at
+it), an attachment read only if its declared size is at most 1 MiB; every name in the archive is checked first,
+and a name that is absolute or has a `..` part refuses the archive (`ZIP_INVALID` `path`); attachments are read
+only from `files/` (one level), nothing is written to disk; nesting at most 16 levels.
 
 #### `POST /api/import/encrypted?mode=preview` and `?mode=import` – encrypted export
 (`POST /api/import/age` is the same.) Imports a file written by `POST /api/export/json-age`,

@@ -6,6 +6,8 @@ import app.hatchlock.crypto.Secret;
 import app.hatchlock.vault.DuplicateMode;
 import app.hatchlock.vault.Entry;
 import app.hatchlock.vault.HeapCheck;
+import app.hatchlock.vault.ImportDuplicates;
+import app.hatchlock.vault.ImportItem;
 
 import java.util.Arrays;
 import java.util.List;
@@ -14,8 +16,9 @@ import java.util.List;
  * Recognises a file to import and turns it into a preview, the one entry point of the web API and of
  * {@code hatch import}: a CSV export ({@link CsvImport}), a Bitwarden JSON export or this app's complete
  * export ({@link BitwardenJson}), an age file ({@link AgeFile}, CSV or JSON inside), a password-protected
- * Bitwarden export ({@link BitwardenEncrypted}) or a Proton Pass export, plain or encrypted ({@link ProtonPassExport},
- * a ZIP archive or an OpenPGP message). The type is recognised by the content, never by the name.
+ * Bitwarden export ({@link BitwardenEncrypted}), a Proton Pass export, plain or encrypted ({@link ProtonPassExport},
+ * a ZIP archive or an OpenPGP message) or a 1Password export in the 1PUX format ({@link OnePasswordExport}, a ZIP
+ * archive with {@code export.data}). The type is recognised by the content, never by the name.
  */
 public final class ImportFile {
 
@@ -41,7 +44,9 @@ public final class ImportFile {
         /** a ZIP archive (an unencrypted Proton Pass export) */
         ZIP("Proton Pass export (ZIP)"),
         /** an encrypted Proton Pass export: a ZIP archive with {@code data.pgp}, or an OpenPGP message */
-        PROTON_PASS_ENCRYPTED("encrypted Proton Pass export");
+        PROTON_PASS_ENCRYPTED("encrypted Proton Pass export"),
+        /** a 1Password export in the 1PUX format: a ZIP archive with {@code export.data} */
+        ONE_PASSWORD_1PUX("1Password export (1PUX)");
 
         private final String description;
 
@@ -76,6 +81,9 @@ public final class ImportFile {
             return Type.PROTON_PASS_ENCRYPTED;
         }
         if (ProtonPassExport.isZip(file)) {
+            if (OnePasswordExport.is1pux(ZipArchive.entries(file))) {
+                return Type.ONE_PASSWORD_1PUX;
+            }
             return ProtonPassExport.isEncrypted(file) ? Type.PROTON_PASS_ENCRYPTED : Type.ZIP;
         }
         if (BitwardenJson.looksLikeJson(file)) {
@@ -108,17 +116,39 @@ public final class ImportFile {
     }
 
     /**
-     * Parses an unencrypted file (CSV, JSON or the ZIP archive of a Proton Pass export) and compares it with the
-     * vault's entries.
+     * {@link #plan(byte[], List, DuplicateMode, long)} for a vault with no attachment yet: the attachments of a
+     * 1PUX export are read up to the 32 MiB a vault may hold.
+     */
+    public static ImportPreview plan(byte[] content, List<Entry> existing, DuplicateMode mode) {
+        return plan(content, existing, mode, ImportItem.MAX_VAULT_ATTACHMENT_BYTES);
+    }
+
+    /**
+     * Parses an unencrypted file (CSV, JSON, the ZIP archive of a Proton Pass export or a 1PUX export) and compares
+     * it with the vault's entries.
      *
-     * @param content not modified; the caller wipes it
+     * @param content        not modified; the caller wipes it
+     * @param attachmentRoom bytes of attachments the vault can still take ({@code VaultService.attachmentRoom}):
+     *                       the attachments of a 1PUX export beyond it are left out and named in the preview
      * @return the preview; the caller closes it
      * @throws IllegalArgumentException for a file that cannot be read, or an encrypted one
      * @throws HeapCheck.Refused        if the app has too little memory to read it now
      */
-    public static ImportPreview plan(byte[] content, List<Entry> existing, DuplicateMode mode) {
+    public static ImportPreview plan(byte[] content, List<Entry> existing, DuplicateMode mode, long attachmentRoom) {
         if (AgeFile.looksLikeAge(content) || OpenPgpSymmetric.looksLikePgp(content)) {
             throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.EXPORT_NEEDS_PASSWORD, "This is an encrypted export: give its passphrase");
+        }
+        if (ProtonPassExport.isZip(content) && OnePasswordExport.is1pux(ZipArchive.entries(content))) {
+            // a duplicate the import skips needs no room for its attachments: they are not even read
+            ImportDuplicates skipped = mode == DuplicateMode.SKIP
+                    ? ImportDuplicates.of(existing.stream().map(Entry::draft).toList()) : null;
+            EntryImportResult result = OnePasswordExport.parse(content, attachmentRoom, skipped);
+            try {
+                return EntryImportPlan.of(result, existing, mode);
+            } catch (RuntimeException | Error e) {
+                result.close();
+                throw e;
+            }
         }
         if (ProtonPassExport.isZip(content)) {
             byte[] json = ProtonPassExport.json(content);

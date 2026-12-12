@@ -18,10 +18,11 @@ import java.util.UUID;
  * <p>
  * A <b>full</b> item ({@link #entry}) is an entry of any kind of format 7 with everything an import
  * file can carry: its {@link EntryContent} (kind, title, username, websites, notes, tags, favourite,
- * expiry, re-prompt), its fields, a password for a login and its previous passwords. It never carries
- * {@code ext}, {@code crit} or an id (concept entry-model-2, 8.2): the vault gives new ids. The item
- * owns the password, every previous password and the secret value of every hidden and TOTP field;
- * {@link #close()} wipes them all.
+ * expiry, re-prompt), its fields, a password for a login, its previous passwords and its attachments
+ * (docs/vault-format-7.md, section 14). It never carries {@code ext}, {@code crit} or an id (concept
+ * entry-model-2, 8.2): the vault gives new ids. The item owns the password, every previous password, the
+ * secret value of every hidden and TOTP field and the content of every attachment; {@link #close()} wipes
+ * them all.
  */
 public final class ImportItem implements AutoCloseable {
 
@@ -32,6 +33,7 @@ public final class ImportItem implements AutoCloseable {
     private final EntryContent content;
     private final List<FieldDraft> fields;
     private final List<char[]> history;
+    private final List<Attachment> attachments;
     /** Set once {@link #check()} passed: the item does not change, so the vault need not check it again. */
     private boolean checked;
 
@@ -64,18 +66,19 @@ public final class ImportItem implements AutoCloseable {
         this.content = null;
         this.fields = List.of();
         this.history = List.of();
+        this.attachments = List.of();
     }
 
     private ImportItem(EntryContent content, char[] password, Token token, List<char[]> history,
-                       List<FieldDraft> fields, int line) {
+                       List<FieldDraft> fields, List<Attachment> attachments, int line) {
         this.content = Objects.requireNonNull(content, "content");
         this.password = password;
         this.token = token;
         this.history = List.copyOf(history);
         this.fields = List.copyOf(fields);
+        this.attachments = List.copyOf(attachments);
         this.line = line;
-        this.draft = EntryDraft.stored(titleOf(content), content.urls().isEmpty() ? "" : content.urls().getFirst(),
-                content.username(), "");
+        this.draft = draftOf(content);
     }
 
     /**
@@ -90,11 +93,89 @@ public final class ImportItem implements AutoCloseable {
      */
     public static ImportItem entry(EntryContent content, char[] password, Token token, List<char[]> history,
                                    List<FieldDraft> fields, int line) {
-        return new ImportItem(content, password, token, history, fields, line);
+        return new ImportItem(content, password, token, history, fields, List.of(), line);
+    }
+
+    /**
+     * A full item with attachments: as {@link #entry(EntryContent, char[], Token, List, List, int)}, and it also
+     * takes ownership of the content of every attachment ({@link #close()} wipes it). The vault writes them in the
+     * import's transaction, within the limits of the format (14.1): {@link #check()} checks those of the entry,
+     * {@link VaultService#importAll} the room left in the vault.
+     */
+    public static ImportItem entry(EntryContent content, char[] password, Token token, List<char[]> history,
+                                   List<FieldDraft> fields, List<Attachment> attachments, int line) {
+        return new ImportItem(content, password, token, history, fields, attachments, line);
+    }
+
+    /**
+     * A file to attach to the imported entry. The item owns {@code content}.
+     *
+     * @param name a name that passes the writer rules of 14.2 ({@link #attachmentName} makes one)
+     */
+    public record Attachment(String name, byte[] content) {
+
+        public Attachment {
+            Objects.requireNonNull(name, "name");
+            Objects.requireNonNull(content, "content");
+        }
+
+        /** Never print the content by accident. */
+        @Override
+        public String toString() {
+            return "Attachment[name=" + name + ", " + content.length + " bytes]";
+        }
+    }
+
+    /** Largest attachment (14.1), in bytes. */
+    public static final long MAX_ATTACHMENT_BYTES = AttachmentHeader.MAX_SIZE;
+    /** Most attachments of an entry (14.1). */
+    public static final int MAX_ATTACHMENTS = EntryV2Codec.MAX_ATTACHMENTS;
+    /** Most bytes of the attachments of a vault together, those in the trash included (14.1). */
+    public static final long MAX_VAULT_ATTACHMENT_BYTES = AttachmentHeader.MAX_VAULT_SIZE;
+
+    /**
+     * A file name of another app as a name an attachment may have (14.2): control and format characters, lone
+     * surrogates and {@code / \ : " * ? < > |} become {@code _}, trimmed, at most 255 code units (never cutting a
+     * pair); an empty name or {@code .} or {@code ..} becomes {@code "attachment"}.
+     */
+    public static String attachmentName(String name) {
+        StringBuilder safe = new StringBuilder(name == null ? 0 : name.length());
+        if (name != null) {
+            for (int i = 0; i < name.length(); ) {
+                int c = name.codePointAt(i);
+                int type = Character.getType(c);
+                boolean lone = Character.charCount(c) == 1 && Character.isSurrogate((char) c);
+                if (lone || type == Character.CONTROL || type == Character.FORMAT
+                        || c < 0x80 && "/\\:\"*?<>|".indexOf(c) >= 0) {
+                    safe.append('_');
+                } else {
+                    safe.appendCodePoint(c);
+                }
+                i += Character.charCount(c);
+            }
+        }
+        String trimmed = safe.toString().strip();
+        if (trimmed.length() > AttachmentHeader.MAX_NAME) {
+            int end = AttachmentHeader.MAX_NAME;
+            if (Character.isHighSurrogate(trimmed.charAt(end - 1))) {
+                end--;
+            }
+            trimmed = trimmed.substring(0, end).strip();
+        }
+        return trimmed.isEmpty() || trimmed.equals(".") || trimmed.equals("..") ? "attachment" : trimmed;
     }
 
     /** High bits of the ids {@link #check()} makes up for the entry it checks. */
     private static final long PLACEHOLDER = 0x6861746368636b31L;
+
+    /**
+     * The login view an item with this content has ({@link #draft()}): what the duplicate check compares, known
+     * before the item is made (an importer leaves out the attachments of a duplicate it skips).
+     */
+    public static EntryDraft draftOf(EntryContent content) {
+        return EntryDraft.stored(titleOf(content), content.urls().isEmpty() ? "" : content.urls().getFirst(),
+                content.username(), "");
+    }
 
     static String titleOf(EntryContent content) {
         return content.title().isEmpty() ? LoginView.UNTITLED : content.title();
@@ -133,6 +214,20 @@ public final class ImportItem implements AutoCloseable {
     /** Previous passwords of a full item, newest first, without a copy. */
     public List<char[]> history() {
         return history;
+    }
+
+    /** The attachments of a full item, in their order, without a copy of their content. */
+    public List<Attachment> attachments() {
+        return attachments;
+    }
+
+    /** The bytes of all attachments of the item. */
+    public long attachmentBytes() {
+        long total = 0;
+        for (Attachment attachment : attachments) {
+            total += attachment.content().length;
+        }
+        return total;
     }
 
     /**
@@ -186,6 +281,20 @@ public final class ImportItem implements AutoCloseable {
         for (int i = 0; i < history.size(); i++) {
             refs.add(EntryV2.PasswordRef.secret(new UUID(PLACEHOLDER, ++ids)));
         }
+        if (attachments.size() > EntryV2Codec.MAX_ATTACHMENTS) {
+            throw new IllegalArgumentException("At most " + EntryV2Codec.MAX_ATTACHMENTS + " attachments");
+        }
+        List<UUID> attachmentRefs = new ArrayList<>(attachments.size());
+        java.util.Set<String> names = new java.util.HashSet<>();
+        for (Attachment attachment : attachments) {
+            if (attachment.content().length > AttachmentHeader.MAX_SIZE) {
+                throw new IllegalArgumentException("An attachment may have at most " + AttachmentHeader.MAX_SIZE + " bytes");
+            }
+            if (!names.add(AttachmentHeader.writerName(attachment.name()))) {
+                throw new IllegalArgumentException("Two attachments of the entry have the same name");
+            }
+            attachmentRefs.add(new UUID(PLACEHOLDER, ++ids));
+        }
         List<EntryV2.Url> urls = new ArrayList<>(content.urls().size());
         for (String url : content.urls()) {
             urls.add(new EntryV2.Url(url));
@@ -193,8 +302,8 @@ public final class ImportItem implements AutoCloseable {
         Instant now = Instant.now();
         EntryV2 v2 = new EntryV2(content.kind(), titleOf(content), content.username(), urls,
                 login && token != null ? TokenCodec.encode(token) : null,
-                login && token == null ? new UUID(PLACEHOLDER, ++ids) : null, refs, content.notes(), written, List.of(),
-                content.tags(), content.favorite(), content.expires(), Boolean.TRUE.equals(content.reprompt()), null, 1,
+                login && token == null ? new UUID(PLACEHOLDER, ++ids) : null, refs, content.notes(), written,
+                attachmentRefs, content.tags(), content.favorite(), content.expires(), Boolean.TRUE.equals(content.reprompt()), null, 1,
                 now, now, JsonValue.Obj.EMPTY, List.of());
         EntryV2Codec.checkWrite(null, v2);
         checked = true;
@@ -216,6 +325,7 @@ public final class ImportItem implements AutoCloseable {
                 Arrays.fill(field.secret(), '\0');
             }
         }
+        attachments.forEach(attachment -> Arrays.fill(attachment.content(), (byte) 0));
     }
 
     /** Never print the password by accident. */

@@ -235,6 +235,7 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
             {rich("io.import.lead", {
               json: <span className="mono">.json</span>,
               zip: <span className="mono">.zip</span>,
+              pux: <span className="mono">.1pux</span>,
               age: <span className="mono">.age</span>,
             })}
           </p>
@@ -256,7 +257,7 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
               id={fileId}
               className="input file-input"
               type="file"
-              accept=".json,.csv,.age,.zip,.pgp,application/json,text/csv,application/zip"
+              accept=".json,.csv,.age,.zip,.1pux,.pgp,application/json,text/csv,application/zip"
               disabled={busy}
               aria-describedby={state.step === "choose" && state.error !== null ? `${hintId} ${fileErrorId}` : hintId}
               aria-invalid={(state.step === "choose" && state.error !== null) || undefined}

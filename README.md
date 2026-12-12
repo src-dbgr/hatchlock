@@ -41,7 +41,7 @@ them the vault file is useless.
 
 - **Browser and command line:** the vault in a local browser app, or `hatch` in the terminal.
 - **More than logins:** notes, cards, identities and other entries with their fields, one-time codes (TOTP), small attachments, tags, favourites and expiry dates.
-- **Import** from Bitwarden (JSON, also encrypted), Proton Pass (ZIP, also PGP-encrypted), 1Password, Apple Passwords/Safari, Chrome/Edge/Brave and Firefox.
+- **Import** from Bitwarden (JSON, also encrypted), Proton Pass (ZIP, also PGP-encrypted), 1Password (1PUX, with attachments), Apple Passwords/Safari, Chrome/Edge/Brave and Firefox.
 - **Password health:** weak, shared and year-old passwords, possible duplicate logins, and an offline check against the Pwned Passwords list.
 - **Recovery code** on paper for a forgotten master passphrase, and an optional **key file** as a second factor.
 - **Several vaults**, each with its own master passphrase; backups and encrypted exports.

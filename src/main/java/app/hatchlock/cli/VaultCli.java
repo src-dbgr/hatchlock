@@ -1721,7 +1721,8 @@ public final class VaultCli {
     /**
      * Imports an export: a CSV file of another password manager, a Bitwarden JSON export (also a
      * password-protected one, whose password is asked), a Proton Pass export (ZIP, also encrypted with a
-     * passphrase), this app's complete export, or an age file with either inside - recognised by the content
+     * passphrase), a 1Password export (1PUX, with its attachments), this app's complete export, or an age file
+     * with either inside - recognised by the content
      * ({@link ImportFile}). Shows the detected format, the counts
      * and the warnings first; {@code --dry-run} stops there. The file bytes and every password are wiped.
      */
@@ -1764,7 +1765,7 @@ public final class VaultCli {
                 }
             }
             unlock();
-            try (ImportPreview plan = ImportFile.plan(csv, vault.entries(), mode)) {
+            try (ImportPreview plan = ImportFile.plan(csv, vault.entries(), mode, vault.attachmentRoom())) {
                 Arrays.fill(csv, (byte) 0);
                 terminal.info("Format: " + plan.format());
                 boolean rows = plan instanceof app.hatchlock.importer.ImportPlan; // CSV: logins and rows
@@ -1776,7 +1777,8 @@ public final class VaultCli {
                     plan.notImported().forEach(n -> terminal.info("  " + n));
                 }
                 plan.warnings().forEach(warning -> terminal.warning(warning.message()));
-                if (plan instanceof app.hatchlock.importer.EntryImportPlan) {
+                if (plan instanceof app.hatchlock.importer.EntryImportPlan
+                        && !plan.format().equals(app.hatchlock.importer.OnePasswordJson.FORMAT)) {
                     terminal.note("Attachments are not part of an export file: they come back only from a vault backup.");
                 }
                 int toImport = plan.toImport();
@@ -1811,7 +1813,10 @@ public final class VaultCli {
         }
     }
 
-    /** A CSV, JSON or ZIP file or an encrypted export (age, password-protected Bitwarden, Proton Pass), at most 16 MiB. */
+    /**
+     * A CSV, JSON or ZIP file (Proton Pass, 1PUX) or an encrypted export (age, password-protected Bitwarden, Proton
+     * Pass), at most 16 MiB.
+     */
     private static byte[] readImportFile(Path file) {
         try {
             if (!Files.isRegularFile(file)) {
