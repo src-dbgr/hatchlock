@@ -80,12 +80,36 @@ final class Http {
         if (declared > maxBytes) {
             throw new BodyTooLargeException();
         }
-        // Small start, grown on demand: under the non-collecting Epsilon GC every allocation counts
-        byte[] buffer = new byte[declared >= 0 ? (int) declared + 1 : 1024];
-        int length = 0;
         // Not closed here: after a too large body the rest must stay readable for
         // endRequestBody, and the exchange closes the stream itself.
         InputStream in = exchange.getRequestBody();
+        if (declared > 0) {
+            // a known length: read into an array of exactly that size, no second copy (a KeePass database is 40 MiB)
+            byte[] exact = new byte[(int) declared];
+            boolean done = false;
+            try {
+                int length = 0;
+                while (length < exact.length) {
+                    int read = in.read(exact, length, exact.length - length);
+                    if (read == -1) {
+                        throw new IOException("The request body ended before its declared length");
+                    }
+                    length += read;
+                }
+                if (in.read() != -1) {
+                    throw new BodyTooLargeException();
+                }
+                done = true;
+                return exact;
+            } finally {
+                if (!done) {
+                    Arrays.fill(exact, (byte) 0);
+                }
+            }
+        }
+        // Small start, grown on demand: under the non-collecting Epsilon GC every allocation counts
+        byte[] buffer = new byte[declared >= 0 ? (int) declared + 1 : 1024];
+        int length = 0;
         try {
             int read;
             while ((read = in.read(buffer, length, buffer.length - length)) != -1) {

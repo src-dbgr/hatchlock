@@ -533,6 +533,21 @@ export interface CsvImportResult {
   generated: number;
 }
 
+/** The phase of a KeePass import job: waiting for the one before, reading the header, deriving the key, reading the entries. */
+export type KeePassPhase = "waiting" | "starting" | "key" | "reading";
+
+/** GET /api/import/jobs/{job}: a KeePass preview or import while it runs, or its result once. */
+export type KeePassJobStatus<T> =
+  | { state: "running"; phase: KeePassPhase; elapsedMillis: number; estimateMillis: number }
+  | { state: "done"; result: T };
+
+/** The progress of a KeePass job as the dialog shows it. */
+export interface KeePassProgress {
+  phase: KeePassPhase;
+  elapsedMillis: number;
+  estimateMillis: number;
+}
+
 /** An export as the server sent it: the file bytes (zeroed by the caller after the download) and the entry count. */
 export interface ExportFile {
   bytes: Uint8Array<ArrayBuffer>;

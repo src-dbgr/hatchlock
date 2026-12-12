@@ -106,6 +106,7 @@ final class ApiHandler implements HttpHandler {
             "/api/entries/([0-9a-fA-F-]{36})/fields(?:/([0-9a-fA-F-]{36})(/value|/code)?)?");
     private static final Pattern BROWSER_PATH = Pattern.compile(
             "/api/browsers/(pairings|confirmations)/([0-9a-f]{16}|[0-9a-f]{32})(/allow|/refuse|/reprompt|/remove-pairing|/write)?");
+    private static final Pattern JOB_PATH = Pattern.compile("/api/import/jobs/([0-9a-f]{32})(/cancel)?");
     private static final Pattern ATTACHMENT_PATH = Pattern.compile(
             "/api/entries/([0-9a-fA-F-]{36})/attachments(?:/([0-9a-fA-F-]{36})(/content)?)?");
 
@@ -555,6 +556,8 @@ final class ApiHandler implements HttpHandler {
             sendError(exchange, 400, e.getMessage(), Code.SAME_MASTER);
         } catch (NoKeyFileException e) {
             sendError(exchange, 409, e.getMessage(), Code.NO_KEY_FILE);
+        } catch (app.hatchlock.importer.KdbxImport.WrongKeyException e) {
+            sendCoded(exchange, 401, e.getMessage(), e);
         } catch (app.hatchlock.importer.BitwardenEncrypted.WrongPasswordException e) {
             sendError(exchange, 401, e.getMessage(), Code.WRONG_EXPORT_PASSPHRASE);
         } catch (AgeException e) {
@@ -692,6 +695,7 @@ final class ApiHandler implements HttpHandler {
             case "POST /api/ping" -> Http.sendNoContent(exchange); // activity, see WebServer
             case "POST /api/lock" -> {
                 vault.lockVault();
+                vaultSessionChanged();
                 Http.sendNoContent(exchange);
             }
             case "POST /api/quit" -> {
@@ -758,6 +762,7 @@ final class ApiHandler implements HttpHandler {
             case "POST /api/entries/stored" -> createStoredEntry(exchange);
             case "POST /api/import/csv" -> importCsv(exchange);
             case "POST /api/import/age", "POST /api/import/encrypted" -> importAge(exchange);
+            case "POST /api/import/keepass" -> startKeePassJob(exchange);
             case "POST /api/export/age" -> exportAge(exchange);
             case "POST /api/export/csv" -> exportCsv(exchange);
             case "POST /api/export/json-age" -> exportJsonAge(exchange);
@@ -782,6 +787,11 @@ final class ApiHandler implements HttpHandler {
 
     private void routeEntry(HttpExchange exchange, String method, String path)
             throws IOException, WrongMasterException, WrongKeyFileException {
+        Matcher job = JOB_PATH.matcher(path);
+        if (job.matches()) {
+            routeKeePassJob(exchange, method, job.group(1), job.group(2) != null);
+            return;
+        }
         Matcher browser = BROWSER_PATH.matcher(path);
         if (browser.matches()) {
             routeBrowser(exchange, method, browser.group(1), browser.group(2), browser.group(3));
@@ -1018,6 +1028,7 @@ final class ApiHandler implements HttpHandler {
         try (UnlockRequest request = readUnlockRequest(exchange)) {
             vault.unlockVault(request.master(), request.keyFile());
         }
+        vaultSessionChanged();
         Http.sendNoContent(exchange);
     }
 
@@ -1037,6 +1048,7 @@ final class ApiHandler implements HttpHandler {
         } else {
             vaults.open(request.name());
         }
+        vaultSessionChanged();
         Http.sendNoContent(exchange);
     }
 
@@ -1326,20 +1338,259 @@ final class ApiHandler implements HttpHandler {
      */
     private void previewOrImport(HttpExchange exchange, CsvQuery query, byte[] csv) throws IOException {
         try (ImportPreview plan = ImportFile.plan(csv, vault.entries(), query.duplicates(), vault.attachmentRoom())) {
-            if (query.preview()) {
-                List<CsvItemDto> items = new ArrayList<>(plan.count());
-                for (int i = 0; i < plan.count(); i++) {
-                    ImportPreview.Item item = plan.item(i);
-                    items.add(new CsvItemDto(item.title(), item.username(), item.url(), plan.isDuplicate(i), item.kind()));
+            Http.sendJson(exchange, 200, query.preview() ? previewDto(plan) : importDto(plan));
+        }
+    }
+
+    private static CsvPreviewDto previewDto(ImportPreview plan) {
+        List<CsvItemDto> items = new ArrayList<>(plan.count());
+        for (int i = 0; i < plan.count(); i++) {
+            ImportPreview.Item item = plan.item(i);
+            items.add(new CsvItemDto(item.title(), item.username(), item.url(), plan.isDuplicate(i), item.kind()));
+        }
+        List<NotImportedDto> notImported = plan.notImported().stream().map(NotImportedDto::of).toList();
+        return new CsvPreviewDto(plan.format(), plan.count(), plan.duplicates(), plan.skipped(),
+                messages(plan.warnings()), NoticeDto.of(plan.warnings()), notImported, items);
+    }
+
+    private CsvImportDto importDto(ImportPreview plan) {
+        ImportReport report = plan.importInto(vault); // one transaction
+        return new CsvImportDto(report.imported(), report.duplicatesSkipped(), report.skipped(),
+                messages(report.warnings()), NoticeDto.of(report.warnings()), report.generated());
+    }
+
+    // ---- KeePass import: a job, because its key derivation may take ten seconds or more
+
+    /**
+     * Largest body of {@code POST /api/import/keepass}: the database (40 MiB), a key file (1 MiB), the password and
+     * the frame's lengths.
+     */
+    static final int MAX_KEEPASS_BODY = app.hatchlock.importer.KdbxImport.MAX_FILE_BYTES
+            + app.hatchlock.importer.KdbxImport.MAX_KEY_FILE_BYTES + 64 * 1024;
+
+    /** The KeePass import running, waiting or finished and not fetched yet. */
+    private final java.util.concurrent.atomic.AtomicReference<KeePassJob> keePassJob =
+            new java.util.concurrent.atomic.AtomicReference<>();
+    /**
+     * The one worker of KeePass imports: a job cancelled while it waits is skipped, so cancel and start again never
+     * queue key derivations; at most one runs, holding the KDF memory.
+     */
+    private final java.util.concurrent.ExecutorService keePassWorker = java.util.concurrent.Executors
+            .newSingleThreadExecutor(runnable -> Thread.ofPlatform().daemon().name("keepass-import").unstarted(runnable));
+    /** Changes with every lock, unlock and switch of vault: a job belongs to the session it was started in. */
+    private final java.util.concurrent.atomic.AtomicLong session = new java.util.concurrent.atomic.AtomicLong();
+
+    /**
+     * A preview or import of a KeePass database on the worker. The browser starts it, asks for its progress (the
+     * phase, the time so far and the estimate of the key derivation) and fetches its result once, or cancels it. It
+     * belongs to the vault and unlock session it was started in. The frame's fields are wiped when it ends.
+     */
+    private final class KeePassJob {
+        final String id;
+        final CsvQuery query;
+        final long session;
+        final app.hatchlock.importer.ImportProgress progress = new app.hatchlock.importer.ImportProgress();
+        final java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+        volatile Object result;
+        volatile RuntimeException failure;
+        volatile boolean finished;
+        /** the import's transaction began: it is no longer cancelled */
+        volatile boolean committing;
+
+        KeePassJob(String id, CsvQuery query, long session) {
+            this.id = id;
+            this.query = query;
+            this.session = session;
+            progress.waiting();
+        }
+
+        boolean current() {
+            return session == ApiHandler.this.session.get() && vault.state() == VaultService.State.UNLOCKED;
+        }
+
+        void run(SecretFrame frame) {
+            try (frame) {
+                if (progress.cancelled() || !current()) {
+                    return; // cancelled while it waited: never started
                 }
-                List<NotImportedDto> notImported = plan.notImported().stream().map(NotImportedDto::of).toList();
-                Http.sendJson(exchange, 200, new CsvPreviewDto(plan.format(), plan.count(), plan.duplicates(),
-                        plan.skipped(), messages(plan.warnings()), NoticeDto.of(plan.warnings()), notImported, items));
+                progress.started();
+                try (ImportPreview plan = ImportFile.planKeePass(frame.field(2), frame.field(0), frame.field(1),
+                        vault.entries(), query.duplicates(), vault.attachmentRoom(), progress)) {
+                    frame.close(); // the password, key file and database are no longer needed
+                    if (query.preview()) {
+                        if (!progress.cancelled() && current()) {
+                            result = previewDto(plan);
+                        }
+                        return;
+                    }
+                    synchronized (this) {
+                        if (progress.cancelled() || !current()) {
+                            return;
+                        }
+                        committing = true;
+                    }
+                    result = importDto(plan);
+                }
+            } catch (app.hatchlock.crypto.ForeignKdf.Cancelled e) {
+                // cancelled: nothing kept, nothing imported
+            } catch (RuntimeException e) {
+                failure = e;
+            } catch (Error e) {
+                failure = new IllegalStateException("The import failed", e); // answered as an internal error
+            } finally {
+                finished = true;
+                done.countDown();
+            }
+        }
+
+        /** Cancels it unless its transaction began; then waits for its end (true: it is no longer cancelled). */
+        boolean cancel() {
+            synchronized (this) {
+                if (!committing) {
+                    progress.cancel();
+                    return false;
+                }
+            }
+            try {
+                done.await(60, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return true;
+        }
+    }
+
+    /** The progress of a job: {@code state} {@code running} with its phase and times, or {@code done} and the result. */
+    record KeePassJobDto(String state, String phase, long elapsedMillis, long estimateMillis, Object result) {
+    }
+
+    record KeePassJobStartDto(String job) {
+    }
+
+    /**
+     * Starts a preview or import of a KeePass database. Frame: (1) the password (UTF-8, may be empty), (2) the key
+     * file (may be empty), (3) the database. Answers {@code 202} with the job's id at once, or {@code 409
+     * IMPORT_RUNNING} while another job (another tab) runs and was not cancelled.
+     */
+    private void startKeePassJob(HttpExchange exchange) throws IOException {
+        requireUnlocked();
+        Http.requireContentType(exchange, "application/octet-stream");
+        CsvQuery query = CsvQuery.parse(exchange.getRequestURI().getRawQuery());
+        KeePassJob running = keePassJob.get();
+        if (running != null && !running.finished && !running.progress.cancelled()) {
+            throw new RefusedException(Code.IMPORT_RUNNING, "Another KeePass import is running (in another tab?):"
+                    + " cancel it or wait until it has ended");
+        }
+        // the body, its frame and the reader's copy of the database: the heap check counts 4 times the declared size
+        HeapCheck.require(Math.max(0, Math.min(Http.declaredLength(exchange), MAX_KEEPASS_BODY)));
+        byte[] body = Http.readBody(exchange, MAX_KEEPASS_BODY);
+        SecretFrame frame;
+        try {
+            frame = SecretFrame.parse(body, 3);
+        } finally {
+            Arrays.fill(body, (byte) 0);
+        }
+        try {
+            if (frame.isEmpty(2)) {
+                throw new InvalidInputException(Code.VALUE_REQUIRED, "The KeePass database is required",
+                        Map.of("what", "files"));
+            }
+            if (frame.field(1).length > app.hatchlock.importer.KdbxImport.MAX_KEY_FILE_BYTES) {
+                throw new InvalidInputException(Code.KEY_FILE_INVALID, "A KeePass key file is read up to 1 MiB; this"
+                        + " file is larger. Choose the key file of the database.", Map.of("problem", "tooLarge", "max", 1));
+            }
+            if (!app.hatchlock.importer.KdbxImport.looksLikeKeePass(frame.field(2))) {
+                throw new InvalidInputException(Code.KDBX_INVALID, "This is not a KeePass database",
+                        Map.of("problem", "header"));
+            }
+        } catch (RuntimeException e) {
+            frame.close();
+            throw e;
+        }
+        byte[] random = new byte[16];
+        new SecureRandom().nextBytes(random);
+        KeePassJob job = new KeePassJob(java.util.HexFormat.of().formatHex(random), query, session.get());
+        if (!keePassJob.compareAndSet(running, job)) { // another start won the race
+            frame.close();
+            throw new RefusedException(Code.IMPORT_RUNNING, "Another KeePass import is running (in another tab?):"
+                    + " cancel it or wait until it has ended");
+        }
+        try {
+            keePassWorker.execute(() -> job.run(frame));
+        } catch (java.util.concurrent.RejectedExecutionException e) {
+            frame.close();
+            throw e;
+        }
+        Http.sendJson(exchange, 202, new KeePassJobStartDto(job.id));
+    }
+
+    /**
+     * {@code GET /api/import/jobs/{id}}: its progress, or once it ended its result (fetched once) or the error it
+     * ended with (as the synchronous import would answer it). {@code POST …/cancel}: stops it ({@code 204}); an
+     * import whose transaction began is not stopped: the answer is then its result, as for {@code GET}.
+     */
+    private void routeKeePassJob(HttpExchange exchange, String method, String id, boolean cancel) throws IOException {
+        KeePassJob job = keePassJob.get();
+        if (job == null || !job.id.equals(id)) {
+            throw new NotFoundException();
+        }
+        if (cancel) {
+            if (!method.equals("POST")) {
+                throw new NotFoundException();
+            }
+            if (!job.cancel()) {
+                keePassJob.compareAndSet(job, null);
+                Http.sendNoContent(exchange);
                 return;
             }
-            ImportReport report = plan.importInto(vault); // one transaction
-            Http.sendJson(exchange, 200, new CsvImportDto(report.imported(), report.duplicatesSkipped(), report.skipped(),
-                    messages(report.warnings()), NoticeDto.of(report.warnings()), report.generated()));
+        } else if (!method.equals("GET")) {
+            throw new NotFoundException();
+        }
+        if (!job.finished) {
+            VaultService.State state = vault.state();
+            if (state != VaultService.State.UNLOCKED || job.session != session.get() && !job.committing) {
+                dropKeePassJob();
+                if (state != VaultService.State.UNLOCKED) {
+                    throw new NotUnlockedException(state);
+                }
+                throw new NotFoundException();
+            }
+            app.hatchlock.importer.ImportProgress progress = job.progress;
+            Http.sendJson(exchange, 200, new KeePassJobDto("running",
+                    progress.phase().name().toLowerCase(java.util.Locale.ROOT), progress.elapsedMillis(),
+                    progress.estimateMillis(), null));
+            return;
+        }
+        if (job.committing) {
+            requireUnlocked(); // an import that ran across a lock is reported once the vault is open again
+        }
+        keePassJob.compareAndSet(job, null); // fetched once
+        if (job.failure != null) {
+            throw job.failure;
+        }
+        if (job.result == null) {
+            throw new NotFoundException(); // cancelled, or its session ended
+        }
+        Http.sendJson(exchange, 200, new KeePassJobDto("done", null, 0, 0, job.result));
+    }
+
+    /**
+     * The session of the vault changed (lock, auto-lock, unlock, switch): a KeePass job of the old one is cancelled
+     * and forgotten, and an import of it no longer begins.
+     */
+    void vaultSessionChanged() {
+        session.incrementAndGet();
+        dropKeePassJob();
+    }
+
+    /** Cancels the job, if any, and forgets it and its result. */
+    private void dropKeePassJob() {
+        KeePassJob job = keePassJob.get();
+        if (job == null || job.committing) {
+            return; // an import whose transaction began keeps its outcome, reported after the next unlock
+        }
+        if (keePassJob.compareAndSet(job, null)) {
+            job.progress.cancel();
         }
     }
 

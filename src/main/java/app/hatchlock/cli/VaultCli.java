@@ -1756,6 +1756,18 @@ public final class VaultCli {
             Arrays.fill(csv, (byte) 0);
             throw e;
         }
+        if (type == ImportFile.Type.KEEPASS) {
+            try {
+                importKeePass(args, csv, mode);
+            } finally {
+                Arrays.fill(csv, (byte) 0);
+            }
+            return;
+        }
+        if (args.value("--key-file").isPresent()) {
+            Arrays.fill(csv, (byte) 0);
+            throw new IllegalArgumentException("--key-file is the key file of a KeePass database; this file is none");
+        }
         boolean encrypted = type.encrypted();
         try {
             if (encrypted) {
@@ -1780,49 +1792,142 @@ public final class VaultCli {
             unlock();
             try (ImportPreview plan = ImportFile.plan(csv, vault.entries(), mode, vault.attachmentRoom())) {
                 Arrays.fill(csv, (byte) 0);
-                terminal.info("Format: " + plan.format());
-                boolean rows = plan instanceof app.hatchlock.importer.ImportPlan; // CSV: logins and rows
-                terminal.info(plan.count() + (rows ? " login(s); " : " entr" + (plan.count() == 1 ? "y; " : "ies; "))
-                        + plan.duplicates() + " already in the vault (same account); " + plan.skipped()
-                        + (rows ? " row(s) skipped." : " item(s) skipped."));
-                if (!plan.notImported().isEmpty()) {
-                    terminal.info("Not taken over:");
-                    plan.notImported().forEach(n -> terminal.info("  " + n));
-                }
-                plan.warnings().forEach(warning -> terminal.warning(warning.message()));
-                if (plan instanceof app.hatchlock.importer.EntryImportPlan
-                        && !plan.format().equals(app.hatchlock.importer.OnePasswordJson.FORMAT)) {
-                    terminal.note("Attachments are not part of an export file: they come back only from a vault backup.");
-                }
-                int toImport = plan.toImport();
-                if (args.flag("--dry-run")) {
-                    for (int i = 0; i < plan.count(); i++) {
-                        ImportPreview.Item item = plan.item(i);
-                        terminal.info("  " + siteAndUser(item.title(), item.username())
-                                + (item.kind().equals("login") ? "" : "  [" + item.kind() + "]")
-                                + (plan.isDuplicate(i) ? "  (duplicate" + (mode == DuplicateMode.SKIP ? ", skipped)" : ")") : ""));
-                    }
-                    terminal.info("Dry run: " + toImport + " entr" + (toImport == 1 ? "y" : "ies") + " would be imported. Nothing changed.");
-                    return;
-                }
-                if (toImport == 0) {
-                    terminal.info("Nothing to import.");
-                    return;
-                }
-                if (!confirmed(args, "Import " + toImport + " entr" + (toImport == 1 ? "y" : "ies") + "? [y/N]:")) {
-                    terminal.info("Nothing changed.");
-                    return;
-                }
-                ImportReport report = plan.importInto(vault); // one transaction: all or nothing
-                terminal.info("Imported " + report.imported() + " entr" + (report.imported() == 1 ? "y" : "ies")
-                        + (report.generated() > 0 ? " (" + report.generated() + " restored as generated)" : "")
-                        + (report.duplicatesSkipped() > 0 ? ", skipped " + report.duplicatesSkipped() + " duplicate(s)" : "") + ".");
-                if (!encrypted) {
-                    terminal.warning("The file contains your passwords in plain text - delete it now.");
-                }
+                previewAndImport(plan, args, mode, !encrypted);
             }
         } finally {
             Arrays.fill(csv, (byte) 0);
+        }
+    }
+
+    /**
+     * Shows the detected format, the counts and the warnings of a preview; {@code --dry-run} stops there, otherwise
+     * it asks and imports in one transaction.
+     *
+     * @param plainFile whether the file holds the passwords in plain text (a reminder to delete it follows)
+     */
+    private void previewAndImport(ImportPreview plan, Arguments args, DuplicateMode mode, boolean plainFile) {
+        terminal.info("Format: " + plan.format());
+        boolean rows = plan instanceof app.hatchlock.importer.ImportPlan; // CSV: logins and rows
+        terminal.info(plan.count() + (rows ? " login(s); " : " entr" + (plan.count() == 1 ? "y; " : "ies; "))
+                + plan.duplicates() + " already in the vault (same account); " + plan.skipped()
+                + (rows ? " row(s) skipped." : " item(s) skipped."));
+        if (!plan.notImported().isEmpty()) {
+            terminal.info("Not taken over:");
+            plan.notImported().forEach(n -> terminal.info("  " + n));
+        }
+        plan.warnings().forEach(warning -> terminal.warning(warning.message()));
+        if (plan instanceof app.hatchlock.importer.EntryImportPlan
+                && !plan.format().equals(app.hatchlock.importer.OnePasswordJson.FORMAT)
+                && !plan.format().equals(app.hatchlock.importer.KdbxImport.FORMAT)) {
+            terminal.note("Attachments are not part of an export file: they come back only from a vault backup.");
+        }
+        int toImport = plan.toImport();
+        if (args.flag("--dry-run")) {
+            for (int i = 0; i < plan.count(); i++) {
+                ImportPreview.Item item = plan.item(i);
+                terminal.info("  " + siteAndUser(item.title(), item.username())
+                        + (item.kind().equals("login") ? "" : "  [" + item.kind() + "]")
+                        + (plan.isDuplicate(i) ? "  (duplicate" + (mode == DuplicateMode.SKIP ? ", skipped)" : ")") : ""));
+            }
+            terminal.info("Dry run: " + toImport + " entr" + (toImport == 1 ? "y" : "ies") + " would be imported. Nothing changed.");
+            return;
+        }
+        if (toImport == 0) {
+            terminal.info("Nothing to import.");
+            return;
+        }
+        if (!confirmed(args, "Import " + toImport + " entr" + (toImport == 1 ? "y" : "ies") + "? [y/N]:")) {
+            terminal.info("Nothing changed.");
+            return;
+        }
+        ImportReport report = plan.importInto(vault); // one transaction: all or nothing
+        terminal.info("Imported " + report.imported() + " entr" + (report.imported() == 1 ? "y" : "ies")
+                + (report.generated() > 0 ? " (" + report.generated() + " restored as generated)" : "")
+                + (report.duplicatesSkipped() > 0 ? ", skipped " + report.duplicatesSkipped() + " duplicate(s)" : "") + ".");
+        if (plainFile) {
+            terminal.warning("The file contains your passwords in plain text - delete it now.");
+        }
+    }
+
+    /**
+     * Imports a KeePass or KeePassXC database (KDBX 4) with its password, its key file ({@code --key-file}), or both.
+     * The key derivation may take seconds: its estimate and progress go to standard error; Ctrl-C ends it. The file,
+     * the key file and the password are wiped.
+     */
+    private void importKeePass(Arguments args, byte[] file, DuplicateMode mode)
+            throws WrongMasterException, WrongKeyFileException {
+        byte[] keyFile = args.value("--key-file").map(path -> readKeePassKeyFile(Path.of(path))).orElse(null);
+        byte[] password = null;
+        try {
+            terminal.info("This is a KeePass database (KDBX)" + (keyFile == null ? "." : "; its key file is read."));
+            char[] typed = terminal.readSecret(keyFile == null ? "Password of the KeePass database:"
+                    : "Password of the KeePass database (empty if it has none):");
+            try {
+                password = app.hatchlock.crypto.Utf8.encode(typed);
+            } finally {
+                Arrays.fill(typed, '\0');
+            }
+            unlock();
+            app.hatchlock.importer.ImportProgress progress = new app.hatchlock.importer.ImportProgress();
+            Thread ticker = keePassProgress(progress);
+            try (ImportPreview plan = ImportFile.planKeePass(file, password, keyFile, vault.entries(), mode,
+                    vault.attachmentRoom(), progress)) {
+                ticker.interrupt();
+                Arrays.fill(password, (byte) 0);
+                previewAndImport(plan, args, mode, false);
+            } finally {
+                ticker.interrupt();
+            }
+        } finally {
+            if (password != null) {
+                Arrays.fill(password, (byte) 0);
+            }
+            if (keyFile != null) {
+                Arrays.fill(keyFile, (byte) 0);
+            }
+        }
+    }
+
+    /** Prints the phases of a KeePass import and, during the key derivation, its progress every two seconds. */
+    private Thread keePassProgress(app.hatchlock.importer.ImportProgress progress) {
+        progress.onChange(() -> {
+            switch (progress.phase()) {
+                case KEY -> terminal.note("Deriving the key of the KeePass database (about "
+                        + Math.max(1, Math.round(progress.estimateMillis() / 1000.0)) + " s; Ctrl-C stops) ...");
+                case READING -> terminal.note("Reading the entries ...");
+                default -> {
+                }
+            }
+        });
+        Thread ticker = Thread.ofVirtual().unstarted(() -> {
+            try {
+                while (!Thread.currentThread().isInterrupted()) {
+                    Thread.sleep(2000);
+                    if (progress.phase() == app.hatchlock.importer.ImportProgress.Phase.KEY) {
+                        terminal.note("  " + progress.elapsedMillis() / 1000 + " s of about "
+                                + Math.max(1, Math.round(progress.estimateMillis() / 1000.0)) + " s");
+                    }
+                }
+            } catch (InterruptedException e) {
+                // done
+            }
+        });
+        ticker.start();
+        return ticker;
+    }
+
+    /** A key file of a KeePass database: any file, read up to 1 MiB. */
+    private static byte[] readKeePassKeyFile(Path file) {
+        try {
+            if (!Files.isRegularFile(file)) {
+                throw new IllegalArgumentException("There is no key file " + file);
+            }
+            if (Files.size(file) > app.hatchlock.importer.KdbxImport.MAX_KEY_FILE_BYTES) {
+                throw new IllegalArgumentException("A KeePass key file is read up to 1 MiB; " + file + " is larger");
+            }
+            return Files.readAllBytes(file);
+        } catch (IOException e) {
+            throw new IllegalArgumentException("Cannot read " + file + ": " + e.getMessage(), e);
         }
     }
 
@@ -1835,8 +1940,9 @@ public final class VaultCli {
             if (!Files.isRegularFile(file)) {
                 throw new IllegalArgumentException("There is no file " + file);
             }
-            if (Files.size(file) > ImportFile.MAX_FILE_BYTES) {
-                throw new IllegalArgumentException("The file is larger than " + app.hatchlock.importer.BitwardenJson.MAX_OWN_EXPORT_BYTES / (1024 * 1024) + " MiB");
+            if (Files.size(file) > Math.max(ImportFile.MAX_FILE_BYTES, app.hatchlock.importer.KdbxImport.MAX_FILE_BYTES)) {
+                throw new IllegalArgumentException("The file is larger than "
+                        + app.hatchlock.importer.KdbxImport.MAX_FILE_BYTES / (1024 * 1024) + " MiB");
             }
             return Files.readAllBytes(file);
         } catch (IOException e) {

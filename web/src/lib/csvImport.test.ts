@@ -9,7 +9,11 @@ import {
   importResultMessage,
   INITIAL_CSV_STATE,
   isAgeFile,
+  isKeePass,
   isProtonPassEncrypted,
+  keePassPercent,
+  keePassSeconds,
+  MAX_KEEPASS_BYTES,
   MAX_AGE_BYTES,
   MAX_PROTON_BYTES,
   MAX_CSV_BYTES,
@@ -117,7 +121,7 @@ describe("csv file check", () => {
   it("rejects empty, too large and other files", () => {
     expect(csvFileProblem({ name: "x.csv", size: 0 })).toBe("The file is empty.");
     expect(csvFileProblem({ name: "x.csv", size: MAX_CSV_BYTES + 1 })).toBe("The file is larger than 5 MiB.");
-    expect(csvFileProblem({ name: "x.txt", size: 10 })).toBe("Choose a .json, .csv, .zip or .1pux file (or an encrypted export, .age or .pgp).");
+    expect(csvFileProblem({ name: "x.txt", size: 10 })).toBe("Choose a .json, .csv, .zip, .1pux or .kdbx file (or an encrypted export, .age or .pgp).");
     expect(csvFileProblem({ name: "x.json", size: 10 })).toBeNull();
     expect(csvFileProblem({ name: "x.json", size: MAX_ENCRYPTED_JSON_BYTES + 1 })).toBe("The file is larger than 5 MiB.");
   });
@@ -178,7 +182,7 @@ describe("encrypted export in the import dialog", () => {
   const reading: CsvState = { step: "reading", fileName: "x.csv.age" };
   it("asks for the passphrase, keeps errors there, then shows the preview", () => {
     const asking = csvReducer(reading, { type: "encrypted", kind: "age" });
-    expect(asking).toEqual({ step: "passphrase", fileName: "x.csv.age", kind: "age", error: null, checking: false });
+    expect(asking).toEqual({ step: "passphrase", fileName: "x.csv.age", kind: "age", error: null, checking: false, progress: null });
     const checking = csvReducer(asking, { type: "passphraseChecking" });
     expect(checking).toEqual({ ...asking, checking: true });
     const wrong = csvReducer(checking, { type: "passphraseFailed", message: "Wrong passphrase" });
@@ -186,6 +190,49 @@ describe("encrypted export in the import dialog", () => {
     const shown = csvReducer(csvReducer(wrong, { type: "passphraseChecking" }), { type: "previewLoaded", preview: preview() });
     expect(shown.step).toBe("preview");
     expect(csvReducer(INITIAL_CSV_STATE, { type: "encrypted", kind: "age" })).toBe(INITIAL_CSV_STATE);
+  });
+});
+
+describe("a KeePass database in the import dialog", () => {
+  const reading: CsvState = { step: "reading", fileName: "db.kdbx" };
+  const key = { phase: "key", elapsedMillis: 600, estimateMillis: 1200 } as const;
+
+  it("recognises KDBX (and KeePass 1) by its signature", () => {
+    const kdbx = new Uint8Array([0x03, 0xd9, 0xa2, 0x9a, 0x67, 0xfb, 0x4b, 0xb5, 1, 0, 4, 0]);
+    expect(isKeePass(kdbx)).toBe(true);
+    expect(isKeePass(new Uint8Array([0x03, 0xd9, 0xa2, 0x9a, 0x65, 0xfb, 0x4b, 0xb5]))).toBe(true);
+    expect(isKeePass(new Uint8Array([0x03, 0xd9, 0xa2, 0x9a, 0x68, 0xfb, 0x4b, 0xb5]))).toBe(false);
+    expect(isKeePass(new TextEncoder().encode("name,password\n"))).toBe(false);
+    expect(isKeePass(kdbx.subarray(0, 7))).toBe(false);
+  });
+
+  it("accepts a .kdbx up to 40 MiB", () => {
+    expect(csvFileProblem({ name: "Passwords.kdbx", size: MAX_KEEPASS_BYTES })).toBeNull();
+    expect(csvFileProblem({ name: "old.KDB", size: 100 })).toBeNull(); // the server gives the advice
+    expect(csvFileProblem({ name: "Passwords.kdbx", size: MAX_KEEPASS_BYTES + 1 })).toMatch(/larger than 40 MiB/);
+  });
+
+  it("shows the progress of the job, and a cancel goes back without an error", () => {
+    const asking = csvReducer(reading, { type: "encrypted", kind: "keepass" });
+    const checking = csvReducer(asking, { type: "passphraseChecking" });
+    const progressing = csvReducer(checking, { type: "keePassProgress", progress: key });
+    expect(progressing).toMatchObject({ step: "passphrase", checking: true, progress: key });
+    expect(csvReducer(asking, { type: "keePassProgress", progress: key })).toBe(asking);
+    expect(csvReducer(progressing, { type: "cancelled" })).toEqual(asking);
+
+    const shown = csvReducer(progressing, { type: "previewLoaded", preview: preview() });
+    const importing = csvReducer(shown, { type: "importStarted" });
+    expect(csvReducer(importing, { type: "keePassProgress", progress: key })).toMatchObject({ step: "importing", progress: key });
+    expect(csvReducer(importing, { type: "cancelled" })).toEqual(shown);
+  });
+
+  it("turns the progress into a share and seconds", () => {
+    expect(keePassPercent(key)).toBe(50);
+    expect(keePassPercent({ ...key, elapsedMillis: 5000 })).toBe(95);
+    expect(keePassPercent({ ...key, phase: "starting" })).toBe(0);
+    expect(keePassPercent({ ...key, phase: "reading" })).toBe(100);
+    expect(keePassSeconds(key)).toBe(1);
+    expect(keePassSeconds({ ...key, estimateMillis: 9600 })).toBe(10);
   });
 });
 
