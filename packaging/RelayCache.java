@@ -252,7 +252,8 @@ final class RelayCache {
             // short and without links (macOS: /tmp is a link to /private/tmp); POSIX: created owner-only
             Path base = Package.OS == Package.Os.WINDOWS ? Path.of(System.getProperty("java.io.tmpdir")) : Path.of("/tmp");
             home = Files.createTempDirectory(base, "hl").toRealPath();
-            Path parent = Package.OS == Package.Os.MAC ? Files.createDirectory(home.resolve("Applications")) : home;
+            // not straight in the home folder: on Windows "Hatchlock" and the socket folder "hatchlock" are one name
+            Path parent = Files.createDirectory(home.resolve(Package.OS == Package.Os.MAC ? "Applications" : "image"));
             image = parent.resolve(source.getFileName());
             copyTree(source, image);
             config = appFolder(image).resolve(Package.RELAY_NAME + ".cfg");
@@ -467,12 +468,12 @@ final class RelayCache {
      * socket that answers {@code status} with LOCKED and every other frame with an error, as a locked app does.
      */
     private static final class Instance implements AutoCloseable {
-        final Path instances;
-        final Path socketFolder;
-        final Path socket;
-        final Object privateFiles;
-        final Method createPrivateFile;
         final URLClassLoader loader;
+        // set once by setUp
+        Path instances;
+        Path socket;
+        Object privateFiles;
+        Method createPrivateFile;
         FileChannel lockFile;
         FileLock lock;
         ServerSocketChannel server;
@@ -482,6 +483,15 @@ final class RelayCache {
             // the app's own classes (package-private); the loader stays open until the stand-in ends, as they load
             // more classes when used
             loader = new URLClassLoader(new URL[] {jar.toUri().toURL()}, null);
+            try {
+                setUp(sandbox);
+            } catch (Exception | Error e) {
+                loader.close();
+                throw e;
+            }
+        }
+
+        private void setUp(Sandbox sandbox) throws Exception {
             Class<?> files = loader.loadClass("app.hatchlock.web.PrivateFiles");
             Method forCurrentUser = accessible(files.getDeclaredMethod("forCurrentUser"));
             privateFiles = forCurrentUser.invoke(null);
@@ -499,7 +509,7 @@ final class RelayCache {
             constructor.setAccessible(true);
             Object local = constructor.newInstance(base, components, privateFiles);
             instances = (Path) accessible(directory.getDeclaredMethod("create")).invoke(local);
-            socketFolder = sandbox.home.resolve("hatchlock");
+            Path socketFolder = sandbox.home.resolve("hatchlock");
             createPrivateFolder.invoke(privateFiles, socketFolder);
             socket = socketFolder.resolve("b" + HANDLE + ".s");
         }
