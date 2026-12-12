@@ -117,7 +117,7 @@ describe("csv file check", () => {
   it("rejects empty, too large and other files", () => {
     expect(csvFileProblem({ name: "x.csv", size: 0 })).toBe("The file is empty.");
     expect(csvFileProblem({ name: "x.csv", size: MAX_CSV_BYTES + 1 })).toBe("The file is larger than 5 MiB.");
-    expect(csvFileProblem({ name: "x.txt", size: 10 })).toBe("Choose a .json, .csv or .zip file (or an encrypted export, .age or .pgp).");
+    expect(csvFileProblem({ name: "x.txt", size: 10 })).toBe("Choose a .json, .csv, .zip or .1pux file (or an encrypted export, .age or .pgp).");
     expect(csvFileProblem({ name: "x.json", size: 10 })).toBeNull();
     expect(csvFileProblem({ name: "x.json", size: MAX_ENCRYPTED_JSON_BYTES + 1 })).toBe("The file is larger than 5 MiB.");
   });
@@ -141,6 +141,13 @@ describe("csv file check", () => {
     expect(csvFileProblem({ name: "export.pgp", size: 1000 })).toBeNull();
     expect(csvFileProblem({ name: "x.zip", size: MAX_PROTON_BYTES + 1 })).toBe(
       "The file is larger than 16 MiB. Export again from Proton Pass without file attachments.",
+    );
+  });
+
+  it("accepts a 1Password export (.1pux) up to 16 MiB", () => {
+    expect(csvFileProblem({ name: "1PasswordExport-ABCDEFGHIJKLMNOPQRSTUVWXYZ-20261212.1pux", size: MAX_CSV_BYTES * 2 })).toBeNull();
+    expect(csvFileProblem({ name: "x.1PUX", size: MAX_PROTON_BYTES + 1 })).toBe(
+      "The file is larger than 16 MiB, more than Hatchlock imports at once. Move large attachments out of 1Password, or export one vault at a time.",
     );
   });
 

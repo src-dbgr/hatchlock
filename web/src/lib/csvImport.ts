@@ -17,8 +17,8 @@ export const MAX_AGE_BYTES = MAX_CSV_BYTES + 128 * 1024;
 export const MAX_ENCRYPTED_JSON_BYTES = Math.floor((MAX_CSV_BYTES + 16) / 3) * 4 + 64 * 1024;
 
 /**
- * A Proton Pass export (a ZIP archive, or its encrypted form): up to 16 MiB, the server's limit for this app's
- * complete export (BitwardenJson.MAX_OWN_EXPORT_BYTES), which a Proton Pass export shares.
+ * A Proton Pass export (a ZIP archive, or its encrypted form) or a 1Password export (.1pux): up to 16 MiB, the
+ * server's limit for this app's complete export (BitwardenJson.MAX_OWN_EXPORT_BYTES), which both share.
  */
 export const MAX_PROTON_BYTES = 16 * 1024 * 1024;
 
@@ -191,6 +191,7 @@ export function csvReducer(state: CsvState, event: CsvEvent): CsvState {
 /** Problem with the chosen file before it is read, or null. */
 export function csvFileProblem(file: { name: string; size: number }): string | null {
   if (file.size === 0) return t("io.import.fileEmpty");
+  if (/\.1pux$/i.test(file.name)) return file.size > MAX_PROTON_BYTES ? t("io.import.fileTooLargeOnePassword") : null;
   if (/\.(zip|pgp)$/i.test(file.name)) return file.size > MAX_PROTON_BYTES ? t("io.import.fileTooLargeProton") : null;
   const limit = /\.age$/i.test(file.name) ? MAX_AGE_BYTES : /\.json$/i.test(file.name) ? MAX_ENCRYPTED_JSON_BYTES : MAX_CSV_BYTES;
   if (file.size > limit) return t("io.import.fileTooLarge");

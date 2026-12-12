@@ -9,7 +9,7 @@ export const io = {
   // import: how to export from other apps (menu names are those apps' own)
   "io.import.how.hatchlock": "Import / Export → Export… → Complete (JSON)",
   "io.import.how.bitwarden": "Tools → Export vault → .json, or .json (Encrypted) with “Password protected”; .csv works too",
-  "io.import.how.onePassword": "File → Export → CSV",
+  "io.import.how.onePassword": "File → Export → the account → “1PUX” (.1pux, with attachments); CSV works too",
   "io.import.how.apple": "Passwords app: File → Export All Passwords to File; Safari: File → Export → Passwords",
   "io.import.how.proton": "Settings → Export → “PGP-encrypted” or “ZIP”, without file attachments (.zip); CSV works too",
   "io.import.how.chromium": "Settings → Passwords → Export passwords",
@@ -24,7 +24,9 @@ export const io = {
   "io.import.fileEmpty": "The file is empty.",
   "io.import.fileTooLarge": "The file is larger than 5 MiB.",
   "io.import.fileTooLargeProton": "The file is larger than 16 MiB. Export again from Proton Pass without file attachments.",
-  "io.import.fileType": "Choose a .json, .csv or .zip file (or an encrypted export, .age or .pgp).",
+  "io.import.fileTooLargeOnePassword":
+    "The file is larger than 16 MiB, more than Hatchlock imports at once. Move large attachments out of 1Password, or export one vault at a time.",
+  "io.import.fileType": "Choose a .json, .csv, .zip or .1pux file (or an encrypted export, .age or .pgp).",
   "io.import.summary.found": { one: "{count} entry found", other: "{count} entries found" },
   "io.import.summary.duplicates": "{count} already in the vault",
   "io.import.summary.skipped": { one: "{count} row skipped", other: "{count} rows skipped" },
@@ -57,10 +59,10 @@ export const io = {
   "io.import.decrypting": "Decrypting…",
   "io.import.decryptAndPreview": "Decrypt and preview",
   "io.import.lead":
-    "Choose an export of Hatchlock or Bitwarden ({json}, also password-protected), of Proton Pass ({zip}, also PGP-encrypted), an encrypted export of Hatchlock ({age}), or a CSV export of another password manager or browser.",
+    "Choose an export of Hatchlock or Bitwarden ({json}, also password-protected), of Proton Pass ({zip}, also PGP-encrypted), of 1Password ({pux}, with attachments), an encrypted export of Hatchlock ({age}), or a CSV export of another password manager or browser.",
   "io.import.plainWarning": "An unencrypted export contains your passwords in plain text. Delete it (and empty the trash) after the import.",
   "io.import.fileLabel": "File to import",
-  "io.import.fileHint": "At most 5 MiB (a Proton Pass export 16 MiB). Nothing is saved before you confirm the preview.",
+  "io.import.fileHint": "At most 5 MiB (a Proton Pass or 1Password export 16 MiB). Nothing is saved before you confirm the preview.",
   "io.import.reading": "Reading {fileName}…",
   "io.import.notTakenOver": "Not taken over",
   "io.import.itemsLabel": "Entries in the file",
@@ -72,7 +74,7 @@ export const io = {
   "io.import.skipDuplicates": "Skip duplicates",
   "io.import.importDuplicates": "Import duplicates too",
   "io.import.savedNote":
-    "Imported passwords are saved encrypted in the vault and marked “saved”. Entries exported from this vault with a generated password come back as generated entries. Attachments are never part of an export file.",
+    "Imported passwords are saved encrypted in the vault and marked “saved”. Entries exported from this vault with a generated password come back as generated entries. Only a 1Password export (.1pux) brings attachments; other export files have none.",
   "io.import.importing": "Importing…",
   "io.import.deleteReminder": "Now delete the exported file – it contains your passwords in plain text.",
 

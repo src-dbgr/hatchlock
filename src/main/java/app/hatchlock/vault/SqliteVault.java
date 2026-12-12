@@ -1475,13 +1475,26 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         }
         ImportDuplicates existing = ImportDuplicates.of(entries.values().stream().filter(entry -> !inTrash(entry))
                 .map(entry -> entry.entry().draft()).toList());
-        Change change = new Change();
-        List<Entry> imported = new ArrayList<>(items.size());
+        boolean[] skip = new boolean[items.size()];
+        long attachmentBytes = 0;
         int skipped = 0;
         for (int i = 0; i < items.size(); i++) {
-            ImportItem item = items.get(i);
-            if (mode == DuplicateMode.SKIP && existing.matches(item.draft())) {
+            skip[i] = mode == DuplicateMode.SKIP && existing.matches(items.get(i).draft());
+            if (skip[i]) {
                 skipped++;
+            } else {
+                attachmentBytes += items.get(i).attachmentBytes();
+            }
+        }
+        if (attachmentBytes > 0) { // the room of the vault (14.1), before anything is sealed
+            requireAttachmentRoom(attachmentBytes);
+            HeapCheck.require(attachmentBytes); // sealed chunks of the same size, until the commit
+        }
+        Change change = new Change();
+        List<Entry> imported = new ArrayList<>(items.size());
+        for (int i = 0; i < items.size(); i++) {
+            ImportItem item = items.get(i);
+            if (skip[i]) {
                 continue;
             }
             try {
@@ -2347,6 +2360,30 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         requireRoomFor(attachable(id), minSize);
     }
 
+    @Override
+    public synchronized long attachmentRoom() {
+        requireUnlocked();
+        return AttachmentHeader.MAX_VAULT_SIZE - attachmentBytesUsed();
+    }
+
+    private long attachmentBytesUsed() {
+        long total = 0;
+        for (AttachmentHeader header : attachmentHeaders.values()) { // trashed entries included (13.1)
+            total += header.size();
+        }
+        return total;
+    }
+
+    /** The limit of 14.1 for the vault: {@code size} more bytes of attachments, 32 MiB with the trash. */
+    private void requireAttachmentRoom(long size) {
+        long total = attachmentBytesUsed();
+        if (total + size > AttachmentHeader.MAX_VAULT_SIZE) {
+            throw new InvalidInputException(Code.ATTACHMENTS_FULL, "The attachments of a vault may have at most 32 MiB"
+                    + " together, those in the trash included; " + (AttachmentHeader.MAX_VAULT_SIZE - total) + " bytes are left",
+                    Map.of("left", AttachmentHeader.MAX_VAULT_SIZE - total));
+        }
+    }
+
     /** The limits of 14.1 for a file of {@code size} bytes: 1 MiB, 10 per entry, 32 MiB per vault with the trash. */
     private void requireRoomFor(StoredEntry entry, long size) {
         if (size > AttachmentHeader.MAX_SIZE) {
@@ -2358,15 +2395,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             throw new InvalidInputException(Code.TOO_MANY_ATTACHMENTS, "An entry may have at most "
                     + EntryV2Codec.MAX_ATTACHMENTS + " attachments", Map.of("max", EntryV2Codec.MAX_ATTACHMENTS));
         }
-        long total = 0;
-        for (AttachmentHeader header : attachmentHeaders.values()) { // trashed entries included (13.1)
-            total += header.size();
-        }
-        if (total + size > AttachmentHeader.MAX_VAULT_SIZE) {
-            throw new InvalidInputException(Code.ATTACHMENTS_FULL, "The attachments of a vault may have at most 32 MiB"
-                    + " together, those in the trash included; " + (AttachmentHeader.MAX_VAULT_SIZE - total) + " bytes are left",
-                    Map.of("left", AttachmentHeader.MAX_VAULT_SIZE - total));
-        }
+        requireAttachmentRoom(size);
     }
 
     @Override
@@ -2733,7 +2762,8 @@ public final class SqliteVault implements VaultService, AutoCloseable {
          * A full import item ({@link ImportItem#entry}) as a new entry with new ids for the entry, its fields
          * and its secrets, nothing in {@code ext} or {@code crit}: the password a token ({@code generated}) or a
          * secret record, every previous password a secret record, fields written as {@link #writeField} writes
-         * a new one (TOTP normalised, card number hint by the vault setting).
+         * a new one (TOTP normalised, card number hint by the vault setting), every attachment a header with its
+         * chunks.
          */
         Entry insertImported(ImportItem item, boolean generated) {
             UUID id = UUID.randomUUID();
@@ -2755,9 +2785,14 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             for (FieldDraft field : item.fields()) {
                 fields.add(writeField(id, field, null));
             }
+            List<UUID> attachments = new ArrayList<>(item.attachments().size());
+            for (ImportItem.Attachment attachment : item.attachments()) { // checked by ImportItem.check
+                attachments.add(UUID.fromString(insertAttachment(id, AttachmentHeader.writerName(attachment.name()),
+                        attachment.content())));
+            }
             Instant now = Instant.now();
             EntryV2 v2 = new EntryV2(content.kind(), ImportItem.titleOf(content), content.username(),
-                    urls(List.of(), content.urls()), token, secret, history, content.notes(), fields, List.of(),
+                    urls(List.of(), content.urls()), token, secret, history, content.notes(), fields, attachments,
                     content.tags(), content.favorite(), content.expires(), Boolean.TRUE.equals(content.reprompt()), null,
                     1, now, now, JsonValue.Obj.EMPTY, List.of());
             StoredEntry entry = LoginView.view(id, v2);

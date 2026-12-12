@@ -279,6 +279,7 @@ export const server: Translation<typeof source> = {
   "server.EXPORT_NOT_PASSWORD_PROTECTED": "Dieser Bitwarden-Export ist nicht passwortgeschützt.",
   "server.EXPORT_DAMAGED": "Der verschlüsselte Export ist beschädigt oder wurde verändert.",
   "server.NOT_A_PROTON_PASS_EXPORT": "Diese Datei ist kein Export von Proton Pass.",
+  "server.NOT_A_ONE_PASSWORD_EXPORT": "Diese Datei ist kein Export von 1Password (1PUX).",
   "server.ZIP_INVALID.damaged": "Die ZIP-Datei ist beschädigt oder unvollständig.",
   "server.ZIP_INVALID.zip64": "Diese ZIP-Datei verwendet ZIP64, das Hatchlock nicht liest.",
   "server.ZIP_INVALID.split": "Diese ZIP-Datei ist auf mehrere Dateien verteilt; Hatchlock liest nur eine einzelne Datei.",
@@ -286,6 +287,7 @@ export const server: Translation<typeof source> = {
   "server.ZIP_INVALID.method": "Diese ZIP-Datei ist mit einem Verfahren komprimiert, das Hatchlock nicht liest.",
   "server.ZIP_INVALID.tooManyFiles": "Die ZIP-Datei enthält mehr als {max} Dateien.",
   "server.ZIP_INVALID.twice": "Die ZIP-Datei enthält dieselbe Datei zweimal.",
+  "server.ZIP_INVALID.path": "Die ZIP-Datei enthält einen Dateinamen, der aus dem Archiv hinauszeigt (ein absoluter Pfad oder «..»), und wird abgelehnt.",
   "server.PGP_UNSUPPORTED.noIntegrity":
     "Die Datei ist ohne Integritätsschutz verschlüsselt (ein altes OpenPGP-Format, das sich unbemerkt verändern lässt) und wird abgelehnt.",
   "server.PGP_UNSUPPORTED.publicKey":
@@ -338,6 +340,14 @@ export const server: Translation<typeof source> = {
   "server.ITEM_IN_TRASH": "{where}: im Bitwarden-Papierkorb, übersprungen.",
   "server.ITEM_UNKNOWN_TYPE": "{where}: ein Typ, den diese Version nicht kennt ({type}), übersprungen.",
   "server.ITEM_IN_TRASH.protonPass": "{where}: im Papierkorb von Proton Pass, übersprungen.",
+  "server.ITEM_IN_TRASH.onePassword": "{where}: im Papierkorb von 1Password, übersprungen.",
+  "server.ITEM_ARCHIVED": "{where}: in 1Password archiviert, mit dem Tag «archived» importiert.",
+  "server.ITEM_UNKNOWN_CATEGORY":
+    "{where}: eine Kategorie von 1Password, die diese Version nicht kennt ({type}), als Eintrag der Art Sonstiges importiert.",
+  "server.ITEM_ATTACHMENT_LEFT_OUT.missing": "{where}: ein Anhang, den die Exportdatei nicht enthält, nicht importiert.",
+  "server.ITEM_ATTACHMENT_LEFT_OUT.tooLarge": "{where}: ein Anhang grösser als 1 MiB nicht importiert.",
+  "server.ITEM_ATTACHMENT_LEFT_OUT.beyond": "{where}: ein Anhang über die 10 hinaus, die ein Eintrag haben darf, nicht importiert.",
+  "server.ITEM_ATTACHMENT_LEFT_OUT.vaultFull": "{where}: ein Anhang über die 32 MiB hinaus, die ein Tresor fassen darf, nicht importiert.",
   "server.ITEM_ATTACHMENTS.protonPass": { one: "{where}: {count} Anhang nicht importiert.", other: "{where}: {count} Anhänge nicht importiert." },
   "server.ITEM_UNKNOWN_FIELD_TYPE": "{where}: ein benutzerdefiniertes Feld eines Typs, den diese Version nicht kennt, nicht importiert.",
   "server.ITEM_ATTACHMENTS": {
@@ -427,6 +437,11 @@ export const server: Translation<typeof source> = {
   "server.LOST_DATES": "Erstellungs- und Änderungsdaten",
   "server.LOST_MATCH_RULES": "Regeln für den Abgleich von Websites",
   "server.LOST_IN_TRASH.protonPass": "Elemente im Papierkorb von Proton Pass",
+  "server.LOST_IN_TRASH.onePassword": "Elemente im Papierkorb von 1Password",
+  "server.LOST_ATTACHMENT_FILES.missing": "Anhänge, die in der Exportdatei fehlen",
+  "server.LOST_ATTACHMENT_FILES.tooLarge": "Anhänge grösser als 1 MiB",
+  "server.LOST_ATTACHMENT_FILES.beyond": "Anhänge über 10 pro Eintrag hinaus",
+  "server.LOST_ATTACHMENT_FILES.vaultFull": "Anhänge über die 32 MiB hinaus, die ein Tresor fassen darf",
   "server.LOST_ATTACHMENTS.protonPass": "Anhänge (Proton Pass exportiert sie als eigene Dateien, nicht importiert)",
   "server.LOST_ALIASES": "Alias-Einstellungen (nur die Alias-Adresse wird übernommen; der Alias bleibt bei Proton)",
   "server.LOST_ANDROID_APPS": "Verknüpfte Android-Apps",

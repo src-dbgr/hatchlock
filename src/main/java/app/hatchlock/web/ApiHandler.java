@@ -1310,9 +1310,12 @@ final class ApiHandler implements HttpHandler {
         }
     }
 
-    /** Preview or import of an unencrypted file, CSV or JSON (not modified; the caller wipes it). */
+    /**
+     * Preview or import of an unencrypted file: CSV, JSON or a ZIP archive (Proton Pass, 1PUX) (not modified; the
+     * caller wipes it).
+     */
     private void previewOrImport(HttpExchange exchange, CsvQuery query, byte[] csv) throws IOException {
-        try (ImportPreview plan = ImportFile.plan(csv, vault.entries(), query.duplicates())) {
+        try (ImportPreview plan = ImportFile.plan(csv, vault.entries(), query.duplicates(), vault.attachmentRoom())) {
             if (query.preview()) {
                 List<CsvItemDto> items = new ArrayList<>(plan.count());
                 for (int i = 0; i < plan.count(); i++) {

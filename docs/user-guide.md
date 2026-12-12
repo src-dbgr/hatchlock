@@ -78,7 +78,23 @@ the app asks you to type two of its groups before it saves anything.
   in the preview: passkeys, attachments, items in the Proton Pass trash, the autofill modes of
   websites, and the creation and change times. A login without a password becomes an entry of the
   kind *other*. Older Proton Pass versions wrote the encrypted export as a single *.pgp* file; it
-  is read too, up to 16 MiB like the *.zip*. A note's text becomes the secret text of the note. CSV exports of Bitwarden, 1Password,
+  is read too, up to 16 MiB like the *.zip*. A note's text becomes the secret text of the note.
+  From **1Password** (the desktop app, version 8), choose *File → Export*, the account, enter your
+  account password if asked, and the format *1PUX*; 1Password writes one *.1pux* file per account
+  (at most 16 MiB can be imported; export one vault at a time, or move large files out, if it is
+  larger). Import the *.1pux* as it is, without unpacking it. Every item comes over, with its
+  attachments: logins and passwords (username, password, websites, one-time codes, the newest five
+  previous passwords), secure notes (their text as the secret text of the note), credit cards
+  (number, security code and PIN hidden), identities, passports, driver's licences and social
+  security numbers as identities, and every other category (bank accounts, databases, servers,
+  Wi-Fi routers, e-mail accounts, software licences, memberships, reward programs, outdoor
+  licences, API credentials, crypto wallets, medical records, SSH keys, documents) as an entry of
+  the kind *other* with its fields; secret values stay hidden, dates become dates. The vault name
+  and the tags become tags, favourites stay favourites. An **archived** item is imported with the
+  tag *archived*, so you can find it and delete it if you no longer need it. Attachments come over
+  as far as the vault allows: 1 MiB per file, 10 per entry, 32 MiB in the whole vault. Not taken
+  over, and named in the preview: items in the 1Password trash, passkeys, attachments beyond those
+  limits, older previous passwords, and the creation and change times. CSV exports of Bitwarden, 1Password,
   Apple Passwords/Safari, Proton Pass, Chrome/Edge/Brave and Firefox are recognised too (logins
   only, with their one-time codes, and folders, tags and favourites where the export has them). You see
   a preview before anything is saved; under *Not taken over* it lists per kind of data what the file

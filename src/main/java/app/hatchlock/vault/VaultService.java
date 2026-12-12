@@ -297,7 +297,9 @@ public interface VaultService {
      * then it becomes a GENERATED entry with that token, as it was before the export. The
      * password is never changed by this. Duplicates ({@link ImportDuplicates}) of entries already in the vault are skipped
      * or added according to {@code mode}, decided in the same transaction. Two equal items of
-     * one batch are not duplicates of each other. The caller closes the items.
+     * one batch are not duplicates of each other. The attachments of the items are written in the same
+     * transaction; together they must fit the room left in the vault ({@link #attachmentRoom}), or nothing is
+     * imported ({@code ATTACHMENTS_FULL}). The caller closes the items.
      *
      * @throws IllegalArgumentException naming the first invalid item by its 1-based position
      *                                  (and source line, if known); never containing a password
@@ -697,6 +699,14 @@ public interface VaultService {
      */
     default AttachmentInfo attach(UUID id, String name, byte[] content) {
         throw new UnsupportedOperationException("This vault has no attachments");
+    }
+
+    /**
+     * The bytes of attachments the vault can still take (32 MiB with the trash, less what it holds): an import
+     * leaves out, and names, the attachments beyond it. 0 for a vault without attachments.
+     */
+    default long attachmentRoom() {
+        return 0;
     }
 
     /**
