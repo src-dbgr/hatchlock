@@ -1,8 +1,9 @@
 # Concept: import of KeePass databases (KDBX 4)
 
-*Status: decided, December 2026; not built. It compares a library with a reader of our own, states
-the limits and the attacker review a reader must meet, maps KeePass data to format 7 and plans the
-implementation. Section numbers of the form "DESIGN 9.10" refer to [DESIGN.md](../../DESIGN.md),
+*Status: decided, December 2026, with the owner decisions of section 11; not built. It compares
+a library with a reader of our own, states the limits and the attacker review a reader must meet,
+maps KeePass data to format 7 and plans the implementation. The plan reuses the attachment import
+of the 1PUX import (1Password). Section numbers of the form "DESIGN 9.10" refer to [DESIGN.md](../../DESIGN.md),
 "F7 §9.1" to [docs/vault-format-7.md](../vault-format-7.md) and "EM2 11" to the concept
 [entry-model-2.md](entry-model-2.md). Sources are listed in section 12; `[n]` cites them. The
 numbers in section 5 come from a throwaway prototype that is not part of the repository.*
@@ -30,6 +31,7 @@ Non-goals:
 
 * Writing KDBX (export to KeePass). Hatchlock's export stays the Bitwarden-compatible JSON.
 * KDBX 3.1 and older, and KeePass 1 `.kdb` files. They are refused with advice (section 7.1).
+  KDBX 3.1 is added only if users ask for it (section 11).
 * Hardware challenge-response (YubiKey or OnlyKey in KeePassXC). The response cannot be computed
   without the device (section 9.3).
 * Resolving entry references `{REF:…}` and placeholders (`{USERNAME}`, `{S:…}`). Section 9.3
@@ -57,7 +59,14 @@ Non-goals:
 * **Runtime.** The jlinked runtime already contains `java.xml`, because `java.sql` requires it
   (`packaging/Package.java`). The JDK's StAX parser therefore adds nothing to the download.
 * **Attachments** exist in format 7 (F7 §14: at most 1 MiB per file, 10 per entry and 32 MiB per
-  vault). No importer brings any in yet.
+  vault). The 1PUX import (1Password) brings them in. Each `ImportItem` carries its
+  `ImportItem.Attachment`s, and `SqliteVault.importAll` writes entries and attachments in one
+  transaction. `VaultService.attachmentRoom()` gives the room left at the preview, and
+  `ImportFile.plan(…, attachmentRoom)` passes it to the reader. The files of a duplicate that the
+  import skips are not read. If the vault has filled up by the time of the import, the result is
+  `400 ATTACHMENTS_FULL` and nothing is imported. The shared `ItemBuilder` turns an item's values
+  into fields within the vault's limits: long text becomes hidden, long hidden values are split,
+  and long notes go into hidden fields.
 
 ## 3. KDBX 4 in brief
 
@@ -228,7 +237,7 @@ The cost is about 1 200 to 1 500 lines of main code plus tests, comparable to th
 | VariantDictionary | 64 items, keys up to 64 bytes, values up to 1 KiB | KeePass writes about 7 |
 | Block size | 8 MiB | KeePass and KeePassXC write 1 MiB |
 | Inflated payload | 256 MiB, counted while inflating | streamed, so a time bound (StAX reads about 300 MiB/s) rather than a memory bound; 36 : 1 is normal for XML with history |
-| Inner header binaries | 1 000; each is skipped (and reported) if it is over 1 MiB, or beyond the vault's free attachment space | F7 §14.1 |
+| Inner header binaries | 1 000; each is skipped (and reported) if it is over 1 MiB, or beyond `attachmentRoom` | F7 §14.1, as the 1PUX import |
 | Argon2d / Argon2id | memory 1 MiB to 1 GiB (the shared pool); passes ≥ 1; parallelism 1 to 64; version 0x10 or 0x13; salt 8 to 64 bytes; `K` and `A` refused (neither KeePass nor KeePassXC writes them); **memory in MiB × passes ≤ 20 480** | about 10 s here (31 ms per 64 MiB pass), 5 to 20 times KeePassXC's default of 1 s on its own native code; KeePassXC's 5 s maximum still fits |
 | AES-KDF | rounds 1 to 650 000 000; seed 32 bytes | about 10 s on JCE AES here |
 | XML depth | 64 elements | groups nest; 64 is far above any real tree |
@@ -243,6 +252,22 @@ it in KeePassXC. `ForeignKdf` gets a KDBX entry point (Argon2d and Argon2id with
 an AES-KDF on JCE `AES/ECB/NoPadding` (AES-NI). The memory still comes from `KdfMemory` under its
 lock and 80 % heap check. Preview and import each run the KDF once: at KeePassXC's defaults about
 1 to 3 s each.
+
+**Progress and cancelling** (owner decision, section 11). The import runs once, so a budget of up
+to about 10 s here (more on slow machines) is acceptable if the user can see it running and stop
+it:
+
+* **Web UI.** For a KDBX file the preview and the import each run as a job. The browser starts
+  it, polls its progress and can cancel it; the details go into `docs/API.md` when it is built.
+  Progress is the elapsed time against an estimate. The estimate is memory × passes (or rounds)
+  times the speed measured on the first pass, or a fixed rate until that is known. Bouncy
+  Castle's Argon2 reports nothing while it runs.
+* **Cancelling.** The AES-KDF loop is ours and checks the cancel flag every 2^20 rounds. Bouncy
+  Castle's Argon2 cannot be stopped from outside, so a cancelled Argon2 run finishes (at most the
+  budget, while holding the `KdfMemory` lock). Its result is then wiped and discarded before any
+  MAC or decryption. The dialog returns at once and does not wait for that. The XML pass checks
+  the flag every 1 000 elements, and a cancel there wipes all owned buffers and drafts.
+* **CLI.** `hatch import` prints the same progress on stderr, and Ctrl-C ends it.
 
 ### 7.3 Secrets in the reader
 
@@ -274,7 +299,7 @@ second case the attacker knows the key, so every check after the MAC must hold o
 | Huge counts and deep nesting | counters checked per event (7.2), depth 64; values above their caps skipped without being stored |
 | Lengths in headers and the inner header | each checked against the bytes left and its cap before allocation |
 | Inner stream misuse (a short key, an unknown id) | key exactly 64 bytes for ChaCha20 (or 32 or more for Salsa20); other ids are refused; a protected value that does not decode as Base64 or UTF-8 refuses the file |
-| Attachments | at most 1 MiB each and 10 per entry; the vault's 32 MiB checked before the transaction; heap check at 4 × size; names cleaned as F7 §14.2 requires; contents opaque (EM2 11) |
+| Attachments | at most 1 MiB each and 10 per entry; `attachmentRoom` at the preview, and the vault's 32 MiB checked again in the one import transaction (`ATTACHMENTS_FULL`); heap check at 4 × size; names made valid and distinct by `ImportItem.attachmentName`; contents opaque (EM2 11) |
 | Planted references and placeholders (`{REF:…}`, `{CMD:…}`, `{T-REPLACE-RX:…}`) | never resolved or run; kept as literal text and named in the preview (9.3); inert in Hatchlock, as DESIGN 9.10 requires of exports |
 | Planted ids, `ext`, future meaning | new ids for every entry, field and attachment; no `ext` or `crit` (EM2 8.2); KeePass UUIDs and CustomData not carried over |
 | Huge or odd key file | 1 MiB cap; the XML key file is read with the same hardened StAX; a v2 `Hash` mismatch is refused (a damaged key file, not a wrong one) |
@@ -306,7 +331,7 @@ choice. The import does not raise or lower the security of the source file.
 | Group path below the root (for example `Work/Mail`) | one tag, shortened to 50 characters with a warning; entries in the root get none |
 | `Expires = True` with `ExpiryTime` | `expires` (the date) |
 | `History`, newest first by `LastModificationTime` | the five newest previous passwords that differ from the current one and from each other; other history fields are not kept |
-| Attachments (`<Binary Ref=…>` into the inner header) | attachments, within F7 §14.1; beyond that, named |
+| Attachments (`<Binary Ref=…>` into the inner header) | `ImportItem.Attachment`s, within F7 §14.1 and `attachmentRoom`, as the 1PUX import does; beyond that, named |
 | `ForegroundColor`, `BackgroundColor`, `OverrideURL`, `AutoType`, `IconID`, `CustomIconUUID`, `QualityCheck`, `CustomData` (KeePassXC-Browser settings included), times | not imported; named once per kind in the summary, like `DATES` and `MATCH_RULES` |
 
 Format limits (50 fields, 20 URLs, 20 tags, the entry byte limit) follow the shared rules of the
@@ -336,9 +361,9 @@ never fails after the preview.
 * **Challenge-response.** A database that needs a YubiKey or OnlyKey fails the header HMAC like a
   wrong password. The message mentions this case and asks the user to remove challenge-response
   in KeePassXC temporarily or to export a copy without it.
-* **KDBX 3.1** is refused with the advice to save as KDBX 4 (7.1). The reader can add it later
-  (about 150 lines: 2-byte field lengths, SHA-256 hashed blocks, `StreamStartBytes`, Salsa20)
-  if users ask.
+* **KDBX 3.1** is refused with the advice to save as KDBX 4 (7.1). The reader adds it only if
+  users ask (owner decision, section 11). It would take about 150 lines: 2-byte field lengths,
+  SHA-256 hashed blocks, `StreamStartBytes` and Salsa20.
 
 ## 10. Implementation plan (follow-up task)
 
@@ -348,16 +373,23 @@ never fails after the preview.
 |---|---|
 | `importer/KdbxFile.java` | the container (7.1 steps 2–8): outer header, VariantDictionary, keys, header and block HMACs, the decrypting and inflating stream, the inner header and inner stream; returns the XML stream and the binaries, never plaintext before the MACs |
 | `importer/KeePassKey.java` | composite key from the password and key file (all four key-file forms, the v2 hash check); `byte[]` only |
-| `importer/KdbxXml.java` | the hardened StAX reader and the mapping of section 9, in the style of `ProtonPassJson` (drafts, warnings, `What` items) |
-| `importer/KdbxImport.java` | entry point: size, heap check, `KdbxFile`, `KdbxXml`; the analogue of `ProtonPassExport` |
+| `importer/KdbxXml.java` | the hardened StAX reader and the mapping of section 9; one `ItemBuilder` per entry for the fields, limits and warnings, as `OnePasswordJson` and `ProtonPassJson` do |
+| `importer/KdbxImport.java` | entry point: size, heap check, `KdbxFile`, `KdbxXml`, `attachmentRoom`; the analogue of `OnePasswordExport` |
 | `crypto/ForeignKdf.java` | `argon2(type, …)` for Argon2d and Argon2id with the KDBX bounds and the work budget; `aesKdf(seed, rounds, key)` on JCE |
 | `importer/FormatDetector.java`, `ImportFile.java` | type `KDBX` by signature; a separate size cap of 40 MiB for this type |
 | `message/Code.java` and the web app's translations | `KDBX_INVALID`, `KDBX_UNSUPPORTED` (version, cipher, KDF, inner stream), `KDBX_WRONG_KEY`, `KEY_FILE_INVALID`, `ITEM_PLACEHOLDER`, `ITEM_HOTP`, and the `LOST_*` items of 9.1 |
-| Web import dialog, `cli/Commands.java` | password and optional key file sent in one secret frame; `hatch import --key-file` |
-| Import transaction (`EntryImportPlan`, `VaultService.importAll`) | attachments carried through preview and import (none of the current importers has them) |
+| Web import dialog, `cli/Commands.java` | password and optional key file sent in one secret frame; `hatch import --key-file`; KDF progress and cancel (7.2) |
+| `web/ApiHandler.java`, `docs/API.md` | the job for a KDBX preview and import: start, progress, cancel |
 
-**Phases.** (1) Container, key, KDFs and XML mapping without attachments, reported as not imported.
-(2) Attachments through the import transaction. (3) Documentation: DESIGN 9.10 (a KDBX paragraph
+No new import infrastructure is needed for attachments. The 1PUX import already provides
+`ImportItem.Attachment`, `ImportItem.attachmentName`, `ImportFile.plan(…, attachmentRoom)`,
+`VaultService.attachmentRoom()`, `SqliteVault.importAll` with entries and attachments in one
+transaction, `ATTACHMENTS_FULL` and `ItemBuilder`.
+
+**Phases.** (1) Container, key, KDFs with progress and cancel, and the XML mapping on `ItemBuilder`.
+(2) Attachments. The inner header binaries are mapped to `ImportItem.Attachment`s within
+`attachmentRoom`, exactly as `OnePasswordJson` does with the files of a 1PUX. Binaries of a skipped
+duplicate are skipped without being copied. (3) Documentation: DESIGN 9.10 (a KDBX paragraph
 with measured numbers like the Bitwarden one), DESIGN 7.3 (StAX buffers), the user guide
 (KeePass and KeePassXC section), and the import part of `docs/API.md`.
 
@@ -391,16 +423,20 @@ with measured numbers like the Bitwarden one), DESIGN 7.3 (StAX buffers), the us
 * `KdbxFuzzTest` in the style of `CsvFuzzTest`: random mutations of a valid fixture, both
   before the MAC and after it (re-MAC'd with the known key). Only `InvalidInputException` is
   allowed, and each run must finish within a time bound.
+* Progress and cancel: a cancel during the KDF wipes the result and decrypts nothing; a cancel
+  during the XML pass leaves no drafts and imports nothing.
 * `ImportMemoryTest`: a case of 2 000 entries with history. The budget is set from the
   measurement and is expected to be about 10 MiB per pass (section 5).
 
-## 11. Open questions
+## 11. Owner decisions (December 2026)
 
-1. **Group path or innermost name as the tag.** The plan uses the path, so that two groups named
-   "Mail" stay apart. The innermost name is shorter. This is for the owner to decide.
-2. **KDF budget.** 20 480 MiB·passes is about 10 s here and 20 to 40 s on a slow laptop. A lower
-   budget would refuse files that KeePassXC users tuned to its 5 s maximum.
-3. **KDBX 3.1** support later, if KeePass 2 users (AES-KDF by default) ask for it.
+1. **Groups become one tag with the full path** below the root (`Work/Mail`), so that two groups
+   named "Mail" stay apart.
+2. **The KDF budget stays at 20 480 MiB·passes** (and 650 million AES-KDF rounds). The import
+   runs once, so waiting about 10 s here, or 20 to 40 s on a slow laptop, is acceptable. Files
+   tuned to KeePassXC's 5 s maximum still open. The web UI shows progress during the KDF and lets
+   the user cancel it (7.2).
+3. **KDBX 3.1 is not supported now.** It is added only if users ask for it.
 
 ## 12. Sources
 
