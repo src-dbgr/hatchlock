@@ -417,18 +417,36 @@ public final class PairingStore {
         }
     }
 
+    /** The line that says "every login counts as replaced today" (written when the record could not be trusted). */
+    static final String ALL_REPLACED = "*";
+
     /**
-     * Whether the password of {@code entry} was replaced through the bridge today. Fails closed: a file that is
-     * unreadable or malformed, or too long, answers true for every login, so a further replacement needs a click in
-     * the app until the day ends or the file is well-formed again.
+     * Whether the password of {@code entry} was replaced through the bridge today. Fails closed: a record that is
+     * unreadable, malformed or too long is rewritten as "every login replaced today" (and answers true), so a
+     * further replacement needs a click in the app for the rest of the day, and the record is normal again the next
+     * day, as the day counts are.
      */
     boolean replacedToday(java.util.UUID entry, LocalDate today) {
-        List<java.util.UUID> ids = replacedOn(today);
-        return ids == null || ids.contains(entry);
+        Replaced record = replacedOn(today);
+        if (record == null) {
+            try (PrivateStore.Lock ignored = store.lock(REPLACED)) {
+                if (replacedOn(today) == null) {
+                    writeAllReplaced(today);
+                }
+            } catch (IOException | RuntimeException e) {
+                // still untrusted: true below, and tried again at the next request
+            }
+            return true;
+        }
+        return record.all() || record.ids().contains(entry);
     }
 
-    /** The ids replaced today; empty for another day or no file; null if the file cannot be trusted. */
-    private List<java.util.UUID> replacedOn(LocalDate today) {
+    /** The record of today: every id replaced, or "all"; empty for another day or no file. */
+    private record Replaced(boolean all, List<java.util.UUID> ids) {
+    }
+
+    /** Today's record; null if the file cannot be trusted. */
+    private Replaced replacedOn(LocalDate today) {
         byte[] content;
         try {
             content = store.read(REPLACED);
@@ -436,7 +454,7 @@ public final class PairingStore {
             return null;
         }
         if (content == null) {
-            return List.of();
+            return new Replaced(false, List.of());
         }
         String text = new String(content, US_ASCII);
         if (!text.endsWith("\n")) {
@@ -452,32 +470,42 @@ public final class PairingStore {
         } catch (DateTimeParseException e) {
             return null;
         }
+        boolean all = false;
         List<java.util.UUID> ids = new ArrayList<>();
         for (int i = 1; i < lines.length - 1; i++) {
-            if (!lines[i].matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")) {
+            if (lines[i].equals(ALL_REPLACED)) {
+                all = true;
+            } else if (lines[i].matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")) {
+                ids.add(java.util.UUID.fromString(lines[i]));
+            } else {
                 return null;
             }
-            ids.add(java.util.UUID.fromString(lines[i]));
         }
-        return date.equals(today) ? ids : List.of();
+        return date.equals(today) ? new Replaced(all, ids) : new Replaced(false, List.of());
+    }
+
+    private void writeAllReplaced(LocalDate today) throws IOException {
+        store.write(REPLACED, ("date=" + today + "\n" + ALL_REPLACED + "\n").getBytes(US_ASCII));
     }
 
     /**
      * Records that the password of {@code entry} was replaced through the bridge today, under the lock of the file.
+     * A record that cannot be trusted, or is full, becomes "every login replaced today".
      *
      * @throws IOException if it could not be written (the caller treats the login as replaced today)
      */
     void countReplacement(java.util.UUID entry, LocalDate today) throws IOException {
         try (PrivateStore.Lock ignored = store.lock(REPLACED)) {
-            List<java.util.UUID> ids = replacedOn(today);
-            if (ids == null || ids.size() >= MAX_REPLACED) {
-                throw new IOException("The record of replaced logins cannot be used");
+            Replaced record = replacedOn(today);
+            if (record == null || record.all() || record.ids().size() >= MAX_REPLACED) {
+                writeAllReplaced(today);
+                return;
             }
             StringBuilder out = new StringBuilder("date=").append(today).append('\n');
-            for (java.util.UUID id : ids) {
+            for (java.util.UUID id : record.ids()) {
                 out.append(id).append('\n');
             }
-            if (!ids.contains(entry)) {
+            if (!record.ids().contains(entry)) {
                 out.append(entry).append('\n');
             }
             store.write(REPLACED, out.toString().getBytes(US_ASCII));

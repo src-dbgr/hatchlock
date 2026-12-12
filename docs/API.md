@@ -1678,7 +1678,9 @@ writes:
   secret budgets.
 * **The history of a login is protected:** through the bridge a login's password is replaced at most
   **once per calendar day** (all pairings and instances; the file `pairings/replaced`, `date=…` and one
-  entry id per line, written under its lock; unreadable, malformed or unwritable counts as replaced),
+  entry id per line, written under its lock; a record that is unreadable or malformed is rewritten as
+  `*`, every login replaced today, and one that cannot be written counts as replaced, so both fail
+  closed for the day and are normal again the next day),
   and never when its history is full (5 previous passwords: a replacement would drop the oldest).
   Either needs *Allow once* in the app, which names the login (`CONFIRM_IN_APP`). So a compromised
   extension cannot push the current and the previous passwords out of the history.

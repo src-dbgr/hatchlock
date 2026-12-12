@@ -300,7 +300,17 @@ class BridgeWriteTest {
         next();
         assertNull(extension.confirmWrite(token(extension.save("new.example", "ann", "x")), "new.example").error(),
                 "a new login replaces nothing");
+        // it heals like the day counts: today every replacement needs the app, the next day all is normal again
+        assertEquals("date=2026-12-10\n*\n", new String(fixture.files.files.get(PairingStore.REPLACED),
+                StandardCharsets.US_ASCII), "rewritten as every login replaced today");
+        fixture.advance(Duration.ofDays(1));
+        assertNull(extension.confirmWrite(token(extension.save("github.com", "octo", "next-day")), "github.com")
+                .error(), "the next day: normal again");
+        next();
+        assertEquals("CONFIRM_IN_APP", extension.confirmWrite(token(extension.save("github.com", "octo", "again")),
+                "github.com").error(), "and one replacement a day again");
         // a record that cannot be written: the login counts as replaced for the rest of the day
+        fixture.advance(Duration.ofDays(1));
         fixture.files.files.remove(PairingStore.REPLACED);
         fixture.files.failing.add(PairingStore.REPLACED);
         next();

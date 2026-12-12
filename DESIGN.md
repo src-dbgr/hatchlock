@@ -1876,7 +1876,8 @@ every 2 seconds, 10 per unlock, 30 per pairing and day (`<id>.writes`, as `.day`
 `HeapCheck` before each write with 1 MiB plus 4 KiB per indexed website, since the host index is built again after a change and the write does it (measured: about 3.8 MB for a write in a vault of 2 060 logins, against a budget of 9.5 MB; a proposal about 16 KiB). With 10 writes per unlock (more only with a click each), writes add at most about 40 MB in such a vault. An unchanged password is not written, but the browser is answered `updated` and it counts as a write
 and as the login's replacement of the day (the app's notice says `unchanged`), so the bridge is no
 equality oracle. A login's password is replaced through the bridge at most once per calendar day
-(`pairings/replaced`: the date and the entry ids, under its lock, fail closed) and never when its
+(`pairings/replaced`: the date and the entry ids, under its lock; an untrusted record becomes "every
+login replaced today", so it fails closed for the day and heals the next, as the day counts do) and never when its
 history is full (a replacement would drop the oldest previous password); either needs *Allow once*
 naming the login, so a compromised extension cannot flush a login's history. At `write.confirm` the
 target is checked again (same login, no re-prompt, still stored for a typed password or a
