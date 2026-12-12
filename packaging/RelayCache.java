@@ -248,12 +248,19 @@ final class RelayCache {
         final String original;
         final Map<String, String> environment = new HashMap<>();
 
-        Sandbox(Path source) throws IOException {
+        Sandbox(Path source) throws Exception {
             // short and without links (macOS: /tmp is a link to /private/tmp); POSIX: created owner-only
             Path base = Package.OS == Package.Os.WINDOWS ? Path.of(System.getProperty("java.io.tmpdir")) : Path.of("/tmp");
             home = Files.createTempDirectory(base, "hl").toRealPath();
             // not straight in the home folder: on Windows "Hatchlock" and the socket folder "hatchlock" are one name
-            Path parent = Files.createDirectory(home.resolve(Package.OS == Package.Os.MAC ? "Applications" : "image"));
+            Path parent = home.resolve(Package.OS == Package.Os.MAC ? "Applications" : "image");
+            if (Package.OS == Package.Os.WINDOWS) {
+                // owner-only and protected (the app's own code), so the copy does not inherit the temporary folder's
+                // entries for others, which the relay's installation check refuses
+                createPrivateFolder(appFolder(source).resolve(Package.JAR), parent);
+            } else {
+                Files.createDirectory(parent);
+            }
             image = parent.resolve(source.getFileName());
             copyTree(source, image);
             config = appFolder(image).resolve(Package.RELAY_NAME + ".cfg");
@@ -266,6 +273,18 @@ final class RelayCache {
 
         Path cache() {
             return appFolder(image).resolve(FILE);
+        }
+
+        /** {@code PrivateFiles.createPrivateFolder} of the app, from its jar. */
+        private static void createPrivateFolder(Path jar, Path folder) throws Exception {
+            try (URLClassLoader loader = new URLClassLoader(new URL[] {jar.toUri().toURL()}, null)) {
+                Class<?> files = loader.loadClass("app.hatchlock.web.PrivateFiles");
+                Method forCurrentUser = files.getDeclaredMethod("forCurrentUser");
+                forCurrentUser.setAccessible(true);
+                Method create = files.getDeclaredMethod("createPrivateFolder", Path.class);
+                create.setAccessible(true);
+                create.invoke(forCurrentUser.invoke(null), folder);
+            }
         }
 
         /**
