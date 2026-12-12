@@ -60,7 +60,7 @@ import static java.nio.charset.StandardCharsets.US_ASCII;
  * <b>Messages in clear</b> (JSON): {@code status}, {@code open}, {@code pair.begin}, {@code pair.confirm} and
  * {@code hello}. <b>Sealed messages</b> {@code {"s": n, "c": base64}} carry AES-256-GCM under the session key
  * ({@link SessionCipher}); their plaintext is a JSON request ({@code candidates}, {@code secret},
- * {@code copyTotp}, {@code unpair}). An answer with a secret is a secret frame, built in an owned
+ * {@code copy}, {@code copyTotp}, {@code unpair}). An answer with a secret is a secret frame, built in an owned
  * {@code byte[]} from the {@code char[]} of the password or the digits of the code and sealed, every buffer wiped
  * after use: a password, a code or {@code K_p} never becomes a {@link String} here.
  * <p>
@@ -68,10 +68,11 @@ import static java.nio.charset.StandardCharsets.US_ASCII;
  * attempts, two minutes, one {@code pair.begin} per 30 seconds; sessions bound to the instance handle {@code I},
  * the canonical caller {@code O} and the unlock they began in; the pairing's file and {@code K_p} checked before
  * every sealed request (a removal in any instance ends the session); "No browser access" per vault; at most one
- * secret a second, 20 per unlock and 60 per pairing and day, then {@code CONFIRM_IN_APP}; at most 10 lookups a
- * minute and 200 per unlock; lookups never count as activity, secrets only within the per-unlock budget;
- * re-prompt entries only with a grant of their own; every released secret shown as a notice in the app until it
- * is marked as seen. Every lock (and vault switch) ends the sessions and starts the per-unlock budgets again.
+ * secret a second, 20 per unlock and 60 per pairing and day (a copied password or code is such a secret), then
+ * {@code CONFIRM_IN_APP}; at most 10 lookups a minute and 200 per unlock (a copied username is a lookup); lookups
+ * never count as activity, secrets only within the per-unlock budget; re-prompt entries only with a grant of their
+ * own; every released secret and every copy shown as a notice in the app until it is marked as seen. Every lock
+ * (and vault switch) ends the sessions and starts the per-unlock budgets again.
  * <p>
  * <b>Search in Hatchlock</b> ({@code pick}, concept 5.6): a page without a login may ask the app to show a picker;
  * the user chooses one login there, and only that one is then listed to that session for that page, for a few
@@ -124,6 +125,10 @@ public final class BridgeService {
     static final String WHAT_PASSWORD = "password";
     static final String WHAT_USERNAME = "username";
     static final String WHAT_TOTP = "totp";
+    /** What a notice and Browser activity say of a value the app copied for the browser. */
+    static final String COPIED_USERNAME = "copiedUsername";
+    static final String COPIED_PASSWORD = "copiedPassword";
+    static final String COPIED_CODE = "copiedCode";
     /** The {@code what} of an allowance for one more write beyond the write budget. */
     static final String WHAT_WRITE = "write";
 
@@ -208,8 +213,8 @@ public final class BridgeService {
         }
 
         /**
-         * Copies a code to the system clipboard and clears it later if it still holds it; the array is not
-         * modified, the caller wipes it.
+         * Copies a value (a username, a password or a code) to the system clipboard and clears it after 20 s if it
+         * still holds it; the array is not modified, the caller wipes it.
          *
          * @throws IllegalStateException if there is no clipboard
          */
@@ -1109,8 +1114,9 @@ public final class BridgeService {
             try {
                 answer = switch (type) {
                     case "candidates" -> candidates(session, request);
-                    case "secret" -> secret(session, request, false);
-                    case "copyTotp" -> secret(session, request, true);
+                    case "secret" -> secret(session, request, Release.FRAME);
+                    case "copy" -> secret(session, request, Release.COPY);
+                    case "copyTotp" -> secret(session, request, Release.COPY_TOTP);
                     case SAVE -> save(session, request, plaintext, valueAt, valueLength);
                     case GENERATE -> generate(session, request);
                     case "write.confirm" -> confirmWrite(session, request);
@@ -1283,11 +1289,25 @@ public final class BridgeService {
         return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
     }
 
-    /** {@code secret} (one value) or {@code copyTotp} (the code onto the app's clipboard). */
-    private byte[] secret(Session session, JsonNode request, boolean copy) {
+    /** How a released value leaves the app. */
+    private enum Release {
+        /** a secret frame for the extension ({@code secret}) */
+        FRAME,
+        /** onto the app's clipboard, answered {@code copied} ({@code copy}) */
+        COPY,
+        /** onto the app's clipboard, answered {@code ok} ({@code copyTotp}, the earlier form of a code copy) */
+        COPY_TOTP
+    }
+
+    /**
+     * {@code secret} (one value in a secret frame), {@code copy} (the app copies the username, the password or the
+     * code to the system clipboard; the value never crosses the bridge) or {@code copyTotp} (the earlier form of
+     * {@code copy} with {@code totp}).
+     */
+    private byte[] secret(Session session, JsonNode request, Release release) {
         Origin origin = origin(request);
         String refText = text(request, "ref", 32);
-        String what = copy ? WHAT_TOTP : text(request, "what", 10);
+        String what = release == Release.COPY_TOTP ? WHAT_TOTP : text(request, "what", 10);
         if (origin == null || refText == null || what == null
                 || !(what.equals(WHAT_PASSWORD) || what.equals(WHAT_USERNAME) || what.equals(WHAT_TOTP))) {
             return error(BridgeError.BAD_REQUEST);
@@ -1314,7 +1334,16 @@ public final class BridgeService {
         if (what.equals(WHAT_TOTP) && !login.hasTotp()) {
             return error(BridgeError.NO_TOTP);
         }
+        boolean copy = release != Release.FRAME;
         boolean counted = !what.equals(WHAT_USERNAME);
+        if (copy && !counted) {
+            // a username is listed anyway, but a copy changes the clipboard: it counts as a lookup (10 a minute,
+            // 200 per unlock), not as a secret, and needs no re-prompt grant
+            BridgeError refused = lookup(session);
+            if (refused != null) {
+                return error(refused);
+            }
+        }
         Grant grant = null;
         if (counted && login.reprompt()) {
             grant = grant(session.pairingId, ref.entry(), origin, what, now);
@@ -1338,12 +1367,13 @@ public final class BridgeService {
                 }
             }
         }
+        Instant at = clock.instant();
         Password value;
         try {
             value = switch (what) {
                 case WHAT_USERNAME -> new Password(login.username().toCharArray()); // shown in the list anyway
                 case WHAT_PASSWORD -> vault.bridgePassword(ref.entry(), grant != null);
-                default -> vault.bridgeCode(ref.entry(), grant != null, clock.instant());
+                default -> vault.bridgeCode(ref.entry(), grant != null, at);
             };
         } catch (ReEntryRequiredException e) {
             return error(BridgeError.REPROMPT);
@@ -1358,17 +1388,21 @@ public final class BridgeService {
         try (value) {
             byte[] answer;
             if (copy) {
+                int period = what.equals(WHAT_TOTP) && release == Release.COPY
+                        ? vault.bridgeCodePeriod(ref.entry()) : 0;
                 try {
                     hooks.copy(value.characters());
                 } catch (RuntimeException e) {
                     return error(BridgeError.UNAVAILABLE);
                 }
-                answer = ok();
+                answer = release == Release.COPY_TOTP ? ok() : copied(what, period, at);
             } else {
                 answer = secretFrame(what, value.characters());
             }
             if (counted) {
                 released(session, login, origin, what, copy, grant, viaAllowance, now);
+            } else if (copy) {
+                show(session, login.title(), origin, COPIED_USERNAME); // a lookup: neither counted nor activity
             }
             if (chosen != null) {
                 chosen.use(what, now);
@@ -1378,6 +1412,21 @@ public final class BridgeService {
             }
             return answer;
         }
+    }
+
+    /**
+     * The answer to {@code copy}: what was copied, and for a code its period and the seconds it is still valid (never
+     * the code); the app clears the clipboard after 20 s if it still holds the value.
+     */
+    private static byte[] copied(String what, int period, Instant at) {
+        ObjectNode answer = JSON.createObjectNode();
+        answer.put("type", "copied");
+        answer.put("what", what);
+        if (period > 0) {
+            answer.put("period", period);
+            answer.put("remaining", (int) (period - Math.floorMod(at.getEpochSecond(), (long) period)));
+        }
+        return bytes(answer);
     }
 
     /** Whether the app finds the same match again for the origin: same entry, same host, same rules. */
@@ -1442,7 +1491,8 @@ public final class BridgeService {
         if (!viaAllowance && secretsThisUnlock <= SECRETS_PER_UNLOCK) {
             hooks.activity(); // only within the budget: an extension cannot keep the vault unlocked
         }
-        show(session, login.title(), origin, copied ? "copiedCode" : what);
+        show(session, login.title(), origin, !copied ? what : what.equals(WHAT_PASSWORD) ? COPIED_PASSWORD
+                : COPIED_CODE);
     }
 
     /** A notice in the app until it is seen, and a line of Browser activity (memory only). */

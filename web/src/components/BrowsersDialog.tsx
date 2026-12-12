@@ -12,6 +12,8 @@ const WHAT = {
   password: "security.browsers.activity.what.password",
   totp: "security.browsers.activity.what.totp",
   copiedCode: "security.browsers.activity.what.copiedCode",
+  copiedPassword: "security.browsers.activity.what.copiedPassword",
+  copiedUsername: "security.browsers.activity.what.copiedUsername",
   saved: "security.browsers.activity.what.saved",
   updated: "security.browsers.activity.what.updated",
   unchanged: "security.browsers.activity.what.unchanged",

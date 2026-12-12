@@ -636,6 +636,16 @@ public interface VaultService {
     }
 
     /**
+     * The period in seconds of the entry's first one-time code field (the field {@link #bridgeCode} reads), for the
+     * bridge's {@code copy} answer: how long the copied code stays valid. Not a secret; the code is never part of it.
+     *
+     * @throws java.util.NoSuchElementException if the entry has no one-time code
+     */
+    default int bridgeCodePeriod(UUID id) {
+        throw new UnsupportedOperationException("This vault has no bridge");
+    }
+
+    /**
      * Turns the card number hint on or off and rewrites the hint of every card number in the same
      * transaction; entries for which the change is refused are skipped and named.
      */

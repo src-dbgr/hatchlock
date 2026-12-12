@@ -214,6 +214,12 @@ public final class TestExtension {
                 + "\",\"port\":443,\"what\":\"" + what + "\"}");
     }
 
+    /** {@code copy}: the app copies {@code what} to its clipboard; the answer never holds the value. */
+    Answer copy(String ref, String host, String what) {
+        return request("{\"type\":\"copy\",\"ref\":\"" + ref + "\",\"scheme\":\"https\",\"host\":\"" + host
+                + "\",\"port\":443,\"what\":\"" + what + "\"}");
+    }
+
     Answer copyTotp(String ref, String host) {
         return request("{\"type\":\"copyTotp\",\"ref\":\"" + ref + "\",\"scheme\":\"https\",\"host\":\"" + host
                 + "\",\"port\":443}");

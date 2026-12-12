@@ -89,7 +89,7 @@ public final class WebServer implements AutoCloseable {
     private final RequestGuard guard;
     private final ApiHandler api;
     private final BridgeService bridge;
-    /** Copies a one-time code for the bridge's copyTotp; null: no clipboard */
+    /** Copies a username, password or code for the bridge's copy; null: no clipboard */
     private volatile Consumer<char[]> clipboard;
     private final StaticHandler files;
     private final int idleLockSeconds;
@@ -229,7 +229,7 @@ public final class WebServer implements AutoCloseable {
         api.browserHosts(hosts);
     }
 
-    /** How the bridge's {@code copyTotp} copies a code (the system clipboard, cleared after 20 s). */
+    /** How the bridge's {@code copy} copies a value (the system clipboard, cleared after 20 s if unchanged). */
     public void clipboard(Consumer<char[]> target) {
         this.clipboard = target;
     }

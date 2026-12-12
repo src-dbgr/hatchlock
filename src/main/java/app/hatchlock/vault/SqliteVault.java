@@ -1316,6 +1316,24 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         }
     }
 
+    @Override
+    public synchronized int bridgeCodePeriod(UUID id) {
+        requireUnlocked();
+        StoredEntry entry = existing(id);
+        EntryV2.Field field = firstTotp(entry.v2());
+        if (field == null) {
+            throw new NoSuchElementException("The entry has no one-time code");
+        }
+        byte[] uri = openTotp(id, field);
+        try (app.hatchlock.otp.OtpUri.Parameters parameters = app.hatchlock.otp.OtpUri.read(uri)) {
+            return parameters.period();
+        } catch (app.hatchlock.otp.InvalidOtpException e) {
+            throw otpFailed(field, e);
+        } finally {
+            wipe(uri);
+        }
+    }
+
     /** The first one-time code field of an entry, or null. */
     private static EntryV2.Field firstTotp(EntryV2 v2) {
         for (EntryV2.Field field : v2.fields()) {

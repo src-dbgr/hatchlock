@@ -426,6 +426,11 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     }
 
     @Override
+    public synchronized int bridgeCodePeriod(UUID id) {
+        return current.bridgeCodePeriod(id);
+    }
+
+    @Override
     public synchronized boolean cardNumberHint() {
         return current.cardNumberHint();
     }

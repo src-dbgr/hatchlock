@@ -97,7 +97,7 @@ export interface BrowserNotice {
   label: string;
   entry: string;
   host: string;
-  /** "password", "totp", "copiedCode"; for logins the browser saved: "saved", "updated", "unchanged", "generated", "regenerated". */
+  /** "password", "totp", "copiedCode", "copiedPassword", "copiedUsername"; for logins the browser saved: "saved", "updated", "unchanged", "generated", "regenerated". */
   what: string;
 }
 

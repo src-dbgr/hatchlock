@@ -193,6 +193,16 @@ describe("browser requests at the top of the vault", () => {
     expect(second!.textContent).toContain("“Mail” already keeps 5 previous passwords; replacing its password drops the oldest one.");
   });
 
+  it("names what the app copied for a browser", async () => {
+    const mock = installMock({ bridge: "demo" });
+    mock.server.bridge.release(mock.server.bridge.pairings[1]!, "Mail", "mail.example", "copiedPassword");
+    mock.server.bridge.release(mock.server.bridge.pairings[1]!, "Mail", "mail.example", "copiedUsername");
+    renderApp();
+    const notices = await screen.findByRole("region", { name: "Sent to browsers" });
+    expect(notices.textContent).toContain("Firefox (“Firefox at home”) got the password (copied) of “Mail” on mail.example");
+    expect(notices.textContent).toContain("Firefox (“Firefox at home”) got the username (copied) of “Mail” on mail.example");
+  });
+
   it("shows saved and generated logins as notices of their own", async () => {
     const mock = installMock({ bridge: "demo" });
     mock.server.bridge.release(mock.server.bridge.pairings[0]!, "new.example", "new.example", "saved");

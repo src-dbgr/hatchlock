@@ -41,6 +41,7 @@ and `envelope` are the exact text of one protocol message (JSON as sent, byte fo
 | `requestFrames` | the request frame of `save`: `0x00`, a 4-byte big-endian length and the JSON `head` (UTF-8), a 4-byte big-endian length and the `value` (the password, UTF-8) |
 | `writes` | saving and generating on a second connection, see below |
 | `picks` | "Search in Hatchlock" on a third connection: a picker, the user's choice in the app, its one candidate, see below |
+| `copies` | the app copying a username, a password and a one-time code on a fourth connection, see below |
 
 ## Transcript
 
@@ -105,3 +106,14 @@ field beyond the origin `BAD_REQUEST`, and after `advance10s` (10 seconds pass) 
 that imitates `github.com` is a bare `LOOKALIKE` (the extension knows the site from its `candidates`).
 Every `pick` that passes the rate limit counts as a lookup. No step ever carries a search query or a list of
 the vault.
+
+## Copies
+
+`copies` is a fourth connection of its own pairing, laid out as `transcript` (`requestPlaintext` is the
+JSON text, `answerText` the JSON answer), in which the app copies values to its own clipboard
+(API.md, `copy`): the username and the password of the `github.com` login, a code of a login without
+one (`NO_TOTP`), an unknown `what` (`BAD_REQUEST`), the one-time code of `accounts.shop.example`
+(answered with its `period` and the seconds `remaining`, never the code), the same with the earlier
+`copyTotp` (answered `ok`), and on the protected `bank.example` login the username (copied: it is listed
+anyway) and the password (`REPROMPT`). A step with `appAction` `advance2s` comes 2 seconds after the one
+before it (beyond the one secret a second); 31 seconds pass before `hello`. No answer holds a copied value.

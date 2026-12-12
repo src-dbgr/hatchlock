@@ -52,12 +52,22 @@ final class ClipboardCopy {
         CLEARED_UNVERIFIED
     }
 
+    /** How the wait is done: {@link Thread#sleep(Duration)}, or a fake clock in tests. */
+    interface Sleeper {
+        void sleep(Duration delay) throws InterruptedException;
+    }
+
     /** Waits for {@code delay}, then clears the clipboard if it still holds the text. */
     Outcome clearAfter(Duration delay) {
+        return clearAfter(delay, Thread::sleep);
+    }
+
+    /** As {@link #clearAfter(Duration)}, waiting with {@code sleeper}. */
+    Outcome clearAfter(Duration delay, Sleeper sleeper) {
         Thread onExit = new Thread(this::clearIfUnchanged, "clear-clipboard");
         Runtime.getRuntime().addShutdownHook(onExit); // Ctrl+C while waiting
         try {
-            Thread.sleep(delay);
+            sleeper.sleep(delay);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt(); // clear right away
         }

@@ -1838,8 +1838,15 @@ some were left out; no answer is ever larger than a frame), and, only when there
 `lookalike` domain (9.17); `secret` recomputes the match for the origin in the request and answers only if the
 same entry matches the same way. A password comes from `VaultService.bridgePassword` as `char[]`, a
 code from `bridgeCode` as digits (`Totp.digits`, never a `String`), and both go into a secret
-frame in an owned array that is sealed and wiped. `copyTotp` hands the digits to the system
-clipboard as `hatch totp --copy` does (`cli/BackgroundCopy`, cleared after 20 s if unchanged).
+frame in an owned array that is sealed and wiped. `copy` (and its earlier form `copyTotp`, a code)
+hands the username, the password's `char[]` or the digits to the system clipboard as
+`hatch totp --copy` does (`cli/BackgroundCopy`, cleared after 20 s if unchanged, on a daemon thread;
+the clipboard tool reads the value from its standard input) and answers only what was copied and,
+for a code, its period and the seconds left: the value never crosses the bridge. A copied password
+or code is a secret of the limits below (budget, re-prompt grant, activity) exactly like a fill; a
+copied username is a lookup, since it is listed anyway but each copy changes the clipboard. Every
+copy is a notice and a line of *Browser activity*; without a clipboard the answer is `UNAVAILABLE`
+and nothing is counted.
 
 **Limits** (`BridgeService`): one secret a second; 20 per unlock (all pairings), then each further
 one needs *Allow once* in the app; 60 per pairing and calendar day across unlocks and instances;
