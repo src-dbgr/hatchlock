@@ -2016,10 +2016,10 @@ starts without the cache, as fast as before; the relay's `-XX:+DisplayVMOutputTo
 `-Xlog:all=warning:stderr` keep them off standard output, the browser's pipe (`RelayAotCacheTest`;
 tried by hand: a missing, truncated or foreign file, a cache of another HotSpot build, a jar with a
 new time). The jar's time: it is rounded down to even seconds before the training (what a zip entry's
-DOS time holds); jpackage copies the image for each installer without the files' times, so a
-post-image script (`.sh` for the `.dmg` and `.deb`, `.wsf` for the `.msi`) gives the jar its time
-back, and Package.java checks it in each built `.dmg`, `.deb` and `.msi` (unpacked with `msiexec
-/a`). The `.tar.gz` keeps it, the `.zip` stores it; an unzip tool that only reads the DOS time in
+DOS time holds); jpackage copies the image for the `.dmg` and `.deb` without the files' times, so a
+post-image script gives the jar its time back in the `.dmg` and `.deb` (the `.msi` is made from the
+image itself), and Package.java checks it in each built `.dmg`, `.deb` and `.msi` (unpacked with
+`msiexec /a`). The `.tar.gz` keeps it, the `.zip` stores it; an unzip tool that only reads the DOS time in
 another time zone than the build's (UTC in CI) shifts it, and that relay starts without the cache.
 Not reproducible byte for byte: two assemblies from the same training differ (the JVM's own data),
 and the cache depends on the jar's time; every other file of the image is as before.

@@ -144,38 +144,14 @@ final class RelayCache {
     }
 
     /**
-     * The post-image script for the installers (jpackage runs it in its copy of the image, before it is packed):
-     * jpackage copies the image without the files' times, and the cache is only accepted with the jar's own
-     * modification time.
+     * The post-image script for the .dmg and .deb (jpackage runs it in its copy of the image, before it is packed):
+     * jpackage copies the image without the files' times there, and the cache is only accepted with the jar's own
+     * modification time. The .msi is made from the image itself (Package.java checks its jar's time).
      */
     static String postImageScript(Path image) {
         Path jar = appFolder(image).resolve(Package.JAR);
-        if (jar.toString().contains("'") || jar.toString().contains("\"")) {
+        if (jar.toString().contains("'")) {
             Package.fail("The image path must not contain a quote: " + image);
-        }
-        if (Package.OS == Package.Os.WINDOWS) {
-            // a Windows Script File (jpackage runs it with cscript in the image copy); PowerShell sets the time
-            return """
-                    <?xml version="1.0" ?>
-                    <package>
-                      <job id="postImage">
-                        <script language="JScript">
-                        <![CDATA[
-                          var shell = new ActiveXObject("WScript.Shell");
-                          var files = new ActiveXObject("Scripting.FileSystemObject");
-                          var jar = files.BuildPath(files.BuildPath(shell.CurrentDirectory, "app"), "%1$s");
-                          if (!files.FileExists(jar)) {
-                            WScript.Echo("post-image: no app\\%1$s in " + shell.CurrentDirectory);
-                            WScript.Quit(1);
-                          }
-                          var exit = shell.Run("powershell -NoProfile -NonInteractive -Command \"(Get-Item -LiteralPath '"
-                              + jar + "').LastWriteTimeUtc = (Get-Item -LiteralPath '%2$s').LastWriteTimeUtc\"", 0, true);
-                          WScript.Quit(exit);
-                        ]]>
-                        </script>
-                      </job>
-                    </package>
-                    """.formatted(Package.JAR, jar.toString().replace("\\", "\\\\"));
         }
         return """
                 #!/bin/sh

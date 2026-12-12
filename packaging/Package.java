@@ -285,11 +285,12 @@ public class Package {
                 "--vendor", VENDOR,
                 "--description", DESCRIPTION,
                 "--about-url", ABOUT_URL));
-        // run in jpackage's copy of the image: gives the jar its time back, which the relay's AOT cache checks
-        Path resources = Files.createDirectories(WORK.resolve("resources-" + type));
-        Path script = resources.resolve(APP_NAME + "-post-image." + (OS == Os.WINDOWS ? "wsf" : "sh"));
-        Files.writeString(script, RelayCache.postImageScript(image));
-        command.addAll(List.of("--resource-dir", resources.toString()));
+        if (OS != Os.WINDOWS) {
+            // run in jpackage's copy of the image: gives the jar its time back, which the relay's AOT cache checks
+            Path resources = Files.createDirectories(WORK.resolve("resources-" + type));
+            Files.writeString(resources.resolve(APP_NAME + "-post-image.sh"), RelayCache.postImageScript(image));
+            command.addAll(List.of("--resource-dir", resources.toString()));
+        }
         switch (OS) {
             // the GPL needs no acceptance: no license dialog in the .dmg/.msi, only the deb copyright file
             case LINUX -> command.addAll(List.of(
