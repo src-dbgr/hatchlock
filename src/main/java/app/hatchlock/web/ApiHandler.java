@@ -107,7 +107,7 @@ final class ApiHandler implements HttpHandler {
     private static final Pattern FIELD_PATH = Pattern.compile(
             "/api/entries/([0-9a-fA-F-]{36})/fields(?:/([0-9a-fA-F-]{36})(/value|/code)?)?");
     private static final Pattern BROWSER_PATH = Pattern.compile(
-            "/api/browsers/(pairings|confirmations|picks|health)/([0-9a-f]{16}|[0-9a-f]{32})(/allow|/refuse|/reprompt|/remove-pairing|/write|/choose|/cancel|/sites|/shown)?");
+            "/api/browsers/(pairings|confirmations|picks|health)/([0-9a-f]{16}|[0-9a-f]{32})(/allow|/refuse|/reprompt|/remove-pairing|/write|/identities|/choose|/cancel|/sites|/shown)?");
     private static final Pattern ATTACHMENT_PATH = Pattern.compile(
             "/api/entries/([0-9a-fA-F-]{36})/attachments(?:/([0-9a-fA-F-]{36})(/content)?)?");
 
@@ -395,6 +395,9 @@ final class ApiHandler implements HttpHandler {
     }
 
     record BrowserAccessRequest(Boolean enabled) {
+    }
+
+    record IdentityScopeDto(boolean identities) {
     }
 
     record WriteScopeDto(boolean write) {
@@ -2147,7 +2150,7 @@ final class ApiHandler implements HttpHandler {
      * The browser bridge's pairings and the requests that wait for the user (docs/API.md, "Browsers"):
      * {@code DELETE /api/browsers/pairings/{id}}, {@code POST /api/browsers/confirmations/{id}/allow},
      * {@code …/refuse}, {@code …/remove-pairing}, {@code …/reprompt} (with a re-entry) and
-     * {@code PUT /api/browsers/pairings/{id}/write} ("may save logins"), {@code POST /api/browsers/picks/{id}/choose}
+     * {@code PUT /api/browsers/pairings/{id}/write} ("may save logins"), {@code …/identities} ("may fill identities"), {@code POST /api/browsers/picks/{id}/choose}
      * and {@code …/cancel} ("Search in Hatchlock"), {@code POST /api/browsers/health/{id}/shown} (the password
      * check a browser asked for was shown).
      */
@@ -2169,6 +2172,18 @@ final class ApiHandler implements HttpHandler {
                     throw new NotFoundException();
                 }
                 Http.sendJson(exchange, 200, new WriteScopeDto(request.enabled()));
+                return;
+            }
+            case "PUT pairings/identities" -> {
+                BrowserAccessRequest request = Http.readJson(exchange, BrowserAccessRequest.class);
+                if (request.enabled() == null) {
+                    throw new InvalidInputException(Code.VALUE_REQUIRED, "enabled is required",
+                            Map.of("what", "enabled"));
+                }
+                if (!bridge.setIdentityScope(id, request.enabled())) {
+                    throw new NotFoundException();
+                }
+                Http.sendJson(exchange, 200, new IdentityScopeDto(request.enabled()));
                 return;
             }
             case "POST picks/choose" -> {

@@ -651,9 +651,10 @@ public interface VaultService {
      * (docs/concepts/browser-extension.md 5.7): favourites first, then by title. Display data only: title, re-prompt
      * flag, and for a card its brand and the card number hint. Never a field's value.
      *
-     * @param kind {@code card} or {@code identity}
+     * @param kind  {@code card} or {@code identity}
+     * @param limit the most to return: the first ones in that order (only they are built)
      */
-    default java.util.List<BridgeItem> bridgeItems(String kind) {
+    default java.util.List<BridgeItem> bridgeItems(String kind, int limit) {
         throw new UnsupportedOperationException("This vault has no bridge");
     }
 

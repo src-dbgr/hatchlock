@@ -109,7 +109,7 @@ export interface BrowserNotice {
  */
 export interface BrowserConfirmation {
   id: string;
-  kind: "secret" | "lookups" | "reprompt" | "write" | "writeScope";
+  kind: "secret" | "lookups" | "reprompt" | "write" | "writeScope" | "identityScope";
   browser: string;
   label: string;
   entry: string | null;
@@ -120,7 +120,7 @@ export interface BrowserConfirmation {
   /** "write": "create" (a new login) or "update" (replaces the password of `entry`); null for other kinds. */
   action?: "create" | "update" | null;
   /** "write": why it needs a click: "unlock", "daily", "entryDaily" (the login's replacement of the day was used), "historyFull" (the oldest previous password would be dropped). */
-  reason?: "unlock" | "daily" | "entryDaily" | "historyFull" | null;
+  reason?: "unlock" | "daily" | "entryDaily" | "historyFull" | "card" | null;
 }
 
 /**
@@ -184,6 +184,8 @@ export interface BrowserPairing {
   lastUsed: string;
   /** "May save logins": the browser may save logins and generate passwords into unlocked vaults (off by default). */
   write: boolean;
+  /** "May fill identities": the browser may fill identities into web forms (off by default). */
+  identities: boolean;
 }
 
 /** One release in Browser activity (memory only, the last 100). */

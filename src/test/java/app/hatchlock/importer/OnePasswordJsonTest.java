@@ -118,6 +118,8 @@ class OnePasswordJsonTest {
     @Test
     void cardsAndIdentitiesKeepTheirRoles() throws Exception {
         try (EntryImportPlan plan = plan(OnePasswordFixtures.export())) {
+            assertEquals(Boolean.TRUE, titled(plan, "Test Visa").content().reprompt(),
+                    "an imported card asks for the master first");
             assertEquals(List.of(
                     "text|cardholder name|card.holder|Alice Example",
                     "text|type|card.brand|Visa",

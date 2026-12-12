@@ -406,8 +406,8 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     }
 
     @Override
-    public synchronized List<BridgeItem> bridgeItems(String kind) {
-        return current.bridgeItems(kind);
+    public synchronized List<BridgeItem> bridgeItems(String kind, int limit) {
+        return current.bridgeItems(kind, limit);
     }
 
     @Override

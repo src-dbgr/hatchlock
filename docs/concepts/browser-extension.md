@@ -38,9 +38,12 @@ Goals:
    on macOS, Windows and Linux.
 4. **No new attack surface for web pages:** nothing a page can reach that it cannot reach today.
 5. **Least privilege:** the extension can ask for the candidates of one origin and for one secret
-   at a time. It cannot list the vault, search it, export it, change it or unlock it. (When the user
-   chooses a login in the app for a page, 5.6, the search runs in the app and the extension learns only
-   that one login; this stays true.)
+   at a time. It cannot search the vault, export it, change it or unlock it, and it cannot list its logins.
+   (When the user chooses a login in the app for a page, 5.6, the search runs in the app and the extension
+   learns only that one login.) One exception is bounded on purpose: for a page with a payment or address
+   form, `items` (5.7) names up to 20 entries, the first 10 cards and the first 10 identities (favourites
+   first), the same ones on every page, with titles and a card's brand and last four digits only; their
+   values come one entry at a time, and every card's only after the user's click in the app.
 6. **The user stays in control:** pairing of each browser profile is confirmed in the app, every
    pairing can be revoked there, and the app shows what the browser asked for.
 
@@ -555,28 +558,38 @@ so there is no match: the rules below decide what a page may get instead.
 
 * **The page asks first, by its fields.** The extension looks for fields by their autocomplete tokens (`cc-number`,
   `cc-exp`, `postal-code`, `email` …) in the top document only, and asks the app for cards only if the page has
-  card fields and for identities only if it has address or contact fields, each only while its switch in the
-  extension's settings is on (both on by default).
-* **No listing.** `items` gives at most 10 cards and 10 identities, display data only: a card's title, brand and
-  last four digits (the card number hint the app's lists show; none while the vault's hint is off) and whether it
-  is protected; an identity's title and whether it is protected. No name, number, expiry or address. It counts as
-  a lookup of 5.2.
-* **Only the fields the page has.** A click on one item sends `values` with the parts the page's checked fields
-  need (autocomplete tokens) and gets exactly those, computed in the app: a page with a postal-code field alone
-  gets the postal code, not the street. A card's PIN and an identity's document number are never a part. One
-  `values` is one secret of the budgets of 5.2 (one a second, 20 per unlock, 60 a day), a notice and a line of
-  *Browser activity* (`card`, `identity`).
-* **Cards: re-prompt by default.** New cards are created with the re-prompt flag on in the app (the user may turn it
-  off per card); a card with the flag needs the master passphrase in the app for each fill (a grant of 5.4 for one
-  fill). Cards made before, imported or with the flag off are filled within the budgets like a password.
+  card fields and for identities only if it has an address or contact form (two parts of an identity or more),
+  each only while its switch in the extension's settings is on (both on by default).
+* **A bounded list, not a listing.** `items` gives at most 10 cards and 10 identities, always the same first ones
+  (favourites first, then by title), display data only: a card's title, brand and last four digits (the card number
+  hint the app's lists show; none while the vault's hint is off) and whether it is protected; an identity's title and
+  whether it is protected. No name, number, expiry or address. It counts as a lookup of 5.2. An entry past the
+  tenth cannot be filled from the browser; the popup says so (make it a favourite to bring it forward).
+* **Only the fields the page marks for it.** The popup names the parts the form will receive before *Fill* ("Name,
+  E-mail, Birth date …"). A click sends `values` with the parts the page's checked fields need (autocomplete
+  tokens) and gets exactly those, computed in the app: a page with a postal-code field alone gets the postal code,
+  not the street. A card's PIN and an identity's document number are never a part. One `values` is one secret of
+  the budgets of 5.2 (one a second, 20 per unlock, 60 a day), a notice and a line of *Browser activity*
+  (`card`, `identity`); one that finds none of its parts (`NO_VALUE`) releases nothing but counts as a lookup
+  and waits the second, so it is no free oracle.
+* **Every card is confirmed in the app.** Each card fill through the bridge needs the user's *Allow once* in the
+  app, which names the card and the page, whatever the card's flags and the budgets say: cards made before, imported
+  or with the re-prompt flag off are protected as well, and a compromised extension gets no card number without a
+  click in the app per card. A card with the re-prompt flag (on for new and imported cards, the user may turn it off
+  per card) asks for the master passphrase instead, which names the card and the page as well (a grant of 5.4 for
+  one fill).
+* **Identities need the pairing's permission.** "May fill identities" is a scope per pairing, off by default and
+  granted only in the app: the first identity fill of a pairing without it is refused (`NO_IDENTITIES`) and asks
+  the user once per unlock (*Allow filling identities*, or the switch under *Browsers*). Then identities are filled
+  within the budgets. Birth date, address parts and phone need a second click in the popup that names them.
 * **Cards only on `https` pages**, never on a strong lookalike (6.4), never in an iframe (6.6, top document only);
   the app refuses a card for an `http` page (`NOT_SECURE`) and either kind on a strong lookalike itself, since it
-  cannot see the page. Identities fill on `https` and on `http` pages (the page's own origin; nothing of an
-  identity is bound to a site).
+  cannot see the page. Identities fill on `https` and on `http` pages; on an `http` page the popup says "This page is
+  not secure" and every fill needs its second click.
 * **Field checks of their own** (7.3): the card number only into a field marked `cc-number`, the security code
   only into one marked `cc-csc`, never into a field that is not marked so; every target passes the visibility
-  checks of 7.3; identity values only into fields marked with their token (or, where a field has no token, a
-  conservative name of it, never a password field).
+  checks of 7.3 and stricter ones for disguised fields; identity values only into fields marked with their token
+  (or, where a field has no token, a conservative name of it, never a password field).
 
 ## 6. Domain matching
 
@@ -809,8 +822,13 @@ into a hidden or covered one; the card number only into a field whose autocomple
 security code only into `cc-csc`; identity values into fields with their token, or, for a field without any token,
 a name or id that names it plainly (`email`, `phone`, `zip`, `postcode`, `city` …), never into a password field;
 the fields of one form and one section (`section-*`, `shipping`/`billing`): the focused field's group, else the
-only group, else the popup asks to click into the form first. A field that fails a check is skipped, never
-written; if a target fails the check again right before the writes, nothing is written. A page can still read a filled field with its own scripts; that is inherent in filling
+only group, else the popup asks to click into the form first. Against disguised fields: at least 16×16 CSS pixels,
+at least half as high as the tallest field of the group, and a text colour that is not transparent and not the
+field's own background colour. A field that fails a check is not a target (and its part is not asked for). A
+page with more than 300 fields or 20 000 elements is not searched for payment or address forms at all. The
+write pass finds its targets again and writes only if they are exactly the targets of the check pass (the same
+fields with the same parts, in the same order); any difference, or a target failing a check again right before the
+writes, and nothing is written. A page can still read a filled field with its own scripts; that is inherent in filling
 and the reason why matching (6) is strict.
 
 ### 7.4 Inline menu (opt-in)
@@ -1106,7 +1124,7 @@ remains after it.
 | 31 | compromised Hatchlock extension, or a page that fools the user | uses "Search in Hatchlock" to search or list the vault, to probe lookalikes, to get a login filled on a phishing page or saved for it, or to spam the user with pickers | medium | `pick` carries only the origin and answers only `pick.pending` (a bare `LOOKALIKE` on a strong lookalike); the search runs in the app's UI; only the login the user chooses there is listed, to that session and origin, for 5 minutes and one fill through the ordinary checks and budgets; never on a strong lookalike; the origin shown prominently beside the login's saved sites; *Add this website* off by default, and for a page of another site only after a warning and a second explicit confirmation naming the login, each add a notice; *Use this login* only after a second; one picker at a time, one per pairing every 10 s, backing off from 1 to 16 minutes after pickers without a choice, each a lookup of the lookup budget; nothing while "No browser access"; every choice, add and refusal in *Browser activity* (5.6) | a user who confirms a login, and possibly its website, for a page the rules do not recognise as a lookalike gets it filled there once (as if they copied it by hand) and, after the second confirmation, offered there later; **low, accepted** |
 | 32 | other local programs, clipboard managers, the system's clipboard history and sync (Universal Clipboard on macOS and iOS, Windows clipboard history and cloud sync), and after a paste the page or a compromised extension | read a password or code that *Copy password* / *Copy code* put on the system clipboard | medium | the app copies only on a click in the popup (600 ms guard), within the secret budgets and the re-prompt grant of a fill, and a `site` match only after the confirmation naming both hosts (5.3); the clipboard is cleared after 20 s if unchanged, at once on a lock or vault switch, and when the app quits; the tools are started by absolute path and killed after 10 s; the popup offers *Fill* first and the copies as secondary buttons | a copied value is readable by every program of the user for up to 20 s, and a clipboard history, a clipboard manager or a sync to other devices may keep a copy the app cannot clear; a crash or SIGKILL of the app leaves the value; once pasted, the page (and any extension with access to it) has it as after a fill |
 | 33 | compromised Hatchlock extension | learns from `health` which of the probed sites' passwords are weak, shared, old or leaked, to pick targets; uses `save` as a reuse oracle (save a guessed password, then read from the next lookups which other login turned `reused`); spams `health.show` | low | flags only, never a password, hash, strength or which other entry shares it; none for re-prompt logins, and they are no reuse partners; only for candidates of the lookup budget (5.1, 5.2); `breached` only after the user's own check with a leak list; a password the bridge set carries no flag and is no partner until the user's next check in the app; `health.show` only for a candidate with findings, once per 10 s with `open` and `pick`, a lookup, answered `ok` (5.1) | per probed site one bit each of weak, reused, old, leaked; after the user's next check, one guess per bridge write (at most 10 per unlock, 30 a day, each visible in the app) tested against the logins of the sites the extension then probes; flags lag a change by one pass (about 30 ms for 2 000 logins), showing the last ready ones for unchanged logins; **low, accepted**: the extension gets the password itself on a fill anyway, and the user sees the same in the app |
-| 34 | compromised Hatchlock extension, or a malicious payment or address form | lists the vault's cards and identities; gets card numbers and personal data for many sites; fills a hidden field, a field of another meaning (the security code into a comment field) or a phishing page | high | `items` only display data, 10 of a kind, a lookup; `values` only the parts asked for, one secret of the budgets each, a notice each; never a PIN or a document number; re-prompt on for new cards (one fill per master passphrase in the app); no card for `http` pages, nothing on a strong lookalike, top document only; number and code only into fields marked `cc-number` and `cc-csc` that pass the checks of 7.3 (5.7, 7.3) | per unlock the titles of up to 10 cards and 10 identities per lookup, and up to 20 fills of cards without the re-prompt flag (made before, imported or with the flag off) or of identities, visible in the app as they happen; **medium, accepted**: as for passwords (#11) |
+| 34 | compromised Hatchlock extension, or a malicious payment or address form | lists the vault's cards and identities; gets card numbers and personal data for many sites; fills a hidden or disguised field, a field of another meaning (the security code into a comment field) or a phishing page | high | `items` only display data of the first 10 cards and 10 identities (always the same ones), a lookup; `values` only the parts asked for, one secret of the budgets each, a notice each, `NO_VALUE` a lookup; **every card fill only after the user's click in the app naming the card and the page** (or the master passphrase for a protected card); identities only for a pairing the user allowed in the app; never a PIN or a document number; re-prompt on for new and imported cards; no card for `http` pages, nothing on a strong lookalike, top document only; number and code only into fields marked `cc-number` and `cc-csc`; the popup names the parts before *Fill*, sensitive ones and `http` pages need a second click; fields pass the checks of 7.3 and those against disguised fields (5.7, 7.3) | the titles of up to 20 entries (the same 10 cards and 10 identities on every page, a card's brand and last four digits); for a pairing allowed to fill identities, up to 20 identity fills per unlock (60 a day) without a click in the app, visible as they happen; a card number only with a click in the app per card; a field the checks cannot tell from a real one; **medium, accepted** |
 
 The critical and high findings that a naive design would leave open, and how this one closes them:
 

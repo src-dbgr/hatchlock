@@ -69,5 +69,7 @@ public enum BridgeError {
     /** The app shows a picker for another browser or page at this moment: choose or cancel it there first. */
     PICK_BUSY,
     /** The card or identity has none of the values the page's form asks for: nothing was released or counted. */
-    NO_VALUE
+    NO_VALUE,
+    /** The pairing may not fill identities: the app asks the user ("may fill identities", off by default). */
+    NO_IDENTITIES
 }

@@ -147,6 +147,8 @@ export const security = {
   "security.request.writeLimitUnlock": "It has saved 10 logins since the unlock; each further one needs your click here.",
   "security.request.writeLimitDaily": "It has reached its daily limit (30 saved logins or 60 passwords); each further one needs your click here.",
   "security.browsers.pairings.write": "May save logins",
+  "security.browsers.pairings.identities": "May fill identities",
+  "security.browsers.pairings.identitiesLabel": "{label} ({browser}) may fill identities",
   "security.browsers.pairings.writeLabel": "{label} ({browser}) may save logins",
   "security.browsers.pairings.writeHint":
     "A browser that may save logins can create logins and replace passwords of the website it shows, on your click in the extension; every save appears under Browser activity.",
@@ -162,6 +164,11 @@ export const security = {
   "security.request.lookups": "The browser {who} has looked up 200 websites since the vault was unlocked.",
   "security.request.reprompt": "The browser {who} asks for “{entry}” on {host}. This entry asks for your master passphrase first.",
   "security.request.secret": "The browser {who} asks for the {what} of “{entry}” on {host}.",
+  "security.request.cardEach": "Every card the browser fills needs your click here; it names the card and the page.",
+  "security.request.identityScope": "The browser {who} asks to fill names, addresses and other details of your identities into web forms.",
+  "security.request.identityScopeHint":
+    "If you allow it, this extension may fill identities on your click in the extension, for all vaults on this computer, within the limits under “Browsers”. You can turn it off there.",
+  "security.request.allowIdentities": "Allow filling identities",
   "security.request.limitDaily": "It has had 60 passwords and codes today; each further one needs your click here.",
   "security.request.limitUnlock": "It has had 20 passwords and codes since the unlock; each further one needs your click here.",
   "security.request.tooEarly": "Look at the request for a second before you allow it.",

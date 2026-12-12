@@ -1111,14 +1111,22 @@ class BridgeVectorsTest {
             } finally {
                 wipe(list);
             }
+            String cardValues = "{\"type\":\"values\",\"ref\":\"" + visa + "\"," + shop
+                    + ",\"parts\":[\"cc-number\",\"cc-exp-month\",\"cc-exp-year\",\"cc-csc\"]}";
+            wipe(sealedStep(steps, replay, extension, "values (card, before the click in the app)", List.of(), ++s,
+                    cardValues));
+            allowInApp(replay.fixture);
             wipe(sealedStep(steps, replay, extension, "values (card: number, expiry, security code)", List.of(), ++s,
-                    "{\"type\":\"values\",\"ref\":\"" + visa + "\"," + shop
-                            + ",\"parts\":[\"cc-number\",\"cc-exp-month\",\"cc-exp-year\",\"cc-csc\"]}"));
-            replay.fixture.advance(java.time.Duration.ofSeconds(2));
+                    cardValues));
+            ((ObjectNode) steps.get(steps.size() - 1)).put("appAction", "allow");
+            String identityValues = "{\"type\":\"values\",\"ref\":\"" + home + "\"," + shop
+                    + ",\"parts\":[\"given-name\",\"family-name\",\"postal-code\",\"address-level2\"]}";
+            wipe(sealedStep(steps, replay, extension, "values (identity, before the pairing may fill identities)",
+                    List.of(), ++s, identityValues));
+            allowInApp(replay.fixture);
             wipe(sealedStep(steps, replay, extension, "values (identity: name and postal code)", List.of(), ++s,
-                    "{\"type\":\"values\",\"ref\":\"" + home + "\"," + shop
-                            + ",\"parts\":[\"given-name\",\"family-name\",\"postal-code\",\"address-level2\"]}"));
-            ((ObjectNode) steps.get(steps.size() - 1)).put("appAction", "advance2s");
+                    identityValues));
+            ((ObjectNode) steps.get(steps.size() - 1)).put("appAction", "allow");
             wipe(sealedStep(steps, replay, extension, "values (a PIN is never a part)", List.of(), ++s,
                     "{\"type\":\"values\",\"ref\":\"" + visa + "\"," + shop + ",\"parts\":[\"cc-pin\"]}"));
             wipe(sealedStep(steps, replay, extension, "values (a protected card)", List.of(), ++s,
@@ -1132,12 +1140,23 @@ class BridgeVectorsTest {
         return forms;
     }
 
+    /**
+     * The user's click in the app on the request waiting there (the card's "Allow once", "Allow filling identities"),
+     * after it was shown for 2 seconds (also past the one secret a second).
+     */
+    static void allowInApp(BridgeFixture fixture) {
+        BridgeService.ConfirmationView request = fixture.service.uiState().confirmations().getFirst();
+        fixture.advance(java.time.Duration.ofSeconds(2));
+        assertEquals(BridgeService.Decision.DONE, fixture.service.allow(request.id()));
+    }
+
     /** The forms exchange replays against the app: display data in the list, exactly the parts asked for. */
     @Test
     void theFormsExchangeReplaysAgainstTheApp() throws Exception {
         JsonNode forms = vectors().get("forms");
         assertEquals(List.of("pair.begin", "pair.confirm", "hello", "items (shop.example)",
-                "values (card: number, expiry, security code)", "values (identity: name and postal code)",
+                "values (card, before the click in the app)", "values (card: number, expiry, security code)",
+                "values (identity, before the pairing may fill identities)", "values (identity: name and postal code)",
                 "values (a PIN is never a part)", "values (a protected card)", "items (a card for an http page)"),
                 names(forms.get("steps")));
         try (Replay replay = new Replay()) {
@@ -1147,8 +1166,8 @@ class BridgeVectorsTest {
                 if (i++ == 2) {
                     replay.fixture.advance(java.time.Duration.ofSeconds(31));
                 }
-                if (step.path("appAction").asText("").equals("advance2s")) {
-                    replay.fixture.advance(java.time.Duration.ofSeconds(2));
+                if (step.path("appAction").asText("").equals("allow")) {
+                    allowInApp(replay.fixture);
                 }
                 assertEquals(step.get("answer").asText(), replay.send(appRandom(step), step.get("request").asText()),
                         step.get("name").asText());
@@ -1158,12 +1177,14 @@ class BridgeVectorsTest {
         for (String value : List.of("4111", "123", "9876", "Ann", "Hauptstrasse", "X1234567", "2029")) {
             assertFalse(list.contains(value), value);
         }
-        byte[] card = HEX.parseHex(forms.get("steps").get(4).get("answerPlaintext").asText());
+        assertTrue(forms.get("steps").get(4).get("answerText").asText().contains("CONFIRM_IN_APP"));
+        assertTrue(forms.get("steps").get(6).get("answerText").asText().contains("NO_IDENTITIES"));
+        byte[] card = HEX.parseHex(forms.get("steps").get(5).get("answerPlaintext").asText());
         assertEquals(0, card[0]);
         String text = new String(card, UTF_8);
         assertTrue(text.contains("4111111111111111") && text.contains("123"));
         assertFalse(text.contains("9876") || text.contains("Ann"), "the PIN and the holder were not asked for");
-        byte[] identity = HEX.parseHex(forms.get("steps").get(5).get("answerPlaintext").asText());
+        byte[] identity = HEX.parseHex(forms.get("steps").get(7).get("answerPlaintext").asText());
         String person = new String(identity, UTF_8);
         assertTrue(person.contains("8001") && person.contains("Zürich"));
         assertFalse(person.contains("Hauptstrasse") || person.contains("X1234567") || person.contains("ann@"));

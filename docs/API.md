@@ -1535,9 +1535,11 @@ below). Every endpoint needs the session token and an unlocked vault (`423` othe
   10 writes per unlock, `daily` beyond 30 per pairing and day or a generated password beyond the
   secret budgets (also `daily: true`), `entryDaily` the login's replacement of the day is used,
   `historyFull` the oldest previous password would be dropped; *Allow once* allows that one write
-  only: that pairing, origin, login, save or generate, create or update) and `writeScope` (the first write of a pairing that may not save logins yet; it is
-  asked once per unlock, and *Refuse* keeps it from asking again until the next unlock). Ended by
-  every lock.
+  only: that pairing, origin, login, save or generate, create or update), `writeScope` (the first write of a pairing that may not save logins yet; it is
+  asked once per unlock, and *Refuse* keeps it from asking again until the next unlock) and `identityScope` (the
+  first identity fill of a pairing that may not fill identities yet, asked in the same way; *Allow* turns on
+  "may fill identities"). A `secret` with `what` `card` and `reason` `card` is the confirmation every card fill
+  needs ("Cards and identities"). Ended by every lock.
 * `pick`: the one open picker of "Search in Hatchlock" ("Choosing a login in the app" below), or
   `null`: a browser's page (`origin`: scheme, host and port, the port only if it is not the scheme's
   default; `host` ASCII) has no login and the user asked there to choose one in the app. `secure`:
@@ -1553,13 +1555,14 @@ below). Every endpoint needs the session token and an unlocked vault (`423` othe
 
 | Request | Answer |
 |---|---|
-| `GET /api/browsers` | `200 { "available", "unavailable", "pairings": [ { "id", "label", "browser", "caller", "created": "2026-12-10", "lastUsed": "2026-12-10", "write": false } ], "browserAccess": true, "activity": [ { "time", "browser", "label", "entry", "host", "what" } ] }`: every pairing of this computer (oldest first, last use to the day), the open vault's setting, the last 100 releases (memory only, newest first) |
+| `GET /api/browsers` | `200 { "available", "unavailable", "pairings": [ { "id", "label", "browser", "caller", "created": "2026-12-10", "lastUsed": "2026-12-10", "write": false, "identities": false } ], "browserAccess": true, "activity": [ { "time", "browser", "label", "entry", "host", "what" } ] }`: every pairing of this computer (oldest first, last use to the day), the open vault's setting, the last 100 releases (memory only, newest first) |
 | `DELETE /api/browsers/pairings/{id}` | `204`; `404` if there is none. Deletes the pairing's file; its sessions in every instance end at their next request (`UNPAIRED`) |
 | `PUT /api/browsers/pairings/{id}/write` | body `{ "enabled": true }` → `200 { "write": true }`; `404` if there is none. "May save logins" for this pairing (all vaults on this computer). Off: the proposals of its sessions are dropped at once |
+| `PUT /api/browsers/pairings/{id}/identities` | body `{ "enabled": true }` → `200 { "identities": true }`; `404` if there is none. "May fill identities" for this pairing (all vaults on this computer; off by default, also granted by *Allow* on the request a first identity fill raises) |
 | `POST /api/browsers/pairings/remove-all` | `200 { "removed": 2 }` |
 | `POST /api/browsers/pairing/cancel` | `204`: the pending pairing ends |
 | `POST /api/browsers/notices/seen` | body `{ "ids": ["…"] }`, or `{ "ids": null }` for all → `204` |
-| `POST /api/browsers/confirmations/{id}/allow` | `204`: "Allow once" (one secret of that entry for that pairing and origin, within 2 minutes; for `write`, that one write: pairing, origin, login, save or generate, create or update), "Allow 200 more lookups", or for `writeScope` "Allow saving logins" (the pairing's scope is turned on). `409 TOO_EARLY` within the first second after the request was first shown in a state answer; `404` for a re-prompt request |
+| `POST /api/browsers/confirmations/{id}/allow` | `204`: "Allow once" (one secret of that entry for that pairing and origin, within 2 minutes; for `write`, that one write: pairing, origin, login, save or generate, create or update), "Allow 200 more lookups", or for `writeScope` "Allow saving logins" and for `identityScope` "Allow filling identities" (the pairing's scope is turned on). `409 TOO_EARLY` within the first second after the request was first shown in a state answer; `404` for a re-prompt request |
 | `POST /api/browsers/confirmations/{id}/refuse` | `204` |
 | `POST /api/browsers/confirmations/{id}/remove-pairing` | `204`: removes the pairing that made the request |
 | `POST /api/browsers/picks/{id}/sites` | body `{ "entry": "<id of a login>" }` → `200 { "sites": ["shop.example"], "related": false }`: the sites (registrable domains, Public Suffix List) of the login's saved websites, shown beside the page, and whether the page's site is one of them. `404` as for `choose` |
@@ -1906,11 +1909,21 @@ ever comes with a list.
    is `country-name` and the one before that `address-level1`; otherwise no address part. A value of more than
    500 characters is left out.
 4. A `values` is **one secret** of the budgets, whatever the number of parts: 1 a second, 20 per unlock, 60 per
-   pairing and day, then `CONFIRM_IN_APP` and *Allow once* (which names the item and `card` or `identity`). An
-   item with the re-prompt flag answers `REPROMPT` until the user entered the master passphrase in the app for
-   this request; that grant is for this item, pairing and origin and **one** fill. The web UI creates new cards
-   with the re-prompt flag on (the user may turn it off per card). Every released `values` is a notice and a line
-   of *Browser activity*, `what` `card` or `identity`. "No browser access" refuses both requests.
+   pairing and day, then `CONFIRM_IN_APP` and *Allow once* (which names the item and `card` or `identity`). A
+   `values` that finds none of its parts (`NO_VALUE`) counts as a lookup and as the second's secret.
+5. **Every card fill needs the user's click in the app**: a card's `values` answers `CONFIRM_IN_APP` (a `secret`
+   confirmation with `what` `card` and `reason` `card`, naming the card and the page) until the user's *Allow
+   once* for this card, pairing and origin, which allows one fill within 2 minutes, whatever the card's flags and
+   the budgets say. A card with the re-prompt flag answers `REPROMPT` instead, until the user entered the master
+   passphrase in the app; that grant (this card, pairing and origin, **one** fill) is its confirmation. The web UI
+   and the importers create cards with the re-prompt flag on (the user may turn it off per card).
+6. **Identities need the scope "may fill identities"** of the pairing, off by default: without it an identity's
+   `values` answers `NO_IDENTITIES` and the app asks the user (once per unlock; *Refuse* keeps it from asking
+   again until the next unlock); *Allow filling identities* or the switch under *Browsers*
+   (`PUT /api/browsers/pairings/{id}/identities`) turns it on. Stored as `identities=1` in the pairing's file. An
+   identity with the re-prompt flag needs the grant as a card does.
+7. Every released `values` is a notice and a line of *Browser activity*, `what` `card` or `identity`. "No browser
+   access" refuses both requests.
 
 ### Saving and generating
 
@@ -2068,6 +2081,7 @@ The extension's messages are those of its popup.
 | `GENERATED_ENTRY` | The target's password is generated; a typed password or a passphrase is not saved into it | Sealed; the session stays | "This login has a generated password. Change it in the Hatchlock app." |
 | `INVALID_VALUE` | A value is not plain text, empty or too long, or the generator options are invalid | Sealed; the session stays | "Hatchlock cannot save this value from the page." |
 | `PICK_BUSY` | The app shows a picker for another browser or page | Sealed; the session stays | "Hatchlock is waiting for a choice for another page. Choose or cancel it there first." with *Open Hatchlock* |
+| `NO_IDENTITIES` | `values` of an identity from a pairing that may not fill identities; the app asks the user (once per unlock) | Sealed; the session stays | "Allow this browser to fill identities in the Hatchlock app, then click again." with *Open Hatchlock* |
 | `NO_VALUE` | The card or identity has none of the parts `values` asked for | Sealed; the session stays | "This entry has none of the details this form asks for." |
 | `UNAVAILABLE` | The app cannot do it: the bridge is not ready (`hello`, `pair.begin`), the pairing file cannot be written (`pair.confirm`, `unpair`), no clipboard tool (`copy`, `copyTotp`; nothing is counted), or the tool failed or hung after it got the value (counted, fail closed) | At `hello` and in a pairing: no session, nothing stored. Sealed: the session stays, the pairing is kept | "Hatchlock could not do this (UNAVAILABLE)."; after *Disconnect*, "This browser forgot its connection. Hatchlock could not be told …" (the key is deleted here all the same) |
 

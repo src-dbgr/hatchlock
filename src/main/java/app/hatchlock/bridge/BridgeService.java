@@ -181,6 +181,8 @@ public final class BridgeService {
     static final String REASON_DAY = "daily";
     static final String REASON_ENTRY_DAY = "entryDaily";
     static final String REASON_HISTORY = "historyFull";
+    /** Why a card fill waits for the user: every card is confirmed in the app (concept 5.7). */
+    static final String REASON_CARD = "card";
     static final String GENERATE = "generate";
     /**
      * A placeholder or reference as KeePass-style tools interpret them ({@code {REF:P@I:…}}, {@code {USERNAME}},
@@ -339,7 +341,7 @@ public final class BridgeService {
 
     /** A pairing as the settings list it. */
     public record PairingView(String id, String label, String browser, String caller, String created,
-                              String lastUsed, boolean write) {
+                              String lastUsed, boolean write, boolean identities) {
     }
 
     /** One entry of "Browser activity". */
@@ -496,7 +498,9 @@ public final class BridgeService {
         /** a write beyond the write budget (or a generated password beyond the secret budget) */
         WRITE("write"),
         /** the first write of a pairing without the scope "may save logins" */
-        WRITE_SCOPE("writeScope");
+        WRITE_SCOPE("writeScope"),
+        /** the first identity fill of a pairing without the scope "may fill identities" (concept 5.7) */
+        IDENTITY_SCOPE("identityScope");
 
         final String wire;
 
@@ -701,6 +705,8 @@ public final class BridgeService {
     private final Map<String, LocalDate> overWriteCap = new HashMap<>();
     /** Pairings whose request for the write scope the user refused in this unlock: not asked again until a lock. */
     private final Set<String> scopeRefused = new java.util.HashSet<>();
+    /** Pairings whose request for the identity scope the user refused in this unlock: not asked again until a lock. */
+    private final Set<String> identityScopeRefused = new java.util.HashSet<>();
     /** Logins whose replacement could not be recorded, and the day: treated as replaced until the day ends. */
     private final Map<UUID, LocalDate> replacedCap = new HashMap<>();
     private long lastSecretNanos;
@@ -916,6 +922,7 @@ public final class BridgeService {
         lookupLimit = LOOKUPS_PER_UNLOCK;
         writesThisUnlock = 0;
         scopeRefused.clear();
+        identityScopeRefused.clear();
         lookupTimes.clear();
         confirmations.clear();
         allowances.clear();
@@ -2540,7 +2547,7 @@ public final class BridgeService {
                 continue;
             }
             ArrayNode list = answer.putArray(form.equals(WHAT_CARD) ? "cards" : "identities");
-            List<BridgeItem> all = vault.bridgeItems(form);
+            List<BridgeItem> all = vault.bridgeItems(form, MAX_ITEMS + 1); // one more: whether there are more
             for (BridgeItem item : all.subList(0, Math.min(all.size(), MAX_ITEMS))) {
                 String ref = newRef();
                 ObjectNode node = list.addObject();
@@ -2607,6 +2614,20 @@ public final class BridgeService {
             return error(refused);
         }
         long now = nanos.getAsLong();
+        boolean card = form.equals(WHAT_CARD);
+        if (!card) {
+            // an identity: only for a pairing the user allowed to fill identities, asked once per unlock
+            boolean scope;
+            try (PairingStore.Loaded loaded = store.load(session.pairingId)) {
+                scope = loaded != null && loaded.pairing().identities();
+            }
+            if (!scope) {
+                if (!identityScopeRefused.contains(session.pairingId)) {
+                    confirm(Kind.IDENTITY_SCOPE, session, null, null, null, null, false);
+                }
+                return error(BridgeError.NO_IDENTITIES);
+            }
+        }
         Grant grant = null;
         if (item.reprompt()) {
             grant = grant(session.pairingId, ref.entry(), origin, form, now);
@@ -2621,9 +2642,13 @@ public final class BridgeService {
         boolean daily = store.dayCount(session.pairingId, today()) >= SECRETS_PER_DAY
                 || today().equals(overCap.get(session.pairingId));
         boolean viaAllowance = false;
-        if (daily || secretsThisUnlock >= SECRETS_PER_UNLOCK) {
+        // every card fill is confirmed in the app ("Allow once", naming the card and the page), whatever its flag and
+        // the budgets say; a protected card's re-entry of the master (its grant) is that confirmation
+        boolean confirmEach = card && grant == null;
+        if (confirmEach || daily || secretsThisUnlock >= SECRETS_PER_UNLOCK) {
             if (!hasAllowance(session.pairingId, ref.entry(), origin, form, now)) {
-                confirm(Kind.SECRET, session, ref.entry(), item.title(), origin, form, daily);
+                confirm(Kind.SECRET, session, ref.entry(), item.title(), origin, form, daily, null,
+                        confirmEach ? REASON_CARD : null);
                 return error(BridgeError.CONFIRM_IN_APP);
             }
             viaAllowance = true; // used below, once there is something to release
@@ -2639,7 +2664,12 @@ public final class BridgeService {
         }
         try {
             if (values.isEmpty()) {
-                return error(BridgeError.NO_VALUE); // nothing leaves the vault, nothing is counted
+                // nothing leaves the vault: no secret, but a lookup (it tells which parts the entry lacks), and the
+                // one-a-second limit, so it is no free oracle
+                anySecret = true;
+                lastSecretNanos = now;
+                BridgeError refusedLookup = lookup(session);
+                return error(refusedLookup != null ? refusedLookup : BridgeError.NO_VALUE);
             }
             if (viaAllowance) {
                 useAllowance(session.pairingId, ref.entry(), origin, form, now);
@@ -2803,7 +2833,7 @@ public final class BridgeService {
             return List.of();
         }
         return store.list().stream().map(p -> new PairingView(p.id(), p.label(), p.browser(), p.caller().value(),
-                p.created().toString(), p.lastUsed().toString(), p.write())).toList();
+                p.created().toString(), p.lastUsed().toString(), p.write(), p.identities())).toList();
     }
 
     /** The last released secrets, newest first (in memory only). */
@@ -2865,6 +2895,18 @@ public final class BridgeService {
         if (confirmation.shownNanos < 0 || now - confirmation.shownNanos < ALLOW_DELAY_NANOS) {
             return Decision.TOO_EARLY;
         }
+        if (confirmation.kind == Kind.IDENTITY_SCOPE) {
+            try {
+                if (!store.setIdentities(confirmation.pairingId, true)) {
+                    confirmations.remove(confirmation);
+                    return Decision.NOT_FOUND;
+                }
+            } catch (IOException e) {
+                throw new java.io.UncheckedIOException(e);
+            }
+            confirmations.remove(confirmation);
+            return Decision.DONE;
+        }
         if (confirmation.kind == Kind.WRITE_SCOPE) {
             try {
                 if (!store.setWrite(confirmation.pairingId, true)) {
@@ -2900,6 +2942,8 @@ public final class BridgeService {
         confirmations.remove(confirmation);
         if (confirmation.kind == Kind.WRITE_SCOPE) {
             scopeRefused.add(confirmation.pairingId); // not asked again until the next unlock
+        } else if (confirmation.kind == Kind.IDENTITY_SCOPE) {
+            identityScopeRefused.add(confirmation.pairingId);
         }
         return Decision.DONE;
     }
@@ -2925,6 +2969,24 @@ public final class BridgeService {
             }
         } else {
             scopeRefused.remove(id);
+        }
+        return true;
+    }
+
+    /**
+     * "May fill identities" in the Browsers dialog: grants or withdraws the identity scope of a pairing (concept 5.7).
+     *
+     * @return false if there is no such pairing
+     */
+    public synchronized boolean setIdentityScope(String id, boolean identities) throws IOException {
+        if (store == null || !PairingStore.validId(id) || !store.setIdentities(id, identities)) {
+            return false;
+        }
+        confirmations.removeIf(c -> c.pairingId.equals(id) && c.kind == Kind.IDENTITY_SCOPE);
+        if (identities) {
+            identityScopeRefused.remove(id);
+        } else {
+            allowances.removeIf(a -> a.pairingId().equals(id) && WHAT_IDENTITY.equals(a.what()));
         }
         return true;
     }

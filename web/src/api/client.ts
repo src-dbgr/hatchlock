@@ -642,6 +642,11 @@ export const api = {
     (await json<{ write: boolean }>(await request("PUT", `/api/browsers/pairings/${encodeURIComponent(id)}/write`, { kind: "json", value: { enabled } })))
       .write,
 
+  /** "May fill identities" of one pairing. */
+  setPairingIdentities: async (id: string, enabled: boolean): Promise<boolean> =>
+    (await json<{ identities: boolean }>(await request("PUT", `/api/browsers/pairings/${encodeURIComponent(id)}/identities`, { kind: "json", value: { enabled } })))
+      .identities,
+
   removePairing: async (id: string): Promise<void> => {
     await request("DELETE", `/api/browsers/pairings/${encodeURIComponent(id)}`);
   },

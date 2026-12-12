@@ -1362,22 +1362,29 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     }
 
     /** The order of {@link #bridgeItems}: favourites first, then by title ignoring case, then by id. */
-    private static final java.util.Comparator<BridgeItem> BRIDGE_ITEM_ORDER = java.util.Comparator
-            .comparing((BridgeItem item) -> !item.favorite())
-            .thenComparing(BridgeItem::title, String.CASE_INSENSITIVE_ORDER)
-            .thenComparing(BridgeItem::id);
+    private static final java.util.Comparator<StoredEntry> BRIDGE_ITEM_ORDER = java.util.Comparator
+            .comparing((StoredEntry entry) -> !entry.v2().favorite())
+            .thenComparing(entry -> entry.v2().title(), String.CASE_INSENSITIVE_ORDER)
+            .thenComparing(StoredEntry::id);
+    /** A card number hint as lists show it: four ASCII digits. */
+    private static final java.util.regex.Pattern LAST4 = java.util.regex.Pattern.compile("[0-9]{4}");
 
     @Override
-    public synchronized List<BridgeItem> bridgeItems(String kind) {
+    public synchronized List<BridgeItem> bridgeItems(String kind, int limit) {
         requireUnlocked();
         requireBridgeKind(kind);
-        List<BridgeItem> items = new ArrayList<>();
+        // the entries of the kind are filtered and ordered first; only the ones returned are built
+        List<StoredEntry> found = new ArrayList<>();
         for (StoredEntry entry : entries.values()) {
             if (!inTrash(entry) && entry.v2().kind().equals(kind)) {
-                items.add(bridgeItemOf(entry));
+                found.add(entry);
             }
         }
-        items.sort(BRIDGE_ITEM_ORDER);
+        found.sort(BRIDGE_ITEM_ORDER);
+        List<BridgeItem> items = new ArrayList<>(Math.min(found.size(), Math.max(limit, 0)));
+        for (StoredEntry entry : found.subList(0, Math.min(found.size(), Math.max(limit, 0)))) {
+            items.add(bridgeItemOf(entry));
+        }
         return List.copyOf(items);
     }
 
@@ -1446,7 +1453,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                     brand = trimmed.length() <= BridgeItem.MAX_BRAND ? trimmed : "";
                 }
                 if (last4.isEmpty() && field.role().equals("card.number") && field.kind().equals(EntryV2.Field.HIDDEN)
-                        && field.hint() != null && field.hint().matches("[0-9]{4}")) {
+                        && field.hint() != null && LAST4.matcher(field.hint()).matches()) {
                     last4 = field.hint(); // what the app's lists show; empty while the vault's hint is off
                 }
             }

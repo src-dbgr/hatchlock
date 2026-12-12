@@ -160,6 +160,37 @@ describe("browser requests at the top of the vault", () => {
     expect(firefox.write).toBe(true);
   });
 
+  it("asks once whether a browser may fill identities, and Allow turns it on for that pairing", async () => {
+    const user = userEvent.setup();
+    const mock = installMock();
+    mock.server.bridge.demo();
+    mock.server.bridge.confirmations = [];
+    const firefox = mock.server.bridge.pairings[1]!;
+    expect(firefox.identities).toBe(false);
+    mock.server.bridge.confirm("identityScope", firefox, null, null, null, false);
+    renderApp();
+    const request = await screen.findByRole("region", { name: "Browser request" });
+    expect(request.textContent).toContain("asks to fill names, addresses and other details of your identities");
+    const allow = within(request).getByRole("button", { name: "Allow filling identities" });
+    await waitFor(() => expect((allow as HTMLButtonElement).disabled).toBe(false), { timeout: 2500 });
+    await user.click(allow);
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Browser request" })).toBeNull());
+    expect(firefox.identities).toBe(true);
+  });
+
+  it("asks for a click on every card a browser fills, naming the card and the page", async () => {
+    const mock = installMock();
+    mock.server.bridge.demo();
+    mock.server.bridge.confirmations = [];
+    const c = mock.server.bridge.confirm("secret", mock.server.bridge.pairings[0]!, "Visa private", "shop.example", "card", false);
+    c.reason = "card";
+    renderApp();
+    const request = await screen.findByRole("region", { name: "Browser request" });
+    expect(request.textContent).toContain("asks for the card details of “Visa private” on shop.example.");
+    expect(request.textContent).toContain("Every card the browser fills needs your click here");
+    expect(within(request).getByRole("button", { name: "Allow once" })).toBeTruthy();
+  });
+
   it("asks to allow one more save beyond the write budget", async () => {
     const mock = installMock();
     mock.server.bridge.demo();
@@ -365,6 +396,21 @@ describe("the Browsers dialog", () => {
     await user.click(firefox);
     await waitFor(() => expect(mock.server.bridge.pairings[1]!.write).toBe(true));
     const put = mock.calls.filter((c) => c.method === "PUT" && /\/api\/browsers\/pairings\/[0-9a-f]{32}\/write$/.test(c.url));
+    expect(JSON.parse(text(put[0]!.body))).toEqual({ enabled: true });
+  });
+
+  it("lets a pairing fill identities, off by default", async () => {
+    const user = userEvent.setup();
+    const mock = installMock({ bridge: "demo" });
+    renderApp();
+    await waitForVault();
+    await user.click(screen.getByRole("button", { name: "Browsers" }));
+    const dialog = await screen.findByRole("dialog", { name: "Browsers" });
+    const firefox = await within(dialog).findByRole("checkbox", { name: "Firefox at home (Firefox) may fill identities" });
+    expect((firefox as HTMLInputElement).checked).toBe(false);
+    await user.click(firefox);
+    await waitFor(() => expect(mock.server.bridge.pairings[1]!.identities).toBe(true));
+    const put = mock.calls.filter((c) => c.method === "PUT" && /\/api\/browsers\/pairings\/[0-9a-f]{32}\/identities$/.test(c.url));
     expect(JSON.parse(text(put[0]!.body))).toEqual({ enabled: true });
   });
 

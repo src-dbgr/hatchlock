@@ -2066,12 +2066,18 @@ region and country only when a postal line is recognised ("8001 Zürich", "D-101
 62701") after a street line, else none of its parts. `card.pin` and `id.document` are no part. A value over 500
 characters is left out. The answer is one secret frame (`valuesFrame`) whose `what` is the kind and whose value
 lists the parts as length-prefixed name and UTF-8 value, built in one owned array with every UTF-8 copy wiped;
-none of the parts asked for: `NO_VALUE`, nothing counted. A `values` is one secret of the budgets above (one a
-second, 20 per unlock, 60 a day, *Allow once* beyond), a notice and a line of *Browser activity* (`card`,
-`identity`), and an item with the re-prompt flag needs a grant of 5.4 for exactly one fill. New cards are
-created with the re-prompt flag on in the web UI (the user may turn it off per card), so a card's number and
-code reach a browser only after the master passphrase in the app; cards created before, imported or with the
-flag turned off are filled within the budgets like a password.
+none of the parts asked for: `NO_VALUE`, nothing released, but a lookup and the second's secret (no free oracle).
+A `values` is one secret of the budgets above (one a second, 20 per unlock, 60 a day, *Allow once* beyond), a
+notice and a line of *Browser activity* (`card`, `identity`). Every card's `values` needs an allowance of its own
+(the confirmation `secret`/`card` with `reason` `card`, naming the card and the page; *Allow once* is for this card,
+pairing and origin, one fill within 2 minutes), whatever the card's flags and the budgets say; a card with the
+re-prompt flag needs the grant of 5.4 instead (one fill), which is its confirmation. New cards (web UI) and imported
+ones (Bitwarden, Proton Pass, 1Password) get the re-prompt flag. An identity's `values` needs the pairing's scope
+"may fill identities" (`identities=1` in its file, `PairingStore.setIdentities`), off by default and asked once
+per unlock like the write scope (`Kind.IDENTITY_SCOPE`, `NO_IDENTITIES`); an identity with the re-prompt flag
+needs the grant as well. `items` filters and orders the entries before it builds the first 11
+(`bridgeItems(kind, limit)`); `BridgeAllocationTest` measures the largest `items` (about 80 KB) and `values` with
+all 18 parts at their longest (about 120 KB) against the request budget.
 
 **Visibility.** Every released secret becomes a notice in `GET /api/state` until the user marks it
 as seen, across locks, in memory until the app quits (shown only while unlocked); *Browser

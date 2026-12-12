@@ -79,6 +79,8 @@ class ProtonPassJsonTest {
 
             ImportItem card = items.get(5);
             assertEquals(EntryContent.CARD, card.content().kind());
+            assertEquals(Boolean.TRUE, card.content().reprompt(), "an imported card asks for the master first");
+            assertEquals(Boolean.FALSE, note.content().reprompt());
             assertNull(card.password());
             assertEquals(List.of(
                     "text|Cardholder|card.holder|Alice Example",

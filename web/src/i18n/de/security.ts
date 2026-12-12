@@ -154,6 +154,8 @@ export const security: Translation<typeof source> = {
   "security.request.writeLimitUnlock": "Er hat seit dem Entsperren 10 Logins gespeichert; jedes weitere braucht Ihren Klick hier.",
   "security.request.writeLimitDaily": "Er hat sein Tageslimit erreicht (30 gespeicherte Logins oder 60 Passwörter); jedes weitere braucht Ihren Klick hier.",
   "security.browsers.pairings.write": "Darf Logins speichern",
+  "security.browsers.pairings.identities": "Darf Identitäten ausfüllen",
+  "security.browsers.pairings.identitiesLabel": "{label} ({browser}) darf Identitäten ausfüllen",
   "security.browsers.pairings.writeLabel": "{label} ({browser}) darf Logins speichern",
   "security.browsers.pairings.writeHint":
     "Ein Browser, der Logins speichern darf, kann auf Ihren Klick in der Erweiterung Logins anlegen und Passwörter der angezeigten Website ersetzen; jedes Speichern erscheint unter «Browser-Aktivität».",
@@ -172,6 +174,11 @@ export const security: Translation<typeof source> = {
   "security.request.reprompt":
     "Der Browser {who} fragt nach «{entry}» auf {host}. Dieser Eintrag verlangt zuerst Ihr Master-Passwort.",
   "security.request.secret": "Der Browser {who} möchte {what} von «{entry}» auf {host}.",
+  "security.request.cardEach": "Jede Karte, die der Browser ausfüllt, braucht Ihren Klick hier; er nennt die Karte und die Seite.",
+  "security.request.identityScope": "Der Browser {who} möchte Namen, Adressen und weitere Angaben Ihrer Identitäten in Webformulare ausfüllen.",
+  "security.request.identityScopeHint":
+    "Wenn Sie es erlauben, kann diese Erweiterung auf Ihren Klick in der Erweiterung Identitäten ausfüllen, für alle Tresore auf diesem Computer, innerhalb der Grenzen unter «Browser». Dort können Sie es wieder ausschalten.",
+  "security.request.allowIdentities": "Ausfüllen von Identitäten erlauben",
   "security.request.limitDaily":
     "Er hat heute 60 Passwörter und Codes erhalten; für jedes weitere ist hier Ihr Klick nötig.",
   "security.request.limitUnlock":

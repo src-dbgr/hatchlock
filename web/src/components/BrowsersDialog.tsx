@@ -115,6 +115,11 @@ export function BrowsersDialog({ onClose }: { onClose: () => void }) {
       await api.setPairingWrite(id, write);
     });
 
+  const setIdentities = (id: string, identities: boolean) =>
+    run(async () => {
+      await api.setPairingIdentities(id, identities);
+    });
+
   const removeAll = () =>
     run(async () => {
       const removed = await api.removeAllPairings();
@@ -251,6 +256,16 @@ export function BrowsersDialog({ onClose }: { onClose: () => void }) {
                           aria-label={t("security.browsers.pairings.writeLabel", { label: p.label, browser: p.browser })}
                         />
                         {t("security.browsers.pairings.write")}
+                      </label>
+                      <label className="check-label small">
+                        <input
+                          type="checkbox"
+                          checked={p.identities}
+                          disabled={busy}
+                          onChange={(e) => void setIdentities(p.id, e.target.checked)}
+                          aria-label={t("security.browsers.pairings.identitiesLabel", { label: p.label, browser: p.browser })}
+                        />
+                        {t("security.browsers.pairings.identities")}
                       </label>
                     </div>
                     <button

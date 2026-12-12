@@ -42,6 +42,26 @@ class BridgeFormsTest {
                 "id.phone", "+41 44 000 00 00", "id.company", "Example AG", "id.birthdate", "1990-07-04",
                 "id.address", "Hauptstrasse 1\nPostfach 12\n8001 Zürich\nSchweiz", "id.document", "X1234567");
         extension = fixture.paired(CHROME);
+        allowIdentities();
+    }
+
+    /** "May fill identities" for every pairing so far (as the user's switch under Browsers). */
+    private void allowIdentities() {
+        for (BridgeService.PairingView pairing : fixture.service.pairings()) {
+            try {
+                assertTrue(fixture.service.setIdentityScope(pairing.id(), true));
+            } catch (java.io.IOException e) {
+                throw new AssertionError(e);
+            }
+        }
+    }
+
+    /** The user's "Allow once" on the first request waiting in the app (shown, then a second later). */
+    private BridgeService.ConfirmationView allowFirst() {
+        BridgeService.ConfirmationView request = fixture.service.uiState().confirmations().getFirst();
+        fixture.advance(Duration.ofSeconds(1));
+        assertEquals(BridgeService.Decision.DONE, fixture.service.allow(request.id()));
+        return request;
     }
 
     @AfterEach
@@ -63,8 +83,14 @@ class BridgeFormsTest {
         return items("\"identity\"").get("identities").get(0).get("ref").asText();
     }
 
+    /** The values of a ref; a card's first answer is the click in the app it needs, which the user gives here. */
     private Map<String, String> values(String ref, String parts, String what) {
-        TestExtension.Answer answer = extension.values(ref, "https", SHOP, 443, parts);
+        TestExtension.Answer first = extension.values(ref, "https", SHOP, 443, parts);
+        if ("CONFIRM_IN_APP".equals(first.error()) && what.equals("card")) {
+            allowFirst();
+            first = extension.values(ref, "https", SHOP, 443, parts);
+        }
+        TestExtension.Answer answer = first;
         assertNull(answer.json(), () -> String.valueOf(answer.json()));
         assertEquals(what, answer.what());
         return TestExtension.parts(answer.secret());
@@ -204,7 +230,7 @@ class BridgeFormsTest {
     }
 
     @Test
-    void anEntryWithoutTheValuesGivesNoneAndCountsNothing() {
+    void anEntryWithoutTheValuesGivesNoneReleasesNothingAndCountsALookup() {
         fixture.identity("Empty", false, "id.email", "e@example.org");
         JsonNode list = items("\"identity\"").get("identities");
         String empty = null;
@@ -215,31 +241,85 @@ class BridgeFormsTest {
         }
         assertEquals("NO_VALUE", extension.values(empty, "https", SHOP, 443, "\"postal-code\"").error());
         assertTrue(fixture.service.uiState().notices().isEmpty(), "nothing released");
-        assertEquals("identity", extension.values(empty, "https", SHOP, 443, "\"email\"").what(),
-                "not counted: no wait of a second");
+        assertEquals("RATE_LIMITED", extension.values(empty, "https", SHOP, 443, "\"email\"").error(),
+                "no free oracle: the one-a-second limit applies");
+        secondLater();
+        assertEquals("identity", extension.values(empty, "https", SHOP, 443, "\"email\"").what());
+        for (int i = 0; i < BridgeService.LOOKUPS_PER_MINUTE - 2; i++) { // items once, NO_VALUE once
+            secondLater();
+            assertEquals("NO_VALUE", extension.values(empty, "https", SHOP, 443, "\"postal-code\"").error());
+        }
+        secondLater();
+        assertEquals("RATE_LIMITED", extension.values(empty, "https", SHOP, 443, "\"postal-code\"").error(),
+                "each NO_VALUE is a lookup");
     }
 
     @Test
     void valuesAreASecretOfTheBudgets() {
-        String ref = cardRef();
-        values(ref, "\"cc-number\"", "card");
-        assertEquals("RATE_LIMITED", extension.values(ref, "https", SHOP, 443, "\"cc-number\"").error(),
+        String ref = identityRef();
+        values(ref, "\"email\"", "identity");
+        assertEquals("RATE_LIMITED", extension.values(ref, "https", SHOP, 443, "\"email\"").error(),
                 "one secret a second");
         for (int i = 1; i < BridgeService.SECRETS_PER_UNLOCK; i++) {
             secondLater();
-            values(ref, "\"cc-number\"", "card");
+            values(ref, "\"email\"", "identity");
         }
         secondLater();
-        assertEquals("CONFIRM_IN_APP", extension.values(ref, "https", SHOP, 443, "\"cc-number\"").error());
-        BridgeService.ConfirmationView request = fixture.service.uiState().confirmations().getFirst();
+        assertEquals("CONFIRM_IN_APP", extension.values(ref, "https", SHOP, 443, "\"email\"").error());
+        BridgeService.ConfirmationView request = allowFirst();
+        assertEquals("secret", request.kind());
+        assertEquals("identity", request.what());
+        assertEquals("Home", request.entry());
+        assertNull(request.reason(), "the budget, not the card rule");
+        assertEquals("identity", extension.values(ref, "https", SHOP, 443, "\"email\"").what(), "allowed once");
+        secondLater();
+        assertEquals("CONFIRM_IN_APP", extension.values(ref, "https", SHOP, 443, "\"email\"").error());
+    }
+
+    @Test
+    void everyCardFillNeedsAClickInTheAppNamingTheCardAndThePage() {
+        String ref = cardRef();
+        assertEquals("CONFIRM_IN_APP", extension.values(ref, "https", SHOP, 443, "\"cc-number\"").error(),
+                "a card without the re-prompt flag (made before, imported, or turned off) all the same");
+        assertTrue(fixture.service.uiState().notices().isEmpty(), "nothing released");
+        BridgeService.ConfirmationView request = allowFirst();
         assertEquals("secret", request.kind());
         assertEquals("card", request.what());
+        assertEquals("card", request.reason());
         assertEquals("Visa private", request.entry());
+        assertEquals(SHOP, request.host());
+        assertEquals("card", extension.values(ref, "https", SHOP, 443, "\"cc-number\"").what());
         secondLater();
-        assertEquals(BridgeService.Decision.DONE, fixture.service.allow(request.id()));
-        assertEquals("card", extension.values(ref, "https", SHOP, 443, "\"cc-number\"").what(), "allowed once");
+        assertEquals("CONFIRM_IN_APP", extension.values(ref, "https", SHOP, 443, "\"cc-number\"").error(),
+                "one click, one fill");
+        allowFirst(); // for shop.example only
+        String other = refOf(extension.items("https", "other.example", 443, "\"card\"").json(), "Visa private");
+        assertEquals("CONFIRM_IN_APP", extension.values(other, "https", "other.example", 443, "\"cc-number\"")
+                .error(), "an allowance is for its page only");
+    }
+
+    @Test
+    void identitiesNeedThePairingsScopeAskedOnceInTheApp() throws Exception {
+        String pairing = fixture.service.pairings().getFirst().id();
+        fixture.service.setIdentityScope(pairing, false);
+        String ref = identityRef();
+        assertEquals("NO_IDENTITIES", extension.values(ref, "https", SHOP, 443, "\"email\"").error());
+        BridgeService.ConfirmationView request = fixture.service.uiState().confirmations().getFirst();
+        assertEquals("identityScope", request.kind());
+        assertEquals(BridgeService.Decision.DONE, fixture.service.refuse(request.id()));
+        assertEquals("NO_IDENTITIES", extension.values(ref, "https", SHOP, 443, "\"email\"").error());
+        assertTrue(fixture.service.uiState().confirmations().isEmpty(), "refused: not asked again in this unlock");
+        assertFalse(fixture.service.pairings().getFirst().identities());
+        fixture.service.setIdentityScope(pairing, true);
+        assertTrue(fixture.service.pairings().getFirst().identities(), "kept in the pairing's file");
+        assertEquals("identity", extension.values(ref, "https", SHOP, 443, "\"email\"").what());
+        fixture.service.setIdentityScope(pairing, false);
         secondLater();
-        assertEquals("CONFIRM_IN_APP", extension.values(ref, "https", SHOP, 443, "\"cc-number\"").error());
+        assertEquals("NO_IDENTITIES", extension.values(ref, "https", SHOP, 443, "\"email\"").error());
+        assertTrue(fixture.service.uiState().confirmations().stream().anyMatch(c -> c.kind().equals("identityScope")),
+                "turned off by the user: asked again at the next fill");
+        allowFirst();
+        assertTrue(fixture.service.pairings().getFirst().identities());
     }
 
     @Test
@@ -311,7 +391,8 @@ class BridgeFormsTest {
         String card = cardRef();
         TestExtension.Answer candidates = extension.candidates("https", SHOP, 443);
         assertNull(candidates.error());
-        assertEquals("card", extension.values(card, "https", SHOP, 443, "\"cc-number\"").what());
+        assertEquals("CONFIRM_IN_APP", extension.values(card, "https", SHOP, 443, "\"cc-number\"").error(),
+                "the card's ref is still known: it only waits for the click in the app");
         String login = extension.firstRef("github.com");
         fixture.advance(Duration.ofMinutes(1));
         extension.items("https", "github.com", 443, "\"identity\"");
@@ -328,7 +409,10 @@ class BridgeFormsTest {
 
     @Test
     void theFrameHoldsNothingButTheParts() {
-        TestExtension.Answer answer = extension.values(cardRef(), "https", SHOP, 443, "\"cc-exp\"");
+        String ref = cardRef();
+        extension.values(ref, "https", SHOP, 443, "\"cc-exp\"");
+        allowFirst();
+        TestExtension.Answer answer = extension.values(ref, "https", SHOP, 443, "\"cc-exp\"");
         String raw = new String(answer.secret(), StandardCharsets.ISO_8859_1);
         assertFalse(raw.contains("4111"));
         assertFalse(raw.contains("123"));
