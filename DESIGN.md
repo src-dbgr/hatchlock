@@ -1737,6 +1737,10 @@ is asked for and never stored:
   year predates that year's leaks and is worth a look. Entries written without the key (by such a
   writer, or by an import) have no known time and are not listed: `created` would claim an age
   nobody knows.
+* **In the browser.** While the vault is unlocked, the findings per login (weak, shared, when the
+  password was set, leaked) are kept in memory as flags only, for the browser bridge's candidates
+  (9.18); nothing more of the report is kept, and nothing is written. A report without the file lists
+  the passwords the user's last check with it found in this unlock (`breachedEarlier`).
 
 ### 9.17 Logins by origin
 
@@ -2006,6 +2010,45 @@ not the pairing's write, so it needs no write scope, and a read-only vault refus
 login is then an ordinary `exact` match of the page. An added website is a notice; choices, added websites and
 pickers without a choice are lines of *Browser activity*.
 
+**The password check beside a candidate** (docs/API.md `health`, `health.show`). Each candidate of
+`candidates` may carry the findings of the password report of 9.16 as flags: `weak`, `reused`, `old` and
+`breached`; never the password, a hash, the strength in bits or how many entries share it
+(`vault/HealthFlag`). After every unlock and change of entries the vault runs the report on a thread of its
+own (`hatchlock-health`, one for the process; `SqliteVault.computePendingHealth`), as the user's *Check
+passwords* does (every password opened in memory, compared through a key that exists only for that pass,
+wiped after), and keeps only a map from entry id to a 2-bit mask (`weak`, `reused`) and when each password was
+set, so that `old` is decided at each lookup; the user's own check renews them too. A lookup
+(`SqliteVault.bridgeHealth`) takes the last ready flags, none for an entry changed since, and never runs or
+waits for a pass (the pass holds the vault's lock like any vault operation, about 30 ms for 2 000 logins);
+it costs a map access per candidate, and `health` is written from 16 prepared strings
+(`BridgeService.HEALTH_RAW`). The bridge's `reused` counts only logins it may flag: out of the trash, without
+re-prompt, and whose password the bridge did not set since the user's last check (`markBridgeWritten`, for
+every `save` and `generate` whether the password changed or not); those carry no flag at all until that
+check. So a compromised extension cannot save a guessed password and read from the next lookups whether
+another login has it; after the user's check, a saved guess counts as any password (row 33 of the concept's
+attacker review). `breached` is never looked up by the bridge: the ids that the user's last check *with* a
+Pwned Passwords file found are kept for the unlock, and an id is dropped when its entry is removed or its
+password changes (another secret record or token), so a new password is not called leaked and a leaked one is
+not called safe because the dialog's next check ran without the file; that check lists them as
+`breachedEarlier`, so the report opened from the popup says the same. Under the Epsilon GC a pass is not free
+(about 5 KB per login, more for long passwords and tokens of other vaults, `vault/BridgeHealthTest`): each
+pass reserves 6 KiB per entry plus 16 bytes per byte of its sealed password and 8 per byte of the keyring for
+a token of another vault (`healthPassCost`; measured 10.5 MB for 2 000 short passwords against a reserve of
+15.8 MB, 19.2 MB for 200 passwords of 4 096 characters and 400 tokens of 40 other vaults against 30.5 MB),
+with the heap check of section 10, and all passes of an unlock together at most 64 MiB (4 passes over 2 000
+logins); beyond that, or without room in the heap, the answer says `healthUnavailable` and carries no flags
+until the user's own check or the next unlock. `GET` and `POST /api/health` reserve the same before their
+report (`MEMORY_LOW`). A login with the re-prompt flag never carries flags: what the check says about it is
+derived from the password that the browser may only use after the master password was entered again in the
+app (5.4 of the concept). "No browser access" refuses the request as every other. `health.show` (type, `ref`
+and the origin, nothing else) opens the app's UI as `open` does at the password check of the ref's login
+(`healthFocus` in `GET /api/state`, 1 minute, ended by the UI's `…/health/{id}/shown`, its session, turning
+off browser access and every lock or vault switch); the ref is checked as for `secret` (this session and
+origin, the same match still, or the picked login while its choice lasts) and must list findings (else
+`NOT_FOUND`, so never for a re-prompt login); it is throttled with `open` and `pick` (once in 10 s,
+`RATE_LIMITED` and nothing set) and counts as a lookup; the answer is a bare `ok`. The UI opens the check only
+if no other dialog is open, else it shows a notice.
+
 **Visibility.** Every released secret becomes a notice in `GET /api/state` until the user marks it
 as seen, across locks, in memory until the app quits (shown only while unlocked); *Browser
 activity* keeps the last 100 in memory. No log file is written.
@@ -2014,10 +2057,14 @@ activity* keeps the last 100 in memory. No log file is written.
 absent = on) turns the bridge off for one vault: `NO_ACCESS` for every request and every pairing.
 
 **Memory.** Measured with the thread's allocated bytes around one request (`BridgeAllocationTest`,
-a vault of 2 060 logins): about 12 KiB for a lookup with one candidate, about 100 KiB for one with
-50, about 16 KiB for a secret. The budget is 160 KiB per request (32 KiB for a secret in the test);
-with the per-unlock limits, the 200 lookups of an unlock allocate about 20 MiB at most. The JDK's own
-socket buffers are not counted; the endpoint's direct buffers are allocated once per connection.
+a vault of 2 060 logins): about 13 KiB for a lookup with one candidate, about 110 KiB for one with
+50 (each with the flags of the password check), about 14 KiB for a secret, and about 210 KiB for the
+largest lookup, an answer of one whole frame (titles and usernames of 200 characters in 3-byte UTF-8, the
+longest host). An answer is written once into an array of its exact length (its size measured first, written
+nowhere), and its base64 straight into the envelope, so plaintext, ciphertext and envelope exist once each. The
+budget is 256 KiB per request (32 KiB for a secret in the test); with the per-unlock limits, the 200 lookups of
+an unlock allocate about 42 MiB at most, plus the passes of the password check (at most 64 MiB, above). The
+JDK's own socket buffers are not counted; the endpoint's direct buffers are allocated once per connection.
 
 **What remains.** The pairing code is an owned `char[]` (six digits computed from one random number,
 never formatted into a `String`), wiped when the pairing is confirmed, fails three times, expires (within

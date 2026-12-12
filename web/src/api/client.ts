@@ -698,6 +698,11 @@ export const api = {
     await request("POST", `/api/browsers/picks/${encodeURIComponent(id)}/cancel`);
   },
 
+  /** The password check a browser asked for is shown: other tabs do not open it again (404 once it is gone). */
+  healthFocusShown: async (id: string): Promise<void> => {
+    await request("POST", `/api/browsers/health/${encodeURIComponent(id)}/shown`);
+  },
+
   /** A re-entry in the app for an entry with re-prompt: a grant for one fill in that browser on that site. */
   grantBrowserReprompt: async (id: string, reEntry: ReEntry): Promise<void> => {
     await sendSecret("POST", `/api/browsers/confirmations/${encodeURIComponent(id)}/reprompt`, buildSecretFrame(reEntryFields(reEntry)));

@@ -261,6 +261,13 @@ every added website shows as a notice. A page that imitates a saved site gets no
 After you cancel a picker or let it close, the browser waits a minute (longer each time) before it can open
 another.
 
+**Password check in the popup.** Beside a login, the popup shows what *Check passwords* finds about its
+password: *Weak password*, *Used elsewhere*, *Over a year old* and, after you checked against a Pwned
+Passwords file in this unlock, *Found in a leak*. *Open in Hatchlock* opens the app's *Check passwords* at
+that login, so you can change the password there (if another dialog is open, a notice tells you instead). The
+browser gets these labels only, never the password or anything derived from it beyond them; none for a login
+with re-prompt, and none for a password the extension saved or generated until you run *Check passwords*.
+
 ## Several vaults
 
 You can keep several vaults, for example one for private and one for work

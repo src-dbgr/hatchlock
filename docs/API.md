@@ -1447,13 +1447,17 @@ refused (byte limit, largest revision, a damaged secret, read-only) are skipped 
 #### `GET /api/health` – the password report
 → `200 { "checked": 42, "issues": [ { "id": "…", "title": "Shop", "username": "ann", "generated": false,
 "bits": 31, "weak": true, "reuseGroup": 0, "reuseCount": 1, "breached": 0, "setAt": "2024-03-01T09:30:00Z",
-"old": true } ], "skipped": [], "breachChecked": false }`. The login
+"old": true, "breachedEarlier": false } ], "skipped": [], "breachChecked": false }`. The login
 passwords outside the trash that are weak (below 60 bits: exact for a generated password, estimated
 otherwise) or shared by several entries (`reuseGroup` > 0, the same number for every entry that shares
 one), weakest first. Never a password or a hash of one; nothing is written (DESIGN.md 9.16).
 `skipped`: titles of entries whose password could not be opened. `breached` is 0 and `breachChecked`
 false here. `setAt`: when the password was set, `null` if not known (vault-format-7.md 12.1); `old`:
 set more than a year ago, and such an entry is listed even if its password is fine otherwise.
+`breachedEarlier`: the user's last check against a Pwned Passwords file since the unlock found this
+password and it was not changed since (also listed then), so that the report says what the browser
+extension shows (`breached` in "Browser bridge"). The report opens every password once: without room
+in the heap for it (section 10 of DESIGN.md), `409 MEMORY_LOW`, as for `POST`.
 `duplicates`: logins outside the trash that are possibly for the same account, e.g. after importing
 from several password managers: `[ { "entries": [ { "id": "…", "title": "GitHub", "username": "ann",
 "url": "https://github.com", "kind": "STORED", "updated": "2025-01-10T08:00:00Z" }, … ],
@@ -1506,7 +1510,9 @@ below). Every endpoint needs the session token and an unlocked vault (`423` othe
   "browserAccess": true,
   "pick": { "id": "5e6f708192a3b4c5", "browser": "Chrome", "label": "Work profile",
             "origin": "https://intranet.example:8443", "host": "intranet.example", "secure": true,
-            "lookalike": null, "expires": "2026-12-10T10:02:00Z" } }
+            "lookalike": null, "expires": "2026-12-10T10:02:00Z" },
+  "healthFocus": { "id": "6f708192a3b4c5d6", "entry": "0b9e7c1a-4f2d-4a8e-9c3b-5d6e7f8a9b0c",
+                   "expires": "2026-12-10T10:01:00Z" } }
 ```
 
 * `available`: the bridge socket runs; else `unavailable` says why (a folder that is not private,
@@ -1538,6 +1544,12 @@ below). Every endpoint needs the session token and an unlocked vault (`423` othe
   `https`; `lookalike`: a saved site the page may be a sister of (a weak lookalike), else `null`. It
   closes without a choice at `expires` (2 minutes), with its session, with every lock and when the vault's
   browser access is turned off. While it is set, the tab asks for the state every 2 seconds.
+* `healthFocus`: a browser's *Open in Hatchlock* beside a login's findings (`health.show` in "Browser
+  bridge"), or `null`: the tab opens *Check passwords* with the rows of that entry marked as the current ones
+  and tells the app with `…/health/{id}/shown`, so other tabs do not open it again; a tab that shows another
+  dialog shows a notice instead. Dropped after `expires` (1 minute), with the session that asked, when the
+  vault's browser access is turned off, and by every lock or vault switch. Only the entry's id: the browser
+  learns nothing of what the check shows.
 
 | Request | Answer |
 |---|---|
@@ -1553,6 +1565,7 @@ below). Every endpoint needs the session token and an unlocked vault (`423` othe
 | `POST /api/browsers/picks/{id}/sites` | body `{ "entry": "<id of a login>" }` → `200 { "sites": ["shop.example"], "related": false }`: the sites (registrable domains, Public Suffix List) of the login's saved websites, shown beside the page, and whether the page's site is one of them. `404` as for `choose` |
 | `POST /api/browsers/picks/{id}/choose` | body `{ "entry": "<id of a login>", "addWebsite": false, "otherSite": false }` → `204`: the session that asked may fill this one login on that page ("Choosing a login in the app"); with `addWebsite`, the page's origin is added to the login's websites first, unless one of them has that origin already (a write: a read-only vault or login refuses it with its usual error, and then nothing is granted). A page whose site is none of the login's sites needs `otherSite: true` as well (the user's second, explicit yes), else `400 VALUE_REQUIRED` with `what: "otherSite"` and nothing is added or granted. `409 TOO_EARLY` within the first second after the picker was first shown in a state answer; `404` if the picker is gone (chosen, cancelled, expired, its session ended, browser access off) or the entry is not a login out of the trash; `400 VALUE_REQUIRED` without `entry` |
 | `POST /api/browsers/picks/{id}/cancel` | `204`: the picker closes; the browser gets nothing. `404` if it is gone |
+| `POST /api/browsers/health/{id}/shown` | `204`: the tab shows the password check a browser asked for (`healthFocus`); `404` if it is gone |
 | `POST /api/browsers/confirmations/{id}/reprompt` | secret frame with a re-entry ("Re-entry") → `204`: a grant for this entry, pairing and origin, valid 2 minutes for one fill (the password, and the code within the same minute), ended by any lock. Like every re-entry it also opens the app's own re-prompt window, which the bridge ignores. `401 WRONG_MASTER` |
 
 The UI enables *Allow once* only after the request has been shown for a second while the tab has
@@ -1741,7 +1754,7 @@ Plaintext of the extension's requests (JSON):
 
 | Request | Answer (sealed) |
 |---|---|
-| `{"type":"candidates","scheme":"https","host":"example.com","port":443}` | `{"type":"candidates","vault":"<name>","candidates":[{"ref","title","username","matchedHost","match":"exact" \| "site" \| "picked","reprompt","hasTotp"}]}`, at most 50 (DESIGN.md 9.17), best first, and only as many as fit one frame once sealed: then `"truncated": true`. `ref` is a random handle for this session and this origin (the refs of the last 4 origins are kept). Only when the list is empty: optionally `"lookalike":"<registrable domain>"` (below) |
+| `{"type":"candidates","scheme":"https","host":"example.com","port":443}` | `{"type":"candidates","vault":"<name>","candidates":[{"ref","title","username","matchedHost","match":"exact" \| "site" \| "picked","reprompt","hasTotp"}]}`, each optionally with `"health"` (below), at most 50 (DESIGN.md 9.17), best first, and only as many as fit one frame once sealed: then `"truncated": true`. `ref` is a random handle for this session and this origin (the refs of the last 4 origins are kept). Only when the list is empty: optionally `"lookalike":"<registrable domain>"` (below) |
 | `{"type":"secret","ref":"…","scheme":"https","host":"example.com","port":443,"what":"password" \| "username" \| "totp"}` | a **secret frame** (below). Answered only if the app finds the same match again for this origin |
 | `{"type":"copy","ref":"…","scheme":"https","host":"example.com","port":443,"what":"username" \| "password" \| "totp"}`, for a password or code of a `site` match also `"confirmed":true` | `{"type":"copied","what":"password"}`; for `totp` also `"period":30,"remaining":17` (the code's period and the whole seconds it is still valid, never the code). The **app** copies the value to the system clipboard as `hatch totp --copy` does and clears it after 20 s if it still holds it, at once on a lock or vault switch, and when it quits; the value never crosses the bridge. Answered only if the app finds the same match again for this origin (as `secret`). A password or code of a `site` match without `"confirmed":true` (the popup's confirmation naming both hosts): `CONFIRM_SITE`. The bridge waits for the clipboard tool (at most 10 s, then it is killed); a tool that failed after it got the value counts the release and answers `UNAVAILABLE` |
 | `{"type":"copyTotp","ref":"…","scheme":"https","host":"example.com","port":443}` | `{"type":"ok"}`; the earlier form of `copy` with `totp` (the same checks and budgets), kept for extensions that send it |
@@ -1751,6 +1764,7 @@ Plaintext of the extension's requests (JSON):
 | `{"type":"write.confirm","token":"…","scheme","host","port"}` | `save`: `{"type":"saved","action":"created" \| "updated","title":"…"}`; `generate`: a secret frame with `what` `password` |
 | `{"type":"write.cancel","token":"…"}` | `{"type":"ok"}`; the proposal and its password are dropped |
 | `{"type":"pick","scheme":"https","host":"example.com","port":443}` (nothing else) | `{"type":"pick.pending","expires":"…"}`; the app shows a picker for this origin ("Choosing a login in the app") |
+| `{"type":"health.show","ref":"…","scheme":"https","host":"example.com","port":443}` (nothing else) | `{"type":"ok"}`; the app opens its password check at that login (below) |
 
 **`lookalike`** (an optional field added within `proto=1`; an extension that does not know it ignores it):
 a page that gets no candidate but resembles a saved site gets
@@ -1769,6 +1783,34 @@ notice, both naming the hosts, and offers nothing to fill; it ignores a value th
 Each instance answers for its own vault: with several vaults, one may have the page's site (without a
 candidate, for example an `https` login on an `http` page) while another names a lookalike; the popup then
 still shows that vault's lookalike (known, accepted).
+
+**`health`** (an optional field added within `proto=1`; an extension that does not know it ignores it): the
+findings of the app's password check ("Check passwords", `hatch health`; DESIGN.md 9.16) about a
+candidate's password, as flags only, in this order: `weak` (below 60 bits), `reused` (another login outside
+the trash without re-prompt has the same password), `old` (set more than a year ago), `breached` (found in a
+Pwned Passwords file: only after the user checked against one in the app during this unlock, and only while
+the password is unchanged since; a lookup never reads the file). For example `"health":["weak","reused"]`.
+Absent when there is no finding; always absent for a login with the re-prompt flag (`"reprompt":true`), whose
+password and what follows from it stay in the app until the master password is entered again; and absent for
+a login whose password the bridge set (`save`, `generate`) since the user last ran the check in the app,
+which until then is also no partner of another login's `reused`: else a browser could save a guess and read
+from the next lookups whether another login has it. Re-prompt logins and other kinds are never partners
+either. No password, hash, strength in bits or number of other entries crosses the bridge. The app computes
+the flags on a thread of its own after every unlock and change of entries (or takes them from the user's own
+check) and keeps only them; a lookup uses the last ready flags (none for an entry changed since) and never
+waits for a pass. When the app had no room for a pass (its budget per unlock or the heap, DESIGN.md 9.18), the
+answer carries `"healthUnavailable":true` and no flags, until the user's own check or the next unlock. The
+extension accepts only an array of at most 4 distinct strings, drops unknown flags and ignores a malformed
+value; it takes `healthUnavailable` only as `true`.
+
+**`health.show`**: the popup's *Open in Hatchlock* beside a candidate's findings. Only a `ref` of this session
+and origin that still names the same match, of a login whose candidate lists findings (`NOT_FOUND` otherwise,
+so always for a re-prompt login). At most once per 10 seconds together with `open` and `pick`
+(`RATE_LIMITED`, and nothing is set), and each one counts as a lookup (10 a minute, 200 per unlock). The app
+opens its own address in the browser and its password check at that login (`healthFocus` in
+`GET /api/state`; a tab of the app that is open already shows it at its next state, or a notice if it shows
+another dialog). The answer is a bare `ok`: nothing of the check, the entry or the vault comes back, and no
+URL carries anything.
 
 A sealed answer that begins with `{` is JSON; one that begins with `0x00` is a secret frame:
 `0x00`, then two fields of a 4-byte big-endian length and their bytes: `what` (ASCII) and the

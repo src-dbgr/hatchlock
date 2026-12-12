@@ -305,7 +305,7 @@ class BridgeVectorsTest {
         root.put("about", "Known-answer vectors of the Hatchlock browser bridge (docs/API.md \"Browser bridge\"), "
                 + "written by the app's BridgeVectorsTest from its implementation and checked by the app and the "
                 + "browser extension. The format is described in bridge-vectors.md beside this file.");
-        root.put("version", 5);
+        root.put("version", 6);
         List<KeyInput> inputs = keyInputs();
         ArrayNode keys = root.putArray("keys");
         List<byte[]> sessionKeys = new ArrayList<>();
@@ -327,6 +327,7 @@ class BridgeVectorsTest {
         root.set("writes", writes());
         root.set("picks", picks());
         root.set("copies", copies());
+        root.set("health", health());
         for (byte[] key : sessionKeys) {
             wipe(key);
         }
@@ -966,6 +967,115 @@ class BridgeVectorsTest {
             wipe(codeBytes, pairingIdBytes, kp, ne, na, mac, kenc);
         }
         return copies;
+    }
+
+    // ------------------------------------------------------------------ the password check (DESIGN.md 9.18)
+
+    /**
+     * The logins the health connection adds to the fixture before its first step: two that share a weak password,
+     * and a protected one with another weak password, all for {@code forum.example}.
+     */
+    static void healthLogins(BridgeFixture fixture) {
+        fixture.login("Forum", "kim", "Summer2024!", false, List.of("https://forum.example"), List.of());
+        fixture.login("Forum (old account)", "kim.old", "Summer2024!", false, List.of("https://forum.example/old"),
+                List.of());
+        fixture.login("Forum admin", "root", "password1", true, List.of("https://forum.example/admin"), List.of());
+    }
+
+    /**
+     * A fifth connection whose {@code candidates} carry the password check's flags ({@code health}; none for the
+     * protected login), then {@code health.show} for one of them (answered {@code ok}, the app opens its check),
+     * with a field beyond the ref and origin ({@code BAD_REQUEST}) and with a ref it never gave
+     * ({@code NOT_FOUND}).
+     */
+    ObjectNode health() throws Exception {
+        byte[] codeBytes = {0x01, 0x02, 0x03, 0x04};
+        byte[] pairingIdBytes = bytes("health/pairing id", 16);
+        byte[] kp = bytes("health/pairing key", 32);
+        byte[] ne = bytes("health/extension nonce", 32);
+        byte[] na = bytes("health/app nonce", 32);
+        String pairingId = HEX.formatHex(pairingIdBytes);
+        ObjectNode health = JSON.createObjectNode();
+        health.put("instance", INSTANCE);
+        health.put("caller", CHROME);
+        health.put("pairingId", pairingId);
+        health.put("pairingKey", HEX.formatHex(kp));
+        health.put("extensionNonce", HEX.formatHex(ne));
+        health.put("appNonce", HEX.formatHex(na));
+        byte[] mac = new byte[SessionKeys.MAC_BYTES];
+        byte[] kenc = SessionKeys.derive(kp, ne, na, INSTANCE, CHROME, pairingId, mac);
+        health.put("sessionKey", HEX.formatHex(kenc));
+        ArrayNode steps = health.putArray("steps");
+        try (Replay replay = new Replay(); SessionCipher extension = new SessionCipher(kenc)) {
+            healthLogins(replay.fixture);
+            replay.fixture.healthReady();
+            clear(steps, replay, "pair.begin", List.of(codeBytes),
+                    "{\"type\":\"pair.begin\",\"browser\":\"Chrome\",\"label\":\"Chrome\"}");
+            String code = String.valueOf(replay.fixture.service.uiState().pairing().code());
+            clear(steps, replay, "pair.confirm", List.of(pairingIdBytes, kp),
+                    "{\"type\":\"pair.confirm\",\"code\":\"" + code + "\"}");
+            replay.fixture.advance(java.time.Duration.ofSeconds(31));
+            clear(steps, replay, "hello", List.of(na), "{\"type\":\"hello\",\"pairingId\":\""
+                    + pairingId + "\",\"instance\":\"" + INSTANCE + "\",\"nonce\":\""
+                    + Base64.getEncoder().encodeToString(ne) + "\"}").put("extensionRandom", HEX.formatHex(ne));
+            long s = 0;
+            String forum = "\"scheme\":\"https\",\"host\":\"forum.example\",\"port\":443";
+            byte[] list = sealedStep(steps, replay, extension, "candidates (forum.example)",
+                    List.of(bytes("health/ref 1", 16), bytes("health/ref 2", 16), bytes("health/ref 3", 16)), ++s,
+                    "{\"type\":\"candidates\"," + forum + "}");
+            String ref = null;
+            try {
+                for (JsonNode item : JSON.readTree(list).get("candidates")) {
+                    if (item.get("title").asText().equals("Forum")) {
+                        ref = item.get("ref").asText();
+                    }
+                }
+            } finally {
+                wipe(list);
+            }
+            assertNotNull(ref);
+            sealedStep(steps, replay, extension, "health.show", List.of(bytes("health/focus", 8)), ++s,
+                    "{\"type\":\"health.show\",\"ref\":\"" + ref + "\"," + forum + "}");
+            sealedStep(steps, replay, extension, "health.show (a field beyond the ref and origin)", List.of(), ++s,
+                    "{\"type\":\"health.show\",\"ref\":\"" + ref + "\"," + forum + ",\"entry\":\"Forum\"}");
+            sealedStep(steps, replay, extension, "health.show (a ref the app never gave)", List.of(), ++s,
+                    "{\"type\":\"health.show\",\"ref\":\"AAAAAAAAAAAAAAAAAAAAAA\"," + forum + "}");
+        } finally {
+            wipe(codeBytes, pairingIdBytes, kp, ne, na, mac, kenc);
+        }
+        return health;
+    }
+
+    /** The health exchange replays against the app: flags only, and the app opens its check at that login. */
+    @Test
+    void theHealthExchangeReplaysAgainstTheApp() throws Exception {
+        JsonNode health = vectors().get("health");
+        assertEquals(List.of("pair.begin", "pair.confirm", "hello", "candidates (forum.example)", "health.show",
+                "health.show (a field beyond the ref and origin)", "health.show (a ref the app never gave)"),
+                names(health.get("steps")));
+        try (Replay replay = new Replay()) {
+            healthLogins(replay.fixture);
+            replay.fixture.healthReady();
+            int i = 0;
+            for (JsonNode step : health.get("steps")) {
+                if (i++ == 2) {
+                    replay.fixture.advance(java.time.Duration.ofSeconds(31));
+                }
+                assertEquals(step.get("answer").asText(), replay.send(appRandom(step), step.get("request").asText()),
+                        step.get("name").asText());
+                String text = step.path("answerText").asText("");
+                for (String value : List.of("Summer2024!", "password1")) {
+                    assertFalse(text.contains(value), step.get("name").asText());
+                }
+            }
+            JsonNode list = JSON.readTree(health.get("steps").get(3).get("answerText").asText());
+            for (JsonNode item : list.get("candidates")) {
+                String expected = item.get("reprompt").asBoolean() ? "[]" : "[\"weak\",\"reused\"]";
+                assertEquals(expected, item.path("health").isMissingNode() ? "[]" : item.get("health").toString(),
+                        item.get("title").asText());
+            }
+            assertNotNull(replay.fixture.service.uiState().healthFocus(), "the app shows its check");
+        }
     }
 
     private static String copyRequest(String ref, String page, String what) {

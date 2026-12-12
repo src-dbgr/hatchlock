@@ -170,6 +170,7 @@ export const security = {
   "security.request.pairingRemoved": "The pairing was removed.",
   "security.request.allowedOnce": "Allowed once. Fill the login in the browser again within two minutes.",
   "security.pick.title": "Choose a login for the browser",
+  "security.healthFocus.later": "A browser asked to show the password check for {title}. Open Check passwords when you are done here.",
   "security.pick.description": "{who} has no login for this page and asks you to choose one here: {origin}",
   "security.pick.http": "This page is not encrypted (http). Choose a login only if you expect this address.",
   "security.pick.lookalike": "This page resembles {site}, for which you have a saved login. Check the address before you choose.",

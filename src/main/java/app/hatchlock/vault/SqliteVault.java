@@ -151,6 +151,31 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     private final Map<UUID, StoredEntry> entries = new HashMap<>();
     /** while unlocked: the logins by host for the browser bridge, built on first use; null after any change of entries */
     private HostIndex hostIndex;
+    /**
+     * while unlocked: the bridge's last ready flags of the password report (only logins with one, and when each
+     * password was set), built on the health thread after the unlock and every change, or by the user's check;
+     * null before the first. Flags only: no password, hash or strength of one is kept.
+     */
+    private volatile HealthSnapshot health;
+    /** while unlocked: entries changed since the ready flags (none for them until the next pass) */
+    private final Set<UUID> healthStale = new HashSet<>();
+    /** while unlocked: a pass is due */
+    private boolean healthPending;
+    /** while unlocked: the last pass had no room (budget or heap) */
+    private boolean healthUnavailable;
+    /** while unlocked: logins whose password the bridge set since the user's last check (never flagged or a partner) */
+    private final Set<UUID> bridgeWritten = new HashSet<>();
+    /** where the passes run; tests run them when they ask */
+    private java.util.concurrent.Executor healthExecutor = HEALTH_EXECUTOR;
+    /**
+     * while unlocked: the logins the user's last check with a Pwned Passwords file found, less those whose password
+     * changed (or that were removed) since; empty after every unlock
+     */
+    private final Set<UUID> breachedIds = new HashSet<>();
+    /** while unlocked: what the passes of {@link #bridgeHealth} may have allocated in this unlock, estimated */
+    private long healthSpent;
+    /** {@link #HEALTH_BUDGET_PER_UNLOCK}; tests make it smaller */
+    private long healthBudget = HEALTH_BUDGET_PER_UNLOCK;
     /** Unlock numbers of every vault of this process ({@link #unlockSerial}). */
     private static final java.util.concurrent.atomic.AtomicLong UNLOCKS = new java.util.concurrent.atomic.AtomicLong();
     /** the number of the current unlock; 0 while locked */
@@ -607,6 +632,13 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         state = null;
         entries.clear();
         hostIndex = null;
+        health = null;
+        healthStale.clear();
+        healthPending = false;
+        healthUnavailable = false;
+        bridgeWritten.clear();
+        breachedIds.clear();
+        healthSpent = 0;
         secretRecords.clear();
         keyringRecord = null;
         keyringIds.clear();
@@ -631,6 +663,13 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         this.manifest = loaded.manifest();
         this.entries.putAll(loaded.entries());
         this.hostIndex = null;
+        this.health = null;
+        this.healthStale.clear();
+        this.healthUnavailable = false;
+        this.bridgeWritten.clear();
+        this.breachedIds.clear();
+        this.healthSpent = 0;
+        scheduleHealth(); // the health thread waits for this unlock to finish (the vault's lock), then runs it
         this.secretRecords.putAll(loaded.secrets());
         this.keyringRecord = loaded.keyring();
         this.keyringIds.addAll(loaded.keyringIds());
@@ -2125,9 +2164,23 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         return new CardNumberHintChange(enabled, changed, skipped);
     }
 
+    /**
+     * The user's own check (*Check passwords*, {@code hatch health}): the report, and the bridge's flags renewed from
+     * it. It also ends the bridge's silence about passwords set through the bridge ({@link #markBridgeWritten}): from
+     * now on they are flagged and compared like any other.
+     */
     @Override
     public synchronized PasswordHealth passwordHealth(app.hatchlock.health.BreachList breaches) {
         requireUnlocked();
+        bridgeWritten.clear();
+        return report(breaches, true);
+    }
+
+    /**
+     * The report; with {@code forBridge} also the bridge's flags, installed as the ready ones. {@code breaches} null:
+     * no file read; logins the user's last check with a file found are then listed as leaked "earlier".
+     */
+    private PasswordHealth report(app.hatchlock.health.BreachList breaches, boolean forBridge) {
         List<StoredEntry> all = new ArrayList<>(entries.values());
         all.sort(Comparator.comparing(StoredEntry::entry, ORDER));
         record Rated(StoredEntry entry, boolean generated, int bits, String sameAs, long breached) {
@@ -2202,21 +2255,186 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         // leaked first (the most often first), then weakest first; the sort is stable, so ties keep ORDER
         rated.sort(Comparator.comparingLong((Rated r) -> -r.breached()).thenComparingInt(Rated::bits));
         Instant oldBefore = Instant.now().minus(PasswordHealth.OLD_AFTER);
+        // the bridge's reuse counts only logins it may flag: a re-prompt login, another kind or a password the
+        // bridge set since the user's last check is never a partner, so a browser cannot test a password it saved
+        // against them
+        Map<String, Integer> bridgeCounts = new HashMap<>();
+        if (forBridge) {
+            for (Rated r : rated) {
+                if (bridgeFlaggable(r.entry())) {
+                    bridgeCounts.merge(r.sameAs(), 1, Integer::sum);
+                }
+            }
+        }
+        Map<UUID, Integer> masks = new HashMap<>();
+        Map<UUID, Long> setAts = new HashMap<>();
         for (Rated r : rated) {
             boolean weak = app.hatchlock.health.StrengthEstimate.weak(r.bits());
             int count = counts.get(r.sameAs());
             EntryV2 v2 = r.entry().v2();
             Instant setAt = PasswordAge.setAt(v2);
             boolean old = setAt != null && setAt.isBefore(oldBefore);
-            if (!weak && count == 1 && r.breached() == 0 && !old) {
+            if (forBridge && bridgeFlaggable(r.entry())) {
+                int mask = (weak ? HealthFlag.WEAK.bit() : 0)
+                        | (bridgeCounts.get(r.sameAs()) > 1 ? HealthFlag.REUSED.bit() : 0);
+                if (mask != 0) {
+                    masks.put(r.entry().id(), mask);
+                }
+                if (setAt != null) {
+                    setAts.put(r.entry().id(), setAt.toEpochMilli()); // old is decided at each lookup
+                }
+            }
+            boolean earlier = breaches == null && breachedIds.contains(r.entry().id());
+            if (!weak && count == 1 && r.breached() == 0 && !old && !earlier) {
                 continue;
             }
             int group = count == 1 ? 0 : groups.computeIfAbsent(r.sameAs(), g -> groups.size() + 1);
             EntryDraft draft = r.entry().entry().draft();
             issues.add(new PasswordHealth.Issue(r.entry().id(), draft.site(), draft.username(), r.generated(),
-                    r.bits(), weak, group, count, r.breached(), setAt, old));
+                    r.bits(), weak, group, count, r.breached(), setAt, old, earlier));
+        }
+        if (forBridge) {
+            health = new HealthSnapshot(masks, setAts);
+            healthStale.clear();
+            healthPending = false;
+            healthUnavailable = false;
+        }
+        if (breaches != null) {
+            breachedIds.clear();
+            issues.stream().filter(i -> i.breached() > 0).forEach(i -> breachedIds.add(i.id()));
         }
         return new PasswordHealth(rated.size(), issues, skipped, breaches != null, duplicates);
+    }
+
+    /** A login out of the trash without re-prompt whose password the bridge did not set since the user's check. */
+    private boolean bridgeFlaggable(StoredEntry entry) {
+        return entry.v2().kind().equals(EntryV2.LOGIN) && !entry.v2().reprompt() && !bridgeWritten.contains(entry.id());
+    }
+
+    /** The bridge's flags of one pass: WEAK and REUSED masks, and when each password was set (epoch ms). */
+    private record HealthSnapshot(Map<UUID, Integer> masks, Map<UUID, Long> setAt) {
+    }
+
+    /**
+     * What a pass may allocate per entry before its password, at most; and per character of a sealed password
+     * record, and per byte of the keyring for a token of another vault (opened once per such entry). Measured by
+     * {@code BridgeHealthTest} (about 5 KB per short password), with a margin.
+     */
+    static final long HEALTH_BYTES_PER_ENTRY = 6 * 1024;
+    static final long HEALTH_BYTES_PER_SECRET_BYTE = 16;
+    static final long HEALTH_BYTES_PER_KEYRING_BYTE = 8;
+    /**
+     * What the passes of the bridge may allocate together in one unlock: under the Epsilon GC nothing is freed, so
+     * the flags are computed again after a change only while this lasts (5 passes over 2 000 logins, none over
+     * 11 000 or more); then, until the next unlock, only the user's own check renews them.
+     */
+    static final long HEALTH_BUDGET_PER_UNLOCK = 64L * 1024 * 1024;
+
+    /** One thread for the passes of every vault of the process: off the request threads, one pass at a time. */
+    private static final java.util.concurrent.Executor HEALTH_EXECUTOR = java.util.concurrent.Executors
+            .newSingleThreadExecutor(task -> {
+                Thread thread = new Thread(task, "hatchlock-health");
+                thread.setDaemon(true);
+                return thread;
+            });
+
+    /** What one pass over the vault as it is now may allocate, by {@link #HEALTH_BYTES_PER_ENTRY} and its siblings. */
+    @Override
+    public synchronized long healthPassCost() {
+        long cost = HEALTH_BYTES_PER_ENTRY;
+        long keyring = keyringRecord == null ? 0 : keyringRecord.length;
+        for (StoredEntry entry : entries.values()) {
+            cost += HEALTH_BYTES_PER_ENTRY;
+            byte[] secret = entry.secret() == null ? null : secretRecords.get(entry.secret());
+            if (secret != null) {
+                cost += HEALTH_BYTES_PER_SECRET_BYTE * secret.length;
+            }
+            Token token = entry.entry().token();
+            if (token != null && metadata != null && !isOwn(token, metadata)) {
+                cost += HEALTH_BYTES_PER_KEYRING_BYTE * keyring;
+            }
+        }
+        return cost;
+    }
+
+    /** After an unlock or a change of entries: a pass on the health thread, never on a request's. */
+    private void scheduleHealth() {
+        healthPending = true;
+        try {
+            healthExecutor.execute(this::computePendingHealth);
+        } catch (java.util.concurrent.RejectedExecutionException e) {
+            // computed by the next schedule
+        }
+    }
+
+    /**
+     * The pending pass, if any, within the budget of the unlock and the heap check; without room the bridge says the
+     * flags are unavailable ({@link #bridgeHealthUnavailable}) until the user's own check or the next unlock.
+     */
+    synchronized void computePendingHealth() {
+        if (!healthPending || state() != State.UNLOCKED) {
+            return;
+        }
+        healthPending = false;
+        long cost = healthPassCost();
+        try {
+            if (healthSpent + cost > healthBudget) {
+                throw new HeapCheck.Refused();
+            }
+            HeapCheck.require(cost); // the room for one pass, as an upload checks
+        } catch (HeapCheck.Refused e) {
+            health = null;
+            healthUnavailable = true;
+            return;
+        }
+        healthSpent += cost;
+        report(null, true);
+    }
+
+    @Override
+    public synchronized int bridgeHealth(UUID id) {
+        requireUnlocked();
+        StoredEntry entry = entries.get(id);
+        if (entry == null || inTrash(entry) || bridgeWritten.contains(id)) {
+            return 0; // a password the bridge set is not flagged until the user's own check
+        }
+        int mask = breachedIds.contains(id) ? HealthFlag.BREACHED.bit() : 0;
+        HealthSnapshot ready = health;
+        if (ready == null || healthStale.contains(id)) {
+            return mask; // the last ready flags, or none: a lookup never waits for a pass
+        }
+        Long setAt = ready.setAt().get(id);
+        if (setAt != null && setAt < System.currentTimeMillis() - PasswordHealth.OLD_AFTER.toMillis()) {
+            mask |= HealthFlag.OLD.bit();
+        }
+        return mask | ready.masks().getOrDefault(id, 0);
+    }
+
+    @Override
+    public synchronized boolean bridgeHealthUnavailable() {
+        return healthUnavailable;
+    }
+
+    @Override
+    public synchronized void markBridgeWritten(UUID id) {
+        requireUnlocked();
+        bridgeWritten.add(id);
+        healthStale.add(id);
+        scheduleHealth(); // it is no longer a partner of the others' reuse
+    }
+
+    /** Whether two versions of an entry have the same password: the same secret record, or the same token. */
+    private static boolean samePassword(StoredEntry a, StoredEntry b) {
+        if (!Objects.equals(a.secret(), b.secret())) {
+            return false;
+        }
+        Token x = a.entry().token();
+        Token y = b.entry().token();
+        if (x == null || y == null) {
+            return x == y;
+        }
+        return Arrays.equals(x.seed(), y.seed()) && Arrays.equals(x.salt(), y.salt()) && x.policy().equals(y.policy())
+                && x.kdf().equals(y.kdf());
     }
 
     /**
@@ -3135,10 +3353,23 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             write.manifest = sealManifest(recordKey, committed);
             repository.apply(write);
             // the transaction is committed: now the memory state follows
+            if (!breachedIds.isEmpty()) {
+                // a leak found for a password says nothing about the next one: kept only while it is the same
+                removedEntries.forEach(breachedIds::remove);
+                putEntries.forEach((id, next) -> {
+                    StoredEntry before = entries.get(id);
+                    if (before == null || !samePassword(before, next)) {
+                        breachedIds.remove(id);
+                    }
+                });
+            }
             removedEntries.forEach(entries::remove);
             entries.putAll(putEntries);
             if (!removedEntries.isEmpty() || !putEntries.isEmpty()) {
                 hostIndex = null;
+                healthStale.addAll(removedEntries);
+                healthStale.addAll(putEntries.keySet());
+                scheduleHealth();
             }
             removedSecrets.forEach(secretRecords::remove);
             secretRecords.putAll(putSecrets);
@@ -3262,6 +3493,17 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         change.updateEntry(LoginView.view(id, LoginView.revised(entry.v2(), PasswordAge.stamped(entry.v2(), at),
                 Instant.now())));
         change.commit();
+    }
+
+    /** Test hook: what the passes of {@link #bridgeHealth} may allocate per unlock. */
+    synchronized void healthBudgetForTest(long bytes) {
+        healthBudget = bytes;
+    }
+
+    /** Test hook: passes run only when the test asks ({@link #computePendingHealth}). */
+    synchronized void manualHealthForTest() {
+        healthExecutor = task -> {
+        };
     }
 
     /** Test hook: when the entry's current password was set, as the report reads it. */

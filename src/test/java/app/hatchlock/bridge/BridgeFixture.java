@@ -170,6 +170,7 @@ public final class BridgeFixture implements AutoCloseable {
         this.files = files;
         this.store = new PairingStore(files);
         vault = new SqliteVault(dir.resolve("vault.db"), new FastTestKdf(), new SecureRandom());
+        TestVaults.manualHealth(vault); // the password check's passes run when a test asks (healthReady)
         try (Secret master = Secret.fromPassphrase(MASTER.toCharArray())) {
             TestVaults.create(vault, master);
         }
@@ -186,6 +187,11 @@ public final class BridgeFixture implements AutoCloseable {
                List<FieldDraft> fields) {
         return vault.createStoredLogin(new EntryContent("login", title, username, urls, "", List.of(), false, null,
                 reprompt), fields, password.toCharArray()).id();
+    }
+
+    /** Runs the vault's pending pass of the password check: the flags of the candidates are ready. */
+    void healthReady() {
+        TestVaults.awaitHealth(vault);
     }
 
     void advance(Duration duration) {

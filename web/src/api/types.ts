@@ -157,6 +157,20 @@ export interface BridgeInfo {
   browserAccess: boolean | null;
   /** The open picker, or null (absent in servers without it). */
   pick?: BrowserPick | null;
+  /** A browser asked to see the password check of one login (absent in servers without it). */
+  healthFocus?: BrowserHealthFocus | null;
+}
+
+/**
+ * "Open in Hatchlock" beside a login's findings in the browser extension's popup: the password check opens at
+ * that entry. Only the entry's id; the browser learns nothing of what the check shows.
+ */
+export interface BrowserHealthFocus {
+  id: string;
+  /** The entry's id. */
+  entry: string;
+  /** ISO-8601: dropped then if no tab showed it. */
+  expires: string;
 }
 
 /** A paired browser profile (one per profile, for all vaults on this computer). */
@@ -336,6 +350,8 @@ export interface HealthIssue {
   reuseCount: number;
   /** How often the password appears in the Pwned Passwords file; 0 if not, or not checked. */
   breached: number;
+  /** Found by the user's last check against a Pwned Passwords file in this unlock, password unchanged since (a report without the file). */
+  breachedEarlier?: boolean;
   /** When the password was set (ISO instant); null if not known. */
   setAt: string | null;
   /** Set more than a year ago. */

@@ -65,6 +65,43 @@ describe("password health", () => {
     expect(dialog.textContent).not.toContain("Leaked-But-Long-Passphrase-7");
   });
 
+  it("opens at the entry a browser asked about, once, and tells the app it was shown", async () => {
+    const mock = installMock({ bridge: "demo" });
+    const vault = mock.server.dir.current;
+    const forum = vault.createStored({ site: "Forum", url: "", username: "kim", notes: "" }, "Same-Long-Passphrase-42");
+    vault.createStored({ site: "Shop", url: "", username: "", notes: "" }, "Same-Long-Passphrase-42");
+    const focus = mock.server.bridge.askHealth(forum.id);
+    renderApp();
+    await waitForVault();
+
+    const dialog = await screen.findByRole("dialog", { name: "Password health" });
+    await within(dialog).findByText(/^Checked \d+ passwords\./);
+    const current = dialog.querySelectorAll('.health-item[aria-current="true"]');
+    expect(current.length).toBeGreaterThan(0);
+    for (const row of current) expect(row.textContent).toContain("Forum");
+    await waitFor(() => expect(document.activeElement?.getAttribute("aria-label")).toBe("Show Forum"));
+    expect(mock.calls.filter((c) => c.url === `/api/browsers/health/${focus.id}/shown`)).toHaveLength(1);
+    expect(mock.server.bridge.healthFocus).toBeNull();
+  });
+
+  it("never opens over another dialog: a notice says a browser asked", async () => {
+    const mock = installMock({ bridge: "demo" });
+    const user = userEvent.setup();
+    const forum = mock.server.dir.current.createStored({ site: "Forum", url: "", username: "kim", notes: "" }, "Same-Long-Passphrase-42");
+    renderApp();
+    await waitForVault();
+    await screen.findByText("Forum");
+    await user.click(screen.getByRole("button", { name: /Check passwords/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Password health" });
+    await within(dialog).findByText(/^Checked \d+ passwords\./);
+    const focus = mock.server.bridge.askHealth(forum.id);
+    window.dispatchEvent(new Event("focus"));
+    expect(await screen.findByText("A browser asked to show the password check for Forum. Open Check passwords when you are done here.")).toBeTruthy();
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
+    expect(dialog.querySelector('.health-item[aria-current="true"]')).toBeNull();
+    await waitFor(() => expect(mock.calls.filter((c) => c.url === `/api/browsers/health/${focus.id}/shown`)).toHaveLength(1));
+  });
+
   it("lists passwords set more than a year ago", async () => {
     installMock();
     const user = userEvent.setup();

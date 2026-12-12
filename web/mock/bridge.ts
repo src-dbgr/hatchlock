@@ -72,6 +72,8 @@ export class MockBridge {
   pending: MockPending | null = null;
   /** The open picker ("Search in Hatchlock"), and what was chosen in it last. */
   pick: MockPick | null = null;
+  /** A browser's "Open in Hatchlock" at a login's password check (health.show), until a tab showed it. */
+  healthFocus: { id: string; entry: string; expires: string } | null = null;
   chosen: { origin: string; entry: string; addWebsite: boolean } | null = null;
   pairings: MockPairing[] = [];
   notices: MockNotice[] = [];
@@ -117,6 +119,17 @@ export class MockBridge {
     return this.pick;
   }
 
+  /** A browser asks to see the password check of one login (health.show). */
+  askHealth(entry: string): { id: string; entry: string; expires: string } {
+    this.healthFocus = { id: nextId(16), entry, expires: new Date(this.now() + 60_000).toISOString() };
+    return this.healthFocus;
+  }
+
+  healthShown(id: string): void {
+    if (this.healthFocus === null || this.healthFocus.id !== id) throw new HttpError(404, "Not found");
+    this.healthFocus = null;
+  }
+
   /** The user chose a login in the picker; the caller adds the website. */
   choosePick(id: string, entry: string, addWebsite: boolean): MockPick {
     const pick = this.pick;
@@ -153,6 +166,7 @@ export class MockBridge {
   info(unlocked: boolean, browserAccess: boolean | null) {
     if (this.pending !== null && Date.parse(this.pending.expires) <= this.now()) this.pending = null;
     if (this.pick !== null && Date.parse(this.pick.expires) <= this.now()) this.pick = null;
+    if (this.healthFocus !== null && Date.parse(this.healthFocus.expires) <= this.now()) this.healthFocus = null;
     if (!unlocked) this.lock();
     if (unlocked) {
       for (const c of this.confirmations) if (!this.shownAt.has(c.id)) this.shownAt.set(c.id, this.now());
@@ -167,6 +181,7 @@ export class MockBridge {
       confirmations: unlocked ? this.confirmations.map(({ pairingId: _, ...c }) => c) : [],
       browserAccess: unlocked ? browserAccess : null,
       pick: unlocked ? this.pick : null,
+      healthFocus: unlocked ? this.healthFocus : null,
     };
   }
 
@@ -286,6 +301,7 @@ export class MockBridge {
     this.confirmations = [];
     this.pending = null;
     this.pick = null;
+    this.healthFocus = null;
     this.sessions = 0;
   }
 }

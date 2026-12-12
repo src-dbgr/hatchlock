@@ -430,6 +430,11 @@ export class MockServer {
       bridge.remove(p[1]!);
       return empty();
     }
+    const h = /^\/api\/browsers\/health\/([0-9a-f]{16})\/shown$/.exec(path);
+    if (h && method === "POST") {
+      bridge.healthShown(h[1]!);
+      return empty();
+    }
     const k = /^\/api\/browsers\/picks\/([0-9a-f]{16})\/(choose|cancel|sites)$/.exec(path);
     if (k && method === "POST" && k[2] === "sites") {
       const { entry } = parseJson(body) as { entry?: unknown };
