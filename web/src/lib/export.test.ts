@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { confirmsVaultName, exportedMessage, exportFileName, exportMediaType, isExportPassphraseError } from "./export";
+import { confirmsVaultName, exportedMessage, exportFileName, exportMediaType, isExportPassphraseError, selectionFileName } from "./export";
 
 describe("export naming", () => {
   it("names the file after the vault and the local date", () => {
     const date = new Date(2026, 11, 5, 23, 30); // local time
     expect(exportFileName("vault", date, "encrypted")).toBe("hatchlock-vault-2026-12-05.csv.age");
     expect(exportFileName("work", new Date(2027, 0, 9), "plain")).toBe("hatchlock-work-2027-01-09.csv");
+    expect(selectionFileName("work", new Date(2027, 0, 9))).toBe("hatchlock-work-2027-01-09-selection.json.age");
   });
 
   it("uses binary for the encrypted file and CSV for the plain one", () => {

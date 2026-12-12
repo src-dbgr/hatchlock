@@ -85,6 +85,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -761,6 +762,7 @@ final class ApiHandler implements HttpHandler {
             case "POST /api/export/csv" -> exportCsv(exchange);
             case "POST /api/export/json-age" -> exportJsonAge(exchange);
             case "POST /api/export/json" -> exportJson(exchange);
+            case "POST /api/export/selected" -> exportSelected(exchange);
             case "POST /api/reprompt" -> openReprompt(exchange);
             case "PUT /api/vault/master" -> setMaster(exchange);
             case "GET /api/vault/backups" -> Http.sendJson(exchange, 200, new BackupsDto(oldCopies().stream().map(Path::toString).toList()));
@@ -1446,6 +1448,71 @@ final class ApiHandler implements HttpHandler {
         }
         setExportWarnings(exchange, warnings);
         sendExport(exchange, "application/json; charset=utf-8", ".json", count, skipped, json); // wiped after sending
+    }
+
+    /**
+     * Encrypted complete export of chosen entries only, e.g. to give some logins to another person: the same
+     * Bitwarden JSON as {@code /api/export/json-age}, holding just these entries, always encrypted (there is no
+     * plain variant: a file to hand over should not carry secrets in plain text). Frame: a re-entry (three
+     * fields), (4) the export passphrase, (5) the ids of the entries, UTF-8, separated by commas. The ids and the
+     * passphrase are checked before the master; an id that is not (or no longer) an entry of the list is
+     * {@code 404 ENTRY_NOT_FOUND}, none at all {@code 400 NO_ENTRIES_SELECTED}.
+     */
+    private void exportSelected(HttpExchange exchange) throws IOException, WrongMasterException, WrongKeyFileException {
+        requireUnlocked();
+        byte[] file;
+        int count;
+        List<String> skipped = new ArrayList<>();
+        List<Notice> warnings = new ArrayList<>();
+        int last = ReEntryFields.MASTER_FIELDS;
+        try (SecretFrame frame = readFrame(exchange, last + 2);
+             ReEntryFields reEntry = ReEntryFields.read(frame, 0, preloadedKeyFile)) {
+            Set<UUID> ids = selectedIds(frame.field(last + 1));
+            if (frame.isEmpty(last)) {
+                throw new InvalidInputException(Code.VALUE_REQUIRED, "The export passphrase is required", Map.of("what", "exportPassphrase"));
+            }
+            try (Secret passphrase = AgeFile.passphraseFromUtf8(frame.field(last).clone())) {
+                AgeFile.requireStrongEnough(passphrase);
+                vault.verifyReEntry(reEntry.reEntry());
+                List<Entry> entries = vault.entries().stream().filter(e -> ids.contains(e.id())).toList();
+                if (entries.size() != ids.size()) {
+                    throw new NoSuchElementException("An entry of the selection is gone");
+                }
+                count = entries.size();
+                byte[] json = BitwardenJsonExport.build(vault, entries, skipped, warnings);
+                try {
+                    file = AgeFile.encrypt(json, passphrase, exportLogN, random);
+                } finally {
+                    Arrays.fill(json, (byte) 0);
+                }
+            }
+        }
+        setExportWarnings(exchange, warnings);
+        sendExport(exchange, "application/octet-stream", "-selection.json.age", count, skipped, file);
+    }
+
+    /** Most entries one selection may name: as many as a vault holds at most is far below. */
+    static final int MAX_SELECTED = 100_000;
+
+    /** The ids of field (5) of {@code /api/export/selected}: UUIDs separated by commas, duplicates counted once. */
+    private static Set<UUID> selectedIds(byte[] field) {
+        String text = new String(field, java.nio.charset.StandardCharsets.UTF_8).strip();
+        if (text.isEmpty()) {
+            throw new InvalidInputException(Code.NO_ENTRIES_SELECTED, "Select at least one entry to export", Map.of());
+        }
+        String[] parts = text.split(",", -1);
+        if (parts.length > MAX_SELECTED) {
+            throw new IllegalArgumentException("Too many entries in the selection");
+        }
+        Set<UUID> ids = new java.util.LinkedHashSet<>();
+        for (String part : parts) {
+            try {
+                ids.add(UUID.fromString(part.strip()));
+            } catch (IllegalArgumentException e) {
+                throw new IllegalArgumentException("The selection is not a list of entry ids", e);
+            }
+        }
+        return ids;
     }
 
     /**

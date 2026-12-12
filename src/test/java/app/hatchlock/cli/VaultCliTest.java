@@ -526,6 +526,71 @@ class VaultCliTest {
     }
 
     @Test
+    void aSelectionExportsOnlyTheChosenEntriesAndAnotherVaultImportsExactlyThose() throws Exception {
+        init();
+        String github = hatch("add github.com --user alice --show", MASTER).secrets.getFirst();
+        hatch("add gitlab.example --stored --user bob", MASTER, "gitlab pw", "gitlab pw");
+        hatch("add shop.example --stored --user jane", MASTER, "shop pw", "shop pw");
+        hatch("new --kind card Visa --notes personal", MASTER);
+        hatch("tag add shop --tag family", MASTER);
+        hatch("tag add Visa --tag family", MASTER);
+        hatch("favorite gitlab on", MASTER);
+        hatch("reprompt Visa on", MASTER);
+
+        // --select: every word; the entries are shown and confirmed first
+        Path git = dir.resolve("git.json.age");
+        ScriptedTerminal declined = hatchFast(vault, "export " + git + " --select git", MASTER, "n");
+        assertTrue(declined.output.contains("The export holds these 2 entries:"), declined.output.toString());
+        assertTrue(declined.output.contains("  github.com  (alice)"), declined.output.toString());
+        assertTrue(declined.output.contains("  gitlab.example  (bob)"), declined.output.toString());
+        assertTrue(declined.output.contains("Nothing exported."));
+        assertFalse(Files.exists(git));
+        ScriptedTerminal exported = hatchFast(vault, "export " + git + " --select git", MASTER, "y", EXPORT_PASSPHRASE, EXPORT_PASSPHRASE);
+        assertTrue(exported.output.stream().anyMatch(line -> line.startsWith("Exported 2 entries")
+                && line.contains("selected entries, complete Bitwarden JSON encrypted with age")), exported.output.toString());
+        assertTrue(exported.output.stream().anyMatch(line -> line.contains("not a backup")), exported.output.toString());
+        if (git.getFileSystem().supportedFileAttributeViews().contains("posix")) {
+            assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(git)));
+        }
+        assertTrue(hatchFast(vault, "export " + git + " --select git --yes", MASTER).errors.getFirst().contains("exists already"),
+                "never overwrites");
+
+        // --tag (with a re-prompt entry: the master is asked again) and --favorites
+        Path family = dir.resolve("family.json.age");
+        ScriptedTerminal tagged = hatchFast(vault, "export " + family + " --tag Family --yes", MASTER, EXPORT_PASSPHRASE,
+                EXPORT_PASSPHRASE, MASTER);
+        assertTrue(tagged.output.stream().anyMatch(line -> line.startsWith("Exported 2 entries")), tagged.output.toString());
+        Path favorites = dir.resolve("favorites.json.age");
+        ScriptedTerminal favs = hatchFast(vault, "export " + favorites + " --favorites --yes", MASTER, EXPORT_PASSPHRASE, EXPORT_PASSPHRASE);
+        assertTrue(favs.output.contains("The export holds this entry:"), favs.output.toString());
+        assertTrue(hatchFast(vault, "export " + dir.resolve("none.age") + " --tag nothing", MASTER).output
+                .contains("No entry matches this selection. Nothing exported. See the entries with: hatch list"));
+
+        // always encrypted and complete; words only after --select
+        assertTrue(hatch("export " + dir.resolve("p.json") + " --select git --plain", MASTER).errors.getFirst()
+                .startsWith("A selection is always exported encrypted"));
+        assertTrue(hatch("export " + dir.resolve("p.csv") + " --tag family --format csv", MASTER).errors.getFirst()
+                .startsWith("A selection is always the complete export"));
+        assertTrue(hatch("export " + dir.resolve("w.age") + " github", MASTER).errors.getFirst().startsWith("Usage: hatch export"));
+        assertTrue(hatch("export " + dir.resolve("w.age") + " --select", MASTER).errors.getFirst().startsWith("--select needs"));
+        assertFalse(Files.exists(dir.resolve("p.json")));
+
+        // another vault gets exactly these entries
+        try (SqliteVault other = SqliteVault.open(dir.resolve("other.db"), new FastTestKdf(), new SecureRandom())) {
+            hatchFast(other, "init", MASTER, MASTER, ScriptedTerminal.GROUP, ScriptedTerminal.GROUP);
+            ScriptedTerminal imported = hatchFast(other, "import " + git + " --yes", EXPORT_PASSPHRASE, MASTER);
+            assertTrue(imported.output.contains("Imported 2 entries."), imported.output.toString());
+            assertEquals(github, hatchFast(other, "get github.com --show", MASTER).secrets.getFirst());
+            assertEquals("gitlab pw", hatchFast(other, "get gitlab --show", MASTER).secrets.getFirst());
+            List<String> listed = hatchFast(other, "list", MASTER).output;
+            assertTrue(listed.stream().noneMatch(line -> line.contains("shop") || line.contains("Visa")), listed.toString());
+            ScriptedTerminal second = hatchFast(other, "import " + family + " --yes", EXPORT_PASSPHRASE, MASTER);
+            assertTrue(second.output.contains("Imported 2 entries."), second.output.toString());
+            assertEquals(4, hatchFast(other, "list", MASTER).output.size() - 1, "a header and four entries");
+        }
+    }
+
+    @Test
     void hatchImportOpensAPasswordProtectedBitwardenExport() throws Exception {
         init();
         Path file = dir.resolve("bitwarden_encrypted_export.json");

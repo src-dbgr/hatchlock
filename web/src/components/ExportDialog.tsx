@@ -1,5 +1,6 @@
 import { useId, useRef, useState, type FormEvent } from "react";
 import { api, ApiError, UNLOCK_FAILURE_MESSAGES, unlockFailure } from "../api/client";
+import type { Entry } from "../api/types";
 import { useApp } from "../context";
 import { useI18n } from "../i18n";
 import { downloadBytes } from "../lib/download";
@@ -10,11 +11,12 @@ import {
   exportMediaType,
   isExportPassphraseError,
   MIN_EXPORT_PASSPHRASE,
+  selectionFileName,
   type ExportContent,
   type ExportFormat,
 } from "../lib/export";
 import { Dialog } from "./Dialog";
-import { AlertIcon } from "./Icons";
+import { AlertIcon, LockIcon } from "./Icons";
 import { KeyFilePicker, useReEntryKeyFile } from "./KeyFilePicker";
 import { NewPassphraseFields, useNewPassphrase } from "./NewPassphraseFields";
 import { PassphraseInput } from "./PassphraseInput";
@@ -29,13 +31,29 @@ type ErrorField = "master" | "keyFile" | "passphrase" | "name" | null;
  * a new master passphrase. Plain: the file itself, after typing the vault name. Both need the master
  * passphrase again. The file is built by the server and offered as a download from a Blob; the response
  * bytes are zeroed right after.
+ *
+ * With `selection`, only these entries (POST /api/export/selected): always complete and encrypted, to hand
+ * them to someone. The master passphrase also confirms entries with re-prompt, as for every export.
  */
-export function ExportDialog({ onClose }: { onClose: () => void }) {
+export function ExportDialog({
+  onClose,
+  selection,
+  onExported,
+  onEntryGone,
+}: {
+  onClose: () => void;
+  selection?: readonly Entry[];
+  onExported?: () => void;
+  /** A selected entry is no longer in the list (deleted elsewhere): the list should be loaded again. */
+  onEntryGone?: () => void;
+}) {
   const { info, notify, handleError } = useApp();
   const { t, rich } = useI18n();
   const vault = info.vault.name;
   const [format, setFormat] = useState<ExportFormat>("encrypted");
   const [content, setContent] = useState<ExportContent>("json");
+  const selected = selection !== undefined;
+  const repromptCount = selection?.filter((e) => e.details?.reprompt === true).length ?? 0;
   const contentName = useId();
   const passphrase = useNewPassphrase();
   const master = useRef<HTMLInputElement>(null);
@@ -102,13 +120,16 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
       if (!read.ok) return stop("keyFile", read.message);
       keyBytes = read.bytes;
       const reEntry = { master: typedMaster, keyFile: keyBytes };
-      const file =
-        format === "encrypted" ? await api.exportEncrypted(reEntry, exportPassphrase, content) : await api.exportPlain(reEntry, content);
+      const file = selection
+        ? await api.exportSelected(reEntry, exportPassphrase, selection.map((e) => e.id))
+        : format === "encrypted"
+          ? await api.exportEncrypted(reEntry, exportPassphrase, content)
+          : await api.exportPlain(reEntry, content);
       bytes = file.bytes;
-      const name = exportFileName(vault, new Date(), format, content);
+      const name = selection ? selectionFileName(vault, new Date()) : exportFileName(vault, new Date(), format, content);
       downloadBytes(name, bytes, exportMediaType(format, content));
       clearAll();
-      notify(exportedMessage(file.entries, name), "success");
+      notify(selection ? t("io.exportSelected.exported", { count: file.entries, fileName: name }) : exportedMessage(file.entries, name), "success");
       for (const warning of file.warnings) notify(warning, "info");
       if (file.skipped.length > 0) {
         notify(t("io.export.skipped", { names: file.skipped.join(", ") }), "error");
@@ -116,6 +137,7 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
       if (format === "plain") {
         notify(t("io.export.plainReminder", { format: content.toUpperCase() }), "info");
       }
+      onExported?.();
       onClose();
     } catch (err) {
       submitting.current = false;
@@ -128,6 +150,7 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
         keyFile.force();
         fail("keyFile", UNLOCK_FAILURE_MESSAGES[failure]);
       } else if (err instanceof ApiError && err.kind === "invalid") {
+        if (err.reason === "ENTRY_NOT_FOUND") onEntryGone?.();
         fail(format === "encrypted" && isExportPassphraseError(err) ? "passphrase" : null, err.message);
       } else {
         clearAll();
@@ -147,13 +170,32 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
 
   return (
     <Dialog
-      title={t("io.export.title")}
-      description={t("io.export.description")}
+      title={selection ? t("io.exportSelected.title") : t("io.export.title")}
+      description={selection ? t("io.exportSelected.description", { count: selection.length }) : t("io.export.description")}
       onClose={onClose}
       busy={busy}
       dirty={dirty}
     >
       <form onSubmit={(e) => void submit(e)} noValidate className="form" aria-busy={busy}>
+        {selection ? (
+          <>
+            <ul className="selection-list" aria-label={t("io.exportSelected.listName")} tabIndex={0}>
+              {selection.map((e) => (
+                <li key={e.id}>
+                  <span className="selection-site">{e.site}</span>
+                  {e.username ? <span className="muted"> · {e.username}</span> : null}
+                </li>
+              ))}
+            </ul>
+            <p className="field-hint">{t("io.exportSelected.contains")}</p>
+            {repromptCount > 0 ? (
+              <p className="field-hint">
+                <LockIcon className="icon-inline" /> {t("io.exportSelected.reprompt", { count: repromptCount })}
+              </p>
+            ) : null}
+          </>
+        ) : (
+        <>
         <fieldset className="choice" disabled={busy}>
           <legend>{t("io.export.content")}</legend>
           <label className="choice-option">
@@ -196,6 +238,8 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
             </span>
           </label>
         </fieldset>
+        </>
+        )}
 
         {format === "encrypted" ? (
           <>
@@ -208,7 +252,7 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
               secondLabel={t("io.export.repeatPassphrase")}
               errorId={error?.field === "passphrase" ? errorId : undefined}
               fileNoun="export"
-              note={t("io.export.passphraseNote")}
+              note={selected ? t("io.exportSelected.passphraseNote") : t("io.export.passphraseNote")}
             />
             <div className="passphrase-fields-end" role="status" aria-live="polite">
               {sameAsMaster ? (
@@ -248,7 +292,7 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
         )}
 
         <PassphraseInput label={t("io.export.master")} inputRef={master} disabled={busy} invalid={error?.field === "master"} onInput={update} />
-        <p className="field-hint">{t("io.export.masterHint")}</p>
+        <p className="field-hint">{selected ? t("io.exportSelected.masterHint") : t("io.export.masterHint")}</p>
         {keyFile.needed ? (
           <KeyFilePicker
             inputRef={keyFile.inputRef}
@@ -282,7 +326,7 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
             disabled={busy || passphrase.suggesting}
           >
             {busy ? <span className="spinner" aria-hidden="true" /> : null}
-            {busy ? t("io.export.exporting") : format === "encrypted" ? t("io.export.exportEncrypted") : t("io.export.exportPlain", { format: content.toUpperCase() })}
+            {busy ? t("io.export.exporting") : selection ? t("io.exportSelected.export", { count: selection.length }) : format === "encrypted" ? t("io.export.exportEncrypted") : t("io.export.exportPlain", { format: content.toUpperCase() })}
           </button>
         </div>
       </form>

@@ -116,8 +116,13 @@ class CompleteExportRoundTripTest {
 
     /** Everything a user sees of the entries of a vault, values opened, without ids and times. */
     private static TreeSet<String> snapshot(SqliteVault vault) {
+        return snapshot(vault, vault.entries());
+    }
+
+    /** The same for some entries of a vault. */
+    private static TreeSet<String> snapshot(SqliteVault vault, List<Entry> entries) {
         TreeSet<String> all = new TreeSet<>();
-        for (Entry entry : vault.entries()) {
+        for (Entry entry : entries) {
             EntryDetails d = vault.details(entry.id());
             StringBuilder s = new StringBuilder();
             s.append(d.kind()).append('|').append(d.title()).append('|').append(d.username()).append('|').append(d.urls())
@@ -178,6 +183,40 @@ class CompleteExportRoundTripTest {
             assertEquals(String.join("\n", before), String.join("\n", snapshot(target)));
             // other vault, other key: the generated password came back as a saved one
             assertTrue(target.entries().stream().allMatch(e -> e.kind() == Entry.Kind.STORED));
+            java.util.Arrays.fill(json, (byte) 0);
+        }
+    }
+
+    /**
+     * The export of selected entries (web: POST /api/export/selected, CLI: hatch export --select/--tag/--favorites)
+     * is the complete export of just these entries: imported into a new vault, it gives exactly them, with every
+     * field, one-time code, tag and previous password, and nothing of the others.
+     */
+    @Test
+    void aSelectionComesBackAsExactlyThoseEntriesInANewVault() throws Exception {
+        try (SqliteVault source = created("a.db"); SqliteVault target = created("b.db")) {
+            fill(source);
+            reEnter(source);
+            List<String> chosen = List.of("Generated", "Stored", "Visa", "Server");
+            List<Entry> selection = source.entries().stream().filter(e -> chosen.contains(e.draft().site())).toList();
+            assertEquals(4, selection.size());
+            TreeSet<String> expected = snapshot(source, selection);
+            List<String> skipped = new ArrayList<>();
+            byte[] json = BitwardenJsonExport.build(source, selection, skipped);
+            assertEquals(List.of(), skipped);
+            String text = new String(json, UTF_8);
+            for (String other : List.of("Plain note", "Secret note", "the secret body", "Odd card", "Alice B. Example")) {
+                assertFalse(text.contains(other), "not selected: " + other);
+            }
+            try (ImportPreview plan = ImportFile.plan(json, target.entries(), DuplicateMode.SKIP)) {
+                assertEquals(BitwardenJson.HATCHLOCK_FORMAT, plan.format());
+                assertEquals(List.of(), plan.warnings());
+                assertEquals(4, plan.importInto(target).imported());
+            }
+            reEnter(target);
+            assertEquals(String.join("\n", expected), String.join("\n", snapshot(target)));
+            Entry stored = target.entries().stream().filter(e -> e.draft().site().equals("Stored")).findFirst().orElseThrow();
+            assertEquals(2, stored.history().size(), "the previous passwords came along");
             java.util.Arrays.fill(json, (byte) 0);
         }
     }

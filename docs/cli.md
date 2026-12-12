@@ -35,6 +35,7 @@ hatch detach github recovery-codes.pdf      # remove it for good (asks first; --
 hatch rotate github                         # new password; the old one: hatch get github --previous 1
 hatch import bitwarden_export.json --dry-run   # preview an import (JSON, CSV, encrypted exports)
 hatch export backup.json.age                # all entries, complete, encrypted with a passphrase you choose
+hatch export shared.json.age --select github   # only these entries, to give them to someone (also --tag, --favorites)
 hatch master                                # change the master passphrase
 hatch recover                               # forgot the master: new master and new code with the recovery code
 hatch recovery-code new                     # a new recovery code (the old one works until you confirm it)
@@ -48,7 +49,8 @@ exported, before an attachment of it is saved, and before re-prompt is turned of
 opens every re-prompt entry for two minutes, until the vault locks. Re-prompt guards
 against someone at an unattended session; it is not encryption: the vault is open.
 `hatch --help` lists all commands, including key files (`hatch keyfile`),
-several vaults (`hatch vaults`, see [Several vaults](user-guide.md#several-vaults)) and the export (`hatch export`, `hatch export --plain`);
+several vaults (`hatch vaults`, see [Several vaults](user-guide.md#several-vaults)) and the export (`hatch export`, `hatch export --plain`, a selection with `hatch export <file> --select`, see
+[Share some logins with someone](user-guide.md#share-some-logins-with-someone));
 `hatch <command> --help` shows the details of one, `hatch --version` the version.
 An option a command does not use is an error, not ignored.
 

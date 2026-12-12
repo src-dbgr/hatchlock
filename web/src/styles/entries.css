@@ -524,3 +524,75 @@ fieldset.new-field > legend {
 .options-body {
   padding: 4px 12px 2px;
 }
+
+/* Selection for the export of chosen entries */
+.selection-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  margin: 0 0 14px;
+  padding: 8px 12px;
+  border: 1px solid var(--accent);
+  border-radius: 10px;
+  background: var(--accent-soft);
+  color: var(--accent-soft-text);
+}
+
+.selection-bar .check-label {
+  align-items: center;
+  min-height: 24px;
+}
+
+.selection-status {
+  flex: 1 1 160px;
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.selection-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* the checkbox of an entry: a 24 px target (WCAG 2.5.8) */
+.entry-select {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  flex: none;
+  cursor: pointer;
+}
+
+.entry-select input {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.entry.is-selected {
+  border-color: var(--accent);
+}
+
+.selection-list {
+  list-style: none;
+  margin: 0;
+  padding: 8px 12px;
+  max-height: 180px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-elevated);
+}
+
+.selection-list li + li {
+  margin-top: 4px;
+}
+
+.selection-site {
+  font-weight: 600;
+}

@@ -112,6 +112,7 @@ import java.util.function.Supplier;
  *   hatch import &lt;file&gt;              import an export: CSV, Bitwarden JSON (also password-protected), age
  *   hatch import-csv &lt;file&gt;          the same as hatch import &lt;file&gt;
  *   hatch export &lt;file&gt; [--plain]    export all entries (age-encrypted; complete Bitwarden JSON, or CSV)
+ *   hatch export &lt;file&gt; --select ... export chosen entries (--select words, --tag, --favorites; always encrypted)
  *   hatch export-csv &lt;file&gt;          the same as hatch export --plain
  *   hatch master                     change the master passphrase
  *   hatch keyfile [new|on|off] ...   optional key file (second factor)
@@ -622,13 +623,8 @@ public final class VaultCli {
         boolean expiring = args.flag("--expiring");
         unlock();
         LocalDate today = LocalDate.now(clock.withZone(ZoneId.systemDefault()));
-        Map<UUID, EntryDetails> details = new HashMap<>();
-        for (Entry entry : vault.entries()) {
-            detailsOf(entry).ifPresent(d -> details.put(entry.id(), d));
-        }
-        List<Entry> entries = new ArrayList<>(matching(search).stream()
-                .filter(e -> tag.isEmpty() || hasTag(details.get(e.id()), tag.get()))
-                .filter(e -> !favorites || isFavorite(details.get(e.id())))
+        Map<UUID, EntryDetails> details = allDetails();
+        List<Entry> entries = new ArrayList<>(filtered(search, tag, favorites, details).stream()
                 .filter(e -> !expiring || expiry(details.get(e.id()), today) != null)
                 .toList());
         if (entries.isEmpty()) {
@@ -662,6 +658,23 @@ public final class VaultCli {
                     !login || stored ? "-" : summary(entry.token().policy()), DATE.format(entry.updated()));
             terminal.info(anyMarks && !marks.get(i).isEmpty() ? line + "  " + marks.get(i) : line.stripTrailing());
         }
+    }
+
+    /** The details of every entry that has them, by id. */
+    private Map<UUID, EntryDetails> allDetails() {
+        Map<UUID, EntryDetails> details = new HashMap<>();
+        for (Entry entry : vault.entries()) {
+            detailsOf(entry).ifPresent(d -> details.put(entry.id(), d));
+        }
+        return details;
+    }
+
+    /** The filters of {@code hatch list} and of a selection: every word of the search, a tag, favourites only. */
+    private List<Entry> filtered(String search, Optional<String> tag, boolean favorites, Map<UUID, EntryDetails> details) {
+        return matching(search).stream()
+                .filter(e -> tag.isEmpty() || hasTag(details.get(e.id()), tag.get()))
+                .filter(e -> !favorites || isFavorite(details.get(e.id())))
+                .toList();
     }
 
     /** The details of an entry, empty if the vault has none (a vault without kinds). */
@@ -1838,15 +1851,35 @@ public final class VaultCli {
      * passphrase in the age format (default), or with {@code plain} in plain text after typing the vault name.
      * The format is {@code --format json|csv}; without it, CSV for a file named {@code .csv} or {@code .csv.age}
      * and the complete JSON otherwise.
+     * <p>
+     * A selection ({@code --select <word> ...}, {@code --tag}, {@code --favorites}, the filters of {@code hatch
+     * list}) writes only the entries it names, after showing them: always the complete JSON, always encrypted.
+     * Such a file is made to be handed to someone, and a plain file with secrets in it travels through mail,
+     * chats and download folders; so there is no {@code --plain} for it (docs/user-guide.md).
      */
     private void export(Arguments args, boolean plain) throws WrongMasterException, WrongKeyFileException {
         String usage = args.command().equals("export-csv") ? "hatch export-csv <file> [--yes]"
-                : "hatch export <file> [--format json|csv] [--plain] [--yes]";
-        if (args.positional().size() != 1) {
+                : "hatch export <file> [--format json|csv] [--plain] [--yes]\n"
+                + "       hatch export <file> [--select <word> ...] [--tag <tag>] [--favorites] [--yes]";
+        Optional<String> tag = args.value("--tag").map(t -> Normalizer.normalize(t.strip(), Normalizer.Form.NFC));
+        boolean favorites = args.flag("--favorites");
+        boolean selecting = args.flag("--select") || tag.isPresent() || favorites;
+        List<String> words = args.positional().isEmpty() ? List.of() : args.positional().subList(1, args.positional().size());
+        if (args.positional().isEmpty() || (!words.isEmpty() && !args.flag("--select"))) {
             throw new IllegalArgumentException("Usage: " + usage);
         }
+        if (selecting && words.isEmpty() && tag.isEmpty() && !favorites) {
+            throw new IllegalArgumentException("--select needs at least one word, e.g. hatch export shared.json.age --select github");
+        }
+        if (selecting && plain) {
+            throw new IllegalArgumentException("A selection is always exported encrypted: it is meant to be handed over,"
+                    + " and a plain file would show its passwords to everyone it passes. Leave out --plain.");
+        }
+        if (selecting && args.value("--format").filter(f -> !f.equals("json")).isPresent()) {
+            throw new IllegalArgumentException("A selection is always the complete export (JSON); leave out --format.");
+        }
         Path file = Path.of(args.positional().getFirst());
-        boolean json = exportsJson(args, file);
+        boolean json = selecting || exportsJson(args, file);
         if (Files.exists(file, LinkOption.NOFOLLOW_LINKS)) {
             throw new IllegalArgumentException("The file " + file + " exists already; an export never overwrites a file.");
         }
@@ -1860,7 +1893,10 @@ public final class VaultCli {
             }
         }
         unlock();
-        List<Entry> entries = vault.entries();
+        List<Entry> entries = selecting ? filtered(String.join(" ", words), tag, favorites, allDetails()) : vault.entries();
+        if (selecting && !showSelection(args, entries)) {
+            return;
+        }
         List<String> skipped = new java.util.ArrayList<>();
         List<app.hatchlock.message.Notice> warnings = new java.util.ArrayList<>();
         byte[] content;
@@ -1873,7 +1909,9 @@ public final class VaultCli {
         } else {
             terminal.info("Choose a passphrase for the export (at least " + AgeFile.MIN_PASSPHRASE_CHARACTERS
                     + " characters). Several random words are best; for a suggestion: hatch passphrase");
-            terminal.info("Better not your master passphrase: you may need to tell it to someone or keep it with the file.");
+            terminal.info(selecting
+                    ? "Not your master passphrase: the other person needs it. Tell it another way than the file, e.g. in person or by phone."
+                    : "Better not your master passphrase: you may need to tell it to someone or keep it with the file.");
             try (Secret passphrase = newExportPassphrase()) {
                 terminal.info("Encrypting (scrypt, " + (Scrypt.memoryBytes(exportLogN) >> 20) + " MiB) ...");
                 byte[] csv = withReprompt(() -> {
@@ -1896,7 +1934,7 @@ public final class VaultCli {
             Arrays.fill(content, (byte) 0);
         }
         String count = entries.size() + " entr" + (entries.size() == 1 ? "y" : "ies");
-        String format = json ? "complete Bitwarden JSON" : "Bitwarden CSV";
+        String format = (selecting ? "selected entries, " : "") + (json ? "complete Bitwarden JSON" : "Bitwarden CSV");
         String left = json ? " Attachments are not exported (they are kept only in vault backups)."
                 : " Previous passwords, tags, cards, identities and attachments are not exported in CSV: use --format json.";
         if (plain) {
@@ -1904,14 +1942,40 @@ public final class VaultCli {
         } else {
             terminal.info("Exported " + count + " to " + file + " (" + format + " encrypted with age, readable only by you)."
                     + left);
-            terminal.info("Import it with: hatch import " + file + "   Or decrypt it with the age tool: age -d -o export."
-                    + (json ? "json " : "csv ") + file);
+            if (selecting) {
+                terminal.info("The other person imports it into their own vault with: hatch import " + file
+                        + "   (or Import / Export > Import file in the Hatchlock app), with the passphrase you chose.");
+                terminal.info("This is not a backup of your vault: for that, use hatch vaults backup.");
+            } else {
+                terminal.info("Import it with: hatch import " + file + "   Or decrypt it with the age tool: age -d -o export."
+                        + (json ? "json " : "csv ") + file);
+            }
         }
         warnings.forEach(warning -> terminal.warning(warning.message()));
         if (!skipped.isEmpty()) {
             terminal.note("Left out of the export, because the vault could not open them (damaged): "
                     + skipped.stream().map(Printable::of).collect(java.util.stream.Collectors.joining(", ")) + ".");
         }
+    }
+
+    /** Lists the entries of a selection and asks to export them (not with --yes); false if there are none or the user declines. */
+    private boolean showSelection(Arguments args, List<Entry> entries) {
+        if (entries.isEmpty()) {
+            terminal.info("No entry matches this selection. Nothing exported. See the entries with: hatch list");
+            return false;
+        }
+        String count = entries.size() + " entr" + (entries.size() == 1 ? "y" : "ies");
+        terminal.info(entries.size() == 1 ? "The export holds this entry:" : "The export holds these " + count + ":");
+        for (Entry entry : entries) {
+            String user = entry.draft().username();
+            // through Printable: a site name must never send escape sequences to the terminal
+            terminal.info("  " + Printable.of(entry.draft().site()) + (user.isEmpty() ? "" : "  (" + Printable.of(user) + ")"));
+        }
+        if (!confirmed(args, (entries.size() == 1 ? "Export it" : "Export these " + count) + "? [y/N]")) {
+            terminal.info("Nothing exported.");
+            return false;
+        }
+        return true;
     }
 
     /** {@code --format json|csv}; without it CSV for a file named {@code .csv} or {@code .csv.age}, else JSON. */

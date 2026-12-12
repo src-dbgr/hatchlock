@@ -59,6 +59,7 @@ export const server: Translation<typeof source> = {
   "server.WRONG_MASTER": "Falsches Master-Passwort.",
   "server.WRONG_KEY_FILE": "Falsche Schlüsseldatei.",
   "server.KEY_FILE_REQUIRED": "Dieser Tresor braucht seine Schlüsseldatei.",
+  "server.NO_ENTRIES_SELECTED": "Wählen Sie mindestens einen Eintrag für den Export aus.",
   "server.NO_KEY_FILE": "Dieser Tresor hat keine Schlüsseldatei.",
   "server.NO_KEY_FILE_GIVEN": "Die App wurde ohne Schlüsseldatei gestartet (--keyfile).",
   "server.KEY_FILE_INVALID.notKeyFile": "Das ist keine Schlüsseldatei von Hatchlock.",
