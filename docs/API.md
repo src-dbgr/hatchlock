@@ -1765,6 +1765,8 @@ Plaintext of the extension's requests (JSON):
 | `{"type":"write.cancel","token":"…"}` | `{"type":"ok"}`; the proposal and its password are dropped |
 | `{"type":"pick","scheme":"https","host":"example.com","port":443}` (nothing else) | `{"type":"pick.pending","expires":"…"}`; the app shows a picker for this origin ("Choosing a login in the app") |
 | `{"type":"health.show","ref":"…","scheme":"https","host":"example.com","port":443}` (nothing else) | `{"type":"ok"}`; the app opens its password check at that login (below) |
+| `{"type":"items","scheme":"https","host":"shop.example","port":443,"kinds":["card","identity"]}` (nothing else) | `{"type":"items","vault":"<name>","cards":[{"ref","title","brand"?,"last4"?,"reprompt"}],"identities":[{"ref","title","reprompt"}]}`, only the kinds asked for, at most 10 of each ("Cards and identities") |
+| `{"type":"values","ref":"…","scheme":"https","host":"shop.example","port":443,"parts":["cc-number","cc-exp"]}` (nothing else) | a **secret frame** whose `what` is `card` or `identity` and whose value lists the parts ("Cards and identities") |
 
 **`lookalike`** (an optional field added within `proto=1`; an extension that does not know it ignores it):
 a page that gets no candidate but resembles a saved site gets
@@ -1865,6 +1867,51 @@ without the box). Browser activity shows `picked` for every choice, `websiteAdde
 notice, as every change of a login through the bridge), and `pickCancelled`, `pickExpired` and `pickRefused` (a
 strong lookalike) for pickers without a choice; a fill of the chosen login is a notice as any other.
 
+### Cards and identities
+
+Payment and address forms (docs/concepts/browser-extension.md 5.7). The extension finds the fields of the page
+by their autocomplete tokens, asks for the cards or identities the page may take, and on the user's click asks
+for the values of exactly the fields the page has. No list beyond ten of a kind, no search and no field value
+ever comes with a list.
+
+1. **`items`** with the page's origin and `kinds` (`"card"`, `"identity"` or both; anything else, a kind twice
+   or another field: `BAD_REQUEST`). Answer: `{"type":"items","vault":"<name>","cards":[…],"identities":[…]}`
+   with only the kinds asked for. A card is `{"ref","title","brand","last4","reprompt"}`: `brand` the card's
+   brand field (left out when empty or longer than 40 characters), `last4` the card number hint as the app's
+   lists show it (four digits, left out while the vault's *card number hint* is off); an identity is
+   `{"ref","title","reprompt"}` only. At most 10 of each, favourites first, then by title; with more,
+   `"cardsTruncated":true` or `"identitiesTruncated":true`. The trash is never listed. One `items` counts as
+   one lookup (10 a minute, 200 per unlock). Refused: a card for an `http` page (`NOT_SECURE`; identities are
+   allowed there), and either kind on a page that imitates a saved site, a strong lookalike (a bare
+   `LOOKALIKE`). A `ref` is a random handle for this session and this origin and this item; the refs of
+   `candidates` and `items` of one origin are kept side by side, each lookup replacing only its own kind.
+2. **`values`** with the `ref`, the origin and `parts`: 1 to 18 distinct autocomplete tokens of the ref's kind.
+   For a card `cc-name`, `cc-given-name`, `cc-family-name`, `cc-number`, `cc-exp`, `cc-exp-month`,
+   `cc-exp-year`, `cc-csc`, `cc-type`; for an identity `name`, `given-name`, `family-name`, `email`, `tel`,
+   `organization`, `street-address`, `address-line1`, `address-line2`, `address-line3`, `address-level2`,
+   `address-level1`, `postal-code`, `country-name`, `bday`, `bday-day`, `bday-month`, `bday-year`. Anything
+   else, a part of the other kind or one twice: `BAD_REQUEST`. A card's PIN and an identity's document number
+   are no part and never cross the bridge. The ref must be of this session and origin and still name an item of
+   its kind outside the trash (`NOT_FOUND`); the page's rules of `items` are checked again.
+3. The answer is a **secret frame** ("Sealed messages") whose `what` is `card` or `identity` and whose value is a list of
+   parts, each a 4-byte big-endian length and the part's name (ASCII), then a 4-byte big-endian length and its
+   value (UTF-8), in the order asked; a part the entry has no value for is left out, and if none is left the
+   answer is `NO_VALUE` (nothing released, nothing counted). Values: `cc-number` the ASCII digits of the
+   number; `cc-exp` the expiry as `YYYY-MM`, `cc-exp-month` `MM`, `cc-exp-year` `YYYY`; `cc-csc` the security
+   code; names (`cc-given-name`, `given-name`, `cc-family-name`, `family-name`) split at the last space, only for
+   a name of two words or more; `bday` `YYYY-MM-DD`, `bday-day`, `bday-month`, `bday-year` from the birth date;
+   the address parts from the identity's address field, one item per line, only when a postal line is recognised
+   after a street line ("8001 Zürich", "D-10115 Berlin", "Springfield, IL 62701"): the lines before it are the
+   street (`street-address` joined by line breaks, `address-line1` to `-3`), the line after it, if any, the last
+   is `country-name` and the one before that `address-level1`; otherwise no address part. A value of more than
+   500 characters is left out.
+4. A `values` is **one secret** of the budgets, whatever the number of parts: 1 a second, 20 per unlock, 60 per
+   pairing and day, then `CONFIRM_IN_APP` and *Allow once* (which names the item and `card` or `identity`). An
+   item with the re-prompt flag answers `REPROMPT` until the user entered the master passphrase in the app for
+   this request; that grant is for this item, pairing and origin and **one** fill. The web UI creates new cards
+   with the re-prompt flag on (the user may turn it off per card). Every released `values` is a notice and a line
+   of *Browser activity*, `what` `card` or `identity`. "No browser access" refuses both requests.
+
 ### Saving and generating
 
 On the user's click in the extension's popup, never by itself and never from page content alone
@@ -1949,19 +1996,19 @@ rewrites the file).
 
 **Visibility.** Every write is a notice and a line of *Browser activity* (`what`: `saved`,
 `updated`, `unchanged`, `generated`, `regenerated`), as every released secret and every `copy` is
-(`password`, `totp`, `copiedPassword`, `copiedCode`, `copiedUsername`).
+(`password`, `totp`, `copiedPassword`, `copiedCode`, `copiedUsername`, and `card` and `identity` for `values`).
 
 ### Limits
 
 | What | Limit | Beyond it |
 |---|---|---|
-| secrets (`secret` and `copy` with `password` or `totp`, `copyTotp`; `secret` with `username` is free) | 1 per second | `RATE_LIMITED` |
+| secrets (`secret` and `copy` with `password` or `totp`, `copyTotp`, `values`; `secret` with `username` is free) | 1 per second | `RATE_LIMITED` |
 | secrets per unlock (all pairings together) | 20 | `CONFIRM_IN_APP`; *Allow once* in the app for each further secret |
 | secrets per pairing and calendar day (all instances, file `pairings/<id>.day`, updated under a lock; a count that does not parse, or that could not be written, counts as reached) | 60 | `CONFIRM_IN_APP`, whatever the unlock budget says |
-| lookups (`candidates`; `copy` with `username`, which changes the clipboard) | 10 per minute | `RATE_LIMITED` |
+| lookups (`candidates`, `items`; `copy` with `username`, which changes the clipboard) | 10 per minute | `RATE_LIMITED` |
 | pickers (`pick`) | one open at a time (all pairings); one every 10 seconds per pairing, after one without a choice 1, 2, 4, 8, 16 minutes until a choice; each counts as a lookup | `PICK_BUSY`, `RATE_LIMITED`, as lookups |
 | lookups per unlock | 200 | `CONFIRM_IN_APP`; *Allow 200 more lookups* |
-| an entry with the re-prompt flag (`password`, `totp`, `copyTotp`, also as `copy`; not `username`, which the list shows) | a grant after a re-entry in the app | `REPROMPT` |
+| an entry with the re-prompt flag (`password`, `totp`, `copyTotp`, also as `copy`, and `values` of a card or identity; not `username`, which the list shows) | a grant after a re-entry in the app | `REPROMPT` |
 | proposals (`save`, `generate`) | count as lookups: 10 a minute, 200 per unlock | as lookups |
 | writes (`write.confirm`) | one every 2 seconds | `RATE_LIMITED` (the proposal stays) |
 | writes per unlock (all pairings together) | 10 | `CONFIRM_IN_APP`; *Allow once* in the app for each further write |
@@ -2015,12 +2062,13 @@ The extension's messages are those of its popup.
 | `MEMORY_LOW` | The app has too little free memory; nothing was done | In clear, before the request is read: the app keeps its session, the extension ends it | Closes the port. "Hatchlock is low on memory. Restart Hatchlock." |
 | `NO_WRITE` | The pairing may not save logins; the app asks the user (once per unlock) | Sealed; the session stays | "Allow this browser to save logins in the Hatchlock app, then click again." with *Open Hatchlock* |
 | `READ_ONLY` | The open vault is read-only, or the login was written by a newer version | Sealed; the session stays | "This vault is read-only. Nothing was saved." |
-| `NOT_SECURE` | A new login for an `http` page | Sealed; the session stays | "Hatchlock saves new logins only for https pages." |
-| `LOOKALIKE` | The page imitates a saved site (`host` names it) | Sealed; the session stays | "This page imitates <host>. Nothing was saved." |
+| `NOT_SECURE` | A new login for an `http` page; a card for an `http` page (`items`, `values`) | Sealed; the session stays | "Hatchlock saves new logins only for https pages." (a card is never asked for there) |
+| `LOOKALIKE` | The page imitates a saved site (`host` names it; bare for `pick`, `items` and `values`) | Sealed; the session stays | "This page imitates <host>. Nothing was saved." |
 | `AMBIGUOUS` | Several logins of this origin have this username | Sealed; the session stays | "Several logins match. Change it in the Hatchlock app." |
 | `GENERATED_ENTRY` | The target's password is generated; a typed password or a passphrase is not saved into it | Sealed; the session stays | "This login has a generated password. Change it in the Hatchlock app." |
 | `INVALID_VALUE` | A value is not plain text, empty or too long, or the generator options are invalid | Sealed; the session stays | "Hatchlock cannot save this value from the page." |
 | `PICK_BUSY` | The app shows a picker for another browser or page | Sealed; the session stays | "Hatchlock is waiting for a choice for another page. Choose or cancel it there first." with *Open Hatchlock* |
+| `NO_VALUE` | The card or identity has none of the parts `values` asked for | Sealed; the session stays | "This entry has none of the details this form asks for." |
 | `UNAVAILABLE` | The app cannot do it: the bridge is not ready (`hello`, `pair.begin`), the pairing file cannot be written (`pair.confirm`, `unpair`), no clipboard tool (`copy`, `copyTotp`; nothing is counted), or the tool failed or hung after it got the value (counted, fail closed) | At `hello` and in a pairing: no session, nothing stored. Sealed: the session stays, the pairing is kept | "Hatchlock could not do this (UNAVAILABLE)."; after *Disconnect*, "This browser forgot its connection. Hatchlock could not be told …" (the key is deleted here all the same) |
 
 The relay answers these itself, in clear (see "The relay"):

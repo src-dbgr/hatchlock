@@ -647,6 +647,40 @@ public interface VaultService {
     }
 
     /**
+     * The cards or the identities of the vault outside the trash, for the browser bridge's {@code items}
+     * (docs/concepts/browser-extension.md 5.7): favourites first, then by title. Display data only: title, re-prompt
+     * flag, and for a card its brand and the card number hint. Never a field's value.
+     *
+     * @param kind {@code card} or {@code identity}
+     */
+    default java.util.List<BridgeItem> bridgeItems(String kind) {
+        throw new UnsupportedOperationException("This vault has no bridge");
+    }
+
+    /**
+     * One card or identity as {@link #bridgeItems} lists it.
+     *
+     * @throws java.util.NoSuchElementException if there is no such entry of this kind outside the trash
+     */
+    default BridgeItem bridgeItem(UUID id, String kind) {
+        throw new UnsupportedOperationException("This vault has no bridge");
+    }
+
+    /**
+     * The values of the fields with the given roles of a card or an identity, for one fill by the browser bridge:
+     * the first field of each role, text and date fields as they are, hidden fields opened into owned arrays. A role
+     * the entry does not have is left out. With the re-prompt rule of {@link #bridgePassword}. The caller closes it.
+     *
+     * @param roles   the roles asked for; the caller never asks for {@code card.pin} or {@code id.document}
+     * @param granted whether the bridge holds a re-prompt grant for this entry
+     * @throws java.util.NoSuchElementException if there is no such entry of this kind outside the trash
+     * @throws ReEntryRequiredException         if the entry has the re-prompt flag and {@code granted} is false
+     */
+    default BridgeFields bridgeFields(UUID id, String kind, java.util.Set<String> roles, boolean granted) {
+        throw new UnsupportedOperationException("This vault has no bridge");
+    }
+
+    /**
      * Turns the card number hint on or off and rewrites the hint of every card number in the same
      * transaction; entries for which the change is refused are skipped and named.
      */

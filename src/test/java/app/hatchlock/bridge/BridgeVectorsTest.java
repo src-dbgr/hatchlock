@@ -305,7 +305,7 @@ class BridgeVectorsTest {
         root.put("about", "Known-answer vectors of the Hatchlock browser bridge (docs/API.md \"Browser bridge\"), "
                 + "written by the app's BridgeVectorsTest from its implementation and checked by the app and the "
                 + "browser extension. The format is described in bridge-vectors.md beside this file.");
-        root.put("version", 6);
+        root.put("version", 7);
         List<KeyInput> inputs = keyInputs();
         ArrayNode keys = root.putArray("keys");
         List<byte[]> sessionKeys = new ArrayList<>();
@@ -328,6 +328,7 @@ class BridgeVectorsTest {
         root.set("picks", picks());
         root.set("copies", copies());
         root.set("health", health());
+        root.set("forms", forms());
         for (byte[] key : sessionKeys) {
             wipe(key);
         }
@@ -1044,6 +1045,128 @@ class BridgeVectorsTest {
             wipe(codeBytes, pairingIdBytes, kp, ne, na, mac, kenc);
         }
         return health;
+    }
+
+    // ------------------------------------------------------------------ cards and identities (concept 5.7)
+
+    /**
+     * The cards and the identity the forms connection adds to the fixture before its first step: a card, a protected
+     * card, and an identity with an address and a document number.
+     */
+    static void formEntries(BridgeFixture fixture) {
+        fixture.card("Visa private", "Ann Example", "4111 1111 1111 1111", "2029-03", "123", "9876", "Visa", false);
+        fixture.card("Corporate", "Ann Example", "5555 4444 3333 2222", "2030-01", "999", null, "Mastercard", true);
+        fixture.identity("Home", false, "id.name", "Ann Example", "id.email", "ann@example.org",
+                "id.address", "Hauptstrasse 1\n8001 Zürich\nSchweiz", "id.document", "X1234567");
+    }
+
+    /**
+     * A sixth connection for a payment and an address form: {@code items} lists the cards and the identity with
+     * display data only; {@code values} gives the parts asked for of a card and of the identity as secret frames whose
+     * value is a list of parts; a PIN is never a part ({@code BAD_REQUEST}); a protected card needs the master in the
+     * app ({@code REPROMPT}); no card for an {@code http} page ({@code NOT_SECURE}).
+     */
+    ObjectNode forms() throws Exception {
+        byte[] codeBytes = {0x01, 0x02, 0x03, 0x04};
+        byte[] pairingIdBytes = bytes("forms/pairing id", 16);
+        byte[] kp = bytes("forms/pairing key", 32);
+        byte[] ne = bytes("forms/extension nonce", 32);
+        byte[] na = bytes("forms/app nonce", 32);
+        String pairingId = HEX.formatHex(pairingIdBytes);
+        ObjectNode forms = JSON.createObjectNode();
+        forms.put("instance", INSTANCE);
+        forms.put("caller", CHROME);
+        forms.put("pairingId", pairingId);
+        forms.put("pairingKey", HEX.formatHex(kp));
+        forms.put("extensionNonce", HEX.formatHex(ne));
+        forms.put("appNonce", HEX.formatHex(na));
+        byte[] mac = new byte[SessionKeys.MAC_BYTES];
+        byte[] kenc = SessionKeys.derive(kp, ne, na, INSTANCE, CHROME, pairingId, mac);
+        forms.put("sessionKey", HEX.formatHex(kenc));
+        ArrayNode steps = forms.putArray("steps");
+        try (Replay replay = new Replay(); SessionCipher extension = new SessionCipher(kenc)) {
+            formEntries(replay.fixture);
+            clear(steps, replay, "pair.begin", List.of(codeBytes),
+                    "{\"type\":\"pair.begin\",\"browser\":\"Chrome\",\"label\":\"Chrome\"}");
+            String code = String.valueOf(replay.fixture.service.uiState().pairing().code());
+            clear(steps, replay, "pair.confirm", List.of(pairingIdBytes, kp),
+                    "{\"type\":\"pair.confirm\",\"code\":\"" + code + "\"}");
+            replay.fixture.advance(java.time.Duration.ofSeconds(31));
+            clear(steps, replay, "hello", List.of(na), "{\"type\":\"hello\",\"pairingId\":\""
+                    + pairingId + "\",\"instance\":\"" + INSTANCE + "\",\"nonce\":\""
+                    + Base64.getEncoder().encodeToString(ne) + "\"}").put("extensionRandom", HEX.formatHex(ne));
+            long s = 0;
+            String shop = "\"scheme\":\"https\",\"host\":\"shop.example\",\"port\":443";
+            byte[] list = sealedStep(steps, replay, extension, "items (shop.example)",
+                    List.of(bytes("forms/ref corporate", 16), bytes("forms/ref visa", 16), bytes("forms/ref home", 16)),
+                    ++s, "{\"type\":\"items\"," + shop + ",\"kinds\":[\"card\",\"identity\"]}");
+            String corporate;
+            String visa;
+            String home;
+            try {
+                JsonNode items = JSON.readTree(list);
+                corporate = items.get("cards").get(0).get("ref").asText();
+                visa = items.get("cards").get(1).get("ref").asText();
+                home = items.get("identities").get(0).get("ref").asText();
+            } finally {
+                wipe(list);
+            }
+            wipe(sealedStep(steps, replay, extension, "values (card: number, expiry, security code)", List.of(), ++s,
+                    "{\"type\":\"values\",\"ref\":\"" + visa + "\"," + shop
+                            + ",\"parts\":[\"cc-number\",\"cc-exp-month\",\"cc-exp-year\",\"cc-csc\"]}"));
+            replay.fixture.advance(java.time.Duration.ofSeconds(2));
+            wipe(sealedStep(steps, replay, extension, "values (identity: name and postal code)", List.of(), ++s,
+                    "{\"type\":\"values\",\"ref\":\"" + home + "\"," + shop
+                            + ",\"parts\":[\"given-name\",\"family-name\",\"postal-code\",\"address-level2\"]}"));
+            ((ObjectNode) steps.get(steps.size() - 1)).put("appAction", "advance2s");
+            wipe(sealedStep(steps, replay, extension, "values (a PIN is never a part)", List.of(), ++s,
+                    "{\"type\":\"values\",\"ref\":\"" + visa + "\"," + shop + ",\"parts\":[\"cc-pin\"]}"));
+            wipe(sealedStep(steps, replay, extension, "values (a protected card)", List.of(), ++s,
+                    "{\"type\":\"values\",\"ref\":\"" + corporate + "\"," + shop + ",\"parts\":[\"cc-number\"]}"));
+            wipe(sealedStep(steps, replay, extension, "items (a card for an http page)", List.of(), ++s,
+                    "{\"type\":\"items\",\"scheme\":\"http\",\"host\":\"shop.example\",\"port\":80,"
+                            + "\"kinds\":[\"card\"]}"));
+        } finally {
+            wipe(codeBytes, pairingIdBytes, kp, ne, na, mac, kenc);
+        }
+        return forms;
+    }
+
+    /** The forms exchange replays against the app: display data in the list, exactly the parts asked for. */
+    @Test
+    void theFormsExchangeReplaysAgainstTheApp() throws Exception {
+        JsonNode forms = vectors().get("forms");
+        assertEquals(List.of("pair.begin", "pair.confirm", "hello", "items (shop.example)",
+                "values (card: number, expiry, security code)", "values (identity: name and postal code)",
+                "values (a PIN is never a part)", "values (a protected card)", "items (a card for an http page)"),
+                names(forms.get("steps")));
+        try (Replay replay = new Replay()) {
+            formEntries(replay.fixture);
+            int i = 0;
+            for (JsonNode step : forms.get("steps")) {
+                if (i++ == 2) {
+                    replay.fixture.advance(java.time.Duration.ofSeconds(31));
+                }
+                if (step.path("appAction").asText("").equals("advance2s")) {
+                    replay.fixture.advance(java.time.Duration.ofSeconds(2));
+                }
+                assertEquals(step.get("answer").asText(), replay.send(appRandom(step), step.get("request").asText()),
+                        step.get("name").asText());
+            }
+        }
+        String list = forms.get("steps").get(3).get("answerText").asText();
+        for (String value : List.of("4111", "123", "9876", "Ann", "Hauptstrasse", "X1234567", "2029")) {
+            assertFalse(list.contains(value), value);
+        }
+        byte[] card = HEX.parseHex(forms.get("steps").get(4).get("answerPlaintext").asText());
+        assertEquals(0, card[0]);
+        String text = new String(card, UTF_8);
+        assertTrue(text.contains("4111111111111111") && text.contains("123"));
+        assertFalse(text.contains("9876") || text.contains("Ann"), "the PIN and the holder were not asked for");
+        byte[] identity = HEX.parseHex(forms.get("steps").get(5).get("answerPlaintext").asText());
+        String person = new String(identity, UTF_8);
+        assertTrue(person.contains("8001") && person.contains("Zürich"));
+        assertFalse(person.contains("Hauptstrasse") || person.contains("X1234567") || person.contains("ann@"));
     }
 
     /** The health exchange replays against the app: flags only, and the app opens its check at that login. */
