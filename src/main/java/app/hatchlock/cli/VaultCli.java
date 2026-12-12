@@ -1720,8 +1720,9 @@ public final class VaultCli {
 
     /**
      * Imports an export: a CSV file of another password manager, a Bitwarden JSON export (also a
-     * password-protected one, whose password is asked), this app's complete export, or an age file with
-     * either inside - recognised by the content ({@link ImportFile}). Shows the detected format, the counts
+     * password-protected one, whose password is asked), a Proton Pass export (ZIP, also encrypted with a
+     * passphrase), this app's complete export, or an age file with either inside - recognised by the content
+     * ({@link ImportFile}). Shows the detected format, the counts
      * and the warnings first; {@code --dry-run} stops there. The file bytes and every password are wiped.
      */
     private void importFile(Arguments args) throws WrongMasterException, WrongKeyFileException, AgeException {
@@ -1745,12 +1746,18 @@ public final class VaultCli {
         try {
             if (encrypted) {
                 byte[] file = csv;
-                terminal.info("This is an " + (type == ImportFile.Type.AGE ? "encrypted export (age file)."
-                        : "encrypted Bitwarden export (password protected)."));
-                try (Secret passphrase = AgeFile.passphrase(terminal.readSecret(type == ImportFile.Type.AGE
-                        ? "Passphrase of the export:" : "Password of the export:"))) {
-                    terminal.info("Decrypting (" + (type == ImportFile.Type.AGE ? "scrypt" : "Bitwarden's key derivation")
-                            + ") ...");
+                terminal.info("This is an " + switch (type) {
+                    case AGE -> "encrypted export (age file).";
+                    case PROTON_PASS_ENCRYPTED -> "encrypted Proton Pass export (OpenPGP).";
+                    default -> "encrypted Bitwarden export (password protected).";
+                });
+                try (Secret passphrase = AgeFile.passphrase(terminal.readSecret(type == ImportFile.Type.BITWARDEN_ENCRYPTED
+                        ? "Password of the export:" : "Passphrase of the export:"))) {
+                    terminal.info("Decrypting (" + switch (type) {
+                        case AGE -> "scrypt";
+                        case PROTON_PASS_ENCRYPTED -> "OpenPGP";
+                        default -> "Bitwarden's key derivation";
+                    } + ") ...");
                     csv = ImportFile.decrypt(file, passphrase);
                 } finally {
                     Arrays.fill(file, (byte) 0);
@@ -1804,7 +1811,7 @@ public final class VaultCli {
         }
     }
 
-    /** A CSV or JSON file or an encrypted export (age, password-protected Bitwarden), at most about 5 MiB of content. */
+    /** A CSV, JSON or ZIP file or an encrypted export (age, password-protected Bitwarden, Proton Pass), at most 16 MiB. */
     private static byte[] readImportFile(Path file) {
         try {
             if (!Files.isRegularFile(file)) {

@@ -76,6 +76,7 @@ public enum Code {
     NOT_A_BITWARDEN_EXPORT,
     NOT_A_COPY,
     NOT_A_LOGIN,
+    NOT_A_PROTON_PASS_EXPORT,
     NOT_FOUND,
     NOT_RECOVERING,
     NO_KEY_FILE,
@@ -112,6 +113,7 @@ public enum Code {
     PASSWORD_EMPTY,
     PASSWORD_INVALID_CHARACTER,
     PASSWORD_TOO_LONG,
+    PGP_UNSUPPORTED,
     POLICY_LENGTH,
     POLICY_TOO_WEAK,
     RECOVERING,
@@ -163,6 +165,7 @@ public enum Code {
     WRONG_KEY_FILE,
     WRONG_MASTER,
     WRONG_RECOVERY_CODE,
+    ZIP_INVALID,
 
     // ---- warnings of an import or export (warningDetails, X-Export-Notices) ----
     EXPORT_TITLE_TOO_LONG,
@@ -194,6 +197,7 @@ public enum Code {
     ITEM_TOKEN_IGNORED,
     ITEM_TOKEN_INVALID,
     ITEM_UNKNOWN_TYPE,
+    ITEM_UNKNOWN_FIELD_TYPE,
     ITEM_URLS_BEYOND,
     ITEM_URL_TOO_LONG,
     ROW_ARCHIVED,
@@ -213,6 +217,8 @@ public enum Code {
 
     // ---- what an import does not take over (notImported) ----
     LOST_ARCHIVED,
+    LOST_ALIASES,
+    LOST_ANDROID_APPS,
     LOST_ATTACHMENTS,
     LOST_BAD_EXPIRY,
     LOST_BAD_TOKEN,
@@ -240,5 +246,6 @@ public enum Code {
     LOST_SHORTENED_ROW,
     LOST_TAGS_BEYOND,
     LOST_TAGS_TOO_LARGE,
+    LOST_UNKNOWN_FIELD_TYPE,
     LOST_UNKNOWN_TYPE;
 }

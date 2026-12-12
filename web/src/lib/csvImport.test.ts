@@ -9,14 +9,55 @@ import {
   importResultMessage,
   INITIAL_CSV_STATE,
   isAgeFile,
+  isProtonPassEncrypted,
   MAX_AGE_BYTES,
+  MAX_PROTON_BYTES,
   MAX_CSV_BYTES,
   MAX_ENCRYPTED_JSON_BYTES,
   isPasswordProtectedJson,
   notImportedLine,
   previewSummary,
+  zipNames,
   type CsvState,
 } from "./csvImport";
+
+/** A ZIP archive of empty stored files, as far as its names: local headers, central directory, end record. */
+function zip(names: string[]): Uint8Array {
+  const encoder = new TextEncoder();
+  const parts: number[] = [];
+  const central: number[] = [];
+  const u16 = (out: number[], v: number) => out.push(v & 0xff, (v >>> 8) & 0xff);
+  const u32 = (out: number[], v: number) => {
+    u16(out, v & 0xffff);
+    u16(out, (v >>> 16) & 0xffff);
+  };
+  for (const name of names) {
+    const bytes = [...encoder.encode(name)];
+    const offset = parts.length;
+    u32(parts, 0x04034b50);
+    for (let i = 0; i < 11; i++) u16(parts, 0); // version to uncompressed size: an empty stored file
+    u16(parts, bytes.length);
+    u16(parts, 0);
+    parts.push(...bytes);
+    u32(central, 0x02014b50);
+    for (let i = 0; i < 12; i++) u16(central, 0);
+    u16(central, bytes.length);
+    for (let i = 0; i < 4; i++) u16(central, 0);
+    u32(central, 0);
+    u32(central, offset);
+    central.push(...bytes);
+  }
+  const directory = parts.length;
+  parts.push(...central);
+  u32(parts, 0x06054b50);
+  u32(parts, 0);
+  u16(parts, names.length);
+  u16(parts, names.length);
+  u32(parts, central.length);
+  u32(parts, directory);
+  u16(parts, 0);
+  return new Uint8Array(parts);
+}
 
 const preview = (over: Partial<CsvPreview> = {}): CsvPreview => ({
   format: "Chrome",
@@ -76,7 +117,7 @@ describe("csv file check", () => {
   it("rejects empty, too large and other files", () => {
     expect(csvFileProblem({ name: "x.csv", size: 0 })).toBe("The file is empty.");
     expect(csvFileProblem({ name: "x.csv", size: MAX_CSV_BYTES + 1 })).toBe("The file is larger than 5 MiB.");
-    expect(csvFileProblem({ name: "x.txt", size: 10 })).toBe("Choose a .json or .csv file (or an encrypted export, .age).");
+    expect(csvFileProblem({ name: "x.txt", size: 10 })).toBe("Choose a .json, .csv or .zip file (or an encrypted export, .age or .pgp).");
     expect(csvFileProblem({ name: "x.json", size: 10 })).toBeNull();
     expect(csvFileProblem({ name: "x.json", size: MAX_ENCRYPTED_JSON_BYTES + 1 })).toBe("The file is larger than 5 MiB.");
   });
@@ -93,6 +134,28 @@ describe("csv file check", () => {
     expect(isPasswordProtectedJson(bytes('{"encrypted":true,"passwordProtected":false}'))).toBe(false);
     expect(isPasswordProtectedJson(bytes('{"encrypted":false,"items":[]}'))).toBe(false);
     expect(isPasswordProtectedJson(bytes('name,"passwordProtected": true'))).toBe(false);
+  });
+
+  it("accepts a Proton Pass export (.zip, .pgp) up to 16 MiB", () => {
+    expect(csvFileProblem({ name: "Proton Pass_export_2026-12-01_1764547200.zip", size: MAX_CSV_BYTES * 2 })).toBeNull();
+    expect(csvFileProblem({ name: "export.pgp", size: 1000 })).toBeNull();
+    expect(csvFileProblem({ name: "x.zip", size: MAX_PROTON_BYTES + 1 })).toBe(
+      "The file is larger than 16 MiB. Export again from Proton Pass without file attachments.",
+    );
+  });
+
+  it("recognises an encrypted Proton Pass export: OpenPGP, or a ZIP archive with data.pgp", () => {
+    const bytes = (s: string) => new TextEncoder().encode(s);
+    expect(isProtonPassEncrypted(bytes("-----BEGIN PGP MESSAGE-----\n\nwy4ECQMI\n"))).toBe(true);
+    expect(isProtonPassEncrypted(new Uint8Array([0xc3, 0x0d, 0x04, 0x09, 0x03, 0x08]))).toBe(true); // binary SKESK
+    expect(isProtonPassEncrypted(bytes("Éléments,url,password\n"))).toBe(false); // 0xC3 0x89: no SKESK
+    expect(isProtonPassEncrypted(zip(["Proton Pass/", "Proton Pass/data.pgp"]))).toBe(true);
+    expect(isProtonPassEncrypted(zip(["Proton Pass/", "Proton Pass/data.json"]))).toBe(false);
+    expect(isProtonPassEncrypted(zip(["readme.txt"]))).toBe(false);
+    expect(isProtonPassEncrypted(bytes('{"vaults":{}}'))).toBe(false);
+    expect(isProtonPassEncrypted(bytes("name,url,username,password\n"))).toBe(false);
+    expect(zipNames(zip(["a", "Proton Pass/files/b.pdf"]))).toEqual(["a", "Proton Pass/files/b.pdf"]);
+    expect(zipNames(zip(["a"]).subarray(0, 30))).toBeNull();
   });
 
   it("recognises age files by their first line, binary or armored", () => {

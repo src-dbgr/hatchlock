@@ -21,9 +21,11 @@ import java.util.Set;
  * @param kdfType        null if absent or not an integer of at most 10 digits; likewise the other parameters
  * @param validation     the bytes of {@code encKeyValidation_DO_NOT_EDIT} between its quotes, null if absent
  * @param data           the bytes of {@code data} between its quotes, null if absent
+ * @param vaults         whether there is an object {@code vaults} (a Proton Pass export, {@link ProtonPassJson})
  */
 record TopLevel(boolean encrypted, boolean passwordProtected, boolean items, String salt, Long kdfType,
-                Long kdfIterations, Long kdfMemory, Long kdfParallelism, Range validation, Range data) {
+                Long kdfIterations, Long kdfMemory, Long kdfParallelism, Range validation, Range data,
+                boolean vaults) {
 
     /** A string value in the file: bytes {@code from} (after the opening quote) to {@code to} (the closing quote). */
     record Range(int from, int to) {
@@ -43,7 +45,7 @@ record TopLevel(boolean encrypted, boolean passwordProtected, boolean items, Str
     static TopLevel scan(byte[] file) {
         JsonFactory factory = JsonFactory.builder()
                 .streamReadConstraints(StreamReadConstraints.builder()
-                        .maxNestingDepth(SecretJson.MAX_DEPTH)
+                        .maxNestingDepth(Math.max(SecretJson.MAX_DEPTH, ProtonPassJson.MAX_DEPTH))
                         .maxNumberLength(30)
                         .maxStringLength(file.length + 1)
                         .build())
@@ -51,6 +53,7 @@ record TopLevel(boolean encrypted, boolean passwordProtected, boolean items, Str
         boolean encrypted = false;
         boolean passwordProtected = false;
         boolean items = false;
+        boolean vaults = false;
         String salt = null;
         Long kdfType = null;
         Long iterations = null;
@@ -74,6 +77,7 @@ record TopLevel(boolean encrypted, boolean passwordProtected, boolean items, Str
                     case "encrypted" -> encrypted = token == JsonToken.VALUE_TRUE;
                     case "passwordProtected" -> passwordProtected = token == JsonToken.VALUE_TRUE;
                     case "items" -> items = token == JsonToken.START_ARRAY;
+                    case "vaults" -> vaults = token == JsonToken.START_OBJECT;
                     case "salt" -> {
                         if (token == JsonToken.VALUE_STRING) {
                             Range range = range(parser, file, false);
@@ -103,7 +107,7 @@ record TopLevel(boolean encrypted, boolean passwordProtected, boolean items, Str
             throw SecretJson.invalidJson(e);
         }
         return new TopLevel(encrypted, passwordProtected, items, salt, kdfType, iterations, memory, parallelism,
-                validation, data);
+                validation, data, vaults);
     }
 
     private static Long number(JsonParser parser, JsonToken token) throws IOException {

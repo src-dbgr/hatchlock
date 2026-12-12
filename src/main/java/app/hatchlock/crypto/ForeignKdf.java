@@ -121,6 +121,18 @@ public final class ForeignKdf {
      * @throws IllegalStateException    if the heap has no room for the memory
      */
     public static byte[] argon2id(byte[] password, byte[] salt, int memoryMiB, int iterations, int parallelism) {
+        return argon2id(password, salt, memoryMiB, iterations, parallelism, 32);
+    }
+
+    /**
+     * Argon2id as {@link #argon2id(byte[], byte[], int, int, int)}, with an output of {@code length} bytes (16 to
+     * 64; Argon2's output depends on its length, so a shorter key is not a prefix of a longer one).
+     */
+    public static byte[] argon2id(byte[] password, byte[] salt, int memoryMiB, int iterations, int parallelism,
+                                  int length) {
+        if (length < 16 || length > 64) {
+            throw new IllegalArgumentException("Argon2id output length must be between 16 and 64 bytes");
+        }
         if (memoryMiB < MIN_ARGON2_MEMORY_MIB || memoryMiB > MAX_ARGON2_MEMORY_MIB) {
             throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.KDF_PARAMETER, "Argon2id memory must be between " + MIN_ARGON2_MEMORY_MIB + " and "
                     + MAX_ARGON2_MEMORY_MIB + " MiB, the file has " + memoryMiB,
@@ -150,7 +162,7 @@ public final class ForeignKdf {
                     .build();
             Argon2BytesGenerator generator = new Argon2BytesGenerator();
             generator.init(parameters);
-            byte[] key = new byte[32];
+            byte[] key = new byte[length];
             generator.generateBytes(password, key);
             return key;
         } finally {
