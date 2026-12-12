@@ -1396,6 +1396,8 @@ final class ApiHandler implements HttpHandler {
         volatile boolean finished;
         /** the import's transaction began: it is no longer cancelled */
         volatile boolean committing;
+        /** its session ended: its outcome keeps counts and codes only, no text of an entry */
+        private boolean reduced;
 
         KeePassJob(String id, CsvQuery query, long session) {
             this.id = id;
@@ -1429,7 +1431,10 @@ final class ApiHandler implements HttpHandler {
                         }
                         committing = true;
                     }
-                    result = importDto(plan);
+                    CsvImportDto outcome = importDto(plan);
+                    synchronized (this) {
+                        result = reduced ? countsOnly(outcome) : outcome;
+                    }
                 }
             } catch (app.hatchlock.crypto.ForeignKdf.Cancelled e) {
                 // cancelled: nothing kept, nothing imported
@@ -1440,6 +1445,14 @@ final class ApiHandler implements HttpHandler {
             } finally {
                 finished = true;
                 done.countDown();
+            }
+        }
+
+        /** The session ended: the outcome, now or once it is there, keeps no title, username or label. */
+        synchronized void reduce() {
+            reduced = true;
+            if (result instanceof CsvImportDto outcome) {
+                result = countsOnly(outcome);
             }
         }
 
@@ -1458,6 +1471,18 @@ final class ApiHandler implements HttpHandler {
             }
             return true;
         }
+    }
+
+    /**
+     * An import's outcome without any text of the file: the counts, and of each warning its code and the item's
+     * position (no title, label or English message).
+     */
+    private static CsvImportDto countsOnly(CsvImportDto outcome) {
+        List<NoticeDto> codes = outcome.warningDetails().stream().map(notice -> new NoticeDto(notice.reason(),
+                notice.data().get("item") instanceof Integer item ? Map.<String, Object>of("item", item) : Map.of(),
+                notice.reason())).toList();
+        return new CsvImportDto(outcome.imported(), outcome.duplicatesSkipped(), outcome.skipped(), List.of(), codes,
+                outcome.generated());
     }
 
     /** The progress of a job: {@code state} {@code running} with its phase and times, or {@code done} and the result. */
@@ -1586,8 +1611,12 @@ final class ApiHandler implements HttpHandler {
     /** Cancels the job, if any, and forgets it and its result. */
     private void dropKeePassJob() {
         KeePassJob job = keePassJob.get();
-        if (job == null || job.committing) {
+        if (job != null && job.committing) {
+            job.reduce(); // the lock clears vault data: of the outcome only counts and codes remain
             return; // an import whose transaction began keeps its outcome, reported after the next unlock
+        }
+        if (job == null) {
+            return;
         }
         if (keePassJob.compareAndSet(job, null)) {
             job.progress.cancel();

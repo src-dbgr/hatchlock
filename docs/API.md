@@ -1063,7 +1063,8 @@ the phase `waiting` means the job waits until the one before (a cancelled Argon2
 ended, and a job cancelled while it waits never starts. A job belongs to the vault and the unlock session it was
 started in: a lock (also the automatic one), an unlock and a switch of vault cancel it, and an import does not begin
 in another session. An import whose transaction began keeps its outcome across a lock: the next poll after the
-unlock gets it.
+unlock gets it, reduced to the counts and, of each warning, its code and item number (no title, username, label or
+English message: the lock clears the vault's data).
 
 - `GET /api/import/jobs/{job}` while it runs: `200 {"state": "running", "phase": "starting" | "key" | "reading",
   "elapsedMillis", "estimateMillis"}`; `estimateMillis` is the expected time of the key derivation (memory × passes,

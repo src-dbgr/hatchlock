@@ -215,5 +215,10 @@ class KeePassImportApiTest {
         HttpResponse<byte[]> outcome = send("GET", "/api/import/jobs/" + job, null);
         assertEquals(200, outcome.statusCode(), "not lost with the session: no second import by mistake");
         assertEquals(2, read(outcome).get("result").get("imported").asInt());
+        String body = new String(outcome.body(), UTF_8);
+        assertFalse(body.contains("Gone") || body.contains("KeePass") || body.contains("kp@example.com"),
+                "after the lock only counts and codes remain: " + body);
+        assertEquals("ITEM_IN_TRASH", read(outcome).get("result").get("warningDetails").get(0).get("reason").asText());
+        assertEquals(0, read(outcome).get("result").get("warnings").size());
     }
 }
