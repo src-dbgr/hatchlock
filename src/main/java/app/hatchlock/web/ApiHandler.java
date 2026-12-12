@@ -1378,6 +1378,20 @@ final class ApiHandler implements HttpHandler {
         }
     }
 
+    /**
+     * The owner a file this process creates gets, as the file system reports it: compared with the owner of a stale
+     * file, it means the same on every system (a name looked up from {@code user.name} does not on Windows, where an
+     * owner is {@code DOMAIN\\user} or a group such as Administrators).
+     */
+    private static java.nio.file.attribute.UserPrincipal ownerOfNewFile(java.nio.file.Path folder) throws IOException {
+        java.nio.file.Path probe = java.nio.file.Files.createTempFile(folder, "hatchlock-owner-", ".probe");
+        try {
+            return java.nio.file.Files.getOwner(probe, java.nio.file.LinkOption.NOFOLLOW_LINKS);
+        } finally {
+            java.nio.file.Files.deleteIfExists(probe);
+        }
+    }
+
     /** Prefix of the temporary files of an encrypted import ({@link #privateTempFile}). */
     static final String IMPORT_FILE_PREFIX = "hatchlock-import-";
 
@@ -1395,8 +1409,7 @@ final class ApiHandler implements HttpHandler {
             for (java.nio.file.Path file : files) {
                 try {
                     if (me == null) {
-                        me = folder.getFileSystem().getUserPrincipalLookupService()
-                                .lookupPrincipalByName(System.getProperty("user.name"));
+                        me = ownerOfNewFile(folder);
                     }
                     java.time.Instant written = java.nio.file.Files.getLastModifiedTime(file,
                             java.nio.file.LinkOption.NOFOLLOW_LINKS).toInstant();
