@@ -40,6 +40,9 @@ hatch export shared.json.age --select github   # only these entries, to give the
 hatch master                                # change the master passphrase
 hatch recover                               # forgot the master: new master and new code with the recovery code
 hatch recovery-code new                     # a new recovery code (the old one works until you confirm it)
+hatch rekey                                 # something leaked: new data key, master and recovery code
+hatch rotation                              # after a re-key: the entries whose passwords to change
+hatch rotation done github                  # ... checked off once changed at the site; then: hatch rotation forget
 hatch passphrase                            # suggest a master passphrase (6 random words; --words 5 to 10)
 ```
 
@@ -91,6 +94,17 @@ An option a command does not use is an error, not ignored.
   the output goes (a log); `hatch init --print-recovery-code` prints it anyway: the code alone on
   standard output, everything else on standard error. Write it down by hand; if you print the
   sheet, use a printer connected directly to the computer ("Save as PDF" would put the code on the disk).
+- **`hatch rekey`** (concept unlock-and-recovery 9; DESIGN.md 9.20) first explains what a re-key
+  protects and what not, and asks whether a copy of the file may be elsewhere; if not, `hatch master`
+  or `hatch recovery-code new` is enough and nothing changes. Then it asks for the current and a
+  **new** master passphrase, shows a new recovery code and asks for two of its groups, and re-keys in
+  one transaction: every password stays the same, every entry goes on the rotation list. The key file
+  stays; `--new-keyfile <file>` replaces it, `--no-keyfile` removes it. It needs a terminal. A vault
+  with passkey or device slots is refused (re-key it in the browser app). Afterwards it reminds you to
+  make a new backup (`hatch vaults backup`) and offers to move the old backups to the trash folder.
+- **`hatch rotation`** lists the open entries; `hatch rotation done <entry>` checks one off ("changed at
+  the site"); `hatch rotation forget` (once none is open; asks first, `--yes` does not) removes the
+  previous passwords from before the re-key and closes the list.
 - **`hatch keyfile new <file>`** needs no vault, so you can create the key file
   before `hatch init --keyfile <file>`.
 - **`hatch passphrase`** needs no vault either: it prints one suggested master

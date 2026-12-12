@@ -24,11 +24,24 @@ type Mode = "status" | "add" | "remove" | "master" | "changed" | "recovery";
  * the current master and key file (docs/API.md), so that nobody at an unlocked, unattended
  * screen can change how the vault is opened. On a read-only vault the actions are disabled.
  */
-export function SecurityDialog({ onClose }: { onClose: () => void }) {
+export function SecurityDialog({
+  onClose,
+  initialMode = "status",
+  onRekey,
+  onOpenRotation,
+}: {
+  onClose: () => void;
+  /** The view to open with: "master" or "recovery" from the re-key's first step. */
+  initialMode?: "status" | "master" | "recovery";
+  /** Opens the re-key flow ("Something leaked?"); the section is left out without it. */
+  onRekey?: () => void;
+  /** Opens the rotation list of the last re-key. */
+  onOpenRotation?: () => void;
+}) {
   const { info, notify, handleError, refreshInfo } = useApp();
   const { t, rich } = useI18n();
   const protectedByKey = info.keyFile.required;
-  const [mode, setMode] = useState<Mode>("status");
+  const [mode, setMode] = useState<Mode>(initialMode);
   const [keyText, setKeyText] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<{ field: "master" | "keyFile" | null; message: string } | null>(null);
@@ -367,6 +380,27 @@ export function SecurityDialog({ onClose }: { onClose: () => void }) {
               </button>
             </div>
           </div>
+          {onRekey !== undefined ? (
+            <div className="security-section">
+              <h3>
+                <AlertIcon className="icon-inline" /> {t("rekey.section.heading")}
+              </h3>
+              <p className="small muted">{t("rekey.section.text")}</p>
+              {info.rotation ? (
+                <p className="small">{t("rekey.section.rotation", { count: info.rotation.open })}</p>
+              ) : null}
+              <div className="dialog-actions">
+                {info.rotation && onOpenRotation !== undefined ? (
+                  <button type="button" className="button" onClick={onOpenRotation}>
+                    {t("rekey.section.openRotation")}
+                  </button>
+                ) : null}
+                <button type="button" className="button button-danger-ghost" onClick={onRekey} disabled={readOnly} {...ro.a11y} title={readOnlyTitle}>
+                  {t("rekey.section.open")}
+                </button>
+              </div>
+            </div>
+          ) : null}
           <OldCopies />
           <div className="security-section security-about">
             <h3>{t("security.about.heading")}</h3>

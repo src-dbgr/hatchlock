@@ -507,8 +507,8 @@ sequences of slot operations against a model of these sets (`SlotPolicyPropertyT
   copy of the vault file from before the change *and* the old master
   passphrase still gets `DK`, which opens the current file as well. Changing
   the master protects copies made after the change. If the old master
-  passphrase is compromised and an old copy of the file may exist, create a
-  new vault and move the entries (new `DK`, rotate the passwords).
+  passphrase is compromised and an old copy of the file may exist, re-key the
+  vault and rotate the passwords (9.20).
 
 ### 9.2 Record encryption
 
@@ -535,7 +535,7 @@ record     = version || nonce || ciphertext || tag
 | attachment header | `attachment/` entry id `/` attachment id | JSON: name, size, number of chunks, SHA-512 of the content (9.15) |
 | chunk | `chunk/` attachment id `/` n `/` chunks | up to 16 000 bytes of an attachment (9.15) |
 | keyring | `vault-keyring` | binary keys of imported tokens (9.5) |
-| state | `vault-state` | JSON: what the vault remembers besides entries and slots (the card number hint setting, reserved keys this version only checks and keeps; later the rotation list of a re-key). Keys this version does not know are kept when it rewrites the record, with the literal text of their numbers |
+| state | `vault-state` | JSON: what the vault remembers besides entries and slots (the card number hint setting, reserved keys this version only checks and keeps; the rotation list of a re-key, 9.20). Keys this version does not know are kept when it rewrites the record, with the literal text of their numbers |
 | manifest | `vault-manifest` | 9.7 |
 
 * **Unique keys:** every record has its own encryption and MAC key, so no
@@ -880,8 +880,7 @@ the Epsilon GC.
 ### 9.5 Imported tokens and the keyring
 
 The keyring holds the keys of tokens that `DK` does not derive. These are
-imported tokens and, after a re-key (a later phase of
-docs/concepts/unlock-and-recovery.md), the tokens of the former data key.
+imported tokens and, after a re-key (9.20), the tokens of the former data key.
 
 A token imported into the vault, for example one made with `hatch token`, has
 its own salt and parameters. Its password needs
@@ -1545,7 +1544,7 @@ show that a code exists, its number and when it was created, never the code.
 **What a new code or a recovery does not do.** `DK` stays the same (9.1): copies of the file
 made before still open with the old code and the old master. Both flows therefore end with the
 list of copies Hatchlock knows and the offer to move them to the trash (9.9); a re-key, not a
-new code, closes a leak for good.
+new code, closes a leak for good (9.20).
 
 ### 9.13 Entries of format 7
 
@@ -2295,6 +2294,84 @@ was set by writing the flag, not through *Open Anyway* in System Settings, which
 decision elsewhere; macOS keeps decisions per code identity, so an earlier run of the same ad-hoc
 signature can let a later quarantined copy run; only an Apple silicon Mac and the parent being a
 plain process (not a browser) were tested.
+
+### 9.20 Re-key and the rotation list
+
+A re-key (concept unlock-and-recovery, section 9) is the remedy when a copy of the vault file may be in other
+hands together with a secret that opens it, or when `DK` itself may have leaked (malware while unlocked). A master
+change or a new recovery code (9.1, 9.12) keeps `DK`; a re-key replaces it. The web app (*Security*, "Something
+leaked?") first asks what became known: if only a slot secret was seen and no copy of the file can have left the
+computer, it sends the user to the master change or the new recovery code instead.
+
+**What it writes, in one transaction** (`SqliteVault.rekey`, `VaultRepository.rekey`):
+
+```
+DK'  = 64 random bytes; RK' = HKDF-Expand(DK', "…/vault/record-key", 64); token salt' = 32 random bytes
+keyring' = the keys of imported tokens still needed || (token salt, m, t, p, DK)   sealed under RK'
+every entry, secret, tombstone, header and chunk record: open(RK, aad) → seal(RK', aad), same plaintext
+slots'   = a new master slot (a new master passphrase, the key file kept, replaced or removed as chosen)
+           + a new recovery slot (a new code, shown and two groups confirmed before the commit)
+state'   = state with rotation = {"since": now, "entries": []};  manifest' = generation + 1, under RK'
+```
+
+* **Passwords stay identical.** A vault token carries its salt; the former tokens now carry the *former* token
+  salt, which is no longer the vault's, so their key is looked up in the keyring, where `DK` sits under exactly that
+  salt and the vault's parameters (9.5). The derivation `Encode(HKDF-Expand(DK, "…/password\0" || body))` is the
+  same. Imported tokens keep their keys; stored passwords and every other value are the same bytes under `RK'`.
+  `rev` and `updated` do not change (docs/vault-format-7.md 9.8, 19). New tokens use `DK'` and the new salt.
+* **Re-entry and checks first.** The request brings the current master (one Argon2id run), the new master (which
+  must not be the current one: a leak may include it) and the confirmed groups. Before any key derivation: the new
+  master differs, passkey and device slots are removed only with consent (`REKEY_REMOVES_SLOTS`; this version cannot
+  touch a passkey, and device slots enrol again, concept 17.11), and the keyring has room for the former `DK`
+  (`REKEY_KEYRING_FULL`: imports stop at 159 keys, so a first re-key always fits; a further one needs a place, freed
+  by the forget step below). In all three Argon2id runs: re-entry, new master, recovery code.
+* **Atomic and crash safe.** One SQLite transaction (`BEGIN IMMEDIATE`, the manifest compared as in every write,
+  journal mode `DELETE`, `synchronous = FULL`): every row is replaced in place and the manifest written last. A
+  failure, an exception half-way, a crash or a kill rolls back; the next open rolls a hot journal back, and the
+  vault opens with the former master and holds everything as before. `RekeyCrashTest` kills a re-key in another
+  process after 200 chunks, once SQLite has already written re-sealed pages into the file (it checks that), and
+  shows that the file comes back byte for byte; killed after the commit, the new master opens everything. No backup
+  is needed for the re-key itself: until the commit the old file is intact.
+* **Memory.** Under the Epsilon GC nothing is freed, so the chunks are never in memory together: each is read,
+  opened into one reused plaintext buffer, sealed into one reused record array (`RecordCipher.sealInto`) and
+  written before the next is read. Measured (`RekeyMemoryTest`, bytes the thread allocates): **54 MiB** for 2,000
+  entries and the full 32 MiB of attachments (2,112 chunks): about 34 MiB are the arrays SQLite hands out, one per
+  chunk record, and about 4 KiB per other record (read, opened, sealed, hashed for the manifest). The heap check
+  (`409 MEMORY_LOW`) asks before the transaction for twice the attachments and 8 KiB per record.
+* **What the former `DK` opens afterwards.** Nothing of the file: every record, the keyring (which holds it) and the
+  state are sealed under `RK'`, and `RecordCipher` is key-committing (9.2). `RekeyTest` opens every record of the new
+  file with the former `DK` and `RK` (each fails) and with `RK'` (each opens). The old master and recovery code open
+  no slot. Freed pages are overwritten (`secure_delete`); the rollback journal is deleted after the commit, but its
+  blocks, like any copy from before, may remain on the disk.
+* **Sessions.** The vault stays unlocked under `DK'`, with a new unlock number: the browser bridge ends every
+  session (its keys wiped) within a second, as at a lock; pairings stay (concept browser-extension 4.1, they are
+  not derived from `DK`). The re-prompt window closes.
+* **What it does not do.** Copies of the file from before (backups, sync history, a lost disk) still open with the
+  secrets of their time and give `DK`, and the passwords in them stay valid at the sites until they are changed
+  there. So the re-key ends with a backup reminder (*Make a backup now*), the list of backups Hatchlock knows with
+  the offer to move them to `.trash/` (9.9; nothing is deleted), and the rotation list.
+
+**The rotation list.** Every entry of the vault at the re-key: logins (generated, stored, imported), and the other
+kinds, whose notes and hidden values were readable in the same way. It is *derived*, not stored: the state record
+holds `rotation = {"since": …, "entries": []}`, and an entry is open if it was created before `since` and its `ext`
+has no `rotationDone` at or after `since` (docs/vault-format-7.md 12.2, 16). A list of ids would not fit into the
+16 320 bytes of the state record for more than about 400 entries. The checklist (web app, `hatch rotation`): open
+the site, **Rotate** (a new password from `DK'`; the old one stays one click away in the history, still derived from
+the former `DK` in the keyring), change it at the site, **Changed at the site** (checks it off: `rotationDone`,
+`rev` + 1), or delete the entry ("no longer used"). Entries in the trash are listed too. Entries a newer Hatchlock
+wrote (read-only) are listed but cannot be checked off here, and do not block the next step.
+
+**Forget.** Once no writable entry is open, "Forget passwords from before the re-key" removes, in one transaction,
+the previous passwords of every entry from before the re-key (their secret records deleted), the check marks and
+`rotation`; the keyring then keeps only keys a current password needs (`Change.pruneKeyring`). If every login was
+rotated, the former `DK` leaves the keyring with it and the file holds nothing derived from it; otherwise the
+outcome names how many entries still use a password from before (`stillOld`, `keysKept`). It removes all previous
+passwords of those entries, also intermediate ones set after the re-key: the history has no dates, and once every
+site has the new password the previous ones are no longer needed. It is irreversible and asked for explicitly.
+
+**Command line.** `hatch rekey` (a terminal is needed: it shows the new recovery code) for vaults with a master
+and no passkey or device slots (concept 8; the others are pointed to the web app), `hatch rotation [done <entry> |
+forget]` for the list.
 
 ## 10. Local web app
 

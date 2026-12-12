@@ -183,6 +183,12 @@ export const server = {
   "server.INVALID_TOKEN.parameters": "The token has parameters this version does not support.",
   "server.TOKEN_OWN_SALT": "This token cannot be imported: its salt is one of the vault’s own keys.",
   "server.NO_KEY_FOR_TOKEN": "The vault has no key for this token.",
+  "server.NO_ROTATION": "There is no rotation list: the vault has not been re-keyed, or its list was closed.",
+  "server.REKEY_KEYRING_FULL":
+    "The vault cannot keep the key of the passwords from before the re-key: its keyring is full ({max} keys). Finish the rotation of the previous re-key (“Forget passwords from before the re-key”), or delete entries with tokens made outside the vault, then re-key.",
+  "server.REKEY_REMOVES_SLOTS":
+    "A re-key removes the {passkeys} passkey(s) and {devices} device(s) that open this vault; this version cannot keep them. Confirm that they are removed (add them again afterwards).",
+  "server.ROTATION_OPEN": "{open} entries are still on the rotation list: change their passwords at the sites and check them off first.",
   "server.KEYRING_FULL":
     "The vault cannot hold the keys of more than {max} different tokens made outside it. Delete entries that use such tokens, or add the password with a new token.",
   "server.TAG_EMPTY.tag": "Choose the tag to rename.",

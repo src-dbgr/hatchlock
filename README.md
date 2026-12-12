@@ -44,6 +44,7 @@ them the vault file is useless.
 - **Import** from Bitwarden (JSON, also encrypted), Proton Pass (ZIP, also PGP-encrypted), 1Password (1PUX, with attachments), Apple Passwords/Safari, Chrome/Edge/Brave and Firefox.
 - **Password health:** weak, shared and year-old passwords, possible duplicate logins, and an offline check against the Pwned Passwords list.
 - **Recovery code** on paper for a forgotten master passphrase, and an optional **key file** as a second factor.
+- **Re-key** when something leaked: a new vault key in one step, every password unchanged, then a checklist of the passwords to change at their sites.
 - **Several vaults**, each with its own master passphrase; backups and encrypted exports.
 - **No network:** no account, no cloud, no update checks; the app listens only on `127.0.0.1`.
 

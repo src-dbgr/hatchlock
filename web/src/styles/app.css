@@ -2193,3 +2193,47 @@ html:has(.topbar) {
 .pick-title {
   font-weight: 600;
 }
+
+/* Re-key: the banner while the rotation list is open, and the list itself */
+.rotation-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 16px;
+  font-size: 14px;
+}
+
+.rotation-banner p {
+  margin: 0;
+  flex: 1;
+}
+
+.rotation-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.rotation-item {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border, rgba(127, 127, 127, 0.25));
+}
+
+.rotation-item p {
+  margin: 4px 0;
+}
+
+.rotation-actions {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+}
+
+.choice-list {
+  border: 0;
+  margin: 0 0 12px;
+  padding: 0;
+}
+
+.choice-list .check {
+  margin: 8px 0;
+}

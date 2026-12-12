@@ -83,7 +83,10 @@ A backup opens with the master passphrase (and key file) of its time.
 After you change the master or the key file, the app (*Security*) and `hatch master` /
 `hatch keyfile on|off` list such copies and offer to move them to the trash folder
 (`--trash-backups`: without asking). If you changed the master because it may have leaked,
-that is not enough: other copies (sync history, other backups) may exist.
+that is not enough: other copies (sync history, other backups) may exist. Re-key the vault
+(*Security → Something leaked?*, `hatch rekey`): copies made before it no longer open the vault,
+and every password can be changed at its site (user guide, *Something leaked?*). Make a new backup
+right after a re-key; the old ones still open with the old secrets.
 
 Any backup opens with `--vault <file>` on the command line, also when its name is no vault name
 (`hatch list --vault ~/.hatchlock/backups/vault-20261206T101500Z.db`). A file with the name of a

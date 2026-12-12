@@ -544,6 +544,25 @@ class RekeyTest {
     }
 
     @Test
+    void tooLittleMemoryRefusesTheReKeyAndANewUnlockNumberEndsTheBridgeSessions() throws Exception {
+        SqliteVault vault = created();
+        fill(vault);
+        long generation = vault.generationForTest();
+        long serial = vault.unlockSerial();
+        try {
+            HeapCheck.setForTest(() -> 900L << 20, () -> 1L << 30);
+            assertThrows(HeapCheck.Refused.class, () -> rekey(vault, OLD, NEW, null, null, false));
+        } finally {
+            HeapCheck.resetForTest();
+        }
+        assertEquals(generation, vault.generationForTest(), "nothing was written");
+        assertEquals(serial, vault.unlockSerial());
+        rekey(vault, OLD, NEW, null, null, false);
+        assertNotEquals(serial, vault.unlockSerial(), "the bridge ends every session opened under the former key");
+        assertNotEquals(0, vault.unlockSerial(), "still unlocked");
+    }
+
+    @Test
     void aReadOnlyVaultIsNotReKeyed() throws Exception {
         SqliteVault vault = created();
         vault.lockVault();
