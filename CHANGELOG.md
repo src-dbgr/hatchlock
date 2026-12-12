@@ -1,5 +1,58 @@
 # Changelog
 
+## [2.3.0](https://github.com/src-dbgr/hatchlock/compare/v2.2.0...v2.3.0) (2026-12-12)
+
+
+### Features
+
+* add fields, tags, favourite and expiry while creating an entry ([#81](https://github.com/src-dbgr/hatchlock/issues/81)) ([403602a](https://github.com/src-dbgr/hatchlock/commit/403602a081ec52fa8452e47c2629ac69a8dec451))
+* app side of the browser bridge (socket, pairing, encrypted sessions, API) ([#93](https://github.com/src-dbgr/hatchlock/issues/93)) ([cb251c5](https://github.com/src-dbgr/hatchlock/commit/cb251c5f8d0449559a24ad67b805ac947fd9ae5b))
+* **bridge:** choose a login in the app when nothing matches the page ([#108](https://github.com/src-dbgr/hatchlock/issues/108)) ([fc0af57](https://github.com/src-dbgr/hatchlock/commit/fc0af5721c79b0e66e89eb0d2ee73e3e33fac080))
+* **bridge:** copy username, password and code for the extension, by the app ([#115](https://github.com/src-dbgr/hatchlock/issues/115)) ([2e8a679](https://github.com/src-dbgr/hatchlock/commit/2e8a679204634adecb90d9739a61c336614d035f))
+* **bridge:** save logins and generate passwords from the browser extension ([#106](https://github.com/src-dbgr/hatchlock/issues/106)) ([658d0c5](https://github.com/src-dbgr/hatchlock/commit/658d0c571a76309db0d42da50ba630dba7842852))
+* **bridge:** show each candidate's password health in the extension ([#118](https://github.com/src-dbgr/hatchlock/issues/118)) ([ee5e887](https://github.com/src-dbgr/hatchlock/commit/ee5e8874571dac4c39bdb9c977417194f449cb60))
+* enter several websites when creating a login ([#85](https://github.com/src-dbgr/hatchlock/issues/85)) ([06a1604](https://github.com/src-dbgr/hatchlock/commit/06a16047a0e37246bdbaa2c3210e754ccf3ddc8b))
+* **export:** carry attachments in the encrypted complete export and import them back ([#119](https://github.com/src-dbgr/hatchlock/issues/119)) ([bbf3be8](https://github.com/src-dbgr/hatchlock/commit/bbf3be8b8369783adbde095f00d802cfb1bcf8e2))
+* **export:** export selected entries, encrypted, to share them ([#111](https://github.com/src-dbgr/hatchlock/issues/111)) ([fda37bd](https://github.com/src-dbgr/hatchlock/commit/fda37bd6e4fb8cd54ff2ef6d8fab2224bc106f3e))
+* **import:** read 1Password 1PUX exports with their attachments ([#107](https://github.com/src-dbgr/hatchlock/issues/107)) ([9f2f01e](https://github.com/src-dbgr/hatchlock/commit/9f2f01e082b47773b4694a69d817c417c69e2a2f))
+* **import:** read Proton Pass exports, plain ZIP and PGP-encrypted ([#105](https://github.com/src-dbgr/hatchlock/issues/105)) ([1ecc188](https://github.com/src-dbgr/hatchlock/commit/1ecc188f1b53390d6ec87f7bc181d94013fb699d))
+* list possible duplicate entries in the password report ([#86](https://github.com/src-dbgr/hatchlock/issues/86)) ([86dbb20](https://github.com/src-dbgr/hatchlock/commit/86dbb20a447562d4afcb653a9cba12e007f0e883))
+* **list:** sort entries by name, creation or last change ([#114](https://github.com/src-dbgr/hatchlock/issues/114)) ([e514351](https://github.com/src-dbgr/hatchlock/commit/e5143518e0519ed152e879eaea4a9d767a1cc10a))
+* match page origins to vault logins for the browser bridge ([#91](https://github.com/src-dbgr/hatchlock/issues/91)) ([3cf702e](https://github.com/src-dbgr/hatchlock/commit/3cf702e36a67cd6a41c27a099372bdc316331491))
+* name the saved site a page imitates in the bridge's candidates answer ([#99](https://github.com/src-dbgr/hatchlock/issues/99)) ([71a892e](https://github.com/src-dbgr/hatchlock/commit/71a892ea65d4f7873ef7ac7350af0e61c0f7d7dd))
+* recognise CSV exports of Apple Passwords, Safari and Proton Pass ([#76](https://github.com/src-dbgr/hatchlock/issues/76)) ([1816fba](https://github.com/src-dbgr/hatchlock/commit/1816fba067b28500d2f02ccd9ea34d596d71edfe))
+* register the development build of the browser extension with hatch browser setup --dev ([#95](https://github.com/src-dbgr/hatchlock/issues/95)) ([2fb5794](https://github.com/src-dbgr/hatchlock/commit/2fb5794db02baf0cee9090f02d3855b06aa3f23c))
+* relay hatchlock-bridge and browser host registration ([#94](https://github.com/src-dbgr/hatchlock/issues/94)) ([179a08f](https://github.com/src-dbgr/hatchlock/commit/179a08f99def6c0afa7a2ac6cb96a2f4a1d927df))
+* send a code with every message the server shows, and translate it in the web app ([#104](https://github.com/src-dbgr/hatchlock/issues/104)) ([504bcf6](https://github.com/src-dbgr/hatchlock/commit/504bcf64c0dc95de779336f30f62c42422f0a43e))
+* show in the import preview what is not taken over ([#87](https://github.com/src-dbgr/hatchlock/issues/87)) ([427d95b](https://github.com/src-dbgr/hatchlock/commit/427d95b4c2a08eaf57e8effefb30a5d5b6c07840))
+* take over one-time codes when importing a CSV ([#79](https://github.com/src-dbgr/hatchlock/issues/79)) ([8dc80c6](https://github.com/src-dbgr/hatchlock/commit/8dc80c64cbaab25df560c00be42c3f05f2d52e82))
+* **web:** meet WCAG 2.2 AA and check it in the tests ([#102](https://github.com/src-dbgr/hatchlock/issues/102)) ([6f46366](https://github.com/src-dbgr/hatchlock/commit/6f463669e0e9a88496ac1fc4357a49d1b3f89dab))
+* **web:** translate the web UI, with German as the first further language ([#97](https://github.com/src-dbgr/hatchlock/issues/97)) ([361898c](https://github.com/src-dbgr/hatchlock/commit/361898c6f45b595ca2ccc067c6c9192acc0f3ff1))
+
+
+### Bug Fixes
+
+* **bridge:** hold the pairing code as a char array and wipe it ([#109](https://github.com/src-dbgr/hatchlock/issues/109)) ([a0ea999](https://github.com/src-dbgr/hatchlock/commit/a0ea99955e8e67689616b86fd374eb1cdf888ddb))
+* give the select fields' arrow room from the edge ([#77](https://github.com/src-dbgr/hatchlock/issues/77)) ([84a9bc9](https://github.com/src-dbgr/hatchlock/commit/84a9bc939bf40af5abccdd9c3b1a7e6d82d9cb29))
+* **packaging:** build only the app image locally, installers only in CI ([#117](https://github.com/src-dbgr/hatchlock/issues/117)) ([2e515b8](https://github.com/src-dbgr/hatchlock/commit/2e515b86f52af8b0ff0e44436ed15a6d43e3de9d))
+* read the custom fields of a CSV row without turning them into a String ([#88](https://github.com/src-dbgr/hatchlock/issues/88)) ([cc8c98f](https://github.com/src-dbgr/hatchlock/commit/cc8c98f2006ce251378381e4bea4e84d1325fba7))
+* say that development registrations work while the extension is unpublished ([#96](https://github.com/src-dbgr/hatchlock/issues/96)) ([44a1924](https://github.com/src-dbgr/hatchlock/commit/44a1924c2a481cf7ea459921f824332730158333))
+
+
+### Performance
+
+* **bridge:** serve every instance from one relay per browser profile ([#103](https://github.com/src-dbgr/hatchlock/issues/103)) ([8a9e3b5](https://github.com/src-dbgr/hatchlock/commit/8a9e3b5f3d2d7a3a3d01859eaeb15d50c163fac2))
+
+
+### Documentation
+
+* concept for the browser extension ([#89](https://github.com/src-dbgr/hatchlock/issues/89)) ([5943ee5](https://github.com/src-dbgr/hatchlock/commit/5943ee51f5609658eda983c783e76a523c69db0a))
+* decide how to import KeePass KDBX 4 files ([#110](https://github.com/src-dbgr/hatchlock/issues/110)) ([743d8b2](https://github.com/src-dbgr/hatchlock/commit/743d8b2205672a385eff8e545ac3993dd352666b))
+* describe only the current version in the user documentation ([#82](https://github.com/src-dbgr/hatchlock/issues/82)) ([0463ff0](https://github.com/src-dbgr/hatchlock/commit/0463ff0a4955d2a4a21f59f704bed48786054685))
+* describe the inline menu as built in the browser extension concept ([#101](https://github.com/src-dbgr/hatchlock/issues/101)) ([dd2cd4a](https://github.com/src-dbgr/hatchlock/commit/dd2cd4a0811b74e1f63d3ae2fe3c264e971a214e))
+* record the decisions on the browser extension concept ([#90](https://github.com/src-dbgr/hatchlock/issues/90)) ([b79797e](https://github.com/src-dbgr/hatchlock/commit/b79797e1ed93b66a3227b680970d46e29f479bca))
+* slim the README down and move the details to docs/ ([#80](https://github.com/src-dbgr/hatchlock/issues/80)) ([87bdfb5](https://github.com/src-dbgr/hatchlock/commit/87bdfb50a99a01c0e9e24fe6972007c7d09baa2b))
+
 ## [2.2.0](https://github.com/src-dbgr/hatchlock/compare/v2.1.0...v2.2.0) (2026-12-08)
 
 
