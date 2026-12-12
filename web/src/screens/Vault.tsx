@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, ApiError, isReadOnlyRefusal } from "../api/client";
 import type { Entry } from "../api/types";
 import { LanguageSelect } from "../components/LanguageSelect";
@@ -25,10 +25,11 @@ import { BrowserRequests } from "../components/BrowserRequests";
 import { BrowsersDialog } from "../components/BrowsersDialog";
 import { VaultSwitcher } from "../components/VaultSwitcher";
 import { useApp } from "../context";
-import { t, useI18n } from "../i18n";
+import { getLocale, t, useI18n } from "../i18n";
 import { formatDuration } from "../lib/format";
 import { compareEntries, filterEntries } from "../lib/search";
-import { allTags, compareExpiry, compareFavoritesFirst, contentOf, detailsOf, expiryState, hasTag, isFavorite } from "../lib/entryModel";
+import { entryComparator, saveSort, savedSort, SORT_ORDERS, type SortOrder } from "../lib/sort";
+import { allTags, compareExpiry, contentOf, detailsOf, expiryState, hasTag, isFavorite } from "../lib/entryModel";
 import { useIdleTimeout } from "../lib/useIdleTimeout";
 import { useKeepAlive } from "../lib/useKeepAlive";
 
@@ -48,7 +49,7 @@ type DialogState =
 
 export function Vault() {
   const { info, notify, handleError, lock, quit, refreshInfo } = useApp();
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   // A read-only vault: reading, copying and export stay; every writing action is disabled up front.
   const readOnly = info.readOnly !== null;
   const readOnlyTitle = writeTitle(info);
@@ -124,13 +125,21 @@ export function Vault() {
       ? { kind: "all" }
       : filter;
   const filterKey = activeFilter.kind === "tag" ? `tag:${activeFilter.tag}` : activeFilter.kind;
+  // The order of the list, the search results and the selection: a choice of this browser.
+  const [sort, setSort] = useState<SortOrder>(savedSort);
+  const chooseSort = (order: SortOrder) => {
+    setSort(order);
+    saveSort(order);
+  };
+  // the language is what the collator depends on (getLocale follows it)
+  const order = useMemo(() => entryComparator(sort, getLocale()), [sort, language]);
   const visible = useMemo(() => {
     const base = (entries ?? []).filter((e) => matchesFilter(e, activeFilter));
     const found = filterEntries(base, query);
-    // expiring: the earliest first; otherwise favourites first
-    return activeFilter.kind === "expiring" ? found.sort((a, b) => compareExpiry(a.details?.expires ?? null, b.details?.expires ?? null)) : found.sort(compareFavoritesFirst);
+    // expiring: the earliest first, whatever the order; otherwise favourites first, then the order
+    return activeFilter.kind === "expiring" ? found.sort((a, b) => compareExpiry(a.details?.expires ?? null, b.details?.expires ?? null) || order(a, b)) : found.sort(order);
     // activeFilter is the same while filterKey is
-  }, [entries, query, filterKey]);
+  }, [entries, query, filterKey, order]);
 
   const toggleFavorite = async (entry: Entry) => {
     if (entry.details === null) return;
@@ -247,7 +256,7 @@ export function Vault() {
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
   const selectAllRef = useRef<HTMLInputElement>(null);
-  const selectedEntries = useMemo(() => (entries ?? []).filter((e) => selected.has(e.id)).sort(compareFavoritesFirst), [entries, selected]);
+  const selectedEntries = useMemo(() => (entries ?? []).filter((e) => selected.has(e.id)).sort(order), [entries, selected, order]);
   const selectedShown = visible.filter((e) => selected.has(e.id)).length;
   const startSelecting = () => {
     setSelecting(true);
@@ -349,30 +358,33 @@ export function Vault() {
               </div>
 
               {total > 0 ? (
-                <div className="search">
-                  <SearchIcon className="search-icon" />
-                  <label htmlFor="search" className="sr-only">
-                    {t("vault.list.search")}
-                  </label>
-                  <input
-                    ref={searchRef}
-                    id="search"
-                    className="input search-input"
-                    type="search"
-                    placeholder={t("vault.list.search")}
-                    value={query}
-                    onChange={(e) => setQuery(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Escape") setQuery("");
-                    }}
-                    autoComplete="off"
-                    spellCheck={false}
-                  />
-                  {slashShortcut ? (
-                    <kbd className="search-kbd" aria-hidden="true">
-                      /
-                    </kbd>
-                  ) : null}
+                <div className="list-tools">
+                  <div className="search">
+                    <SearchIcon className="search-icon" />
+                    <label htmlFor="search" className="sr-only">
+                      {t("vault.list.search")}
+                    </label>
+                    <input
+                      ref={searchRef}
+                      id="search"
+                      className="input search-input"
+                      type="search"
+                      placeholder={t("vault.list.search")}
+                      value={query}
+                      onChange={(e) => setQuery(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Escape") setQuery("");
+                      }}
+                      autoComplete="off"
+                      spellCheck={false}
+                    />
+                    {slashShortcut ? (
+                      <kbd className="search-kbd" aria-hidden="true">
+                        /
+                      </kbd>
+                    ) : null}
+                  </div>
+                  <SortSelect value={sort} onChange={chooseSort} expiring={activeFilter.kind === "expiring"} />
                 </div>
               ) : null}
               {total > 0 ? (
@@ -584,6 +596,42 @@ function saveSlashShortcut(on: boolean): void {
   } catch {
     // storage unavailable: the choice lasts until the page is left
   }
+}
+
+const SORT_LABELS = {
+  name: "vault.sort.nameAsc",
+  "-name": "vault.sort.nameDesc",
+  "-created": "vault.sort.createdNewest",
+  created: "vault.sort.createdOldest",
+  "-changed": "vault.sort.changedNewest",
+  changed: "vault.sort.changedOldest",
+} as const satisfies Record<SortOrder, string>;
+
+/**
+ * The order of the list: a native select with a visible label (keyboard and screen readers as
+ * the browser provides them). In the filter "Expiring" the earliest expiry comes first; the order
+ * only breaks ties there, which the hint below the select says.
+ */
+function SortSelect({ value, onChange, expiring }: { value: SortOrder; onChange: (order: SortOrder) => void; expiring: boolean }) {
+  const { t } = useI18n();
+  const id = useId();
+  return (
+    <div className="sort-select">
+      <label htmlFor={id}>{t("vault.sort.label")}</label>
+      <select id={id} className="input" value={value} onChange={(e) => onChange(e.target.value as SortOrder)} aria-describedby={expiring ? `${id}-hint` : undefined}>
+        {SORT_ORDERS.map((order) => (
+          <option key={order} value={order}>
+            {t(SORT_LABELS[order])}
+          </option>
+        ))}
+      </select>
+      {expiring ? (
+        <span id={`${id}-hint`} className="sort-hint muted small">
+          {t("vault.sort.expiringHint")}
+        </span>
+      ) : null}
+    </div>
+  );
 }
 
 /** What the list shows besides the search: everything, the favourites, or the entries with a tag. */

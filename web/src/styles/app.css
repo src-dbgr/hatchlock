@@ -274,9 +274,32 @@ html:has(.topbar) {
 }
 
 /* Search */
+/* The search and the order of the list, side by side; the order wraps below on narrow screens. */
+.list-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-bottom: 16px;
+}
+
 .search {
   position: relative;
-  margin-bottom: 16px;
+  flex: 1 1 16rem;
+  min-width: 0;
+}
+
+.sort-select {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
+.sort-select select.input {
+  width: auto;
+  max-width: 100%;
+  min-height: 44px;
 }
 
 .search-icon {
