@@ -78,7 +78,7 @@ the app asks you to type two of its groups before it saves anything.
   in the preview: passkeys, attachments, items in the Proton Pass trash, the autofill modes of
   websites, and the creation and change times. A login without a password becomes an entry of the
   kind *other*. Older Proton Pass versions wrote the encrypted export as a single *.pgp* file; it
-  is read too. CSV exports of Bitwarden, 1Password,
+  is read too, up to 16 MiB like the *.zip*. A note's text becomes the secret text of the note. CSV exports of Bitwarden, 1Password,
   Apple Passwords/Safari, Proton Pass, Chrome/Edge/Brave and Firefox are recognised too (logins
   only, with their one-time codes, and folders, tags and favourites where the export has them). You see
   a preview before anything is saved; under *Not taken over* it lists per kind of data what the file

@@ -393,7 +393,10 @@ public final class ProtonPassJson {
             }
 
             String notes = "";
-            if (metadata != null && metadata.get("note") instanceof Str(char[] raw) && raw.length > 0) {
+            if (type.equals("note") && metadata != null && metadata.get("note") instanceof Str(char[] raw)
+                    && raw.length > 0) {
+                secretNote(secret(metadata.get("note"))); // a secure note: its text is a secret, whatever its length
+            } else if (metadata != null && metadata.get("note") instanceof Str(char[] raw) && raw.length > 0) {
                 if (raw.length <= BitwardenJson.MAX_NOTES) {
                     notes = new String(raw); // plain notes of an entry are text, not a secret record
                 } else {
@@ -716,6 +719,24 @@ public final class ProtonPassJson {
                 fields.add(FieldDraft.hidden(partLabel, "", piece));
                 from = to;
             }
+        }
+
+        /**
+         * The text of a Proton Pass note as the secret body of the note (a hidden field with role {@code note.body}),
+         * first among the fields; longer than a body may be, hidden fields "Notes".
+         */
+        private void secretNote(char[] chars) {
+            if (BitwardenJson.utf8Length(chars) <= BitwardenJson.MAX_NOTE_BODY_BYTES) {
+                fields.addFirst(FieldDraft.hidden("Note", "note.body", chars));
+                return;
+            }
+            warn(Code.ITEM_NOTES_AS_FIELDS, "the notes are longer than " + BitwardenJson.MAX_NOTE_BODY_BYTES
+                    + " characters, imported as hidden fields \"Notes\"", Map.of("max", BitwardenJson.MAX_NOTE_BODY_BYTES));
+            int before = fields.size();
+            split("Notes", chars);
+            List<FieldDraft> parts = new ArrayList<>(fields.subList(before, fields.size()));
+            fields.subList(before, fields.size()).clear();
+            fields.addAll(0, parts);
         }
 
         /** Notes longer than the notes of an entry may be: the secret body of a note, or hidden fields. */

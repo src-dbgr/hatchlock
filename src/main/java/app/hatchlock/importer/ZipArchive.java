@@ -17,8 +17,10 @@ import java.util.zip.Inflater;
  * is how Proton Pass writes its exports (client-zip, uncompressed, sizes after the data).
  * <p>
  * <b>Limits</b>, so that a crafted archive (a zip bomb above all) costs little: the end record must be within
- * the last 64 KiB plus 22 bytes, at most {@link #MAX_ENTRIES} entries, every offset and size inside the archive
- * and the data of an entry before the central directory; ZIP64, split archives and encrypted entries are refused.
+ * the last 64 KiB plus 22 bytes, at most {@link #MAX_ENTRIES} entries, every offset and size inside the archive,
+ * the data of an entry before the central directory, and its local header naming the same file and method (and,
+ * without a data descriptor, the same sizes and CRC) as the central directory; ZIP64, split archives and encrypted
+ * entries are refused.
  * An entry is read only if its declared size fits the caller's limit, and it is inflated into a buffer of exactly
  * that size: more output than declared, less, or another CRC-32 is an error, so a bomb never costs more than the
  * limit. Only the methods stored (0) and deflate (8) are read.
@@ -37,8 +39,13 @@ final class ZipArchive {
     private ZipArchive() {
     }
 
-    /** One entry of the central directory. */
-    record Entry(String name, int flags, int method, long crc, long compressedSize, long size, long localOffset) {
+    /**
+     * One entry of the central directory.
+     *
+     * @param dataEnd where the central directory starts: the entry's data must end before it
+     */
+    record Entry(String name, int flags, int method, long crc, long compressedSize, long size, long localOffset,
+                 long dataEnd) {
     }
 
     /** Whether the bytes begin like a ZIP archive (a local file header, or the end record of an empty one). */
@@ -97,7 +104,7 @@ final class ZipArchive {
             }
             // a name is compared, never shown: invalid UTF-8 becomes replacement characters and matches nothing
             String name = new String(zip, at + 46, nameLength, StandardCharsets.UTF_8);
-            entries.add(new Entry(name, flags, method, crc, compressed, size, local));
+            entries.add(new Entry(name, flags, method, crc, compressed, size, local, directoryOffset));
             at = next;
         }
         if (at != directoryEnd) {
@@ -139,9 +146,23 @@ final class ZipArchive {
         if (local + 30 > zip.length || u32(zip, (int) local) != LOCAL_HEADER) {
             throw invalid("damaged", "The ZIP archive is damaged (file header)");
         }
-        long start = local + 30 + u16(zip, (int) local + 26) + u16(zip, (int) local + 28);
-        if (start + entry.compressedSize() > zip.length) {
+        int localNameLength = u16(zip, (int) local + 26);
+        long start = local + 30 + localNameLength + u16(zip, (int) local + 28);
+        if (start + entry.compressedSize() > entry.dataEnd()) {
             throw invalid("damaged", "The ZIP archive is damaged (file data)");
+        }
+        // the local header must describe the same file as the central directory: name, method and (without a data
+        // descriptor) sizes and CRC
+        byte[] name = entry.name().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        boolean same = localNameLength == name.length && u16(zip, (int) local + 8) == entry.method()
+                && Arrays.equals(zip, (int) local + 30, (int) local + 30 + localNameLength, name, 0, name.length);
+        if (same && (u16(zip, (int) local + 6) & 8) == 0) {
+            same = (u32(zip, (int) local + 14) & 0xffffffffL) == entry.crc()
+                    && (u32(zip, (int) local + 18) & 0xffffffffL) == entry.compressedSize()
+                    && (u32(zip, (int) local + 22) & 0xffffffffL) == entry.size();
+        }
+        if (!same) {
+            throw invalid("damaged", "The ZIP archive is damaged (file header and central directory differ)");
         }
         int from = (int) start;
         int length = (int) entry.compressedSize();

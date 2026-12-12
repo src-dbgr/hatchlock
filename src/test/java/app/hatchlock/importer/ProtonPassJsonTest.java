@@ -69,8 +69,8 @@ class ProtonPassJsonTest {
 
             ImportItem note = items.get(3);
             assertEquals(EntryContent.NOTE, note.content().kind());
-            assertEquals("Front door 1234\nGarage 5678", note.content().notes());
-            assertEquals(List.of(), note.fields());
+            assertEquals("", note.content().notes(), "the text of a note is secret: its body");
+            assertEquals(List.of("hidden|Note|note.body|Front door 1234\nGarage 5678"), fields(note));
 
             ImportItem alias = items.get(4);
             assertEquals(EntryContent.NOTE, alias.content().kind());
@@ -175,6 +175,22 @@ class ProtonPassJsonTest {
             assertEquals("hidden|Note|note.body|" + longNote, field(note, 0));
             assertEquals(4096, note.fields().get(1).secret().length);
             assertEquals("Big (2)", note.fields().get(2).label());
+        }
+    }
+
+    @Test
+    void aNoteLongerThanItsBodyIsSplitIntoHiddenFields() {
+        String text = "x".repeat(20_000);
+        String json = "{\"vaults\":{\"v\":{\"name\":\"V\",\"items\":[{\"state\":1,\"data\":{\"type\":\"note\","
+                + "\"metadata\":{\"name\":\"Huge\",\"note\":\"" + text + "\"},\"extraFields\":[{\"fieldName\":"
+                + "\"Extra\",\"type\":\"text\",\"data\":{\"content\":\"e\"}}],\"content\":{}}}]}}}";
+        try (EntryImportResult result = ProtonPassJson.parse(json.getBytes(UTF_8))) {
+            ImportItem note = result.items().getFirst();
+            assertEquals("", note.content().notes());
+            assertEquals(List.of("Notes", "Notes (2)", "Notes (3)", "Notes (4)", "Notes (5)", "Extra"),
+                    note.fields().stream().map(FieldDraft::label).toList(), "the text first, nothing lost");
+            assertEquals(text, note.fields().subList(0, 5).stream().map(f -> new String(f.secret()))
+                    .collect(java.util.stream.Collectors.joining()));
         }
     }
 

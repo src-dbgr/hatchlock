@@ -24,7 +24,6 @@ import org.bouncycastle.crypto.params.HKDFParameters;
 import org.bouncycastle.crypto.params.KeyParameter;
 import org.bouncycastle.crypto.params.ParametersWithIV;
 
-import java.io.ByteArrayOutputStream;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -61,8 +60,16 @@ import static java.nio.charset.StandardCharsets.US_ASCII;
  */
 final class OpenPgpSymmetric {
 
-    /** SKESK packets tried, at most (each costs one key derivation). */
+    /**
+     * SKESK packets tried, at most (each costs one key derivation). The cost a file can ask for is bounded in all:
+     * at most one of them may use Argon2 (with the limits below), the others iterated S2K, at most 65 MB of hashing
+     * each by its encoding (about 0.2 s).
+     */
     static final int MAX_KEY_PACKETS = 4;
+    /** Argon2 limits of an encrypted import, tighter than {@link ForeignKdf}'s (OpenPGP.js: 64 MiB, 3, 4). */
+    static final int MAX_ARGON2_MEMORY_MIB = 256;
+    static final int MAX_ARGON2_PASSES = 4;
+    static final int MAX_ARGON2_PARALLELISM = 4;
     /** Largest chunk-size octet of a version 2 SEIPD packet (chunks of 4 MiB; RFC 9580 allows at most 16). */
     private static final int MAX_CHUNK_OCTET = 16;
 
@@ -173,6 +180,18 @@ final class OpenPgpSymmetric {
         if (data.length() < 1 || data.at(0) != 1 && data.at(0) != 2) {
             throw unsupported("algorithm", "The encrypted file uses a version of OpenPGP encryption this app"
                     + " does not read");
+        }
+        int dataVersion = data.at(0);
+        int argon2 = 0;
+        for (Packet key : keys) {
+            // RFC 9580: a version 4 SKESK goes with SEIPD version 1, version 6 with version 2; never mixed
+            if (key.length() < 3 || key.at(0) != (dataVersion == 1 ? 4 : 6)) {
+                throw unsupported("algorithm", "The encrypted file mixes OpenPGP versions of its passphrase packet and"
+                        + " its encrypted data");
+            }
+            if (s2kType(key) == 4 && ++argon2 > 1) {
+                throw unsupported("algorithm", "The encrypted file has more than one passphrase packet with Argon2");
+            }
         }
         byte[] inner = null;
         try {
@@ -408,24 +427,39 @@ final class OpenPgpSymmetric {
             if (tag != TAG_LITERAL && tag != TAG_COMPRESSED && tag != TAG_SED && tag != TAG_SEIPD) {
                 throw damaged("The encrypted file is damaged (partial length of packet type " + tag + ")");
             }
-            ByteArrayOutputStream body = new ByteArrayOutputStream();
+            // the body comes in parts: walk their headers once for the total, then copy into one array, so that no
+            // growing buffer leaves copies of plaintext behind (an inner packet of decrypted data comes this way)
+            int start = at;
+            long total = 0;
             int octet = first;
             while (true) {
                 boolean partial = octet >= 224 && octet < 255;
                 long length = partial ? 1L << (octet & 0x1f) : newLength(octet);
                 if (length > end - at) {
-                    wipe(body);
                     throw damaged("The encrypted file is damaged (truncated packet)");
                 }
-                body.write(b, at, (int) length);
+                total += length;
                 at += (int) length;
                 if (!partial) {
                     break;
                 }
                 octet = u8();
             }
-            byte[] assembled = body.toByteArray();
-            wipe(body);
+            byte[] assembled = new byte[(int) total];
+            at = start;
+            int filled = 0;
+            octet = first;
+            while (true) {
+                boolean partial = octet >= 224 && octet < 255;
+                int length = (int) (partial ? 1L << (octet & 0x1f) : newLength(octet));
+                System.arraycopy(b, at, assembled, filled, length);
+                filled += length;
+                at += length;
+                if (!partial) {
+                    break;
+                }
+                octet = u8();
+            }
             return new Packet(tag, assembled, 0, assembled.length, true);
         }
 
@@ -449,12 +483,15 @@ final class OpenPgpSymmetric {
         }
     }
 
-    /** Overwrites the internal buffer of a stream that held plaintext. */
-    private static void wipe(ByteArrayOutputStream stream) {
-        byte[] zeros = new byte[stream.size()];
-        stream.reset();
-        stream.write(zeros, 0, zeros.length);
-        stream.reset();
+    /**
+     * A larger copy of {@code buffer} (its first {@code length} bytes), the old array wiped: the one way a buffer of
+     * plaintext grows here, so that growing leaves no copy behind.
+     */
+    static byte[] grow(byte[] buffer, int length, int newSize) {
+        byte[] bigger = new byte[newSize];
+        System.arraycopy(buffer, 0, bigger, 0, length);
+        Arrays.fill(buffer, (byte) 0);
+        return bigger;
     }
 
     // ------------------------------------------------------------------ keys
@@ -614,9 +651,17 @@ final class OpenPgpSymmetric {
                 int passes = r.u8();
                 int parallelism = r.u8();
                 int exponent = r.u8();
-                // memory is 2^exponent KiB; ForeignKdf bounds it (16 MiB to 1 GiB), the passes and the parallelism
-                if (exponent < 10 || exponent > 30) {
-                    throw unsupported("algorithm", "The Argon2 memory of the encrypted file is out of bounds");
+                // memory is 2^exponent KiB. Tighter than ForeignKdf's bounds: the file chooses the cost, and OpenPGP.js
+                // writes 64 MiB, 3 passes, parallelism 4
+                if (exponent < 14 || exponent > 18) {
+                    throw kdfParameter("argon2Memory", exponent < 10 || exponent > 30 ? -1
+                            : 1 << (exponent - 10), 16, MAX_ARGON2_MEMORY_MIB);
+                }
+                if (passes < 2 || passes > MAX_ARGON2_PASSES) {
+                    throw kdfParameter("argon2Iterations", passes, 2, MAX_ARGON2_PASSES);
+                }
+                if (parallelism < 1 || parallelism > MAX_ARGON2_PARALLELISM) {
+                    throw kdfParameter("argon2Parallelism", parallelism, 1, MAX_ARGON2_PARALLELISM);
                 }
                 return ForeignKdf.argon2id(passphrase, salt, 1 << (exponent - 10), passes, parallelism, keyLength);
             }
@@ -696,6 +741,9 @@ final class OpenPgpSymmetric {
         byte[] plain = cfb(session.key(), ciphertext, false);
         try {
             if (plain[14] != plain[16] || plain[15] != plain[17]) {
+                if (session.authenticated()) { // the key is proven: the data is damaged
+                    throw damaged("The encrypted file is damaged or was altered (its integrity check failed)");
+                }
                 return null; // the check bytes of the first block: a wrong passphrase
             }
             int mdc = plain.length - 22;
@@ -792,10 +840,12 @@ final class OpenPgpSymmetric {
         if (end < from) {
             throw damaged("The encrypted file is damaged (too short)");
         }
-        ByteArrayOutputStream plain = new ByteArrayOutputStream(end - from);
+        long chunks = ((long) (end - from) + chunkSize + TAG_LENGTH - 1) / (chunkSize + TAG_LENGTH);
+        byte[] plain = new byte[(int) Math.max(0, (end - from) - chunks * TAG_LENGTH)]; // exactly the plaintext
+        boolean done = false;
         try {
             long index = 0;
-            long total = 0;
+            int total = 0;
             for (int at = from; at < end; index++) {
                 int length = Math.min(chunkSize + TAG_LENGTH, end - at);
                 if (length <= TAG_LENGTH) {
@@ -812,14 +862,18 @@ final class OpenPgpSymmetric {
                     throw damaged("The encrypted file is damaged or was altered (its integrity"
                             + " check failed)");
                 }
-                plain.write(chunk, 0, chunk.length);
+                if (total + chunk.length > plain.length) {
+                    Arrays.fill(chunk, (byte) 0);
+                    throw damaged("The encrypted file is damaged (chunk)");
+                }
+                System.arraycopy(chunk, 0, plain, total, chunk.length);
                 total += chunk.length;
                 Arrays.fill(chunk, (byte) 0);
                 at += length;
             }
             byte[] finalAd = Arrays.copyOf(info, info.length + 8);
             for (int i = 0; i < 8; i++) {
-                finalAd[info.length + i] = (byte) (total >>> (56 - 8 * i));
+                finalAd[info.length + i] = (byte) ((long) total >>> (56 - 8 * i)); // a long: 8 octets
             }
             byte[] finalTag = Arrays.copyOfRange(data.buffer(), end, end + TAG_LENGTH);
             try {
@@ -831,11 +885,17 @@ final class OpenPgpSymmetric {
                 throw damaged("The encrypted file is damaged or was altered (its integrity check"
                         + " failed)");
             }
-            return plain.toByteArray(); // nothing of a message that failed a tag is returned
+            if (total != plain.length) {
+                throw damaged("The encrypted file is damaged (chunk)");
+            }
+            done = true;
+            return plain;
         } finally {
             Arrays.fill(key, (byte) 0);
             Arrays.fill(iv, (byte) 0);
-            wipe(plain);
+            if (!done) {
+                Arrays.fill(plain, (byte) 0); // nothing of a message that failed a tag is returned
+            }
         }
     }
 
@@ -937,15 +997,16 @@ final class OpenPgpSymmetric {
                         throw tooLarge(max, "The encrypted export is larger than " + max / (1024 * 1024)
                                 + " MiB");
                     }
-                    byte[] bigger = Arrays.copyOf(out, (int) Math.min(limit, (long) out.length * 2));
-                    Arrays.fill(out, (byte) 0);
-                    out = bigger;
+                    out = grow(out, length, (int) Math.min(limit, (long) out.length * 2));
                 }
                 int n = inflater.inflate(out, length, out.length - length);
                 if (n == 0 && (inflater.needsInput() || inflater.needsDictionary())) {
                     throw damaged("The encrypted file is damaged (compressed data)");
                 }
                 length += n;
+            }
+            if (inflater.getRemaining() != 0) {
+                throw damaged("The encrypted file is damaged (data after its compressed data)");
             }
             return Arrays.copyOf(out, length);
         } catch (DataFormatException e) {
@@ -963,6 +1024,18 @@ final class OpenPgpSymmetric {
 
     private static InvalidInputException damaged(String message, Throwable cause) {
         return new InvalidInputException(Code.EXPORT_DAMAGED, message, Map.of(), cause);
+    }
+
+    /** The S2K type of a SKESK packet (v4: after version and cipher; v6: after count, cipher, AEAD, length). */
+    private static int s2kType(Packet key) {
+        int at = key.at(0) == 6 ? 5 : 2;
+        return at < key.length() ? key.at(at) : -1;
+    }
+
+    /** {@code KDF_PARAMETER}: a key derivation setting outside what an encrypted import accepts. */
+    private static InvalidInputException kdfParameter(String parameter, int value, int min, int max) {
+        return new InvalidInputException(Code.KDF_PARAMETER, parameter + " must be between " + min + " and " + max
+                + ", the file has " + value, Map.of("parameter", parameter, "value", value, "min", min, "max", max));
     }
 
     /** {@code PGP_UNSUPPORTED} with its {@code problem}: a message of a kind this reader refuses. */

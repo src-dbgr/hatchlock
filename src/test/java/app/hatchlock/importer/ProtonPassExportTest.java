@@ -334,6 +334,97 @@ class ProtonPassExportTest {
     }
 
     @Test
+    void growingABufferWipesTheOldOne() {
+        byte[] old = "plaintext".getBytes(UTF_8);
+        byte[] bigger = OpenPgpSymmetric.grow(old, old.length, 32);
+        assertEquals("plaintext", new String(bigger, 0, 9, UTF_8));
+        assertEquals(32, bigger.length);
+        assertArrayEquals(new byte[old.length], old, "no copy of the plaintext is left behind");
+    }
+
+    /** A SKESK v6 with Argon2 S2K (AES-256, OCB) of the given parameters, its session key never checked. */
+    private static byte[] argon2Skesk(int passes, int parallelism, int exponent) {
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        body.write(6);
+        body.write(1 + 1 + 1 + 20 + 15);
+        body.write(9);
+        body.write(2);
+        body.write(20);
+        body.write(4);
+        body.writeBytes(new byte[16]);
+        body.write(passes);
+        body.write(parallelism);
+        body.write(exponent);
+        body.writeBytes(new byte[15]);
+        body.writeBytes(new byte[32 + 16]);
+        byte[] b = body.toByteArray();
+        return concat(new byte[]{(byte) 0xC3, (byte) b.length}, b);
+    }
+
+    private static byte[] seipd(int version) {
+        byte[] body = new byte[version == 2 ? 4 + 32 + 16 + 17 : 1 + 60];
+        body[0] = (byte) version;
+        if (version == 2) {
+            body[1] = 9;
+            body[2] = 2;
+            body[3] = 6;
+        }
+        return concat(new byte[]{(byte) 0xD2, (byte) body.length}, body);
+    }
+
+    @Test
+    void theKeyDerivationAFileAsksForIsBounded() {
+        try (Secret secret = passphrase(PASSPHRASE)) {
+            // 1 GiB of Argon2 memory: refused before any work, tighter than ForeignKdf's bounds
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                    () -> OpenPgpSymmetric.decrypt(concat(argon2Skesk(3, 4, 20), seipd(2)), secret, 1024));
+            assertEquals(app.hatchlock.message.Code.KDF_PARAMETER, ((app.hatchlock.message.Coded) e).code());
+            assertEquals("argon2Memory", ((app.hatchlock.message.Coded) e).data().get("parameter"));
+            e = assertThrows(IllegalArgumentException.class,
+                    () -> OpenPgpSymmetric.decrypt(concat(argon2Skesk(10, 4, 16), seipd(2)), secret, 1024));
+            assertEquals("argon2Iterations", ((app.hatchlock.message.Coded) e).data().get("parameter"));
+            e = assertThrows(IllegalArgumentException.class,
+                    () -> OpenPgpSymmetric.decrypt(concat(argon2Skesk(3, 16, 16), seipd(2)), secret, 1024));
+            assertEquals("argon2Parallelism", ((app.hatchlock.message.Coded) e).data().get("parameter"));
+            // at most one Argon2 key packet per message
+            byte[] two = concat(concat(argon2Skesk(3, 4, 16), argon2Skesk(3, 4, 16)), seipd(2));
+            e = assertThrows(IllegalArgumentException.class, () -> OpenPgpSymmetric.decrypt(two, secret, 1024));
+            assertTrue(e.getMessage().contains("more than one passphrase packet with Argon2"), e.getMessage());
+            // RFC 9580 pairs SKESK v6 with SEIPD v2 and v4 with v1: mixed is refused
+            e = assertThrows(IllegalArgumentException.class,
+                    () -> OpenPgpSymmetric.decrypt(concat(argon2Skesk(3, 4, 16), seipd(1)), secret, 1024));
+            assertTrue(e.getMessage().contains("mixes OpenPGP versions"), e.getMessage());
+            byte[] v4 = {(byte) 0xC3, 13, 4, 9, 3, 8, 1, 2, 3, 4, 5, 6, 7, 8, (byte) 0xff};
+            e = assertThrows(IllegalArgumentException.class,
+                    () -> OpenPgpSymmetric.decrypt(concat(v4, seipd(2)), secret, 1024));
+            assertTrue(e.getMessage().contains("mixes OpenPGP versions"), e.getMessage());
+        }
+    }
+
+    @Test
+    void aLocalHeaderThatDiffersFromTheCentralDirectoryIsRefused() throws Exception {
+        byte[] zip = protonZip(ProtonPassExport.DATA_JSON, ProtonPassFixtures.json());
+        byte[] name = ProtonPassExport.DATA_JSON.getBytes(UTF_8);
+        int at = indexOf(zip, name, indexOf(zip, "Proton Pass/".getBytes(UTF_8), 0) + 1); // the second local header
+        zip[at + name.length - 1] = 'x'; // "data.jsox" locally, "data.json" in the central directory
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> count(zip));
+        assertTrue(e.getMessage().contains("differ"), e.getMessage());
+    }
+
+    private static int indexOf(byte[] haystack, byte[] needle, int from) {
+        outer:
+        for (int i = from; i + needle.length <= haystack.length; i++) {
+            for (int j = 0; j < needle.length; j++) {
+                if (haystack[i + j] != needle[j]) {
+                    continue outer;
+                }
+            }
+            return i;
+        }
+        throw new AssertionError("not found");
+    }
+
+    @Test
     void theCrc24OfRfc9580() {
         assertEquals(0xB704CE, OpenPgpSymmetric.crc24(new byte[0]));
         assertEquals(0x21CF02, OpenPgpSymmetric.crc24("123456789".getBytes(UTF_8)));

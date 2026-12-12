@@ -997,7 +997,8 @@ nesting at most 14 levels.
 (`age -p`), or a password-protected Bitwarden export. Body: secret frame with two fields:
 1. the export passphrase or password (UTF-8, taken exactly as typed: not normalised,
    not trimmed, as age and Bitwarden do),
-2. the file (at most 5 MiB of content).
+2. the file (at most 5 MiB of content; this app's complete export and a Proton Pass export, the ZIP archive or
+   a single `.pgp` file, at most 16 MiB).
 
 Query, preview, response and the import itself are those of
 `POST /api/import/csv`: the server decrypts the file (scrypt, about 1.4 s; or Bitwarden's KDF),
@@ -1006,11 +1007,15 @@ then treats the content as a CSV or JSON file.
 An **encrypted Proton Pass export** is an OpenPGP message encrypted with the passphrase (RFC 9580; Proton Pass
 writes it with OpenPGP.js: SKESK version 4, iterated and salted S2K with SHA-256, AES-256, SEIPD version 1 with
 MDC), read with Bouncy Castle's primitives. Accepted: armored (CRC-24 checked) or binary, SKESK version 4 (S2K
-salted, iterated or Argon2) or 6, SEIPD version 1 (MDC) or 2 (AEAD: OCB, EAX, GCM), AES only, one literal data
-packet, optionally compressed (ZIP, ZLIB; inflating stops at 16 MiB). Refused with `400`: data without
-integrity protection (SED), a message encrypted to a key, a signed message, S2K without salt. A wrong passphrase
-is `401 WRONG_EXPORT_PASSPHRASE`; a message whose MDC or AEAD tag does not match is `400` (damaged or altered),
-and nothing of it is read.
+salted, iterated or Argon2) with SEIPD version 1 (MDC), or SKESK version 6 with SEIPD version 2 (AEAD: OCB, EAX,
+GCM), never mixed (RFC 9580), AES only, one literal data packet, optionally compressed (ZIP, ZLIB; inflating stops
+at 16 MiB, data after the compressed stream is refused). The cost a file can ask for is bounded: at most four
+passphrase packets, at most one of them with Argon2, and Argon2 at most 256 MiB, 4 passes and parallelism 4
+(`400 KDF_PARAMETER` otherwise; OpenPGP.js writes 64 MiB, 3, 4); iterated S2K is bounded by its encoding (65 MB of
+hashing). Refused with `400`: data without integrity protection (SED), a message encrypted to a key, a signed
+message, S2K without salt. A wrong passphrase is `401 WRONG_EXPORT_PASSPHRASE`; a message whose MDC or AEAD tag
+does not match is `400` (damaged or altered), and nothing of it is read. Decrypted data is held in buffers of their
+final size or wiped when they grow, and wiped after the import.
 
 A **password-protected Bitwarden export** (`"encrypted": true, "passwordProtected": true`) is opened as
 Bitwarden's clients write it: PBKDF2-HMAC-SHA-256 of the password with the UTF-8 of the `salt` string
