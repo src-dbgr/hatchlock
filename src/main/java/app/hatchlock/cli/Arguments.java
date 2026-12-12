@@ -17,7 +17,8 @@ public final class Arguments {
 
     /** Options that take a value, e.g. {@code --user alice}. */
     static final Set<String> VALUE_OPTIONS = Set.of("--vault", "--keyfile", "--user", "--url", "--notes", "--length", "--classes",
-            "--previous", "--duplicates", "--words", "--field", "--label", "--kind", "--role", "--value", "--format", "--tag", "--breached", "--sort");
+            "--previous", "--duplicates", "--words", "--field", "--label", "--kind", "--role", "--value", "--format", "--tag", "--breached", "--sort",
+            "--new-keyfile");
     /** Options without a value. */
     static final Set<String> FLAGS = Set.of("--trash-backups", "--show", "--copy", "--yes", "--no-browser", "--help", "--stored", "--dry-run",
             "--version", "--plain", "--print-recovery-code", "--favorites", "--expiring", "--dev", "--select");

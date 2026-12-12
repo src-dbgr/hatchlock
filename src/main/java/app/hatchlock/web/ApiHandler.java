@@ -56,6 +56,9 @@ import app.hatchlock.vault.WrongRecoveryCodeException;
 import app.hatchlock.vault.SlotSummary;
 import app.hatchlock.vault.NoKeyFileException;
 import app.hatchlock.vault.SameMasterException;
+import app.hatchlock.vault.ForgetOutcome;
+import app.hatchlock.vault.RekeyOutcome;
+import app.hatchlock.vault.RotationList;
 import app.hatchlock.vault.SwitchableVault;
 import app.hatchlock.vault.PasswordHealth;
 import app.hatchlock.vault.TagRename;
@@ -108,6 +111,7 @@ final class ApiHandler implements HttpHandler {
             "/api/entries/([0-9a-fA-F-]{36})/fields(?:/([0-9a-fA-F-]{36})(/value|/code)?)?");
     private static final Pattern BROWSER_PATH = Pattern.compile(
             "/api/browsers/(pairings|confirmations|picks|health)/([0-9a-f]{16}|[0-9a-f]{32})(/allow|/refuse|/reprompt|/remove-pairing|/write|/choose|/cancel|/sites|/shown)?");
+    private static final Pattern ROTATION_PATH = Pattern.compile("/api/rotation/([0-9a-fA-F-]{36})/done");
     private static final Pattern ATTACHMENT_PATH = Pattern.compile(
             "/api/entries/([0-9a-fA-F-]{36})/attachments(?:/([0-9a-fA-F-]{36})(/content)?)?");
 
@@ -226,7 +230,28 @@ final class ApiHandler implements HttpHandler {
      */
     record StateDto(String state, KdfDto kdf, int idleLockSeconds, int minMasterLength, KeyFileDto keyFile,
                     VaultNameDto vault, String version, TooNewDto tooNew, int format, ReadOnlyDto readOnly,
-                    SlotsDto slots, RecoveryCodeDto recoveryCode, BridgeService.UiState bridge) {
+                    SlotsDto slots, RecoveryCodeDto recoveryCode, RotationStateDto rotation,
+                    BridgeService.UiState bridge) {
+    }
+
+    /** The open rotation list of the last re-key while unlocked: since when (ISO-8601) and how many entries are open. */
+    record RotationStateDto(String since, int open) {
+    }
+
+    /** What a re-key did (docs/API.md, POST /api/vault/rekey). */
+    record RekeyDto(String since, int open, int removedPasskeys, int removedDevices, long recoverySequence) {
+    }
+
+    /** The rotation list (docs/API.md, GET /api/rotation): the open entries, never a secret. */
+    record RotationDto(String since, List<RotationItemDto> items) {
+    }
+
+    record RotationItemDto(String id, String kind, String title, String username, String url, boolean password,
+                           boolean generated, boolean rotated, boolean trashed, boolean readOnly) {
+    }
+
+    /** What the forget step did (docs/API.md, POST /api/rotation/forget). */
+    record ForgetDto(int previousRemoved, int stillOld, int keysKept) {
     }
 
     /**
@@ -776,6 +801,14 @@ final class ApiHandler implements HttpHandler {
             case "POST /api/export/selected" -> exportSelected(exchange);
             case "POST /api/reprompt" -> openReprompt(exchange);
             case "PUT /api/vault/master" -> setMaster(exchange);
+            case "POST /api/vault/rekey/new" -> offerRekey(exchange);
+            case "POST /api/vault/rekey" -> rekey(exchange);
+            case "GET /api/rotation" -> rotation(exchange);
+            case "POST /api/rotation/forget" -> {
+                requireUnlocked();
+                ForgetOutcome outcome = vault.forgetBeforeRekey();
+                Http.sendJson(exchange, 200, new ForgetDto(outcome.previousRemoved(), outcome.stillOld(), outcome.keysKept()));
+            }
             case "GET /api/vault/backups" -> Http.sendJson(exchange, 200, new BackupsDto(oldCopies().stream().map(Path::toString).toList()));
             case "POST /api/vault/backups/trash" -> trashOldCopies(exchange);
             case "POST /api/policy" -> strength(exchange);
@@ -793,6 +826,13 @@ final class ApiHandler implements HttpHandler {
 
     private void routeEntry(HttpExchange exchange, String method, String path)
             throws IOException, WrongMasterException, WrongKeyFileException {
+        Matcher rotation = ROTATION_PATH.matcher(path);
+        if (rotation.matches() && method.equals("POST")) {
+            requireUnlocked();
+            vault.rotationDone(UUID.fromString(rotation.group(1)));
+            Http.sendNoContent(exchange);
+            return;
+        }
         Matcher browser = BROWSER_PATH.matcher(path);
         if (browser.matches()) {
             routeBrowser(exchange, method, browser.group(1), browser.group(2), browser.group(3));
@@ -859,6 +899,7 @@ final class ApiHandler implements HttpHandler {
                 new KeyFileDto(vault.requiresKeyFile(), preloadedKeyFile != null),
                 new VaultNameDto(currentVaultName()), Version.current().orElse(null), tooNew(), vault.format(),
                 vault.readOnly().map(ReadOnlyDto::of).orElse(null), SlotsDto.of(vault.slots()), recoveryCodeDto(),
+                vault.rotationSummary().map(r -> new RotationStateDto(r.since().toString(), r.open())).orElse(null),
                 bridge.uiState());
     }
 
@@ -1126,6 +1167,66 @@ final class ApiHandler implements HttpHandler {
             vault.setMaster(reEntry.reEntry(), next, newKeyFile);
         }
         Http.sendNoContent(exchange);
+    }
+
+    /** Fields of a re-key request before the two groups: a re-entry, the master slot spec (3), the consent byte. */
+    private static final int REKEY_FIELDS = ReEntryFields.MASTER_FIELDS + 4;
+
+    /** The consent byte of a re-key frame: 1 removes the vault's passkey and device slots, 0 refuses to. */
+    private static boolean removeOtherSlots(SecretFrame frame, int index) {
+        byte[] consent = frame.field(index);
+        if (consent.length != 1 || (consent[0] != 0 && consent[0] != 1)) {
+            throw new InvalidInputException(Code.MALFORMED_REQUEST, "Malformed request");
+        }
+        return consent[0] == 1;
+    }
+
+    /**
+     * The first step of a re-key (docs/API.md, POST /api/vault/rekey/new). Frame: a re-entry (three fields), the master
+     * slot spec as for PUT /api/vault/master (key file choice, key file text, new master passphrase) and (7) one byte,
+     * 1 if the vault's passkey and device slots may be removed. Checks everything and answers the new recovery code
+     * like POST /api/slots/recovery/new; writes nothing.
+     */
+    private void offerRekey(HttpExchange exchange) throws IOException, WrongMasterException, WrongKeyFileException {
+        requireUnlocked();
+        try (SecretFrame frame = readFrame(exchange, REKEY_FIELDS);
+             ReEntryFields reEntry = ReEntryFields.read(frame, 0, preloadedKeyFile);
+             KeyFile ignored = newKeyFileOf(frame, ReEntryFields.MASTER_FIELDS);
+             Secret next = frame.passphrase(ReEntryFields.MASTER_FIELDS + 2, "new master passphrase")) {
+            MasterPassphrase.requireStrongEnough(next);
+            sendOffer(exchange, vault.offerRekey(reEntry.reEntry(), next, removeOtherSlots(frame, REKEY_FIELDS - 1)));
+        }
+    }
+
+    /**
+     * The re-key (docs/API.md, POST /api/vault/rekey). Frame: the fields of POST /api/vault/rekey/new, then (8) and (9)
+     * the two groups of the offered recovery code. Answers what it did.
+     */
+    private void rekey(HttpExchange exchange) throws IOException, WrongMasterException, WrongKeyFileException {
+        requireUnlocked();
+        RekeyOutcome outcome;
+        try (SecretFrame frame = readFrame(exchange, REKEY_FIELDS + 2);
+             ReEntryFields reEntry = ReEntryFields.read(frame, 0, preloadedKeyFile);
+             KeyFile newKeyFile = newKeyFileOf(frame, ReEntryFields.MASTER_FIELDS);
+             Secret next = frame.passphrase(ReEntryFields.MASTER_FIELDS + 2, "new master passphrase");
+             Groups groups = Groups.read(frame, REKEY_FIELDS)) {
+            MasterPassphrase.requireStrongEnough(next);
+            outcome = vault.rekey(reEntry.reEntry(), next, newKeyFile, removeOtherSlots(frame, REKEY_FIELDS - 1),
+                    groups.confirmation());
+        }
+        Http.sendJson(exchange, 200, new RekeyDto(outcome.since().toString(), outcome.open(), outcome.removedPasskeys(),
+                outcome.removedDevices(), outcome.recoverySequence()));
+    }
+
+    /** GET /api/rotation: the open rotation list, or 409 NO_ROTATION. */
+    private void rotation(HttpExchange exchange) throws IOException {
+        requireUnlocked();
+        RotationList list = vault.rotation().orElseThrow(() -> new app.hatchlock.message.RefusedException(
+                Code.NO_ROTATION, "There is no rotation list: the vault has not been re-keyed, or its list was closed."));
+        Http.sendJson(exchange, 200, new RotationDto(list.since().toString(), list.items().stream()
+                .map(item -> new RotationItemDto(item.id().toString(), item.kind(), item.title(), item.username(),
+                        item.url(), item.password(), item.generated(), item.rotated(), item.trashed(), item.readOnly()))
+                .toList()));
     }
 
     /** The key file of a master slot spec: choice byte at {@code index}, text at {@code index + 1}. */

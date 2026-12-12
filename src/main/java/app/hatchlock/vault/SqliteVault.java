@@ -207,7 +207,9 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         /** a new code that replaces the current one */
         REGENERATE,
         /** the new code of the recover flow ({@link #finishRecovery}) */
-        RECOVER
+        RECOVER,
+        /** the new code of a re-key ({@link #rekey}) */
+        REKEY
     }
 
     /** the recovery code offered last and not committed yet (null if none), what it is for, its groups to confirm */
@@ -1253,6 +1255,408 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 return Optional.empty();
             }
         });
+    }
+
+    // ------------------------------------------------------------------ re-key (concept unlock-and-recovery, section 9)
+
+    /**
+     * The checks of a re-key that need no key derivation, in the order the API reports them: the vault unlocked
+     * and writable, a new master that is not the re-entry's, the passkey and device slots it would remove
+     * acknowledged, room in the keyring for the former data key.
+     */
+    private ReEntry.Master rekeyPreflight(ReEntry reEntry, Secret newMaster, boolean removeOtherSlots) {
+        requireUnlocked();
+        requireWritable();
+        Objects.requireNonNull(newMaster, "newMaster");
+        ReEntry.Master entry = switch (Objects.requireNonNull(reEntry, "reEntry")) {
+            case ReEntry.Master master -> master;
+        };
+        if (MasterPassphrase.same(entry.passphrase(), newMaster)) {
+            // a suspected leak may include the master (concept 9.2 step 3): a re-key always sets a new one
+            throw new SameMasterException("A re-key needs a new master passphrase: the one you typed is the current one.");
+        }
+        int passkeys = countSlots(SlotKind.PASSKEY);
+        int devices = countSlots(SlotKind.DEVICE);
+        if ((passkeys > 0 || devices > 0) && !removeOtherSlots) {
+            throw new RefusedException(Code.REKEY_REMOVES_SLOTS, "A re-key removes the " + passkeys + " passkey(s) and "
+                    + devices + " device(s) that open this vault; this version cannot keep them. Confirm that they"
+                    + " are removed (add them again afterwards).", Map.of("passkeys", passkeys, "devices", devices));
+        }
+        if (rekeyKeyringIds().size() > Keyring.MAX_KEYS) {
+            throw new RefusedException(Code.REKEY_KEYRING_FULL, "The vault cannot keep the key of the passwords from"
+                    + " before the re-key: its keyring is full (" + Keyring.MAX_KEYS + " keys). Finish the rotation of"
+                    + " the previous re-key (\"Forget passwords from before the re-key\"), or delete entries with tokens"
+                    + " made outside the vault, then re-key.", Map.of("max", Keyring.MAX_KEYS));
+        }
+        return entry;
+    }
+
+    private int countSlots(SlotKind kind) {
+        int count = 0;
+        for (Slot slot : slots) {
+            if (slot.kind() == kind.code()) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    /** Whether some token of some entry (current or previous) is the vault's own: then the former data key is needed. */
+    private boolean anyOwnToken() {
+        for (StoredEntry entry : entries.values()) {
+            for (Token token : tokensOf(entry.entry())) {
+                if (isOwn(token, metadata)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** The keys the keyring holds after a re-key: those of imported tokens still needed, and the former data key. */
+    private Set<KeyId> rekeyKeyringIds() {
+        Set<KeyId> needed = new HashSet<>();
+        for (StoredEntry entry : entries.values()) {
+            needed.addAll(foreignKeys(entry, metadata));
+        }
+        if (anyOwnToken()) {
+            needed.add(KeyId.of(metadata.tokenSalt(), metadata.kdf()));
+        }
+        return needed;
+    }
+
+    @Override
+    public synchronized RecoveryCodeOffer offerRekey(ReEntry reEntry, Secret newMaster, boolean removeOtherSlots)
+            throws WrongMasterException, WrongKeyFileException {
+        ReEntry.Master entry = rekeyPreflight(reEntry, newMaster, removeOtherSlots);
+        verifyMaster(entry.passphrase(), entry.keyFile());
+        return offer(Purpose.REKEY, nextRecoverySequence(slots));
+    }
+
+    @Override
+    public synchronized RekeyOutcome rekey(ReEntry reEntry, Secret newMaster, KeyFile newKeyFile,
+                                           boolean removeOtherSlots, RecoveryConfirmation confirmation)
+            throws WrongMasterException, WrongKeyFileException {
+        ReEntry.Master entry = rekeyPreflight(reEntry, newMaster, removeOtherSlots);
+        RecoveryCode code = confirmedCode(confirmation, Purpose.REKEY); // the typed groups; before any Argon2id run
+        // what a re-key allocates (DESIGN.md 9.20, measured): about 1.2 times the attachments, as SQLite hands out each
+        // chunk record in an array of its own, and about 4 KiB per other record; HeapCheck asks for 4 times this
+        HeapCheck.require(attachmentBytesUsed() / 2
+                + 2048L * (entries.size() + secretRecords.size() + tombstoneRecords.size() + attachmentRecords.size()));
+        verifyMaster(entry.passphrase(), entry.keyFile());
+        int removedPasskeys = countSlots(SlotKind.PASSKEY);
+        int removedDevices = countSlots(SlotKind.DEVICE);
+        long sequence = pendingSequence;
+        Instant since = Instant.now();
+        KdfParameters parameters = metadata.kdf();
+        byte[] tokenSalt = randomBytes(Token.SALT_LENGTH);
+        byte[] kekSalt = randomBytes(Token.SALT_LENGTH);
+        Secret newDk = null;
+        Secret newRk = null;
+        boolean done = false;
+        try (Secret kek = kdf.deriveKey(newMaster, kekSalt, parameters)) {
+            newDk = Secret.wrap(randomBytes(DATA_KEY_LENGTH));
+            newRk = recordKeyOf(newDk);
+            Slot masterSlot = newMasterSlot(kek, kekSalt, parameters, newKeyFile, newDk, newRk);
+            Slot recoverySlot = newRecoverySlot(code, parameters, sequence, newDk, newRk);
+            List<Slot> newSlots = List.of(masterSlot, recoverySlot);
+            SlotPolicy.check(newSlots);
+
+            // keyring: the keys of imported tokens still needed, and the former data key under the former token salt
+            Set<KeyId> keyIds = rekeyKeyringIds();
+            KeyId former = KeyId.of(metadata.tokenSalt(), metadata.kdf());
+            byte[] oldKeys = Keyring.open(recordKey, keyringRecord);
+            byte[] kept = null;
+            byte[] nextKeys = null;
+            byte[] sealedKeyring;
+            try {
+                kept = Keyring.retain(oldKeys, keyIds);
+                nextKeys = keyIds.contains(former) ? Keyring.append(kept, former, dataKey) : kept.clone();
+                sealedKeyring = Keyring.seal(newRk, nextKeys, random);
+            } finally {
+                wipe(oldKeys);
+                wipe(kept);
+                wipe(nextKeys);
+            }
+
+            VaultState nextState = state.withRotation(since);
+            byte[] sealedState = RecordCipher.seal(newRk, VaultState.AAD, nextState.encode(), random);
+
+            Map<String, byte[]> secretAads = new HashMap<>();
+            Map<String, byte[]> headerAads = new HashMap<>();
+            for (StoredEntry stored : entries.values()) {
+                for (UUID secret : stored.allSecrets()) {
+                    secretAads.put(secret.toString(), secretAad(stored.id(), secret));
+                }
+                for (UUID attachment : stored.v2().attachments()) {
+                    headerAads.put(attachment.toString(), AttachmentHeader.aad(stored.id(), attachment.toString()));
+                }
+            }
+            List<byte[]> removedSlots = new ArrayList<>();
+            slots.forEach(slot -> removedSlots.add(slot.id()));
+            Resealing resealing = new Resealing(recordKey, newRk, secretAads, headerAads);
+            long generation = manifest.generation() + 1;
+            byte[] headerDigest = Manifest.tokenHeaderDigest(tokenSalt, parameters);
+            Manifest[] committed = new Manifest[1];
+            VaultRepository.Resealed[] rows = new VaultRepository.Resealed[1];
+            Secret sealingKey = newRk;
+            byte[] sealedManifest;
+            try {
+                sealedManifest = repository.rekey(manifestRecord, tokenSalt, removedSlots, newSlots, sealedKeyring,
+                        sealedState, resealing, resealed -> {
+                            rows[0] = resealed;
+                            committed[0] = Manifest.of7(generation, headerDigest, sealedKeyring, sealedState, newSlots,
+                                    resealed.entries(), resealed.secrets(), resealed.tombstones(), resealed.attachments(),
+                                    resealed.chunkIds());
+                            return sealManifest(sealingKey, committed[0]);
+                        });
+            } catch (VaultStorageException e) {
+                discardPendingCode(); // never stored: it opens nothing
+                String cause = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+                throw new RecoveryCodeNotSavedException("The re-key could not be saved (" + cause + "). Nothing was"
+                        + " changed: the vault keeps its data key, master passphrase and recovery code. The new recovery"
+                        + " code shown opens nothing: destroy the sheet you just wrote.", e);
+            } finally {
+                resealing.close();
+            }
+
+            // committed: the memory state follows, under the new keys
+            Map<String, SlotMeta> metas = new HashMap<>();
+            for (Slot slot : newSlots) {
+                metas.put(slot.idHex(), SlotMeta.parse(openRecord(newRk, slot.metaAad(), slot.meta(), "The slot meta")));
+            }
+            closeAll(dataKey, recordKey);
+            dataKey = newDk;
+            recordKey = newRk;
+            done = true;
+            metadata = Metadata.format7(tokenSalt, parameters, metadata.created(), newSlots);
+            slots.clear();
+            slots.addAll(newSlots);
+            slotMetas.clear();
+            slotMetas.putAll(metas);
+            keyringRecord = sealedKeyring;
+            keyringIds.clear();
+            keyringIds.addAll(keyIds);
+            state = nextState;
+            stateRecord = sealedState;
+            secretRecords.clear();
+            rows[0].secrets().forEach((id, record) -> secretRecords.put(UUID.fromString(id), record));
+            tombstoneRecords.clear();
+            tombstoneRecords.putAll(rows[0].tombstones());
+            attachmentRecords.clear();
+            attachmentRecords.putAll(rows[0].attachments());
+            manifest = committed[0];
+            manifestRecord = sealedManifest;
+            repromptOpened = null;
+            // a new unlock number: the browser bridge ends every session opened under the former key (its pairings stay)
+            unlockSerial = UNLOCKS.incrementAndGet();
+            discardPendingCode();
+            int open = 0;
+            for (StoredEntry stored : entries.values()) {
+                open += RotationDone.open(stored.v2(), since) ? 1 : 0; // every entry, unless its clock was ahead
+            }
+            return new RekeyOutcome(since, open, removedPasskeys, removedDevices, sequence);
+        } finally {
+            if (!done) {
+                closeAll(newDk, newRk);
+            }
+        }
+    }
+
+    /**
+     * Opens each record of a re-key with the former record key and the aad of its place, and seals the same
+     * plaintext under the new one. Chunks go through one reused plaintext buffer and, for full chunks, one reused
+     * record array, so that 32 MiB of attachments cost about one array per chunk as SQLite hands it out.
+     */
+    private final class Resealing implements VaultRepository.Resealer, AutoCloseable {
+        private final Secret oldKey;
+        private final Secret newKey;
+        private final Map<String, byte[]> secretAads;
+        private final Map<String, byte[]> headerAads;
+        private final byte[] chunkPlaintext = new byte[AttachmentHeader.CHUNK_SIZE];
+        private final byte[] fullChunk = new byte[RecordCipher.OVERHEAD + AttachmentHeader.CHUNK_SIZE];
+        private int chunks;
+
+        Resealing(Secret oldKey, Secret newKey, Map<String, byte[]> secretAads, Map<String, byte[]> headerAads) {
+            this.oldKey = oldKey;
+            this.newKey = newKey;
+            this.secretAads = secretAads;
+            this.headerAads = headerAads;
+        }
+
+        @Override
+        public byte[] reseal(String table, String id, byte[] record) {
+            if (table.equals("chunks")) {
+                return resealChunk(id, record);
+            }
+            byte[] aad = switch (table) {
+                case "entries" -> aad(UUID.fromString(id));
+                case "secrets" -> secretAads.get(id);
+                case "tombstones" -> Tombstone.aad(id);
+                case "attachments" -> headerAads.get(id);
+                default -> throw new IllegalArgumentException("Not a record table: " + table);
+            };
+            if (aad == null) {
+                throw new VaultCorruptedException("A record of " + table + " is not named by any entry");
+            }
+            byte[] plaintext = openRecord(oldKey, aad, record, "A record of " + table);
+            try {
+                return RecordCipher.seal(newKey, aad, plaintext, random);
+            } finally {
+                wipe(plaintext);
+            }
+        }
+
+        private byte[] resealChunk(String id, byte[] record) {
+            int colon = id.indexOf(':');
+            String attachmentId = colon < 0 ? id : id.substring(0, colon);
+            AttachmentHeader header = attachmentHeaders.get(attachmentId);
+            if (header == null || colon < 0) {
+                throw new VaultCorruptedException("A chunk belongs to no attachment");
+            }
+            int n = Integer.parseInt(id.substring(colon + 1), 16);
+            byte[] aad = AttachmentHeader.chunkAad(attachmentId, n, header.chunks());
+            int length;
+            try {
+                length = RecordCipher.openInto(oldKey, aad, record, chunkPlaintext, 0);
+            } catch (InvalidRecordException e) {
+                throw new AttachmentDamagedException(header.name(), e);
+            }
+            try {
+                byte[] out = length == AttachmentHeader.CHUNK_SIZE ? fullChunk : new byte[RecordCipher.OVERHEAD + length];
+                RecordCipher.sealInto(newKey, aad, chunkPlaintext, 0, length, random, out);
+                rekeyChunkHook.accept(++chunks);
+                return out;
+            } finally {
+                Arrays.fill(chunkPlaintext, 0, length, (byte) 0);
+            }
+        }
+
+        @Override
+        public void close() {
+            wipe(chunkPlaintext);
+        }
+    }
+
+    /** Tests only: called after each re-sealed chunk with their number so far (to abort or stop a re-key half-way). */
+    private java.util.function.IntConsumer rekeyChunkHook = n -> { };
+
+    synchronized void rekeyChunkHookForTest(java.util.function.IntConsumer hook) {
+        rekeyChunkHook = hook;
+    }
+
+    /** Tests only: a copy of the data key, to show that the former one opens nothing of the file after a re-key. */
+    synchronized byte[] dataKeyForTest() {
+        requireUnlocked();
+        return dataKey.bytes().clone();
+    }
+
+    @Override
+    public synchronized Optional<RotationList> rotation() {
+        if (state() != State.UNLOCKED) {
+            return Optional.empty();
+        }
+        return state.rotation().map(rotation -> new RotationList(rotation.since(), rotationItems(rotation.since(), state)));
+    }
+
+    @Override
+    public synchronized Optional<RotationList.Summary> rotationSummary() {
+        if (state() != State.UNLOCKED) {
+            return Optional.empty();
+        }
+        return state.rotation().map(rotation -> {
+            int open = 0;
+            for (StoredEntry stored : entries.values()) {
+                if (RotationDone.open(stored.v2(), rotation.since())
+                        || rotation.listed().contains(stored.id().toString()) && RotationDone.at(stored.v2()) == null) {
+                    open++;
+                }
+            }
+            return new RotationList.Summary(rotation.since(), open);
+        });
+    }
+
+    /** The open entries of a re-key made at {@code since}, sorted by title (case-insensitive), then username. */
+    private List<RotationList.Item> rotationItems(Instant since, VaultState in) {
+        Set<String> listed = in.rotation().map(VaultState.Rotation::listed).orElse(Set.of());
+        List<RotationList.Item> items = new ArrayList<>();
+        for (StoredEntry stored : entries.values()) {
+            EntryV2 v2 = stored.v2();
+            if (!RotationDone.open(v2, since) && !(listed.contains(stored.id().toString()) && RotationDone.at(v2) == null)) {
+                continue;
+            }
+            Instant set = PasswordAge.setAt(v2);
+            items.add(new RotationList.Item(stored.id(), v2.kind(), v2.title(), v2.username(),
+                    v2.urls().isEmpty() ? "" : v2.urls().getFirst().url(), stored.hasPassword(), v2.token() != null,
+                    set != null && set.isAfter(since), v2.trashed() != null, v2.readOnly()));
+        }
+        items.sort(Comparator.comparing(RotationList.Item::title, String.CASE_INSENSITIVE_ORDER)
+                .thenComparing(RotationList.Item::username, String.CASE_INSENSITIVE_ORDER)
+                .thenComparing(item -> item.id().toString()));
+        return items;
+    }
+
+    private Instant rotationSince() {
+        return state.rotation().map(VaultState.Rotation::since).orElseThrow(() -> new RefusedException(Code.NO_ROTATION,
+                "There is no rotation list: the vault has not been re-keyed, or its list was closed."));
+    }
+
+    @Override
+    public synchronized void rotationDone(UUID id) {
+        requireUnlocked();
+        requireWritable();
+        Instant since = rotationSince();
+        StoredEntry entry = trashable(id); // any writable entry, in the trash too
+        if (!RotationDone.open(entry.v2(), since)) {
+            return; // checked off already, or made after the re-key
+        }
+        Instant now = Instant.now();
+        Instant at = now.isBefore(since) ? since : now; // a clock set back still marks it for this re-key
+        EntryV2 next = LoginView.revised(entry.v2(), RotationDone.marked(entry.v2(), at), now);
+        Change change = new Change();
+        change.updateEntry(LoginView.view(id, next));
+        change.commit();
+    }
+
+    @Override
+    public synchronized ForgetOutcome forgetBeforeRekey() {
+        requireUnlocked();
+        requireWritable();
+        Instant since = rotationSince();
+        long open = rotationItems(since, state).stream().filter(item -> !item.readOnly()).count();
+        if (open > 0) {
+            throw new RefusedException(Code.ROTATION_OPEN, open + " entries are still on the rotation list: change"
+                    + " their passwords at the sites and check them off first.", Map.of("open", open));
+        }
+        Change change = new Change();
+        int removed = 0;
+        int stillOld = 0;
+        for (StoredEntry stored : List.copyOf(entries.values())) {
+            EntryV2 v2 = stored.v2();
+            if (v2.readOnly() || v2.created().isAfter(since)) {
+                continue;
+            }
+            Instant set = PasswordAge.setAt(v2);
+            if (stored.hasPassword() && (set == null || !set.isAfter(since))) {
+                stillOld++;
+            }
+            EntryV2 cleared = RotationDone.without(v2);
+            if (!v2.history().isEmpty()) {
+                for (EntryV2.PasswordRef previous : v2.history()) {
+                    if (previous.secret() != null) {
+                        change.deleteSecret(previous.secret());
+                    }
+                }
+                removed += v2.history().size();
+                cleared = LoginView.withHistory(cleared, List.of());
+            }
+            if (cleared != v2) {
+                change.updateEntry(LoginView.view(stored.id(), LoginView.revised(v2, cleared, Instant.now())));
+            }
+        }
+        change.setState(state.withoutRotation());
+        change.commit(); // the keyring keeps only the keys some token still needs (Change.pruneKeyring)
+        return new ForgetOutcome(removed, stillOld, keyringIds.size());
     }
 
     // ------------------------------------------------------------------ entries

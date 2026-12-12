@@ -205,6 +205,51 @@ final class VaultState {
         return new VaultState(with(json, BROWSER_ACCESS, new JsonValue.Bool(enabled)));
     }
 
+    /**
+     * The open re-key ({@code rotation}, section 16): when it was made, and the ids its {@code entries} names. This
+     * version writes {@code entries} empty and derives the open list (see {@link SqliteVault#rotation}); ids that
+     * a later writer put there count as open as well. Empty if there is none, or if it has no {@code since}.
+     */
+    Optional<Rotation> rotation() {
+        if (!(json.get(ROTATION) instanceof JsonValue.Obj rotation)) {
+            return Optional.empty();
+        }
+        Optional<Instant> since = optionalInstant(rotation, "since");
+        if (since.isEmpty()) {
+            return Optional.empty();
+        }
+        Set<String> ids = new LinkedHashSet<>();
+        for (JsonValue id : array(required(rotation, "entries"), "the rotation list")) {
+            ids.add(((JsonValue.Str) id).value());
+        }
+        return Optional.of(new Rotation(since.get(), Set.copyOf(ids)));
+    }
+
+    /** An open re-key: its time and the entry ids its list names explicitly (none from this version). */
+    record Rotation(Instant since, Set<String> listed) {
+    }
+
+    /**
+     * The state after a re-key at {@code since}: {@code rotation} set to {@code {"since": since, "entries": []}}, in
+     * place if present (an earlier re-key's), else appended.
+     */
+    VaultState withRotation(Instant since) {
+        return new VaultState(with(json, ROTATION, new JsonValue.Obj(List.of(
+                new JsonValue.Member("since", new JsonValue.Str(since.toString())),
+                new JsonValue.Member("entries", new JsonValue.Arr(List.of()))))));
+    }
+
+    /** The state without {@code rotation} (the forget step of a re-key); every other key as it was. */
+    VaultState withoutRotation() {
+        List<JsonValue.Member> members = new ArrayList<>();
+        for (JsonValue.Member member : json.members()) {
+            if (!member.key().equals(ROTATION)) {
+                members.add(member);
+            }
+        }
+        return new VaultState(new JsonValue.Obj(members));
+    }
+
     /** The keys this version does not know, in their order; they are kept on every rewrite. */
     Set<String> unknownKeys() {
         Set<String> unknown = new LinkedHashSet<>();

@@ -22,6 +22,7 @@ import java.sql.Statement;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -652,6 +653,133 @@ final class VaultRepository {
         } catch (SQLException e) {
             throw new VaultStorageException("Cannot write to the vault " + file, e);
         }
+    }
+
+    /** Seals one record of a re-key anew (see {@link #rekey}). */
+    @FunctionalInterface
+    interface Resealer {
+        /**
+         * The record {@code record} of row {@code id} of {@code table}, opened with the former record key and sealed
+         * under the new one with the same aad and the same plaintext. For {@code chunks} the returned array may be
+         * reused by the next call: it is written before the next record is read.
+         */
+        byte[] reseal(String table, String id, byte[] record);
+    }
+
+    /** The re-sealed rows a re-key hands to its manifest (every table but {@code chunks}, whose ids only count). */
+    record Resealed(Map<String, byte[]> entries, Map<String, byte[]> secrets, Map<String, byte[]> tombstones,
+                    Map<String, byte[]> attachments, List<String> chunkIds) {
+    }
+
+    /** The tables a re-key re-seals, in this order; {@code chunks} last and one row at a time. */
+    static final List<String> RESEALED_TABLES = List.of("entries", "secrets", "tombstones", "attachments", "chunks");
+
+    /**
+     * A re-key (concept unlock-and-recovery, section 9.2) in <b>one</b> transaction: a new token salt, keyring and
+     * state record; every slot of {@code removedSlots} deleted and {@code addedSlots} inserted; every record of
+     * {@code entries}, {@code secrets}, {@code tombstones}, {@code attachments} and {@code chunks} replaced by what
+     * {@code resealer} makes of it (chunks read, re-sealed and written one at a time, so that their content is never
+     * in memory as a whole); then the manifest that {@code manifest} computes over the new rows. Like {@link #apply}
+     * it begins with {@code BEGIN IMMEDIATE}, checks the schema and is aborted, with nothing written, unless the
+     * file's manifest record is {@code expectedManifest}. Any failure (an exception of the resealer included) rolls
+     * everything back: SQLite's rollback journal (journal mode {@code DELETE}, {@code synchronous = FULL}) leaves the
+     * file as it was also after a crash or a kill in the middle, and the next open rolls the hot journal back.
+     *
+     * @return the manifest record written
+     */
+    byte[] rekey(byte[] expectedManifest, byte[] tokenSalt, List<byte[]> removedSlots, List<Slot> addedSlots,
+                 byte[] keyring, byte[] state, Resealer resealer, Function<Resealed, byte[]> manifest) {
+        requireWritable();
+        try (Connection connection = connectForWrite()) {
+            try (Statement pragmas = connection.createStatement()) {
+                pragmas.execute("PRAGMA synchronous = FULL"); // SQLite's default; stated, as the re-key relies on it
+            }
+            connection.setAutoCommit(false); // BEGIN IMMEDIATE
+            try {
+                if (schemaVersion(connection) != SCHEMA_VERSION) {
+                    throw new VaultStorageException("The vault " + file + " has not been updated to format " + SCHEMA_VERSION);
+                }
+                requireVaultSchema(connection);
+                requireManifest(connection, expectedManifest,
+                        "The vault " + file + " was changed by another program since it was unlocked; nothing was"
+                                + " written. Lock it and unlock it again.");
+                try (PreparedStatement update = connection.prepareStatement(
+                        "UPDATE vault SET token_salt = ?, keyring_record = ?, state_record = ? WHERE id = 1")) {
+                    update.setBytes(1, tokenSalt);
+                    update.setBytes(2, keyring);
+                    update.setBytes(3, state);
+                    expectOneRow(update.executeUpdate());
+                }
+                try (PreparedStatement delete = connection.prepareStatement("DELETE FROM slots WHERE id = ?")) {
+                    for (byte[] id : removedSlots) {
+                        delete.setBytes(1, id);
+                        expectOneRow(delete.executeUpdate());
+                    }
+                }
+                insertSlots(connection, addedSlots);
+                Map<String, Map<String, byte[]>> resealed = new HashMap<>();
+                List<String> chunkIds = List.of();
+                for (String table : RESEALED_TABLES) {
+                    boolean chunks = table.equals("chunks");
+                    List<String> ids = ids(connection, table);
+                    Map<String, byte[]> records = new HashMap<>(chunks ? 0 : ids.size() * 2);
+                    int max = chunks ? MAX_CHUNK_RECORD : MAX_RECORD;
+                    try (PreparedStatement fetch = connection.prepareStatement("SELECT record FROM " + table
+                                 + " WHERE id = ? AND NOT " + badRecord("record", max));
+                         PreparedStatement update = connection.prepareStatement(
+                                 "UPDATE " + table + " SET record = ? WHERE id = ?")) {
+                        for (String id : ids) {
+                            fetch.setString(1, id);
+                            byte[] record;
+                            try (ResultSet row = fetch.executeQuery()) {
+                                if (!row.next()) {
+                                    throw new VaultCorruptedException("A record of " + table + " is out of bounds", null);
+                                }
+                                record = row.getBytes(1);
+                            }
+                            byte[] next = resealer.reseal(table, id, record);
+                            update.setBytes(1, next);
+                            update.setString(2, id);
+                            expectOneRow(update.executeUpdate());
+                            if (!chunks) {
+                                records.put(id, next);
+                            }
+                        }
+                    }
+                    if (chunks) {
+                        chunkIds = ids;
+                    } else {
+                        resealed.put(table, records);
+                    }
+                }
+                byte[] sealedManifest = manifest.apply(new Resealed(resealed.get("entries"), resealed.get("secrets"),
+                        resealed.get("tombstones"), resealed.get("attachments"), chunkIds));
+                try (PreparedStatement update = connection.prepareStatement(
+                        "UPDATE vault SET manifest_record = ? WHERE id = 1")) {
+                    update.setBytes(1, sealedManifest);
+                    expectOneRow(update.executeUpdate());
+                }
+                connection.commit();
+                return sealedManifest;
+            } catch (SQLException | RuntimeException | Error e) {
+                connection.rollback();
+                throw e;
+            }
+        } catch (SQLException e) {
+            throw new VaultStorageException("Cannot write to the vault " + file, e);
+        }
+    }
+
+    /** The ids of a record table, as TEXT (checked by the unlock and covered by the manifest). */
+    private static List<String> ids(Connection connection, String table) throws SQLException {
+        List<String> ids = new ArrayList<>();
+        try (Statement select = connection.createStatement();
+             ResultSet rows = select.executeQuery("SELECT id FROM " + table + " ORDER BY id")) {
+            while (rows.next()) {
+                ids.add(rows.getString(1));
+            }
+        }
+        return ids;
     }
 
     /** The manifest record of the file is byte-identical to {@code expected}; else {@link VaultStorageException}. */
