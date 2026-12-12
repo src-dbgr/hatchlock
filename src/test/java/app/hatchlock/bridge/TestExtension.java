@@ -277,6 +277,16 @@ public final class TestExtension {
         return confirmWrite(token, "https", host, 443);
     }
 
+    /** {@code pick} ("Search in Hatchlock") for an origin. */
+    Answer pick(String scheme, String host, int port) {
+        return request("{\"type\":\"pick\",\"scheme\":\"" + scheme + "\",\"host\":\"" + host + "\",\"port\":" + port
+                + "}");
+    }
+
+    Answer pick(String host) {
+        return pick("https", host, 443);
+    }
+
     /** The ref of the first candidate for an https origin on 443. */
     public String firstRef(String host) {
         Answer answer = candidates("https", host, 443);

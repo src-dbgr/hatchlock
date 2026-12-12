@@ -175,6 +175,22 @@ class BrowsersApiTest {
         assertEquals(400, send("PUT", "/api/settings/browser-access", "{}").statusCode());
     }
 
+    /** "Search in Hatchlock": the flow itself is in BridgePickTest (a pick here would open a real browser). */
+    @Test
+    void aChoiceNeedsAnOpenPickerAndALogin() throws Exception {
+        assertNull(bridgeState().path("pick").asText(null), "no picker");
+        assertEquals(404, send("POST", "/api/browsers/picks/0123456789abcdef/choose",
+                "{\"entry\":\"" + java.util.UUID.randomUUID() + "\",\"addWebsite\":true}").statusCode());
+        assertEquals(404, send("POST", "/api/browsers/picks/0123456789abcdef/cancel", null).statusCode());
+        HttpResponse<String> noEntry = send("POST", "/api/browsers/picks/0123456789abcdef/choose", "{}");
+        assertEquals(400, noEntry.statusCode());
+        assertEquals("VALUE_REQUIRED", JSON.readTree(noEntry.body()).path("reason").asText());
+        assertEquals(400, send("POST", "/api/browsers/picks/0123456789abcdef/choose", "{\"entry\":\"x\"}")
+                .statusCode());
+        vaults.lockVault();
+        assertEquals(423, send("POST", "/api/browsers/picks/0123456789abcdef/cancel", null).statusCode());
+    }
+
     @Test
     void unknownConfirmationsAndALockedVaultAreRefused() throws Exception {
         assertEquals(404, send("POST", "/api/browsers/confirmations/0123456789abcdef/allow", null).statusCode());

@@ -60,5 +60,7 @@ public enum BridgeError {
     /** The login's password is generated from a token: a typed password is not saved into it here. */
     GENERATED_ENTRY,
     /** A value from the page is not plain text (a control character, a placeholder), empty or too long. */
-    INVALID_VALUE
+    INVALID_VALUE,
+    /** The app shows a picker for another browser or page at this moment: choose or cancel it there first. */
+    PICK_BUSY
 }

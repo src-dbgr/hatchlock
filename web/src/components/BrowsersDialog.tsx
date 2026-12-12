@@ -17,10 +17,15 @@ const WHAT = {
   unchanged: "security.browsers.activity.what.unchanged",
   generated: "security.browsers.activity.what.generated",
   regenerated: "security.browsers.activity.what.regenerated",
+  picked: "security.browsers.activity.what.picked",
+  websiteAdded: "security.browsers.activity.what.websiteAdded",
 } as const satisfies Record<string, MessageKey>;
 
-/** What a browser saved or generated (concept 9): shown with a line of its own. */
-const WRITES = new Set(["saved", "updated", "unchanged", "generated", "regenerated"]);
+/**
+ * What a browser saved or generated (concept 9), and a login chosen in the app for a page with the website added
+ * to it (concept 5.6): shown with a line of their own.
+ */
+const WRITES = new Set(["saved", "updated", "unchanged", "generated", "regenerated", "picked", "websiteAdded"]);
 
 /** What a browser got, in words; an unknown kind as it came. */
 function whatLabel(what: string): string {

@@ -305,7 +305,7 @@ class BridgeVectorsTest {
         root.put("about", "Known-answer vectors of the Hatchlock browser bridge (docs/API.md \"Browser bridge\"), "
                 + "written by the app's BridgeVectorsTest from its implementation and checked by the app and the "
                 + "browser extension. The format is described in bridge-vectors.md beside this file.");
-        root.put("version", 3);
+        root.put("version", 4);
         List<KeyInput> inputs = keyInputs();
         ArrayNode keys = root.putArray("keys");
         List<byte[]> sessionKeys = new ArrayList<>();
@@ -325,6 +325,7 @@ class BridgeVectorsTest {
         relayRefusals(root);
         requestFrames(root);
         root.set("writes", writes());
+        root.set("picks", picks());
         for (byte[] key : sessionKeys) {
             wipe(key);
         }
@@ -758,7 +759,9 @@ class BridgeVectorsTest {
         byte[] opened = extension.open(SessionCipher.TO_EXTENSION, sequence,
                 Base64.getDecoder().decode(answer.get("c").asText()));
         step.put("answerPlaintext", HEX.formatHex(opened));
-        step.put("answerText", new String(opened, UTF_8));
+        if (opened.length > 0 && opened[0] == '{') {
+            step.put("answerText", new String(opened, UTF_8)); // not for a secret frame
+        }
         return opened;
     }
 
@@ -788,6 +791,106 @@ class BridgeVectorsTest {
             }
             assertEquals("new-github-password", new String(replay.fixture.vault.password(replay.fixture.github)
                     .characters()));
+        }
+    }
+
+    // ------------------------------------------------------------------ "Search in Hatchlock" (concept 5.6)
+
+    /** The user's choice in the app's picker, as the step field {@code appAction} {@code choose} names it. */
+    private static void choose(Replay replay) {
+        BridgeService.PickView view = replay.fixture.service.uiState().pick(); // the picker is shown
+        replay.fixture.advance(java.time.Duration.ofSeconds(2));
+        assertEquals(BridgeService.Decision.DONE,
+                replay.fixture.service.choosePick(view.id(), replay.fixture.github, false));
+    }
+
+    /**
+     * A third connection that asks for a picker: no candidates, {@code pick}, the user chooses GitHub in the app
+     * ({@code appAction}), the one candidate {@code picked}, its password once and not twice, a second picker too
+     * soon, a field beyond the origin, and a page that imitates a saved site.
+     */
+    ObjectNode picks() throws Exception {
+        byte[] codeBytes = {0x01, 0x02, 0x03, 0x04};
+        byte[] pairingIdBytes = bytes("picks/pairing id", 16);
+        byte[] kp = bytes("picks/pairing key", 32);
+        byte[] ne = bytes("picks/extension nonce", 32);
+        byte[] na = bytes("picks/app nonce", 32);
+        String pairingId = HEX.formatHex(pairingIdBytes);
+        ObjectNode picks = JSON.createObjectNode();
+        picks.put("instance", INSTANCE);
+        picks.put("caller", CHROME);
+        picks.put("pairingId", pairingId);
+        picks.put("pairingKey", HEX.formatHex(kp));
+        picks.put("extensionNonce", HEX.formatHex(ne));
+        picks.put("appNonce", HEX.formatHex(na));
+        byte[] mac = new byte[SessionKeys.MAC_BYTES];
+        byte[] kenc = SessionKeys.derive(kp, ne, na, INSTANCE, CHROME, pairingId, mac);
+        picks.put("sessionKey", HEX.formatHex(kenc));
+        ArrayNode steps = picks.putArray("steps");
+        try (Replay replay = new Replay(); SessionCipher extension = new SessionCipher(kenc)) {
+            clear(steps, replay, "pair.begin", List.of(codeBytes),
+                    "{\"type\":\"pair.begin\",\"browser\":\"Chrome\",\"label\":\"Chrome\"}");
+            String code = String.valueOf(replay.fixture.service.uiState().pairing().code());
+            clear(steps, replay, "pair.confirm", List.of(pairingIdBytes, kp),
+                    "{\"type\":\"pair.confirm\",\"code\":\"" + code + "\"}");
+            replay.fixture.advance(java.time.Duration.ofSeconds(31));
+            clear(steps, replay, "hello", List.of(na), "{\"type\":\"hello\",\"pairingId\":\""
+                    + pairingId + "\",\"instance\":\"" + INSTANCE + "\",\"nonce\":\""
+                    + Base64.getEncoder().encodeToString(ne) + "\"}").put("extensionRandom", HEX.formatHex(ne));
+            String page = "\"scheme\":\"https\",\"host\":\"new.example\",\"port\":443";
+            long s = 0;
+            writeStep(steps, replay, extension, "candidates (none)", List.of(), ++s,
+                    ascii("{\"type\":\"candidates\"," + page + "}"), null);
+            writeStep(steps, replay, extension, "pick", List.of(bytes("picks/picker", 8)), ++s,
+                    ascii("{\"type\":\"pick\"," + page + "}"), null);
+            choose(replay);
+            byte[] list = writeStep(steps, replay, extension, "candidates (picked)",
+                    List.of(bytes("picks/ref", 16)), ++s, ascii("{\"type\":\"candidates\"," + page + "}"), "choose");
+            String ref = JSON.readTree(list).get("candidates").get(0).get("ref").asText();
+            wipe(list);
+            String secret = "{\"type\":\"secret\",\"ref\":\"" + ref + "\"," + page + ",\"what\":\"password\"}";
+            wipe(writeStep(steps, replay, extension, "secret (picked)", List.of(bytes("picks/notice", 8)), ++s,
+                    ascii(secret), null));
+            writeStep(steps, replay, extension, "secret (picked, a second time)", List.of(), ++s, ascii(secret),
+                    null);
+            writeStep(steps, replay, extension, "pick (within 10 seconds)", List.of(), ++s,
+                    ascii("{\"type\":\"pick\",\"scheme\":\"https\",\"host\":\"other.example\",\"port\":443}"),
+                    null);
+            writeStep(steps, replay, extension, "pick (a field beyond the origin)", List.of(), ++s,
+                    ascii("{\"type\":\"pick\"," + page + ",\"query\":\"bank\"}"), null);
+            replay.fixture.advance(java.time.Duration.ofSeconds(10));
+            writeStep(steps, replay, extension, "pick (lookalike)", List.of(), ++s,
+                    ascii("{\"type\":\"pick\",\"scheme\":\"https\",\"host\":\"github.com.evil.example\","
+                            + "\"port\":443}"), "advance10s");
+        } finally {
+            wipe(codeBytes, pairingIdBytes, kp, ne, na, mac, kenc);
+        }
+        return picks;
+    }
+
+    /** The picks exchange replays against the app, with the user's choice in the app between its steps. */
+    @Test
+    void thePicksExchangeReplaysAgainstTheApp() throws Exception {
+        JsonNode picks = vectors().get("picks");
+        assertEquals(List.of("pair.begin", "pair.confirm", "hello", "candidates (none)", "pick",
+                "candidates (picked)", "secret (picked)", "secret (picked, a second time)",
+                "pick (within 10 seconds)", "pick (a field beyond the origin)", "pick (lookalike)"),
+                names(picks.get("steps")));
+        try (Replay replay = new Replay()) {
+            int i = 0;
+            for (JsonNode step : picks.get("steps")) {
+                if (i++ == 2) {
+                    replay.fixture.advance(java.time.Duration.ofSeconds(31));
+                }
+                String action = step.path("appAction").asText("");
+                if (action.equals("choose")) {
+                    choose(replay);
+                } else if (action.equals("advance10s")) {
+                    replay.fixture.advance(java.time.Duration.ofSeconds(10));
+                }
+                assertEquals(step.get("answer").asText(), replay.send(appRandom(step), step.get("request").asText()),
+                        step.get("name").asText());
+            }
         }
     }
 

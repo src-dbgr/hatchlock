@@ -106,6 +106,8 @@ export const security = {
   "security.browsers.activity.what.unchanged": "password saved again, unchanged",
   "security.browsers.activity.what.generated": "new login with a generated password",
   "security.browsers.activity.what.regenerated": "new password generated",
+  "security.browsers.activity.what.picked": "login chosen in Hatchlock for the page",
+  "security.browsers.activity.what.websiteAdded": "website added to the login",
 
   // Browser requests at the top of the vault. The "what" words fill "the {what} of …" (request and notice).
   "security.request.what.password": "password",
@@ -158,6 +160,27 @@ export const security = {
   "security.request.removePairing": "Remove the pairing",
   "security.request.pairingRemoved": "The pairing was removed.",
   "security.request.allowedOnce": "Allowed once. Fill the login in the browser again within two minutes.",
+  "security.pick.title": "Choose a login for the browser",
+  "security.pick.description": "{who} has no login for this page and asks you to choose one here: {origin}",
+  "security.pick.http": "This page is not encrypted (http). Choose a login only if you expect this address.",
+  "security.pick.lookalike": "This page resembles {site}, for which you have a saved login. Check the address before you choose.",
+  "security.pick.search": "Search logins",
+  "security.pick.logins": "Logins",
+  "security.pick.loading": "Loading the logins…",
+  "security.pick.none": "No login matches the search.",
+  "security.pick.noTitle": "(no title)",
+  "security.pick.more": {
+    one: "{count} more login: narrow the search to see it.",
+    other: "{count} more logins: narrow the search to see them.",
+  },
+  "security.pick.addWebsite": "Add this website to the entry",
+  "security.pick.addWebsiteHint": "{origin} is added to the login’s websites, so the browser finds the login by itself next time.",
+  "security.pick.addWebsiteReadOnly": "This vault is read-only: the website cannot be added.",
+  "security.pick.once":
+    "Only the login you choose goes to this browser, for this page, for one fill within five minutes. Cancel sends nothing.",
+  "security.pick.use": "Use this login",
+  "security.pick.done": "“{entry}” can be filled on {host} now: open Hatchlock in the browser on that page again.",
+  "security.pick.gone": "The browser’s request is no longer open.",
   "security.grant.title": "Allow this login in the browser?",
   "security.grant.description":
     "“{entry}” on {host} for {browser} (“{label}”): one fill, within two minutes. Other entries and other websites stay closed to the browser.",

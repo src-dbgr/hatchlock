@@ -430,6 +430,24 @@ export class MockServer {
       bridge.remove(p[1]!);
       return empty();
     }
+    const k = /^\/api\/browsers\/picks\/([0-9a-f]{16})\/(choose|cancel)$/.exec(path);
+    if (k && method === "POST") {
+      if (k[2] === "cancel") {
+        bridge.cancelPick(k[1]!);
+        return empty();
+      }
+      const { entry, addWebsite } = parseJson(body) as { entry?: unknown; addWebsite?: unknown };
+      if (typeof entry !== "string") return error(400, "entry is required");
+      const details = vault.getDetails(entry);
+      if (details.kind !== "login" || details.trashed !== null) return error(404, "Not found");
+      const origin = bridge.pick?.origin ?? "";
+      if (addWebsite === true) vault.requireWritable();
+      bridge.choosePick(k[1]!, entry, addWebsite === true);
+      if (addWebsite === true && !details.urls.includes(origin)) {
+        vault.editContent(entry, { ...details, urls: [...details.urls, origin] });
+      }
+      return empty();
+    }
     const c = /^\/api\/browsers\/confirmations\/([0-9a-f]{16})\/(allow|refuse|remove-pairing|reprompt)$/.exec(path);
     if (c && method === "POST") {
       const id = c[1]!;

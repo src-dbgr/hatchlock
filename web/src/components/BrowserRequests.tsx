@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import { api, ApiError, hasReason, UNLOCK_FAILURE_MESSAGES, unlockFailure } from "../api/client";
-import type { BridgeInfo, BrowserConfirmation, BrowserNotice, PendingPairing } from "../api/types";
+import type { BridgeInfo, BrowserConfirmation, BrowserNotice, BrowserPick, Entry, PendingPairing } from "../api/types";
+import { compareEntries, filterEntries } from "../lib/search";
 import { useApp } from "../context";
 import { formatDateTime, t, useI18n, type MessageKey } from "../i18n";
 import { Dialog } from "./Dialog";
@@ -30,6 +31,9 @@ const WHAT = {
 /** What a browser saved or generated (concept 9): a notice with a line of its own. */
 const WRITES = new Set(["saved", "updated", "unchanged", "generated", "regenerated"]);
 
+/** The most logins the picker lists at once; a narrower search shows the others. */
+export const PICK_LIST_MAX = 50;
+
 /** What a browser asks for or got, in words; an unknown kind as it came (or `fallback` for it). */
 function whatLabel(what: string, fallback?: string): string {
   const key = (WHAT as Partial<Record<string, (typeof WHAT)[keyof typeof WHAT]>>)[what];
@@ -53,7 +57,7 @@ function timeOf(iso: string): string {
  * the vault unlocked.
  */
 function useBridgePolling(bridge: BridgeInfo | undefined, refresh: () => Promise<void>) {
-  const pending = bridge?.pairing != null;
+  const pending = bridge?.pairing != null || bridge?.pick != null;
   const busy = (bridge?.sessions ?? 0) > 0 || (bridge?.confirmations.length ?? 0) > 0;
   const every = pending ? PAIRING_POLL_MS : busy ? SESSION_POLL_MS : 0;
   const refreshRef = useRef(refresh);
@@ -102,12 +106,14 @@ function useFocusedFor(ms: number): boolean {
 
 /**
  * What browsers ask for right now, at the top of the vault: a pending pairing with its code, requests that need
- * the user (Allow once, re-prompt), and the secrets released to browsers until they are marked as seen.
+ * the user (Allow once, re-prompt), the picker of "Search in Hatchlock" over the vault's logins (`entries`), and
+ * the secrets released to browsers until they are marked as seen.
  */
-export function BrowserRequests() {
+export function BrowserRequests({ entries = null, onEntriesChanged }: { entries?: readonly Entry[] | null; onEntriesChanged?: () => void } = {}) {
   const { info, refreshInfo } = useApp();
   const bridge = info.bridge;
   useBridgePolling(bridge, refreshInfo);
+  const pick = bridge?.pick ?? null;
   const pairing = bridge?.pairing ?? null;
   const confirmations = bridge?.confirmations ?? [];
   const notices = bridge?.notices ?? [];
@@ -115,6 +121,7 @@ export function BrowserRequests() {
   return (
     <>
       <RequestAnnouncer pairing={pairing !== null} requests={confirmations.length} />
+      {pick !== null ? <PickDialog key={pick.id} pick={pick} entries={entries} onEntriesChanged={onEntriesChanged} /> : null}
       {bridge && (pairing !== null || confirmations.length > 0 || notices.length > 0) ? (
         <div className="browser-requests">
           {pairing !== null ? <PairingRequest pairing={pairing} browserAccess={bridge.browserAccess} /> : null}
@@ -379,6 +386,147 @@ function GrantDialog({ confirmation, onClose, onGranted }: { confirmation: Brows
           <button type="submit" className="button button-primary" disabled={busy}>
             {busy ? <span className="spinner" aria-hidden="true" /> : null}
             {busy ? t("security.grant.checking") : t("security.request.allowOnce")}
+          </button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}
+
+/**
+ * "Search in Hatchlock" (docs/concepts/browser-extension.md 5.6): a browser's page has no login, and the user asked
+ * there to choose one here. The search runs in this tab over the logins it has; only the one login chosen reaches
+ * the browser, for that page, for one fill. Closing the dialog sends nothing.
+ */
+function PickDialog({ pick, entries, onEntriesChanged }: { pick: BrowserPick; entries: readonly Entry[] | null; onEntriesChanged: (() => void) | undefined }) {
+  const { info, refreshInfo, handleError, notify } = useApp();
+  const { rich } = useI18n();
+  const ready = useFocusedFor(ALLOW_DELAY_MS);
+  const searchId = useId();
+  const listId = useId();
+  const websiteHint = useId();
+  const readOnly = info.readOnly !== null;
+  const [query, setQuery] = useState("");
+  const [chosen, setChosen] = useState<string | null>(null);
+  const [addWebsite, setAddWebsite] = useState(pick.secure && pick.lookalike === null && !readOnly);
+  const [busy, setBusy] = useState(false);
+
+  const logins = useMemo(() => (entries ?? []).filter((e) => e.entryKind === "login"), [entries]);
+  const found = useMemo(() => filterEntries(logins, query).sort(compareEntries), [logins, query]);
+  const shown = found.slice(0, PICK_LIST_MAX);
+  const chosenEntry = logins.find((e) => e.id === chosen) ?? null;
+
+  const cancel = async () => {
+    setBusy(true);
+    try {
+      await api.cancelPick(pick.id);
+    } catch (err) {
+      if (!(err instanceof ApiError && err.status === 404)) handleError(err);
+    } finally {
+      setBusy(false);
+      await refreshInfo();
+    }
+  };
+
+  const choose = async (e: FormEvent) => {
+    e.preventDefault();
+    if (chosenEntry === null || !ready || busy) return;
+    setBusy(true);
+    const website = addWebsite && !readOnly;
+    try {
+      await api.choosePick(pick.id, chosenEntry.id, website);
+      notify(t("security.pick.done", { entry: chosenEntry.site, host: pick.host }), "success");
+      if (website) onEntriesChanged?.();
+    } catch (err) {
+      if (hasReason(err, "TOO_EARLY")) notify(t("security.request.tooEarly"), "error");
+      else if (err instanceof ApiError && err.status === 404) notify(t("security.pick.gone"), "info");
+      else handleError(err);
+    } finally {
+      setBusy(false);
+      await refreshInfo();
+    }
+  };
+
+  return (
+    <Dialog
+      title={t("security.pick.title")}
+      onClose={() => void cancel()}
+      busy={busy}
+      description={rich("security.pick.description", {
+        who: t("security.request.who", { browser: pick.browser, label: pick.label }),
+        origin: <strong className="pick-origin mono">{pick.origin}</strong>,
+      })}
+    >
+      <form onSubmit={(e) => void choose(e)} noValidate className="form pick-form" aria-busy={busy}>
+        {!pick.secure ? <p className="warning small">{t("security.pick.http")}</p> : null}
+        {pick.lookalike !== null ? <p className="warning small">{t("security.pick.lookalike", { site: pick.lookalike })}</p> : null}
+        <div className="field">
+          <label htmlFor={searchId}>{t("security.pick.search")}</label>
+          <input
+            id={searchId}
+            type="search"
+            value={query}
+            autoComplete="off"
+            spellCheck={false}
+            data-autofocus
+            aria-controls={listId}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        </div>
+        <fieldset className="pick-list" id={listId}>
+          <legend>{t("security.pick.logins")}</legend>
+          {shown.length === 0 ? (
+            <p className="small muted">{entries === null ? t("security.pick.loading") : t("security.pick.none")}</p>
+          ) : (
+            <ul>
+              {shown.map((entry) => (
+                <li key={entry.id}>
+                  <label className="check-label">
+                    <input type="radio" name="pick-entry" value={entry.id} checked={chosen === entry.id} onChange={() => setChosen(entry.id)} disabled={busy} />
+                    <span>
+                      <span className="pick-title">{entry.site === "" ? t("security.pick.noTitle") : entry.site}</span>
+                      {entry.username !== "" ? <span className="small muted"> · {entry.username}</span> : null}
+                      {entry.url !== "" ? <span className="small muted mono"> · {entry.url}</span> : null}
+                    </span>
+                  </label>
+                </li>
+              ))}
+            </ul>
+          )}
+          {found.length > shown.length ? (
+            <p className="small muted" role="status">
+              {t("security.pick.more", { count: found.length - shown.length })}
+            </p>
+          ) : null}
+        </fieldset>
+        <div className="field check-field">
+          <label className="check-label">
+            <input
+              type="checkbox"
+              checked={addWebsite && !readOnly}
+              disabled={busy || readOnly}
+              aria-describedby={websiteHint}
+              onChange={(e) => setAddWebsite(e.target.checked)}
+            />
+            {t("security.pick.addWebsite")}
+          </label>
+        </div>
+        <p id={websiteHint} className="field-hint">
+          {readOnly ? t("security.pick.addWebsiteReadOnly") : t("security.pick.addWebsiteHint", { origin: pick.origin })}
+        </p>
+        <p className="small muted">{t("security.pick.once")}</p>
+        <div className="dialog-actions">
+          <button type="button" className="button" onClick={() => void cancel()} disabled={busy}>
+            {t("common.cancel")}
+          </button>
+          <button
+            type="submit"
+            className="button button-primary"
+            aria-disabled={chosenEntry === null || !ready || busy}
+            disabled={busy}
+            title={ready ? undefined : t("security.request.allowLater")}
+          >
+            {t("security.pick.use")}
           </button>
         </div>
       </form>

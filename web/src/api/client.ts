@@ -681,6 +681,19 @@ export const api = {
     await request("POST", `/api/browsers/confirmations/${encodeURIComponent(id)}/remove-pairing`);
   },
 
+  /**
+   * "Search in Hatchlock": the login the user chose for the browser's page, and whether its website is added; 409
+   * TOO_EARLY if the picker was shown less than a second ago, 404 if it is gone (cancelled, expired, ended).
+   */
+  choosePick: async (id: string, entry: string, addWebsite: boolean): Promise<void> => {
+    await request("POST", `/api/browsers/picks/${encodeURIComponent(id)}/choose`, { kind: "json", value: { entry, addWebsite } });
+  },
+
+  /** Closes the picker without a choice: the browser gets nothing. */
+  cancelPick: async (id: string): Promise<void> => {
+    await request("POST", `/api/browsers/picks/${encodeURIComponent(id)}/cancel`);
+  },
+
   /** A re-entry in the app for an entry with re-prompt: a grant for one fill in that browser on that site. */
   grantBrowserReprompt: async (id: string, reEntry: ReEntry): Promise<void> => {
     await sendSecret("POST", `/api/browsers/confirmations/${encodeURIComponent(id)}/reprompt`, buildSecretFrame(reEntryFields(reEntry)));

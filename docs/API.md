@@ -1463,7 +1463,10 @@ below). Every endpoint needs the session token and an unlocked vault (`423` othe
                  "label": "Work profile", "entry": "GitHub", "host": "github.com", "what": "password" } ],
   "confirmations": [ { "id": "0a1b2c3d4e5f6071", "kind": "secret", "browser": "Chrome", "label": "Work profile",
                        "entry": "Bank", "host": "bank.example", "what": "password", "daily": false } ],
-  "browserAccess": true }
+  "browserAccess": true,
+  "pick": { "id": "5e6f708192a3b4c5", "browser": "Chrome", "label": "Work profile",
+            "origin": "https://intranet.example:8443", "host": "intranet.example", "secure": true,
+            "lookalike": null, "expires": "2026-12-10T10:02:00Z" } }
 ```
 
 * `available`: the bridge socket runs; else `unavailable` says why (a folder that is not private,
@@ -1488,6 +1491,12 @@ below). Every endpoint needs the session token and an unlocked vault (`423` othe
   only: that pairing, origin, login, save or generate, create or update) and `writeScope` (the first write of a pairing that may not save logins yet; it is
   asked once per unlock, and *Refuse* keeps it from asking again until the next unlock). Ended by
   every lock.
+* `pick`: the one open picker of "Search in Hatchlock" ("Choosing a login in the app" below), or
+  `null`: a browser's page (`origin`: scheme, host and port, the port only if it is not the scheme's
+  default; `host` ASCII) has no login and the user asked there to choose one in the app. `secure`:
+  `https`; `lookalike`: a saved site the page may be a sister of (a weak lookalike), else `null`. It
+  closes without a choice at `expires` (2 minutes), with its session and with every lock. While it is
+  set, the tab asks for the state every 2 seconds.
 
 | Request | Answer |
 |---|---|
@@ -1500,6 +1509,8 @@ below). Every endpoint needs the session token and an unlocked vault (`423` othe
 | `POST /api/browsers/confirmations/{id}/allow` | `204`: "Allow once" (one secret of that entry for that pairing and origin, within 2 minutes; for `write`, that one write: pairing, origin, login, save or generate, create or update), "Allow 200 more lookups", or for `writeScope` "Allow saving logins" (the pairing's scope is turned on). `409 TOO_EARLY` within the first second after the request was first shown in a state answer; `404` for a re-prompt request |
 | `POST /api/browsers/confirmations/{id}/refuse` | `204` |
 | `POST /api/browsers/confirmations/{id}/remove-pairing` | `204`: removes the pairing that made the request |
+| `POST /api/browsers/picks/{id}/choose` | body `{ "entry": "<id of a login>", "addWebsite": true }` → `204`: the session that asked may fill this one login on that page ("Choosing a login in the app"); with `addWebsite`, the page's origin is added to the login's websites first, unless one of them has that origin already (a write: a read-only vault or login refuses it with its usual error, and then nothing is granted). `409 TOO_EARLY` within the first second after the picker was first shown in a state answer; `404` if the picker is gone (chosen, cancelled, expired, its session ended) or the entry is not a login out of the trash; `400 VALUE_REQUIRED` without `entry` |
+| `POST /api/browsers/picks/{id}/cancel` | `204`: the picker closes; the browser gets nothing. `404` if it is gone |
 | `POST /api/browsers/confirmations/{id}/reprompt` | secret frame with a re-entry ("Re-entry") → `204`: a grant for this entry, pairing and origin, valid 2 minutes for one fill (the password, and the code within the same minute), ended by any lock. Like every re-entry it also opens the app's own re-prompt window, which the bridge ignores. `401 WRONG_MASTER` |
 
 The UI enables *Allow once* only after the request has been shown for a second while the tab has
@@ -1688,7 +1699,7 @@ Plaintext of the extension's requests (JSON):
 
 | Request | Answer (sealed) |
 |---|---|
-| `{"type":"candidates","scheme":"https","host":"example.com","port":443}` | `{"type":"candidates","vault":"<name>","candidates":[{"ref","title","username","matchedHost","match":"exact" \| "site","reprompt","hasTotp"}]}`, at most 50 (DESIGN.md 9.17), best first, and only as many as fit one frame once sealed: then `"truncated": true`. `ref` is a random handle for this session and this origin (the refs of the last 4 origins are kept). Only when the list is empty: optionally `"lookalike":"<registrable domain>"` (below) |
+| `{"type":"candidates","scheme":"https","host":"example.com","port":443}` | `{"type":"candidates","vault":"<name>","candidates":[{"ref","title","username","matchedHost","match":"exact" \| "site" \| "picked","reprompt","hasTotp"}]}`, at most 50 (DESIGN.md 9.17), best first, and only as many as fit one frame once sealed: then `"truncated": true`. `ref` is a random handle for this session and this origin (the refs of the last 4 origins are kept). Only when the list is empty: optionally `"lookalike":"<registrable domain>"` (below) |
 | `{"type":"secret","ref":"…","scheme":"https","host":"example.com","port":443,"what":"password" \| "username" \| "totp"}` | a **secret frame** (below). Answered only if the app finds the same match again for this origin |
 | `{"type":"copyTotp","ref":"…","scheme":"https","host":"example.com","port":443}` | `{"type":"ok"}`; the app copies the code to the system clipboard as `hatch totp --copy` does (cleared after 20 s if it still holds it). The code never enters the browser |
 | `{"type":"unpair"}` | `{"type":"ok"}`; the pairing's file is deleted and the session ends |
@@ -1696,6 +1707,7 @@ Plaintext of the extension's requests (JSON):
 | `{"type":"generate","scheme","host","port","username":"…"}`, optionally `"length":20,"classes":"luds"` or `"words":6` | `{"type":"proposal",…}` |
 | `{"type":"write.confirm","token":"…","scheme","host","port"}` | `save`: `{"type":"saved","action":"created" \| "updated","title":"…"}`; `generate`: a secret frame with `what` `password` |
 | `{"type":"write.cancel","token":"…"}` | `{"type":"ok"}`; the proposal and its password are dropped |
+| `{"type":"pick","scheme":"https","host":"example.com","port":443}` (nothing else) | `{"type":"pick.pending","expires":"…"}`; the app shows a picker for this origin ("Choosing a login in the app") |
 
 **`lookalike`** (an optional field added within `proto=1`; an extension that does not know it ignores it):
 a page that gets no candidate but resembles a saved site gets
@@ -1728,6 +1740,39 @@ ends), that it is still the unlock the session began in (after a lock or a vault
 ends the sessions of all instances), and the vault's browser access (`NO_ACCESS`; `unpair` still
 works). Before every request of any kind it runs the auto-lock and lock-on-wake checks of the HTTP
 API and the memory checks (`MEMORY_LOW`).
+
+### Choosing a login in the app
+
+"Search in Hatchlock" (docs/concepts/browser-extension.md 5.6): when a page has no login in the popup (another
+domain, an app's login on its website, a new sign-in page; never for a page that imitates a saved site, which
+keeps its warning), the user may choose one in the app. No search query, list or search result ever crosses the
+bridge: the search runs in the app's own UI, and only the one login the user chooses there reaches the browser.
+
+1. On a click in the popup the extension sends `{"type":"pick","scheme","host","port"}` (any other field:
+   `BAD_REQUEST`). The app answers `{"type":"pick.pending","expires":"<2 minutes later>"}`, opens its own
+   address in the browser (as `open` does, counted with it) and shows the picker (`pick` in `GET /api/state`):
+   the page's origin, a search over the vault's logins, and *Add this website to the entry* (on by default for
+   `https`, off for `http` and for a weak lookalike). The same request again from the same session and page
+   gets the same picker (and opens the app again at most once per 10 s); any other while one is open:
+   `PICK_BUSY`. A pairing opens at most one picker every 10 seconds (`RATE_LIMITED`); a page that imitates
+   a saved site: `LOOKALIKE` with `host`, and no picker.
+2. The user chooses one login and confirms (`POST /api/browsers/picks/{id}/choose`, only after the picker
+   was shown for a second), or cancels: a cancelled or expired picker, and one whose session ended, gives the
+   browser nothing.
+3. A choice is held in memory only, bound to the session that asked (so to its pairing, connection and
+   unlock), the origin and the login. That session's next `candidates` of that origin lists the login first
+   with `"match":"picked"` and the page's host as `matchedHost` (no `lookalike` then); every other session,
+   origin and pairing sees nothing of it. Its `ref` gives the username while the choice lasts, and one password
+   and one code, through the normal `secret` and `copyTotp` path: the re-prompt flag, the budgets, notices and
+   "No browser access" apply as to any candidate. The choice lasts 5 minutes, and once its password or code was
+   released 1 minute more; it ends earlier with its session, every lock or vault switch, the pairing's removal,
+   a new choice for the session, or the login moving to the trash. With *Add this website to the entry*, the
+   login matches the page in the ordinary way from then on (`exact`), and is listed as such.
+
+Adding the website is a write the user makes in the app, so it does not need the pairing's scope "may save
+logins"; a read-only vault refuses it like any edit (and then nothing is granted; the user may choose again
+without the box). Browser activity shows `picked` for every choice and `websiteAdded` for an added website,
+without a notice; a fill of the chosen login is a notice as any other.
 
 ### Saving and generating
 
@@ -1822,6 +1867,7 @@ rewrites the file).
 | secrets per unlock (all pairings together) | 20 | `CONFIRM_IN_APP`; *Allow once* in the app for each further secret |
 | secrets per pairing and calendar day (all instances, file `pairings/<id>.day`, updated under a lock; a count that does not parse, or that could not be written, counts as reached) | 60 | `CONFIRM_IN_APP`, whatever the unlock budget says |
 | lookups (`candidates`) | 10 per minute | `RATE_LIMITED` |
+| pickers (`pick`) | one open at a time (all pairings), one every 10 seconds per pairing | `PICK_BUSY`, `RATE_LIMITED` |
 | lookups per unlock | 200 | `CONFIRM_IN_APP`; *Allow 200 more lookups* |
 | an entry with the re-prompt flag (`password`, `totp`, `copyTotp`) | a grant after a re-entry in the app | `REPROMPT` |
 | proposals (`save`, `generate`) | count as lookups: 10 a minute, 200 per unlock | as lookups |
@@ -1881,6 +1927,7 @@ The extension's messages are those of its popup.
 | `AMBIGUOUS` | Several logins of this origin have this username | Sealed; the session stays | "Several logins match. Change it in the Hatchlock app." |
 | `GENERATED_ENTRY` | The target's password is generated; a typed password or a passphrase is not saved into it | Sealed; the session stays | "This login has a generated password. Change it in the Hatchlock app." |
 | `INVALID_VALUE` | A value is not plain text, empty or too long, or the generator options are invalid | Sealed; the session stays | "Hatchlock cannot save this value from the page." |
+| `PICK_BUSY` | The app shows a picker for another browser or page | Sealed; the session stays | "Hatchlock is waiting for a choice for another page. Choose or cancel it there first." with *Open Hatchlock* |
 | `UNAVAILABLE` | The app cannot do it: the bridge is not ready (`hello`, `pair.begin`), the pairing file cannot be written (`pair.confirm`, `unpair`), no clipboard (`copyTotp`) | At `hello` and in a pairing: no session, nothing stored. Sealed: the session stays, the pairing is kept | "Hatchlock could not do this (UNAVAILABLE)."; after *Disconnect*, "This browser forgot its connection. Hatchlock could not be told …" (the key is deleted here all the same) |
 
 The relay answers these itself, in clear (see "The relay"):

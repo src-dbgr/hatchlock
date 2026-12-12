@@ -113,6 +113,8 @@ export const security: Translation<typeof source> = {
   "security.browsers.activity.what.unchanged": "Passwort erneut gespeichert, unverändert",
   "security.browsers.activity.what.generated": "neues Login mit erzeugtem Passwort",
   "security.browsers.activity.what.regenerated": "neues Passwort erzeugt",
+  "security.browsers.activity.what.picked": "Login in Hatchlock für die Seite gewählt",
+  "security.browsers.activity.what.websiteAdded": "Website zum Login hinzugefügt",
 
   // Browser requests. The "what" words carry their article (accusative): "möchte {what}", "hat {what} … erhalten".
   "security.request.what.password": "das Passwort",
@@ -171,6 +173,30 @@ export const security: Translation<typeof source> = {
   "security.request.pairingRemoved": "Die Kopplung wurde entfernt.",
   "security.request.allowedOnce":
     "Einmal erlaubt. Füllen Sie die Anmeldung innerhalb von zwei Minuten erneut im Browser aus.",
+  "security.pick.title": "Login für den Browser wählen",
+  "security.pick.description": "{who} hat für diese Seite kein Login und bittet Sie, hier eines zu wählen: {origin}",
+  "security.pick.http": "Diese Seite ist nicht verschlüsselt (http). Wählen Sie nur ein Login, wenn Sie diese Adresse erwarten.",
+  "security.pick.lookalike":
+    "Diese Seite ähnelt {site}, wofür Sie ein Login gespeichert haben. Prüfen Sie die Adresse, bevor Sie wählen.",
+  "security.pick.search": "Logins durchsuchen",
+  "security.pick.logins": "Logins",
+  "security.pick.loading": "Die Logins werden geladen…",
+  "security.pick.none": "Kein Login passt zur Suche.",
+  "security.pick.noTitle": "(ohne Titel)",
+  "security.pick.more": {
+    one: "{count} weiteres Login: Grenzen Sie die Suche ein, um es zu sehen.",
+    other: "{count} weitere Logins: Grenzen Sie die Suche ein, um sie zu sehen.",
+  },
+  "security.pick.addWebsite": "Diese Website zum Eintrag hinzufügen",
+  "security.pick.addWebsiteHint":
+    "{origin} wird zu den Websites des Logins hinzugefügt, damit der Browser das Login nächstes Mal selbst findet.",
+  "security.pick.addWebsiteReadOnly": "Dieser Tresor ist schreibgeschützt: Die Website kann nicht hinzugefügt werden.",
+  "security.pick.once":
+    "Nur das gewählte Login geht an diesen Browser, für diese Seite, für ein Ausfüllen innerhalb von fünf Minuten. «Abbrechen» sendet nichts.",
+  "security.pick.use": "Dieses Login verwenden",
+  "security.pick.done":
+    "«{entry}» kann jetzt auf {host} ausgefüllt werden: Öffnen Sie Hatchlock im Browser auf dieser Seite erneut.",
+  "security.pick.gone": "Die Anfrage des Browsers ist nicht mehr offen.",
   "security.grant.title": "Diese Anmeldung im Browser erlauben?",
   "security.grant.description":
     "«{entry}» auf {host} für {browser} («{label}»): einmal ausfüllen, innerhalb von zwei Minuten. Andere Einträge und andere Websites bleiben für den Browser verschlossen.",
