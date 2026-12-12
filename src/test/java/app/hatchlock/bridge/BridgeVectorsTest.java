@@ -305,7 +305,7 @@ class BridgeVectorsTest {
         root.put("about", "Known-answer vectors of the Hatchlock browser bridge (docs/API.md \"Browser bridge\"), "
                 + "written by the app's BridgeVectorsTest from its implementation and checked by the app and the "
                 + "browser extension. The format is described in bridge-vectors.md beside this file.");
-        root.put("version", 4);
+        root.put("version", 5);
         List<KeyInput> inputs = keyInputs();
         ArrayNode keys = root.putArray("keys");
         List<byte[]> sessionKeys = new ArrayList<>();
@@ -326,6 +326,7 @@ class BridgeVectorsTest {
         requestFrames(root);
         root.set("writes", writes());
         root.set("picks", picks());
+        root.set("copies", copies());
         for (byte[] key : sessionKeys) {
             wipe(key);
         }
@@ -890,6 +891,129 @@ class BridgeVectorsTest {
                 }
                 assertEquals(step.get("answer").asText(), replay.send(appRandom(step), step.get("request").asText()),
                         step.get("name").asText());
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ copies (concept 5.3)
+
+    /**
+     * A third connection that has the app copy a username, a password and a one-time code to its clipboard: the
+     * answers name what was copied and, for a code, its period and the seconds left, never a value; then the
+     * refusals (no code, an unknown {@code what}, a protected login) and the earlier {@code copyTotp}.
+     */
+    ObjectNode copies() throws Exception {
+        byte[] codeBytes = {0x01, 0x02, 0x03, 0x04};
+        byte[] pairingIdBytes = bytes("copies/pairing id", 16);
+        byte[] kp = bytes("copies/pairing key", 32);
+        byte[] ne = bytes("copies/extension nonce", 32);
+        byte[] na = bytes("copies/app nonce", 32);
+        String pairingId = HEX.formatHex(pairingIdBytes);
+        ObjectNode copies = JSON.createObjectNode();
+        copies.put("instance", INSTANCE);
+        copies.put("caller", CHROME);
+        copies.put("pairingId", pairingId);
+        copies.put("pairingKey", HEX.formatHex(kp));
+        copies.put("extensionNonce", HEX.formatHex(ne));
+        copies.put("appNonce", HEX.formatHex(na));
+        byte[] mac = new byte[SessionKeys.MAC_BYTES];
+        byte[] kenc = SessionKeys.derive(kp, ne, na, INSTANCE, CHROME, pairingId, mac);
+        copies.put("sessionKey", HEX.formatHex(kenc));
+        ArrayNode steps = copies.putArray("steps");
+        try (Replay replay = new Replay(); SessionCipher extension = new SessionCipher(kenc)) {
+            clear(steps, replay, "pair.begin", List.of(codeBytes),
+                    "{\"type\":\"pair.begin\",\"browser\":\"Chrome\",\"label\":\"Chrome\"}");
+            String code = String.valueOf(replay.fixture.service.uiState().pairing().code());
+            clear(steps, replay, "pair.confirm", List.of(pairingIdBytes, kp),
+                    "{\"type\":\"pair.confirm\",\"code\":\"" + code + "\"}");
+            replay.fixture.advance(java.time.Duration.ofSeconds(31));
+            clear(steps, replay, "hello", List.of(na), "{\"type\":\"hello\",\"pairingId\":\""
+                    + pairingId + "\",\"instance\":\"" + INSTANCE + "\",\"nonce\":\""
+                    + Base64.getEncoder().encodeToString(ne) + "\"}").put("extensionRandom", HEX.formatHex(ne));
+            long s = 0;
+            String github = "\"scheme\":\"https\",\"host\":\"github.com\",\"port\":443";
+            String ref = firstRef(sealedStep(steps, replay, extension, "candidates (github.com)",
+                    List.of(bytes("copies/ref github", 16)), ++s, "{\"type\":\"candidates\"," + github + "}"));
+            wipe(sealedStep(steps, replay, extension, "copy (username)", List.of(), ++s,
+                    copyRequest(ref, github, "username")));
+            wipe(sealedStep(steps, replay, extension, "copy (password)", List.of(), ++s,
+                    copyRequest(ref, github, "password")));
+            wipe(sealedStep(steps, replay, extension, "copy (a code of a login without one)", List.of(), ++s,
+                    copyRequest(ref, github, "totp")));
+            wipe(sealedStep(steps, replay, extension, "copy (unknown what)", List.of(), ++s,
+                    copyRequest(ref, github, "notes")));
+            String shop = "\"scheme\":\"https\",\"host\":\"accounts.shop.example\",\"port\":443";
+            ref = firstRef(sealedStep(steps, replay, extension, "candidates (accounts.shop.example)",
+                    List.of(bytes("copies/ref shop", 16)), ++s, "{\"type\":\"candidates\"," + shop + "}"));
+            replay.fixture.advance(java.time.Duration.ofSeconds(2));
+            wipe(sealedStep(steps, replay, extension, "copy (one-time code)", List.of(), ++s,
+                    copyRequest(ref, shop, "totp")));
+            ((ObjectNode) steps.get(steps.size() - 1)).put("appAction", "advance2s");
+            replay.fixture.advance(java.time.Duration.ofSeconds(2));
+            wipe(sealedStep(steps, replay, extension, "copyTotp (the earlier form)", List.of(), ++s,
+                    "{\"type\":\"copyTotp\",\"ref\":\"" + ref + "\"," + shop + "}"));
+            ((ObjectNode) steps.get(steps.size() - 1)).put("appAction", "advance2s");
+            String bank = "\"scheme\":\"https\",\"host\":\"bank.example\",\"port\":443";
+            ref = firstRef(sealedStep(steps, replay, extension, "candidates (bank.example)",
+                    List.of(bytes("copies/ref bank", 16)), ++s, "{\"type\":\"candidates\"," + bank + "}"));
+            wipe(sealedStep(steps, replay, extension, "copy (username of a protected login)", List.of(), ++s,
+                    copyRequest(ref, bank, "username")));
+            wipe(sealedStep(steps, replay, extension, "copy (password of a protected login)", List.of(), ++s,
+                    copyRequest(ref, bank, "password")));
+            assertEquals(List.of("octo", "github-password", replay.fixture.hooks.copied.get(2),
+                    replay.fixture.hooks.copied.get(3), "jane"), replay.fixture.hooks.copied);
+        } finally {
+            wipe(codeBytes, pairingIdBytes, kp, ne, na, mac, kenc);
+        }
+        return copies;
+    }
+
+    private static String copyRequest(String ref, String page, String what) {
+        return "{\"type\":\"copy\",\"ref\":\"" + ref + "\"," + page + ",\"what\":\"" + what + "\"}";
+    }
+
+    private static String firstRef(byte[] candidates) throws IOException {
+        try {
+            return JSON.readTree(candidates).get("candidates").get(0).get("ref").asText();
+        } finally {
+            wipe(candidates);
+        }
+    }
+
+    /** The copies exchange replays against the app, and the app copied each value, none of them in an answer. */
+    @Test
+    void theCopiesExchangeReplaysAgainstTheApp() throws Exception {
+        JsonNode copies = vectors().get("copies");
+        assertEquals(List.of("pair.begin", "pair.confirm", "hello", "candidates (github.com)", "copy (username)",
+                "copy (password)", "copy (a code of a login without one)", "copy (unknown what)",
+                "candidates (accounts.shop.example)", "copy (one-time code)", "copyTotp (the earlier form)",
+                "candidates (bank.example)", "copy (username of a protected login)",
+                "copy (password of a protected login)"), names(copies.get("steps")));
+        try (Replay replay = new Replay()) {
+            int i = 0;
+            for (JsonNode step : copies.get("steps")) {
+                if (i++ == 2) {
+                    replay.fixture.advance(java.time.Duration.ofSeconds(31));
+                }
+                if (step.path("appAction").asText("").equals("advance2s")) {
+                    replay.fixture.advance(java.time.Duration.ofSeconds(2));
+                }
+                String answer = replay.send(appRandom(step), step.get("request").asText());
+                assertEquals(step.get("answer").asText(), answer, step.get("name").asText());
+                String text = step.path("answerText").asText("");
+                for (String value : List.of("github-password", "bank-password")) {
+                    assertFalse(text.contains(value), step.get("name").asText());
+                }
+            }
+            List<String> copied = replay.fixture.hooks.copied;
+            assertEquals(5, copied.size());
+            assertEquals(List.of("octo", "github-password"), copied.subList(0, 2));
+            assertEquals("jane", copied.get(4));
+            assertTrue(copied.get(2).matches("\\d{6}"));
+            for (JsonNode step : copies.get("steps")) {
+                if (step.get("name").asText().startsWith("copy")) {
+                    assertFalse(step.path("answerText").asText("").contains(copied.get(2)), "never the code");
+                }
             }
         }
     }

@@ -395,7 +395,8 @@ and the HTTP API does not accept bridge credentials.
 | `pair.begin`, `pair.confirm` | unlocked; limits of 4.1 | 4.1 |
 | `candidates {scheme, host, port}` | session, user gesture (5.2) | up to 50 `{ref, title, username, matchedHost, match, reprompt, hasTotp}` for this origin (section 6); the vault's name once; with no candidate, optionally one `lookalike` registrable domain (6.4) |
 | `secret {ref, scheme, host, port, what: "password" \| "username" \| "totp"}` | session, user gesture (5.2) | one value |
-| `copyTotp {ref, scheme, host, port}` | session, user gesture | `204`; the app copies the code (5.3) |
+| `copy {ref, scheme, host, port, what: "username" \| "password" \| "totp"}` | session, user gesture | the app copies the value; the answer names `what` and, for a code, its period and the seconds left, never the value (5.3) |
+| `copyTotp {ref, scheme, host, port}` | session, user gesture | the earlier form of `copy` with `totp`, answered `ok` |
 | `pick {scheme, host, port}` | session, user gesture | `pick.pending`; the app shows a picker for this origin, and the login the user chooses there appears in the next `candidates` of this origin (5.6) |
 | `unpair` | session | deletes the pairing |
 
@@ -416,15 +417,16 @@ and the HTTP API does not accept bridge credentials.
 
 ### 5.2 User gesture
 
-`candidates` is sent when the user opens the popup; `secret` and `copyTotp` only in response to a
+`candidates` is sent when the user opens the popup; `secret`, `copy` and `copyTotp` only in response to a
 click in the popup (section 7.2); `save`, `generate` and `write.confirm` only in response to clicks
 in the popup (section 9). The app cannot verify a gesture; it is a rule of the extension,
 enforced in the extension's code. The app adds limits that hold even against a compromised
 extension, counted **per unlock** (all pairings together; every lock resets them, nothing refills
 with time):
 
-* **Secrets:** at most 1 per second and **20 per unlock** (`secret` with `password` or `totp`, and
-  `copyTotp`; `username` alone is not counted). The 21st and every later one answer
+* **Secrets:** at most 1 per second and **20 per unlock** (`secret` and `copy` with `password` or
+  `totp`, and `copyTotp`: a copied password is counted exactly like a filled one; `secret` with
+  `username` alone is not counted). The 21st and every later one answer
   `CONFIRM_IN_APP`: the Hatchlock UI shows "The browser `<label>` asks for the password of `<entry>`
   on `<host>`. Allow once / Refuse / Remove the pairing", and each further secret needs its own
   click there. A user who fills more than 20 logins between two unlocks pays one click in the app
@@ -437,7 +439,9 @@ with time):
   written with each counted secret; nothing is written into a vault). Beyond it every secret of
   that pairing needs *Allow once* in the app until the next day, whatever the unlock budget says.
 * **Lookups:** `candidates` at most 10 per minute and **200 per unlock**; beyond that `CONFIRM_IN_APP`
-  with "Allow 200 more lookups". This bounds how many sites a compromised extension can probe for
+  with "Allow 200 more lookups". A `copy` of a username counts as a lookup: the username is in the
+  list already, so it is no secret, but each copy changes the system clipboard and is bounded like a
+  lookup. This bounds how many sites a compromised extension can probe for
   titles and usernames.
 * **Visible as it happens:** every released secret appears at once in the Hatchlock UI, if a tab is
   open (a notice "Chrome filled `<entry>` on `<host>`", picked up by the state request the tab makes
@@ -446,18 +450,35 @@ with time):
   looked away are not lost; a tab opened later shows the unacknowledged ones. *Browser activity* keeps the last 100 releases in
   memory only (time, pairing label, host, entry title). The app writes no log file.
 
-### 5.3 One-time codes
+### 5.3 One-time codes and copies
 
-`copyTotp` makes the **app** copy the code to the system clipboard with the mechanism of
-`hatch totp --copy` (`cli/SystemClipboard`: the platform's clipboard tool, cleared after 20 s if it
-still holds the code). The code never enters the extension, and the extension needs neither
-`clipboardWrite` nor `clipboardRead`. Filling a code into a field (`secret … what: "totp"`) is
-allowed with the same gesture; a code is worth one period.
+`copy` makes the **app** copy the username, the password or the current code to the system
+clipboard with the mechanism of `hatch totp --copy` (`cli/SystemClipboard`: the platform's clipboard
+tool, cleared after 20 s if it still holds the value). The value never crosses the bridge and never
+enters the extension, its popup or its DOM, and the extension needs neither `clipboardWrite` nor
+`clipboardRead`. For a code the answer carries only its `period` and the whole seconds `remaining`
+in it, so the popup can count down how long the copied code is valid. A password or a code of a
+`site` match is copied only after the popup's confirmation that names both hosts, as for a fill
+(`"confirmed": true`; the app answers `CONFIRM_SITE` without it); a username needs none. The
+settings' switches apply as to fills: *Fill logins* off refuses *Copy password*, *Fill one-time codes*
+off refuses *Copy code* (the same exposure); *Copy username* follows neither. A lock or vault switch
+clears what the app copied at once (if unchanged), and so does quitting the app; a crash leaves it.
+The clipboard tools are started by their absolute paths in the system's folders, never from the
+inherited `PATH`, and killed after 10 s; a tool that fails or hangs after it got the value still
+counts the release (fail closed) and the answer is `UNAVAILABLE`. The bridge waits for the tool
+while it runs, so a hanging clipboard can hold other bridge requests for up to 10 s. `copyTotp`, the first form of
+the code copy, is the same request with `totp` and answers `ok`. A copied password counts against
+the secret budgets and needs a re-prompt grant exactly like a fill; a copied code too; a copied
+username counts as a lookup (5.2). Every copy is a notice and a line of *Browser activity*
+(`copiedPassword`, `copiedCode`, `copiedUsername`). Without a clipboard tool the app answers
+`UNAVAILABLE` and counts nothing. The popup offers *Fill* as its main button and the copies as
+secondary ones: a fill reaches only the checked field of the page, a copy the whole system (row 32). Filling a code into a field (`secret … what: "totp"`) is allowed
+with the same gesture; a code is worth one period.
 
 ### 5.4 Re-prompt
 
-An entry with `reprompt` is listed (title, username, the flag), but `secret` and `copyTotp` for its
-password or code answer `REPROMPT`. The two-minute window that a re-entry opens in the app
+An entry with `reprompt` is listed (title, username, the flag), but `secret`, `copy` and `copyTotp` for
+its password or code answer `REPROMPT` (a copy of its username does not: the list shows it). The two-minute window that a re-entry opens in the app
 (EM2 4.2) does **not** apply to the bridge: that window can be opened by any re-entry, an export
 for example, and would release every re-prompt entry to the browser at once. Instead the app shows
 "The browser `<label>` asks for `<entry>` on `<host>`", the user re-enters the master there (one
@@ -785,8 +806,10 @@ As built (extension repository, `src/page/inline.ts`, `src/background/inline.ts`
   service worker is stopped it is gone and the next request opens a new session (4.2).
 * **DOM:** the only secrets that reach a page are the values written into the chosen fields. The
   popup never puts a password into its own DOM (no "show password" in the MVP).
-* **Clipboard:** the extension does not use the clipboard; codes are copied by the app (5.3). A
-  later "copy password" goes the same way.
+* **Clipboard:** the extension does not use the clipboard; usernames, passwords and codes are
+  copied by the app (5.3), so a copied value never passes through the extension, its messages or the
+  popup. It is on the system clipboard, though, where other programs can read it (12, row 32), and once
+  the user pastes it into a page that page has it, as after a fill.
 * **Logging:** the extension and the relay log no message content, URL, title or username; the
   release build contains no `console` calls on the message path. Errors are reported as codes.
 * **Remote code:** none (MV3 forbids remotely hosted code); the extension loads nothing from the network and
@@ -1025,6 +1048,7 @@ remains after it.
 | 29 | compromised extension, or one in a loop | attaches to many instances, floods one port, or makes one instance block the others | low | at most 8 attaches per relay and a second attach of one instance refused; at most 1 MiB waiting per instance, more ends that attach alone; at most 16 requests of the relay's own waiting, each further one answered `BUSY` in its turn and a flood ending the relay; `status` answers within 4 seconds however many instances hang, and in the extension a request of the relay's own that times out fails alone; a frame that is not JSON ends its attach alone; every instance still takes at most 4 connections (3.2). A further port starts a further relay: the browser allows that, so the instance's 4 connections, not the relay, are the real bound | availability only |
 | 30 | compromised Hatchlock extension, or a page that fools it | writes: plants logins or references, overwrites passwords and flushes their history, uses `save` as an oracle for a saved password, saves a phishing site's login | high | scope `write` off by default and granted only in the app; two steps with the target shown; exact origin and username only, `https` for new logins, no strong lookalike, no re-prompt target, no typed password or passphrase into a generated login (`generate` may rotate a generated or stored one); target checked again at the confirmation; plain-text values without placeholders; 1 write per 2 s, 10 per unlock, 30 a day, then a click in the app; **one replacement of a login's password per day** and **none that drops a previous password** without a click in the app naming the login; an identical password is answered `updated` and counted (no oracle); every write shown in the app (9) | per unlock up to 10 new logins on origins the extension names, and per login at most one replaced password a day, whose predecessor stays in the history (up to 5 kept; dropping one needs the app); visible as it happens; **medium, accepted** |
 | 31 | compromised Hatchlock extension, or a page that fools the user | uses "Search in Hatchlock" to search or list the vault, to probe lookalikes, to get a login filled on a phishing page or saved for it, or to spam the user with pickers | medium | `pick` carries only the origin and answers only `pick.pending` (a bare `LOOKALIKE` on a strong lookalike); the search runs in the app's UI; only the login the user chooses there is listed, to that session and origin, for 5 minutes and one fill through the ordinary checks and budgets; never on a strong lookalike; the origin shown prominently beside the login's saved sites; *Add this website* off by default, and for a page of another site only after a warning and a second explicit confirmation naming the login, each add a notice; *Use this login* only after a second; one picker at a time, one per pairing every 10 s, backing off from 1 to 16 minutes after pickers without a choice, each a lookup of the lookup budget; nothing while "No browser access"; every choice, add and refusal in *Browser activity* (5.6) | a user who confirms a login, and possibly its website, for a page the rules do not recognise as a lookalike gets it filled there once (as if they copied it by hand) and, after the second confirmation, offered there later; **low, accepted** |
+| 32 | other local programs, clipboard managers, the system's clipboard history and sync (Universal Clipboard on macOS and iOS, Windows clipboard history and cloud sync), and after a paste the page or a compromised extension | read a password or code that *Copy password* / *Copy code* put on the system clipboard | medium | the app copies only on a click in the popup (600 ms guard), within the secret budgets and the re-prompt grant of a fill, and a `site` match only after the confirmation naming both hosts (5.3); the clipboard is cleared after 20 s if unchanged, at once on a lock or vault switch, and when the app quits; the tools are started by absolute path and killed after 10 s; the popup offers *Fill* first and the copies as secondary buttons | a copied value is readable by every program of the user for up to 20 s, and a clipboard history, a clipboard manager or a sync to other devices may keep a copy the app cannot clear; a crash or SIGKILL of the app leaves the value; once pasted, the page (and any extension with access to it) has it as after a fill |
 
 The critical and high findings that a naive design would leave open, and how this one closes them:
 

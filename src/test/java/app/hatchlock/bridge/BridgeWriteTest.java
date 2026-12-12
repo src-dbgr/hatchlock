@@ -1,5 +1,6 @@
 package app.hatchlock.bridge;
 
+import app.hatchlock.crypto.PassphraseGenerator;
 import app.hatchlock.password.Password;
 import app.hatchlock.vault.Entry;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -10,7 +11,9 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.security.SecureRandom;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
 
@@ -61,6 +64,65 @@ class BridgeWriteTest {
         assertNull(proposal.error(), () -> String.valueOf(proposal.json()));
         assertEquals("proposal", proposal.json().path("type").asText());
         return proposal.json().path("token").asText();
+    }
+
+    /** The EFF Large Wordlist the passphrase generator draws from. */
+    private static final java.util.Set<String> WORDS = wordlist();
+
+    private static java.util.Set<String> wordlist() {
+        try (java.io.InputStream in = PassphraseGenerator.class.getResourceAsStream("eff_large_wordlist.txt")) {
+            assertNotNull(in);
+            return java.util.Set.copyOf(List.of(new String(in.readAllBytes(), StandardCharsets.UTF_8).split("\n")));
+        } catch (java.io.IOException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    /**
+     * How many words of the list a passphrase is made of, or -1 if it is not made of them. Not a split at the
+     * separator: four words of the list have a hyphen of their own ({@code drop-down}, {@code felt-tip},
+     * {@code t-shirt}, {@code yo-yo}), so a word is one part between separators or two joined by a hyphen.
+     */
+    static int wordCount(String passphrase) {
+        String[] parts = passphrase.split(String.valueOf(PassphraseGenerator.SEPARATOR), -1);
+        int[] count = new int[parts.length + 1]; // count[i]: words of the first i parts, -1 if impossible
+        Arrays.fill(count, -1);
+        count[0] = 0;
+        int ambiguous = 0;
+        for (int i = 1; i <= parts.length; i++) {
+            if (count[i - 1] >= 0 && WORDS.contains(parts[i - 1])) {
+                count[i] = count[i - 1] + 1;
+            }
+            if (i >= 2 && count[i - 2] >= 0 && WORDS.contains(parts[i - 2] + "-" + parts[i - 1])) {
+                if (count[i] >= 0 && count[i] != count[i - 2] + 1) {
+                    ambiguous++;
+                }
+                count[i] = Math.max(count[i], count[i - 2] + 1);
+            }
+        }
+        assertEquals(0, ambiguous, "the list has no word that is two of its words joined");
+        return count[parts.length];
+    }
+
+    @Test
+    void passphrasesAreCountedInWordsOfTheListNotInHyphens() {
+        assertEquals(5, wordCount("yo-yo-t-shirt-drop-down-felt-tip-abacus"));
+        assertEquals(5, wordCount("abacus-abdomen-abdominal-abide-abiding"));
+        assertEquals(-1, wordCount("abacus-notaword-abide"));
+        for (int seed = 0; seed < 50; seed++) {
+            SecureRandom random;
+            try {
+                random = SecureRandom.getInstance("SHA1PRNG");
+            } catch (java.security.NoSuchAlgorithmException e) {
+                throw new AssertionError(e);
+            }
+            random.setSeed(seed);
+            for (int words = PassphraseGenerator.MIN_WORDS; words <= PassphraseGenerator.MAX_WORDS; words++) {
+                char[] passphrase = new PassphraseGenerator(random).generate(words);
+                assertEquals(words, wordCount(new String(passphrase)), "seed " + seed);
+                Arrays.fill(passphrase, '\0');
+            }
+        }
     }
 
     private void next() {
@@ -514,7 +576,7 @@ class BridgeWriteTest {
         next();
         TestExtension.Answer words = extension.confirmWrite(token(extension.generate("b.example", "ann",
                 ",\"words\":5")), "b.example");
-        assertEquals(5, new String(words.secret(), StandardCharsets.UTF_8).split("-").length);
+        assertEquals(5, wordCount(new String(words.secret(), StandardCharsets.UTF_8)));
         assertEquals(Entry.Kind.STORED, entry("b.example", "ann").kind());
         assertEquals("INVALID_VALUE", extension.generate("c.example", "ann", ",\"length\":8,\"classes\":\"d\"").error(),
                 "too weak");

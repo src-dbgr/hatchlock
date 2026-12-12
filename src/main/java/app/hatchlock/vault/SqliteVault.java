@@ -1298,6 +1298,11 @@ public final class SqliteVault implements VaultService, AutoCloseable {
 
     @Override
     public synchronized Password bridgeCode(UUID id, boolean granted, Instant at) {
+        return bridgeTotp(id, granted, at).digits();
+    }
+
+    @Override
+    public synchronized BridgeCode bridgeTotp(UUID id, boolean granted, Instant at) {
         requireUnlocked();
         Objects.requireNonNull(at, "at");
         StoredEntry entry = existing(id);
@@ -1308,7 +1313,8 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         requireBridgeGrant(entry, granted);
         byte[] uri = openTotp(id, field);
         try (app.hatchlock.otp.OtpUri.Parameters parameters = app.hatchlock.otp.OtpUri.read(uri)) {
-            return new Password(app.hatchlock.otp.Totp.digits(parameters, at.getEpochSecond()));
+            return new BridgeCode(new Password(app.hatchlock.otp.Totp.digits(parameters, at.getEpochSecond())),
+                    parameters.period());
         } catch (app.hatchlock.otp.InvalidOtpException e) {
             throw otpFailed(field, e);
         } finally {

@@ -2,7 +2,6 @@ package app.hatchlock.cli;
 
 import app.hatchlock.crypto.Utf8;
 
-import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -13,7 +12,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
-import java.util.function.Predicate;
+import java.util.function.Function;
 
 /**
  * The clipboard through the platform's command line tools: {@code pbcopy}/{@code pbpaste} on
@@ -21,7 +20,11 @@ import java.util.function.Predicate;
  * {@code xclip} or {@code xsel} (X11) on Linux.
  * <p>
  * The text always goes through the tool's standard input, never on its command line, where
- * every user of the machine could read it in the process list.
+ * every user of the machine could read it in the process list. Each tool is started by its absolute path in the
+ * system's own folders ({@code /usr/bin/pbcopy}, {@code %SystemRoot%\System32\clip.exe}; on Linux the first of
+ * {@code /usr/bin}, {@code /bin}, {@code /usr/local/bin}), never looked up in the inherited {@code PATH}, so a
+ * program of the same name earlier on the path never gets a password. A tool that does not finish within 10 s is
+ * killed ({@code destroyForcibly}).
  * <p>
  * Limits: clipboard managers and the clipboard history of the desktop (e.g. Windows Win+V)
  * may keep their own copy, which this program cannot clear. On X11 and Wayland the copy
@@ -31,6 +34,8 @@ final class SystemClipboard implements Clipboard {
 
     private static final int MAX_READ_BYTES = 1 << 20;
     private static final long TIMEOUT_SECONDS = 10;
+    /** Where a Linux clipboard tool may be, in this order; never the inherited {@code PATH}. */
+    static final List<String> SYSTEM_DIRECTORIES = List.of("/usr/bin", "/bin", "/usr/local/bin");
 
     /**
      * The commands of one clipboard tool.
@@ -55,31 +60,41 @@ final class SystemClipboard implements Clipboard {
      * @throws IllegalStateException if no clipboard tool is installed (message says which to install)
      */
     static SystemClipboard detect() {
-        return new SystemClipboard(toolFor(System.getProperty("os.name"), System.getenv(), SystemClipboard::onPath));
+        return new SystemClipboard(toolFor(System.getProperty("os.name"), System.getenv(),
+                SystemClipboard::inSystemDirectories));
     }
 
-    /** Chooses the tool for an operating system, its environment and the installed programs. */
-    static Tool toolFor(String osName, Map<String, String> environment, Predicate<String> installed) {
+    /**
+     * Chooses the tool for an operating system and its environment; {@code locate} gives the absolute path of a Linux
+     * tool in {@link #SYSTEM_DIRECTORIES}, or null if it is not installed there.
+     */
+    static Tool toolFor(String osName, Map<String, String> environment, Function<String, String> locate) {
         String os = osName.toLowerCase(Locale.ROOT);
         if (os.contains("mac")) {
-            return new Tool(List.of("pbcopy"), List.of("pbpaste"), null, false);
+            return new Tool(List.of("/usr/bin/pbcopy"), List.of("/usr/bin/pbpaste"), null, false);
         }
         if (os.contains("win")) {
-            return new Tool(List.of("clip.exe"),
-                    List.of("powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-                            "[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-Clipboard -Raw"),
+            String root = environment.getOrDefault("SystemRoot", "C:\\Windows");
+            String system = root + "\\System32\\";
+            return new Tool(List.of(system + "clip.exe"),
+                    List.of(system + "WindowsPowerShell\\v1.0\\powershell.exe", "-NoProfile", "-NonInteractive",
+                            "-Command", "[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-Clipboard -Raw"),
                     null, true);
         }
-        if (environment.get("WAYLAND_DISPLAY") != null && installed.test("wl-copy") && installed.test("wl-paste")) {
-            return new Tool(List.of("wl-copy"), List.of("wl-paste", "--no-newline"), List.of("wl-copy", "--clear"), false);
+        String wlCopy = locate.apply("wl-copy");
+        String wlPaste = locate.apply("wl-paste");
+        if (environment.get("WAYLAND_DISPLAY") != null && wlCopy != null && wlPaste != null) {
+            return new Tool(List.of(wlCopy), List.of(wlPaste, "--no-newline"), List.of(wlCopy, "--clear"), false);
         }
-        if (installed.test("xclip")) {
-            return new Tool(List.of("xclip", "-selection", "clipboard", "-in"),
-                    List.of("xclip", "-selection", "clipboard", "-out"), null, false);
+        String xclip = locate.apply("xclip");
+        if (xclip != null) {
+            return new Tool(List.of(xclip, "-selection", "clipboard", "-in"),
+                    List.of(xclip, "-selection", "clipboard", "-out"), null, false);
         }
-        if (installed.test("xsel")) {
-            return new Tool(List.of("xsel", "--clipboard", "--input"), List.of("xsel", "--clipboard", "--output"),
-                    List.of("xsel", "--clipboard", "--clear"), false);
+        String xsel = locate.apply("xsel");
+        if (xsel != null) {
+            return new Tool(List.of(xsel, "--clipboard", "--input"), List.of(xsel, "--clipboard", "--output"),
+                    List.of(xsel, "--clipboard", "--clear"), false);
         }
         throw new IllegalStateException("No clipboard tool found. Install wl-clipboard (Wayland), xclip or xsel, "
                 + "or use --show instead of --copy.");
@@ -103,7 +118,11 @@ final class SystemClipboard implements Clipboard {
             try (InputStream in = process.getInputStream()) {
                 output = in.readNBytes(MAX_READ_BYTES);
             }
-            if (!process.waitFor(TIMEOUT_SECONDS, TimeUnit.SECONDS) || process.exitValue() != 0) {
+            if (!process.waitFor(TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+                return null;
+            }
+            if (process.exitValue() != 0) {
                 return null;
             }
             int length = output.length;
@@ -140,7 +159,12 @@ final class SystemClipboard implements Clipboard {
             try (OutputStream out = process.getOutputStream()) {
                 out.write(input);
             }
-            if (!process.waitFor(TIMEOUT_SECONDS, TimeUnit.SECONDS) || process.exitValue() != 0) {
+            if (!process.waitFor(TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                process.destroyForcibly(); // a hung tool must not keep the text in its pipe
+                throw new IllegalStateException("The clipboard could not be written (" + command.getFirst()
+                        + " did not finish).");
+            }
+            if (process.exitValue() != 0) {
                 throw new IllegalStateException("The clipboard could not be written (" + command.getFirst() + ").");
             }
         } catch (IOException e) {
@@ -171,16 +195,14 @@ final class SystemClipboard implements Clipboard {
         return bytes;
     }
 
-    private static boolean onPath(String program) {
-        String path = System.getenv("PATH");
-        if (path == null) {
-            return false;
-        }
-        for (String directory : path.split(File.pathSeparator)) {
-            if (!directory.isEmpty() && Files.isExecutable(Path.of(directory, program))) {
-                return true;
+    /** The absolute path of a program in the first of {@link #SYSTEM_DIRECTORIES} that has it, or null. */
+    private static String inSystemDirectories(String program) {
+        for (String directory : SYSTEM_DIRECTORIES) {
+            Path candidate = Path.of(directory, program);
+            if (Files.isRegularFile(candidate) && Files.isExecutable(candidate)) {
+                return candidate.toString();
             }
         }
-        return false;
+        return null;
     }
 }

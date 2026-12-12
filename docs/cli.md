@@ -77,8 +77,10 @@ An option a command does not use is an error, not ignored.
 - **Previous passwords** are numbered as in the browser: `--previous 1` is the
   most recent one.
 - **`--copy`** uses the system's clipboard tool (`pbcopy` on macOS, `clip.exe`
-  on Windows, `wl-copy`, `xclip` or `xsel` on Linux) and passes the password
-  through its input, never on its command line. The command waits 20 s and
+  on Windows, `wl-copy`, `xclip` or `xsel` on Linux), started by its absolute path
+  in the system's folders (`/usr/bin`, `/bin`, `/usr/local/bin` on Linux; never
+  from `PATH`), and passes the password through its input, never on its command
+  line; a tool that does not finish within 10 s is killed. The command waits 20 s and
   then clears the clipboard, unless you copied something else meanwhile
   (Ctrl+C clears it right away). Clipboard managers and the clipboard history
   of your desktop (Windows: Win+V) may keep their own copy, which `hatch` cannot

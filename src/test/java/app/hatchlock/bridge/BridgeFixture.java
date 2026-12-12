@@ -100,6 +100,12 @@ public final class BridgeFixture implements AutoCloseable {
         int activity;
         int opened;
         final List<String> copied = new ArrayList<>();
+        /** No clipboard: {@link #copy} writes nothing, as the app's does without a clipboard tool. */
+        boolean noClipboard;
+        /** The clipboard tool fails after it got the value (it hung and was killed, say). */
+        boolean clipboardFails;
+        /** How often a lock or switch cleared the copies. */
+        int clears;
         final List<Runnable> later = new ArrayList<>();
 
         @Override
@@ -113,8 +119,20 @@ public final class BridgeFixture implements AutoCloseable {
         }
 
         @Override
-        public void copy(char[] text) {
+        public boolean copy(char[] text) {
+            if (noClipboard) {
+                return false;
+            }
             copied.add(new String(text));
+            if (clipboardFails) {
+                throw new IllegalStateException("The clipboard could not be written (tool did not finish).");
+            }
+            return true;
+        }
+
+        @Override
+        public void clearCopies() {
+            clears++;
         }
 
         @Override

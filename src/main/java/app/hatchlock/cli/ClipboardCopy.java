@@ -24,6 +24,7 @@ final class ClipboardCopy {
     private final Clipboard clipboard;
     private final byte[] fingerprint;
     private Outcome outcome; // null until cleared or left
+    private Thread onExit; // the shutdown hook while waiting
 
     private ClipboardCopy(Clipboard clipboard, byte[] fingerprint) {
         this.clipboard = clipboard;
@@ -37,6 +38,12 @@ final class ClipboardCopy {
             clipboard.write(text);
         } catch (RuntimeException e) {
             Arrays.fill(fingerprint, (byte) 0);
+            // the tool may have taken the text before it failed or hung: clear it, as far as that still works
+            try {
+                clipboard.clear();
+            } catch (RuntimeException ignored) {
+                // nothing more to do; the caller reports the failure
+            }
             throw e;
         }
         return new ClipboardCopy(clipboard, fingerprint);
@@ -52,21 +59,64 @@ final class ClipboardCopy {
         CLEARED_UNVERIFIED
     }
 
+    /** How the wait is done: {@link Thread#sleep(Duration)}, or a fake clock in tests. */
+    interface Sleeper {
+        void sleep(Duration delay) throws InterruptedException;
+    }
+
     /** Waits for {@code delay}, then clears the clipboard if it still holds the text. */
     Outcome clearAfter(Duration delay) {
-        Thread onExit = new Thread(this::clearIfUnchanged, "clear-clipboard");
-        Runtime.getRuntime().addShutdownHook(onExit); // Ctrl+C while waiting
+        return clearAfter(delay, Thread::sleep);
+    }
+
+    /**
+     * As {@link #clearAfter(Duration)}, waiting with {@code sleeper}. An interrupt ends the wait and clears at once
+     * (a lock of the app); the interrupt is restored after the clipboard tool ran, which it would otherwise stop.
+     */
+    Outcome clearAfter(Duration delay, Sleeper sleeper) {
+        guardExit();
+        boolean interrupted = false;
         try {
-            Thread.sleep(delay);
+            sleeper.sleep(delay);
         } catch (InterruptedException e) {
-            Thread.currentThread().interrupt(); // clear right away
+            interrupted = true; // clear right away
         }
         try {
-            Runtime.getRuntime().removeShutdownHook(onExit);
+            synchronized (this) {
+                if (onExit != null) {
+                    Runtime.getRuntime().removeShutdownHook(onExit);
+                }
+            }
         } catch (IllegalStateException shuttingDown) {
             // the hook clears it; the result is the hook's
         }
-        return clearIfUnchanged();
+        try {
+            return clearIfUnchanged();
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    /**
+     * Registers the shutdown hook that clears the clipboard if the program ends while it waits (Ctrl+C, the app
+     * quitting); called before the waiting thread starts, so there is no moment without it. A crash or SIGKILL runs
+     * no hook: the text then stays on the clipboard.
+     */
+    synchronized void guardExit() {
+        if (onExit == null && outcome == null) {
+            onExit = new Thread(this::clearQuietly, "clear-clipboard-on-exit");
+            Runtime.getRuntime().addShutdownHook(onExit);
+        }
+    }
+
+    private void clearQuietly() {
+        try {
+            clearIfUnchanged();
+        } catch (RuntimeException e) {
+            // the clipboard tool failed: nothing more can be done at exit
+        }
     }
 
     private synchronized Outcome clearIfUnchanged() {

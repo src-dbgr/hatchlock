@@ -426,6 +426,11 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     }
 
     @Override
+    public synchronized BridgeCode bridgeTotp(UUID id, boolean granted, java.time.Instant at) {
+        return current.bridgeTotp(id, granted, at);
+    }
+
+    @Override
     public synchronized boolean cardNumberHint() {
         return current.cardNumberHint();
     }

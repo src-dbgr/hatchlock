@@ -1478,7 +1478,8 @@ below). Every endpoint needs the session token and an unlocked vault (`423` othe
 * `pairing`: the one pending pairing with its code, which the user types into the extension; it
   is for all vaults on this computer. `label` is cleaned by the server (at most 40 characters, no
   control, format or bidirectional characters) and always shown as text.
-* `notices`: every secret released to a browser (`what`: `password`, `totp`, `copiedCode`) and every
+* `notices`: every secret released to a browser and every value the app copied for one (`what`:
+  `password`, `totp`, `copiedPassword`, `copiedCode`, `copiedUsername`) and every
   login a browser saved or generated (`saved`, `updated`, `unchanged`, `generated`, `regenerated`), kept
   until marked as seen, across locks, until the app quits; shown only while unlocked.
 * `confirmations`: requests that wait for the user. `kind`: `secret` (beyond 20 secrets per unlock,
@@ -1702,7 +1703,8 @@ Plaintext of the extension's requests (JSON):
 |---|---|
 | `{"type":"candidates","scheme":"https","host":"example.com","port":443}` | `{"type":"candidates","vault":"<name>","candidates":[{"ref","title","username","matchedHost","match":"exact" \| "site" \| "picked","reprompt","hasTotp"}]}`, at most 50 (DESIGN.md 9.17), best first, and only as many as fit one frame once sealed: then `"truncated": true`. `ref` is a random handle for this session and this origin (the refs of the last 4 origins are kept). Only when the list is empty: optionally `"lookalike":"<registrable domain>"` (below) |
 | `{"type":"secret","ref":"…","scheme":"https","host":"example.com","port":443,"what":"password" \| "username" \| "totp"}` | a **secret frame** (below). Answered only if the app finds the same match again for this origin |
-| `{"type":"copyTotp","ref":"…","scheme":"https","host":"example.com","port":443}` | `{"type":"ok"}`; the app copies the code to the system clipboard as `hatch totp --copy` does (cleared after 20 s if it still holds it). The code never enters the browser |
+| `{"type":"copy","ref":"…","scheme":"https","host":"example.com","port":443,"what":"username" \| "password" \| "totp"}`, for a password or code of a `site` match also `"confirmed":true` | `{"type":"copied","what":"password"}`; for `totp` also `"period":30,"remaining":17` (the code's period and the whole seconds it is still valid, never the code). The **app** copies the value to the system clipboard as `hatch totp --copy` does and clears it after 20 s if it still holds it, at once on a lock or vault switch, and when it quits; the value never crosses the bridge. Answered only if the app finds the same match again for this origin (as `secret`). A password or code of a `site` match without `"confirmed":true` (the popup's confirmation naming both hosts): `CONFIRM_SITE`. The bridge waits for the clipboard tool (at most 10 s, then it is killed); a tool that failed after it got the value counts the release and answers `UNAVAILABLE` |
+| `{"type":"copyTotp","ref":"…","scheme":"https","host":"example.com","port":443}` | `{"type":"ok"}`; the earlier form of `copy` with `totp` (the same checks and budgets), kept for extensions that send it |
 | `{"type":"unpair"}` | `{"type":"ok"}`; the pairing's file is deleted and the session ends |
 | `save` (a request frame, below) | `{"type":"proposal",…}`; nothing is written yet ("Saving and generating") |
 | `{"type":"generate","scheme","host","port","username":"…"}`, optionally `"length":20,"classes":"luds"` or `"words":6` | `{"type":"proposal",…}` |
@@ -1864,19 +1866,20 @@ pairing's file; a file of an earlier version has no scope (and such a version dr
 rewrites the file).
 
 **Visibility.** Every write is a notice and a line of *Browser activity* (`what`: `saved`,
-`updated`, `unchanged`, `generated`, `regenerated`).
+`updated`, `unchanged`, `generated`, `regenerated`), as every released secret and every `copy` is
+(`password`, `totp`, `copiedPassword`, `copiedCode`, `copiedUsername`).
 
 ### Limits
 
 | What | Limit | Beyond it |
 |---|---|---|
-| secrets (`password`, `totp`, `copyTotp`; `username` is free) | 1 per second | `RATE_LIMITED` |
+| secrets (`secret` and `copy` with `password` or `totp`, `copyTotp`; `secret` with `username` is free) | 1 per second | `RATE_LIMITED` |
 | secrets per unlock (all pairings together) | 20 | `CONFIRM_IN_APP`; *Allow once* in the app for each further secret |
 | secrets per pairing and calendar day (all instances, file `pairings/<id>.day`, updated under a lock; a count that does not parse, or that could not be written, counts as reached) | 60 | `CONFIRM_IN_APP`, whatever the unlock budget says |
-| lookups (`candidates`) | 10 per minute | `RATE_LIMITED` |
+| lookups (`candidates`; `copy` with `username`, which changes the clipboard) | 10 per minute | `RATE_LIMITED` |
 | pickers (`pick`) | one open at a time (all pairings); one every 10 seconds per pairing, after one without a choice 1, 2, 4, 8, 16 minutes until a choice; each counts as a lookup | `PICK_BUSY`, `RATE_LIMITED`, as lookups |
 | lookups per unlock | 200 | `CONFIRM_IN_APP`; *Allow 200 more lookups* |
-| an entry with the re-prompt flag (`password`, `totp`, `copyTotp`) | a grant after a re-entry in the app | `REPROMPT` |
+| an entry with the re-prompt flag (`password`, `totp`, `copyTotp`, also as `copy`; not `username`, which the list shows) | a grant after a re-entry in the app | `REPROMPT` |
 | proposals (`save`, `generate`) | count as lookups: 10 a minute, 200 per unlock | as lookups |
 | writes (`write.confirm`) | one every 2 seconds | `RATE_LIMITED` (the proposal stays) |
 | writes per unlock (all pairings together) | 10 | `CONFIRM_IN_APP`; *Allow once* in the app for each further write |
@@ -1920,6 +1923,7 @@ The extension's messages are those of its popup.
 | `REPROMPT` | The entry has the re-prompt flag: the master passphrase must be entered in the app first (a write to such an entry is refused: it is changed in the app only) | Sealed; the session stays | "This login is protected: confirm it with your master passphrase in the Hatchlock app, then click again." with *Open Hatchlock* |
 | `RATE_LIMITED` | Too many requests in a short time (see "Limits"; `status` and `hello` 10 a second, `open` one per 10 s, `pair.begin` one per 30 s; the relay's `open`) | Sealed for lookups and secrets, the session stays; in clear otherwise, no session | "Too many requests at once. Wait a moment and try again." |
 | `NOT_FOUND` | The `ref` is unknown, of another session or origin, or the entry no longer matches; a write's `token` is unknown, expired, cancelled, of another origin, or the vault changed since the proposal | Sealed; the session stays | "This login changed in Hatchlock. Open Hatchlock again." |
+| `CONFIRM_SITE` | A `copy` of the password or code of a `site` match without `"confirmed":true` | Sealed; the session stays | Never seen: the popup confirms a `site` match naming both hosts before it copies; otherwise "Hatchlock could not do this (CONFIRM_SITE)." |
 | `NO_PASSWORD` | The login has no password | Sealed; the session stays | "This login has no password." |
 | `NO_TOTP` | The login has no one-time code | Sealed; the session stays | "This login has no one-time code." |
 | `PAIRING_BUSY` | Another browser has a pairing pending | No session; the other pairing goes on | Closes the port. "Another browser is connecting right now. Try again in two minutes." |
@@ -1935,7 +1939,7 @@ The extension's messages are those of its popup.
 | `GENERATED_ENTRY` | The target's password is generated; a typed password or a passphrase is not saved into it | Sealed; the session stays | "This login has a generated password. Change it in the Hatchlock app." |
 | `INVALID_VALUE` | A value is not plain text, empty or too long, or the generator options are invalid | Sealed; the session stays | "Hatchlock cannot save this value from the page." |
 | `PICK_BUSY` | The app shows a picker for another browser or page | Sealed; the session stays | "Hatchlock is waiting for a choice for another page. Choose or cancel it there first." with *Open Hatchlock* |
-| `UNAVAILABLE` | The app cannot do it: the bridge is not ready (`hello`, `pair.begin`), the pairing file cannot be written (`pair.confirm`, `unpair`), no clipboard (`copyTotp`) | At `hello` and in a pairing: no session, nothing stored. Sealed: the session stays, the pairing is kept | "Hatchlock could not do this (UNAVAILABLE)."; after *Disconnect*, "This browser forgot its connection. Hatchlock could not be told …" (the key is deleted here all the same) |
+| `UNAVAILABLE` | The app cannot do it: the bridge is not ready (`hello`, `pair.begin`), the pairing file cannot be written (`pair.confirm`, `unpair`), no clipboard tool (`copy`, `copyTotp`; nothing is counted), or the tool failed or hung after it got the value (counted, fail closed) | At `hello` and in a pairing: no session, nothing stored. Sealed: the session stays, the pairing is kept | "Hatchlock could not do this (UNAVAILABLE)."; after *Disconnect*, "This browser forgot its connection. Hatchlock could not be told …" (the key is deleted here all the same) |
 
 The relay answers these itself, in clear (see "The relay"):
 

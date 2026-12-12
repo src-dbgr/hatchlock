@@ -20,6 +20,8 @@ const WHAT = {
   password: "security.request.what.password",
   totp: "security.request.what.totp",
   copiedCode: "security.request.what.copiedCode",
+  copiedPassword: "security.request.what.copiedPassword",
+  copiedUsername: "security.request.what.copiedUsername",
   username: "security.request.what.username",
   saved: "security.request.what.saved",
   websiteAdded: "security.request.what.websiteAdded",
