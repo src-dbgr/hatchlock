@@ -1898,8 +1898,12 @@ a vault of 2 060 logins): about 12 KiB for a lookup with one candidate, about 10
 with the per-unlock limits, the 200 lookups of an unlock allocate about 20 MiB at most. The JDK's own
 socket buffers are not counted; the endpoint's direct buffers are allocated once per connection.
 
-**What remains.** The pairing code is a `String` (it is shown in the web UI, which receives it in
-JSON). Usernames, titles and hosts are `String`s as everywhere in the app. The session's `K_p` copy
+**What remains.** The pairing code is an owned `char[]` (six digits computed from one random number,
+never formatted into a `String`), wiped when the pairing is confirmed, fails three times, expires (within
+the sweep of every second), is cancelled, replaced, or its connection or the unlock ends; the state
+answer carries a copy written straight from the array into the JSON body (`JsonGenerator.writeString(char[])`)
+and wiped after sending, and the body bytes are wiped as every API body is. The code the extension
+types arrives in its JSON request and is compared in constant time. Usernames, titles and hosts are `String`s as everywhere in the app. The session's `K_p` copy
 and `K_enc` live in owned arrays until the session ends (at the latest a second after a lock). The
 GHASH wipe depends on Bouncy Castle's private fields; a change there fails a test rather than
 leaving `H` silently. The relay, the extension's

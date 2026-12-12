@@ -674,7 +674,14 @@ final class ApiHandler implements HttpHandler {
             }
         }
         switch (route) {
-            case "GET /api/state" -> Http.sendJson(exchange, 200, state());
+            case "GET /api/state" -> {
+                StateDto state = state();
+                try {
+                    Http.sendJson(exchange, 200, state);
+                } finally {
+                    state.bridge().wipe(); // the copy of a pending pairing's code, written straight into the body
+                }
+            }
             case "POST /api/vault" -> createVault(exchange);
             case "POST /api/slots/recovery/new" -> offerRecoveryCode(exchange);
             case "POST /api/slots/recovery" -> commitRecoveryCode(exchange);
@@ -707,6 +714,7 @@ final class ApiHandler implements HttpHandler {
             case "GET /api/browsers" -> {
                 requireUnlocked();
                 BridgeService.UiState state = bridge.uiState();
+                state.wipe(); // only availability is used here
                 Http.sendJson(exchange, 200, new BrowsersDto(state.available(), state.unavailable(), bridge.pairings(),
                         vault.browserAccess(), bridge.activity()));
             }

@@ -46,7 +46,7 @@ class BridgePairingTest {
     }
 
     private String code() {
-        return fixture.service.uiState().pairing().code();
+        return String.valueOf(fixture.service.uiState().pairing().code());
     }
 
     private static String wrong(String code) {
@@ -63,9 +63,10 @@ class BridgePairingTest {
         assertEquals("Chrome", pending.browser());
         assertEquals("Work profile", pending.label());
         assertEquals(CHROME, pending.caller());
-        assertTrue(pending.code().matches("\\d{6}"));
-        assertFalse(begun.toString().contains(pending.code()));
-        JsonNode paired = confirm(extension, pending.code());
+        String shown = String.valueOf(pending.code());
+        assertTrue(shown.matches("\\d{6}"));
+        assertFalse(begun.toString().contains(shown));
+        JsonNode paired = confirm(extension, shown);
         assertEquals("paired", paired.path("type").asText());
         assertNull(fixture.service.uiState().pairing());
         assertEquals(1, fixture.service.pairings().size());
@@ -209,5 +210,84 @@ class BridgePairingTest {
         fixture.files.files.put(extension.pairingId, text.replace("key=", "key=A").getBytes(StandardCharsets.US_ASCII));
         assertNull(fixture.store.load(extension.pairingId), "a malformed file is no pairing");
         assertNull(fixture.store.load("../" + extension.pairingId), "an id never names another file");
+    }
+
+    // ------------------------------------------------------------------ the code is a char[] and wiped
+
+    private static boolean wiped(char[] code) {
+        for (char c : code) {
+            if (c != '\0') {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    @Test
+    void theCodeIsWipedWhenThePairingIsConfirmed() {
+        TestExtension extension = new TestExtension(fixture.service, CHROME);
+        begin(extension, "Chrome", "Work profile");
+        char[] held = fixture.service.pendingCodeForTest();
+        String typed = code();
+        assertEquals(typed, String.valueOf(held));
+        assertEquals("paired", confirm(extension, typed).path("type").asText());
+        assertTrue(wiped(held), "after the confirmation");
+        assertNull(fixture.service.pendingCodeForTest());
+    }
+
+    @Test
+    void theCodeIsWipedAfterThreeWrongCodesACancelAndADisconnect() {
+        TestExtension extension = new TestExtension(fixture.service, CHROME);
+        begin(extension, "Chrome", "Work profile");
+        char[] held = fixture.service.pendingCodeForTest();
+        String wrong = wrong(code());
+        confirm(extension, wrong);
+        assertFalse(wiped(held), "a wrong code leaves the pairing open");
+        confirm(extension, wrong);
+        confirm(extension, wrong);
+        assertTrue(wiped(held), "the third wrong code ends it");
+
+        fixture.advance(Duration.ofSeconds(31));
+        begin(extension, "Chrome", "Work profile");
+        held = fixture.service.pendingCodeForTest();
+        fixture.service.cancelPairing();
+        assertTrue(wiped(held), "after Cancel in the app");
+
+        fixture.advance(Duration.ofSeconds(31));
+        begin(extension, "Chrome", "Work profile");
+        held = fixture.service.pendingCodeForTest();
+        fixture.service.disconnect(extension.connection);
+        assertTrue(wiped(held), "after the connection closed");
+    }
+
+    @Test
+    void theCodeIsWipedAtExpiryWithinASweepAndAtALock() {
+        TestExtension extension = new TestExtension(fixture.service, CHROME);
+        begin(extension, "Chrome", "Work profile");
+        char[] held = fixture.service.pendingCodeForTest();
+        fixture.advance(Duration.ofMinutes(2));
+        fixture.service.sweep();
+        assertTrue(wiped(held), "expired: wiped by the sweep of every second");
+
+        fixture.advance(Duration.ofSeconds(31));
+        begin(extension, "Chrome", "Work profile");
+        held = fixture.service.pendingCodeForTest();
+        fixture.relock();
+        fixture.service.sweep();
+        assertTrue(wiped(held), "every lock ends the pending pairing");
+    }
+
+    @Test
+    void theUiGetsACopyWrittenStraightIntoJsonAndWipedAfterwards() throws Exception {
+        TestExtension extension = new TestExtension(fixture.service, CHROME);
+        begin(extension, "Chrome", "Work profile");
+        BridgeService.UiState state = fixture.service.uiState();
+        char[] copy = state.pairing().code();
+        assertNotSame(fixture.service.pendingCodeForTest(), copy, "the UI's own copy");
+        String json = new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(state.pairing());
+        assertTrue(json.contains("\"code\":\"" + String.valueOf(copy) + "\""), json);
+        state.wipe();
+        assertTrue(wiped(copy));
+        assertFalse(wiped(fixture.service.pendingCodeForTest()), "the pending pairing keeps its own");
     }
 }
