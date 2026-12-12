@@ -123,6 +123,26 @@ export interface BrowserConfirmation {
   reason?: "unlock" | "daily" | "entryDaily" | "historyFull" | null;
 }
 
+/**
+ * "Search in Hatchlock" (docs/API.md "Choosing a login in the app"): a browser's page has no login, and the user
+ * asked there to choose one here. Only the choice reaches the browser, never the search or the list.
+ */
+export interface BrowserPick {
+  id: string;
+  browser: string;
+  label: string;
+  /** The page as scheme, host and port (the port only if it is not the scheme's default): https://example.com. */
+  origin: string;
+  /** ASCII (A-labels), as the browser reported it. */
+  host: string;
+  /** https: the website is added to the chosen login by default; http: not. */
+  secure: boolean;
+  /** A saved site the page may be a sister of (a weak lookalike), or null. */
+  lookalike: string | null;
+  /** ISO-8601: the picker closes without a choice then. */
+  expires: string;
+}
+
 /** What GET /api/state tells about the bridge; pairing, notices, confirmations and browserAccess only while unlocked. */
 export interface BridgeInfo {
   available: boolean;
@@ -135,6 +155,8 @@ export interface BridgeInfo {
   confirmations: BrowserConfirmation[];
   /** The open vault's setting; null while locked. */
   browserAccess: boolean | null;
+  /** The open picker, or null (absent in servers without it). */
+  pick?: BrowserPick | null;
 }
 
 /** A paired browser profile (one per profile, for all vaults on this computer). */

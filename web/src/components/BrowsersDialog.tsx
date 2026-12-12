@@ -17,10 +17,21 @@ const WHAT = {
   unchanged: "security.browsers.activity.what.unchanged",
   generated: "security.browsers.activity.what.generated",
   regenerated: "security.browsers.activity.what.regenerated",
+  picked: "security.browsers.activity.what.picked",
+  websiteAdded: "security.browsers.activity.what.websiteAdded",
+  pickCancelled: "security.browsers.activity.what.pickCancelled",
+  pickExpired: "security.browsers.activity.what.pickExpired",
+  pickRefused: "security.browsers.activity.what.pickRefused",
 } as const satisfies Record<string, MessageKey>;
 
-/** What a browser saved or generated (concept 9): shown with a line of its own. */
-const WRITES = new Set(["saved", "updated", "unchanged", "generated", "regenerated"]);
+/** A picker that ended without a choice (concept 5.6): no login to name, only the page. */
+const PICKS = new Set(["pickCancelled", "pickExpired", "pickRefused"]);
+
+/**
+ * What a browser saved or generated (concept 9), and a login chosen in the app for a page with the website added
+ * to it (concept 5.6): shown with a line of their own.
+ */
+const WRITES = new Set(["saved", "updated", "unchanged", "generated", "regenerated", "picked", "websiteAdded"]);
 
 /** What a browser got, in words; an unknown kind as it came. */
 function whatLabel(what: string): string {
@@ -269,14 +280,22 @@ export function BrowsersDialog({ onClose }: { onClose: () => void }) {
               <ul className="browser-activity small">
                 {data.activity.map((a, i) => (
                   <li key={`${a.time}-${i}`}>
-                    {rich(WRITES.has(a.what) ? "security.browsers.activity.writeLine" : "security.browsers.activity.line", {
-                      time: <time dateTime={a.time}>{dateTime(a.time)}</time>,
-                      browser: a.browser,
-                      label: a.label,
-                      what: whatLabel(a.what),
-                      entry: a.entry,
-                      host: a.host,
-                    })}
+                    {PICKS.has(a.what)
+                      ? rich("security.browsers.activity.pickLine", {
+                          time: <time dateTime={a.time}>{dateTime(a.time)}</time>,
+                          browser: a.browser,
+                          label: a.label,
+                          what: whatLabel(a.what),
+                          host: a.host,
+                        })
+                      : rich(WRITES.has(a.what) ? "security.browsers.activity.writeLine" : "security.browsers.activity.line", {
+                          time: <time dateTime={a.time}>{dateTime(a.time)}</time>,
+                          browser: a.browser,
+                          label: a.label,
+                          what: whatLabel(a.what),
+                          entry: a.entry,
+                          host: a.host,
+                        })}
                   </li>
                 ))}
               </ul>

@@ -248,6 +248,18 @@ pages, and never into a login with re-prompt or a read-only vault. Every save sh
 browser replaces a login's password at most once a day, and never so that the oldest of its 5
 previous passwords is dropped, unless you click *Allow once* in the app.
 
+**Choosing a login in the app.** When a page has no login in the popup (the site moved to another
+domain, the login was saved for an app, a new sign-in page), *Search in Hatchlock* brings the app to
+the front with a picker that shows the page's address. Search your logins there, choose one and click
+*Use this login*; only that login goes to that browser, for that page, for one fill within five
+minutes (open the popup on the page again). *Cancel* sends nothing. The picker shows the websites the
+login is saved for. *Add this website to the entry* is off; turn it on only if the page really belongs to
+the login: the login is then found on this page by itself, like any saved website. If the page is not one
+of the login's saved websites, Hatchlock warns you and asks for a second confirmation before adding it, and
+every added website shows as a notice. A page that imitates a saved site gets no picker, only its warning.
+After you cancel a picker or let it close, the browser waits a minute (longer each time) before it can open
+another.
+
 ## Several vaults
 
 You can keep several vaults, for example one for private and one for work

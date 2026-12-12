@@ -307,7 +307,7 @@ export function Vault() {
 
         <main className="vault" aria-busy={entries === null}>
           <ReadOnlyBanner readOnly={info.readOnly} />
-          <BrowserRequests />
+          <BrowserRequests entries={entries} onEntriesChanged={reloadEntries} />
           {showTrash ? (
             <TrashView onBack={closeTrash} onRestored={upsert} />
           ) : (

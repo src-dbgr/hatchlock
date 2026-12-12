@@ -38,7 +38,9 @@ Goals:
    on macOS, Windows and Linux.
 4. **No new attack surface for web pages:** nothing a page can reach that it cannot reach today.
 5. **Least privilege:** the extension can ask for the candidates of one origin and for one secret
-   at a time. It cannot list the vault, search it, export it, change it or unlock it.
+   at a time. It cannot list the vault, search it, export it, change it or unlock it. (When the user
+   chooses a login in the app for a page, 5.6, the search runs in the app and the extension learns only
+   that one login; this stays true.)
 6. **The user stays in control:** pairing of each browser profile is confirmed in the app, every
    pairing can be revoked there, and the app shows what the browser asked for.
 
@@ -394,13 +396,15 @@ and the HTTP API does not accept bridge credentials.
 | `candidates {scheme, host, port}` | session, user gesture (5.2) | up to 50 `{ref, title, username, matchedHost, match, reprompt, hasTotp}` for this origin (section 6); the vault's name once; with no candidate, optionally one `lookalike` registrable domain (6.4) |
 | `secret {ref, scheme, host, port, what: "password" \| "username" \| "totp"}` | session, user gesture (5.2) | one value |
 | `copyTotp {ref, scheme, host, port}` | session, user gesture | `204`; the app copies the code (5.3) |
+| `pick {scheme, host, port}` | session, user gesture | `pick.pending`; the app shows a picker for this origin, and the login the user chooses there appears in the next `candidates` of this origin (5.6) |
 | `unpair` | session | deletes the pairing |
 
 * **`ref`** is a random handle valid for one session and one origin, not the entry's id. A `secret`
   request is answered only if the app computes the same match again for the origin in the request
   (same entry, same rules); a `ref` from another session or another origin is refused.
 * **No listing, no search, no bulk.** There is no request that returns more than the candidates of
-  one origin, and no request that returns more than one secret. The write requests of section 9
+  one origin, and no request that returns more than one secret. `pick` (5.6) carries no query and
+  answers nothing of the vault; the one login the user chooses in the app is all that comes of it. The write requests of section 9
   (`save`, `generate`, `write.confirm`, `write.cancel`) need the pairing scope `write` and reach only
   the page's own origin; a proposal tells no more than a lookup does.
 * **The URL is the browser's**, not the page's: the background takes it from the tabs API (the
@@ -470,6 +474,42 @@ only while it is within the per-unlock budget of 5.2: at most 20 times, so filli
 can keep a working session alive for a while but never indefinitely, and a compromised extension
 cannot keep the vault open. Every lock ends every bridge session; the extension learns it with its
 next request (`LOCKED`).
+
+### 5.6 Choosing a login in the app ("Search in Hatchlock")
+
+A page often has no candidate although the user has its login: the site moved to another domain, the
+login was saved for an app rather than a website, or the page is a new sign-in host of a known service.
+Typing a search into the popup would turn the bridge into a search API over the vault (goal 5). Instead
+the popup offers **Search in Hatchlock**, and the choice is made where the vault already is, in the app:
+
+* The click sends `pick` with the page's origin and nothing else (any other field is refused). The app
+  brings its UI to the front (as `open`, 3.4, and throttled with it) and shows a picker: the page's origin
+  prominently, a search over the vault's logins with the app's own search, and *Add this website to the
+  entry*. The answer is only "a picker is open"; no query, list or result ever crosses the bridge.
+* Not offered on a page that imitates a saved site (6.4, strong): the popup keeps its warning and offers
+  nothing, and the app refuses `pick` there with a bare `LOOKALIKE`. A weak lookalike is marked in the picker.
+* The user chooses one login and confirms; the confirmation works only once the picker was shown for a
+  second (as *Allow once*, 5.2). Cancel, the 2-minute timeout, the end of the session, "No browser access"
+  and every lock close the picker, and the browser gets nothing.
+* The choice is a **grant in memory**, bound to the session that asked (so to its pairing, connection and
+  unlock), the origin and the one login. That session's next `candidates` of that origin lists exactly that
+  login, `match: "picked"`; no other session, origin or pairing sees it. Its `ref` gives one password and
+  one code through the ordinary `secret` path, where the re-prompt rule (5.4), the budgets and notices
+  (5.2) and "No browser access" all apply. It lasts 5 minutes, and once used 1 minute more (for the code
+  after the password); a new choice, the session's end and every lock end it. *One fill* rather than
+  "until lock" because the user decided for this page now; a login wanted again belongs on its website.
+* *Add this website to the entry* is **off for every page**. Beside the page's origin the picker shows the
+  sites (registrable domains) of the chosen login's saved websites. If the page's site is none of them, the
+  picker warns "This page is not one of the saved websites of this login. Only add it if you are sure this
+  site belongs to <entry>" and needs a second box naming the login and the host; the server refuses the add
+  without it. The origin is added before the grant, so the page is an ordinary `exact` match of that login
+  from then on (for every browser, as any website saved in the app). It is a write the user makes in the app,
+  not one the browser asks for, so it does not need the pairing's scope `write` (9); a read-only vault or
+  login refuses it as any edit, and then nothing is granted. Every added website is a notice in the app.
+* Limits: one picker at a time (for all pairings, `PICK_BUSY` for any other); one per pairing every 10
+  seconds, and after one the user cancelled or let expire 1 minute, doubling up to 16, until a choice; each
+  `pick` counts against the lookup budget of 5.2. Every choice, added website, cancelled, expired or refused
+  picker is a line of *Browser activity*.
 
 ## 6. Domain matching
 
@@ -984,6 +1024,7 @@ remains after it.
 | 28 | broken or compromised relay, or a bug in it | delivers a frame of instance A on B's channel, or reorders frames | medium | the relay labels a frame by the connection it came from, not by its content; `I` and `O` are in the HKDF info of `K_enc` and in the hello MAC, and each channel accepts only the next sequence number, so a misdelivered or reordered frame does not open and ends that session (`SESSION_ENDED`); an answer on a channel that asked nothing ends that channel; instance messages for an instance without a channel are dropped (3.2, 4.2, 4.3) | a relay can always stop or delay sessions (availability only); it never sees a secret in clear but `K_p` once (4.1) |
 | 29 | compromised extension, or one in a loop | attaches to many instances, floods one port, or makes one instance block the others | low | at most 8 attaches per relay and a second attach of one instance refused; at most 1 MiB waiting per instance, more ends that attach alone; at most 16 requests of the relay's own waiting, each further one answered `BUSY` in its turn and a flood ending the relay; `status` answers within 4 seconds however many instances hang, and in the extension a request of the relay's own that times out fails alone; a frame that is not JSON ends its attach alone; every instance still takes at most 4 connections (3.2). A further port starts a further relay: the browser allows that, so the instance's 4 connections, not the relay, are the real bound | availability only |
 | 30 | compromised Hatchlock extension, or a page that fools it | writes: plants logins or references, overwrites passwords and flushes their history, uses `save` as an oracle for a saved password, saves a phishing site's login | high | scope `write` off by default and granted only in the app; two steps with the target shown; exact origin and username only, `https` for new logins, no strong lookalike, no re-prompt target, no typed password or passphrase into a generated login (`generate` may rotate a generated or stored one); target checked again at the confirmation; plain-text values without placeholders; 1 write per 2 s, 10 per unlock, 30 a day, then a click in the app; **one replacement of a login's password per day** and **none that drops a previous password** without a click in the app naming the login; an identical password is answered `updated` and counted (no oracle); every write shown in the app (9) | per unlock up to 10 new logins on origins the extension names, and per login at most one replaced password a day, whose predecessor stays in the history (up to 5 kept; dropping one needs the app); visible as it happens; **medium, accepted** |
+| 31 | compromised Hatchlock extension, or a page that fools the user | uses "Search in Hatchlock" to search or list the vault, to probe lookalikes, to get a login filled on a phishing page or saved for it, or to spam the user with pickers | medium | `pick` carries only the origin and answers only `pick.pending` (a bare `LOOKALIKE` on a strong lookalike); the search runs in the app's UI; only the login the user chooses there is listed, to that session and origin, for 5 minutes and one fill through the ordinary checks and budgets; never on a strong lookalike; the origin shown prominently beside the login's saved sites; *Add this website* off by default, and for a page of another site only after a warning and a second explicit confirmation naming the login, each add a notice; *Use this login* only after a second; one picker at a time, one per pairing every 10 s, backing off from 1 to 16 minutes after pickers without a choice, each a lookup of the lookup budget; nothing while "No browser access"; every choice, add and refusal in *Browser activity* (5.6) | a user who confirms a login, and possibly its website, for a page the rules do not recognise as a lookalike gets it filled there once (as if they copied it by hand) and, after the second confirmation, offered there later; **low, accepted** |
 
 The critical and high findings that a naive design would leave open, and how this one closes them:
 

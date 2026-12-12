@@ -430,6 +430,32 @@ export class MockServer {
       bridge.remove(p[1]!);
       return empty();
     }
+    const k = /^\/api\/browsers\/picks\/([0-9a-f]{16})\/(choose|cancel|sites)$/.exec(path);
+    if (k && method === "POST" && k[2] === "sites") {
+      const { entry } = parseJson(body) as { entry?: unknown };
+      if (bridge.pick === null || bridge.pick.id !== k[1] || typeof entry !== "string") return error(404, "Not found");
+      return json(200, mockSites(vault.getDetails(entry).urls, bridge.pick.origin));
+    }
+    if (k && method === "POST") {
+      if (k[2] === "cancel") {
+        bridge.cancelPick(k[1]!);
+        return empty();
+      }
+      const { entry, addWebsite, otherSite } = parseJson(body) as { entry?: unknown; addWebsite?: unknown; otherSite?: unknown };
+      if (typeof entry !== "string") return error(400, "entry is required");
+      const details = vault.getDetails(entry);
+      if (details.kind !== "login" || details.trashed !== null) return error(404, "Not found");
+      const origin = bridge.pick?.origin ?? "";
+      if (addWebsite === true) vault.requireWritable();
+      if (addWebsite === true && otherSite !== true && !mockSites(details.urls, origin).related) {
+        return error(400, "This page is none of the login's websites: confirm adding it", "VALUE_REQUIRED", { what: "otherSite" });
+      }
+      bridge.choosePick(k[1]!, entry, addWebsite === true);
+      if (addWebsite === true && !details.urls.includes(origin)) {
+        vault.editContent(entry, { ...details, urls: [...details.urls, origin] });
+      }
+      return empty();
+    }
     const c = /^\/api\/browsers\/confirmations\/([0-9a-f]{16})\/(allow|refuse|remove-pairing|reprompt)$/.exec(path);
     if (c && method === "POST") {
       const id = c[1]!;
@@ -761,4 +787,18 @@ function checkContentType(route: string, header: string | undefined, bodyLength:
   } else if (bodyLength > 0 && type !== "application/json") {
     throw new HttpError(415, "expected application/json");
   }
+}
+
+/** The mock's sites of websites: the last two labels of the host (the app uses the Public Suffix List). */
+function mockSites(urls: readonly string[], page: string): { sites: string[]; related: boolean } {
+  const site = (url: string): string | null => {
+    try {
+      const host = new URL(url).hostname;
+      return host.split(".").slice(-2).join(".");
+    } catch {
+      return null;
+    }
+  };
+  const sites = [...new Set(urls.map(site).filter((s): s is string => s !== null))];
+  return { sites, related: sites.includes(site(page) ?? "") };
 }

@@ -34,6 +34,17 @@ export interface MockConfirmation {
   pairingId: string;
 }
 
+export interface MockPick {
+  id: string;
+  browser: string;
+  label: string;
+  origin: string;
+  host: string;
+  secure: boolean;
+  lookalike: string | null;
+  expires: string;
+}
+
 export interface MockPairing {
   id: string;
   label: string;
@@ -59,6 +70,9 @@ export class MockBridge {
   unavailable: string | null = null;
   sessions = 0;
   pending: MockPending | null = null;
+  /** The open picker ("Search in Hatchlock"), and what was chosen in it last. */
+  pick: MockPick | null = null;
+  chosen: { origin: string; entry: string; addWebsite: boolean } | null = null;
   pairings: MockPairing[] = [];
   notices: MockNotice[] = [];
   activity: MockNotice[] = [];
@@ -94,6 +108,33 @@ export class MockBridge {
     return this.pending;
   }
 
+  /** A browser asks to choose a login for its page (pick). */
+  askPick(origin: string, pairing: MockPairing | null = null, lookalike: string | null = null): MockPick {
+    const url = new URL(origin);
+    this.pick = { id: nextId(16), browser: pairing?.browser ?? "Chrome", label: pairing?.label ?? "Work profile",
+      origin, host: url.hostname, secure: url.protocol === "https:", lookalike,
+      expires: new Date(this.now() + 120_000).toISOString() };
+    return this.pick;
+  }
+
+  /** The user chose a login in the picker; the caller adds the website. */
+  choosePick(id: string, entry: string, addWebsite: boolean): MockPick {
+    const pick = this.pick;
+    if (pick === null || pick.id !== id) throw new HttpError(404, "Not found");
+    const shown = this.shownAt.get(id);
+    if (shown === undefined || this.now() - shown < MOCK_ALLOW_DELAY_MS) {
+      throw new HttpError(409, "Look at the request for a second before you allow it.", "TOO_EARLY");
+    }
+    this.pick = null;
+    this.chosen = { origin: pick.origin, entry, addWebsite };
+    return pick;
+  }
+
+  cancelPick(id: string): void {
+    if (this.pick === null || this.pick.id !== id) throw new HttpError(404, "Not found");
+    this.pick = null;
+  }
+
   /** A secret released to a browser. */
   release(pairing: MockPairing, entry: string, host: string, what: string): MockNotice {
     const notice = { id: nextId(16), time: new Date(this.now()).toISOString(), browser: pairing.browser, label: pairing.label, entry, host, what };
@@ -111,9 +152,11 @@ export class MockBridge {
 
   info(unlocked: boolean, browserAccess: boolean | null) {
     if (this.pending !== null && Date.parse(this.pending.expires) <= this.now()) this.pending = null;
+    if (this.pick !== null && Date.parse(this.pick.expires) <= this.now()) this.pick = null;
     if (!unlocked) this.lock();
     if (unlocked) {
       for (const c of this.confirmations) if (!this.shownAt.has(c.id)) this.shownAt.set(c.id, this.now());
+      if (this.pick !== null && !this.shownAt.has(this.pick.id)) this.shownAt.set(this.pick.id, this.now());
     }
     return {
       available: this.available,
@@ -123,6 +166,7 @@ export class MockBridge {
       notices: unlocked ? this.notices.map((n) => ({ ...n })) : [],
       confirmations: unlocked ? this.confirmations.map(({ pairingId: _, ...c }) => c) : [],
       browserAccess: unlocked ? browserAccess : null,
+      pick: unlocked ? this.pick : null,
     };
   }
 
@@ -241,6 +285,7 @@ export class MockBridge {
   lock(): void {
     this.confirmations = [];
     this.pending = null;
+    this.pick = null;
     this.sessions = 0;
   }
 }
