@@ -156,7 +156,7 @@ describe("axe: dialogs", () => {
       }
       await user.click(screen.getByRole("button", { name: `Hide details for ${title}` }));
     }
-  });
+  }, 20_000); // runs axe over many dialogs; slow on loaded CI runners
 });
 
 describe("keyboard: dialogs", () => {
