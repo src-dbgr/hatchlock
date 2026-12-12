@@ -270,8 +270,11 @@ class ProtonPassExportTest {
     @Test
     void anAlteredArmorFailsItsChecksum() throws Exception {
         byte[] message = ProtonPassFixtures.encrypt(ProtonPassFixtures.json(), PASSPHRASE, Pgp.proton());
-        String armored = new String(message, UTF_8);
-        int line = armored.indexOf('\n', armored.indexOf("\n\n") + 2) + 1; // the second line of base64
+        // Bouncy Castle writes the platform's line separator (CRLF on Windows): alter the data the same way on all
+        String armored = new String(message, UTF_8).replace("\r\n", "\n");
+        int body = armored.indexOf("\n\n");
+        assertTrue(body > 0, "an armor header ends with an empty line");
+        int line = armored.indexOf('\n', body + 2) + 1; // the second line of base64
         char c = armored.charAt(line + 3);
         String altered = armored.substring(0, line + 3) + (c == 'A' ? 'B' : 'A') + armored.substring(line + 4);
         assertTrue(altered.contains("\n="), "BC writes a CRC-24");
