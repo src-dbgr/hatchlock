@@ -629,20 +629,31 @@ final class RelayCache {
         }
     }
 
-    /** Copies a tree with the files' times and modes; links stay links. */
+    /** Copies a tree with the files' times and (POSIX) modes; links stay links. */
     static void copyTree(Path source, Path target) throws IOException {
         Files.walkFileTree(source, new SimpleFileVisitor<>() {
             @Override
             public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attributes) throws IOException {
-                Files.copy(dir, target.resolve(source.relativize(dir).toString()), StandardCopyOption.COPY_ATTRIBUTES,
-                        LinkOption.NOFOLLOW_LINKS);
+                Path copy = target.resolve(source.relativize(dir).toString());
+                if (Package.OS == Package.Os.WINDOWS) {
+                    Files.createDirectories(copy);
+                } else {
+                    Files.copy(dir, copy, StandardCopyOption.COPY_ATTRIBUTES, LinkOption.NOFOLLOW_LINKS);
+                }
                 return FileVisitResult.CONTINUE;
             }
 
             @Override
             public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) throws IOException {
-                Files.copy(file, target.resolve(source.relativize(file).toString()), StandardCopyOption.COPY_ATTRIBUTES,
-                        LinkOption.NOFOLLOW_LINKS);
+                Path copy = target.resolve(source.relativize(file).toString());
+                if (Package.OS == Package.Os.WINDOWS) {
+                    // with COPY_ATTRIBUTES Windows copies the access control list too; without it the copy inherits
+                    // the private folder's, and only the time (which the cache checks) is set
+                    Files.copy(file, copy);
+                    Files.setLastModifiedTime(copy, attributes.lastModifiedTime());
+                } else {
+                    Files.copy(file, copy, StandardCopyOption.COPY_ATTRIBUTES, LinkOption.NOFOLLOW_LINKS);
+                }
                 return FileVisitResult.CONTINUE;
             }
         });
