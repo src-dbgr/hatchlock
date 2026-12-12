@@ -50,6 +50,9 @@ either theme, at either width.
   to the control that opened the dialog (also from a menu item).
 - **Names, roles, states:** icon buttons have names; toggles use `aria-pressed`, disclosures
   `aria-expanded`/`aria-controls`; decorative icons are hidden.
+- **Sort by:** a native `<select>` with a visible label next to the search (keyboard and screen
+  reader support of the browser); in the filter *Expiring* a hint next to it, linked with
+  `aria-describedby`, says that the earliest expiry comes first there.
 - **Selection mode** (*Export selected…*): a native checkbox per entry, named "Select <title>"; "Select all
   shown" is a native checkbox too (mixed state when some shown entries are ticked); the count is a status
   region; entering the mode moves the focus to "Select all shown", *Done* back to the list heading.

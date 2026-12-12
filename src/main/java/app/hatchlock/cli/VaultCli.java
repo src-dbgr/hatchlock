@@ -621,6 +621,12 @@ public final class VaultCli {
         Optional<String> tag = args.value("--tag").map(t -> Normalizer.normalize(t.strip(), Normalizer.Form.NFC));
         boolean favorites = args.flag("--favorites");
         boolean expiring = args.flag("--expiring");
+        Optional<String> sortValue = args.value("--sort");
+        Optional<EntryOrder> sort = sortValue.flatMap(EntryOrder::parse);
+        if (sortValue.isPresent() && sort.isEmpty()) {
+            throw new UsageException("Unknown order \"" + Printable.of(sortValue.get()) + "\" for --sort: use "
+                    + EntryOrder.VALUES.replace("|", ", ") + " - see hatch list --help");
+        }
         unlock();
         LocalDate today = LocalDate.now(clock.withZone(ZoneId.systemDefault()));
         Map<UUID, EntryDetails> details = allDetails();
@@ -634,10 +640,14 @@ public final class VaultCli {
                     : "No entry matches \"" + search + "\"" + (filtered ? " with these filters." : "."));
             return;
         }
-        // expiring: the earliest first; otherwise favourites first, each group in the vault's order
-        Comparator<Entry> order = expiring
+        // --sort: favourites first, each group in that order; else expiring: the earliest first;
+        // otherwise favourites first, each group in the vault's order (by name, character by character)
+        Comparator<Entry> favoritesFirst = Comparator.comparing(e -> !isFavorite(details.get(e.id())));
+        Comparator<Entry> order = sort.isPresent()
+                ? favoritesFirst.thenComparing(sort.get().comparator(Locale.getDefault()))
+                : expiring
                 ? Comparator.comparing(e -> lastDay(details.get(e.id()).expires()))
-                : Comparator.comparing(e -> !isFavorite(details.get(e.id())));
+                : favoritesFirst;
         entries.sort(order);
         List<String> marks = entries.stream().map(e -> marks(details.get(e.id()), today)).toList();
         boolean anyMarks = marks.stream().anyMatch(m -> !m.isEmpty());

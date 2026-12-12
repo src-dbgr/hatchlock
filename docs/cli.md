@@ -16,6 +16,7 @@ hatch tag add github --tag work,code         # tags (hatch tags lists them; hatc
 hatch favorite github on                    # favourites come first in hatch list
 hatch expires Visa 2029-03                  # an expiry date; hatch list --expiring: expired or within 30 days
 hatch list --tag work                       # only entries with a tag (also --favorites)
+hatch list --sort -changed                  # order: name, -name, created, -created, changed, -changed
 hatch health                                # weak, shared and year-old passwords, possible duplicate logins
 hatch health --breached pwnedpasswords.txt  # ... and passwords known from leaks (see the user guide)
 hatch get github                            # show the password (masked; --show for plain text)
@@ -65,6 +66,14 @@ An option a command does not use is an error, not ignored.
   32 MiB per vault, entries in the trash included. A file is checked completely (every piece and its
   SHA-512) before `hatch save` writes anything; a damaged one is refused on its own and the rest of
   the vault stays usable.
+- **Order of `hatch list`:** `--sort name` (A–Z) or `-name` (Z–A) sorts as people do in the
+  language of the system: umlauts with their letter ("Ärzte" with the A), case ignored, numbers by
+  their value ("Bank 2" before "Bank 10"). `created`/`-created` sorts by when an entry was created,
+  `changed`/`-changed` by its last change, oldest or newest first (`-` means descending). Favourites
+  still come first and each group is sorted on its own; with `--expiring`, `--sort` replaces the
+  earliest-first order. Without `--sort` the order is unchanged: favourites first, then by name,
+  character by character ignoring case. There is deliberately no "last used": recording it would
+  write the vault every time a password is copied.
 - **Previous passwords** are numbered as in the browser: `--previous 1` is the
   most recent one.
 - **`--copy`** uses the system's clipboard tool (`pbcopy` on macOS, `clip.exe`

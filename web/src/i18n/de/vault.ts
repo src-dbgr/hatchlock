@@ -39,6 +39,15 @@ export const vault: Translation<typeof source> = {
   "vault.noResults.tag": "Keine Einträge mit dem Tag {tag}.",
   "vault.noResults.tagQuery": "Keine Einträge mit dem Tag {tag} passen zu «{query}».",
 
+  "vault.sort.label": "Sortieren nach",
+  "vault.sort.nameAsc": "Name A–Z",
+  "vault.sort.nameDesc": "Name Z–A",
+  "vault.sort.createdNewest": "Erstellt: neueste zuerst",
+  "vault.sort.createdOldest": "Erstellt: älteste zuerst",
+  "vault.sort.changedNewest": "Geändert: neueste zuerst",
+  "vault.sort.changedOldest": "Geändert: älteste zuerst",
+  "vault.sort.expiringHint": "Läuft ab: das früheste Ablaufdatum kommt zuerst.",
+
   "vault.filter.nav": "Einträge filtern",
   "vault.filter.chipName": "{name}, {count}",
   "vault.filter.all": "Alle",

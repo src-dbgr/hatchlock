@@ -61,15 +61,22 @@ public final class Commands {
                     hatch recovery-code new      a new code that replaces it (asks for the master passphrase;
                                                  the old one stays valid until you confirm the new one)
                       --trash-backups   new: move the copies made before to the trash folder without asking"""),
-            vaultCommand("list", Set.of("--tag", "--favorites", "--expiring"), """
-                    hatch list [<word> ...] [--tag <tag>] [--favorites] [--expiring]
+            vaultCommand("list", Set.of("--tag", "--favorites", "--expiring", "--sort"), """
+                    hatch list [<word> ...] [--tag <tag>] [--favorites] [--expiring] [--sort <order>]
                       Lists the entries, or those that contain all the words (site, username, URL
                       or notes, ignoring case); favourites first. MARKED shows favourites, an
                       expiry date that has passed or comes within 30 days, and the tags.
-                      --tag <tag>   only entries with this tag (ignoring case)
-                      --favorites   only favourites
-                      --expiring    only entries that have expired or expire within 30 days,
-                                    the earliest first"""),
+                      --tag <tag>      only entries with this tag (ignoring case)
+                      --favorites      only favourites
+                      --expiring       only entries that have expired or expire within 30 days,
+                                       the earliest first
+                      --sort <order>   name or -name (A-Z or Z-A, in the language of the system,
+                                       "Bank 2" before "Bank 10"), created or -created (oldest or
+                                       newest first), changed or -changed (by the last change).
+                                       Favourites still come first, each group in this order; it
+                                       also replaces the order of --expiring. Without it: by
+                                       name, character by character ignoring case. There is no
+                                       "last used": it would write the vault on every copy."""),
             vaultCommand("health", Set.of("--breached"), """
                     hatch health [--breached <file>]
                       Lists weak passwords, passwords that several entries share, passwords not
