@@ -20,6 +20,8 @@ import type {
   ExportFile,
   EntryFields,
   ImportEntry,
+  KeePassJobStatus,
+  KeePassProgress,
   KeyFileChoice,
   NewEntry,
   PassphraseSuggestion,
@@ -65,6 +67,14 @@ export class ApiError extends Error {
     this.reason = reason;
     this.data = data;
     this.serverMessage = message;
+  }
+}
+
+/** The user cancelled a KeePass import; the server keeps nothing of it. */
+export class KeePassCancelled extends Error {
+  constructor() {
+    super("cancelled");
+    this.name = "KeePassCancelled";
   }
 }
 
@@ -462,6 +472,48 @@ export const api = {
 
   importAge: async (file: Uint8Array<ArrayBuffer>, passphrase: string, duplicates: DuplicateMode): Promise<CsvImportResult> =>
     json<CsvImportResult>(await sendSecret("POST", `/api/import/encrypted?mode=import&duplicates=${duplicates}`, buildSecretFrame([passphrase, file]))),
+
+  /**
+   * Preview or import of a KeePass database as a job (docs/API.md, "KeePass database"): starts it, polls its progress
+   * every quarter second (`onProgress`) and returns its result. Secret frame: password, key file (or empty),
+   * database; the frame is zeroed after sending, `file` and `keyFile` are NOT (preview and import send them), the
+   * caller wipes them. Aborting `signal` cancels the job on the server and rejects with {@link KeePassCancelled}.
+   */
+  runKeePass: async <T extends CsvPreview | CsvImportResult>(
+    mode: T extends CsvPreview ? "preview" : "import",
+    file: Uint8Array<ArrayBuffer>,
+    password: string,
+    keyFile: Uint8Array | null,
+    duplicates: DuplicateMode,
+    onProgress: (progress: KeePassProgress) => void,
+    signal: AbortSignal,
+  ): Promise<T> => {
+    const started = await json<{ job: string }>(
+      await sendSecret("POST", `/api/import/keepass?mode=${mode}&duplicates=${duplicates}`, buildSecretFrame([password, keyFile, file])),
+    );
+    const job = encodeURIComponent(started.job);
+    for (;;) {
+      if (signal.aborted) {
+        const cancelled = await request("POST", `/api/import/jobs/${job}/cancel`).catch(() => null);
+        if (cancelled !== null && cancelled.status === 200) {
+          // the import's transaction had begun: it is not cancelled, and this is its result
+          const status = await json<KeePassJobStatus<T>>(cancelled);
+          if (status.state === "done") return status.result;
+        }
+        throw new KeePassCancelled();
+      }
+      const status = await json<KeePassJobStatus<T>>(await request("GET", `/api/import/jobs/${job}`));
+      if (status.state === "done") return status.result;
+      onProgress({ phase: status.phase, elapsedMillis: status.elapsedMillis, estimateMillis: status.estimateMillis });
+      await new Promise<void>((resolve) => {
+        const timer = window.setTimeout(resolve, 250);
+        signal.addEventListener("abort", () => {
+          window.clearTimeout(timer);
+          resolve();
+        }, { once: true });
+      });
+    }
+  },
 
   /**
    * Encrypted export (age file with the export passphrase). Secret frame: re-entry (checked

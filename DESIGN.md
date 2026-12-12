@@ -397,6 +397,11 @@ garbage collector.** What remains is listed at the end of this section.
   the browser holds the same secrets as unwipeable JavaScript strings anyway
   (section 10), this is documented rather than fixed. The `hatch` commands in
   the terminal are the fully hardened path.
+* **Import parsers:** Jackson's buffers (JSON exports) and the JDK's StAX buffers (KeePass databases) hold
+  the text they parse. Of a KeePass database StAX sees protected values (passwords, protected fields) only as
+  Base64 of inner-stream ciphertext; a password whose memory protection was turned off in KeePass passes
+  through StAX's buffers like the unprotected titles, usernames, URLs and notes, which Hatchlock keeps as text
+  in the entry anyway. The `Inflater`'s native window of a compressed KeePass database is freed, not wiped.
 * **Outside the process:** the terminal emulator (screen content, scrollback),
   the operating system's terminal buffers, and the clipboard if you copy the
   password (`hatch get --copy` hands it to the platform's clipboard tool through
@@ -1190,6 +1195,57 @@ Argon2id used directly), a fixed vector of PBKDF2 and the stretched keys compute
 and `hmac`, and Bitwarden's own fixture from its clients repository
 (`src/test/resources/bitwarden/SOURCE.txt`), whose password is not published: it is checked for its
 structure and for the refusal of a wrong password by the MAC.
+
+**KeePass databases** (`importer/KdbxImport`, `KdbxFile`, `KeePassKey`, `KdbxXml`; the decision and the
+attacker review are in [docs/concepts/kdbx-import.md](docs/concepts/kdbx-import.md)) are read directly, in
+the KDBX 4 format, by a reader of our own on Bouncy Castle (Argon2d and Argon2id on the shared pool, AES,
+ChaCha20, Salsa20, Twofish), the JCE (AES-KDF on `AES/ECB/NoPadding`), `java.util.zip` (GZip) and the JDK's
+StAX parser: nothing is added to the download. The order is the one of the Bitwarden reader: the size (40 MiB)
+and the heap check, signature and version (KDBX 3.1 and KeePass 1 are refused with the advice to save the file
+as KDBX 4), the outer header with every length checked against what is left and against its cap, its SHA-256
+(damage is found before any key work), every KDF parameter bounded, the KDF, the header HMAC (a mismatch is a
+wrong password or key file), every block HMAC over the whole file, and only then decryption, inflating and
+parsing. A file chooses its own cost, so the bounds are the only protection before authentication: Argon2
+memory 1 MiB to 1 GiB, parallelism 1 to 64, and **memory in MiB × passes at most 20 480** (about 10 s here,
+5 to 20 times KeePassXC's default of 1 s on its native code; its 5 s maximum still fits); AES-KDF at most
+650 million rounds. The import runs once, so this budget is accepted: the web app runs the preview and the
+import as jobs it polls (`POST /api/import/keepass`, `GET /api/import/jobs/{job}`; a request may not last
+10 s, section 10) and shows the elapsed time against an estimate from the speed of the last run; the user can
+cancel. The AES-KDF loop looks at the cancel flag every 2^20 rounds; Bouncy Castle's Argon2 cannot be stopped,
+so a cancelled Argon2 run finishes under the pool's lock and its result is wiped unused. Jobs run on one worker,
+one after the other: a job cancelled while it waits never starts, and Argon2 looks at the flag again once it holds
+the pool's lock, so cancelling and starting again delays an unlock by at most the one run already going; a second
+tab gets `409 IMPORT_RUNNING`. A job belongs to its vault and unlock session (a lock, also the automatic one, an
+unlock or a switch cancels it, and its import does not begin in another session); an import whose transaction
+began is not cancelled. The body (up to 41 MiB) is read into one array of its declared size after a heap check. Decompression is
+streamed with a running cap of 256 MiB (a GZip bomb of 256 MiB of zeros in a 300 KiB file is refused within a
+second). The MAC pass allocates nothing per block, and blocks of data under 1 KiB (except the last) are refused,
+so a file cannot make it run a million HMACs. The XML is never a tree: StAX with DTDs, external entities and
+entity replacement off, no resolver, and a DTD or an entity reference refuses the file, so neither a
+billion-laughs document nor an external entity is ever expanded or read; depth, element, entry, string and history
+counts are capped. The caps on counts alone did not bound memory: a single attribute, comment, processing
+instruction or CDATA section of 200 MB, compressed into a 190 KiB file, made the parser's buffers grow to about
+1 GiB per pass, and 200 values of a million characters about 1.4 GiB (found by a security review). So a guard on
+the bytes in front of StAX refuses comments, CDATA and processing instructions (KeePass writes none) and caps a
+tag with its attributes at 64 KiB and a text between tags at 2 MiB; a value is kept only up to 64 Ki characters
+and an entry only up to 28 000 characters of values (twice what format 7 can store), beyond which its values are
+read past without a copy and the entry is left out; at most 96 MiB of values are copied per pass, and the heap
+check runs at every entry. Those files now cost about 2 MiB per pass (refused), and 250 MiB of XML in 4 000
+entries of 64 000-character notes about 31 MiB. Protected values
+(passwords and fields KeePass protects in memory) reach the parser only as Base64 of inner-stream ciphertext:
+they are decoded into owned `byte[]`, XORed with the inner stream and decoded as UTF-8 by our own strict
+decoder into the field's `char[]`; every intermediate is wiped, and so are the keys, the reused block and
+inflate buffers, Bouncy Castle's copies of the keys and the binaries no attachment took. Notes that KeePass
+protects become a hidden field. References and placeholders (`{REF:…}`) are never
+resolved: imported text has no meaning in Hatchlock beyond itself. *Memory:* one pass over 2 000 entries with
+five older versions each (8 MiB of XML) allocates 15 MiB (`ImportMemoryTest`; about a third of it the import
+items and their checks), preview and import being two passes; attachments add the `HeapCheck` factor of 4.
+Tests: files written in the test by a writer of its own on the JCE and Bouncy Castle (every cipher × KDF ×
+compression × inner stream, all key-file forms, history, recycle bin, attachments, the three forms of one-time
+codes), vectors computed outside the JVM with Python's `hashlib` and OpenSSL 3 (`kdf ARGON2D`,
+`enc -aes-256-ecb`, `enc -chacha20`), attack tests (KDF parameters refused before any allocation, altered,
+truncated, reordered and extended files, bad padding behind valid MACs, a GZip bomb, DTDs and entities, the
+caps) and a fuzz test of mutated files and of mutated plaintext re-encrypted with the known key.
 
 **Import of the token.** A row's token is used only if this vault has its key
 (its own token salt, or a key in the keyring, 9.5) **and** the token derives

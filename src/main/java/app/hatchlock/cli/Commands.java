@@ -183,16 +183,19 @@ public final class Commands {
                       Deletes an entry with all its passwords.
                       --yes   do not ask for confirmation"""),
             vaultCommand("import", new Needs("a file to import, or a site and a token", 1),
-                    Set.of("--user", "--url", "--notes", "--dry-run", "--duplicates", "--yes"), """
-                    hatch import <file> [--dry-run] [--duplicates skip|add] [--yes]
+                    Set.of("--user", "--url", "--notes", "--dry-run", "--duplicates", "--yes", "--key-file"), """
+                    hatch import <file> [--key-file <file>] [--dry-run] [--duplicates skip|add] [--yes]
                       Imports an export, recognised by its content: Hatchlock's complete export
                       (every kind of entry, fields, tags, previous passwords), a Bitwarden JSON
                       export (also a password-protected one: it asks for its password), a Proton
                       Pass export (.zip, also PGP-encrypted: it asks for its passphrase), a
-                      1Password export (.1pux, with its attachments), or a CSV export of
-                      Bitwarden, 1Password, Chrome/Edge/Brave, Firefox or a spreadsheet.
-                      Encrypted exports (hatch export, or age -p) ask for their passphrase.
-                      Only a .1pux file brings attachments; other export files have none.
+                      1Password export (.1pux, with its attachments), a KeePass or KeePassXC
+                      database (.kdbx, KDBX 4, with its attachments: it asks for its password),
+                      or a CSV export of Bitwarden, 1Password, Chrome/Edge/Brave, Firefox or a
+                      spreadsheet. Encrypted exports (hatch export, or age -p) ask for their
+                      passphrase. Only .1pux and .kdbx files bring attachments.
+                      --key-file <file>      the key file of a KeePass database (with or without
+                                             its password; not the vault's own --keyfile)
                       --dry-run              only show what would be imported
                       --duplicates skip|add  entries for the same account as an existing entry:
                                              same title and username, or same username at

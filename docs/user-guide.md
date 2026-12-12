@@ -94,7 +94,31 @@ the app asks you to type two of its groups before it saves anything.
   tag *archived*, so you can find it and delete it if you no longer need it. Attachments come over
   as far as the vault allows: 1 MiB per file, 10 per entry, 32 MiB in the whole vault. Not taken
   over, and named in the preview: items in the 1Password trash, passkeys, attachments beyond those
-  limits, older previous passwords, and the creation and change times. CSV exports of Bitwarden, 1Password,
+  limits, older previous passwords, and the creation and change times. From **KeePass** or
+  **KeePassXC** nothing has to be exported: choose the database itself, the *.kdbx* file (format KDBX 4,
+  written by KeePassXC 2.3 and later and KeePass 2.35 and later; at most 40 MiB). The app asks for its
+  password and, if the database has one, its **key file** (any file KeePass uses as key file, for example a
+  *.keyx*; leave the password empty if the database has a key file only). Opening it derives its key with the
+  settings of the database, which can take some seconds (KeePassXC's default about one to three); a bar shows
+  the progress, and *Cancel* stops it. Every entry comes over: entries with a password as logins (username,
+  password, website, further KeePassXC websites, notes), entries without one as *other*, entries with only notes
+  as notes; protected custom fields hidden, the others as text; one-time codes (KeePassXC's, KeePass's
+  *TimeOtp* and the older *TOTP Seed*); tags, and the group path as one more tag (*Work/Mail*); the expiry date;
+  the newest five previous passwords; attachments within the limits above. Entries in the recycle bin are
+  skipped. References and placeholders such as *{REF:…}* are kept as the text they are, not resolved: the
+  preview names those entries, so you can replace the text with the value. Not taken over, and named in the
+  preview: colours, icons, auto-type and override URL settings, plugin and browser settings, older versions of
+  entries (except their passwords), passkeys, and the creation and change times; counter-based one-time codes
+  (HOTP) come over as hidden fields, because Hatchlock computes time-based codes only. A database that needs a
+  **YubiKey or OnlyKey** (challenge-response) cannot be opened without the device: remove it in KeePassXC for the
+  import, or save a copy without it. An empty password counts as no password (as in KeePassXC); a database
+  that KeePass 2 created with an empty password *and* a key file does not open that way: set a password in KeePass
+  first. An older database (KDBX 3.1, or a KeePass 1 *.kdb*) is refused with the
+  advice to open it in KeePassXC or KeePass and save it as KDBX 4 (*Database settings → Encryption*). If the
+  database asks for more key derivation work than Hatchlock accepts (Argon2 memory in MiB times passes above
+  20 480, or more than 1 GiB of memory), lower it there the same way. On the command line:
+  `hatch import Passwords.kdbx --key-file Passwords.keyx` (the option *--key-file* is the database's key file,
+  not the vault's own *--keyfile*). CSV exports of Bitwarden, 1Password,
   Apple Passwords/Safari, Proton Pass, Chrome/Edge/Brave and Firefox are recognised too (logins
   only, with their one-time codes, and folders, tags and favourites where the export has them). You see
   a preview before anything is saved; under *Not taken over* it lists per kind of data what the file

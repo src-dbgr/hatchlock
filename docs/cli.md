@@ -34,6 +34,7 @@ hatch save github recovery-codes.pdf ~/codes.pdf   # save it to exactly that pat
 hatch detach github recovery-codes.pdf      # remove it for good (asks first; --yes does not)
 hatch rotate github                         # new password; the old one: hatch get github --previous 1
 hatch import bitwarden_export.json --dry-run   # preview an import (JSON, CSV, encrypted exports)
+hatch import Passwords.kdbx --key-file Passwords.keyx   # a KeePass database (asks for its password)
 hatch export backup.json.age                # all entries, complete, encrypted with a passphrase you choose
 hatch export shared.json.age --select github   # only these entries, to give them to someone (also --tag, --favorites)
 hatch master                                # change the master passphrase

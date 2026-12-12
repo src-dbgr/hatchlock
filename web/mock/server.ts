@@ -80,6 +80,9 @@ export class MockServer {
   /** The browser bridge (pairings belong to the computer, not to a vault). */
   readonly bridge: MockBridge;
   private lastRequest: number;
+  /** KeePass import jobs (docs/API.md "KeePass database"): one at a time. */
+  private keePassJob: MockKeePassJob | null = null;
+  private keePassJobs = 0;
   private readonly delay: (ms: number) => Promise<void>;
   private readonly now: () => number;
 
@@ -121,6 +124,7 @@ export class MockServer {
 
   bodyLimit(method: string, pathname: string): number {
     if (method === "POST" && (pathname === "/api/import/age" || pathname === "/api/import/encrypted")) return ENCRYPTED_IMPORT_LIMIT;
+    if (method === "POST" && pathname === "/api/import/keepass") return KEEPASS_IMPORT_LIMIT;
     if (method === "POST" && /^\/api\/entries\/[^/]+\/attachments$/.test(pathname)) return UPLOAD_LIMIT;
     return method === "POST" && pathname === "/api/import/csv" ? CSV_LIMIT : BODY_LIMIT;
   }
@@ -256,6 +260,7 @@ export class MockServer {
       return res;
     }
     if (route === "POST /api/lock") {
+      this.keePassJob = null; // a KeePass job ends with the lock, as on the server
       vault.lock();
       return empty();
     }
@@ -358,6 +363,39 @@ export class MockServer {
       const content = utf8(file!);
       const csv = content.trimStart().startsWith("{") ? openMockBitwarden(content, utf8(passphrase!)) : openMockAge(content, utf8(passphrase!));
       return json(200, vault.csv(csv, mode, duplicates));
+    }
+    if (route === "POST /api/import/keepass") {
+      vault.requireUnlocked();
+      const mode = url.searchParams.get("mode");
+      const duplicates = url.searchParams.get("duplicates") ?? "skip";
+      if (mode !== "preview" && mode !== "import") throw new HttpError(400, "mode must be preview or import");
+      if (duplicates !== "skip" && duplicates !== "add") throw new HttpError(400, "duplicates must be skip or add");
+      const [password, keyFile, file] = frameFields(body, 3);
+      if (!isMockKeePass(file!)) throw new HttpError(400, "This is not a KeePass database", "KDBX_INVALID", { problem: "header" });
+      this.keePassJobs++;
+      const id = this.keePassJobs.toString(16).padStart(32, "0");
+      this.keePassJob = { id, mode, duplicates, password: utf8(password!), keyFile: utf8(keyFile!), file: Buffer.from(file!), polls: 0 };
+      return json(202, { job: id });
+    }
+    const keePassJob = /^\/api\/import\/jobs\/([0-9a-f]{32})(\/cancel)?$/.exec(path);
+    if (keePassJob) {
+      const current = this.keePassJob;
+      if (current === null || current.id !== keePassJob[1]) throw new HttpError(404, "Not found", "NOT_FOUND");
+      if (keePassJob[2]) {
+        if (method !== "POST") throw new HttpError(404, "Not found", "NOT_FOUND");
+        this.keePassJob = null;
+        return empty();
+      }
+      if (method !== "GET") throw new HttpError(404, "Not found", "NOT_FOUND");
+      vault.requireUnlocked();
+      current.polls++;
+      // a key derivation of about 1.2 s, then the entries
+      if (current.polls === 1) return json(200, { state: "running", phase: "key", elapsedMillis: 400, estimateMillis: 1200 });
+      if (current.polls === 2) return json(200, { state: "running", phase: "reading", elapsedMillis: 50, estimateMillis: 1200 });
+      this.keePassJob = null;
+      const csv = openMockKeePass(current);
+      const result = vault.csv(csv, current.mode, current.duplicates);
+      return json(200, { state: "done", result: { ...result, ...("format" in result ? { format: "KeePass (KDBX 4)" } : {}) } });
     }
     if (route === "POST /api/import/csv") {
       const mode = url.searchParams.get("mode");
@@ -732,6 +770,7 @@ const OCTET_ROUTES = new Set([
   "POST /api/import/csv",
   "POST /api/import/age",
   "POST /api/import/encrypted",
+  "POST /api/import/keepass",
   "POST /api/export/age",
   "POST /api/export/json-age",
   "POST /api/export/selected",
@@ -761,4 +800,52 @@ function checkContentType(route: string, header: string | undefined, bodyLength:
   } else if (bodyLength > 0 && type !== "application/json") {
     throw new HttpError(415, "expected application/json");
   }
+}
+
+/** The KeePass database of the mock: up to 40 MiB, a key file and the frame beside it. */
+export const KEEPASS_IMPORT_LIMIT = 40 * 1024 * 1024 + 1024 * 1024 + 64 * 1024;
+
+const KEEPASS_SIGNATURE = [0x03, 0xd9, 0xa2, 0x9a, 0x67, 0xfb, 0x4b, 0xb5];
+
+interface MockKeePassJob {
+  id: string;
+  mode: "preview" | "import";
+  duplicates: "skip" | "add";
+  password: string;
+  keyFile: string;
+  file: Buffer;
+  polls: number;
+}
+
+function isMockKeePass(file: Uint8Array): boolean {
+  return file.length > 8 && KEEPASS_SIGNATURE.every((b, i) => file[i] === b);
+}
+
+/**
+ * A KeePass database of the mock, not a real one: the KDBX signature, then lines "password:<password>" and
+ * optionally "keyfile:<content of the key file>", an empty line and a CSV of the entries. A wrong password or key
+ * file is 401 KDBX_WRONG_KEY, as from the real job.
+ */
+export function mockKeePassFile(csv: string, password: string, keyFile = ""): Uint8Array<ArrayBuffer> {
+  const head = `password:${password}\n${keyFile === "" ? "" : `keyfile:${keyFile}\n`}\n`;
+  const text = new TextEncoder().encode(head + csv);
+  const file = new Uint8Array(KEEPASS_SIGNATURE.length + text.length);
+  file.set(KEEPASS_SIGNATURE);
+  file.set(text, KEEPASS_SIGNATURE.length);
+  return file;
+}
+
+function openMockKeePass(job: MockKeePassJob): Uint8Array {
+  const text = job.file.subarray(KEEPASS_SIGNATURE.length).toString("utf8");
+  const split = text.indexOf("\n\n");
+  const head = split < 0 ? "" : text.slice(0, split);
+  const password = /^password:(.*)$/m.exec(head)?.[1] ?? "";
+  const keyFile = /^keyfile:(.*)$/m.exec(head)?.[1] ?? "";
+  if (job.password === "" && job.keyFile === "") {
+    throw new HttpError(400, "The password of the KeePass database is required", "VALUE_REQUIRED", { what: "keepassKey" });
+  }
+  if (password !== job.password || keyFile !== job.keyFile) {
+    throw new HttpError(401, "The password or key file does not open this KeePass database.", "KDBX_WRONG_KEY");
+  }
+  return new TextEncoder().encode(text.slice(split + 2));
 }

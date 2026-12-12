@@ -92,7 +92,14 @@ class ItemBuilder {
 
     /** Whether a one-time code was added or reported; an invalid one is left out with a warning. */
     final boolean totp(String label, Node value) {
-        char[] secret = secret(value);
+        return totp(label, secret(value));
+    }
+
+    /**
+     * Whether a one-time code was added or reported, from its value ({@code otpauth://} URI or base32 key); not
+     * modified, the caller wipes it (or it is one of {@link #owned}).
+     */
+    final boolean totp(String label, char[] secret) {
         if (secret == null || secret.length == 0) {
             return false;
         }

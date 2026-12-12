@@ -1,5 +1,5 @@
 // State and text logic of the CSV import dialog. Pure functions, no DOM.
-import type { CsvImportResult, CsvPreview, DuplicateMode, NotImported } from "../api/types";
+import type { CsvImportResult, CsvPreview, DuplicateMode, KeePassProgress, NotImported } from "../api/types";
 import { noticeText, serverText, type ServerNotice } from "../api/serverMessages";
 import { t } from "../i18n";
 
@@ -22,6 +22,35 @@ export const MAX_ENCRYPTED_JSON_BYTES = Math.floor((MAX_CSV_BYTES + 16) / 3) * 4
  */
 export const MAX_PROTON_BYTES = 16 * 1024 * 1024;
 
+/** A KeePass database (KDBX 4): up to 40 MiB, the server's limit (32 MiB of attachments plus the XML). */
+export const MAX_KEEPASS_BYTES = 40 * 1024 * 1024;
+/** A KeePass key file: any file, read up to 1 MiB. */
+export const MAX_KEEPASS_KEY_FILE_BYTES = 1024 * 1024;
+
+const KEEPASS_SIGNATURE = [0x03, 0xd9, 0xa2, 0x9a] as const;
+
+/**
+ * True if the bytes begin with the signature of a KeePass database: KDBX of any version (`67 FB 4B B5`), a
+ * pre-release (`66`) or KeePass 1 (`65`). The server reads the version and refuses what it does not read.
+ */
+export function isKeePass(bytes: Uint8Array): boolean {
+  if (bytes.length < 8) return false;
+  for (let i = 0; i < 4; i++) if (bytes[i] !== KEEPASS_SIGNATURE[i]) return false;
+  return (bytes[4] === 0x67 || bytes[4] === 0x66 || bytes[4] === 0x65) && bytes[5] === 0xfb && bytes[6] === 0x4b && bytes[7] === 0xb5;
+}
+
+/** The share of the key derivation done, 0 to 95 (the estimate can be short; the rest shows as "reading"). */
+export function keePassPercent(progress: KeePassProgress): number {
+  if (progress.phase === "reading") return 100;
+  if (progress.phase !== "key" || progress.estimateMillis <= 0) return 0;
+  return Math.min(95, Math.round((progress.elapsedMillis / progress.estimateMillis) * 100));
+}
+
+/** Seconds of the estimate, at least 1. */
+export function keePassSeconds(progress: KeePassProgress): number {
+  return Math.max(1, Math.round(progress.estimateMillis / 1000));
+}
+
 const AGE_MAGIC = "age-encryption.org/";
 const AGE_ARMOR = "-----BEGIN AGE ENCRYPTED FILE-----";
 
@@ -32,7 +61,7 @@ export function isAgeFile(bytes: Uint8Array): boolean {
 }
 
 /** The encrypted file the import dialog asks a passphrase for. */
-export type EncryptedKind = "age" | "bitwarden" | "proton";
+export type EncryptedKind = "age" | "bitwarden" | "proton" | "keepass";
 
 const PGP_ARMOR = "-----BEGIN PGP MESSAGE-----";
 const PROTON_PGP_ENTRY = "Proton Pass/data.pgp";
@@ -125,6 +154,7 @@ export function supportedExports(): readonly { id: string; name: string; how: st
     { id: "1password", name: "1Password", how: t("io.import.how.onePassword") },
     { id: "apple", name: "Apple Passwords, Safari", how: t("io.import.how.apple") },
     { id: "proton", name: "Proton Pass", how: t("io.import.how.proton") },
+    { id: "keepass", name: "KeePass, KeePassXC", how: t("io.import.how.keepass") },
     { id: "chromium", name: "Chrome, Edge, Brave", how: t("io.import.how.chromium") },
     { id: "firefox", name: "Firefox", how: t("io.import.how.firefox") },
     { id: "other", name: t("io.import.source.other"), how: t("io.import.how.other") },
@@ -140,9 +170,24 @@ export type CsvState =
   | { step: "choose"; error: string | null }
   | { step: "reading"; fileName: string }
   /** An encrypted export: its passphrase is asked before the preview. */
-  | { step: "passphrase"; fileName: string; kind: EncryptedKind; error: string | null; checking: boolean }
+  | {
+      step: "passphrase";
+      fileName: string;
+      kind: EncryptedKind;
+      error: string | null;
+      checking: boolean;
+      /** A KeePass database being opened: the progress of its job. */
+      progress: KeePassProgress | null;
+    }
   | { step: "preview"; fileName: string; preview: CsvPreview; duplicates: DuplicateMode; error: string | null }
-  | { step: "importing"; fileName: string; preview: CsvPreview; duplicates: DuplicateMode };
+  | {
+      step: "importing";
+      fileName: string;
+      preview: CsvPreview;
+      duplicates: DuplicateMode;
+      /** A KeePass database being imported: the progress of its job. */
+      progress: KeePassProgress | null;
+    };
 
 export type CsvEvent =
   | { type: "fileChosen"; fileName: string }
@@ -153,6 +198,9 @@ export type CsvEvent =
   | { type: "failed"; message: string }
   | { type: "setDuplicates"; duplicates: DuplicateMode }
   | { type: "importStarted" }
+  | { type: "keePassProgress"; progress: KeePassProgress }
+  /** A KeePass job was cancelled: back to the password, or to the preview. */
+  | { type: "cancelled" }
   | { type: "reset" };
 
 export const INITIAL_CSV_STATE: CsvState = { step: "choose", error: null };
@@ -163,26 +211,38 @@ export function csvReducer(state: CsvState, event: CsvEvent): CsvState {
       return { step: "reading", fileName: event.fileName };
     case "encrypted":
       if (state.step !== "reading") return state;
-      return { step: "passphrase", fileName: state.fileName, kind: event.kind, error: null, checking: false };
+      return { step: "passphrase", fileName: state.fileName, kind: event.kind, error: null, checking: false, progress: null };
     case "passphraseChecking":
       if (state.step !== "passphrase") return state;
-      return { ...state, error: null, checking: true };
+      return { ...state, error: null, checking: true, progress: null };
     case "passphraseFailed":
       if (state.step !== "passphrase") return state;
-      return { ...state, error: event.message, checking: false };
+      return { ...state, error: event.message, checking: false, progress: null };
     case "previewLoaded":
       if (state.step !== "reading" && state.step !== "passphrase") return state;
       return { step: "preview", fileName: state.fileName, preview: event.preview, duplicates: "skip", error: null };
     case "failed":
       // A failed import keeps the preview so the user can retry; anything else starts over.
-      if (state.step === "importing") return { ...state, step: "preview", error: event.message };
+      if (state.step === "importing") {
+        return { step: "preview", fileName: state.fileName, preview: state.preview, duplicates: state.duplicates, error: event.message };
+      }
       return { step: "choose", error: event.message };
     case "setDuplicates":
       if (state.step !== "preview") return state;
       return { ...state, duplicates: event.duplicates };
     case "importStarted":
       if (state.step !== "preview" || importCount(state.preview, state.duplicates) === 0) return state;
-      return { step: "importing", fileName: state.fileName, preview: state.preview, duplicates: state.duplicates };
+      return { step: "importing", fileName: state.fileName, preview: state.preview, duplicates: state.duplicates, progress: null };
+    case "keePassProgress":
+      if (state.step === "passphrase" && state.checking) return { ...state, progress: event.progress };
+      if (state.step === "importing") return { ...state, progress: event.progress };
+      return state;
+    case "cancelled":
+      if (state.step === "passphrase") return { ...state, checking: false, progress: null, error: null };
+      if (state.step === "importing") {
+        return { step: "preview", fileName: state.fileName, preview: state.preview, duplicates: state.duplicates, error: null };
+      }
+      return state;
     case "reset":
       return INITIAL_CSV_STATE;
   }
@@ -192,6 +252,7 @@ export function csvReducer(state: CsvState, event: CsvEvent): CsvState {
 export function csvFileProblem(file: { name: string; size: number }): string | null {
   if (file.size === 0) return t("io.import.fileEmpty");
   if (/\.1pux$/i.test(file.name)) return file.size > MAX_PROTON_BYTES ? t("io.import.fileTooLargeOnePassword") : null;
+  if (/\.kdbx?$/i.test(file.name)) return file.size > MAX_KEEPASS_BYTES ? t("io.import.fileTooLargeKeePass") : null;
   if (/\.(zip|pgp)$/i.test(file.name)) return file.size > MAX_PROTON_BYTES ? t("io.import.fileTooLargeProton") : null;
   const limit = /\.age$/i.test(file.name) ? MAX_AGE_BYTES : /\.json$/i.test(file.name) ? MAX_ENCRYPTED_JSON_BYTES : MAX_CSV_BYTES;
   if (file.size > limit) return t("io.import.fileTooLarge");

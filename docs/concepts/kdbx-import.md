@@ -1,6 +1,10 @@
 # Concept: import of KeePass databases (KDBX 4)
 
-*Status: decided, December 2026, with the owner decisions of section 11; not built. It compares
+*Status: decided, December 2026, with the owner decisions of section 11; built in December 2026
+(`importer/KdbxImport` and its classes; the web API and the measured numbers are in docs/API.md, "KeePass
+database", with the jobs of 7.2 as `POST /api/import/keepass`, and DESIGN.md 9.10). Built as planned, except
+that one pass over 2 000 entries with history measured 15 MiB rather than the estimated 10 MiB, and that the UTF-8
+of protected values is decoded by a strict decoder of the reader's own. It compares
 a library with a reader of our own, states the limits and the attacker review a reader must meet,
 maps KeePass data to format 7 and plans the implementation. The plan reuses the attachment import
 of the 1PUX import (1Password). Section numbers of the form "DESIGN 9.10" refer to [DESIGN.md](../../DESIGN.md),

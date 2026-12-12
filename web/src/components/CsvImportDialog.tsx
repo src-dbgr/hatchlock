@@ -1,6 +1,6 @@
 import { useEffect, useId, useReducer, useRef, type ChangeEvent, type FormEvent } from "react";
-import { api, ApiError, hasReason, isReadOnlyRefusal } from "../api/client";
-import type { DuplicateMode } from "../api/types";
+import { api, ApiError, hasReason, isReadOnlyRefusal, KeePassCancelled } from "../api/client";
+import type { CsvImportResult, CsvPreview, DuplicateMode, KeePassProgress } from "../api/types";
 import { useApp } from "../context";
 import {
   csvFileProblem,
@@ -12,7 +12,11 @@ import {
   importResultMessage,
   INITIAL_CSV_STATE,
   isAgeFile,
+  isKeePass,
   isProtonPassEncrypted,
+  keePassPercent,
+  keePassSeconds,
+  MAX_KEEPASS_KEY_FILE_BYTES,
   isPasswordProtectedJson,
   jsonImportNote,
   formatName,
@@ -36,13 +40,36 @@ const ENCRYPTED_LEAD = {
   age: "io.import.encryptedAge",
   bitwarden: "io.import.encryptedBitwarden",
   proton: "io.import.encryptedProton",
+  keepass: "io.import.encryptedKeePass",
 } as const satisfies Record<EncryptedKind, MessageKey>;
 
 const DECRYPTING = {
   age: "io.import.decryptingAge",
   bitwarden: "io.import.decryptingBitwarden",
   proton: "io.import.decryptingProton",
+  keepass: "io.import.decryptingKeePass",
 } as const satisfies Record<EncryptedKind, MessageKey>;
+
+/** The progress of opening or importing a KeePass database: the phase, a bar for the key derivation. */
+function KeePassProgressView({ progress }: { progress: KeePassProgress | null }) {
+  const { t } = useI18n();
+  const text =
+    progress?.phase === "waiting"
+      ? t("io.import.keepassWaiting")
+      : progress?.phase === "reading"
+      ? t("io.import.keepassReading")
+      : progress?.phase === "key"
+        ? t("io.import.keepassKey", { seconds: keePassSeconds(progress) })
+        : t("io.import.decryptingKeePass");
+  return (
+    <div className="keepass-progress small">
+      <p className="loading-line" role="status">
+        <span className="spinner" aria-hidden="true" /> {text}
+      </p>
+      <progress max={100} value={progress === null ? 0 : keePassPercent(progress)} aria-label={t("io.import.keepassProgress")} />
+    </div>
+  );
+}
 
 /**
  * Import of a file: Hatchlock's complete export, a Bitwarden JSON export or a Proton Pass export (every kind of
@@ -65,6 +92,13 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
   /** The export passphrase of an encrypted file, once it opened the file; null for a CSV file. */
   const passphrase = useRef<string | null>(null);
   const passphraseInput = useRef<HTMLInputElement>(null);
+  /** The key file of a KeePass database (wiped with the buffer), whether the file is one, and its running job. */
+  const keyFile = useRef<Uint8Array<ArrayBuffer> | null>(null);
+  const keyFileInput = useRef<HTMLInputElement>(null);
+  const keePass = useRef(false);
+  const job = useRef<AbortController | null>(null);
+  const keyFileId = useId();
+  const keyFileHintId = useId();
   const alive = useRef(true);
   const fileId = useId();
   const hintId = useId();
@@ -82,7 +116,11 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
     buffer.current?.fill(0);
     buffer.current = null;
     passphrase.current = null;
+    keyFile.current?.fill(0);
+    keyFile.current = null;
+    keePass.current = false;
     if (passphraseInput.current) passphraseInput.current.value = "";
+    if (keyFileInput.current) keyFileInput.current.value = "";
     if (fileRef.current) fileRef.current.value = "";
   };
 
@@ -90,9 +128,12 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
     alive.current = true;
     return () => {
       alive.current = false;
+      job.current?.abort(); // a KeePass job still running is cancelled on the server
       buffer.current?.fill(0);
       buffer.current = null;
       passphrase.current = null;
+      keyFile.current?.fill(0);
+      keyFile.current = null;
     };
   }, []);
 
@@ -126,7 +167,16 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
         return;
       }
       buffer.current = bytes;
-      const kind = isAgeFile(bytes) ? "age" : isPasswordProtectedJson(bytes) ? "bitwarden" : isProtonPassEncrypted(bytes) ? "proton" : null;
+      keePass.current = isKeePass(bytes);
+      const kind = keePass.current
+        ? "keepass"
+        : isAgeFile(bytes)
+          ? "age"
+          : isPasswordProtectedJson(bytes)
+            ? "bitwarden"
+            : isProtonPassEncrypted(bytes)
+              ? "proton"
+              : null;
       if (kind !== null) {
         dispatch({ type: "encrypted", kind });
         return;
@@ -138,11 +188,81 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
     }
   };
 
+  /** The key file of a KeePass database, read into its own buffer (at most 1 MiB). */
+  const onKeyFile = async (e: ChangeEvent<HTMLInputElement>) => {
+    keyFile.current?.fill(0);
+    keyFile.current = null;
+    const file = e.target.files?.[0];
+    if (!file || state.step !== "passphrase") return;
+    if (file.size > MAX_KEEPASS_KEY_FILE_BYTES) {
+      e.target.value = "";
+      dispatch({ type: "passphraseFailed", message: t("io.import.keepassKeyFileTooLarge") });
+      return;
+    }
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    if (!alive.current) {
+      bytes.fill(0);
+      return;
+    }
+    keyFile.current = bytes;
+  };
+
+  /** Runs a KeePass job with its progress; the abort of `job` cancels it on the server. */
+  const runKeePass = async <T extends CsvPreview | CsvImportResult>(
+    mode: T extends CsvPreview ? "preview" : "import",
+    password: string,
+    duplicates: DuplicateMode,
+  ): Promise<T> => {
+    const controller = new AbortController();
+    job.current = controller;
+    try {
+      return await api.runKeePass<T>(mode, buffer.current!, password, keyFile.current, duplicates, (progress) => {
+        if (alive.current && !controller.signal.aborted) dispatch({ type: "keePassProgress", progress });
+      }, controller.signal);
+    } finally {
+      if (job.current === controller) job.current = null;
+    }
+  };
+
+  const cancelJob = () => job.current?.abort();
+
+  /** Opens a KeePass database on the server for the preview; a wrong password or key file stays on this step. */
+  const openKeePass = async () => {
+    const typed = passphraseInput.current?.value ?? "";
+    if (typed === "" && keyFile.current === null) {
+      dispatch({ type: "passphraseFailed", message: t("io.import.keepassKeyRequired") });
+      return;
+    }
+    dispatch({ type: "passphraseChecking" });
+    try {
+      const preview = await runKeePass<CsvPreview>("preview", typed, "skip");
+      if (!alive.current) return;
+      passphrase.current = typed;
+      if (passphraseInput.current) passphraseInput.current.value = "";
+      dispatch({ type: "previewLoaded", preview });
+    } catch (err) {
+      if (!alive.current) return;
+      if (err instanceof KeePassCancelled) {
+        dispatch({ type: "cancelled" });
+        notify(t("io.import.cancelled"), "info");
+      } else if (hasReason(err, "KDBX_WRONG_KEY") || hasReason(err, "KEY_FILE_INVALID") || hasReason(err, "VALUE_REQUIRED") ||
+        hasReason(err, "IMPORT_RUNNING")) {
+        if (passphraseInput.current) passphraseInput.current.value = "";
+        dispatch({ type: "passphraseFailed", message: (err as ApiError).message });
+        window.setTimeout(() => passphraseInput.current?.focus(), 0);
+      } else fail(err);
+    }
+  };
+
   /** Decrypts the encrypted export on the server for the preview; a wrong passphrase stays on this step. */
   const openEncrypted = async (e: FormEvent) => {
     e.preventDefault();
     const typed = passphraseInput.current?.value ?? "";
     if (state.step !== "passphrase" || state.checking || buffer.current === null) return;
+    if (state.kind === "keepass") {
+      await openKeePass();
+      return;
+    }
     if (typed === "") {
       dispatch({ type: "passphraseFailed", message: t("io.import.passphraseRequired") });
       return;
@@ -170,14 +290,23 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
     dispatch({ type: "importStarted" });
     try {
       const encrypted = passphrase.current !== null;
-      const result = encrypted
-        ? await api.importAge(buffer.current, passphrase.current ?? "", duplicates)
-        : await api.importCsv(buffer.current, duplicates);
+      const result = keePass.current
+        ? await runKeePass<CsvImportResult>("import", passphrase.current ?? "", duplicates)
+        : encrypted
+          ? await api.importAge(buffer.current, passphrase.current ?? "", duplicates)
+          : await api.importCsv(buffer.current, duplicates);
       wipe();
       notify(importResultMessage(result), "success");
       if (!encrypted) notify(t("io.import.deleteReminder"), "info");
       onImported();
     } catch (err) {
+      if (err instanceof KeePassCancelled) {
+        if (alive.current) {
+          dispatch({ type: "cancelled" });
+          notify(t("io.import.cancelled"), "info");
+        }
+        return;
+      }
       // The file stays chosen (preview kept); the state shows the vault as read-only.
       if (isReadOnlyRefusal(err)) void refreshInfo();
       if (err instanceof ApiError && err.kind === "invalid") dispatch({ type: "failed", message: err.message });
@@ -202,30 +331,64 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
             })}
           </p>
           <PassphraseInput
-            label={state.kind === "bitwarden" ? t("io.import.exportPassword") : t("io.exportPassphrase")}
+            label={
+              state.kind === "keepass"
+                ? t("io.import.keepassPassword")
+                : state.kind === "bitwarden"
+                  ? t("io.import.exportPassword")
+                  : t("io.exportPassphrase")
+            }
             inputRef={passphraseInput}
             disabled={busy}
             autoFocus
             invalid={state.error !== null}
           />
+          {state.kind === "keepass" ? (
+            <div className="field">
+              <label htmlFor={keyFileId}>{t("io.import.keepassKeyFile")}</label>
+              <input
+                ref={keyFileInput}
+                id={keyFileId}
+                className="input file-input"
+                type="file"
+                disabled={busy}
+                aria-describedby={keyFileHintId}
+                onChange={(e) => void onKeyFile(e)}
+              />
+              <p id={keyFileHintId} className="field-hint">
+                {t("io.import.keepassKeyFileHint")}
+              </p>
+            </div>
+          ) : null}
           {state.error ? (
             <p className="form-error" role="alert">
               {state.error}
             </p>
           ) : null}
-          {state.checking ? (
+          {state.checking && state.kind === "keepass" ? <KeePassProgressView progress={state.progress} /> : null}
+          {state.checking && state.kind !== "keepass" ? (
             <p className="loading-line small" role="status">
               <span className="spinner" aria-hidden="true" /> {t(DECRYPTING[state.kind])}
             </p>
           ) : null}
           <div className="dialog-actions">
             {ro.reason}
-            <button type="button" className="button" onClick={startOver} disabled={busy}>
-              {t("io.import.chooseAnother")}
-            </button>
+            {state.checking && state.kind === "keepass" ? (
+              <button type="button" className="button" onClick={cancelJob}>
+                {t("common.cancel")}
+              </button>
+            ) : (
+              <button type="button" className="button" onClick={startOver} disabled={busy}>
+                {t("io.import.chooseAnother")}
+              </button>
+            )}
             <button type="submit" className="button button-primary" disabled={busy}>
               {state.checking ? <span className="spinner" aria-hidden="true" /> : null}
-              {state.checking ? t("io.import.decrypting") : t("io.import.decryptAndPreview")}
+              {state.checking
+                ? t("io.import.decrypting")
+                : state.kind === "keepass"
+                  ? t("io.import.openAndPreview")
+                  : t("io.import.decryptAndPreview")}
             </button>
           </div>
         </form>
@@ -236,6 +399,7 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
               json: <span className="mono">.json</span>,
               zip: <span className="mono">.zip</span>,
               pux: <span className="mono">.1pux</span>,
+              kdbx: <span className="mono">.kdbx</span>,
               age: <span className="mono">.age</span>,
             })}
           </p>
@@ -257,7 +421,7 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
               id={fileId}
               className="input file-input"
               type="file"
-              accept=".json,.csv,.age,.zip,.1pux,.pgp,application/json,text/csv,application/zip"
+              accept=".json,.csv,.age,.zip,.1pux,.pgp,.kdbx,application/json,text/csv,application/zip"
               disabled={busy}
               aria-describedby={state.step === "choose" && state.error !== null ? `${hintId} ${fileErrorId}` : hintId}
               aria-invalid={(state.step === "choose" && state.error !== null) || undefined}
@@ -366,10 +530,17 @@ export function CsvImportDialog({ onClose, onImported }: { onClose: () => void; 
               {state.error}
             </p>
           ) : null}
+          {state.step === "importing" && keePass.current ? <KeePassProgressView progress={state.progress} /> : null}
           <div className="dialog-actions">
-            <button type="button" className="button" onClick={startOver} disabled={busy}>
-              {t("io.import.chooseAnother")}
-            </button>
+            {state.step === "importing" && keePass.current ? (
+              <button type="button" className="button" onClick={cancelJob}>
+                {t("common.cancel")}
+              </button>
+            ) : (
+              <button type="button" className="button" onClick={startOver} disabled={busy}>
+                {t("io.import.chooseAnother")}
+              </button>
+            )}
             <button
               type="button"
               className="button button-primary"

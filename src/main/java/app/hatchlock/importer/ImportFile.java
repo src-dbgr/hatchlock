@@ -46,7 +46,9 @@ public final class ImportFile {
         /** an encrypted Proton Pass export: a ZIP archive with {@code data.pgp}, or an OpenPGP message */
         PROTON_PASS_ENCRYPTED("encrypted Proton Pass export"),
         /** a 1Password export in the 1PUX format: a ZIP archive with {@code export.data} */
-        ONE_PASSWORD_1PUX("1Password export (1PUX)");
+        ONE_PASSWORD_1PUX("1Password export (1PUX)"),
+        /** a KeePass or KeePassXC database (KDBX 4): it needs its password, its key file, or both */
+        KEEPASS("KeePass database (KDBX)");
 
         private final String description;
 
@@ -58,9 +60,9 @@ public final class ImportFile {
             return description;
         }
 
-        /** Whether the file needs a passphrase before it can be read. */
+        /** Whether the file needs a passphrase before it can be read ({@link #KEEPASS}: see {@link #planKeePass}). */
         public boolean encrypted() {
-            return this == AGE || this == BITWARDEN_ENCRYPTED || this == PROTON_PASS_ENCRYPTED;
+            return this == AGE || this == BITWARDEN_ENCRYPTED || this == PROTON_PASS_ENCRYPTED || this == KEEPASS;
         }
     }
 
@@ -71,6 +73,12 @@ public final class ImportFile {
      *                                  that is too large
      */
     public static Type typeOf(byte[] file) {
+        if (KdbxImport.looksLikeKeePass(file)) {
+            if (file.length > KdbxImport.MAX_FILE_BYTES) {
+                throw BitwardenJson.fileTooLarge(KdbxImport.MAX_FILE_BYTES >> 20);
+            }
+            return Type.KEEPASS;
+        }
         if (file.length > MAX_FILE_BYTES) {
             throw BitwardenJson.fileTooLarge(BitwardenJson.MAX_OWN_EXPORT_BYTES / (1024 * 1024));
         }
@@ -107,6 +115,9 @@ public final class ImportFile {
      */
     public static byte[] decrypt(byte[] file, Secret passphrase) throws AgeException {
         return switch (typeOf(file)) {
+            case KEEPASS -> throw new app.hatchlock.message.InvalidInputException(
+                    app.hatchlock.message.Code.MALFORMED_REQUEST, "A KeePass database is opened with its password and"
+                    + " key file, not as an encrypted export");
             case BITWARDEN_ENCRYPTED -> BitwardenEncrypted.decrypt(file, passphrase);
             case PROTON_PASS_ENCRYPTED -> ProtonPassExport.decrypt(file, passphrase);
             // an age file (a complete export of a large vault may hold more than 5 MiB; the reader of its content
@@ -135,7 +146,8 @@ public final class ImportFile {
      * @throws HeapCheck.Refused        if the app has too little memory to read it now
      */
     public static ImportPreview plan(byte[] content, List<Entry> existing, DuplicateMode mode, long attachmentRoom) {
-        if (AgeFile.looksLikeAge(content) || OpenPgpSymmetric.looksLikePgp(content)) {
+        if (AgeFile.looksLikeAge(content) || OpenPgpSymmetric.looksLikePgp(content)
+                || KdbxImport.looksLikeKeePass(content)) {
             throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.EXPORT_NEEDS_PASSWORD, "This is an encrypted export: give its passphrase");
         }
         if (ProtonPassExport.isZip(content) && OnePasswordExport.is1pux(ZipArchive.entries(content))) {
@@ -178,5 +190,33 @@ public final class ImportFile {
         }
         HeapCheck.require(content.length);
         return CsvImport.plan(content, existing, mode);
+    }
+
+    /**
+     * Reads a KeePass database (KDBX 4) with its password, its key file, or both, and compares it with the vault's
+     * entries ({@link KdbxImport}). Preview and import each call this: nothing decrypted is kept between them.
+     *
+     * @param file           not modified; the caller wipes it
+     * @param password       the UTF-8 of the password, or null or empty; not modified, the caller wipes it
+     * @param keyFile        the key file's bytes, or null or empty; not modified, the caller wipes it
+     * @param attachmentRoom bytes of attachments the vault can still take ({@code VaultService.attachmentRoom})
+     * @param progress       the phase, the estimate of the key derivation and the cancel flag
+     * @return the preview; the caller closes it
+     * @throws KdbxImport.WrongKeyException              if the password or key file does not open it
+     * @throws IllegalArgumentException                  for a file that is damaged, unsupported or out of bounds
+     * @throws HeapCheck.Refused                         if the app has too little memory to read it now
+     * @throws app.hatchlock.crypto.ForeignKdf.Cancelled if {@code progress} was cancelled; nothing is kept
+     */
+    public static ImportPreview planKeePass(byte[] file, byte[] password, byte[] keyFile, List<Entry> existing,
+                                            DuplicateMode mode, long attachmentRoom, ImportProgress progress) {
+        ImportDuplicates skipped = mode == DuplicateMode.SKIP
+                ? ImportDuplicates.of(existing.stream().map(Entry::draft).toList()) : null;
+        EntryImportResult result = KdbxImport.parse(file, password, keyFile, attachmentRoom, skipped, progress);
+        try {
+            return EntryImportPlan.of(result, existing, mode);
+        } catch (RuntimeException | Error e) {
+            result.close();
+            throw e;
+        }
     }
 }

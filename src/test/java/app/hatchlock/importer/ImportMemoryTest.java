@@ -226,4 +226,43 @@ class ImportMemoryTest {
             assertTrue((long) file.length * BitwardenJson.PARSE_BYTES_PER_BYTE >= previewBytes, name);
         }
     }
+
+    /**
+     * A KeePass database of 2 000 entries, each with five older versions (8 MiB of XML; docs/concepts/kdbx-import.md,
+     * section 5): one pass of the reader (decrypting, inflating, StAX, the items with their checks) measured 15 MiB in
+     * 2026-12, about a third of it the items themselves. The Argon2 blocks come from the shared pool, filled by the
+     * warm-up run; preview and import are two such passes.
+     */
+    @Test
+    void aKeePassDatabaseOfTwoThousandEntriesWithHistory() {
+        StringBuilder entries = new StringBuilder();
+        for (int i = 0; i < 2000; i++) {
+            StringBuilder history = new StringBuilder("<History>");
+            for (int h = 0; h < 5; h++) {
+                history.append(KdbxFixtures.entry("", "Title", "site-" + i + ".example.com", "UserName",
+                        "user" + i + "@example.com", "*Password", "Old-" + h + "-" + i + "-xyzzy", "URL",
+                        "https://site-" + i + ".example.com/login", "Notes", "notes of entry " + i));
+            }
+            history.append("</History>");
+            entries.append(KdbxFixtures.entry(history.toString(), "Title", "site-" + i + ".example.com", "UserName",
+                    "user" + i + "@example.com", "*Password", "Pa55word-" + i + "-xyzzy", "URL",
+                    "https://site-" + i + ".example.com/login", "Notes", "notes of entry " + i));
+        }
+        byte[] file = KdbxFixtures.builder().xml(KdbxFixtures.xml("", entries.toString())).build();
+        byte[] password = KdbxImportTest.PASSWORD.getBytes(UTF_8);
+        KdbxImport.parse(file, password, null, 0, null, ImportProgress.none()).close(); // warm-up
+        long start = allocated();
+        int count;
+        try (EntryImportResult result = KdbxImport.parse(file, password, null, 0, null, ImportProgress.none())) {
+            count = result.items().size();
+        }
+        long bytes = allocated() - start;
+        System.out.printf(Locale.ROOT, "KeePass: file %d bytes, %d entries: one pass %d MiB%n", file.length, count,
+                bytes >> 20);
+        assertEquals(2000, count);
+        assertTrue(bytes < KEEPASS_BUDGET, (bytes >> 20) + " MiB");
+    }
+
+    /** One pass of the KeePass reader over 2 000 entries with history: 15 MiB measured in 2026-12, with room. */
+    static final long KEEPASS_BUDGET = 20L << 20;
 }

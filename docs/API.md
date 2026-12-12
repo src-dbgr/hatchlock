@@ -230,7 +230,7 @@ below are all the server sends (a test checks this list against the server and t
 | `ENTRY_READ_ONLY` | 409 | `title` | an entry with properties of a newer version is not changed |
 | `ENTRY_TOO_LARGE` | 400 | `bytes`, `max`; `part`: `notes` · `fields` · `urls` · `tags` · `title` · `username` · `attachments` · `ext` (the largest, if known), `partBytes` | the entry exceeds the byte limit of a record |
 | `EXPORT_DAMAGED` | 400 |  | a password-protected Bitwarden export or an encrypted Proton Pass export that is malformed or modified (its MAC, MDC or AEAD tag does not match) |
-| `EXPORT_NEEDS_PASSWORD` | 400 |  | an encrypted export sent to `POST /api/import/csv` |
+| `EXPORT_NEEDS_PASSWORD` | 400 |  | an encrypted export or a KeePass database sent to `POST /api/import/csv` |
 | `EXPORT_NOT_PASSWORD_PROTECTED` | 400 |  | a plain Bitwarden export sent to `POST /api/import/encrypted` |
 | `EXPORT_PASSPHRASE_TOO_SHORT` | 400 | `min` | a new export passphrase is too short |
 | `FIELD_NEEDS_VALUE` | 400 | `kind` | a new hidden or one-time code field without a value |
@@ -244,14 +244,18 @@ below are all the server sends (a test checks this list against the server and t
 | `HIDDEN_VALUE_TOO_LONG` | 400 | `max` | a hidden value too long |
 | `IMPORT_FILE_TOO_LARGE` | 400 | `max` (MiB) | an import file larger than it may be |
 | `IMPORT_ITEM_FAILED` | 400 | `item`, `line` (CSV); `cause` (the code of the rule, with its data) | an item broke a rule of the vault in the import's transaction; nothing was imported |
+| `IMPORT_RUNNING` | 409 |  | another KeePass import job runs (in another tab) and was not cancelled |
 | `IMPORT_TOO_MANY_ITEMS` | 400 | `max` | a JSON file with too many items |
 | `INTERNAL_ERROR` | 500 |  | an unexpected error; no details are returned |
 | `INVALID_TOKEN` | 400 | `problem`: `prefix` · `characters` · `length` · `checksum` · `version` · `parameters` | not a usable `spm1:` token |
 | `JSON_INVALID` | 400 | `problem`: `notAnObject` · `dataAfterEnd` · `syntax` (`detail`: the position) · `tooManyValues` · `tooDeep` · `longKey` · `duplicateKey` (`key`) · `unreadable`; `max` for a limit | unreadable JSON |
 | `KDF_MEMORY_LOW` | 409 | `needed`, `total`, `used` (MiB) | too little memory for a key derivation now |
-| `KDF_PARAMETER` | 400 | `parameter`, `value`, `min`, `max` | a key derivation parameter of an encrypted export out of range |
+| `KDBX_INVALID` | 400 | `problem`: `header` · `damaged` · `payload` · `protectedValue` · `tooLarge` (`max` MiB) · `xml` · `dtd` · `limit` (`what`: `depth` · `elements` · `attributes` · `strings` · `history` · `binaries` · `tag` · `text` · `values`; `max`) | a KeePass database that is no KeePass database, damaged or altered, or beyond a limit (see "KeePass database") |
+| `KDBX_UNSUPPORTED` | 400 | `problem`: `kdbx3` · `kdb` · `newer` · `cipher` · `kdf` · `compression` · `innerStream` | a KeePass database of a format, cipher or key derivation Hatchlock does not read; `kdbx3` and `kdb` come with the advice to save it as KDBX 4 |
+| `KDBX_WRONG_KEY` | 401 |  | the password or key file does not open the KeePass database (also a database that needs a YubiKey or OnlyKey, or an altered header) |
+| `KDF_PARAMETER` | 400 | `parameter`, `value`, `min`, `max`; `app`: `keepass` (a KeePass database: `parameter` `argon2Memory` (MiB) · `argon2Iterations` · `argon2Parallelism` · `argon2Version` · `argon2Salt` · `argon2Work` (MiB × iterations) · `aesRounds` · `aesSeed`) | a key derivation parameter of an encrypted export out of range |
 | `KEYRING_FULL` | 409 | `max` | the vault holds the keys of as many foreign tokens as it can |
-| `KEY_FILE_INVALID` | 400 | `problem`: `notKeyFile` · `characters` · `incomplete` · `checksum`; `file` for a file given at start | not a usable key file |
+| `KEY_FILE_INVALID` | 400 | `problem`: `notKeyFile` · `characters` · `incomplete` · `checksum` · `tooLarge` (a KeePass key file over `max` MiB) · `keepassXml` (a KeePass XML key file without a valid key); `file` for a file given at start | not a usable key file |
 | `KEY_FILE_REQUIRED` | 400 |  | the vault needs its key file |
 | `KEY_FILE_UNREADABLE` | 400 | `file` | the key file given at start cannot be read |
 | `KIND_NOT_CHANGEABLE` | 400 | `from`, `to` | this kind cannot be changed to that one |
@@ -341,7 +345,7 @@ below are all the server sends (a test checks this list against the server and t
 | `URL_NOT_REMOVABLE` | 400 | `count` | the URL of an entry with several websites cannot be removed by `PUT /api/entries/{id}` |
 | `USERNAME_ONLY_LOGIN` | 400 |  | only a login has a username |
 | `VALUE_INVALID_CHARACTER` | 400 |  | a text with an unpaired surrogate |
-| `VALUE_REQUIRED` | 400 | `what`: `master` · `newMaster` · `exportPassphrase` · `kind` · `fieldKind` · `keyFile` · `files` · `order` · `enabled` · `breachFile` · `characterClasses` · `policy` | a required value is empty or missing |
+| `VALUE_REQUIRED` | 400 | `what`: `master` · `newMaster` · `exportPassphrase` · `kind` · `fieldKind` · `keyFile` · `files` · `order` · `enabled` · `breachFile` · `characterClasses` · `policy` · `keepassKey` (neither password nor key file of a KeePass database) | a required value is empty or missing |
 | `VAULT_ALREADY_CREATED` | 409 |  | `POST /api/vault` on a vault that exists |
 | `VAULT_CORRUPTED` | 500 |  | the vault data failed its integrity check |
 | `VAULT_EXISTS` | 409 |  | a vault of that name exists |
@@ -378,8 +382,9 @@ below are all the server sends (a test checks this list against the server and t
 | `ITEM_FIELD_TWICE` | `item`, `title`, `field` | one of this app's fields twice |
 | `ITEM_HIDDEN_SPLIT` | `item`, `title`, `label`, `max` | a long hidden value split into several fields |
 | `ITEM_HISTORY_BEYOND` | `item`, `title`, `max` | older previous passwords left out |
+| `ITEM_HOTP` | `item`, `title` | a counter-based one-time code (HOTP) of a KeePass entry imported as hidden fields |
 | `ITEM_HISTORY_NOT_LOGIN` | `item`, `title`, `count` | previous passwords of a non-login left out |
-| `ITEM_IN_TRASH` | `item`, `title`; `app`: `protonPass` (the Proton Pass trash) · `onePassword` (the 1Password trash) | item in the Bitwarden trash skipped |
+| `ITEM_IN_TRASH` | `item`, `title`; `app`: `protonPass` (the Proton Pass trash) · `onePassword` (the 1Password trash) · `keepass` (the KeePass recycle bin) | item in the Bitwarden trash skipped |
 | `ITEM_KIND_MISMATCH` | `item`, `title`, `field`, `kind` | the kind of `hatchlock-kind` does not fit |
 | `ITEM_LABEL_SHORTENED` | `item`, `title`, `max` | a field label shortened |
 | `ITEM_LAYOUT_MISMATCH` | `item`, `title`, `field` | the field layout does not fit |
@@ -389,6 +394,7 @@ below are all the server sends (a test checks this list against the server and t
 | `ITEM_NOT_AN_OBJECT` | `item` | item skipped: not an object |
 | `ITEM_OTP_INVALID` | `item`, `title`, `label`; `cause` (an `OTP_…` code) if known | one-time code left out |
 | `ITEM_PASSKEY` | `item`, `title` | passkey left out |
+| `ITEM_PLACEHOLDER` | `item`, `title` | a KeePass reference or placeholder (`{REF:…}`, `{USERNAME}` …) kept as literal text; replace it |
 | `ITEM_SHORTENED` | `item`, `title`, `what`: `title` · `username`, `max` | title or username shortened |
 | `ITEM_TAGS_BEYOND` | `item`, `title`, `max` | tags beyond the limit left out |
 | `ITEM_TAG_CHANGED` | `item`, `title` | a tag changed to fit the rules |
@@ -437,7 +443,8 @@ A warning of a JSON import names the item by its number (`item`, from 1) and its
 | `LOST_EXTRA_FIELDS` |  | rows with more fields than the header |
 | `LOST_HISTORY_NOT_LOGIN` |  | previous passwords of non-logins |
 | `LOST_INVALID_OTP` |  | one-time codes that are not valid |
-| `LOST_IN_TRASH` | `app`: `protonPass` (the Proton Pass trash) · `onePassword` (the 1Password trash) | items in the Bitwarden trash |
+| `LOST_IN_TRASH` | `app`: `protonPass` (the Proton Pass trash) · `onePassword` (the 1Password trash) · `keepass` (the KeePass recycle bin) | items in the Bitwarden trash |
+| `LOST_KEEPASS` | `kind`: `colors` · `overrideUrl` · `autoType` · `icons` · `qualityCheck` · `customData` · `history` (older versions; their previous passwords are kept) · `placeholders` (kept as text) · `hotp` (kept as hidden fields) | what a KeePass entry holds that format 7 does not keep |
 | `LOST_ITEM_TYPE` | `type`: `note` · `card` · `identity` · `alias` · `sshKey` · `wifi` · `other` | CSV rows that are not logins, by their type |
 | `LOST_KNOWN_COLUMNS` | `kind`: `autofill` · `times` · `realms` · `formAddresses` · `usageTimes` · `other`; `columns` (their headers) | columns of a known format the import does not read |
 | `LOST_LONG_URL` | `max` | websites too long |
@@ -1038,6 +1045,93 @@ no string, creation and change times. Not kept, as they hold nothing of the user
 it), an attachment read only if its declared size is at most 1 MiB; every name in the archive is checked first,
 and a name that is absolute or has a `..` part refuses the archive (`ZIP_INVALID` `path`); attachments are read
 only from `files/` (one level), nothing is written to disk; nesting at most 16 levels.
+
+#### `POST /api/import/keepass?mode=preview` and `?mode=import` – KeePass database (a job)
+A KeePass or KeePassXC database in the KDBX 4 format (KeePass 2.35 and later, KeePassXC 2.3 and later; `format`
+`"KeePass (KDBX 4)"`), read directly: no export from KeePass is needed. Its key derivation may take ten seconds or
+more, longer than a request may last, so the preview and the import each run as a **job** that the browser starts,
+follows and can cancel. Body: secret frame with three fields:
+1. the password (UTF-8 as typed, not normalised, as KeePass and KeePassXC take it; empty for none),
+2. the key file (any file up to 1 MiB; empty for none),
+3. the database (at most 40 MiB).
+
+Query as `POST /api/import/csv` (`mode`, `duplicates`). The answer comes at once: `202 {"job": "<32 hex digits>"}`
+(or `400`/`413` for a frame that is malformed, too large, without a database, or a file that is no KeePass
+database; `409 IMPORT_RUNNING` while another job, for example of another tab, runs and was not cancelled; `409
+MEMORY_LOW` if the heap has no room for four times the declared body). Jobs run one after the other on one worker:
+the phase `waiting` means the job waits until the one before (a cancelled Argon2 run that cannot be stopped) has
+ended, and a job cancelled while it waits never starts. A job belongs to the vault and the unlock session it was
+started in: a lock (also the automatic one), an unlock and a switch of vault cancel it, and an import does not begin
+in another session.
+
+- `GET /api/import/jobs/{job}` while it runs: `200 {"state": "running", "phase": "starting" | "key" | "reading",
+  "elapsedMillis", "estimateMillis"}`; `estimateMillis` is the expected time of the key derivation (memory × passes,
+  or rounds, at the speed this app measured on its last run), shown as progress while `phase` is `key`. Once it
+  ended, the next poll gets its outcome, once: `200 {"state": "done", "result": …}` with the body
+  `POST /api/import/csv` would answer (preview or import), or the error the import ended with, with its status and
+  code (e.g. `401 KDBX_WRONG_KEY`, `400 KDF_PARAMETER`, `409 KDF_MEMORY_LOW`). Then `404`.
+- `POST /api/import/jobs/{job}/cancel` → `204`; the job is gone (`404` after). An import whose transaction already
+  began is not cancelled: the answer is then its outcome, as `GET` gives it (`200 {"state": "done", …}`). The AES-KDF stops within about
+  2^20 rounds; Bouncy Castle's Argon2 cannot be stopped, so a cancelled Argon2 run finishes in the background (at
+  most the budget below, holding the KDF memory) and its result is wiped unused. The XML pass stops within 1 000
+  elements. A cancelled job keeps nothing and imports nothing; an import is no longer cancelled once its
+  transaction began.
+
+The reader (docs/concepts/kdbx-import.md) works in this order, every length and count checked before anything is
+allocated: the size (40 MiB) and the heap check; signature and version (major version 4, any minor; KDBX 3.1 and
+older → `400 KDBX_UNSUPPORTED` `kdbx3`, KeePass 1 `.kdb` → `kdb`, with the advice to save the file as KDBX 4 in
+KeePassXC or KeePass, Database settings, Encryption); the outer header (an unknown or doubled field, a missing one,
+an IV that does not fit the cipher, a parameter list with more than 64 items, keys over 64 bytes or values over
+1 KiB are refused); its SHA-256 (damage before the KDF); the KDF, every parameter bounded first (`400
+KDF_PARAMETER` with `app` `keepass`): Argon2d and Argon2id with memory 1 MiB to 1 GiB (from the KDF memory pool
+shared with the vault), at least 1 pass, parallelism 1 to 64, version 0x10 or 0x13, salt 8 to 64 bytes, no secret
+key or associated data, and **memory in MiB × passes at most 20 480** (about 10 s here; KeePassXC's default is 64
+MiB with passes tuned to 1 s); AES-KDF up to 650 000 000 rounds; then the header HMAC (a mismatch is `401
+KDBX_WRONG_KEY`: a wrong password or key file, a database that needs a YubiKey or OnlyKey, or an altered header);
+then every block HMAC over the whole file before anything is decrypted (block index in the MAC, blocks up to 8 MiB,
+the final empty block and nothing after it: altered, truncated, reordered or extended files → `400 KDBX_INVALID`
+`damaged`); then decryption (AES-256-CBC, ChaCha20, Twofish-CBC; the padding is checked only after every MAC
+matched), GZip with a running cap of 256 MiB on the inflated bytes, the inner header (ChaCha20 or Salsa20 inner
+stream; at most 1 000 binaries, each kept only up to 1 MiB and within the vault's room) and the XML. The XML is
+read with the JDK's StAX parser: DTDs and external entities off, no entity replacement, no resolver; a document
+type or an entity reference refuses the file (`KDBX_INVALID` `dtd`), nothing is expanded, no file is read. Before
+the parser, a guard on the bytes refuses comments, CDATA sections and processing instructions (KeePass writes none;
+the XML declaration at the start is allowed) and caps a tag with its attributes at 64 KiB and a text between tags
+at 2 MiB (`limit` `tag`, `text`), so no single token can make the parser's buffers grow. Depth at
+most 64 elements, 2 000 000 elements, 50 000 entries (`IMPORT_TOO_MANY_ITEMS`), 1 000 strings and 1 000 older
+versions per entry, 16 attributes per element. A value over 64 Ki characters, or values of one entry beyond
+28 000 characters (twice what an entry can store), make the entry too large: it is left out with
+`ITEM_BREAKS_RULE` and its values are read past without being copied (a protected one still advances the inner
+stream); at most 96 MiB of values are copied in one pass (`limit` `values`), and the heap check runs at every
+entry. Blocks of data are at least 1 KiB, except the last (KeePass writes 1 MiB). A previous password longer than
+4 096 characters is not kept.
+
+Key: `SHA-256(SHA-256(password) ‖ key-file key)`, either part left out when it is empty (as KeePassXC does; a
+database that KeePass 2 created with an empty but ticked password and a key file needs the password part with an
+empty password, which this reader does not try: give it a password in KeePass first). The key file is an XML key
+file of version 1.0 or 2.0 (read only if under 64 KiB and starting with `<?xml` or `<KeyFile`; a 2.0 file whose
+hash does not match is `400 KEY_FILE_INVALID` `checksum`), 32 bytes, 64 hex digits, or any other file (hashed).
+
+Mapping: an entry with a password → `login` (`Title`, `UserName`, `Password`, `URL`, `Notes`); without one →
+`other` (the username a text field); with only notes → `note` (the notes as the secret body); an empty title becomes
+`(no name)`. Notes that KeePass protects become a hidden field `Notes`; a protected `Title`, `UserName` or `URL` is
+kept as the title, username or website, which format 7 keeps as text. KeePassXC's further websites `KP2A_URL`, `KP2A_URL_1` … → websites. Custom strings: protected → hidden,
+unprotected → text (long text hidden, long hidden values split; long notes as hidden fields). One-time codes from
+`otp` (an `otpauth://` URI, or KeeOtp's `key=…&size=…`), `TimeOtp-*` (KeePass 2.47+: secret as text, hex, base32
+or Base64, length, period, algorithm) or `TOTP Seed` with `TOTP Settings` (older KeePassXC; a Steam code is reported
+as an invalid code); `HmacOtp-*` (HOTP) → hidden fields with `ITEM_HOTP`. `Tags` (`;` or `,`) → tags, and the
+group path below the root as one more tag (`Work/Mail`; entries of the root group get none). `Expires` with
+`ExpiryTime` → expiry (the day in UTC). The history → the five newest previous passwords (by
+`LastModificationTime`) that differ from the current one and from each other; nothing else of older versions.
+`<Binary Ref>` → attachments as for a 1PUX export (1 MiB each, 10 per entry, the room left in the vault; the
+binaries of a duplicate the import skips are not copied; names made valid and distinct). The recycle bin
+(`Meta/RecycleBinUUID` with `RecycleBinEnabled`) is skipped with its subgroups and counted (`LOST_IN_TRASH` with
+`app` `keepass`). References and placeholders (`{REF:…}`, `{USERNAME}`, `{S:…}` …) are never resolved: they are
+kept as literal text and named (`ITEM_PLACEHOLDER`). Passkeys (`KPEX_PASSKEY_*`) are left out (`ITEM_PASSKEY`).
+Named in `notImported` and not kept: colours, override URLs, auto-type settings, icons, the quality-check
+setting, CustomData (plugin and KeePassXC-Browser settings), older versions, creation and change times. KeePass
+UUIDs, group notes and icons, `Meta` (except the recycle bin) and `DeletedObjects` are not read. Protected values
+are decrypted only into arrays of the server that are wiped; preview and import each read the file again.
 
 #### `POST /api/import/encrypted?mode=preview` and `?mode=import` – encrypted export
 (`POST /api/import/age` is the same.) Imports a file written by `POST /api/export/json-age`,
