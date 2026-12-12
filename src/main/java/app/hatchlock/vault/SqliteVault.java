@@ -1273,6 +1273,18 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     }
 
     @Override
+    public synchronized boolean bridgeHistoryFull(UUID id) {
+        requireUnlocked();
+        return existing(id).v2().history().size() >= Entry.MAX_HISTORY;
+    }
+
+    @Override
+    public synchronized boolean bridgeGenerated(UUID id) {
+        requireUnlocked();
+        return existing(id).entry().kind() == Entry.Kind.GENERATED;
+    }
+
+    @Override
     public synchronized Password bridgePassword(UUID id, boolean granted) {
         requireUnlocked();
         StoredEntry entry = existing(id);

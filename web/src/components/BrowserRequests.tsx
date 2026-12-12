@@ -20,7 +20,15 @@ const WHAT = {
   totp: "security.request.what.totp",
   copiedCode: "security.request.what.copiedCode",
   username: "security.request.what.username",
+  saved: "security.request.what.saved",
+  updated: "security.request.what.updated",
+  unchanged: "security.request.what.unchanged",
+  generated: "security.request.what.generated",
+  regenerated: "security.request.what.regenerated",
 } as const satisfies Record<string, MessageKey>;
+
+/** What a browser saved or generated (concept 9): a notice with a line of its own. */
+const WRITES = new Set(["saved", "updated", "unchanged", "generated", "regenerated"]);
 
 /** What a browser asks for or got, in words; an unknown kind as it came (or `fallback` for it). */
 function whatLabel(what: string, fallback?: string): string {
@@ -209,6 +217,13 @@ function ConfirmationRequest({ confirmation: c }: { confirmation: BrowserConfirm
   let text: string;
   if (c.kind === "lookups") {
     text = t("security.request.lookups", { who });
+  } else if (c.kind === "writeScope") {
+    text = t("security.request.writeScope", { who });
+  } else if (c.kind === "write") {
+    const values = { who, host: c.host ?? "", entry: c.entry ?? c.host ?? "" };
+    text = c.action === "update"
+      ? t(c.what === "generate" ? "security.request.writeGenerateUpdate" : "security.request.writeSaveUpdate", values)
+      : t(c.what === "generate" ? "security.request.writeGenerateCreate" : "security.request.writeSaveCreate", values);
   } else if (c.kind === "reprompt") {
     text = t("security.request.reprompt", { who, entry: c.entry ?? "", host: c.host ?? "" });
   } else {
@@ -224,7 +239,17 @@ function ConfirmationRequest({ confirmation: c }: { confirmation: BrowserConfirm
       ? c.daily
         ? t("security.request.limitDaily")
         : t("security.request.limitUnlock")
-      : null;
+      : c.kind === "write"
+        ? c.reason === "historyFull"
+          ? t("security.request.writeLimitHistory", { entry: c.entry ?? "" })
+          : c.reason === "entryDaily"
+            ? t("security.request.writeLimitEntry")
+            : c.daily
+              ? t("security.request.writeLimitDaily")
+              : t("security.request.writeLimitUnlock")
+        : c.kind === "writeScope"
+          ? t("security.request.writeScopeHint")
+          : null;
 
   return (
     <section className="browser-request warning" aria-label={t("security.request.label")}>
@@ -245,7 +270,11 @@ function ConfirmationRequest({ confirmation: c }: { confirmation: BrowserConfirm
               disabled={busy || !ready}
               title={ready ? undefined : t("security.request.allowLater")}
             >
-              {c.kind === "lookups" ? t("security.request.allowLookups") : t("security.request.allowOnce")}
+              {c.kind === "lookups"
+                ? t("security.request.allowLookups")
+                : c.kind === "writeScope"
+                  ? t("security.request.allowWrite")
+                  : t("security.request.allowOnce")}
             </button>
           )}
           <button type="button" className="button button-sm" onClick={() => void act(() => api.refuseBrowserRequest(c.id))} disabled={busy}>
@@ -381,7 +410,7 @@ function Notices({ notices }: { notices: BrowserNotice[] }) {
           {notices.map((n) => (
             <li key={n.id}>
               <span>
-                {rich("security.notices.line", {
+                {rich(WRITES.has(n.what) ? "security.notices.writeLine" : "security.notices.line", {
                   time: <time dateTime={n.time}>{timeOf(n.time)}</time>,
                   browser: n.browser,
                   label: n.label,

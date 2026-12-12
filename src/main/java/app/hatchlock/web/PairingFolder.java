@@ -25,14 +25,15 @@ import java.util.regex.Pattern;
  * {@code instances} and {@code locks} in the per-user, local, never-synced folder of DESIGN.md 9.4, created and
  * checked by the same rules ({@link InstanceDirectory}): every folder on the way private, the last one owner-only.
  * Files are written owner-only and atomically (a temporary file in the folder, then an atomic move) and read only
- * if they are trustworthy ({@link PrivateFiles#readOwned}). Only names of pairings and their day counts are
- * accepted, so a name can never become a path.
+ * if they are trustworthy ({@link PrivateFiles#readOwned}). Only names of pairings and their day counts (of secrets,
+ * {@code .day}, and of writes, {@code .writes}) and the record of logins whose password a browser replaced
+ * today ({@code replaced}) are accepted, so a name can never become a path.
  */
 final class PairingFolder implements PrivateStore {
 
     static final String FOLDER = "pairings";
-    private static final Pattern NAME = Pattern.compile("[0-9a-f]{32}(\\.day)?");
-    private static final Pattern LOCK_NAME = Pattern.compile("[0-9a-f]{32}");
+    private static final Pattern NAME = Pattern.compile("[0-9a-f]{32}(\\.day|\\.writes)?|replaced");
+    private static final Pattern LOCK_NAME = Pattern.compile("[0-9a-f]{32}|replaced");
     static final String LOCK_SUFFIX = ".lock";
     /** How long {@link #lock} waits for another process (or thread) that holds the lock. */
     private static final long LOCK_WAIT_MILLIS = 2000;

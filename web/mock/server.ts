@@ -402,6 +402,13 @@ export class MockServer {
       bridge.seen(Array.isArray(ids) ? ids.filter((i): i is string => typeof i === "string") : null);
       return empty();
     }
+    const w = /^\/api\/browsers\/pairings\/([0-9a-f]{32})\/write$/.exec(path);
+    if (w && method === "PUT") {
+      const enabled = (parseJson(body) as { enabled?: unknown }).enabled;
+      if (typeof enabled !== "boolean") return error(400, "enabled is required");
+      bridge.setWrite(w[1]!, enabled);
+      return json(200, { write: enabled });
+    }
     const p = /^\/api\/browsers\/pairings\/([0-9a-f]{32})$/.exec(path);
     if (p && method === "DELETE") {
       bridge.remove(p[1]!);

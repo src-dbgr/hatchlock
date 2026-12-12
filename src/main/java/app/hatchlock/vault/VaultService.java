@@ -591,6 +591,26 @@ public interface VaultService {
     }
 
     /**
+     * Whether a login keeps the most previous passwords it can ({@link Entry#MAX_HISTORY}): replacing its password
+     * would drop the oldest, so the bridge asks the user in the app first.
+     *
+     * @throws java.util.NoSuchElementException if there is no such entry
+     */
+    default boolean bridgeHistoryFull(UUID id) {
+        throw new UnsupportedOperationException("This vault has no bridge");
+    }
+
+    /**
+     * Whether a login's password is generated from a token (the default kind) rather than stored: the bridge saves a
+     * typed password only into a stored one (docs/concepts/browser-extension.md 9).
+     *
+     * @throws java.util.NoSuchElementException if there is no such entry
+     */
+    default boolean bridgeGenerated(UUID id) {
+        throw new UnsupportedOperationException("This vault has no bridge");
+    }
+
+    /**
      * The current password of a login for the bridge. The bridge does not honour the app's re-prompt window
      * ({@link #repromptOpenUntil}): an entry with the re-prompt flag gives its password only if the bridge holds
      * a grant of its own for it (docs/concepts/browser-extension.md 5.4). The caller closes it.

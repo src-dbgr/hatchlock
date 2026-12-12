@@ -137,4 +137,36 @@ class BridgeAllocationTest {
             app.hatchlock.vault.HeapCheck.resetForTest();
         }
     }
+
+    @Test
+    void aWriteStaysWithinItsBudget() throws Exception {
+        assertTrue(fixture.service.setWriteScope(extension.pairingId, true));
+        List<Long> proposals = new ArrayList<>();
+        List<Long> writes = new ArrayList<>();
+        for (int i = 0; i < 9; i++) {
+            fixture.advance(Duration.ofSeconds(7));
+            byte[] plaintext = TestExtension.requestFrame("{\"type\":\"save\",\"scheme\":\"https\",\"host\":\"w" + i
+                    + ".example\",\"port\":443,\"username\":\"ann\"}", "password".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            byte[] sealed = TestExtension.gcm(javax.crypto.Cipher.ENCRYPT_MODE, extension.sessionKey,
+                    TestExtension.nonce(1, ++extension.sent), plaintext);
+            long before = allocated();
+            byte[] answer = fixture.service.handle(extension.connection, ("{\"s\":" + extension.sent + ",\"c\":\""
+                    + java.util.Base64.getEncoder().encodeToString(sealed) + "\"}").getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+            proposals.add(allocated() - before);
+            String token = extension.read(answer).json().path("token").asText();
+            byte[] confirm = extension.next("{\"type\":\"write.confirm\",\"token\":\"" + token
+                    + "\",\"scheme\":\"https\",\"host\":\"w" + i + ".example\",\"port\":443}");
+            before = allocated();
+            answer = fixture.service.handle(extension.connection, confirm);
+            writes.add(allocated() - before);
+            assertNull(extension.read(answer).error());
+        }
+        long proposal = Collections.max(proposals.subList(4, 9));
+        long write = Collections.max(writes.subList(4, 9));
+        System.out.println("bridge allocation: save proposal " + proposal + " bytes, write " + write + " bytes");
+        assertTrue(proposal < BridgeService.REQUEST_ALLOCATION_BUDGET, proposal + " bytes");
+        long budget = fixture.service.writeBudget();
+        System.out.println("bridge allocation: write budget in this vault " + budget + " bytes");
+        assertTrue(write < budget, write + " bytes");
+    }
 }

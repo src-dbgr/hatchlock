@@ -1413,20 +1413,29 @@ below). Every endpoint needs the session token and an unlocked vault (`423` othe
 * `pairing`: the one pending pairing with its code, which the user types into the extension; it
   is for all vaults on this computer. `label` is cleaned by the server (at most 40 characters, no
   control, format or bidirectional characters) and always shown as text.
-* `notices`: every secret released to a browser (`what`: `password`, `totp`, `copiedCode`), kept
+* `notices`: every secret released to a browser (`what`: `password`, `totp`, `copiedCode`) and every
+  login a browser saved or generated (`saved`, `updated`, `unchanged`, `generated`, `regenerated`), kept
   until marked as seen, across locks, until the app quits; shown only while unlocked.
 * `confirmations`: requests that wait for the user. `kind`: `secret` (beyond 20 secrets per unlock,
   or beyond 60 per pairing and day: `daily`), `lookups` (beyond 200 lookups per unlock), `reprompt`
-  (an entry with the re-prompt flag). Ended by every lock.
+  (an entry with the re-prompt flag), `write` (`what`: `save` or `generate`; `action`: `create`, or
+  `update` naming the login in `entry` whose password would be replaced; `reason`: `unlock` beyond
+  10 writes per unlock, `daily` beyond 30 per pairing and day or a generated password beyond the
+  secret budgets (also `daily: true`), `entryDaily` the login's replacement of the day is used,
+  `historyFull` the oldest previous password would be dropped; *Allow once* allows that one write
+  only: that pairing, origin, login, save or generate, create or update) and `writeScope` (the first write of a pairing that may not save logins yet; it is
+  asked once per unlock, and *Refuse* keeps it from asking again until the next unlock). Ended by
+  every lock.
 
 | Request | Answer |
 |---|---|
-| `GET /api/browsers` | `200 { "available", "unavailable", "pairings": [ { "id", "label", "browser", "caller", "created": "2026-12-10", "lastUsed": "2026-12-10" } ], "browserAccess": true, "activity": [ { "time", "browser", "label", "entry", "host", "what" } ] }`: every pairing of this computer (oldest first, last use to the day), the open vault's setting, the last 100 releases (memory only, newest first) |
+| `GET /api/browsers` | `200 { "available", "unavailable", "pairings": [ { "id", "label", "browser", "caller", "created": "2026-12-10", "lastUsed": "2026-12-10", "write": false } ], "browserAccess": true, "activity": [ { "time", "browser", "label", "entry", "host", "what" } ] }`: every pairing of this computer (oldest first, last use to the day), the open vault's setting, the last 100 releases (memory only, newest first) |
 | `DELETE /api/browsers/pairings/{id}` | `204`; `404` if there is none. Deletes the pairing's file; its sessions in every instance end at their next request (`UNPAIRED`) |
+| `PUT /api/browsers/pairings/{id}/write` | body `{ "enabled": true }` → `200 { "write": true }`; `404` if there is none. "May save logins" for this pairing (all vaults on this computer). Off: the proposals of its sessions are dropped at once |
 | `POST /api/browsers/pairings/remove-all` | `200 { "removed": 2 }` |
 | `POST /api/browsers/pairing/cancel` | `204`: the pending pairing ends |
 | `POST /api/browsers/notices/seen` | body `{ "ids": ["…"] }`, or `{ "ids": null }` for all → `204` |
-| `POST /api/browsers/confirmations/{id}/allow` | `204`: "Allow once" (one secret of that entry for that pairing and origin, within 2 minutes) or "Allow 200 more lookups". `409 TOO_EARLY` within the first second after the request was first shown in a state answer; `404` for a re-prompt request |
+| `POST /api/browsers/confirmations/{id}/allow` | `204`: "Allow once" (one secret of that entry for that pairing and origin, within 2 minutes; for `write`, that one write: pairing, origin, login, save or generate, create or update), "Allow 200 more lookups", or for `writeScope` "Allow saving logins" (the pairing's scope is turned on). `409 TOO_EARLY` within the first second after the request was first shown in a state answer; `404` for a re-prompt request |
 | `POST /api/browsers/confirmations/{id}/refuse` | `204` |
 | `POST /api/browsers/confirmations/{id}/remove-pairing` | `204`: removes the pairing that made the request |
 | `POST /api/browsers/confirmations/{id}/reprompt` | secret frame with a re-entry ("Re-entry") → `204`: a grant for this entry, pairing and origin, valid 2 minutes for one fill (the password, and the code within the same minute), ended by any lock. Like every re-entry it also opens the app's own re-prompt window, which the bridge ignores. `401 WRONG_MASTER` |
@@ -1621,6 +1630,10 @@ Plaintext of the extension's requests (JSON):
 | `{"type":"secret","ref":"…","scheme":"https","host":"example.com","port":443,"what":"password" \| "username" \| "totp"}` | a **secret frame** (below). Answered only if the app finds the same match again for this origin |
 | `{"type":"copyTotp","ref":"…","scheme":"https","host":"example.com","port":443}` | `{"type":"ok"}`; the app copies the code to the system clipboard as `hatch totp --copy` does (cleared after 20 s if it still holds it). The code never enters the browser |
 | `{"type":"unpair"}` | `{"type":"ok"}`; the pairing's file is deleted and the session ends |
+| `save` (a request frame, below) | `{"type":"proposal",…}`; nothing is written yet ("Saving and generating") |
+| `{"type":"generate","scheme","host","port","username":"…"}`, optionally `"length":20,"classes":"luds"` or `"words":6` | `{"type":"proposal",…}` |
+| `{"type":"write.confirm","token":"…","scheme","host","port"}` | `save`: `{"type":"saved","action":"created" \| "updated","title":"…"}`; `generate`: a secret frame with `what` `password` |
+| `{"type":"write.cancel","token":"…"}` | `{"type":"ok"}`; the proposal and its password are dropped |
 
 **`lookalike`** (an optional field added within `proto=1`; an extension that does not know it ignores it):
 a page that gets no candidate but resembles a saved site gets
@@ -1654,6 +1667,91 @@ ends the sessions of all instances), and the vault's browser access (`NO_ACCESS`
 works). Before every request of any kind it runs the auto-lock and lock-on-wake checks of the HTTP
 API and the memory checks (`MEMORY_LOW`).
 
+### Saving and generating
+
+On the user's click in the extension's popup, never by itself and never from page content alone
+(docs/concepts/browser-extension.md 9), the extension saves the login of the visible form or has the
+app generate a password for the page, in two steps: a **proposal** that names the target, shown in
+the popup, and a **confirmation** on a second click. Nothing is written before `write.confirm`.
+
+**Request frame.** `save` carries the typed password, which must never become a JSON string in the
+app: its sealed plaintext is `0x00`, a 4-byte big-endian length and the JSON head
+`{"type":"save","scheme":"https","host":"example.com","port":443,"username":"ann"}` (UTF-8), a
+4-byte big-endian length and the password (UTF-8). Only `save` is a frame, and `save` only a frame;
+anything else, lengths that do not add up or bytes after the value: `BAD_REQUEST`. The app decodes
+the password strictly into an owned `char[]` and wipes every buffer.
+
+**Proposal** (`save` and `generate`):
+
+```json
+{"type":"proposal","token":"<random, 22 characters>","kind":"save" | "generate","action":"create" | "update",
+ "title":"<the new login's title, or the target's>","username":"ann","host":"example.com"}
+```
+
+`action: "update"` names the one login of this origin that a write may change: a login whose website
+matches the page's origin **exactly** (DESIGN.md 9.17: the same host, and the scheme and port rules of
+the index) and whose username is the same (trimmed, case-insensitive). Never a login of another host,
+a `site` match or a lookalike. Without one, `action: "create"`: a new login titled with the page's
+host, its website the page's origin (`https://example.com`, from the tabs API and the probe, never
+from page content), the username, nothing else. A page that may be a sister site of a saved one
+(a weak lookalike) adds `"lookalike":{"host":"…","kind":"weak"}`. One proposal per session; a new
+one replaces it; it expires after 2 minutes, with the session and with every lock.
+`generate` options: `length` (8 to 128) and `classes` (`l`, `u`, `d`, `s`; at least 64 bits) for a
+generated login (a token, the default kind), or `words` (5 to 10) for a passphrase, stored; none
+means the app's default, 32 characters of all classes.
+
+**Confirmation** (`write.confirm` with the proposal's token and the same origin) checks everything
+again (scope, read-only, browser access, budgets, the target still the same, else `NOT_FOUND`) and
+writes:
+
+* `save`, create: a **stored** login. Update: the new password replaces the stored one and the old
+  one becomes *previous password 1* (as *Set password* in the app). The same password as saved:
+  nothing is written, but the answer is `updated` all the same and it counts as the write and as the
+  login's replacement of the day, so the browser never learns whether a password was the saved one
+  (the app's notice and *Browser activity* say `unchanged`).
+* `generate`, create: the login is written **before** its password leaves the app (a failed fill or
+  sign-up never loses it), then the password comes as a secret frame for one fill. Update: a new
+  password for the target, stored or generated (a new token, *Rotate*; the old one becomes previous
+  password 1); a passphrase only for a stored target. The released password counts against the
+  secret budgets.
+* **The history of a login is protected:** through the bridge a login's password is replaced at most
+  **once per calendar day** (all pairings and instances; the file `pairings/replaced`, `date=…` and one
+  entry id per line, written under its lock; a record that is unreadable or malformed is rewritten as
+  `*`, every login replaced today, and one that cannot be written counts as replaced, so both fail
+  closed for the day and are normal again the next day),
+  and never when its history is full (5 previous passwords: a replacement would drop the oldest).
+  Either needs *Allow once* in the app, which names the login (`CONFIRM_IN_APP`). So a compromised
+  extension cannot push the current and the previous passwords out of the history.
+* At the confirmation the target is checked again: still the same login, not re-prompt-protected,
+  and (for a typed password or a passphrase) still stored; an allowance is used only once every
+  check, the memory check included, has passed.
+
+**Refusals** (sealed; the session stays): `NO_WRITE` (the pairing may not save logins; the app asks
+the user once per unlock, "Allow saving logins"), `READ_ONLY`, `NO_ACCESS`, `NOT_SECURE` (a new login
+only for an `https` page; an `http` page may update its own exact `http` login only), `LOOKALIKE`
+(with `"host"`, the saved domain a strong lookalike imitates: nothing is saved for it),
+`AMBIGUOUS`, `REPROMPT` (a protected login is changed in the app only), `GENERATED_ENTRY` (a typed
+password or a passphrase never replaces a generated one here), `INVALID_VALUE`, `NOT_FOUND`,
+`CONFIRM_IN_APP`, `RATE_LIMITED`, `MEMORY_LOW`.
+
+**Values are plain text.** Hatchlock interprets no value (the placeholder check is defence in depth
+for other tools, not something Hatchlock needs), but a value saved from a page must stay
+inert in every tool an export may reach (the KeePassXC 2.8.0 finding, entry references planted
+through an extension). Refused with `INVALID_VALUE`: a username over 256 or a password over 1024
+UTF-16 code units, an empty password, invalid UTF-8, unpaired surrogates, control and format
+characters (C0, C1, DEL, bidi controls, line and paragraph separators), private-use and unassigned
+code points, and a placeholder or reference `{NAME}` or `{NAME:…` (`{REF:P@I:…}`, `{USERNAME}`,
+`{S:…}`, `{CMD:…}`). Braces alone are fine.
+
+**Scope "may save logins".** Per pairing, off by default, granted only in the app: the user's
+*Allow saving logins* on the request that a first `save` or `generate` raises, or the switch per
+pairing under *Browsers* (`PUT /api/browsers/pairings/{id}/write`). Stored as `write=1` in the
+pairing's file; a file of an earlier version has no scope (and such a version drops it when it
+rewrites the file).
+
+**Visibility.** Every write is a notice and a line of *Browser activity* (`what`: `saved`,
+`updated`, `unchanged`, `generated`, `regenerated`).
+
 ### Limits
 
 | What | Limit | Beyond it |
@@ -1664,6 +1762,14 @@ API and the memory checks (`MEMORY_LOW`).
 | lookups (`candidates`) | 10 per minute | `RATE_LIMITED` |
 | lookups per unlock | 200 | `CONFIRM_IN_APP`; *Allow 200 more lookups* |
 | an entry with the re-prompt flag (`password`, `totp`, `copyTotp`) | a grant after a re-entry in the app | `REPROMPT` |
+| proposals (`save`, `generate`) | count as lookups: 10 a minute, 200 per unlock | as lookups |
+| writes (`write.confirm`) | one every 2 seconds | `RATE_LIMITED` (the proposal stays) |
+| writes per unlock (all pairings together) | 10 | `CONFIRM_IN_APP`; *Allow once* in the app for each further write |
+| replacements of one login's password (all pairings, file `pairings/replaced`) | 1 per calendar day | `CONFIRM_IN_APP` naming the login |
+| a replacement that would drop a previous password (history full, 5) | none without the app | `CONFIRM_IN_APP` naming the login |
+| writes per pairing and calendar day (all instances, file `pairings/<id>.writes`, as `.day`) | 30 | `CONFIRM_IN_APP`, whatever the unlock budget says |
+| a confirmed `generate` | also one secret of the budgets above (1 a second, 20 per unlock, 60 a day) | `CONFIRM_IN_APP` (one *Allow once* covers the write and its password) |
+| memory | `HeapCheck` before each write with 1 MiB plus 4 KiB per indexed website (the host index is built again after a write, within the write) | `MEMORY_LOW` |
 
 `status` and `candidates` never count as activity for the auto-lock; a released secret counts
 only while it is within the per-unlock budget. Every lock ends every session at once (within a
@@ -1695,10 +1801,10 @@ The extension's messages are those of its popup.
 | `WRONG_INSTANCE` | `hello` named another instance handle than the one that answers | No session | That instance gets no session; when none opens, "Hatchlock could not do this (WRONG_INSTANCE)." with *Try again* |
 | `SESSION_ENDED` | A sealed request was replayed, reordered, dropped, truncated or altered, under another key or direction, or its envelope is malformed | Ends the session. Pairing kept | The extension applies the same checks to every sealed answer and ends the session itself with this code. Closes the port and reloads the view; the next request sends a new `hello` |
 | `NO_SESSION` | A sealed request on a connection without a session (it ended before) | No session | As `SESSION_ENDED` |
-| `CONFIRM_IN_APP` | A budget is used up (secrets per unlock or per pairing and day, lookups per unlock): the user must allow it in the app | Sealed; the session stays | "Confirm this in the Hatchlock app, then click again." with *Open Hatchlock*; for a lookup, "Hatchlock asks you to allow more lookups in the app." |
-| `REPROMPT` | The entry has the re-prompt flag: the master passphrase must be entered in the app first | Sealed; the session stays | "This login is protected: confirm it with your master passphrase in the Hatchlock app, then click again." with *Open Hatchlock* |
+| `CONFIRM_IN_APP` | A budget is used up (secrets per unlock or per pairing and day, lookups per unlock, writes per unlock or per pairing and day): the user must allow it in the app | Sealed; the session stays | "Confirm this in the Hatchlock app, then click again." with *Open Hatchlock*; for a lookup, "Hatchlock asks you to allow more lookups in the app." |
+| `REPROMPT` | The entry has the re-prompt flag: the master passphrase must be entered in the app first (a write to such an entry is refused: it is changed in the app only) | Sealed; the session stays | "This login is protected: confirm it with your master passphrase in the Hatchlock app, then click again." with *Open Hatchlock* |
 | `RATE_LIMITED` | Too many requests in a short time (see "Limits"; `status` and `hello` 10 a second, `open` one per 10 s, `pair.begin` one per 30 s; the relay's `open`) | Sealed for lookups and secrets, the session stays; in clear otherwise, no session | "Too many requests at once. Wait a moment and try again." |
-| `NOT_FOUND` | The `ref` is unknown, of another session or origin, or the entry no longer matches | Sealed; the session stays | "This login changed in Hatchlock. Open Hatchlock again." |
+| `NOT_FOUND` | The `ref` is unknown, of another session or origin, or the entry no longer matches; a write's `token` is unknown, expired, cancelled, of another origin, or the vault changed since the proposal | Sealed; the session stays | "This login changed in Hatchlock. Open Hatchlock again." |
 | `NO_PASSWORD` | The login has no password | Sealed; the session stays | "This login has no password." |
 | `NO_TOTP` | The login has no one-time code | Sealed; the session stays | "This login has no one-time code." |
 | `PAIRING_BUSY` | Another browser has a pairing pending | No session; the other pairing goes on | Closes the port. "Another browser is connecting right now. Try again in two minutes." |
@@ -1706,6 +1812,13 @@ The extension's messages are those of its popup.
 | `WRONG_CODE` | The code is wrong; `attemptsLeft` says how many tries remain | The pending pairing stays | Keeps the pairing open: "Wrong code. 2 attempts left." |
 | `PAIRING_FAILED` | The third wrong code ended the pending pairing | No session | "Connecting failed after three wrong codes. Start again." and reloads the view |
 | `MEMORY_LOW` | The app has too little free memory; nothing was done | In clear, before the request is read: the app keeps its session, the extension ends it | Closes the port. "Hatchlock is low on memory. Restart Hatchlock." |
+| `NO_WRITE` | The pairing may not save logins; the app asks the user (once per unlock) | Sealed; the session stays | "Allow this browser to save logins in the Hatchlock app, then click again." with *Open Hatchlock* |
+| `READ_ONLY` | The open vault is read-only, or the login was written by a newer version | Sealed; the session stays | "This vault is read-only. Nothing was saved." |
+| `NOT_SECURE` | A new login for an `http` page | Sealed; the session stays | "Hatchlock saves new logins only for https pages." |
+| `LOOKALIKE` | The page imitates a saved site (`host` names it) | Sealed; the session stays | "This page imitates <host>. Nothing was saved." |
+| `AMBIGUOUS` | Several logins of this origin have this username | Sealed; the session stays | "Several logins match. Change it in the Hatchlock app." |
+| `GENERATED_ENTRY` | The target's password is generated; a typed password or a passphrase is not saved into it | Sealed; the session stays | "This login has a generated password. Change it in the Hatchlock app." |
+| `INVALID_VALUE` | A value is not plain text, empty or too long, or the generator options are invalid | Sealed; the session stays | "Hatchlock cannot save this value from the page." |
 | `UNAVAILABLE` | The app cannot do it: the bridge is not ready (`hello`, `pair.begin`), the pairing file cannot be written (`pair.confirm`, `unpair`), no clipboard (`copyTotp`) | At `hello` and in a pairing: no session, nothing stored. Sealed: the session stays, the pairing is kept | "Hatchlock could not do this (UNAVAILABLE)."; after *Disconnect*, "This browser forgot its connection. Hatchlock could not be told …" (the key is deleted here all the same) |
 
 The relay answers these itself, in clear (see "The relay"):

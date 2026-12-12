@@ -1854,6 +1854,37 @@ bridge holds a grant. A grant comes from a re-entry in the app for one waiting r
 Argon2id run, `POST /api/browsers/confirmations/{id}/reprompt`): this entry, this pairing, this
 origin, 2 minutes, one fill (the password, and the code within the same minute), ended by any lock.
 
+**Writes** (concept 9; docs/API.md "Saving and generating"). `save` and `generate` only on a click in
+the extension's popup, in two steps: a proposal that names the target (shown in the popup) and
+`write.confirm`, which checks everything again and writes. The typed password of `save` travels in a
+request frame (a JSON head and the password's UTF-8 bytes), decoded strictly into an owned `char[]`
+held only in the session's one proposal (2 minutes, wiped when it is written, replaced, cancelled or
+expired, and with the session); a password never becomes a `String`. A write reaches only a login of
+the page's origin with an **exact** match of 9.17 and the same username, else it creates a new login
+whose title and website come from the origin the extension took from the tabs API and the probe;
+new logins only for `https` pages, none for a strong lookalike, none into a re-prompt or (for a typed
+password) a generated login, none into a read-only vault or one with "No browser access". Values from
+the page are plain text: lengths, no control, format, private-use or unassigned characters and no
+`{NAME}` / `{NAME:` placeholders (the KeePassXC 2.8.0 lesson: inert in every tool an export reaches).
+`generate` writes the login (a token with the requested policy, or a passphrase stored) **before** its
+password is answered for one fill; an update rotates (the old password becomes previous password 1,
+as `setStoredPassword` does for a saved one). The pairing needs the scope "may save logins"
+(`write=1` in its file, off by default, granted only in the app: *Allow saving logins* on the request a
+first write raises, once per unlock, or the switch under *Browsers*). Limits of their own: one write
+every 2 seconds, 10 per unlock, 30 per pairing and day (`<id>.writes`, as `.day`, fail closed), then
+*Allow once* per write; proposals count as lookups; a generated password also counts as a secret;
+`HeapCheck` before each write with 1 MiB plus 4 KiB per indexed website, since the host index is built again after a change and the write does it (measured: about 3.8 MB for a write in a vault of 2 060 logins, against a budget of 9.5 MB; a proposal about 16 KiB). With 10 writes per unlock (more only with a click each), writes add at most about 40 MB in such a vault. An unchanged password is not written, but the browser is answered `updated` and it counts as a write
+and as the login's replacement of the day (the app's notice says `unchanged`), so the bridge is no
+equality oracle. A login's password is replaced through the bridge at most once per calendar day
+(`pairings/replaced`: the date and the entry ids, under its lock; an untrusted record becomes "every
+login replaced today", so it fails closed for the day and heals the next, as the day counts do) and never when its
+history is full (a replacement would drop the oldest previous password); either needs *Allow once*
+naming the login, so a compromised extension cannot flush a login's history. At `write.confirm` the
+target is checked again (same login, no re-prompt, still stored for a typed password or a
+passphrase), and an allowance (bound to pairing, origin, login, save or generate, create or update)
+is used up only after every check and the heap check passed. Every write is a notice and a line of
+*Browser activity*.
+
 **Visibility.** Every released secret becomes a notice in `GET /api/state` until the user marks it
 as seen, across locks, in memory until the app quits (shown only while unlocked); *Browser
 activity* keeps the last 100 in memory. No log file is written.

@@ -104,7 +104,7 @@ final class ApiHandler implements HttpHandler {
     private static final Pattern FIELD_PATH = Pattern.compile(
             "/api/entries/([0-9a-fA-F-]{36})/fields(?:/([0-9a-fA-F-]{36})(/value|/code)?)?");
     private static final Pattern BROWSER_PATH = Pattern.compile(
-            "/api/browsers/(pairings|confirmations)/([0-9a-f]{16}|[0-9a-f]{32})(/allow|/refuse|/reprompt|/remove-pairing)?");
+            "/api/browsers/(pairings|confirmations)/([0-9a-f]{16}|[0-9a-f]{32})(/allow|/refuse|/reprompt|/remove-pairing|/write)?");
     private static final Pattern ATTACHMENT_PATH = Pattern.compile(
             "/api/entries/([0-9a-fA-F-]{36})/attachments(?:/([0-9a-fA-F-]{36})(/content)?)?");
 
@@ -392,6 +392,9 @@ final class ApiHandler implements HttpHandler {
     }
 
     record BrowserAccessRequest(Boolean enabled) {
+    }
+
+    record WriteScopeDto(boolean write) {
     }
 
     record BrowserAccessDto(boolean browserAccess) {
@@ -1841,7 +1844,8 @@ final class ApiHandler implements HttpHandler {
     /**
      * The browser bridge's pairings and the requests that wait for the user (docs/API.md, "Browsers"):
      * {@code DELETE /api/browsers/pairings/{id}}, {@code POST /api/browsers/confirmations/{id}/allow},
-     * {@code …/refuse}, {@code …/remove-pairing} and {@code …/reprompt} (with a re-entry).
+     * {@code …/refuse}, {@code …/remove-pairing}, {@code …/reprompt} (with a re-entry) and
+     * {@code PUT /api/browsers/pairings/{id}/write} ("may save logins").
      */
     private void routeBrowser(HttpExchange exchange, String method, String collection, String id, String action)
             throws IOException, WrongMasterException, WrongKeyFileException {
@@ -1851,6 +1855,18 @@ final class ApiHandler implements HttpHandler {
         switch (route) {
             case "DELETE pairings" -> decision = bridge.removePairing(id) ? BridgeService.Decision.DONE
                     : BridgeService.Decision.NOT_FOUND;
+            case "PUT pairings/write" -> {
+                BrowserAccessRequest request = Http.readJson(exchange, BrowserAccessRequest.class);
+                if (request.enabled() == null) {
+                    throw new InvalidInputException(Code.VALUE_REQUIRED, "enabled is required",
+                            Map.of("what", "enabled"));
+                }
+                if (!bridge.setWriteScope(id, request.enabled())) {
+                    throw new NotFoundException();
+                }
+                Http.sendJson(exchange, 200, new WriteScopeDto(request.enabled()));
+                return;
+            }
             case "POST confirmations/allow" -> decision = bridge.allow(id);
             case "POST confirmations/refuse" -> decision = bridge.refuse(id);
             case "POST confirmations/remove-pairing" -> {

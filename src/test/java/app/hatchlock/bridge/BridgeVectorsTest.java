@@ -305,7 +305,7 @@ class BridgeVectorsTest {
         root.put("about", "Known-answer vectors of the Hatchlock browser bridge (docs/API.md \"Browser bridge\"), "
                 + "written by the app's BridgeVectorsTest from its implementation and checked by the app and the "
                 + "browser extension. The format is described in bridge-vectors.md beside this file.");
-        root.put("version", 2);
+        root.put("version", 3);
         List<KeyInput> inputs = keyInputs();
         ArrayNode keys = root.putArray("keys");
         List<byte[]> sessionKeys = new ArrayList<>();
@@ -323,6 +323,8 @@ class BridgeVectorsTest {
         sessionEnds(root, transcript, sessionKeys.get(1));
         root.set("relay", relayExchange());
         relayRefusals(root);
+        requestFrames(root);
+        root.set("writes", writes());
         for (byte[] key : sessionKeys) {
             wipe(key);
         }
@@ -622,6 +624,171 @@ class BridgeVectorsTest {
             step.put("answerText", new String(opened, UTF_8));
         }
         return opened;
+    }
+
+    // ------------------------------------------------------------------ writes (concept 9)
+
+    /** The request frame of {@code save}: 0x00, length and JSON head, length and value (UTF-8). */
+    static void requestFrames(ObjectNode root) {
+        ArrayNode frames = root.putArray("requestFrames");
+        String[][] cases = {
+                {"save, ASCII", "{\"type\":\"save\",\"scheme\":\"https\",\"host\":\"new.example\",\"port\":443,"
+                        + "\"username\":\"ann\"}", "secret-1"},
+                {"save, UTF-8 password and username", "{\"type\":\"save\",\"scheme\":\"https\",\"host\":"
+                        + "\"xn--bcher-kva.example\",\"port\":443,\"username\":\"änn\"}", "pässwörd€😀"},
+        };
+        for (String[] c : cases) {
+            ObjectNode v = frames.addObject();
+            v.put("name", c[0]);
+            v.put("head", c[1]);
+            v.put("value", HEX.formatHex(c[2].getBytes(UTF_8)));
+            v.put("frame", HEX.formatHex(TestExtension.requestFrame(c[1], c[2].getBytes(UTF_8))));
+        }
+    }
+
+    /**
+     * A second connection that saves and generates: the scope refused, then granted in the app (step field
+     * {@code appAction}), a stored login created, a login updated, a proposal cancelled, values and a lookalike
+     * refused. The new password of {@code generate} comes from the vault's own random source, so that exchange is
+     * not part of the vectors beyond its proposal; its answer is a secret frame as in {@code frames}.
+     */
+    ObjectNode writes() throws Exception {
+        byte[] codeBytes = {0x0a, 0x0b, 0x0c, 0x0d};
+        byte[] pairingIdBytes = bytes("writes/pairing id", 16);
+        byte[] kp = bytes("writes/pairing key", 32);
+        byte[] ne = bytes("writes/extension nonce", 32);
+        byte[] na = bytes("writes/app nonce", 32);
+        String pairingId = HEX.formatHex(pairingIdBytes);
+        ObjectNode writes = JSON.createObjectNode();
+        writes.put("instance", INSTANCE);
+        writes.put("caller", CHROME);
+        writes.put("pairingId", pairingId);
+        writes.put("pairingKey", HEX.formatHex(kp));
+        writes.put("extensionNonce", HEX.formatHex(ne));
+        writes.put("appNonce", HEX.formatHex(na));
+        byte[] mac = new byte[SessionKeys.MAC_BYTES];
+        byte[] kenc = SessionKeys.derive(kp, ne, na, INSTANCE, CHROME, pairingId, mac);
+        writes.put("sessionKey", HEX.formatHex(kenc));
+        ArrayNode steps = writes.putArray("steps");
+        try (Replay replay = new Replay(); SessionCipher extension = new SessionCipher(kenc)) {
+            clear(steps, replay, "pair.begin", List.of(codeBytes),
+                    "{\"type\":\"pair.begin\",\"browser\":\"Chrome\",\"label\":\"Chrome\"}");
+            String code = replay.fixture.service.uiState().pairing().code();
+            clear(steps, replay, "pair.confirm", List.of(pairingIdBytes, kp),
+                    "{\"type\":\"pair.confirm\",\"code\":\"" + code + "\"}");
+            replay.fixture.advance(java.time.Duration.ofSeconds(31));
+            clear(steps, replay, "hello", List.of(na), "{\"type\":\"hello\",\"pairingId\":\""
+                    + pairingId + "\",\"instance\":\"" + INSTANCE + "\",\"nonce\":\""
+                    + Base64.getEncoder().encodeToString(ne) + "\"}").put("extensionRandom", HEX.formatHex(ne));
+            String page = "\"scheme\":\"https\",\"host\":\"new.example\",\"port\":443";
+            String github = "\"scheme\":\"https\",\"host\":\"github.com\",\"port\":443";
+            long s = 0;
+            byte[] saveNew = TestExtension.requestFrame("{\"type\":\"save\"," + page + ",\"username\":\"ann\"}",
+                    "secret-1".getBytes(UTF_8));
+            writeStep(steps, replay, extension, "save (no write scope)", List.of(bytes("writes/confirmation", 8)),
+                    ++s, saveNew, null);
+            replay.fixture.service.setWriteScope(pairingId, true);
+            String token = token(writeStep(steps, replay, extension, "save (new login)",
+                    List.of(bytes("writes/token 1", 16)), ++s, saveNew, "grantWrite"));
+            writeStep(steps, replay, extension, "write.confirm (created)", List.of(bytes("writes/notice 1", 8)), ++s,
+                    ascii("{\"type\":\"write.confirm\",\"token\":\"" + token + "\"," + page + "}"), null);
+            replay.fixture.advance(java.time.Duration.ofSeconds(3));
+            token = token(writeStep(steps, replay, extension, "save (update)", List.of(bytes("writes/token 2", 16)),
+                    ++s, TestExtension.requestFrame("{\"type\":\"save\"," + github + ",\"username\":\"octo\"}",
+                            "new-github-password".getBytes(UTF_8)), "advance3s"));
+            writeStep(steps, replay, extension, "write.confirm (updated)", List.of(bytes("writes/notice 2", 8)), ++s,
+                    ascii("{\"type\":\"write.confirm\",\"token\":\"" + token + "\"," + github + "}"), null);
+            // the same password again: the browser learns "updated" all the same (no equality oracle)
+            String shop = "\"scheme\":\"https\",\"host\":\"accounts.shop.example\",\"port\":443";
+            replay.fixture.advance(java.time.Duration.ofSeconds(3));
+            token = token(writeStep(steps, replay, extension, "save (same password)",
+                    List.of(bytes("writes/token same", 16)), ++s, TestExtension.requestFrame("{\"type\":\"save\","
+                            + shop + ",\"username\":\"joe\"}", "shop-password".getBytes(UTF_8)), "advance3s"));
+            writeStep(steps, replay, extension, "write.confirm (same password, answered updated)",
+                    List.of(bytes("writes/notice same", 8)), ++s,
+                    ascii("{\"type\":\"write.confirm\",\"token\":\"" + token + "\"," + shop + "}"), null);
+            String signup = "\"scheme\":\"https\",\"host\":\"signup.example\",\"port\":443";
+            token = token(writeStep(steps, replay, extension, "generate (proposal)",
+                    List.of(bytes("writes/token 3", 16)), ++s, ascii("{\"type\":\"generate\"," + signup
+                            + ",\"username\":\"ann\",\"length\":20,\"classes\":\"ld\"}"), null));
+            writeStep(steps, replay, extension, "write.cancel", List.of(), ++s,
+                    ascii("{\"type\":\"write.cancel\",\"token\":\"" + token + "\"}"), null);
+            writeStep(steps, replay, extension, "write.confirm (cancelled)", List.of(), ++s,
+                    ascii("{\"type\":\"write.confirm\",\"token\":\"" + token + "\"," + signup + "}"), null);
+            writeStep(steps, replay, extension, "save (placeholder in the username)", List.of(), ++s,
+                    TestExtension.requestFrame("{\"type\":\"save\"," + page + ",\"username\":\"{REF:P@I:0}\"}",
+                            "x".getBytes(UTF_8)), null);
+            writeStep(steps, replay, extension, "save (lookalike)", List.of(), ++s,
+                    TestExtension.requestFrame("{\"type\":\"save\",\"scheme\":\"https\",\"host\":"
+                            + "\"github.com.evil.example\",\"port\":443,\"username\":\"octo\"}",
+                            "x".getBytes(UTF_8)), null);
+        } finally {
+            wipe(codeBytes, pairingIdBytes, kp, ne, na, mac, kenc);
+        }
+        return writes;
+    }
+
+    private static String token(byte[] answer) throws IOException {
+        try {
+            return JSON.readTree(answer).get("token").asText();
+        } finally {
+            wipe(answer);
+        }
+    }
+
+    /** A sealed write step; {@code requestPlaintext} is hex (a save is a binary frame); returns the answer's plaintext. */
+    private static byte[] writeStep(ArrayNode steps, Replay replay, SessionCipher extension, String name,
+                                    List<byte[]> appRandom, long sequence, byte[] plaintext, String appAction)
+            throws Exception {
+        byte[] request = BridgeService.envelope(sequence, extension.seal(SessionCipher.TO_APP, sequence, plaintext));
+        ObjectNode step = steps.addObject();
+        step.put("name", name);
+        if (appAction != null) {
+            step.put("appAction", appAction);
+        }
+        ArrayNode random = step.putArray("appRandom");
+        for (byte[] b : appRandom) {
+            random.add(HEX.formatHex(b));
+        }
+        step.put("request", new String(request, US_ASCII));
+        step.put("answer", replay.send(appRandom, new String(request, US_ASCII)));
+        step.put("sequence", sequence);
+        step.put("requestPlaintext", HEX.formatHex(plaintext));
+        JsonNode answer = JSON.readTree(step.get("answer").asText());
+        byte[] opened = extension.open(SessionCipher.TO_EXTENSION, sequence,
+                Base64.getDecoder().decode(answer.get("c").asText()));
+        step.put("answerPlaintext", HEX.formatHex(opened));
+        step.put("answerText", new String(opened, UTF_8));
+        return opened;
+    }
+
+    /** The writes exchange replays against the app, with the app's actions between its steps. */
+    @Test
+    void theWritesExchangeReplaysAgainstTheApp() throws Exception {
+        JsonNode writes = vectors().get("writes");
+        assertEquals(List.of("pair.begin", "pair.confirm", "hello", "save (no write scope)", "save (new login)",
+                "write.confirm (created)", "save (update)", "write.confirm (updated)", "save (same password)",
+                "write.confirm (same password, answered updated)", "generate (proposal)",
+                "write.cancel", "write.confirm (cancelled)", "save (placeholder in the username)", "save (lookalike)"),
+                names(writes.get("steps")));
+        try (Replay replay = new Replay()) {
+            int i = 0;
+            for (JsonNode step : writes.get("steps")) {
+                if (i++ == 2) {
+                    replay.fixture.advance(java.time.Duration.ofSeconds(31));
+                }
+                String action = step.path("appAction").asText("");
+                if (action.equals("grantWrite")) {
+                    replay.fixture.service.setWriteScope(writes.get("pairingId").asText(), true);
+                } else if (action.equals("advance3s")) {
+                    replay.fixture.advance(java.time.Duration.ofSeconds(3));
+                }
+                assertEquals(step.get("answer").asText(), replay.send(appRandom(step), step.get("request").asText()),
+                        step.get("name").asText());
+            }
+            assertEquals("new-github-password", new String(replay.fixture.vault.password(replay.fixture.github)
+                    .characters()));
+        }
     }
 
     /** Messages that end the session, for the app (after the first sealed exchange) and for the extension. */

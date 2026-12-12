@@ -141,6 +141,68 @@ describe("browser requests at the top of the vault", () => {
     await waitFor(() => expect(screen.queryByRole("region", { name: "Sent to browsers" })).toBeNull());
   });
 
+  it("asks once whether a browser may save logins, and Allow turns it on for that pairing", async () => {
+    const user = userEvent.setup();
+    const mock = installMock();
+    mock.server.bridge.demo();
+    mock.server.bridge.confirmations = [];
+    const firefox = mock.server.bridge.pairings[1]!;
+    expect(firefox.write).toBe(false);
+    mock.server.bridge.confirm("writeScope", firefox, null, null, null, false);
+    renderApp();
+    const request = await screen.findByRole("region", { name: "Browser request" });
+    expect(request.textContent).toContain("Firefox (“Firefox at home”) asks to save logins in your vault");
+    expect(request.textContent).toContain("can create logins and replace the saved passwords of the websites it names");
+    const allow = within(request).getByRole("button", { name: "Allow saving logins" });
+    await waitFor(() => expect((allow as HTMLButtonElement).disabled).toBe(false), { timeout: 2500 });
+    await user.click(allow);
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Browser request" })).toBeNull());
+    expect(firefox.write).toBe(true);
+  });
+
+  it("asks to allow one more save beyond the write budget", async () => {
+    const mock = installMock();
+    mock.server.bridge.demo();
+    mock.server.bridge.confirmations = [];
+    const c = mock.server.bridge.confirm("write", mock.server.bridge.pairings[0]!, "new.example", "new.example", "save", false);
+    c.action = "create";
+    c.reason = "unlock";
+    renderApp();
+    const request = await screen.findByRole("region", { name: "Browser request" });
+    expect(request.textContent).toContain("asks to save a new login for new.example.");
+    expect(request.textContent).toContain("saved 10 logins since the unlock");
+    expect(within(request).getByRole("button", { name: "Allow once" })).toBeTruthy();
+  });
+
+  it("names the login whose password a browser asks to replace, and why it needs a click", async () => {
+    const mock = installMock();
+    mock.server.bridge.demo();
+    mock.server.bridge.confirmations = [];
+    const update = mock.server.bridge.confirm("write", mock.server.bridge.pairings[0]!, "GitHub", "github.com", "save", false);
+    update.action = "update";
+    update.reason = "entryDaily";
+    const generate = mock.server.bridge.confirm("write", mock.server.bridge.pairings[0]!, "Mail", "mail.example", "generate", false);
+    generate.action = "update";
+    generate.reason = "historyFull";
+    renderApp();
+    await waitFor(() => expect(screen.getAllByRole("region", { name: "Browser request" })).toHaveLength(2));
+    const [first, second] = screen.getAllByRole("region", { name: "Browser request" });
+    expect(first!.textContent).toContain("asks to replace the password of “GitHub” on github.com.");
+    expect(first!.textContent).toContain("already replaced this login’s password today");
+    expect(second!.textContent).toContain("asks to replace the password of “Mail” on mail.example with a generated one.");
+    expect(second!.textContent).toContain("“Mail” already keeps 5 previous passwords; replacing its password drops the oldest one.");
+  });
+
+  it("shows saved and generated logins as notices of their own", async () => {
+    const mock = installMock({ bridge: "demo" });
+    mock.server.bridge.release(mock.server.bridge.pairings[0]!, "new.example", "new.example", "saved");
+    mock.server.bridge.release(mock.server.bridge.pairings[0]!, "GitHub", "github.com", "regenerated");
+    renderApp();
+    const notices = await screen.findByRole("region", { name: "Sent to browsers" });
+    expect(notices.textContent).toContain("Chrome (“Work profile”): new login saved, “new.example” on new.example");
+    expect(notices.textContent).toContain("Chrome (“Work profile”): new password generated, “GitHub” on github.com");
+  });
+
   it("shows nothing of the bridge on the lock screen", async () => {
     installMock({ bridge: "demo", initial: "locked" });
     renderApp();
@@ -168,6 +230,24 @@ describe("the Browsers dialog", () => {
     await waitFor(() => expect(within(dialog).queryByText("Firefox at home")).toBeNull());
     expect(mock.calls.filter((c) => c.method === "DELETE" && /\/api\/browsers\/pairings\/[0-9a-f]{32}$/.test(c.url))).toHaveLength(1);
     expect(toasts().some((t) => t.includes("“Firefox at home” is no longer connected"))).toBe(true);
+  });
+
+  it("lets a pairing save logins, off by default", async () => {
+    const user = userEvent.setup();
+    const mock = installMock({ bridge: "demo" });
+    mock.server.bridge.release(mock.server.bridge.pairings[0]!, "Shop", "shop.example", "updated");
+    renderApp();
+    await waitForVault();
+    await user.click(screen.getByRole("button", { name: "Browsers" }));
+    const dialog = await screen.findByRole("dialog", { name: "Browsers" });
+    const firefox = await within(dialog).findByRole("checkbox", { name: "Firefox at home (Firefox) may save logins" });
+    expect((firefox as HTMLInputElement).checked).toBe(false);
+    expect((within(dialog).getByRole("checkbox", { name: "Work profile (Chrome) may save logins" }) as HTMLInputElement).checked).toBe(true);
+    expect(dialog.textContent).toContain("password updated: “Shop” on shop.example");
+    await user.click(firefox);
+    await waitFor(() => expect(mock.server.bridge.pairings[1]!.write).toBe(true));
+    const put = mock.calls.filter((c) => c.method === "PUT" && /\/api\/browsers\/pairings\/[0-9a-f]{32}\/write$/.test(c.url));
+    expect(JSON.parse(text(put[0]!.body))).toEqual({ enabled: true });
   });
 
   it("removes every pairing at once", async () => {

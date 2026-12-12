@@ -219,6 +219,64 @@ public final class TestExtension {
                 + "\",\"port\":443}");
     }
 
+    /**
+     * The plaintext of a request frame: {@code 0x00}, a 4-byte big-endian length and the JSON head, a 4-byte
+     * big-endian length and the value (UTF-8).
+     */
+    static byte[] requestFrame(String head, byte[] value) {
+        byte[] h = head.getBytes(UTF_8);
+        byte[] out = new byte[1 + 4 + h.length + 4 + value.length];
+        out[0] = 0;
+        putLength(out, 1, h.length);
+        System.arraycopy(h, 0, out, 5, h.length);
+        putLength(out, 5 + h.length, value.length);
+        System.arraycopy(value, 0, out, 9 + h.length, value.length);
+        return out;
+    }
+
+    private static void putLength(byte[] out, int at, int length) {
+        out[at] = (byte) (length >>> 24);
+        out[at + 1] = (byte) (length >>> 16);
+        out[at + 2] = (byte) (length >>> 8);
+        out[at + 3] = (byte) length;
+    }
+
+    /** A sealed request whose plaintext is these bytes. */
+    Answer requestBytes(byte[] plaintext) {
+        byte[] sealed = gcm(Cipher.ENCRYPT_MODE, sessionKey, nonce(1, ++sent), plaintext);
+        return read(raw(("{\"s\":" + sent + ",\"c\":\"" + Base64.getEncoder().encodeToString(sealed) + "\"}")
+                .getBytes(US_ASCII)));
+    }
+
+    /** {@code save} for an origin: username in the head, the password as the frame's value. */
+    Answer save(String scheme, String host, int port, String username, String password) {
+        return requestBytes(requestFrame("{\"type\":\"save\",\"scheme\":\"" + scheme + "\",\"host\":\"" + host
+                + "\",\"port\":" + port + ",\"username\":" + quote(username) + "}", password.getBytes(UTF_8)));
+    }
+
+    Answer save(String host, String username, String password) {
+        return save("https", host, 443, username, password);
+    }
+
+    /** {@code generate} with extra option fields (e.g. {@code ,"words":6}). */
+    Answer generate(String scheme, String host, int port, String username, String options) {
+        return request("{\"type\":\"generate\",\"scheme\":\"" + scheme + "\",\"host\":\"" + host + "\",\"port\":"
+                + port + ",\"username\":" + quote(username) + options + "}");
+    }
+
+    Answer generate(String host, String username, String options) {
+        return generate("https", host, 443, username, options);
+    }
+
+    Answer confirmWrite(String token, String scheme, String host, int port) {
+        return request("{\"type\":\"write.confirm\",\"token\":\"" + token + "\",\"scheme\":\"" + scheme
+                + "\",\"host\":\"" + host + "\",\"port\":" + port + "}");
+    }
+
+    Answer confirmWrite(String token, String host) {
+        return confirmWrite(token, "https", host, 443);
+    }
+
     /** The ref of the first candidate for an https origin on 443. */
     public String firstRef(String host) {
         Answer answer = candidates("https", host, 443);
