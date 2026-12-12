@@ -12,8 +12,8 @@ run `mise install` once, and without mise activated prefix commands with `mise x
 mvn verify                    # Java + frontend, all tests (what CI runs)
 mvn verify -DskipFrontend     # Java only
 npm --prefix web run dev      # frontend with a mock API → http://127.0.0.1:5173/#token=dev
-java packaging/Package.java --image-only   # quick native app image for this OS
-java packaging/Package.java   # native installer for this OS → target/dist
+java packaging/Package.java   # native app image for this OS → target/jpackage/image
+                              # (installers only in CI, see docs/RELEASING.md)
 python3 misc/architecture.py  # regenerate the architecture diagram
 ```
 

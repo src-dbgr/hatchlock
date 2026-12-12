@@ -105,7 +105,7 @@ Details and all limits: [How it works and security](docs/security.md). Report vu
 mvn verify                    # Java + frontend, all tests
 mvn verify -DskipFrontend     # Java only
 npm --prefix web run dev      # frontend with a mock API → http://127.0.0.1:5173/#token=dev
-java packaging/Package.java   # native installer for this OS → target/dist
+java packaging/Package.java   # native app image for this OS → target/jpackage/image (installers: CI only)
 ```
 
 Tool versions are pinned in `mise.toml`. Conventions, the test suite and the source layout are in [CONTRIBUTING.md](CONTRIBUTING.md), the security design in [DESIGN.md](DESIGN.md).

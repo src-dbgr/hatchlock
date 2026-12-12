@@ -139,9 +139,11 @@ jobs:
       - name: Build and test
         run: mvn -B verify
       - name: Build the native packages
+        # --installers: the .dmg, .msi/.zip and .deb/.tar.gz; Package.java builds them only in
+        # CI (GITHUB_ACTIONS=true here), locally only the app image (docs/RELEASING.md).
         # Windows: the .msi needs the WiX Toolset (preinstalled on the runner); --require-msi
         # fails the release instead of shipping only the zip
-        run: java packaging/Package.java --no-build ${{ runner.os == 'Windows' && '--require-msi' || '' }}
+        run: java packaging/Package.java --no-build --installers ${{ runner.os == 'Windows' && '--require-msi' || '' }}
       - name: Add the jar
         if: runner.os == 'Linux'
         shell: bash
