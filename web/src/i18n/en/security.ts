@@ -108,6 +108,10 @@ export const security = {
   "security.browsers.activity.what.regenerated": "new password generated",
   "security.browsers.activity.what.picked": "login chosen in Hatchlock for the page",
   "security.browsers.activity.what.websiteAdded": "website added to the login",
+  "security.browsers.activity.what.pickCancelled": "picker cancelled in the app",
+  "security.browsers.activity.what.pickExpired": "picker closed without a choice",
+  "security.browsers.activity.what.pickRefused": "picker refused: the page imitates a saved site",
+  "security.browsers.activity.pickLine": "{time} · {browser} (“{label}”) · {what} on {host}",
 
   // Browser requests at the top of the vault. The "what" words fill "the {what} of …" (request and notice).
   "security.request.what.password": "password",
@@ -120,6 +124,7 @@ export const security = {
   "security.request.what.unchanged": "password saved again, unchanged",
   "security.request.what.generated": "new login with a generated password",
   "security.request.what.regenerated": "new password generated",
+  "security.request.what.websiteAdded": "website added to the login",
   "security.notices.writeLine": "{time} {browser} (“{label}”): {what}, “{entry}” on {host}",
   "security.request.writeScope": "The browser {who} asks to save logins in your vault. So far it may only read them.",
   "security.request.writeScopeHint":
@@ -178,6 +183,10 @@ export const security = {
   "security.pick.addWebsiteReadOnly": "This vault is read-only: the website cannot be added.",
   "security.pick.once":
     "Only the login you choose goes to this browser, for this page, for one fill within five minutes. Cancel sends nothing.",
+  "security.pick.sites": "Saved websites of “{entry}”: {sites}",
+  "security.pick.noSites": "“{entry}” has no saved website.",
+  "security.pick.otherSite": "This page is not one of the saved websites of this login. Only add it if you are sure this site belongs to “{entry}”.",
+  "security.pick.otherSiteConfirm": "Yes, {host} belongs to “{entry}”",
   "security.pick.use": "Use this login",
   "security.pick.done": "“{entry}” can be filled on {host} now: open Hatchlock in the browser on that page again.",
   "security.pick.gone": "The browser’s request is no longer open.",

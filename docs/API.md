@@ -1495,8 +1495,8 @@ below). Every endpoint needs the session token and an unlocked vault (`423` othe
   `null`: a browser's page (`origin`: scheme, host and port, the port only if it is not the scheme's
   default; `host` ASCII) has no login and the user asked there to choose one in the app. `secure`:
   `https`; `lookalike`: a saved site the page may be a sister of (a weak lookalike), else `null`. It
-  closes without a choice at `expires` (2 minutes), with its session and with every lock. While it is
-  set, the tab asks for the state every 2 seconds.
+  closes without a choice at `expires` (2 minutes), with its session, with every lock and when the vault's
+  browser access is turned off. While it is set, the tab asks for the state every 2 seconds.
 
 | Request | Answer |
 |---|---|
@@ -1509,7 +1509,8 @@ below). Every endpoint needs the session token and an unlocked vault (`423` othe
 | `POST /api/browsers/confirmations/{id}/allow` | `204`: "Allow once" (one secret of that entry for that pairing and origin, within 2 minutes; for `write`, that one write: pairing, origin, login, save or generate, create or update), "Allow 200 more lookups", or for `writeScope` "Allow saving logins" (the pairing's scope is turned on). `409 TOO_EARLY` within the first second after the request was first shown in a state answer; `404` for a re-prompt request |
 | `POST /api/browsers/confirmations/{id}/refuse` | `204` |
 | `POST /api/browsers/confirmations/{id}/remove-pairing` | `204`: removes the pairing that made the request |
-| `POST /api/browsers/picks/{id}/choose` | body `{ "entry": "<id of a login>", "addWebsite": true }` → `204`: the session that asked may fill this one login on that page ("Choosing a login in the app"); with `addWebsite`, the page's origin is added to the login's websites first, unless one of them has that origin already (a write: a read-only vault or login refuses it with its usual error, and then nothing is granted). `409 TOO_EARLY` within the first second after the picker was first shown in a state answer; `404` if the picker is gone (chosen, cancelled, expired, its session ended) or the entry is not a login out of the trash; `400 VALUE_REQUIRED` without `entry` |
+| `POST /api/browsers/picks/{id}/sites` | body `{ "entry": "<id of a login>" }` → `200 { "sites": ["shop.example"], "related": false }`: the sites (registrable domains, Public Suffix List) of the login's saved websites, shown beside the page, and whether the page's site is one of them. `404` as for `choose` |
+| `POST /api/browsers/picks/{id}/choose` | body `{ "entry": "<id of a login>", "addWebsite": false, "otherSite": false }` → `204`: the session that asked may fill this one login on that page ("Choosing a login in the app"); with `addWebsite`, the page's origin is added to the login's websites first, unless one of them has that origin already (a write: a read-only vault or login refuses it with its usual error, and then nothing is granted). A page whose site is none of the login's sites needs `otherSite: true` as well (the user's second, explicit yes), else `400 VALUE_REQUIRED` with `what: "otherSite"` and nothing is added or granted. `409 TOO_EARLY` within the first second after the picker was first shown in a state answer; `404` if the picker is gone (chosen, cancelled, expired, its session ended, browser access off) or the entry is not a login out of the trash; `400 VALUE_REQUIRED` without `entry` |
 | `POST /api/browsers/picks/{id}/cancel` | `204`: the picker closes; the browser gets nothing. `404` if it is gone |
 | `POST /api/browsers/confirmations/{id}/reprompt` | secret frame with a re-entry ("Re-entry") → `204`: a grant for this entry, pairing and origin, valid 2 minutes for one fill (the password, and the code within the same minute), ended by any lock. Like every re-entry it also opens the app's own re-prompt window, which the bridge ignores. `401 WRONG_MASTER` |
 
@@ -1751,14 +1752,18 @@ bridge: the search runs in the app's own UI, and only the one login the user cho
 1. On a click in the popup the extension sends `{"type":"pick","scheme","host","port"}` (any other field:
    `BAD_REQUEST`). The app answers `{"type":"pick.pending","expires":"<2 minutes later>"}`, opens its own
    address in the browser (as `open` does, counted with it) and shows the picker (`pick` in `GET /api/state`):
-   the page's origin, a search over the vault's logins, and *Add this website to the entry* (on by default for
-   `https`, off for `http` and for a weak lookalike). The same request again from the same session and page
-   gets the same picker (and opens the app again at most once per 10 s); any other while one is open:
-   `PICK_BUSY`. A pairing opens at most one picker every 10 seconds (`RATE_LIMITED`); a page that imitates
-   a saved site: `LOOKALIKE` with `host`, and no picker.
+   the page's origin, a search over the vault's logins, and *Add this website to the entry* (off for every
+   page). The same request again from the same session and page gets the same picker (and opens the app again
+   at most once per 10 s); any other while one is open: `PICK_BUSY`. A pairing opens at most one picker every
+   10 seconds, and after a picker it cancelled or let expire it waits 1 minute, then 2, 4, 8 and at most 16,
+   until a choice resets it (`RATE_LIMITED`). Every `pick` past these limits counts as a lookup (10 a minute,
+   200 per unlock: `RATE_LIMITED`, `CONFIRM_IN_APP`). A page that imitates a saved site: a bare `LOOKALIKE`
+   (no `host`: the extension knows the site from `candidates`), and no picker.
 2. The user chooses one login and confirms (`POST /api/browsers/picks/{id}/choose`, only after the picker
-   was shown for a second), or cancels: a cancelled or expired picker, and one whose session ended, gives the
-   browser nothing.
+   was shown for a second), or cancels: a cancelled or expired picker, one whose session ended, and one of a
+   vault whose browser access was turned off, gives the browser nothing. Beside the page's origin the picker
+   shows the chosen login's saved sites (`…/sites`); to add the website of a page that is none of them, the
+   user must also tick a second box naming the login ("only add it if you are sure this site belongs to …").
 3. A choice is held in memory only, bound to the session that asked (so to its pairing, connection and
    unlock), the origin and the login. That session's next `candidates` of that origin lists the login first
    with `"match":"picked"` and the page's host as `matchedHost` (no `lookalike` then); every other session,
@@ -1767,12 +1772,14 @@ bridge: the search runs in the app's own UI, and only the one login the user cho
    "No browser access" apply as to any candidate. The choice lasts 5 minutes, and once its password or code was
    released 1 minute more; it ends earlier with its session, every lock or vault switch, the pairing's removal,
    a new choice for the session, or the login moving to the trash. With *Add this website to the entry*, the
-   login matches the page in the ordinary way from then on (`exact`), and is listed as such.
+   login becomes an ordinary `exact` match of the page from then on, for every session and pairing, as a
+   website saved in the app always is, and is listed as such.
 
 Adding the website is a write the user makes in the app, so it does not need the pairing's scope "may save
 logins"; a read-only vault refuses it like any edit (and then nothing is granted; the user may choose again
-without the box). Browser activity shows `picked` for every choice and `websiteAdded` for an added website,
-without a notice; a fill of the chosen login is a notice as any other.
+without the box). Browser activity shows `picked` for every choice, `websiteAdded` for an added website (also a
+notice, as every change of a login through the bridge), and `pickCancelled`, `pickExpired` and `pickRefused` (a
+strong lookalike) for pickers without a choice; a fill of the chosen login is a notice as any other.
 
 ### Saving and generating
 
@@ -1867,7 +1874,7 @@ rewrites the file).
 | secrets per unlock (all pairings together) | 20 | `CONFIRM_IN_APP`; *Allow once* in the app for each further secret |
 | secrets per pairing and calendar day (all instances, file `pairings/<id>.day`, updated under a lock; a count that does not parse, or that could not be written, counts as reached) | 60 | `CONFIRM_IN_APP`, whatever the unlock budget says |
 | lookups (`candidates`) | 10 per minute | `RATE_LIMITED` |
-| pickers (`pick`) | one open at a time (all pairings), one every 10 seconds per pairing | `PICK_BUSY`, `RATE_LIMITED` |
+| pickers (`pick`) | one open at a time (all pairings); one every 10 seconds per pairing, after one without a choice 1, 2, 4, 8, 16 minutes until a choice; each counts as a lookup | `PICK_BUSY`, `RATE_LIMITED`, as lookups |
 | lookups per unlock | 200 | `CONFIRM_IN_APP`; *Allow 200 more lookups* |
 | an entry with the re-prompt flag (`password`, `totp`, `copyTotp`) | a grant after a re-entry in the app | `REPROMPT` |
 | proposals (`save`, `generate`) | count as lookups: 10 a minute, 200 per unlock | as lookups |

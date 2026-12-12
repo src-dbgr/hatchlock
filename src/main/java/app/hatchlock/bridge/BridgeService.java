@@ -175,6 +175,9 @@ public final class BridgeService {
     static final long PICKED_NANOS = Duration.ofMinutes(5).toNanos();
     /** ... and, once its password or code was filled, for one more minute (the code after the password). */
     static final long PICKED_FILL_NANOS = Duration.ofMinutes(1).toNanos();
+    /** After a picker the user cancelled or let expire, the pairing waits 1 minute, then 2, 4 … up to 16. */
+    static final long PICK_BACKOFF_FIRST = Duration.ofMinutes(1).toNanos();
+    static final long PICK_BACKOFF_MAX = Duration.ofMinutes(16).toNanos();
     static final String PICK = "pick";
     /** The {@code match} of the login the user chose in the app. */
     static final String MATCH_PICKED = "picked";
@@ -301,7 +304,9 @@ public final class BridgeService {
         DONE,
         NOT_FOUND,
         /** "Allow once" was clicked before the confirmation was shown for a second */
-        TOO_EARLY
+        TOO_EARLY,
+        /** A website would be added to a login none of whose sites the page is: it needs an explicit confirmation */
+        CONFIRM_OTHER_SITE
     }
 
     /** One socket connection (one {@code connectNative} port of one browser profile). */
@@ -321,8 +326,16 @@ public final class BridgeService {
         }
     }
 
-    /** A candidate handed out to a session; {@code kind} null: the login the user chose in the app. */
-    private record Ref(UUID entry, Origin origin, String matchedHost, HostIndex.Kind kind) {
+    /** A candidate handed out to a session; {@code picked}: the login the user chose in the app (no index match). */
+    private record Ref(UUID entry, Origin origin, String matchedHost, HostIndex.Kind kind, boolean picked) {
+
+        static Ref matched(UUID entry, Origin origin, String matchedHost, HostIndex.Kind kind) {
+            return new Ref(entry, origin, matchedHost, Objects.requireNonNull(kind, "kind"), false);
+        }
+
+        static Ref chosen(UUID entry, Origin origin) {
+            return new Ref(entry, origin, origin.host(), null, true);
+        }
     }
 
     /** A session: its key, its sequence numbers, the refs it handed out. */
@@ -650,6 +663,8 @@ public final class BridgeService {
     private final List<Picked> picked = new ArrayList<>();
     /** When each pairing last opened a picker. */
     private final Map<String, Long> lastPickNanos = new HashMap<>();
+    /** Per pairing: until when it waits after a picker without a choice, and the next wait. */
+    private final Map<String, long[]> pickBackoff = new HashMap<>();
     private final ArrayDeque<Notice> activity = new ArrayDeque<>();
 
     public BridgeService(VaultService vault, PairingStore store, SecureRandom random, Clock clock, LongSupplier nanos,
@@ -1192,7 +1207,7 @@ public final class BridgeService {
                 ObjectNode item = candidate(ref, login, origin.host(), MATCH_PICKED);
                 size += bytes(item).length + 1;
                 list.add(item);
-                refs.put(ref, new Ref(chosen.entry, origin, origin.host(), null));
+                refs.put(ref, Ref.chosen(chosen.entry, origin));
                 pickedListed = true;
             }
         }
@@ -1213,7 +1228,7 @@ public final class BridgeService {
             }
             size += itemSize;
             list.add(item);
-            refs.put(ref, new Ref(match.entry(), origin, match.matchedHost(), match.kind()));
+            refs.put(ref, Ref.matched(match.entry(), origin, match.matchedHost(), match.kind()));
         }
         if (matches.isEmpty() && !pickedListed) {
             // one saved registrable domain the page imitates, for the popup's warning; never an entry's data
@@ -1281,7 +1296,7 @@ public final class BridgeService {
         Ref ref = refs == null ? null : refs.get(refText);
         long now = nanos.getAsLong();
         Picked chosen = null;
-        if (ref != null && ref.kind() == null) {
+        if (ref != null && ref.picked()) {
             chosen = picked(session, origin, now); // the login the user chose in the app: while that choice lasts
             if (chosen == null || !chosen.entry.equals(ref.entry()) || !chosen.allows(what, now)
                     || pickable(ref.entry()) == null) {
@@ -1977,8 +1992,10 @@ public final class BridgeService {
      * {@code pick}: the page has no login, and the user asks to choose one in the app. The app opens its UI and shows
      * a picker for the origin; the answer says only that it does ({@code pick.pending}). Nothing of the vault comes
      * back here: what the user chooses appears in the session's next {@code candidates} of this origin, as the one
-     * candidate with {@code "match":"picked"}. One picker at a time; a pairing opens at most one every 10 seconds;
-     * never for a page that imitates a saved site (a strong lookalike).
+     * candidate with {@code "match":"picked"}. One picker at a time; a pairing opens at most one every 10 seconds,
+     * and after a picker the user cancelled or let expire it waits longer ({@link #PICK_BACKOFF}); every picker is a
+     * lookup of the lookup budget; never for a page that imitates a saved site (a strong lookalike: a bare
+     * {@code LOOKALIKE}, the extension knows the site from its {@code candidates}).
      */
     private byte[] pick(Session session, JsonNode request) {
         Origin origin = origin(request);
@@ -1988,7 +2005,7 @@ public final class BridgeService {
         long now = nanos.getAsLong();
         Instant nowInstant = clock.instant();
         if (pick != null && !nowInstant.isBefore(pick.expires)) {
-            pick = null;
+            endPick("pickExpired", now);
         }
         if (pick != null) {
             if (pick.session == session && pick.origin.equals(origin)) {
@@ -1998,24 +2015,40 @@ public final class BridgeService {
             return error(BridgeError.PICK_BUSY);
         }
         Long last = lastPickNanos.get(session.pairingId);
-        if (last != null && now - last < PICK_INTERVAL_NANOS) {
+        long[] backoff = pickBackoff.get(session.pairingId);
+        if (last != null && now - last < PICK_INTERVAL_NANOS || backoff != null && now - backoff[0] < 0) {
             return error(BridgeError.RATE_LIMITED);
+        }
+        lastPickNanos.put(session.pairingId, now); // before every other check: a refused pick counts as well
+        BridgeError refused = lookup(session);
+        if (refused != null) {
+            return error(refused);
         }
         HostIndex.Lookalike lookalike = vault.hostIndex().lookalike(origin).orElse(null);
         if (lookalike != null && lookalike.strong()) {
-            ObjectNode answer = errorNode(BridgeError.LOOKALIKE);
-            answer.put("host", lookalike.site());
-            return bytes(answer);
+            log(session, "", origin, "pickRefused");
+            return error(BridgeError.LOOKALIKE);
         }
         byte[] id = new byte[8];
         random.nextBytes(id);
         pick = new Pick(HexFormat.of().formatHex(id), session, origin, lookalike == null ? null : lookalike.site(),
                 nowInstant.plus(PICK_TTL));
-        lastPickNanos.put(session.pairingId, now);
-        anyOpen = true; // a new picker always brings the app to the front (and counts as an open)
-        lastOpenNanos = now;
-        hooks.openUi();
+        openUi(now);
         return pickPending(pick);
+    }
+
+    /**
+     * Closes the open picker without a choice, by the user ({@code pickCancelled}) or its timeout
+     * ({@code pickExpired}): a line of Browser activity, and the pairing waits longer before its next picker
+     * (1 minute, doubling up to 16, until a choice).
+     */
+    private void endPick(String what, long now) {
+        Pick ended = pick;
+        pick = null;
+        log(ended.session, "", ended.origin, what);
+        long[] backoff = pickBackoff.computeIfAbsent(ended.session.pairingId, k -> new long[]{0, PICK_BACKOFF_FIRST});
+        backoff[0] = now + backoff[1];
+        backoff[1] = Math.min(backoff[1] * 2, PICK_BACKOFF_MAX);
     }
 
     private static byte[] pickPending(Pick pick) {
@@ -2059,25 +2092,57 @@ public final class BridgeService {
         }
     }
 
-    /** The open picker if it is this one and its session is still open; else drops it and returns null. */
+    /**
+     * The open picker if it is this one, still within its time, its session still open and the vault still with
+     * browser access; else closes it and returns null.
+     */
     private Pick openPick(String id) {
         if (pick == null || !pick.id.equals(id)) {
             return null;
         }
-        boolean open = clock.instant().isBefore(pick.expires);
-        if (open) {
-            open = false;
-            for (Connection connection : connections) {
-                if (connection.session == pick.session) {
-                    open = true;
-                    break;
-                }
+        if (!clock.instant().isBefore(pick.expires)) {
+            endPick("pickExpired", nanos.getAsLong());
+            return null;
+        }
+        boolean open = false;
+        for (Connection connection : connections) {
+            if (connection.session == pick.session) {
+                open = true;
+                break;
             }
+        }
+        try {
+            open = open && vault.browserAccess();
+        } catch (RuntimeException e) {
+            open = false; // locked meanwhile
         }
         if (!open) {
             pick = null;
         }
         return pick;
+    }
+
+    /** The sites of a login's saved websites, and whether the page's is one of them. */
+    public record PickSites(List<String> sites, boolean related) {
+    }
+
+    /**
+     * What the picker shows beside a login the user selected: the sites (registrable domains) of its saved websites
+     * and whether the page's site is among them; null if there is no such picker or the entry is not a login.
+     */
+    public synchronized PickSites pickSites(String id, UUID entry) {
+        observeUnlock();
+        Pick current = openPick(id);
+        if (current == null || entry == null || pickable(entry) == null) {
+            return null;
+        }
+        return sites(current, vault.details(entry));
+    }
+
+    private static PickSites sites(Pick pick, EntryDetails details) {
+        List<String> sites = details.urls().stream().map(Origin::parse).flatMap(java.util.Optional::stream)
+                .map(Origin::site).distinct().toList();
+        return new PickSites(sites, sites.contains(pick.origin.site()));
     }
 
     /**
@@ -2087,10 +2152,12 @@ public final class BridgeService {
      * state and the login's own rules apply, and nothing is granted if it fails). Accepted only once the picker was
      * shown for a second, as "Allow once".
      *
-     * @return {@code NOT_FOUND} if there is no such picker (cancelled, expired, its session ended) or the entry is
-     *         not a login out of the trash
+     * @param otherSite the user confirmed adding the website although the page is none of the login's sites
+     * @return {@code NOT_FOUND} if there is no such picker (cancelled, expired, its session ended, browser access
+     *         off) or the entry is not a login out of the trash; {@code CONFIRM_OTHER_SITE} to add the website of a
+     *         page that is none of the login's sites without {@code otherSite}
      */
-    public synchronized Decision choosePick(String id, UUID entry, boolean addWebsite) {
+    public synchronized Decision choosePick(String id, UUID entry, boolean addWebsite, boolean otherSite) {
         observeUnlock();
         Pick current = openPick(id);
         if (current == null || entry == null) {
@@ -2112,6 +2179,9 @@ public final class BridgeService {
         boolean added = false;
         if (addWebsite) {
             EntryDetails details = vault.details(entry);
+            if (!otherSite && !sites(current, details).related()) {
+                return Decision.CONFIRM_OTHER_SITE; // the page is none of the login's sites: a second, explicit yes
+            }
             String website = current.origin.toString(); // as a saved login's website: scheme, host, port
             boolean there = details.urls().stream()
                     .anyMatch(url -> Origin.parse(url).filter(current.origin::equals).isPresent());
@@ -2125,11 +2195,12 @@ public final class BridgeService {
             }
         }
         pick = null;
+        pickBackoff.remove(current.session.pairingId); // a choice: the next picker needs only the 10 seconds
         picked.removeIf(p -> p.session == current.session);
         picked.add(new Picked(current.session, entry, current.origin, now));
         log(current.session, login.title(), current.origin, "picked");
         if (added) {
-            log(current.session, login.title(), current.origin, "websiteAdded");
+            show(current.session, login.title(), current.origin, "websiteAdded"); // a notice: a login changed
         }
         return Decision.DONE;
     }
@@ -2139,7 +2210,7 @@ public final class BridgeService {
         if (pick == null || !pick.id.equals(id)) {
             return Decision.NOT_FOUND;
         }
-        pick = null;
+        endPick("pickCancelled", nanos.getAsLong());
         return Decision.DONE;
     }
 

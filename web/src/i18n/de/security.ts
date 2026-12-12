@@ -115,6 +115,10 @@ export const security: Translation<typeof source> = {
   "security.browsers.activity.what.regenerated": "neues Passwort erzeugt",
   "security.browsers.activity.what.picked": "Login in Hatchlock für die Seite gewählt",
   "security.browsers.activity.what.websiteAdded": "Website zum Login hinzugefügt",
+  "security.browsers.activity.what.pickCancelled": "Auswahl in der App abgebrochen",
+  "security.browsers.activity.what.pickExpired": "Auswahl ohne Wahl geschlossen",
+  "security.browsers.activity.what.pickRefused": "Auswahl abgelehnt: Die Seite ahmt eine gespeicherte Website nach",
+  "security.browsers.activity.pickLine": "{time} · {browser} («{label}») · {what} auf {host}",
 
   // Browser requests. The "what" words carry their article (accusative): "möchte {what}", "hat {what} … erhalten".
   "security.request.what.password": "das Passwort",
@@ -127,6 +131,7 @@ export const security: Translation<typeof source> = {
   "security.request.what.unchanged": "Passwort erneut gespeichert, unverändert",
   "security.request.what.generated": "neues Login mit erzeugtem Passwort",
   "security.request.what.regenerated": "neues Passwort erzeugt",
+  "security.request.what.websiteAdded": "Website zum Login hinzugefügt",
   "security.notices.writeLine": "{time} {browser} («{label}»): {what}, «{entry}» auf {host}",
   "security.request.writeScope": "Der Browser {who} möchte Logins in Ihrem Tresor speichern. Bisher darf er sie nur lesen.",
   "security.request.writeScopeHint":
@@ -193,6 +198,10 @@ export const security: Translation<typeof source> = {
   "security.pick.addWebsiteReadOnly": "Dieser Tresor ist schreibgeschützt: Die Website kann nicht hinzugefügt werden.",
   "security.pick.once":
     "Nur das gewählte Login geht an diesen Browser, für diese Seite, für ein Ausfüllen innerhalb von fünf Minuten. «Abbrechen» sendet nichts.",
+  "security.pick.sites": "Gespeicherte Websites von «{entry}»: {sites}",
+  "security.pick.noSites": "«{entry}» hat keine gespeicherte Website.",
+  "security.pick.otherSite": "Diese Seite ist keine der gespeicherten Websites dieses Logins. Fügen Sie sie nur hinzu, wenn Sie sicher sind, dass diese Website zu «{entry}» gehört.",
+  "security.pick.otherSiteConfirm": "Ja, {host} gehört zu «{entry}»",
   "security.pick.use": "Dieses Login verwenden",
   "security.pick.done":
     "«{entry}» kann jetzt auf {host} ausgefüllt werden: Öffnen Sie Hatchlock im Browser auf dieser Seite erneut.",

@@ -182,6 +182,8 @@ class BrowsersApiTest {
         assertEquals(404, send("POST", "/api/browsers/picks/0123456789abcdef/choose",
                 "{\"entry\":\"" + java.util.UUID.randomUUID() + "\",\"addWebsite\":true}").statusCode());
         assertEquals(404, send("POST", "/api/browsers/picks/0123456789abcdef/cancel", null).statusCode());
+        assertEquals(404, send("POST", "/api/browsers/picks/0123456789abcdef/sites",
+                "{\"entry\":\"" + java.util.UUID.randomUUID() + "\"}").statusCode());
         HttpResponse<String> noEntry = send("POST", "/api/browsers/picks/0123456789abcdef/choose", "{}");
         assertEquals(400, noEntry.statusCode());
         assertEquals("VALUE_REQUIRED", JSON.readTree(noEntry.body()).path("reason").asText());

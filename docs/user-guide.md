@@ -252,9 +252,13 @@ previous passwords is dropped, unless you click *Allow once* in the app.
 domain, the login was saved for an app, a new sign-in page), *Search in Hatchlock* brings the app to
 the front with a picker that shows the page's address. Search your logins there, choose one and click
 *Use this login*; only that login goes to that browser, for that page, for one fill within five
-minutes (open the popup on the page again). *Add this website to the entry* (on for `https` pages)
-saves the address with the login, so the browser finds it by itself next time. *Cancel* sends nothing.
-A page that imitates a saved site gets no picker, only its warning.
+minutes (open the popup on the page again). *Cancel* sends nothing. The picker shows the websites the
+login is saved for. *Add this website to the entry* is off; turn it on only if the page really belongs to
+the login: the login is then found on this page by itself, like any saved website. If the page is not one
+of the login's saved websites, Hatchlock warns you and asks for a second confirmation before adding it, and
+every added website shows as a notice. A page that imitates a saved site gets no picker, only its warning.
+After you cancel a picker or let it close, the browser waits a minute (longer each time) before it can open
+another.
 
 ## Several vaults
 

@@ -1887,19 +1887,23 @@ is used up only after every check and the heap check passed. Every write is a no
 
 **Choosing a login in the app** (concept 5.6; docs/API.md "Choosing a login in the app"). `pick` carries
 only the page's origin (any other field: `BAD_REQUEST`) and is answered only `pick.pending`: the app opens
-its UI and shows a picker (`pick` in `GET /api/state`), and the search runs there, over the UI's own list
-of logins; no query or result crosses the bridge. One picker at a time (`PICK_BUSY`), one per pairing
-every 10 seconds, none on a strong lookalike (`LOOKALIKE`); it closes after 2 minutes, with its session and
-at every lock. The choice (`POST /api/browsers/picks/{id}/choose`, accepted a second after the picker was
-first shown, as *Allow once*) is a grant in memory bound to the session object (and so to pairing,
-connection and unlock), the origin and one login out of the trash: that session's `candidates` of that
-origin list it first as `match: "picked"`, and its `ref` passes the ordinary `secret` path (re-prompt,
-budgets, notices) for the username while it lasts and one password and one code: 5 minutes, then 1
-minute from the first fill; a new choice, the session's end and every lock end it. *Add this website to
-the entry* is an ordinary `editEntry` in the app before the grant (skipped if a website of the login has
-that origin already); it is the user's own edit, not the pairing's write, so it needs no write scope, and a
-read-only vault refuses it with nothing granted. Choices and added websites are lines of *Browser
-activity*, not notices.
+its UI (throttled as `open`) and shows a picker (`pick` in `GET /api/state`), and the search runs there, over
+the UI's own list of logins; no query or result crosses the bridge. One picker at a time (`PICK_BUSY`); per
+pairing one every 10 seconds, set before the other checks, and after a picker without a choice 1 minute,
+doubling up to 16, until a choice; each `pick` is a lookup of the lookup budget; none on a strong lookalike (a
+bare `LOOKALIKE`). It closes after 2 minutes, with its session, when browser access is turned off and at every
+lock. The choice (`POST /api/browsers/picks/{id}/choose`, accepted a second after the picker was first shown,
+as *Allow once*) is a grant in memory bound to the session object (and so to pairing, connection and unlock),
+the origin and one login out of the trash; the `Ref` it hands out is marked `picked`. That session's
+`candidates` of that origin list it first as `match: "picked"`, and its `ref` passes the ordinary `secret` path
+(re-prompt, budgets, notices) for the username while it lasts and one password and one code: 5 minutes, then 1
+minute from the first fill; a new choice, the session's end and every lock end it. *Add this website to the
+entry* is off by default and an ordinary `editEntry` in the app before the grant (skipped if a website of the
+login has that origin already); for a page whose site (`Origin.site()`, the registrable domain) is none of the
+login's, it needs the user's second confirmation (`otherSite`), checked by the server. It is the user's own edit,
+not the pairing's write, so it needs no write scope, and a read-only vault refuses it with nothing granted; the
+login is then an ordinary `exact` match of the page. An added website is a notice; choices, added websites and
+pickers without a choice are lines of *Browser activity*.
 
 **Visibility.** Every released secret becomes a notice in `GET /api/state` until the user marks it
 as seen, across locks, in memory until the app quits (shown only while unlocked); *Browser

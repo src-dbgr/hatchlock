@@ -105,7 +105,7 @@ final class ApiHandler implements HttpHandler {
     private static final Pattern FIELD_PATH = Pattern.compile(
             "/api/entries/([0-9a-fA-F-]{36})/fields(?:/([0-9a-fA-F-]{36})(/value|/code)?)?");
     private static final Pattern BROWSER_PATH = Pattern.compile(
-            "/api/browsers/(pairings|confirmations|picks)/([0-9a-f]{16}|[0-9a-f]{32})(/allow|/refuse|/reprompt|/remove-pairing|/write|/choose|/cancel)?");
+            "/api/browsers/(pairings|confirmations|picks)/([0-9a-f]{16}|[0-9a-f]{32})(/allow|/refuse|/reprompt|/remove-pairing|/write|/choose|/cancel|/sites)?");
     private static final Pattern ATTACHMENT_PATH = Pattern.compile(
             "/api/entries/([0-9a-fA-F-]{36})/attachments(?:/([0-9a-fA-F-]{36})(/content)?)?");
 
@@ -406,8 +406,11 @@ final class ApiHandler implements HttpHandler {
                        boolean browserAccess, List<BridgeService.ActivityView> activity) {
     }
 
-    /** "Search in Hatchlock": the login the user chose (its id) and whether to add the page to its websites. */
-    record PickRequest(String entry, Boolean addWebsite) {
+    /**
+     * "Search in Hatchlock": the login the user chose (its id), whether to add the page to its websites, and the
+     * explicit yes for a page that is none of the login's sites.
+     */
+    record PickRequest(String entry, Boolean addWebsite, Boolean otherSite) {
     }
 
     record SeenRequest(List<String> ids) {
@@ -1961,7 +1964,22 @@ final class ApiHandler implements HttpHandler {
                 if (entry == null) {
                     throw new InvalidInputException(Code.VALUE_REQUIRED, "entry is required", Map.of("what", "entry"));
                 }
-                decision = bridge.choosePick(id, entry, Boolean.TRUE.equals(request.addWebsite()));
+                decision = bridge.choosePick(id, entry, Boolean.TRUE.equals(request.addWebsite()),
+                        Boolean.TRUE.equals(request.otherSite()));
+            }
+            case "POST picks/sites" -> {
+                PickRequest request = Http.readJson(exchange, PickRequest.class);
+                BridgeService.PickSites sites;
+                try {
+                    sites = request.entry() == null ? null : bridge.pickSites(id, UUID.fromString(request.entry()));
+                } catch (IllegalArgumentException e) {
+                    sites = null;
+                }
+                if (sites == null) {
+                    throw new NotFoundException();
+                }
+                Http.sendJson(exchange, 200, sites);
+                return;
             }
             case "POST picks/cancel" -> decision = bridge.cancelPick(id);
             case "POST confirmations/allow" -> decision = bridge.allow(id);
@@ -1988,6 +2006,8 @@ final class ApiHandler implements HttpHandler {
             case NOT_FOUND -> throw new NotFoundException();
             case TOO_EARLY -> sendError(exchange, 409, "Look at the request for a second before you allow it.",
                     Code.TOO_EARLY);
+            case CONFIRM_OTHER_SITE -> throw new InvalidInputException(Code.VALUE_REQUIRED,
+                    "This page is none of the login's websites: confirm adding it", Map.of("what", "otherSite"));
         }
     }
 

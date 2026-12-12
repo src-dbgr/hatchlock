@@ -801,7 +801,7 @@ class BridgeVectorsTest {
         BridgeService.PickView view = replay.fixture.service.uiState().pick(); // the picker is shown
         replay.fixture.advance(java.time.Duration.ofSeconds(2));
         assertEquals(BridgeService.Decision.DONE,
-                replay.fixture.service.choosePick(view.id(), replay.fixture.github, false));
+                replay.fixture.service.choosePick(view.id(), replay.fixture.github, false, false));
     }
 
     /**

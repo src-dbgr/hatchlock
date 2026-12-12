@@ -22,6 +22,7 @@ const WHAT = {
   copiedCode: "security.request.what.copiedCode",
   username: "security.request.what.username",
   saved: "security.request.what.saved",
+  websiteAdded: "security.request.what.websiteAdded",
   updated: "security.request.what.updated",
   unchanged: "security.request.what.unchanged",
   generated: "security.request.what.generated",
@@ -29,7 +30,7 @@ const WHAT = {
 } as const satisfies Record<string, MessageKey>;
 
 /** What a browser saved or generated (concept 9): a notice with a line of its own. */
-const WRITES = new Set(["saved", "updated", "unchanged", "generated", "regenerated"]);
+const WRITES = new Set(["saved", "updated", "unchanged", "generated", "regenerated", "websiteAdded"]);
 
 /** The most logins the picker lists at once; a narrower search shows the others. */
 export const PICK_LIST_MAX = 50;
@@ -408,13 +409,38 @@ function PickDialog({ pick, entries, onEntriesChanged }: { pick: BrowserPick; en
   const readOnly = info.readOnly !== null;
   const [query, setQuery] = useState("");
   const [chosen, setChosen] = useState<string | null>(null);
-  const [addWebsite, setAddWebsite] = useState(pick.secure && pick.lookalike === null && !readOnly);
+  // off for every page: adding a website is a decision of its own (concept 5.6)
+  const [addWebsite, setAddWebsite] = useState(false);
+  const [otherSite, setOtherSite] = useState(false);
+  const otherSiteId = useId();
+  /** The sites of the selected login's saved websites, from the app (Public Suffix List), and whether the page is one. */
+  const [sites, setSites] = useState<{ entry: string; sites: string[]; related: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
 
   const logins = useMemo(() => (entries ?? []).filter((e) => e.entryKind === "login"), [entries]);
   const found = useMemo(() => filterEntries(logins, query).sort(compareEntries), [logins, query]);
   const shown = found.slice(0, PICK_LIST_MAX);
   const chosenEntry = logins.find((e) => e.id === chosen) ?? null;
+  const siteInfo = sites !== null && sites.entry === chosen ? sites : null;
+  const needsYes = addWebsite && !readOnly && siteInfo !== null && !siteInfo.related;
+  const blocked = chosenEntry === null || !ready || busy || (addWebsite && !readOnly && siteInfo === null) || (needsYes && !otherSite);
+
+  useEffect(() => {
+    if (chosen === null) return;
+    let live = true;
+    setOtherSite(false);
+    api
+      .pickSites(pick.id, chosen)
+      .then((found) => {
+        if (live) setSites({ entry: chosen, ...found });
+      })
+      .catch(() => {
+        if (live) setSites(null);
+      });
+    return () => {
+      live = false;
+    };
+  }, [chosen, pick.id]);
 
   const cancel = async () => {
     setBusy(true);
@@ -430,11 +456,11 @@ function PickDialog({ pick, entries, onEntriesChanged }: { pick: BrowserPick; en
 
   const choose = async (e: FormEvent) => {
     e.preventDefault();
-    if (chosenEntry === null || !ready || busy) return;
+    if (chosenEntry === null || blocked) return;
     setBusy(true);
     const website = addWebsite && !readOnly;
     try {
-      await api.choosePick(pick.id, chosenEntry.id, website);
+      await api.choosePick(pick.id, chosenEntry.id, website, website && otherSite);
       notify(t("security.pick.done", { entry: chosenEntry.site, host: pick.host }), "success");
       if (website) onEntriesChanged?.();
     } catch (err) {
@@ -514,6 +540,22 @@ function PickDialog({ pick, entries, onEntriesChanged }: { pick: BrowserPick; en
         <p id={websiteHint} className="field-hint">
           {readOnly ? t("security.pick.addWebsiteReadOnly") : t("security.pick.addWebsiteHint", { origin: pick.origin })}
         </p>
+        {chosenEntry !== null && siteInfo !== null ? (
+          <p className="small" data-testid="pick-sites">
+            {siteInfo.sites.length === 0
+              ? t("security.pick.noSites", { entry: chosenEntry.site })
+              : t("security.pick.sites", { entry: chosenEntry.site, sites: siteInfo.sites.join(", ") })}
+          </p>
+        ) : null}
+        {needsYes && chosenEntry !== null ? (
+          <div className="warning small" role="alert">
+            <p>{t("security.pick.otherSite", { entry: chosenEntry.site })}</p>
+            <label className="check-label" htmlFor={otherSiteId}>
+              <input id={otherSiteId} type="checkbox" checked={otherSite} disabled={busy} onChange={(e) => setOtherSite(e.target.checked)} />
+              {t("security.pick.otherSiteConfirm", { entry: chosenEntry.site, host: pick.host })}
+            </label>
+          </div>
+        ) : null}
         <p className="small muted">{t("security.pick.once")}</p>
         <div className="dialog-actions">
           <button type="button" className="button" onClick={() => void cancel()} disabled={busy}>
@@ -522,7 +564,7 @@ function PickDialog({ pick, entries, onEntriesChanged }: { pick: BrowserPick; en
           <button
             type="submit"
             className="button button-primary"
-            aria-disabled={chosenEntry === null || !ready || busy}
+            aria-disabled={blocked}
             disabled={busy}
             title={ready ? undefined : t("security.request.allowLater")}
           >

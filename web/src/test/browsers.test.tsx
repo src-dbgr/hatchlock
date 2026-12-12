@@ -228,15 +228,22 @@ describe("Search in Hatchlock: choosing a login for a browser's page", () => {
     const options = within(dialog).getAllByRole("radio");
     expect(options).toHaveLength(1);
     await user.click(options[0]!);
+    await within(dialog).findByText("Saved websites of “Bank”: bank.example");
     const website = within(dialog).getByRole("checkbox", { name: "Add this website to the entry" }) as HTMLInputElement;
-    expect(website.checked).toBe(true); // https: on by default
+    expect(website.checked).toBe(false); // off for every page
+    await user.click(website);
+    // the page is none of the login's sites: a warning and a second, explicit yes
+    expect(within(dialog).getByRole("alert").textContent).toContain("Only add it if you are sure this site belongs to “Bank”.");
     const use = within(dialog).getByRole("button", { name: "Use this login" });
+    await new Promise((r) => setTimeout(r, 1200));
+    expect(use.getAttribute("aria-disabled")).toBe("true");
+    await user.click(within(dialog).getByRole("checkbox", { name: "Yes, new.example belongs to “Bank”" }));
     await waitFor(() => expect(use.getAttribute("aria-disabled")).toBe("false"), { timeout: 2500 });
     await user.click(use);
     await waitFor(() => expect(toasts()).toContain("“Bank” can be filled on new.example now: open Hatchlock in the browser on that page again."));
     const chosen = mock.calls.filter((c) => /\/api\/browsers\/picks\/[0-9a-f]{16}\/choose$/.test(c.url));
     expect(chosen).toHaveLength(1);
-    expect(JSON.parse(text(chosen[0]!.body))).toEqual({ entry: mock.server.dir.current.idOf("Bank"), addWebsite: true });
+    expect(JSON.parse(text(chosen[0]!.body))).toEqual({ entry: mock.server.dir.current.idOf("Bank"), addWebsite: true, otherSite: true });
     expect(mock.server.dir.current.getDetails(mock.server.dir.current.idOf("Bank")).urls).toContain("https://new.example:8443");
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Choose a login for the browser" })).toBeNull());
   });
@@ -265,6 +272,23 @@ describe("Search in Hatchlock: choosing a login for a browser's page", () => {
     expect((within(dialog).getByRole("checkbox", { name: "Add this website to the entry" }) as HTMLInputElement).checked).toBe(false);
   });
 
+  it("adds a website of the login's own site without a second yes, and sends only the login otherwise", async () => {
+    const user = userEvent.setup();
+    const mock = installMock({ bridge: "demo" });
+    mock.server.bridge.askPick("https://login.bank.example");
+    renderApp();
+    const dialog = await screen.findByRole("dialog", { name: "Choose a login for the browser" });
+    await user.type(within(dialog).getByLabelText("Search logins"), "bank");
+    await user.click(within(dialog).getAllByRole("radio")[0]!);
+    await within(dialog).findByText("Saved websites of “Bank”: bank.example");
+    await user.click(within(dialog).getByRole("checkbox", { name: "Add this website to the entry" }));
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+    const use = within(dialog).getByRole("button", { name: "Use this login" });
+    await waitFor(() => expect(use.getAttribute("aria-disabled")).toBe("false"), { timeout: 2500 });
+    await user.click(use);
+    await waitFor(() => expect(mock.server.bridge.chosen).toEqual({ origin: "https://login.bank.example", entry: mock.server.dir.current.idOf("Bank"), addWebsite: true }));
+  });
+
   it("does not take the choice before the dialog was shown with the focus for a second", async () => {
     vi.spyOn(document, "hasFocus").mockReturnValue(false);
     const user = userEvent.setup();
@@ -285,13 +309,14 @@ describe("Search in Hatchlock: choosing a login for a browser's page", () => {
     const mock = installMock({ bridge: "demo" });
     const pairing = mock.server.bridge.pairings[0]!;
     const line = (what: string) => ({ id: what, time: new Date().toISOString(), browser: pairing.browser, label: pairing.label, entry: "Bank", host: "new.example", what });
-    mock.server.bridge.activity.unshift(line("picked"), line("websiteAdded"));
+    mock.server.bridge.activity.unshift(line("picked"), line("websiteAdded"), line("pickCancelled"));
     renderApp();
     await waitForVault();
     await user.click(screen.getByRole("button", { name: "Browsers" }));
     const dialog = await screen.findByRole("dialog", { name: "Browsers" });
     await within(dialog).findByText(/login chosen in Hatchlock for the page: “Bank” on new.example/);
     expect(dialog.textContent).toContain("website added to the login: “Bank” on new.example");
+    expect(dialog.textContent).toContain("picker cancelled in the app on new.example");
   });
 });
 
