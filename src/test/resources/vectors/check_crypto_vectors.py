@@ -40,7 +40,9 @@ import unicodedata
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM, ChaCha20Poly1305
+from cryptography.hazmat.primitives.hashes import SHA512
 from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
+from cryptography.hazmat.primitives.kdf.hkdf import HKDFExpand
 
 FAILURES = []
 
@@ -73,20 +75,20 @@ def hkdf_expand(hash_name, prk, info, length):
 
 
 class ExpandStream:
-    """HKDF-Expand (HMAC-SHA-512) as a byte stream of at most 255 blocks."""
+    """HKDF-Expand (HMAC-SHA-512) as a byte stream of at most 255 blocks, from the cryptography package's HKDFExpand
+    (an implementation independent of hkdf_expand above, which the RFC 5869 vectors check)."""
+
+    MAX_LENGTH = 255 * 64
 
     def __init__(self, prk, info):
-        self.prk, self.info, self.block, self.position, self.counter = prk, info, b"", 0, 0
+        self.output = HKDFExpand(algorithm=SHA512(), length=self.MAX_LENGTH, info=info).derive(prk)
+        self.position = 0
 
     def next_byte(self):
-        if self.position == len(self.block):
-            if self.counter == 255:
-                raise ValueError("HKDF output exhausted")
-            self.counter += 1
-            self.block = hmac.new(self.prk, self.block + self.info + bytes([self.counter]), hashlib.sha512).digest()
-            self.position = 0
+        if self.position == self.MAX_LENGTH:
+            raise ValueError("HKDF output exhausted")
         self.position += 1
-        return self.block[self.position - 1]
+        return self.output[self.position - 1]
 
 
 # ---------------------------------------------------------------------------- Argon2id (section 2)
@@ -194,6 +196,8 @@ def password(key, info, length, classes):
 # ---------------------------------------------------------------------------- age (C2SP age v1, scrypt recipient)
 
 AGE_CHUNK = 64 * 1024
+AGE_MAGIC = b"age-encryption.org/"  # the first bytes of every age file, whatever its version (Java: AgeHeader.MAGIC)
+AGE_ARMOR_BEGIN = b"-----BEGIN AGE ENCRYPTED FILE-----"
 
 
 class AgeError(Exception):
@@ -252,7 +256,9 @@ def age_encrypt(plaintext, passphrase, log_n, file_key, salt, nonce):
 
 def age_decrypt(file, passphrase):
     """Decrypts a passphrase age file with the checks of the app, in its order, each failure as its reason."""
-    if not file.startswith(b"age-encryption.org/"):
+    if file[:len(AGE_MAGIC)] != AGE_MAGIC:
+        if file.lstrip(b" \t\r\n")[:len(AGE_ARMOR_BEGIN)] == AGE_ARMOR_BEGIN:
+            raise AgeError("AGE_UNSUPPORTED")  # ASCII armor: not read by the app
         raise AgeError("NOT_AN_AGE_FILE")
     end = file.find(b"\n--- ")
     if end < 0:
@@ -427,7 +433,8 @@ def check_crypto(v):
         check(hashlib.sha256(file).hexdigest(), x["fileSha256"], name + ": file")
         if "file" in x:
             check(file.hex(), x["file"], name + ": file bytes")
-        check(file.startswith(x["header"].encode("ascii")), True, name + ": header")
+        header = x["header"].encode("ascii")
+        check(file[:len(header)], header, name + ": header")
         try:
             check(age_decrypt(file, passphrase) == plaintext, True, name + ": decrypts")
         except AgeError as e:
