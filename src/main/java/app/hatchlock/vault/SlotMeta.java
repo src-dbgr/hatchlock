@@ -42,6 +42,9 @@ import java.util.List;
 record SlotMeta(String label, Instant created, List<String> transports, JsonNode protection, JsonNode model,
                 JsonNode construction) {
 
+    /** The keys with reader rules of their own; every other value follows the rules of undefined values. */
+    private static final java.util.Set<String> DEFINED = java.util.Set.of("label", "created", "transports");
+
     private static final ObjectMapper MAPPER = JsonMapper.builder()
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
@@ -106,6 +109,14 @@ record SlotMeta(String label, Instant created, List<String> transports, JsonNode
      *                                  they take any value)
      */
     static SlotMeta parse(byte[] utf8) {
+        // the reader rules of 8.1 first (UTF-8, duplicates, number literals, surrogates, depth); every value other than
+        // label, created and transports is an undefined value here: at most 32 deep, counted from the value
+        JsonValue.Obj checked = JsonValue.parse(utf8, 1 + EntryV2Codec.MAX_EXT_DEPTH);
+        for (JsonValue.Member member : checked.members()) {
+            if (!DEFINED.contains(member.key())) {
+                Format7Json.undefined(member.value(), "The slot meta key " + member.key());
+            }
+        }
         JsonNode node;
         try {
             node = MAPPER.readTree(utf8);

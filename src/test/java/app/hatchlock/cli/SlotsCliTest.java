@@ -53,19 +53,19 @@ class SlotsCliTest {
         assertTrue(list.contains("03030303  device: iOS, " + "M".repeat(64) + ", protection unknown"), list);
         assertFalse(list.contains("M".repeat(65)), "the model is cut");
 
-        ScriptedTerminal declined = ok("slots remove 0202", MASTER, "n");
+        ScriptedTerminal declined = ok("slots remove 02020202", MASTER, "n");
         String text = String.join("\n", declined.output);
         assertTrue(text.contains("Copies of the vault made before now can still be opened with that device"), text);
         assertTrue(text.contains("Nothing was changed."), text);
         assertTrue(String.join("\n", ok("slots", MASTER).output).contains("02020202"));
 
-        ScriptedTerminal removed = ok("slots remove 0202", MASTER, "y");
+        ScriptedTerminal removed = ok("slots remove 02020202", MASTER, "y");
         assertTrue(String.join("\n", removed.output).contains("Removed: \"iPhone, 2 Dec 2026\" can no longer unlock"),
                 removed.output.toString());
         assertFalse(String.join("\n", ok("slots", MASTER).output).contains("02020202"));
 
         ScriptedTerminal wrong = new ScriptedTerminal("not the master passphrase");
-        assertEquals(VaultCli.FAILED, run(wrong, "slots", "remove", "0303", "--yes"));
+        assertEquals(VaultCli.FAILED, run(wrong, "slots", "remove", "03030303", "--yes"));
         assertTrue(String.join("\n", ok("slots", MASTER).output).contains("03030303"), "a wrong master removes nothing");
     }
 
@@ -82,9 +82,12 @@ class SlotsCliTest {
         }
         assertEquals(5, ok("slots", MASTER).output.stream().filter(l -> l.matches("  [0-9a-f]{8}  .*")).count());
 
-        ScriptedTerminal ambiguous = new ScriptedTerminal(MASTER);
-        assertEquals(VaultCli.FAILED, run(ambiguous, "slots", "remove", "0"));
-        ScriptedTerminal notHex = new ScriptedTerminal(MASTER);
-        assertEquals(VaultCli.USAGE, run(notHex, "slots", "remove", "phone"));
+        for (String prefix : new String[] {"0", "0202020", "phone"}) {
+            ScriptedTerminal tooShort = new ScriptedTerminal(MASTER);
+            assertEquals(VaultCli.USAGE, run(tooShort, "slots", "remove", prefix, "--yes"), prefix);
+            assertTrue(String.join("\n", tooShort.errors).contains("at least the 8 hex digits"), tooShort.errors.toString());
+            assertTrue(tooShort.prompts.isEmpty(), "refused before the master is asked for");
+        }
+        assertTrue(String.join("\n", ok("slots", MASTER).output).contains("02020202"), "--yes with a short prefix removes nothing");
     }
 }

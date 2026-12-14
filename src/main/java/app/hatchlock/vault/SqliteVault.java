@@ -705,7 +705,6 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             }
             byte[] meta = openRecord(rk, slot.metaAad(), slot.meta(), "The meta record of a slot");
             try {
-                JsonValue.parse(meta, 1 + EntryV2Codec.MAX_EXT_DEPTH); // 8.1: unknown keys at most 32 deep
                 metas.put(slot.idHex(), SlotMeta.parse(meta));
             } catch (IllegalArgumentException e) {
                 throw new VaultCorruptedException("The meta record of a slot cannot be read", e);
@@ -4231,6 +4230,16 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         Slot slot = new Slot(id, kind.code(), params, wrapped, RecordCipher.seal(recordKey, Slot.metaAad(id), metaJson, random));
         Change change = new Change();
         change.addSlot(slot, SlotMeta.parse(metaJson));
+        change.commit();
+        return slot;
+    }
+
+    /** Test hook: as {@link #addSlotWithMetaForTest}, but the meta JSON is sealed as it is, past every reader rule. */
+    synchronized Slot addRawSlotWithMetaForTest(byte[] id, SlotKind kind, byte[] params, byte[] wrapped, byte[] metaJson) {
+        requireUnlocked();
+        Slot slot = new Slot(id, kind.code(), params, wrapped, RecordCipher.seal(recordKey, Slot.metaAad(id), metaJson, random));
+        Change change = new Change();
+        change.addSlot(slot, new SlotMeta("", null, null));
         change.commit();
         return slot;
     }

@@ -161,6 +161,7 @@ record     = "HLDV" · 01 · platform · access policy (01 biometry, 02 passcode
 | `inputs` | `dE` (the Secure Enclave P-256 scalar), `mlkemSeed` (`d \|\| z`), `e` (the ephemeral scalar), `m` (the encapsulation message), `slotId`, `dataKey` (`DK`), `platform` (2, iOS), `wrapNonce`, `metaNonce` |
 | `secureEnclave` | `qSe`, `ekSe` |
 | `enrollment` | `qE`, `ssEc`, `ct`, `ssKem` (decapsulating `ct` with the key of `mlkemSeed` gives it too) |
+| `mlkemRejection` | `byte`, `bit`, `ct` (the ciphertext with that bit changed), `ssKem` = `SHAKE256(z \|\| ct, 32)`: FIPS 203's implicit rejection, which decapsulation must give instead of an error |
 | `ikm`, `ikmSha512`, `deviceKey` | the whole `ikm`, its SHA-512, and the device key |
 | `slot` | `params`, `aad` (text), `slotKey` (`SK_D`), `wrapped` = `seal(SK_D, aad, DK)`, `recordKey` (`RK` of `DK`), `metaJson` with `protection`, `model` and `construction`, `metaAad` (text), `meta` = `seal(RK, metaAad, metaJson)` |
 | `binding` | `label` (text, `\0` for the zero byte), `binding`; `otherRecordKey` and `otherBinding`: the binding under another vault's `RK` differs |

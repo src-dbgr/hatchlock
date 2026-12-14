@@ -76,22 +76,27 @@ class DeviceSlotsTest {
             assertEquals("passcode", passcode.protection());
             assertEquals("Mac", passcode.model());
             assertEquals("se-hybrid-1", passcode.construction());
+            assertFalse(passcode.protectionUnknown() || passcode.modelUnknown() || passcode.constructionUnknown());
             assertEquals("01010101", passcode.shortId());
             assertTrue(passcode.removable());
             assertFalse(passcode.newer());
 
             SlotInfo odd = find(list, DeviceSlotFixture.ODD);
             assertEquals("iOS", odd.platform());
-            assertEquals("unknown", odd.protection(), "a protection this version does not know is never shown as biometric");
+            assertNull(odd.protection(), "a protection this version does not know is never shown as biometric");
+            assertTrue(odd.protectionUnknown());
             assertEquals("iPhone", odd.model());
             assertTrue(odd.removable());
 
             SlotInfo wrong = find(list, DeviceSlotFixture.WRONG_TYPES);
             assertEquals("", wrong.label());
             assertNull(wrong.created());
-            assertEquals("unknown", wrong.protection());
+            assertNull(wrong.protection());
+            assertTrue(wrong.protectionUnknown(), "protection 7: unknown, never refused");
             assertEquals("M".repeat(SlotInfo.MAX_MODEL), wrong.model(), "cut to 64 code units, never refused");
-            assertEquals("unknown", wrong.construction());
+            assertFalse(wrong.modelUnknown());
+            assertNull(wrong.construction());
+            assertTrue(wrong.constructionUnknown());
             assertTrue(wrong.removable());
 
             for (SlotInfo slot : list.subList(0, 2)) {
@@ -114,8 +119,57 @@ class DeviceSlotsTest {
         SlotMeta meta = SlotMeta.parse(("{\"model\":\"" + model + "\"}").getBytes(java.nio.charset.StandardCharsets.UTF_8));
         SlotInfo info = SlotInfo.of(slot, meta);
         assertEquals("a".repeat(SlotInfo.MAX_MODEL - 1), info.model());
-        assertEquals("unknown", info.protection(), "missing: unknown, never biometric");
+        assertNull(info.protection());
+        assertTrue(info.protectionUnknown(), "missing: unknown, never biometric");
         assertNull(info.construction());
+        assertFalse(info.constructionUnknown(), "absent is not unknown");
+    }
+
+    @Test
+    void aLiteralUnknownIsAModelAndOtherTypesAreFlagged() {
+        Slot slot = new Slot(new byte[16], SlotKind.DEVICE.code(), new SlotParams.Device(2).encode(), new byte[1], new byte[1]);
+        SlotInfo literal = SlotInfo.of(slot, SlotMeta.parse(
+                "{\"model\":\"unknown\",\"protection\":\"unknown\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        assertEquals("unknown", literal.model());
+        assertFalse(literal.modelUnknown(), "a model called unknown is a model");
+        assertTrue(literal.protectionUnknown());
+        SlotInfo typed = SlotInfo.of(slot, SlotMeta.parse(
+                "{\"model\":{\"a\":1},\"construction\":1.50}".getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        assertNull(typed.model());
+        assertTrue(typed.modelUnknown());
+        assertTrue(typed.constructionUnknown());
+    }
+
+    /** {@code n} nested arrays around 1: an undefined value of depth n (8.1 counts the value itself as 1). */
+    private static String nested(int n) {
+        return "[".repeat(n) + "1" + "]".repeat(n);
+    }
+
+    @Test
+    void metaValuesFollowTheRulesOfUndefinedValues() {
+        for (String key : List.of("model", "protection", "construction", "later")) {
+            SlotMeta.parse(("{\"" + key + "\":" + nested(32) + "}").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            assertThrows(IllegalArgumentException.class, () -> SlotMeta.parse(("{\"" + key + "\":" + nested(33) + "}")
+                    .getBytes(java.nio.charset.StandardCharsets.UTF_8)), key + " 33 deep");
+            assertThrows(IllegalArgumentException.class, () -> SlotMeta.parse(("{\"" + key + "\":" + "1".repeat(101) + "}")
+                    .getBytes(java.nio.charset.StandardCharsets.UTF_8)), key + ": a number literal of 101 characters");
+            SlotMeta.parse(("{\"" + key + "\":" + "1".repeat(100) + "}").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            assertThrows(IllegalArgumentException.class, () -> SlotMeta.parse(("{\"" + key + "\":\"\\ud800\"}")
+                    .getBytes(java.nio.charset.StandardCharsets.UTF_8)), key + ": an unpaired surrogate");
+        }
+    }
+
+    @Test
+    void aVaultWithAMetaValueTooDeepIsDamaged() throws Exception {
+        Path file = fixture();
+        try (SqliteVault vault = unlocked(file)) {
+            // written past the writer's checks (as a buggy or hostile writer could): the reader must refuse it
+            byte[] id = HexFormat.of().parseHex("04040404040404040404040404040404");
+            vault.addRawSlotWithMetaForTest(id, SlotKind.DEVICE, new SlotParams.Device(1).encode(),
+                    Format6VectorsTest.bytes("a wrap", 161), ("{\"model\":" + nested(33) + "}")
+                            .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+        assertThrows(VaultCorruptedException.class, () -> unlocked(file).close());
     }
 
     @Test

@@ -295,8 +295,11 @@ export interface MockSlot {
   created: string | null;
   platform: string | null;
   protection: string | null;
+  protectionUnknown: boolean;
   model: string | null;
+  modelUnknown: boolean;
   construction: string | null;
+  constructionUnknown: boolean;
   removable: boolean;
 }
 
@@ -304,7 +307,8 @@ export interface MockSlot {
 export function mockDevice(id: string, values: Partial<MockSlot> = {}): MockSlot {
   return {
     id, shortId: id.slice(0, 8), kind: "device", kindCode: 4, newer: false, label: "", created: "2026-12-01T09:00:00Z",
-    platform: "iOS", protection: "biometry", model: null, construction: "se-hybrid-1", removable: true, ...values,
+    platform: "iOS", protection: "biometry", protectionUnknown: false, model: null, modelUnknown: false,
+    construction: "se-hybrid-1", constructionUnknown: false, removable: true, ...values,
   };
 }
 
@@ -673,7 +677,8 @@ export class MockVault {
     this.requireUnlocked();
     const fixed = (id: string, kind: string, kindCode: number, created: string | null): MockSlot => ({
       id, shortId: id.slice(0, 8), kind, kindCode, newer: false, label: "", created,
-      platform: null, protection: null, model: null, construction: null, removable: false,
+      platform: null, protection: null, protectionUnknown: false, model: null, modelUnknown: false,
+      construction: null, constructionUnknown: false, removable: false,
     });
     const passkeys = Array.from({ length: this.passkeyCount }, (_, i) =>
       ({ ...fixed(`b${String(i).padStart(31, "0")}`, "passkey", 2, null), label: `Passkey ${i + 1}` }));

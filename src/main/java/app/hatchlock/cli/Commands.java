@@ -269,7 +269,7 @@ public final class Commands {
                     hatch slots                  the ways to unlock the vault: master passphrase, recovery code,
                                                  passkeys and devices (Touch ID or Face ID of the native apps)
                     hatch slots remove <id>      remove a device that is lost, stolen or no longer used (asks for
-                                                 the master passphrase; <id>: the first digits hatch slots shows)
+                                                 the master passphrase; <id>: the 8 hex digits hatch slots shows)
                       --yes   remove: do not ask for confirmation
                       The device can no longer unlock the vault; copies made before still open with it.
                       If it may be in someone else's hands, also re-key the vault."""),

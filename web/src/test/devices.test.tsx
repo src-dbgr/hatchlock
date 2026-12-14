@@ -18,7 +18,7 @@ function installDevices() {
   mock.server.dir.current.deviceSlots = [
     mockDevice(MAC, { label: "Work Mac", platform: "macOS", protection: "passcode", model: "Mac" }),
     mockDevice(PHONE, { label: "iPhone, 2 Dec 2026", model: "iPhone" }),
-    mockDevice(ODD, { label: "", protection: "unknown", model: "unknown", created: null }),
+    mockDevice(ODD, { label: "", protection: null, protectionUnknown: true, model: null, modelUnknown: true, created: null }),
   ];
   return mock;
 }
@@ -48,6 +48,22 @@ describe("devices with Touch ID or Face ID", () => {
     expect(within(dialog).getByText("iOS · model unknown · protection unknown · ID 03030303")).toBeTruthy();
     expect(within(dialog).getByRole("button", { name: "Remove iPhone, 2 Dec 2026" })).toBeTruthy();
     expect({ violations: await axeViolations() }).toEqual({ violations: [] });
+  });
+
+  it("shows a label or model another app wrote without control or formatting characters, and cuts long ones", async () => {
+    const mock = installMock();
+    mock.server.dir.current.deviceSlots = [
+      mockDevice(MAC, { label: "Anna\u202Eslihc\u200B\u0007", model: "M".repeat(200), platform: "macOS" }),
+      mockDevice(PHONE, { label: "unknown", model: "unknown" }),
+    ];
+    const { user, dialog } = await openSecurity();
+    await within(dialog).findByText("Anna?slihc??");
+    expect(within(dialog).getByText(new RegExp(`macOS · ${"M".repeat(64)}… · Touch ID or Face ID`))).toBeTruthy();
+    expect(dialog.textContent).not.toMatch(/[\u202E\u200B\u0007]/);
+    expect(within(dialog).getByText(/^iOS · unknown · Touch ID or Face ID/), "a model called unknown is shown as it is").toBeTruthy();
+    await user.click(within(dialog).getByRole("button", { name: "Remove Anna?slihc??" }));
+    const remove = await screen.findByRole("dialog", { name: "Remove device?" });
+    expect(remove.textContent).not.toMatch(/[\u202E\u200B\u0007]/);
   });
 
   it("has no Devices section without devices", async () => {

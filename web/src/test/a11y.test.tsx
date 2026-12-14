@@ -88,7 +88,7 @@ describe("axe: dialogs", () => {
     const mock = installMock();
     mock.server.dir.current.deviceSlots = [
       mockDevice("01010101010101010101010101010101", { label: "Work Mac", platform: "macOS", protection: "passcode", model: "Mac" }),
-      mockDevice("02020202020202020202020202020202", { label: "", protection: "unknown", model: "unknown", created: null }),
+      mockDevice("02020202020202020202020202020202", { label: "", protection: null, protectionUnknown: true, model: null, modelUnknown: true, created: null }),
     ];
     const user = await openVault();
     await user.click(screen.getByRole("button", { name: /Security/ }));

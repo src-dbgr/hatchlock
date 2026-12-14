@@ -799,7 +799,14 @@ def check_device(v):
     ct = h(enrollment["ct"])
     ss_kem = kem_key.decapsulate(ct)
     check(ss_kem.hex(), enrollment["ssKem"], "device: ss_kem = Decaps(ct)")
-    count += 5
+    rejection = v["mlkemRejection"]
+    changed = bytearray(ct)
+    changed[rejection["byte"]] ^= 1 << rejection["bit"]
+    check(bytes(changed).hex(), rejection["ct"], "device: the changed ciphertext")
+    z = h(inputs["mlkemSeed"])[32:]
+    check(hashlib.shake_256(z + bytes(changed)).hexdigest(32), rejection["ssKem"], "device: implicit rejection SHAKE256(z || ct')")
+    check(kem_key.decapsulate(bytes(changed)).hex(), rejection["ssKem"], "device: Decaps(ct') rejects implicitly")
+    count += 6
     ikm = DEVICE_IKM_LABEL + ss_kem + ss_ec + ct + q_e + q_se + ek_se
     check(ikm.hex(), v["ikm"], "device: ikm")
     check(hashlib.sha512(ikm).hexdigest(), v["ikmSha512"], "device: SHA-512(ikm)")

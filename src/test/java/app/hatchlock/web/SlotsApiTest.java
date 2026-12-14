@@ -138,9 +138,12 @@ class SlotsApiTest {
         assertEquals("se-hybrid-1", mac.get("construction").asText());
         assertTrue(mac.get("removable").asBoolean());
         JsonNode odd = byId(list, DeviceSlotFixture.WRONG_TYPES);
-        assertEquals("unknown", odd.get("protection").asText());
+        assertTrue(odd.get("protection").isNull());
+        assertTrue(odd.get("protectionUnknown").asBoolean());
         assertEquals(64, odd.get("model").asText().length());
-        assertEquals("unknown", odd.get("construction").asText());
+        assertFalse(odd.get("modelUnknown").asBoolean());
+        assertTrue(odd.get("construction").isNull());
+        assertTrue(odd.get("constructionUnknown").asBoolean());
         assertTrue(odd.get("created").isNull());
         JsonNode masterSlot = byId(list, idOfKind(list, "master"));
         assertFalse(masterSlot.get("removable").asBoolean());

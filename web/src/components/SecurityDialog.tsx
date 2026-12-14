@@ -3,6 +3,7 @@ import { api, ApiError, hasReason, isReadOnlyRefusal, UNLOCK_FAILURE_MESSAGES, u
 import type { KeyFileChoice, RecoveryOffer, SlotInfo } from "../api/types";
 import { useApp } from "../context";
 import { formatDate } from "../lib/format";
+import { printable } from "../lib/text";
 import { useI18n } from "../i18n";
 import { RecoveryCodeSteps } from "./RecoveryCode";
 import { keyFileBytesFromText } from "../lib/unlockFrame";
@@ -15,6 +16,10 @@ import { KeyFilePicker, useReEntryKeyFile } from "./KeyFilePicker";
 import { OldCopies } from "./OldCopies";
 import { PassphraseInput } from "./PassphraseInput";
 import { useReadOnlyControl, writeTitle } from "./ReadOnly";
+
+/** At most this many code points of a device label and model are shown (the server cuts a model at 64 code units). */
+const MAX_LABEL = 64;
+const MAX_MODEL = 64;
 
 type Mode = "status" | "add" | "remove" | "master" | "changed" | "recovery" | "removeDevice" | "deviceRemoved";
 
@@ -86,12 +91,13 @@ export function SecurityDialog({
     };
   }, [mode, hasDevices]);
 
+  /** Label and model come from another app: shown without control or formatting characters, long ones cut. */
   const deviceName = (slot: SlotInfo): string =>
-    slot.label !== "" ? slot.label : t("security.devices.unnamed", { platform: slot.platform ?? "" });
+    slot.label !== "" ? printable(slot.label, MAX_LABEL) : t("security.devices.unnamed", { platform: slot.platform ?? "" });
   const deviceDetails = (slot: SlotInfo): string =>
     [
       slot.platform,
-      slot.model === null ? null : slot.model === "unknown" ? t("security.devices.modelUnknown") : slot.model,
+      slot.model !== null ? printable(slot.model, MAX_MODEL) : slot.modelUnknown ? t("security.devices.modelUnknown") : null,
       t(slot.protection === "biometry" ? "security.devices.protection.biometry"
         : slot.protection === "passcode" ? "security.devices.protection.passcode" : "security.devices.protection.unknown"),
       slot.created === null ? null : t("security.devices.added", { date: formatDate(slot.created) }),

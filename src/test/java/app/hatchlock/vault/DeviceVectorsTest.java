@@ -10,8 +10,11 @@ import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.bouncycastle.crypto.ec.CustomNamedCurves;
 import org.bouncycastle.asn1.x9.X9ECParameters;
+import org.bouncycastle.crypto.digests.SHAKEDigest;
+import org.bouncycastle.crypto.kems.MLKEMExtractor;
 import org.bouncycastle.crypto.kems.MLKEMGenerator;
 import org.bouncycastle.crypto.params.MLKEMParameters;
+import org.bouncycastle.crypto.params.MLKEMPrivateKeyParameters;
 import org.bouncycastle.crypto.params.MLKEMPublicKeyParameters;
 import org.bouncycastle.crypto.SecretWithEncapsulation;
 import org.junit.jupiter.api.Test;
@@ -226,6 +229,16 @@ class DeviceVectorsTest {
         return KEM.getInstance("ML-KEM").newDecapsulator(key).decapsulate(ct).getEncoded();
     }
 
+    /** FIPS 203 implicit rejection: {@code J(z, c) = SHAKE256(z || c, 32)}, z the last 32 bytes of the seed. */
+    static byte[] implicitRejection(byte[] seed, byte[] ct) {
+        SHAKEDigest shake = new SHAKEDigest(256);
+        shake.update(seed, 32, 32);
+        shake.update(ct, 0, ct.length);
+        byte[] out = new byte[32];
+        shake.doFinal(out, 0, 32);
+        return out;
+    }
+
     static byte[] ikm(byte[] ssKem, byte[] ssEc, byte[] ct, byte[] qE, byte[] qSe, byte[] ekSe) {
         return concat(IKM_LABEL, ssKem, ssEc, ct, qE, qSe, ekSe);
     }
@@ -356,6 +369,19 @@ class DeviceVectorsTest {
                 .generateEncapsulated(new MLKEMPublicKeyParameters(MLKEMParameters.ml_kem_768, ekSe));
         assertArrayEquals(ct, bc.getEncapsulation(), "a second implementation: the same ciphertext from ek and m");
         assertArrayEquals(ssKem, bc.getSecret(), "and the same secret");
+        MLKEMPrivateKeyParameters bcKey = new MLKEMPrivateKeyParameters(MLKEMParameters.ml_kem_768, unhex(in.get("mlkemSeed")));
+        assertArrayEquals(ekSe, bcKey.getPublicKeyParameters().getEncoded(), "the same ek from the seed");
+        assertArrayEquals(ssKem, new MLKEMExtractor(bcKey).extractSecret(ct));
+
+        // implicit rejection: a changed ciphertext decapsulates to SHAKE256(z || ct'), never to ss_kem
+        JsonNode rejection = v.get("mlkemRejection");
+        byte[] changedCt = ct.clone();
+        changedCt[rejection.get("byte").asInt()] ^= (byte) (1 << rejection.get("bit").asInt());
+        assertEquals(rejection.get("ct").asText(), hex(changedCt));
+        assertEquals(rejection.get("ssKem").asText(), hex(implicitRejection(unhex(in.get("mlkemSeed")), changedCt)));
+        assertEquals(rejection.get("ssKem").asText(), hex(decapsulate(mlkem.getPrivate(), changedCt)), "the JDK");
+        assertEquals(rejection.get("ssKem").asText(), hex(new MLKEMExtractor(bcKey).extractSecret(changedCt)), "Bouncy Castle");
+        assertFalse(Arrays.equals(ssKem, unhex(rejection.get("ssKem"))));
 
         // the derivation
         byte[] ikm = ikm(ssKem, ssEc, ct, qE, qSe, ekSe);
@@ -384,6 +410,7 @@ class DeviceVectorsTest {
             assertEquals(slot.get("meta").asText(), hex(meta));
             SlotInfo info = SlotInfo.of(new Slot(slotId, SlotKind.DEVICE.code(), params, wrapped, meta), SlotMeta.parse(metaJson));
             assertEquals("biometry", info.protection());
+            assertFalse(info.protectionUnknown() || info.modelUnknown() || info.constructionUnknown());
             assertEquals("iPhone", info.model());
             assertEquals("se-hybrid-1", info.construction());
         }
@@ -450,6 +477,10 @@ class DeviceVectorsTest {
         byte[][] encapsulated = encapsulate(mlkem.getPublic(), m);
         root.putObject("enrollment").put("qE", hex(qE)).put("ssEc", hex(ssEc)).put("ct", hex(encapsulated[0]))
                 .put("ssKem", hex(encapsulated[1]));
+        byte[] rejected = encapsulated[0].clone();
+        rejected[0] ^= 1;
+        root.putObject("mlkemRejection").put("byte", 0).put("bit", 0).put("ct", hex(rejected))
+                .put("ssKem", hex(implicitRejection(seed, rejected)));
         byte[] ikm = ikm(encapsulated[1], ssEc, encapsulated[0], qE, qSe, ekSe);
         byte[] deviceKey = deviceKey(slotId, ssEc, encapsulated[1], qE, qSe, encapsulated[0], ekSe);
         root.put("ikm", hex(ikm)).put("ikmSha512", hex(sha("SHA-512", ikm))).put("deviceKey", hex(deviceKey));

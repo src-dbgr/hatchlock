@@ -239,15 +239,17 @@ final class ApiHandler implements HttpHandler {
     }
 
     /**
-     * One key slot (docs/API.md, GET /api/slots): never a secret. Device fields are null for other kinds; meta values
-     * of the wrong type, or values this version does not know, are "unknown".
+     * One key slot (docs/API.md, GET /api/slots): never a secret. Device fields are null (and their flags false) for
+     * other kinds; a meta value of the wrong type, or one this version does not know, is null with its flag set.
      */
     record SlotDto(String id, String shortId, String kind, int kindCode, boolean newer, String label, String created,
-                   String platform, String protection, String model, String construction, boolean removable) {
+                   String platform, String protection, boolean protectionUnknown, String model, boolean modelUnknown,
+                   String construction, boolean constructionUnknown, boolean removable) {
         static SlotDto of(app.hatchlock.vault.SlotInfo slot) {
             return new SlotDto(slot.id(), slot.shortId(), slot.kind(), slot.kindCode(), slot.newer(), slot.label(),
                     slot.created() == null ? null : slot.created().toString(), slot.platform(), slot.protection(),
-                    slot.model(), slot.construction(), slot.removable());
+                    slot.protectionUnknown(), slot.model(), slot.modelUnknown(), slot.construction(),
+                    slot.constructionUnknown(), slot.removable());
         }
     }
 

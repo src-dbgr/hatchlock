@@ -221,8 +221,10 @@ wrapped   = seal(SK, aad, DK)                                                   
   The sequence number counts new codes (1 for the first code, one more for each that replaces
   it).
 * **Device.** 32 bytes that only one device can produce, never in the file. The native apps derive
-  them from Secure Enclave key agreement ([concepts/device-slot.md](concepts/device-slot.md)); to
-  anyone without that device they are uniformly random.
+  them from Secure Enclave key agreement ([concepts/device-slot.md](concepts/device-slot.md), 4.4);
+  to anyone without that device they are computationally indistinguishable from uniformly random
+  bytes, as long as ML-KEM-768 or the P-256 Diffie-Hellman problem holds and HKDF is a
+  pseudorandom function.
 
 The plaintext of `wrapped` is exactly 64 bytes (`DK`); any other length is invalid.
 

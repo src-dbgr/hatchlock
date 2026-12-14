@@ -2325,9 +2325,9 @@ public final class VaultCli {
                     throw new UsageException("Usage: hatch slots remove <id> (the first digits of the id hatch slots shows)");
                 }
                 String prefix = args.positional().get(1).toLowerCase(Locale.ROOT);
-                if (!prefix.matches("[0-9a-f]{1,32}")) {
-                    throw new UsageException("\"" + Printable.of(args.positional().get(1)) + "\" is not the id of a slot: use"
-                            + " the hex digits hatch slots shows.");
+                if (!prefix.matches("[0-9a-f]{" + SlotInfo.SHORT_ID + ",32}")) {
+                    throw new UsageException("\"" + Printable.of(args.positional().get(1)) + "\" is not the id of a slot: give"
+                            + " at least the " + SlotInfo.SHORT_ID + " hex digits hatch slots shows for it. Nothing was changed.");
                 }
                 try (Secret master = unlockWithMaster("Master passphrase:");
                      KeyFile keyFile = vault.requiresKeyFile() ? KeyFile.read(keyFilePath) : null) {
@@ -2382,12 +2382,9 @@ public final class VaultCli {
             case "recovery" -> "recovery code" + created;
             case "passkey" -> "passkey" + label + created;
             case "device" -> "device" + label + ": " + slot.platform()
-                    + (slot.model() == null ? "" : ", " + Printable.of(slot.model()))
-                    + ", " + switch (slot.protection()) {
-                        case "biometry" -> "Touch ID or Face ID";
-                        case "passcode" -> "device password";
-                        default -> "protection unknown";
-                    } + created;
+                    + (slot.model() != null ? ", " + Printable.of(slot.model()) : slot.modelUnknown() ? ", model unknown" : "")
+                    + ", " + (slot.protection() == null ? "protection unknown"
+                    : slot.protection().equals("biometry") ? "Touch ID or Face ID" : "device password") + created;
             default -> "kind " + slot.kindCode() + label + created;
         };
     }

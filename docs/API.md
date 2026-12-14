@@ -774,20 +774,23 @@ devices, slots of kinds only a newer version knows; within a kind the oldest fir
 
 ```json
 { "id": "0101010101010101…", "shortId": "01010101", "kind": "device", "kindCode": 4, "newer": false,
-  "label": "Work Mac", "created": "2026-12-01T09:00:00Z", "platform": "macOS", "protection": "passcode",
-  "model": "Mac", "construction": "se-hybrid-1", "removable": true }
+  "label": "Work Mac", "created": "2026-12-01T09:00:00Z", "platform": "macOS",
+  "protection": "passcode", "protectionUnknown": false, "model": "Mac", "modelUnknown": false,
+  "construction": "se-hybrid-1", "constructionUnknown": false, "removable": true }
 ```
 
 - `id`: 32 hex digits; `shortId`: its first 8, as the native apps show them.
 - `kind`: `master`, `passkey`, `recovery`, `device`, or `unknown` (a kind only a newer version knows; `kindCode` is
   the number). `newer`: written by a newer version (an unknown kind, or parameters this version does not understand);
   such a slot makes the vault read-only and is never removed.
-- `label` (`""` if none) and `created` (null if absent) come from the slot's meta record.
-- Device slots only, null for every other kind: `platform` (`macOS` or `iOS`), `protection` (`biometry`, `passcode`,
-  or `unknown` when it is missing, not a string or a value this version does not know: never shown as biometric),
-  `model` (the device family the app wrote, at most 64 UTF-16 code units shown, `unknown` if it is not a string,
-  null if absent), `construction` (`se-hybrid-1`, or `unknown`; null if absent). The native app wrote these values
-  under the vault's record key: they are informational, as true as that app was genuine.
+- `label` (`""` if none) and `created` (null if absent) come from the slot's meta record. The label is text another
+  app wrote: a client shows it as plain text, without control or formatting characters, and cuts a long one.
+- Device slots only (null, and the flags false, for every other kind): `platform` (`macOS` or `iOS`);
+  `protection` (`biometry` or `passcode`, otherwise null with `protectionUnknown` true: missing, not a string or a
+  value this version does not know, never shown as biometric); `model` (the device family the app wrote, at most 64
+  UTF-16 code units shown; null if absent or not a string, `modelUnknown` true for the latter); `construction`
+  (`se-hybrid-1`, otherwise null; `constructionUnknown` true when present with another value or type). The native
+  app wrote these values under the vault's record key: they are informational, as true as that app was genuine.
 - `removable`: a device slot this version can remove (`POST /api/slots/remove`).
 
 #### `POST /api/slots/remove` – remove a device slot
