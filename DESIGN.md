@@ -400,7 +400,11 @@ garbage collector.** What remains is listed at the end of this section.
     `-Dorg.sqlite.*` (`org.sqlite.lib.path` would load a native library of
     one's choosing into the vault process), `-Dcom.sun.management.*` (JMX),
     `-Djava.util.logging.config.*` (names classes), `-XX:StartFlightRecording`
-    and `-XX:FlightRecorderOptions`; and `sun.net.useExclusiveBind` not `false` (on Windows that would let another
+    and `-XX:FlightRecorderOptions`; in a packaged JVM (`jpackage.app-version`
+    set) a class path that is exactly the app's jar, the code source of the
+    check itself (a `-Djava.class.path` in `_JAVA_OPTIONS` could put a jar
+    ahead of it that shadows classes such as the SQLite driver's); and
+    `sun.net.useExclusiveBind` not `false` (on Windows that would let another
     process bind the app's loopback address and port as well). If anything is
     weaker it refuses to start (exit code 1), naming the settings and the
     variables that are set, never their values; it does not relaunch again,

@@ -2,7 +2,11 @@ package app.hatchlock;
 
 import org.junit.jupiter.api.Test;
 
+import java.io.File;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.HashMap;
+import java.util.Optional;
 import java.util.List;
 import java.util.Map;
 
@@ -47,5 +51,28 @@ class JvmOptionsTest {
 
         assertEquals(List.of(), JvmOptions.weakenings(List.of(), List.of("-Xmx2g", "-Djava.library.path=/app",
                 "-Djpackage.app-path=/app/hatch", "-Dfile.encoding=UTF-8", "--enable-native-access=ALL-UNNAMED")));
+    }
+
+    /** A packaged JVM's class path is exactly the jar this class came from: nothing ahead of it, nothing else. */
+    @Test
+    void aPackagedClassPathIsOnlyTheAppsJar() throws Exception {
+        Path dir = Files.createTempDirectory("classpath");
+        try {
+            Path jar = Files.createFile(dir.resolve("hatchlock.jar"));
+            Optional<Path> source = Optional.of(jar);
+            assertTrue(JvmOptions.packagedClassPathIntact(jar.toString(), source));
+            assertTrue(JvmOptions.packagedClassPathIntact(dir.resolve("x/../hatchlock.jar").toString(), source),
+                    "compared normalised");
+            assertFalse(JvmOptions.packagedClassPathIntact("/evil.jar" + File.pathSeparator + jar, source));
+            assertFalse(JvmOptions.packagedClassPathIntact(jar + File.pathSeparator + "/evil.jar", source));
+            assertFalse(JvmOptions.packagedClassPathIntact(dir.resolve("other.jar").toString(), source));
+            assertFalse(JvmOptions.packagedClassPathIntact("", source));
+            assertFalse(JvmOptions.packagedClassPathIntact(null, source));
+            assertFalse(JvmOptions.packagedClassPathIntact(jar.toString(), Optional.empty()));
+        } finally {
+            try (var files = Files.walk(dir)) {
+                files.sorted(java.util.Comparator.reverseOrder()).forEach(path -> path.toFile().delete());
+            }
+        }
     }
 }

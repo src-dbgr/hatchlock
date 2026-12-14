@@ -2,11 +2,17 @@ package app.hatchlock;
 
 import com.sun.management.HotSpotDiagnosticMXBean;
 
+import java.io.File;
+import java.io.IOException;
 import java.lang.management.ManagementFactory;
+import java.net.URISyntaxException;
+import java.nio.file.Path;
+import java.security.CodeSource;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * The JVM options in effect, compared with the flags a launcher asked for: for the hardened app
@@ -57,7 +63,8 @@ public final class JvmOptions {
      * What in this JVM is weaker than {@code flags} ask for, read from the options in effect: every
      * {@code -XX:+Name}/{@code -XX:-Name} and {@code -Dname=value} of {@code flags}, no heap dump, no
      * command on an error or an {@code OutOfMemoryError}, none of the
-     * {@link #CODE_LOADING_OPTIONS}, and exclusive binds ({@code sun.net.useExclusiveBind}, Windows).
+     * {@link #CODE_LOADING_OPTIONS}, in a packaged JVM only the app's jar on the class path, and
+     * exclusive binds ({@code sun.net.useExclusiveBind}, Windows).
      * Empty if nothing is. Names only, never values: they may hold secrets.
      */
     public static List<String> weakenings(List<String> flags) {
@@ -92,12 +99,50 @@ public final class JvmOptions {
                 }
             }
         }
+        if (System.getProperty("jpackage.app-version") != null
+                && !packagedClassPathIntact(System.getProperty("java.class.path"), codeSource())) {
+            weaker.add("java.class.path");
+        }
         String exclusiveBind = System.getProperty("sun.net.useExclusiveBind");
         // the JDK's rule: unset or empty means exclusive, else the boolean value
         if (exclusiveBind != null && !exclusiveBind.isEmpty() && !Boolean.parseBoolean(exclusiveBind)) {
             weaker.add("sun.net.useExclusiveBind");
         }
         return List.copyOf(weaker);
+    }
+
+    /**
+     * In a packaged JVM (a jpackage launcher sets {@code jpackage.app-version}) the class path is the app's jar and
+     * nothing else: a jar put ahead of it ({@code -Djava.class.path} in an option variable) could shadow classes
+     * that are not the JDK's, such as the SQLite driver's. The relaunch needs no such check: it starts the hardened
+     * JVM without the variables.
+     *
+     * @param codeSource where this class was loaded from, empty if unknown
+     */
+    static boolean packagedClassPathIntact(String classPath, Optional<Path> codeSource) {
+        if (classPath == null || classPath.isEmpty() || codeSource.isEmpty()
+                || classPath.contains(File.pathSeparator)) {
+            return false;
+        }
+        return normalised(Path.of(classPath)).equals(normalised(codeSource.get()));
+    }
+
+    private static Optional<Path> codeSource() {
+        try {
+            CodeSource source = JvmOptions.class.getProtectionDomain().getCodeSource();
+            return source == null ? Optional.empty() : Optional.of(Path.of(source.getLocation().toURI()));
+        } catch (URISyntaxException | RuntimeException e) {
+            return Optional.empty();
+        }
+    }
+
+    private static Path normalised(Path path) {
+        Path absolute = path.toAbsolutePath().normalize();
+        try {
+            return absolute.toRealPath();
+        } catch (IOException | RuntimeException e) {
+            return absolute;
+        }
     }
 
     private static void checkVmOption(HotSpotDiagnosticMXBean vm, String name, String expected, List<String> weaker) {

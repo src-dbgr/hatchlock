@@ -138,6 +138,21 @@ class HardenedJvmTest {
     }
 
     /**
+     * A packaged JVM ({@code jpackage.app-version} set, as a jpackage launcher does) whose class path is more than
+     * the app's own code (here the test class path, as {@code -Djava.class.path} in {@code _JAVA_OPTIONS} could put
+     * a jar ahead of the app's) is refused; the same JVM unpackaged is not.
+     */
+    @Test
+    void aPackagedJvmWithAnotherClassPathIsRefused() throws Exception {
+        List<String> packaged = new ArrayList<>(List.of("-Djpackage.app-version=1.0"));
+        packaged.addAll(HardenedJvm.FLAGS);
+        Run run = run(packaged, HardenedJvmProbe.class.getName(), Map.of());
+        assertEquals("java.class.path", run.values().get("weakenings"), run.toString());
+        assertEquals("false", run.values().get("verify"), run.toString());
+        assertEquals("", probe(Map.of()).values().get("weakenings"), "unpackaged, the class path is not checked");
+    }
+
+    /**
      * The relay of the browser bridge with its own flags: a flag undone through {@code _JAVA_OPTIONS} ends it with
      * its own exit code and one line on standard error, and nothing on standard output (the browser's pipe).
      */
