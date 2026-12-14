@@ -2,6 +2,8 @@ package app.hatchlock.web;
 
 import app.hatchlock.bridge.BridgeService;
 import app.hatchlock.bridge.Caller;
+import app.hatchlock.message.Code;
+import app.hatchlock.message.Notice;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -79,10 +81,15 @@ public final class BridgeEndpoint implements AutoCloseable {
     private static final ObjectMapper JSON = new ObjectMapper();
 
     /** Where the socket can be bound, or why not. */
-    record Placement(Path socket, String refusal) {
-        static Placement refused(String why) {
-            return new Placement(null, why);
+    record Placement(Path socket, Notice refusal) {
+        static Placement refused(Code code, String why, Map<String, Object> data) {
+            return new Placement(null, Notice.of(code, why, data));
         }
+    }
+
+    /** Why the bridge does not run, without values. */
+    private static Notice off(Code code, String message) {
+        return Notice.of(code, message, Map.of());
     }
 
     /** Where to place the socket again ({@link #checkSocket}). */
@@ -136,7 +143,8 @@ public final class BridgeEndpoint implements AutoCloseable {
             return start(local, vaultFolder, service, System.getProperty("os.name", ""), System.getenv(),
                     macTemporaryFolder(), currentUser());
         } catch (IOException e) {
-            service.unavailable("The browser connection could not start: the instance folder cannot be used.");
+            service.unavailable(off(Code.BRIDGE_INSTANCE_FOLDER,
+                    "The browser connection could not start: the instance folder cannot be used."));
             return null;
         }
     }
@@ -179,7 +187,8 @@ public final class BridgeEndpoint implements AutoCloseable {
                 writeAtomically(local.files(), endpoint.bridgeFile, content);
             } catch (IOException e) {
                 endpoint.close();
-                service.unavailable("The browser connection could not start: its file could not be written.");
+                service.unavailable(off(Code.BRIDGE_FILE_NOT_WRITTEN,
+                        "The browser connection could not start: its file could not be written."));
                 return null;
             }
             service.attach(handle);
@@ -188,10 +197,13 @@ public final class BridgeEndpoint implements AutoCloseable {
                     TimeUnit.SECONDS);
             return endpoint;
         } catch (InstanceDirectory.NotPrivateException e) {
-            service.unavailable("The browser connection is off: " + e.getMessage());
+            service.unavailable(Notice.of(Code.BRIDGE_FOLDER_NOT_PRIVATE, "The browser connection is off: " + e.getMessage(),
+                    Map.of("folder", e.folder().toString())));
             return null;
         } catch (IOException | RuntimeException e) {
-            service.unavailable("The browser connection could not start (" + e.getClass().getSimpleName() + ").");
+            service.unavailable(Notice.of(Code.BRIDGE_START_FAILED,
+                    "The browser connection could not start (" + e.getClass().getSimpleName() + ").",
+                    Map.of("exception", e.getClass().getSimpleName())));
             return null;
         }
     }
@@ -223,12 +235,14 @@ public final class BridgeEndpoint implements AutoCloseable {
         }
         Optional<Path> runtime = runtimeFolder(osName, environment, tmpdir);
         if (runtime.isEmpty()) {
-            return Placement.refused("The browser connection is off: the path of the instance folder is too long for a"
-                    + " socket, and there is no private runtime folder.");
+            return Placement.refused(Code.BRIDGE_NO_RUNTIME_FOLDER, "The browser connection is off: the path of the"
+                    + " instance folder is too long for a socket, and there is no private runtime folder.", Map.of());
         }
         Path base = runtime.get();
         if (!Files.isDirectory(base, LinkOption.NOFOLLOW_LINKS) || !files.isPrivateFolder(base, false)) {
-            return Placement.refused("The browser connection is off: the folder " + base + " is not private.");
+            return Placement.refused(Code.BRIDGE_FOLDER_NOT_PRIVATE,
+                    "The browser connection is off: the folder " + base + " is not private.",
+                    Map.of("folder", base.toString()));
         }
         Path own = base.resolve("hatchlock");
         if (!Files.exists(own, LinkOption.NOFOLLOW_LINKS)) {
@@ -239,13 +253,15 @@ public final class BridgeEndpoint implements AutoCloseable {
             }
         }
         if (!files.isPrivateFolder(own, true)) {
-            return Placement.refused("The browser connection is off: the folder " + own + " is not private.");
+            return Placement.refused(Code.BRIDGE_FOLDER_NOT_PRIVATE,
+                    "The browser connection is off: the folder " + own + " is not private.",
+                    Map.of("folder", own.toString()));
         }
         files.restrict(own);
         Path fallback = own.resolve(name);
         if (!fits(fallback, osName)) {
-            return Placement.refused("The browser connection is off: no folder with a short enough path for its"
-                    + " socket.");
+            return Placement.refused(Code.BRIDGE_PATH_TOO_LONG,
+                    "The browser connection is off: no folder with a short enough path for its socket.", Map.of());
         }
         return new Placement(fallback, null);
     }
@@ -349,7 +365,8 @@ public final class BridgeEndpoint implements AutoCloseable {
             bind();
             service.attach(where.handle()); // available again after an earlier failure
         } catch (IOException | RuntimeException e) {
-            service.unavailable("The browser connection stopped: its socket could not be bound again.");
+            service.unavailable(off(Code.BRIDGE_SOCKET_LOST,
+                    "The browser connection stopped: its socket could not be bound again."));
         }
     }
 
@@ -593,6 +610,6 @@ public final class BridgeEndpoint implements AutoCloseable {
         } catch (IOException ignored) {
             // a leftover file names a socket that is gone: the relay finds no live instance (its lock is free)
         }
-        service.unavailable("The browser connection has stopped.");
+        service.unavailable(off(Code.BRIDGE_STOPPED, "The browser connection has stopped."));
     }
 }

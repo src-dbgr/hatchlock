@@ -71,6 +71,35 @@ export const VARIANTS: Readonly<Record<string, Readonly<Record<string, readonly 
   LOST_ATTACHMENT_FILES: { problem: ["missing", "tooLarge", "beyond", "vaultFull", "damaged"] },
   ZIP_INVALID: { problem: ["damaged", "zip64", "split", "encrypted", "method", "tooManyFiles", "twice", "path"] },
   PGP_UNSUPPORTED: { problem: ["noIntegrity", "publicKey", "signed", "notPassphrase", "algorithm"] },
+  HOSTS_INSTALLATION_REFUSED: { os: ["mac", "windows", "linux"] },
+  INSTALLATION_PATH: {
+    problem: [
+      "notAbsolute",
+      "notInApplications",
+      "relayMissing",
+      "cannotCheck",
+      "notRealFolder",
+      "notRealFile",
+      "missing",
+      "link",
+      "tooManyFiles",
+      "specialFile",
+      "linkLeaves",
+      "owner",
+      "everyoneWrites",
+      "groupWrites",
+      "acl",
+      "othersRename",
+      "noSecurityInfo",
+      "otherAccount",
+      "othersChange",
+      "othersReplace",
+      "othersRemove",
+      "noAccessList",
+      "unknownAccessEntry",
+    ],
+  },
+  HOST_REMOVED_AT_START: { problem: ["unreadable", "notRelay", "foreignManifest", "placeholderIds", "refused", "checkFailed"] },
 };
 
 /**
@@ -165,4 +194,17 @@ export interface ServerNotice {
 /** The text of a notice, or its English message for a code this version does not know. */
 export function noticeText(notice: ServerNotice): string {
   return serverText(notice.reason, notice.data ?? {}) ?? notice.message;
+}
+
+/**
+ * The text of a status the server sends in English and, from a version on, also with its code (`…Detail`):
+ * the coded one if there is one, else the English text.
+ */
+export function codedText(detail: ServerNotice | null | undefined, english: string | null): string | null {
+  return detail != null ? noticeText(detail) : english;
+}
+
+/** The same for a list: the coded lines if the server sent them, else the English ones. */
+export function codedTexts(details: readonly ServerNotice[] | undefined, english: readonly string[]): string[] {
+  return details !== undefined && details.length === english.length ? details.map(noticeText) : [...english];
 }

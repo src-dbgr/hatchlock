@@ -1,5 +1,7 @@
 package app.hatchlock.bridge.host;
 
+import app.hatchlock.message.Code;
+import app.hatchlock.message.Coded;
 import app.hatchlock.web.WindowsSecurity;
 
 import java.io.IOException;
@@ -11,7 +13,9 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.attribute.GroupPrincipal;
 import java.nio.file.attribute.UserPrincipal;
+import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -86,11 +90,61 @@ public final class InstallationCheck {
     /** At most this many entries in an installation (a jpackage image has a few hundred). */
     static final int MAX_ENTRIES = 20_000;
 
-    /** Why a check failed: the path and what is wrong with it. */
-    public record Refusal(Path path, String reason) {
+    /**
+     * What is wrong with a path: a stable {@code problem} (docs/API.md, "Message codes", {@code INSTALLATION_PATH}),
+     * the values it names, and the English text.
+     *
+     * @param problem e.g. {@code othersRename}
+     * @param text    the English text after the path, e.g. "lets others rename what it contains"
+     * @param data    further values of the text, e.g. {@code {"owner": "bob"}}
+     */
+    public record Why(String problem, String text, Map<String, Object> data) {
+        public Why {
+            Objects.requireNonNull(problem, "problem");
+            Objects.requireNonNull(text, "text");
+            data = Map.copyOf(data);
+        }
+
+        static Optional<Why> of(String problem, String text) {
+            return Optional.of(new Why(problem, text, Map.of()));
+        }
+
+        static Optional<Why> of(String problem, String text, String field, String value) {
+            return Optional.of(new Why(problem, text, value == null ? Map.of() : Map.of(field, value)));
+        }
+    }
+
+    /**
+     * Why a check failed: the path and what is wrong with it. As a coded message ({@link Code#INSTALLATION_PATH}) its
+     * data are the path, the {@code problem} and the values of {@link Why#data}.
+     */
+    public record Refusal(Path path, Why why) implements Coded {
+        public Refusal {
+            Objects.requireNonNull(path, "path");
+            Objects.requireNonNull(why, "why");
+        }
+
+        /** What is wrong with the path, in English, e.g. "lets others change it". */
+        public String reason() {
+            return why.text();
+        }
+
         /** For the user: the path and what is wrong with it, e.g. "C:\\Hatchlock lets others change it." */
         public String message() {
-            return path + " " + reason + ".";
+            return path + " " + why.text() + ".";
+        }
+
+        @Override
+        public Code code() {
+            return Code.INSTALLATION_PATH;
+        }
+
+        @Override
+        public Map<String, Object> data() {
+            Map<String, Object> data = new LinkedHashMap<>(why.data());
+            data.put("path", path.toString());
+            data.put("problem", why.problem());
+            return data;
         }
     }
 
@@ -162,10 +216,10 @@ public final class InstallationCheck {
         try {
             Path top = installation.top();
             if (!top.isAbsolute() || !top.normalize().equals(top)) {
-                return refuse(top, "is not an absolute path");
+                return refuse(top, Why.of("notAbsolute", "is not an absolute path"));
             }
             if (os == Installation.Os.MAC && !inApplications(top)) {
-                return Optional.of(new Refusal(top, "is not in /Applications or ~/Applications"));
+                return refuse(top, Why.of("notInApplications", "is not in /Applications or ~/Applications"));
             }
             Optional<Refusal> above = checkAbove(top);
             if (above.isPresent()) {
@@ -177,11 +231,11 @@ public final class InstallationCheck {
             }
             Info relay = probe.info(installation.relay());
             if (relay.kind() != Kind.FILE) {
-                return refuse(installation.relay(), "is missing (the relay)");
+                return refuse(installation.relay(), Why.of("relayMissing", "is missing (the relay)"));
             }
             return Optional.empty();
         } catch (IOException | RuntimeException e) {
-            return refuse(installation.top(), "cannot be checked: " + e.getClass().getSimpleName());
+            return refuse(installation.top(), cannotCheck(e));
         }
     }
 
@@ -200,16 +254,17 @@ public final class InstallationCheck {
                 Info info = probe.info(path);
                 Kind expected = path.equals(folder) ? Kind.FOLDER : Kind.FILE;
                 if (info.kind() != expected) {
-                    return refuse(path, "is not a real " + (expected == Kind.FOLDER ? "folder" : "file"));
+                    return refuse(path, expected == Kind.FOLDER ? Why.of("notRealFolder", "is not a real folder")
+                            : Why.of("notRealFile", "is not a real file"));
                 }
-                Optional<String> why = installed(info);
+                Optional<Why> why = installed(info);
                 if (why.isPresent()) {
-                    return refuse(path, why.get());
+                    return refuse(path, why);
                 }
             }
             return Optional.empty();
         } catch (IOException | RuntimeException e) {
-            return refuse(manifest, "cannot be checked: " + e.getClass().getSimpleName());
+            return refuse(manifest, cannotCheck(e));
         }
     }
 
@@ -225,20 +280,21 @@ public final class InstallationCheck {
         Path child = start;
         Info childInfo = probe.info(start);
         if (childInfo.kind() == Kind.MISSING) {
-            return refuse(start, "is missing");
+            return refuse(start, Why.of("missing", "is missing"));
         }
         if (childInfo.kind() == Kind.LINK || childInfo.kind() == Kind.OTHER) {
-            return refuse(start, "is a link or junction");
+            return refuse(start, Why.of("link", "is a link or junction"));
         }
         Path folder = start.getParent();
         while (folder != null) {
             Info info = probe.info(folder);
             if (info.kind() != Kind.FOLDER) {
-                return refuse(folder, info.kind() == Kind.MISSING ? "is missing" : "is a link or junction");
+                return refuse(folder, info.kind() == Kind.MISSING ? Why.of("missing", "is missing")
+                        : Why.of("link", "is a link or junction"));
             }
-            Optional<String> why = above(info, childInfo);
+            Optional<Why> why = above(info, childInfo);
             if (why.isPresent()) {
-                return refuse(folder, why.get());
+                return refuse(folder, why);
             }
             child = folder;
             childInfo = info;
@@ -256,20 +312,20 @@ public final class InstallationCheck {
         while (!pending.isEmpty()) {
             Path path = pending.pop();
             if (++count > MAX_ENTRIES) {
-                return refuse(top, "has too many files");
+                return refuse(top, Why.of("tooManyFiles", "has too many files"));
             }
             Info info = probe.info(path);
             switch (info.kind()) {
                 case MISSING -> {
-                    return refuse(path, "is missing");
+                    return refuse(path, Why.of("missing", "is missing"));
                 }
                 case OTHER -> {
-                    return refuse(path, "is a junction or special file");
+                    return refuse(path, Why.of("specialFile", "is a junction or special file"));
                 }
                 case LINK -> {
                     Path target = info.linkTarget();
                     if (target == null || !target.startsWith(realTop) || target.equals(path)) {
-                        return refuse(path, "is a link that leaves the installation");
+                        return refuse(path, Why.of("linkLeaves", "is a link that leaves the installation"));
                     }
                     continue; // the target is checked as an entry of the installation itself
                 }
@@ -277,9 +333,9 @@ public final class InstallationCheck {
                     // checked below
                 }
             }
-            Optional<String> why = installed(info);
+            Optional<Why> why = installed(info);
             if (why.isPresent()) {
-                return refuse(path, why.get());
+                return refuse(path, why);
             }
             if (info.kind() == Kind.FOLDER) {
                 for (Path child : probe.children(path)) {
@@ -293,38 +349,38 @@ public final class InstallationCheck {
     // ---- decisions (pure) ----
 
     /** An entry of the installation: why others could change it, if they can. */
-    Optional<String> installed(Info info) {
+    Optional<Why> installed(Info info) {
         if (os == Installation.Os.WINDOWS) {
             return windowsInstalled(info.descriptor(), userSid);
         }
         if (!trustedOwner(info.owner())) {
-            return Optional.of("is owned by " + info.owner());
+            return Why.of("owner", "is owned by " + info.owner(), "owner", info.owner());
         }
         if ((info.mode() & OTHERS_WRITE) != 0) {
-            return Optional.of("is writable by everyone");
+            return Why.of("everyoneWrites", "is writable by everyone");
         }
         if ((info.mode() & GROUP_WRITE) != 0 && !trustedGroup(info.group())) {
-            return Optional.of("is writable by the group " + info.group());
+            return Why.of("groupWrites", "is writable by the group " + info.group(), "groupName", info.group());
         }
         if ((info.mode() & GROUP_WRITE) != 0 && info.accessControlList()) {
-            return Optional.of("has an access control list (setfacl) that may let others write");
+            return Why.of("acl", "has an access control list (setfacl) that may let others write");
         }
         return Optional.empty();
     }
 
     /** A folder above the installation, with the next path down: why it allows replacing that path, if it does. */
-    Optional<String> above(Info folder, Info child) {
+    Optional<Why> above(Info folder, Info child) {
         if (os == Installation.Os.WINDOWS) {
             return windowsAbove(folder.descriptor(), child.descriptor(), userSid);
         }
         if (!trustedOwner(folder.owner())) {
-            return Optional.of("is owned by " + folder.owner());
+            return Why.of("owner", "is owned by " + folder.owner(), "owner", folder.owner());
         }
         boolean othersMayWrite = (folder.mode() & OTHERS_WRITE) != 0
                 || (folder.mode() & GROUP_WRITE) != 0
                 && (!trustedGroup(folder.group()) || folder.accessControlList());
         if (othersMayWrite && (folder.mode() & STICKY) == 0) {
-            return Optional.of("lets others rename what it contains");
+            return Why.of("othersRename", "lets others rename what it contains");
         }
         return Optional.empty();
     }
@@ -350,30 +406,31 @@ public final class InstallationCheck {
     }
 
     /** Windows: an entry of the installation. */
-    static Optional<String> windowsInstalled(WindowsSecurity.Descriptor descriptor, byte[] user) {
+    static Optional<Why> windowsInstalled(WindowsSecurity.Descriptor descriptor, byte[] user) {
         if (descriptor == null) {
-            return Optional.of("has no security information");
+            return Why.of("noSecurityInfo", "has no security information");
         }
         if (!trustedSid(descriptor.owner(), user)) {
-            return Optional.of("is owned by another account");
+            return Why.of("otherAccount", "is owned by another account");
         }
-        return untrustedRights(descriptor, user, INSTALLATION_WRITE, "lets others change it");
+        return untrustedRights(descriptor, user, INSTALLATION_WRITE, "othersChange", "lets others change it");
     }
 
     /** Windows: a folder above the installation and the next path down. */
-    static Optional<String> windowsAbove(WindowsSecurity.Descriptor folder, WindowsSecurity.Descriptor child,
+    static Optional<Why> windowsAbove(WindowsSecurity.Descriptor folder, WindowsSecurity.Descriptor child,
                                          byte[] user) {
         if (folder == null || child == null) {
-            return Optional.of("has no security information");
+            return Why.of("noSecurityInfo", "has no security information");
         }
         if (!trustedSid(folder.owner(), user)) {
-            return Optional.of("is owned by another account");
+            return Why.of("otherAccount", "is owned by another account");
         }
-        Optional<String> self = untrustedRights(folder, user, FOLDER_REPLACE, "lets others rename it or change its permissions");
+        Optional<Why> self = untrustedRights(folder, user, FOLDER_REPLACE, "othersReplace",
+                "lets others rename it or change its permissions");
         if (self.isPresent()) {
             return self;
         }
-        return untrustedRights(folder, user, PARENT_REPLACE, "lets others remove what it contains");
+        return untrustedRights(folder, user, PARENT_REPLACE, "othersRemove", "lets others remove what it contains");
     }
 
     /**
@@ -381,10 +438,10 @@ public final class InstallationCheck {
      * children ({@code INHERIT_ONLY}) do not apply to the entry itself; deny entries only take rights away; an
      * allow entry of a type that is not understood is a refusal, as is a NULL DACL.
      */
-    static Optional<String> untrustedRights(WindowsSecurity.Descriptor descriptor, byte[] user, int rights,
-                                            String reason) {
+    static Optional<Why> untrustedRights(WindowsSecurity.Descriptor descriptor, byte[] user, int rights,
+                                         String problem, String reason) {
         if (descriptor.aces() == null) {
-            return Optional.of("lets everyone change it (no access list)");
+            return Why.of("noAccessList", "lets everyone change it (no access list)");
         }
         for (WindowsSecurity.Ace ace : descriptor.aces()) {
             if ((ace.flags() & WindowsSecurity.INHERIT_ONLY_ACE) != 0) {
@@ -398,19 +455,25 @@ public final class InstallationCheck {
                 }
                 case WindowsSecurity.ACCESS_ALLOWED_ACE_TYPE -> {
                     if (!trustedSid(ace.sid(), user) && (ace.mask() & rights) != 0) {
-                        return Optional.of(reason);
+                        return Why.of(problem, reason);
                     }
                 }
                 default -> {
-                    return Optional.of("has an access entry that cannot be checked");
+                    return Why.of("unknownAccessEntry", "has an access entry that cannot be checked");
                 }
             }
         }
         return Optional.empty();
     }
 
-    private static Optional<Refusal> refuse(Path path, String reason) {
-        return Optional.of(new Refusal(path, reason));
+    private static Optional<Refusal> refuse(Path path, Optional<Why> why) {
+        return Optional.of(new Refusal(path, why.orElseThrow()));
+    }
+
+    /** A check that failed with an exception: its class name, never its message. */
+    static Optional<Why> cannotCheck(Exception e) {
+        return Why.of("cannotCheck", "cannot be checked: " + e.getClass().getSimpleName(), "exception",
+                e.getClass().getSimpleName());
     }
 
     // ---- reading the file system ----

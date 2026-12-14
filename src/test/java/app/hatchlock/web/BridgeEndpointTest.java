@@ -370,6 +370,9 @@ class BridgeEndpointTest {
             assertNull(start(BridgeEndpoint.currentUser()));
             assertFalse(service.uiState().available());
             assertTrue(service.uiState().unavailable().contains("not private"), service.uiState().unavailable());
+            assertEquals(app.hatchlock.message.Code.BRIDGE_FOLDER_NOT_PRIVATE, service.unavailableReason().code(),
+                    "the same with its code");
+            assertTrue(service.unavailableReason().data().containsKey("folder"));
         } finally {
             Files.setPosixFilePermissions(instances.getParent(), PosixFilePermissions.fromString("rwx------"));
         }

@@ -64,6 +64,13 @@ const SAMPLE: MessageData = {
   field: "hatchlock-kind",
   state: "LOCKED",
   cause: { reason: "OTP_DIGITS" },
+  browser: "Chrome",
+  manifest: "/home/me/.config/google-chrome/NativeMessagingHosts/app.hatchlock.bridge.json",
+  path: "/opt/hatchlock",
+  owner: "bob",
+  groupName: "users",
+  exception: "IOException",
+  relay: "/opt/other/bin/hatchlock-bridge",
 };
 
 /** Every combination of variant values a code has (the code alone if it has none). */

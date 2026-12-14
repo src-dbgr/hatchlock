@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { api, isReadOnlyRefusal } from "../api/client";
+import { codedText, codedTexts, noticeText } from "../api/serverMessages";
 import type { BrowserHostStatus, BrowserHostsReport, BrowsersInfo } from "../api/types";
 import { useApp } from "../context";
 import { formatDate } from "../lib/format";
@@ -129,8 +130,10 @@ export function BrowsersDialog({ onClose }: { onClose: () => void }) {
   const changeHosts = (action: () => Promise<BrowserHostsReport>) =>
     run(async () => {
       const report = await action();
-      if (report.changes.length > 0) notify(report.changes.join(" · "), report.refusal === null ? "success" : "error");
-      else if (report.refusal !== null) notify(report.refusal, "error");
+      const refusal = codedText(report.refusalDetail, report.refusal);
+      const changes = codedTexts(report.changeDetails, report.changes);
+      if (changes.length > 0) notify(changes.join(" · "), refusal === null ? "success" : "error");
+      else if (refusal !== null) notify(refusal, "error");
     });
 
   const setAccess = (noAccess: boolean) =>
@@ -153,7 +156,7 @@ export function BrowsersDialog({ onClose }: { onClose: () => void }) {
         <div className="browsers">
           {!data.available ? (
             <p className="warning" role="status">
-              <AlertIcon /> <span>{data.unavailable ?? t("security.browsers.unavailable")}</span>
+              <AlertIcon /> <span>{codedText(data.unavailableDetail, data.unavailable) ?? t("security.browsers.unavailable")}</span>
             </p>
           ) : null}
 
@@ -165,12 +168,17 @@ export function BrowsersDialog({ onClose }: { onClose: () => void }) {
               </p>
               {hosts.notice !== null ? (
                 <p className="warning" role="status">
-                  <AlertIcon /> <span>{hosts.notice}</span>
+                  <AlertIcon />{" "}
+                  <span>
+                    {hosts.noticeDetails !== undefined && hosts.noticeDetails.length > 0
+                      ? [...hosts.noticeDetails.map(noticeText), t("security.browsers.hosts.noticeAdvice")].join(" ")
+                      : hosts.notice}
+                  </span>
                 </p>
               ) : null}
               {hosts.refusal !== null ? (
                 <p className="warning">
-                  <AlertIcon /> <span>{hosts.refusal}</span>
+                  <AlertIcon /> <span>{codedText(hosts.refusalDetail, hosts.refusal)}</span>
                 </p>
               ) : null}
               {hosts.browsers.some((b) => b.state !== "NOT_FOUND") ? (

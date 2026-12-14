@@ -477,7 +477,12 @@ describe("the Browsers dialog", () => {
   it("refuses to set up browsers when the installation is not private", async () => {
     const user = userEvent.setup();
     const mock = installMock();
-    mock.server.bridge.hostRefusal = "Others can change /Users/me/Downloads/Hatchlock.app (not in /Applications or ~/Applications). Move Hatchlock to Applications first, then set up again.";
+    mock.server.bridge.hostRefusal = {
+      reason: "HOSTS_INSTALLATION_REFUSED",
+      data: { os: "mac", cause: { reason: "INSTALLATION_PATH", path: "/Users/me/Downloads/Hatchlock.app", problem: "notInApplications" } },
+      message:
+        "/Users/me/Downloads/Hatchlock.app is not in /Applications or ~/Applications. Move Hatchlock to Applications first, then set up again.",
+    };
     renderApp();
     await waitForVault();
     await user.click(screen.getByRole("button", { name: "Browsers" }));

@@ -692,7 +692,9 @@ public final class BridgeService {
     private final Set<Connection> connections = new LinkedHashSet<>();
 
     private String instance;
-    private String unavailable = "The browser connection has not started.";
+    /** Why the bridge does not run, with its code (docs/API.md, "Message codes"); null while it runs. */
+    private app.hatchlock.message.Notice unavailable = app.hatchlock.message.Notice.of(
+            app.hatchlock.message.Code.BRIDGE_NOT_STARTED, "The browser connection has not started.", Map.of());
 
     private long serial;
     private int secretsThisUnlock;
@@ -747,7 +749,8 @@ public final class BridgeService {
         this.nanos = Objects.requireNonNull(nanos, "nanos");
         this.hooks = Objects.requireNonNull(hooks, "hooks");
         if (store == null) {
-            unavailable = "The folder for browser pairings cannot be used.";
+            unavailable = app.hatchlock.message.Notice.of(app.hatchlock.message.Code.BRIDGE_PAIRINGS_FOLDER,
+                    "The folder for browser pairings cannot be used.", Map.of());
         }
     }
 
@@ -766,10 +769,15 @@ public final class BridgeService {
         }
     }
 
-    /** The bridge cannot run; {@code reason} is shown in the app. */
-    public synchronized void unavailable(String reason) {
+    /** The bridge cannot run; {@code reason} is shown in the app (its English text on the command line). */
+    public synchronized void unavailable(app.hatchlock.message.Notice reason) {
         this.instance = null;
         this.unavailable = Objects.requireNonNull(reason, "reason");
+    }
+
+    /** Why the bridge does not run, with its code; null while it runs. */
+    public synchronized app.hatchlock.message.Notice unavailableReason() {
+        return unavailable;
     }
 
     /** The instance handle, once attached. */
@@ -2802,7 +2810,7 @@ public final class BridgeService {
                 access = null; // locked meanwhile
             }
         }
-        return new UiState(instance != null, unavailable, sessions(), pairing, noticeViews, confirmationViews, access,
+        return new UiState(instance != null, unavailable == null ? null : unavailable.message(), sessions(), pairing, noticeViews, confirmationViews, access,
                 pickView, focusView);
     }
 

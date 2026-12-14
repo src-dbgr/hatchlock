@@ -1,5 +1,7 @@
 package app.hatchlock.bridge.host;
 
+import app.hatchlock.message.Code;
+import app.hatchlock.message.Notice;
 import app.hatchlock.cli.BrowserCli;
 import app.hatchlock.cli.VaultCli;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -74,11 +76,22 @@ class BrowserHostsTest {
 
     private Function<Installation, Optional<InstallationCheck.Refusal>> installationCheck() {
         return i -> Optional.ofNullable(refusedInstallations.get(i.top()))
-                .map(reason -> new InstallationCheck.Refusal(i.top(), reason));
+                .map(reason -> new InstallationCheck.Refusal(i.top(), why(reason)));
+    }
+
+    /** What the real check says for these texts: its problem and values. */
+    private static InstallationCheck.Why why(String reason) {
+        return switch (reason) {
+            case "lets others rename what it contains" -> new InstallationCheck.Why("othersRename", reason, Map.of());
+            case "is writable by everyone" -> new InstallationCheck.Why("everyoneWrites", reason, Map.of());
+            case "is writable by the group users" -> new InstallationCheck.Why("groupWrites", reason,
+                    Map.of("groupName", "users"));
+            default -> throw new IllegalArgumentException(reason);
+        };
     }
 
     private Function<Path, Optional<InstallationCheck.Refusal>> manifestCheck() {
-        return m -> Optional.ofNullable(refusedManifests.get(m)).map(reason -> new InstallationCheck.Refusal(m, reason));
+        return m -> Optional.ofNullable(refusedManifests.get(m)).map(reason -> new InstallationCheck.Refusal(m, why(reason)));
     }
 
     private Installation linuxInstallation(String top) {
@@ -142,11 +155,20 @@ class BrowserHostsTest {
                 Files.readAllBytes(firefox));
         assertFalse(Files.exists(home.resolve(".config/microsoft-edge")), "nothing for a browser that is not there");
 
+        assertEquals(Code.HOST_SET_UP, after.changeDetails().getFirst().code(), "the same with its code");
+        assertEquals(Map.of("browser", "Chrome", "manifest", chrome.toString()), after.changeDetails().getFirst().data());
+        assertEquals(after.changes(), after.changeDetails().stream().map(Notice::message).toList());
+
         BrowserHosts.Report removed = hosts.remove();
         assertEquals(List.of("Chrome: removed", "Firefox: removed"), removed.changes());
+        assertEquals(List.of(Code.HOST_REMOVED, Code.HOST_REMOVED), removed.changeDetails().stream().map(Notice::code).toList());
+        assertEquals(Map.of("browser", "Firefox"), removed.changeDetails().get(1).data());
         assertFalse(Files.exists(chrome));
         assertFalse(Files.exists(firefox));
-        assertEquals(List.of("Nothing was registered."), hosts.remove().changes());
+        BrowserHosts.Report nothing = hosts.remove();
+        assertEquals(List.of("Nothing was registered."), nothing.changes());
+        assertEquals(Code.HOSTS_NOTHING_REGISTERED, nothing.changeDetails().getFirst().code());
+        assertNull(nothing.refusalDetail());
     }
 
     @Test
@@ -158,6 +180,8 @@ class BrowserHostsTest {
                 true);
         BrowserHosts.Report report = hosts.setup();
         assertEquals(BrowserHosts.NOT_PUBLISHED, report.refusal());
+        assertEquals(Code.HOSTS_NOT_PUBLISHED, report.refusalDetail().code());
+        assertEquals(BrowserHosts.NOT_PUBLISHED, report.refusalDetail().message());
         assertTrue(report.placeholderIds());
         assertEquals(List.of(), report.changes());
         assertFalse(Files.exists(home.resolve(".config/google-chrome/NativeMessagingHosts")));
@@ -176,6 +200,7 @@ class BrowserHostsTest {
         BrowserHosts none = hosts(Installation.Os.LINUX, Optional.empty(), null, new PlainFiles());
         BrowserHosts.Report report = none.setup();
         assertTrue(report.refusal().contains("only from an installed Hatchlock"), report.refusal());
+        assertEquals(Code.HOSTS_NOT_INSTALLED, report.refusalDetail().code());
         assertNull(report.installation());
 
         Installation installation = linuxInstallation("shared");
@@ -184,6 +209,10 @@ class BrowserHostsTest {
         assertTrue(refused.refusal().startsWith(installation.top() + " lets others rename what it contains."),
                 refused.refusal());
         assertTrue(refused.refusal().contains("~/.local/opt/hatchlock"), "says where to put it");
+        assertEquals(Code.HOSTS_INSTALLATION_REFUSED, refused.refusalDetail().code());
+        assertEquals(Map.of("os", "linux", "cause", Map.of("reason", "INSTALLATION_PATH",
+                "path", installation.top().toString(), "problem", "othersRename")), refused.refusalDetail().data());
+        assertEquals(refused.refusal(), refused.refusalDetail().message());
         assertFalse(Files.exists(home.resolve(".config/google-chrome/NativeMessagingHosts")), "nothing written");
         assertNotNull(linux(installation).status().refusal(), "the status says it as well");
     }
@@ -195,6 +224,9 @@ class BrowserHostsTest {
         refusedManifests.put(chrome, "is writable by the group users");
         BrowserHosts.Report report = linux(linuxInstallation("hatchlock")).setup();
         assertTrue(report.changes().getFirst().startsWith("Chrome: not set up. "), report.changes().toString());
+        assertEquals(Code.HOST_NOT_SET_UP, report.changeDetails().getFirst().code());
+        assertEquals(Map.of("browser", "Chrome", "cause", Map.of("reason", "INSTALLATION_PATH", "path", chrome.toString(),
+                "problem", "groupWrites", "groupName", "users")), report.changeDetails().getFirst().data());
         assertFalse(Files.exists(chrome));
     }
 
@@ -220,11 +252,19 @@ class BrowserHostsTest {
         hosts.setup();
         assertEquals(Optional.empty(), hosts.recheck());
         assertNull(hosts.status().notice());
+        assertEquals(List.of(), hosts.status().noticeDetails());
 
         refusedInstallations.put(installation.top(), "is writable by everyone");
         Optional<String> notice = hosts.recheck();
         assertTrue(notice.orElseThrow().contains("is writable by everyone"), notice.get());
         assertEquals(notice.get(), hosts.status().notice(), "the Browsers dialog shows it");
+        List<Notice> details = hosts.status().noticeDetails();
+        assertEquals(List.of(Code.HOST_REMOVED_AT_START, Code.HOST_REMOVED_AT_START),
+                details.stream().map(Notice::code).toList(), "one per browser, with its code");
+        assertEquals("Chrome", details.getFirst().data().get("browser"));
+        assertEquals("refused", details.getFirst().data().get("problem"));
+        assertEquals(Map.of("reason", "INSTALLATION_PATH", "path", installation.top().toString(),
+                "problem", "everyoneWrites"), details.getFirst().data().get("cause"));
         assertEquals(BrowserHosts.State.NOT_SET_UP, status(hosts.status(), "Chrome").state());
         assertEquals(BrowserHosts.State.NOT_SET_UP, status(hosts.status(), "Firefox").state());
     }

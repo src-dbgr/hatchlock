@@ -427,7 +427,8 @@ public final class Main {
             BridgeEndpoint bridge = published != null && published.failure().isEmpty()
                     ? BridgeEndpoint.start(vault.directory().path(), server.bridge()) : null;
             if (bridge == null && (published == null || published.failure().isPresent())) {
-                server.bridge().unavailable("The browser connection is off: the instance folder cannot be used.");
+                server.bridge().unavailable(app.hatchlock.message.Notice.of(app.hatchlock.message.Code.BRIDGE_INSTANCE_FOLDER,
+                        "The browser connection is off: the instance folder cannot be used.", java.util.Map.of()));
             }
             try (InstanceFile instance = published; BridgeEndpoint ignored = bridge) {
                 Runtime.getRuntime().addShutdownHook(new Thread(() -> {
