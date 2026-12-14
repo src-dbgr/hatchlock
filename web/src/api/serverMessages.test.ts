@@ -36,6 +36,7 @@ const SAMPLE: MessageData = {
   item: 4,
   title: "Mail",
   label: "PIN",
+  labels: "“PIN”, “Code”",
   name: "secret",
   part: "issuer",
   file: "/home/me/pwned.txt",
