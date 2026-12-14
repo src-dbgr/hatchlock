@@ -42,8 +42,9 @@ new research concerns them.*
 ### Status
 
 On 5 December 2026, no practical attack had been published on any algorithm in
-Hatchlock's code, as Hatchlock uses it. Hatchlock uses no public-key cryptography, so the
-move to post-quantum algorithms, which governments and industry called in December 2026
+Hatchlock's code, as Hatchlock uses it. The vault, the passwords and the key file use no
+public-key cryptography (the device slot of the native apps adds a hybrid key agreement on the
+device only, below), so the move to post-quantum algorithms, which governments and industry called in December 2026
 to speed up, requires no change to it: vaults, tokens, passwords and key files stay
 valid. This is not a guarantee: see *Undisclosed findings* and *Basis of this
 assessment* below.
@@ -56,7 +57,8 @@ Details are in [DESIGN.md](DESIGN.md), sections 2, 4, 6, 8, 9 (9.10 for the expo
 |---|---|---|
 | Master passphrase to key | Argon2id, by default 1 GiB memory and 2 passes | About half the passphrase's bits in the worst case; each guess is still a full Argon2id run |
 | Data key of a vault | 512 random bits | 256 bits |
-| Key slots: wrapping the data key | The record encryption below, under a slot key: the master slot's key from Argon2id (with the key file mixed in by HKDF-SHA-512); the recovery slot's key from Argon2id over the recovery code's 256 random bits, then HKDF-SHA-512; the slot keys of passkeys and device keys, defined in the format for later versions, from HKDF-SHA-512 over 256-bit secrets. The associated data binds each wrap to its slot's kind, id and parameters | Master slot: limited by the master passphrase; the others: 128 bits |
+| Key slots: wrapping the data key | The record encryption below, under a slot key: the master slot's key from Argon2id (with the key file mixed in by HKDF-SHA-512); the recovery slot's key from Argon2id over the recovery code's 256 random bits, then HKDF-SHA-512; the slot keys of passkeys and device slots from HKDF-SHA-512 over 256-bit secrets. The associated data binds each wrap to its slot's kind, id and parameters | Master slot: limited by the master passphrase; the others: 128 bits |
+| Device slot of the native apps (Touch ID, Face ID) | A 32-byte device key that only one device can produce: derived on the device (HKDF-SHA-512) from a hybrid key agreement, P-256 ECDH and ML-KEM-768 (FIPS 203), whose private keys live in the Apple Secure Enclave and are used only after a biometric match ([docs/concepts/device-slot.md](docs/concepts/device-slot.md)). The vault file contains no public key; the desktop app lists and removes device slots and never opens one | 128 bits (the device key); its post-quantum strength rests on ML-KEM-768, its classical strength on either part. In practice the device and its biometry are the barrier |
 | Recovery code | 256 random bits from the generator below, written as 55 characters of Crockford base32 with a 19-bit checksum (the first bits of SHA-256, a typing aid, no security role); it opens only the recover flow, which sets a new master and a new code. Like any checksum, the 19 bits let someone who already knows most of a code discard wrong guesses for the rest without an Argon2id run (a factor of 2^19); that matters only if fewer than about 60 of the 256 bits are unknown, and never for a code that is not exposed. The code can also be written as k-of-n recovery shares (format 7, 4.4.2: Shamir's scheme over GF(2^8), 2 ≤ k ≤ n ≤ 16), of which any k − 1 reveal nothing about it; a share carries a 20-bit checksum of its own and the shared value a hidden 24-bit digest, so someone who already holds k − 1 shares and most of a k-th can discard wrong guesses for the rest without an Argon2id run (a factor of 2^44); that matters only if fewer than about 85 bits (17 of the share's 65 characters) are unknown | 128 bits, without counting Argon2id; Argon2id (1 GiB) still guards a code that is partly exposed |
 | Passwords of vault entries, record keys | HKDF and HMAC with SHA-512, keyed with the data key | 256 bits |
 | Passwords of `hatch token` and imported tokens | HKDF and HMAC with SHA-512, keyed with an Argon2id result | Limited by the master passphrase |
@@ -114,6 +116,10 @@ app*):
   format uses a 128-bit file key, about 64 bits against an idealised Grover search (the
   margin of AES-128), and its export passphrase is the weaker link anyway. The export uses
   age's passphrase mode, which has no public-key cryptography either.
+- **The device slot of the native apps** uses a hybrid key agreement (P-256 and ML-KEM-768)
+  inside the Secure Enclave, on the device only; its post-quantum strength rests on
+  ML-KEM-768, its classical strength on either part. The vault file contains no public key:
+  for the vault a device slot is a 32-byte device key like any other symmetric secret.
 - **No secret leaves the computer.** The browser reaches the app only over
   `127.0.0.1`. There is no account, no server and no key exchange whose traffic could be
   recorded and decrypted later. A vault copy that you sync through a cloud service and

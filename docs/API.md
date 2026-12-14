@@ -333,6 +333,8 @@ below are all the server sends (a test checks this list against the server and t
 | `ROTATION_OPEN` | 409 | `open` | the forget step while writable entries are still open on the rotation list |
 | `SAME_MASTER` | 400 |  | see `PUT /api/vault/master`; a re-key always needs a new master passphrase |
 | `SAME_NAME` | 400 |  | rename to the same name |
+| `SLOT_NOT_FOUND` | 409 |  | `POST /api/slots/remove` with an id the vault has no slot of (removed meanwhile); nothing changed |
+| `SLOT_NOT_REMOVABLE` | 409 | `kind`: `master` · `recovery` · `passkey` · `newer` | `POST /api/slots/remove` for a slot that is not a device slot of this version: the master and the recovery code have their own flows, passkeys are not removed by this version, and a slot of a newer version is kept as it is; nothing changed |
 | `SLOT_POLICY` | 409 | `problem`: `unknownSlot` · `tooMany` · `noRecovery` · `noMaster` | a change would leave a set of key slots the design does not allow |
 | `TAG_EMPTY` | 400 | `what`: `tag` · `newName` | `POST /api/tags/rename` with an empty tag |
 | `TAG_INVALID_CHARACTER` | 400 |  | a tag with a comma, control or format character, or not in NFC |
@@ -555,8 +557,8 @@ its older 2-byte prefix for the key file.
 
 ### Re-entry
 
-Sensitive operations (exports, a change of the master or of the key file, the import of a
-token that needs the master) carry a **re-entry**: proof, in the request itself, that whoever
+Sensitive operations (exports, a change of the master or of the key file, the removal of a
+device slot, the import of a token that needs the master) carry a **re-entry**: proof, in the request itself, that whoever
 asks holds a slot secret of the vault. There is no "re-authenticated for a while" state, with
 one exception that grants nothing but showing values: every successful re-entry opens the
 entries with `reprompt` for two minutes (`POST /api/reprompt`). A
@@ -667,7 +669,7 @@ vectors: `src/test/resources/app/hatchlock/web/challenge-v2-vectors.txt`.
   verified): a master slot, whether it needs a key file, the numbers of passkey and device
   slots, a recovery slot, and slots of a kind only a newer version knows. This version
   unlocks with the master only; the recovery slot opens the recover flow ("Forgot your master
-  passphrase?", shown only when `recovery` is true and the vault is not read-only).
+  passphrase?", shown only when `recovery` is true and the vault is not read-only); each slot with its label: `GET /api/slots`.
 - `TOO_NEW`: the open vault was created or updated by a newer Hatchlock (its
   format is higher than this version reads; DESIGN.md 9.11). Nothing was
   written to it, and nothing can be: creating, unlocking and every entry or key
@@ -761,6 +763,53 @@ chooses it) unless the user explicitly removes it.
 → `204` · `400` too short / `RECOVERY_CODE_CONFIRMATION` (nothing written, still `RECOVERING`) ·
 `409 RECOVERY_CODE_EXPIRED`. Cancelling is `POST /api/lock`: nothing changed, the old code and
 master still work.
+
+### Key slots
+
+The ways to unlock the vault (docs/vault-format-7.md, section 4): the master passphrase, the recovery code,
+passkeys, and device slots of the native apps (Touch ID or Face ID, docs/concepts/device-slot.md). This version
+lists them all and removes device slots; it never creates or opens one.
+
+#### `GET /api/slots` → `200 [Slot, …]`
+Vault must be unlocked (`423` when locked); no re-entry, it shows no secret. Sorted: master, passkeys, recovery,
+devices, slots of kinds only a newer version knows; within a kind the oldest first.
+
+```json
+{ "id": "0101010101010101…", "shortId": "01010101", "kind": "device", "kindCode": 4, "newer": false,
+  "label": "Work Mac", "created": "2026-12-01T09:00:00Z", "platform": "macOS",
+  "protection": "passcode", "protectionUnknown": false, "model": "Mac", "modelUnknown": false,
+  "construction": "se-hybrid-1", "constructionUnknown": false, "removable": true }
+```
+
+- `id`: 32 hex digits; `shortId`: its first 8, as the native apps show them.
+- `kind`: `master`, `passkey`, `recovery`, `device`, or `unknown` (a kind only a newer version knows; `kindCode` is
+  the number). `newer`: written by a newer version (an unknown kind, or parameters this version does not understand);
+  such a slot makes the vault read-only and is never removed.
+- `label` (`""` if none) and `created` (null if absent) come from the slot's meta record. The label is text another
+  app wrote: a client shows it as plain text, without control or formatting characters, and cuts a long one.
+- Device slots only (null, and the flags false, for every other kind): `platform` (`macOS` or `iOS`);
+  `protection` (`biometry` or `passcode`, otherwise null with `protectionUnknown` true: missing, not a string or a
+  value this version does not know, never shown as biometric); `model` (the device family the app wrote, at most 64
+  UTF-16 code units shown; null if absent or not a string, `modelUnknown` true for the latter); `construction`
+  (`se-hybrid-1`, otherwise null; `constructionUnknown` true when present with another value or type). The native
+  app wrote these values under the vault's record key: they are informational, as true as that app was genuine.
+- `removable`: a device slot this version can remove (`POST /api/slots/remove`).
+
+#### `POST /api/slots/remove` – remove a device slot
+For a lost, stolen or unused device. Vault must be unlocked and writable. Body: secret frame with four fields:
+
+1. – 3. a re-entry (see "Re-entry");
+4. the slot id, 32 hex digits (`400 MALFORMED_REQUEST` otherwise).
+
+Checked in this order: the slot exists (`409 SLOT_NOT_FOUND`), it is a device slot of this version (`409
+SLOT_NOT_REMOVABLE` with `kind`: never the master, the recovery code, a passkey or a slot of a newer version), the
+vault is writable (`409 VAULT_READ_ONLY`), then the re-entry (`401 WRONG_MASTER`, `401 WRONG_KEY_FILE`, `400
+KEY_FILE_REQUIRED`; one Argon2id run). One transaction removes the slot; every other slot stays as it is. → `200
+Slot`, the slot removed.
+
+From then on the device no longer unlocks the vault file, nor any copy made later. **Copies made before still open
+with that device**, and a lost iPhone usually holds one: if the device may be in someone else's hands, re-key the
+vault too (`POST /api/vault/rekey/new`). The web app says so before the removal and offers the re-key after it.
 
 ### `POST /api/unlock`
 Body: unlock body. A vault that is read-only (`readOnly` in `GET /api/state`) is unlocked

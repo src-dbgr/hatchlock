@@ -705,7 +705,6 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             }
             byte[] meta = openRecord(rk, slot.metaAad(), slot.meta(), "The meta record of a slot");
             try {
-                JsonValue.parse(meta, 1 + EntryV2Codec.MAX_EXT_DEPTH); // 8.1: unknown keys at most 32 deep
                 metas.put(slot.idHex(), SlotMeta.parse(meta));
             } catch (IllegalArgumentException e) {
                 throw new VaultCorruptedException("The meta record of a slot cannot be read", e);
@@ -1259,6 +1258,63 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 return Optional.empty();
             }
         });
+    }
+
+    @Override
+    public synchronized List<SlotInfo> slotList() {
+        requireUnlocked();
+        List<SlotInfo> list = new ArrayList<>();
+        for (Slot slot : slots) {
+            list.add(SlotInfo.of(slot, slotMetas.get(slot.idHex())));
+        }
+        list.sort(SLOT_ORDER);
+        return List.copyOf(list);
+    }
+
+    /** Master, passkeys, recovery, devices, kinds of newer versions; within a kind the oldest first, then by id. */
+    private static final java.util.Comparator<SlotInfo> SLOT_ORDER = java.util.Comparator
+            .comparingInt((SlotInfo info) -> info.kindCode() == SlotKind.RECOVERY.code() ? SlotKind.PASSKEY.code() * 2 + 1
+                    : info.kindCode() * 2)
+            .thenComparing(SlotInfo::created, java.util.Comparator.nullsLast(java.util.Comparator.naturalOrder()))
+            .thenComparing(SlotInfo::id);
+
+    @Override
+    public synchronized SlotInfo removeDeviceSlot(ReEntry reEntry, String id) throws WrongMasterException, WrongKeyFileException {
+        requireUnlocked();
+        Objects.requireNonNull(id, "id");
+        Slot slot = null;
+        for (Slot candidate : slots) {
+            if (candidate.idHex().equals(id.toLowerCase(java.util.Locale.ROOT))) {
+                slot = candidate;
+            }
+        }
+        if (slot == null) {
+            throw new RefusedException(Code.SLOT_NOT_FOUND, "The vault has no slot with this id (it may have been removed"
+                    + " meanwhile). Nothing was changed.");
+        }
+        SlotInfo info = SlotInfo.of(slot, slotMetas.get(slot.idHex()));
+        if (!info.removable()) {
+            // master and recovery slots have their own flows; a slot of a newer version is never dropped (F7 section 19)
+            throw new RefusedException(Code.SLOT_NOT_REMOVABLE, switch (info.kind()) {
+                case "master" -> "The master passphrase is not removed here: change it with a new master passphrase.";
+                case "recovery" -> "The recovery code is never removed, only replaced by a new one.";
+                case "passkey" -> "This version does not remove passkeys.";
+                default -> "This way to unlock the vault was added by a newer Hatchlock; this version keeps it as it is.";
+            } + " Nothing was changed.", Map.of("kind", info.newer() ? "newer" : info.kind()));
+        }
+        requireWritable();
+        verifyReEntryOnly(reEntry);
+        Change change = new Change();
+        change.removeSlot(slot);
+        change.commit(); // one transaction; the slot policy holds, as device slots count for no part of it
+        return info;
+    }
+
+    /** A re-entry for a change of the slot set: the master opens the master slot to the data key held. */
+    private void verifyReEntryOnly(ReEntry reEntry) throws WrongMasterException, WrongKeyFileException {
+        switch (Objects.requireNonNull(reEntry, "reEntry")) {
+            case ReEntry.Master master -> verifyMaster(master.passphrase(), master.keyFile());
+        }
     }
 
     // ------------------------------------------------------------------ re-key (concept unlock-and-recovery, section 9)
@@ -4162,6 +4218,29 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         }
         byte[] meta = RecordCipher.seal(recordKey, Slot.metaAad(id), new SlotMeta("test", Instant.now(), null).encode(), random);
         return new Slot(id, kind.code(), params, wrapped, meta);
+    }
+
+    /**
+     * Test hook: adds a slot whose meta record is this JSON as a native app (or a buggy writer) could write it, sealed
+     * under this vault's record key, through the ordinary write path with the slot policy.
+     */
+    synchronized Slot addSlotWithMetaForTest(byte[] id, SlotKind kind, byte[] params, byte[] wrapped, byte[] metaJson) {
+        requireUnlocked();
+        Slot slot = new Slot(id, kind.code(), params, wrapped, RecordCipher.seal(recordKey, Slot.metaAad(id), metaJson, random));
+        Change change = new Change();
+        change.addSlot(slot, SlotMeta.parse(metaJson));
+        change.commit();
+        return slot;
+    }
+
+    /** Test hook: as {@link #addSlotWithMetaForTest}, but the meta JSON is sealed as it is, past every reader rule. */
+    synchronized Slot addRawSlotWithMetaForTest(byte[] id, SlotKind kind, byte[] params, byte[] wrapped, byte[] metaJson) {
+        requireUnlocked();
+        Slot slot = new Slot(id, kind.code(), params, wrapped, RecordCipher.seal(recordKey, Slot.metaAad(id), metaJson, random));
+        Change change = new Change();
+        change.addSlot(slot, new SlotMeta("", null, null));
+        change.commit();
+        return slot;
     }
 
     /** Test hook: removes and adds slots in one transaction through the ordinary write path, with the slot policy. */

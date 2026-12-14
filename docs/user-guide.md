@@ -140,7 +140,7 @@ symbols). The app shows the resulting strength and warns below 128 bits.
 | **Sort by** | Next to the search: by name (A–Z, Z–A, in the language of the page: "Ärzte" with the A, "Bank 2" before "Bank 10"), by creation or by last change (newest or oldest first). Favourites stay first; the order applies within the favourites and within the rest, to the search results and to the selection for the export. *Expiring* keeps the earliest expiry first (the order only breaks ties). The choice is kept in this browser (it is no secret). There is no "last used" on purpose: it would write the vault on every copy. |
 | **Check passwords** | The password report, computed on this computer: weak, shared and year-old passwords (and leaked ones, see below). *Possible duplicates* lists logins with the same username for the same site, by name or web address, as an import from several password managers leaves them; *Move to trash* removes one after a confirmation (restorable from the trash). |
 | **Import / Export** | Import a CSV export of another password manager (logins), an encrypted Hatchlock export (`.age`) or an `spm1:` token. *Export…* downloads all entries (not those in the trash) with their passwords and fields, encrypted with a passphrase (recommended) or as plain CSV; it asks for the master passphrase again. *Export selected…* writes only the entries you tick (see *Share some logins with someone* below). A damaged value never stops an export: it is left out and named. So is the value of a field of a newer Hatchlock version, which only that version can interpret (back up the vault file to keep it). |
-| **Security** | Change the master passphrase; add, replace or remove the key file; create a new recovery code (each asks for the master passphrase). Shows whether the vault has a recovery code and when it was created. No password changes. *Something leaked?* re-keys the vault (see below). |
+| **Security** | Change the master passphrase; add, replace or remove the key file; create a new recovery code (each asks for the master passphrase). Shows whether the vault has a recovery code and when it was created. No password changes. *Devices* lists the devices that unlock the vault with Touch ID or Face ID and removes one (see below). *Something leaked?* re-keys the vault (see below). |
 | **Browsers** | The browser profiles paired with this computer for the Hatchlock browser extension (for all vaults, with their last use; *Remove*), *No browser access* for the open vault, and *Browser activity*. When a browser asks to pair, the code to type into the extension shows at the top of the vault; so do the passwords and codes sent to browsers until you mark them as *Seen*, and requests that need you: *Allow once* beyond 20 secrets per unlock or 60 per browser and day, and the master passphrase for an entry with re-prompt. *May save logins* per browser (off by default) lets the extension save a login or generate a password for the website it shows, on your click; the first time a browser asks, the app asks you (*Allow saving logins*). Every save appears under *Browser activity*; beyond 10 saves per unlock or 30 per browser and day, each needs *Allow once*. *Set up browsers* registers the browser connection for the browsers of your user account (see *Setting up browsers* below). The extension itself is not released yet. |
 | **Vault ▾** | Switch vaults or create a new one. *Manage vaults…* renames, backs up or deletes (moves to the trash) a vault. |
 | **Lock / Quit** | Lock wipes all keys from memory. Quit also stops the app. |
@@ -151,6 +151,22 @@ choose one yourself, use *Language* at the bottom of any screen, also on the loc
 is kept in this browser, and *Browser language* follows the browser again. What the app reports
 (errors, import warnings, the hints on a new passphrase) follows the language too; the status texts of
 the browser connection's setup are still in English. The command line (`hatch`) stays in English.
+
+## Devices with Touch ID or Face ID
+
+A native Hatchlock app on a Mac or an iPhone can add its device to the vault, so that it opens there with
+Touch ID or Face ID. The browser app lists these devices under *Security → Devices* (`hatch slots` on the
+command line): the name the device was given, Mac or iPhone, the date it was added, the first digits of its id
+(the native app shows the same digits), and how the device guards its key. *Device password* means that anyone
+who knows that Mac's login password and has the Mac can open the vault; *protection unknown* means the app
+cannot tell, so assume the weaker one. This app never adds a device and never opens the vault with one.
+
+**A device is lost, stolen or no longer used:** *Remove* next to it (or `hatch slots remove <id>`), and type
+your master passphrase. From then on that device no longer opens the vault file, nor any copy made later.
+**Copies of the vault made before still open with that device**, and a lost iPhone usually holds one. If the
+device may be in someone else's hands (someone who can pass its Touch ID or Face ID, or knows its password),
+re-key the vault as well (next section); the app offers it right after the removal. If the device was erased,
+removing it is enough.
 
 ## Something leaked? Re-key the vault
 

@@ -281,6 +281,31 @@ export interface RotationState {
   open: number;
 }
 
+/**
+ * One key slot of the vault (GET /api/slots), never a secret. Device fields are null (flags false) for other kinds; a
+ * value the native app wrote that this version does not know is null with its flag set. Label and model are text
+ * another app wrote: shown through `printable`.
+ */
+export interface SlotInfo {
+  id: string;
+  shortId: string;
+  kind: "master" | "passkey" | "recovery" | "device" | "unknown";
+  kindCode: number;
+  newer: boolean;
+  label: string;
+  created: string | null;
+  platform: "macOS" | "iOS" | null;
+  protection: "biometry" | "passcode" | null;
+  /** The protection is missing, not a string or not one this version knows: shown as unknown, never as biometric. */
+  protectionUnknown: boolean;
+  model: string | null;
+  /** `model` is present but not a string. */
+  modelUnknown: boolean;
+  construction: string | null;
+  constructionUnknown: boolean;
+  removable: boolean;
+}
+
 /** What a re-key did (POST /api/vault/rekey). */
 export interface RekeyOutcome {
   since: string;

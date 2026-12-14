@@ -236,6 +236,33 @@ public interface VaultService {
     }
 
     /**
+     * Every key slot of the unlocked vault without secrets (docs/concepts/device-slot.md, section 7): master,
+     * passkeys, recovery, device slots and slots of kinds only a newer version knows, each with its label, date and,
+     * for device slots, what the native app wrote about the device. Needs no re-entry: it shows no secret.
+     */
+    default List<SlotInfo> slotList() {
+        throw new UnsupportedOperationException("This vault has no slot list");
+    }
+
+    /**
+     * Removes one device slot (kind 4, parameters of version 1) after a lost or stolen device, in one transaction
+     * with the slot policy checked (docs/concepts/device-slot.md, sections 7 and 10). Master and recovery slots have
+     * their own flows, passkeys are not removed by this version, and a slot of a newer version is never dropped:
+     * each is refused ({@code SLOT_NOT_REMOVABLE}). The device can no longer open the vault from now on; copies made
+     * before still open with it, which a re-key answers.
+     *
+     * @param reEntry proof for this change of the slot set (concept unlock-and-recovery 5.3)
+     * @param id      the slot id, 32 hex digits
+     * @return the slot that was removed
+     * @throws app.hatchlock.message.RefusedException {@code SLOT_NOT_FOUND}, {@code SLOT_NOT_REMOVABLE}
+     * @throws WrongMasterException   if the re-entry does not open the master slot
+     * @throws VaultReadOnlyException if the vault is read-only
+     */
+    default SlotInfo removeDeviceSlot(ReEntry reEntry, String id) throws WrongMasterException, WrongKeyFileException {
+        throw new UnsupportedOperationException("This vault has no device slots");
+    }
+
+    /**
      * The first step of a re-key (concept unlock-and-recovery, 9.2): checks everything a re-key needs that the user
      * gave (the re-entry, a new master that is not the current one, that passkey and device slots may be removed,
      * room in the keyring) and offers the new recovery code, which {@link #rekey} needs confirmed. The offer is bound
