@@ -37,7 +37,7 @@ Goals:
 5. **Wrong, mixed and substituted shares are caught when combining**, before any key derivation
    where possible; a single altered share among more than `k` is named. No combination of shares,
    however crafted, makes a wrong secret open the vault, and `k` honest shares always recover it,
-   whatever else was entered (6.3).
+   after removing untrusted shares if more than two forged candidates outrank them (6.3 step 7).
 6. **Old shares die with their code.** A new recovery code, a recovery or a re-key makes every share
    of the old code useless against the current file.
 7. **No new way out of the computer.** Shares are shown and printed locally; no network, no
@@ -366,7 +366,10 @@ Input: up to 16 typed shares, each already read by 5.3.
 6. **Candidates**: otherwise, every `k`-subset with distinct indices is interpolated (at most
    C(16, 8) = 12 870, well under a second) and its digest checked. Each distinct value that passes
    is a candidate; its **support** is the number of entered shares on its polynomial. Candidates are
-   ranked by support, ties in the order of their first subset. None passes: `DO_NOT_COMBINE` ("at
+   ranked by support, ties in the order of their first subset. Subsets are enumerated in
+   lexicographic order of the entry positions of their shares (positions counted from 1 in the order
+   entered, after step 1 has dropped duplicates), so that the ranking is fixed and the vectors can
+   pin it. None passes: `DO_NOT_COMBINE` ("at
    least one of these shares is wrong; with one more share Hatchlock can tell which"). Nothing is
    named as wrong at this step.
 7. **Slot**: the candidates are tried against the recovery slot in rank order, **at most three**
@@ -689,6 +692,8 @@ Its findings, each folded into revision 2:
 | N2 | "`(S, D)` uniformly distributed" | nit | "the `k − 1` shares are independent of `V`" (4.2) |
 | N3 | The checksum label `spms1` was a prefix of the digest label | nit | labels `spms1-share` and `spms1-digest`, neither a prefix of the other; illustration recomputed (5.1) |
 | N4 | The illustration did not say how `i` is written | nit | ASCII decimal digit (5.1) |
+| L5 | Goal 5 promised that `k` honest shares always recover, but step 7 tries only three candidates | low | goal 5 now says "after removing untrusted shares if more than two forged candidates outrank them" (1) |
+| L6 | The tie order of candidates was not fixed, so vectors could not pin it | low | subsets enumerated in lexicographic order of entry positions (6.3 step 6) |
 | N5 | A share with characters missing was reported as a wrong-length code | nit | the message speaks of a share (5.3) |
 
 **The combine oracle (L1).** Someone present at a combination who can see the outcome learns
