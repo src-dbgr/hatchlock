@@ -127,6 +127,28 @@ for `hatch vaults`), `3` the vault was written by a newer Hatchlock
 `backups/` or `.trash/`, a read-only medium, or a way in that only a newer version knows
 (nothing was changed). A file that is no vault of this format is not opened (exit code `1`).
 
+## Java option variables
+
+Hatchlock runs in a JVM with hardening options (no attach, no heap or core dumps,
+a garbage collector that never copies secrets; see [security](security.md)). The
+environment variables `JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS` and `JDK_JAVA_OPTIONS`
+can add JVM options or undo these, so:
+
+- Started with `java -jar` (or `./hatch` from a source checkout), Hatchlock
+  restarts itself without them and prints one note naming the variables (never
+  their values).
+- The installed app and its `hatch` start the hardened JVM directly. They do not
+  read `JDK_JAVA_OPTIONS`; the JVM applies the other two. If they leave the
+  hardening intact you get one note; if they undo it (for example
+  `-XX:-DisableAttachMechanism`, `-XX:+HeapDumpOnOutOfMemoryError` or a
+  `-javaagent`), Hatchlock does not start and exits with code `1`: unset the
+  variable for Hatchlock, for example `env -u _JAVA_OPTIONS hatch list` (Windows:
+  `set _JAVA_OPTIONS=` in that console first).
+
+Proxy, trust store and other options set through these variables are therefore
+not supported. Hatchlock needs none of them: it makes no connection to the
+internet, only to `127.0.0.1` and `::1`, without a proxy.
+
 ## One instance per vault
 
 While the browser app has a vault open, the `hatch`

@@ -148,9 +148,14 @@ public final class Main {
             System.exit(VaultCli.USAGE);
             return;
         }
-        if (!HardenedJvm.isActive()) {
+        if (!HardenedJvm.isRequested()) {
             // Before any input is read: restart with the memory-hardening JVM flags
             System.exit(HardenedJvm.relaunch(args));
+        }
+        // Started hardened (relaunched, or by a packaged launcher): the flags must also be in effect
+        if (!HardenedJvm.verify(System.getenv(), System.err)) {
+            System.exit(1);
+            return;
         }
         // Before any input is read or any key exists: no core dump of this process (a failure stops nothing)
         CoreDumps.Result coreDumps = CoreDumps.prevent();

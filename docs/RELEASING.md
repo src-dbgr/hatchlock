@@ -195,7 +195,7 @@ the vault in the browser) and **hatch** (the command line, `hatch --help`; on Wi
 console program). The memory-hardening JVM options from `HardenedJvm.FLAGS` are built
 into both launchers, so the app starts hardened directly and never relaunches itself.
 The runtime contains only the modules the app needs (`java.base`, `java.management`,
-`java.net.http`, `java.sql`, `jdk.httpserver`, `jdk.charsets`); `Package.java` checks this list against
+`java.net.http`, `java.sql`, `jdk.httpserver`, `jdk.management`, `jdk.net`, `jdk.charsets`); `Package.java` checks this list against
 `jdeps` on every build.
 
 The packages are **not code-signed** (no Apple Developer ID, no Windows certificate), so
