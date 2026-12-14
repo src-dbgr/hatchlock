@@ -30,7 +30,12 @@ How to back up your vaults, move them to a new computer and export your entries.
     Bitwarden's CSV format for managers that read only CSV; cards and identities become
     logins with their fields as text, previous passwords and tags are left out.
 
-  Neither contains entries in the trash. **Attachments** are only in the *encrypted* complete
+  Neither contains entries in the trash, nor the value of a field that a newer Hatchlock added and
+  this version shows as "a field of a newer Hatchlock": only that version knows what it holds, so
+  every export leaves it out and names it when you export. An export is therefore not a complete
+  backup of such entries; the backup of the vault file is, since it keeps every field unchanged.
+  An entry of a kind of a newer version keeps its password and username (as a Bitwarden login).
+  **Attachments** are only in the *encrypted* complete
   export (and in an encrypted selection): after the entries, in a part of the file that only
   Hatchlock reads (`hatchlock-attachments`: name, size, SHA-512 and the content in base64 of each
   file; Bitwarden ignores it and imports the entries without them). The unencrypted export and the

@@ -819,7 +819,8 @@ Rules for every implementation that writes:
    them.
 
 **Unknown field kinds** (9.3): the field is kept unchanged, at its position, with all its keys; it
-is shown with its label as "a field of a newer Hatchlock", without a value; its `secret` and
+is shown with its label as "a field of a newer Hatchlock", without a value, and an export leaves
+out its `value` and its secret records (the reference names the field instead); its `secret` and
 `secrets` are references. The entry stays writable unless rule 3 applies. Writing it again uses the
 canonical form (8.4) with the optional keys in the order `value`, `secret`, `secrets`.
 
@@ -1213,7 +1214,12 @@ Rules for later format changes:
    (section 12), state keys, and parameters of the TOTP URI that a reader may ignore. A later field
    kind uses only the keys of the unknown-kind column of 9.3, with their types (`value` a string of
    at most 4 000 code units, `secret` an id, `secrets` an array of at most 8 ids); field kinds that
-   need several secrets use `secrets`.
+   need several secrets use `secrets`. **Writer rule:** the plaintext of every secret record that a
+   field of a later kind names (through `secret` or `secrets`) begins with the byte `0xFF`, which
+   never occurs in UTF-8, so that a reader that takes it for text by mistake refuses it as damaged
+   (section 10: "not valid UTF-8") instead of showing or exporting it. Such a record is therefore
+   at least 1 byte long. Readers of format 7 never interpret these records (10, 12.3); they do not
+   check this byte.
 5. **A new `user_version`** (format 8) is needed for anything a reader of format 7 could damage or
    refuses: a new table or record type; a change of `seal`/`open`, of any aad, of the manifest, of
    a slot, of the keyring or of tokens; a new key outside `ext` in the entry, in a history item, in
@@ -1257,7 +1263,10 @@ the header alone.
   * **canonical form and byte count**: an entry at exactly 14 000 bytes and one at 14 001, with
     their canonical bytes and counts, including characters of every escaping cost of 8.4;
   * **secret records** of every reference type (password, hidden value, `note.body`, TOTP URI, a
-    field of an unknown kind), with aad and sealed record for a fixed nonce;
+    field of an unknown kind), with aad and sealed record for a fixed nonce. The two records of a
+    field of an unknown kind (random bytes, and an empty one) are reader vectors: a reader opens
+    them and re-seals them unchanged, and does not check the first byte. Their plaintexts do not
+    follow the writer rule of section 19 rule 4 (first byte `0xFF`);
   * a **tombstone** (JSON, aad, sealed record);
   * **state records**: `formatUpdates` with one and with two items; a state record with
     `formatUpdates` and an unknown key holding the number literals `1e2` and `1.50`, which must
