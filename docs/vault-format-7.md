@@ -32,7 +32,10 @@ every construction (section 21).*
   only one operation fails (sections 4.2, 4.3, 10, 11.1, 12, 14.4, 16, 19).
 * **Ids.** A *canonical UUID* is 36 ASCII characters
   `[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}` (any version and variant bits;
-  writers use random version 4 UUIDs). Any other spelling, upper-case digits included, is invalid.
+  writers use random version 4 UUIDs, except the *derived ids* of conflict copies and their secrets and
+  attachments, which writers with sync compute by [docs/sync-1.md](sync-1.md), section 2; two writers
+  that compute the same derived id do not reuse an id, they write the same record). Any other
+  spelling, upper-case digits included, is invalid.
 * **White space for trimming** (writer rule wherever a value is "trimmed"): the code points
   U+0009–U+000D, U+001C–U+0020, U+1680, U+2000–U+2006, U+2008–U+200A, U+2028, U+2029, U+205F
   and U+3000 (exactly those for which Java's `Character.isWhitespace` is true; `String.strip()`
@@ -264,6 +267,111 @@ run. A typed code that passes the checksum but does not open the slot is a wrong
 chooses at random (two different numbers from 1 to 11); a typed group is read like a code (case,
 white space, hyphens, aliases) and compared with the group of the code.
 
+#### 4.4.2 Recovery shares
+
+The recovery secret of 4.4.1 can also be written as `n` shares, any `k` of which give it back
+(Shamir's secret sharing; the reasons are in the concept
+[recovery-shares.md](concepts/recovery-shares.md)). Like the code, the shares are a text form of a
+value that is **not in the file**: the file, the recovery slot and its parameters are the same for
+a code and for shares, and a reader of the file needs nothing of this section. It fixes the
+construction so that every implementation splits and combines the same shares.
+
+**Field.** GF(2^8) as in AES (FIPS 197, section 4): bytes are polynomials over GF(2) modulo
+`x^8 + x^4 + x^3 + x + 1` (`0x11B`). Addition is XOR; multiplication is shift-and-add with
+reduction by `0x1B`; the inverse of `a ≠ 0` is `a^254` (and of 0, by definition, 0). For example
+`{57}·{83} = {C1}` and `{53}·{CA} = {01}`. Implementations multiply without lookup tables indexed
+by secret operands (the reference uses eight fixed rounds of mask-and-XOR), because the operands
+are the secret, the coefficients and the share values. This concerns the field arithmetic; the
+text form (alphabet lookups when a share is written or read) is treated like that of the code.
+
+**The shared value.**
+
+```
+S  = the 32-byte recovery secret (4.4.1)
+D  = first 3 bytes of SHA-256("spms1-digest" || S)          "spms1-digest": 12 ASCII bytes
+V  = S || D                                                 35 bytes
+```
+
+**Splitting.** `2 ≤ k ≤ n ≤ 16`.
+
+```
+draw    setId = 2 random bytes, big-endian, & 0x7FFF        15 bits
+        c_1, …, c_{k−1} = 35 random bytes each              in this order, after setId
+f(x)    = V ⊕ c_1·x ⊕ c_2·x^2 ⊕ … ⊕ c_{k−1}·x^{k−1}         byte by byte in GF(2^8), Horner's rule
+share i = (setId, k, x = i, y = f(i))                       i = 1 … n; y is 35 bytes
+```
+
+Every coefficient is used as drawn, zero included (also as the leading coefficient); a writer
+never redraws one. `x = 0` is `V` itself and is never a share. Shares are made only together with
+a new secret, never for an existing one.
+
+**Text.**
+
+```
+check  = first 20 bits of SHA-256("spms1-share" || setId (2 bytes) || k (1) || x (1) || y (35))
+bits   = setId (15) || k (5) || x (5) || y (280) || check (20)          325 bits, most significant first
+chars  = 65 characters: each 5 bits of `bits`, in order, from "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+text   = "spms1:" || the 65 characters in 13 groups of 5, joined by "-"
+```
+
+`"spms1-share"` has 11 ASCII bytes. The first group is the header: three characters of set id,
+then `k` and `x` as one character each (`2` … `9`, `A` … `G` for 10 … 16). Groups 2 to 12 and the
+first character of group 13 are `y`; the last four characters are the check. `n` is not encoded.
+There is no padding: 15 + 5 + 5 + 280 + 20 = 325 = 65 · 5.
+
+**Reading** a typed share: rules 1 to 3 of 4.4.1 apply unchanged with the prefix `spms1:` instead
+of `spmr1:` (and the group of an invalid character counted up to 13), then:
+
+4. Exactly 65 characters must remain (`LENGTH`). Text that starts with the prefix `spmr1:` is a
+   recovery code, not a share, and is refused as `LENGTH`.
+5. The check must match (`CHECKSUM`). On a mismatch the reader tries every single substitution
+   (65 positions × 31 other values) and, if every candidate that passes the check **and** rule 6
+   lies in one group (1 to 13), names that group; otherwise none. Nothing is corrected silently.
+6. `k` must be 2 to 16 (`THRESHOLD`) and `x` 1 to 16 (`INDEX`); both are reported in group 1.
+
+**Code or share.** Where a code or a share may be typed, a prefix decides. Without one, text
+whose first four characters (after aliases) are the header (set id and `k`) of a share already
+entered is a share, whatever its length; otherwise 55 characters are a code, and 65 or any other
+number above 55 a share, so that its length error speaks of a share (characters counted as in
+rule 4, white space and hyphens not counted). Any other length is a `LENGTH` error that names
+both lengths.
+
+**Combining** up to 16 shares, each read as above. Shares are named by their position in the
+order entered, counted from 1.
+
+1. *Duplicates*: a share equal in all fields to an earlier one is dropped (and noted).
+2. *Set*: every share must have the set id and `k` of the first (`OTHER_SET`, or
+   `THRESHOLD_MISMATCH` when only `k` differs; both naming the first share and the differing one).
+   More than 16 shares are refused first (`TOO_MANY`).
+3. *Conflicts*: two shares with the same `x` and different `y` are both kept and never used
+   together.
+4. *Enough*: fewer than `k` distinct `x`: `NOT_ENOUGH`, with the number still needed.
+5. *Fast path*: if there is no conflict, interpolate through the first `k` shares (Lagrange at 0,
+   below); if its digest matches and every further share lies on the same polynomial, this is the
+   only candidate.
+6. *Search*: otherwise every `k`-subset with distinct `x` is interpolated, the subsets in
+   lexicographic order of the positions of their shares. A value `V'` whose last 3 bytes equal
+   the digest of its first 32 (compared in constant time) is a candidate; the candidate's
+   *support* is the number of shares (after step 1) on its polynomial. If two subsets give the
+   same value, it is one candidate with the larger support. Candidates are ranked by support,
+   ties in the order of their first subset, and at most the first **three** are kept. None:
+   `CONFLICT` naming the conflicting shares if step 3 found any, else `DO_NOT_COMBINE` naming none.
+7. *Slot*: the candidates are tried in rank order as the secret of the recovery slot (`SK_R`,
+   then the slot's tag, as for a typed code in section 5); the first that opens it wins. The
+   shares not on its polynomial are *set aside* (`INCONSISTENT`; the recovery proceeds). If none
+   opens: `TWO_SETS` with the shares of each candidate when there were several, otherwise the
+   shares are of an older code or of another vault (a wrong recovery code, naming no share).
+
+```
+λ_i(t) = Π_{j ≠ i} (t ⊕ x_j) / (x_i ⊕ x_j)        Lagrange coefficient at t; public (indices only)
+f(t)   = ⊕_i λ_i(t) · y_i                          byte by byte; t = 0 gives V', t = x tests a further share
+S', D' = first 32 bytes, last 3 bytes of V'
+```
+
+The combined secret is never shown, printed, logged or put into an error: errors name shares by
+position only. Its code text (4.4.1) is fixed by the vectors so that a combination can be compared
+with the recovery-code vectors.
+
 ### 4.5 Slot meta
 
 `meta = seal(RK, "vault-slot-meta/" || hex(id), JSON)` with `RK` from section 6. The JSON is
@@ -280,7 +388,9 @@ reject a known key of another type. **`created`**: a reader tolerates there any 
 Java's `Instant.parse` accepts (slot metas are written once and never rewritten, so a value stays
 as its writer wrote it); writers write the *instant* grammar of 8.2. A meta record is written
 once, with its slot, and never rewritten: a slot is replaced as a whole, with a new id. The
-reference writes `{"label":"","created":"…"}` for master slots.
+reference writes `{"label":"","created":"…"}` for master slots. **Writers with sync**
+([docs/sync-1.md](sync-1.md), 10.5) always write `created`, at least 1 ms after the `created` of every
+slot the new one replaces; it is shown to the user and never decides anything.
 
 ### 4.6 The slot set
 
@@ -414,8 +524,8 @@ state record — follows these rules.
   same JSON object**. A `crit` that names a key not present in that `ext`, or names one twice, is
   invalid. `crit` strings are compared with each other and with the keys of `ext` as sequences of
   code points after unescaping.
-* This specification defines **two keys of `ext`**, `passwordSet` (12.1) and `rotationDone` (12.2), both on
-  the entry. The meaning
+* This specification defines **three keys of `ext`**, `passwordSet` (12.1) and `rotationDone` (12.2) on
+  the entry, and `sync` (12.3) on the entry and on tombstones. The meaning
   of `ext` keys and the rules for keeping them are in section 12.
 
 ### 8.4 Canonical form
@@ -613,6 +723,9 @@ fields* (ordinary fields with a role) it offers. Known roles:
   array changes). `updated` is set to the time of that change.
 * **Re-sealing** the same content (a re-key, a later format update) changes neither `rev` nor
   `updated`.
+* **`ext.sync` alone** (12.3) is not content: writing only it changes neither `rev` nor `updated`. A
+  conflict copy made by a merge keeps the `rev`, `created` and `updated` of the version it copies
+  instead of starting at `rev` 1 (docs/sync-1.md, 6.5).
 * A writer refuses a change that would raise `rev` above 2^53 − 1, and a purge of an entry whose
   `rev` is 2^53 − 1 (its tombstone could not hold `rev + 1`).
 
@@ -640,6 +753,10 @@ fields* (ordinary fields with a role) it offers. Known roles:
   fraction digits instead of `null`), 15 (a 16-digit `rev`), 10 (an `updated` of 9 fraction
   digits instead of none) and 4 (`kind` `identity` instead of `note`), so an entry within the byte
   limit takes at most 14 000 + 780 + 28 + 15 + 10 + 4 = **14 837** < 16 320 bytes.
+* **`ext.sync`** (12.3, top-level `ext` of the entry only) is left out of the byte count by writers with
+  sync. It takes at most 1 204 bytes with its key and separator (docs/sync-1.md, section 15), so an entry
+  still fits: 14 837 + 1 204 = **16 041** < 16 320. A writer without sync counts it and may therefore
+  refuse an edit of an entry close to the limit; that is the only effect.
 
 ## 10. Secret records
 
@@ -787,9 +904,10 @@ It is a rule of the app, not encryption: the file is the same with or without it
 `ext` exists on the entry, on every field, on every URL object (optional there), on attachment
 headers and on tombstones. `crit` exists on the entry, on every field and on every URL object
 (optional there), not on headers or tombstones. Their form is section 8.3. A reader *understands*
-a key of `ext` if the version of the specification it implements defines it. Format 7 defines two,
-both on the entry and both added to format 7 under rule 4 of section 19: `passwordSet` (12.1) and
-`rotationDone` (12.2). A reader of format 7 that predates one keeps it unchanged and treats it as below.
+a key of `ext` if the version of the specification it implements defines it. Format 7 defines three,
+all added to format 7 under rule 4 of section 19: `passwordSet` (12.1) and `rotationDone` (12.2) on the
+entry, and `sync` (12.3) on the entry and on tombstones. A reader of format 7 that predates one keeps it
+unchanged and treats it as below.
 
 Rules for every implementation that writes:
 
@@ -806,8 +924,13 @@ Rules for every implementation that writes:
    does not understand. For a format 7 reader that is every entry with a non-empty `crit` anywhere.
    A read-only entry is shown and its values can be copied, but the reader does not edit, trash,
    restore or purge it, does not change its `kind`, and does not change its `hint` (section 16).
-   **Re-sealing** its records unchanged (a re-key, a later format update) is always allowed. The
-   rest of the vault stays writable.
+   **Re-sealing** its records unchanged (a re-key, a later format update) is always allowed. A merge
+   with sync may also adopt a read-only entry (section 19), write its `ext.sync`, and make a conflict
+   copy of it that differs only in its id, the ids of its secrets and attachments, and `ext.sync`
+   (docs/sync-1.md, 6.5); and it may apply a peer's tombstone that dominates a read-only entry
+   (docs/sync-1.md, 7.2), deleting the entry and its records as a purge does (13.2). Nothing else of a
+   read-only entry is changed. The rest of the vault stays
+   writable.
 4. **Removing objects.** Removing a whole field or URL object (with its `ext`) is allowed, unless
    its own `crit` names a key the writer does not understand (then rule 3 applies to the entry
    anyway). Removing a field removes its references: the secrets it names are deleted in the same
@@ -864,6 +987,20 @@ entry's secrets were changed at their source ("Changed at the site", section 16,
   from every entry together with `rotation` (section 16). Read-only entries (rule 3) are not checked off.
 * **Size:** at most 46 bytes in the byte count.
 
+### 12.3 `sync`: the version of an entry for sync
+
+An optional key of the **entry's** and the **tombstone's** `ext` (never in `crit`), written by versions
+with sync: version vector, bases and the `rev` it was written for, on conflict copies also `copy` and
+`rekey`. Its form, its canonical form and how it is merged are [docs/sync-1.md](sync-1.md), section 3.
+
+* **Reading:** a reader without sync keeps it unchanged (rule 1); a malformed value is not damage
+  (sync treats it as absent).
+* **Writing:** writing it alone is not a content change (9.8); it is left out of the byte count by
+  writers with sync (9.9). Its position among the other keys of `ext` is kept; a writer that adds it
+  appends it.
+* A writer without sync that edits the entry keeps it, and `rev` moves past `ext.sync.rev`: sync counts
+  that edit to the device whose live vault it is (docs/sync-1.md, 6.2).
+
 **Importers** never take `ext` or `crit` from a file (not even a Hatchlock export): they write
 `{}` and `[]` (and omit them on URL objects). They always assign new random ids to entries, fields,
 secrets and attachments.
@@ -885,7 +1022,9 @@ secrets and attachments.
   vault), every entry whose `trashed` lies more than 30 days (2 592 000 seconds) before the current
   wall-clock time is purged; all such entries in one transaction. (b) *Delete for good* of one
   trashed entry and *Empty trash* purge at once, after a confirmation.
-* Entries that are read-only for the writer (12, rule 3) are never purged by it.
+* Entries that are read-only for the writer (12, rule 3) are never purged by it. A merge with sync that
+  applies a peer's tombstone dominating such an entry (docs/sync-1.md, 7.2) is not a purge by this
+  writer: it deletes the entry, its secrets, headers and chunks, and takes over the peer's tombstone.
 * An entry whose purge is refused (read-only, or `rev` at its maximum, 9.8) is skipped and stays in
   the trash; the purge of the other entries proceeds.
 * **What**, in **one transaction** per purge operation: delete the entry row; delete every secret
@@ -910,7 +1049,10 @@ Row id = the entry id; record = `seal(RK, "tombstone/" || entry id, JSON)`:
 Every key is present; no other key (no `crit`). Canonical order as the table.
 
 * An entry and a tombstone with the same id never exist together (reader rule).
-* Tombstones are **never removed** in format 7 and never rewritten except by re-sealing.
+* Tombstones are **never removed** in format 7 and never rewritten except by re-sealing, and by a
+  merge with sync, which may set or rewrite their `ext.sync` (12.3; docs/sync-1.md, section 7). Writers
+  with sync write a tombstone's `ext` with `sync` (the purged entry's with this device's member + 1);
+  writers without sync write `{}`.
 
 ## 14. Attachments
 
@@ -1042,7 +1184,15 @@ its entries and slots. Keys, all optional:
   `entries` that names an entry without `rotationDone` is open. Writers write `entries` as `[]`: a list of entry
   ids (39 bytes each) would not fit into the 16 320 bytes of the state record for a vault of more than about 400
   entries. A writer that finds ids there keeps them. A new re-key sets `since` anew, which puts every entry back
-  on the list; the forget step removes `rotation`.
+  on the list; the forget step removes `rotation`. An entry carried over a re-key by sync has `ext.sync.rekey`
+  (12.3): while `rotation` is present, it is also open if that instant is later than its `rotationDone.at`, or if
+  it has no `rotationDone`. A released version without sync does not know this rule and shows a carried entry
+  whose `created` is after `since` as checked off. That is not damage: the former key stays in the keyring while
+  a token needs it (section 15), and sync notices a forget step such a version runs (it records `forgot`,
+  docs/sync-1.md, 9.4).
+* **`sync`** (written by versions with sync): the sync state of this vault — sync id, epochs, device registry,
+  removed slots, last-writer-wins counters, the publisher block. Its form and merge are
+  [docs/sync-1.md](sync-1.md), section 8; a reader without sync keeps it as an unknown key.
 * **Changing `cardNumberHint`** (writer rule): setting it to `false` sets `hint = ""` on every
   field with a non-empty hint; setting it to `true` (or removing it) writes the hint of every
   `hidden` field with role `card.number` from its secret (9.3.1). Both happen in the same
@@ -1184,6 +1334,11 @@ consistent copy.
   slot (4.6), an empty keyring, the state record `{}` and the manifest with generation 0.
 * **Entry records.** Every write of an entry checks the reader rules of section 9 and the writer
   rules of 9.1–9.9, writes the canonical form (8.4), and applies 9.8 for `rev`.
+* **Adoption by a merge with sync** (docs/sync-1.md): a merge may put a peer's sealed record into the
+  vault byte for byte when it has the same id and is sealed under the same `RK` (the same aad), and only
+  if its plaintext is already in the canonical form (8.4), so that the rule above still holds; otherwise
+  the merge writes the plaintext anew in the canonical form. An adopted entry keeps its `rev`, `updated`
+  and `ext`.
 * **Secrets, headers and chunks are immutable** (10, 14.2). A write that drops a reference deletes
   the record it named in the same transaction (a removed field, a password moved out of the
   history, a removed attachment with all its chunks). Nothing is ever orphaned, even for a moment
@@ -1267,13 +1422,13 @@ the header alone.
     field of an unknown kind (random bytes, and an empty one) are reader vectors: a reader opens
     them and re-seals them unchanged, and does not check the first byte. Their plaintexts do not
     follow the writer rule of section 19 rule 4 (first byte `0xFF`);
-  * a **tombstone** (JSON, aad, sealed record);
+  * **tombstones** (JSON, aad, sealed record), one with `ext.sync` (12.3);
   * **state records**: `formatUpdates` with one and with two items; a state record with
     `formatUpdates` and an unknown key holding the number literals `1e2` and `1.50`, which must
-    survive a rewrite byte for byte; invalid: a `formatUpdates` item with `from` not less than
-    `to`;
+    survive a rewrite byte for byte; a state record with the key `sync` (16), kept byte for byte by a
+    writer without sync; invalid: a `formatUpdates` item with `from` not less than `to`;
   * **entry rewrites**: a writer keeps `ext` unchanged when it changes the title and when it
-    moves an entry to the trash;
+    moves an entry to the trash, and keeps an `ext.sync` (12.3) byte for byte when it renames the entry;
   * **attachment headers** with `digest` and their chunks for files of 0 bytes, 1 chunk, exactly
     16 000 bytes, 16 001 bytes and 1 048 576 bytes (aad of every chunk, `digest`). The content of
     the 1 MiB file is generated, not listed: SHA-512 in counter mode, block `i` =
@@ -1296,6 +1451,16 @@ the header alone.
   secrets, typed forms with prefix, case, spaces and aliases, invalid codes with their problem and
   group, and a whole recovery slot from its code: parameters, Argon2id of the raw secret, `SK_R`),
   `RK` and the record encryption. Its Argon2id outputs are recomputed by `check_crypto_vectors.py`.
+* `src/test/resources/vectors/recovery-shares-vectors.json`, checked by `RecoverySharesVectorsTest`
+  (Java) and recomputed by `check_recovery_shares_vectors.py` (Python standard library only): the
+  recovery shares of 4.4.2 — products and inverses of the field, splits for given coefficients
+  (`k = 2` with `n = 2` and `n = 16`, `k = 16` with `n = 16`, the secrets `00…00` and `FF…FF`,
+  coefficients of zeros, the example of the concept), the draw order from a generated random
+  stream, combinations (typed forms, duplicates, extra and inconsistent shares, a conflict, forged
+  consistent sets and the order in which candidates are tried against a slot), refused
+  combinations with their problem and the shares named, refused shares with their problem and
+  group, and telling a code from a share. Every secret that is also a recovery-code vector of
+  `format6-vectors.json` has the same code text there.
 * `src/test/resources/vectors/crypto-vectors.json`, checked by `CryptoVectorsTest` (Java) and recomputed
   by `check_crypto_vectors.py` (Python with the `cryptography` package; `requirements.txt` and the
   README in that folder): the primitives under the format — Argon2id with the program's associated

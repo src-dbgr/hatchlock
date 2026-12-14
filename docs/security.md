@@ -73,6 +73,12 @@ Details are in [DESIGN.md](../DESIGN.md) and [SECURITY.md](../SECURITY.md).
   runs, and crash dumps are up to Windows Error Reporting: Hatchlock turns off the
   JVM's own crash dump, but writes no lasting Windows setting to exclude itself
   from dumps an administrator has configured.
+- **Safari with a proxy auto-configuration (PAC) file** may send the app's local
+  traffic through the proxy: the macOS network stack, which Safari uses, applies
+  the PAC script even to `localhost`. The proxy then sees the session token and
+  everything the app sends to the browser, passwords included. Use no PAC file
+  that sends local addresses to a proxy (its script returns `DIRECT` for them), or
+  use Chrome or Firefox for the app.
 - **No program protects against malware** already running on your computer.
 - **Not yet independently audited.** Besides the author's own, reviews so far
   were done by AI models during development; no human cryptographer or security firm has audited the
