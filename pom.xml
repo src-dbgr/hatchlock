@@ -185,8 +185,9 @@
                 <artifactId>maven-surefire-plugin</artifactId>
                 <version>3.6.1</version>
                 <configuration>
-                    <!-- enough for the heap pre-check of the default 1 GiB Argon2id (tests themselves use 64 MiB
-                         or a fast stand-in); a 2 GiB token still exceeds it, which WebServerTest relies on -->
+                    <!-- enough for the heap pre-check of the default 1 GiB Argon2id (tests in this JVM use at most
+                         256 MiB or a fast stand-in; the 1 GiB known answer runs in its own fork, execution
+                         argon2id-default below); a 2 GiB token still exceeds it, which WebServerTest relies on -->
                     <!-- a throwaway home folder: nothing a test runs (the local instance folder of a web
                          start above all) ever writes into the real user's home or %LOCALAPPDATA% -->
                     <argLine>-Xmx2g</argLine>
@@ -197,7 +198,30 @@
                     <environmentVariables>
                         <LOCALAPPDATA>${project.build.directory}/test-home/AppData/Local</LOCALAPPDATA>
                     </environmentVariables>
+                    <excludes>
+                        <exclude>**/Argon2idDefaultVectorTest.java</exclude>
+                    </excludes>
                 </configuration>
+                <executions>
+                    <execution>
+                        <!-- the Argon2id known answer of the default parameters (1 GiB) in a JVM of its own, so that
+                             its memory never counts against the heap checks of the other tests -->
+                        <id>argon2id-default</id>
+                        <phase>test</phase>
+                        <goals>
+                            <goal>test</goal>
+                        </goals>
+                        <configuration>
+                            <excludes combine.self="override"/>
+                            <includes>
+                                <include>**/Argon2idDefaultVectorTest.java</include>
+                            </includes>
+                            <reuseForks>false</reuseForks>
+                            <!-- mvn test -Dtest=SomeOtherTest: nothing to run here is no failure -->
+                            <failIfNoSpecifiedTests>false</failIfNoSpecifiedTests>
+                        </configuration>
+                    </execution>
+                </executions>
             </plugin>
             <plugin>
                 <!-- *IT tests run after the shade: they check the shipped jar itself -->

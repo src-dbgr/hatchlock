@@ -3,8 +3,8 @@
 encryption (format6-vectors.json; fixed by format 6, used unchanged by format 7) independently
 of the Java code, from docs/vault-format-7.md (sections 2, 4, 6, 7, 21; 4.4.1), with Python's standard library only (hashlib,
 hmac, unicodedata, base64). Everything is checked except the Argon2id outputs themselves
-(Python has no Argon2id without a package; the Java test checks them, and Argon2id with the
-program's associated data is pinned by the token known-answer tests as well): the NFC input
+(Python has no Argon2id without a package; the Java test checks them, and check_crypto_vectors.py
+next to this file recomputes them with the "cryptography" package): the NFC input
 of Argon2id, slot parameter encodings, associated data, the slot keys of every kind, the key
 file id and text, the recovery code (Crockford base32 with its 19-bit checksum, the forms a user
 may type, typos and the group they are in, and SK_R from the Argon2id output), the record key,
