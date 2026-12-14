@@ -306,6 +306,11 @@ Others stay fallback tombstones.
 
 ### 7.5 Secrets and attachments
 
+**Adoption.** Where a result record equals a peer's record (same id, same plaintext, same aad), the
+engine may take the peer's sealed bytes over unchanged, but only if that plaintext is already in the
+canonical form of F7 §8.4; otherwise it writes the record anew in canonical form (F7 §19). The merge
+result of this text is always the canonical form, so both ways give the same plaintext.
+
 The result holds exactly the secrets and attachment headers that the resulting entries (copies included)
 refer to, each with its referring entry: the secret with id `s` referred to by entry `e` is sealed with
 aad `e || "/secret/" || s`, a header with `"attachment/" || e || "/" || a`, the chunks of attachment `a`

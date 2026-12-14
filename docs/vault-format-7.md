@@ -822,7 +822,9 @@ Rules for every implementation that writes:
    **Re-sealing** its records unchanged (a re-key, a later format update) is always allowed. A merge
    with sync may also adopt a read-only entry (section 19), write its `ext.sync`, and make a conflict
    copy of it that differs only in its id, the ids of its secrets and attachments, and `ext.sync`
-   (docs/sync-1.md, 6.5); nothing else of a read-only entry is changed. The rest of the vault stays
+   (docs/sync-1.md, 6.5); and it may apply a peer's tombstone that dominates a read-only entry
+   (docs/sync-1.md, 7.2), deleting the entry and its records as a purge does (13.2). Nothing else of a
+   read-only entry is changed. The rest of the vault stays
    writable.
 4. **Removing objects.** Removing a whole field or URL object (with its `ext`) is allowed, unless
    its own `crit` names a key the writer does not understand (then rule 3 applies to the entry
@@ -914,7 +916,9 @@ secrets and attachments.
   vault), every entry whose `trashed` lies more than 30 days (2 592 000 seconds) before the current
   wall-clock time is purged; all such entries in one transaction. (b) *Delete for good* of one
   trashed entry and *Empty trash* purge at once, after a confirmation.
-* Entries that are read-only for the writer (12, rule 3) are never purged by it.
+* Entries that are read-only for the writer (12, rule 3) are never purged by it. A merge with sync that
+  applies a peer's tombstone dominating such an entry (docs/sync-1.md, 7.2) is not a purge by this
+  writer: it deletes the entry, its secrets, headers and chunks, and takes over the peer's tombstone.
 * An entry whose purge is refused (read-only, or `rev` at its maximum, 9.8) is skipped and stays in
   the trash; the purge of the other entries proceeds.
 * **What**, in **one transaction** per purge operation: delete the entry row; delete every secret
@@ -1075,7 +1079,11 @@ its entries and slots. Keys, all optional:
   ids (39 bytes each) would not fit into the 16 320 bytes of the state record for a vault of more than about 400
   entries. A writer that finds ids there keeps them. A new re-key sets `since` anew, which puts every entry back
   on the list; the forget step removes `rotation`. An entry carried over a re-key by sync has `ext.sync.rekey`
-  (12.3): it is also open if that instant is later than its `rotationDone.at`, or if it has no `rotationDone`.
+  (12.3): while `rotation` is present, it is also open if that instant is later than its `rotationDone.at`, or if
+  it has no `rotationDone`. A released version without sync does not know this rule and shows a carried entry
+  whose `created` is after `since` as checked off. That is not damage: the former key stays in the keyring while
+  a token needs it (section 15), and sync notices a forget step such a version runs (it records `forgot`,
+  docs/sync-1.md, 9.4).
 * **`sync`** (written by versions with sync): the sync state of this vault — sync id, epochs, device registry,
   removed slots, last-writer-wins counters, the publisher block. Its form and merge are
   [docs/sync-1.md](sync-1.md), section 8; a reader without sync keeps it as an unknown key.
@@ -1221,8 +1229,10 @@ consistent copy.
 * **Entry records.** Every write of an entry checks the reader rules of section 9 and the writer
   rules of 9.1–9.9, writes the canonical form (8.4), and applies 9.8 for `rev`.
 * **Adoption by a merge with sync** (docs/sync-1.md): a merge may put a peer's sealed record into the
-  vault byte for byte when it has the same id and is sealed under the same `RK` (the same aad). An adopted
-  entry keeps its `rev`, `updated` and `ext`.
+  vault byte for byte when it has the same id and is sealed under the same `RK` (the same aad), and only
+  if its plaintext is already in the canonical form (8.4), so that the rule above still holds; otherwise
+  the merge writes the plaintext anew in the canonical form. An adopted entry keeps its `rev`, `updated`
+  and `ext`.
 * **Secrets, headers and chunks are immutable** (10, 14.2). A write that drops a reference deletes
   the record it named in the same transaction (a removed field, a password moved out of the
   history, a removed attachment with all its chunks). Nothing is ever orphaned, even for a moment
