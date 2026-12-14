@@ -1,0 +1,5 @@
+# Python packages for check_crypto_vectors.py (the other checkers need the standard library only).
+# cryptography brings Argon2id (OpenSSL 3.2 or later, bundled in its wheels), ChaCha20-Poly1305 and AES-GCM.
+cryptography==51.0.1
+cffi==2.1.1
+pycparser==3.12

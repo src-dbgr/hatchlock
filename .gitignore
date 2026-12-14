@@ -24,3 +24,6 @@ web/dist/
 # tests (src/test/resources/fixtures/README.md); never a real vault
 !src/test/resources/fixtures/**/*.db
 !src/test/resources/fixtures/**/*.key
+
+# Python virtual environment of the vector checks (src/test/resources/vectors/README.md)
+.venv/

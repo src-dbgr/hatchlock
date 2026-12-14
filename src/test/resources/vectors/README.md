@@ -1,0 +1,107 @@
+# Known-answer vectors
+
+Language-independent test vectors: JSON files that fix every cryptographic construction and every
+binary or text format of Hatchlock, so that a second implementation (the planned Rust core, the
+browser extension, a recovery script) can prove that it computes exactly the same bytes. Each file
+is checked by a Java test (with the production code) and recomputed by a Python script that does
+not use the Java code at all.
+
+| File | What it fixes | Java test | Python check |
+|---|---|---|---|
+| `crypto-vectors.json` | Argon2id, HKDF, scrypt, tokens and their passwords, age export files (below) | `CryptoVectorsTest` | `check_crypto_vectors.py` (needs `cryptography`) |
+| `format6-vectors.json` | key slots (parameters, aad, `SK_M` with and without key file, `SK_P`, `SK_R`, `SK_D`), key file id and text, recovery code, `RK`, record encryption | `Format6VectorsTest` | `check_format6_vectors.py` (standard library; its Argon2id outputs by `check_crypto_vectors.py`) |
+| `format7-vectors.json` | entries, canonical JSON and byte count, secret records, tombstones, state records, attachments and chunks, manifest, TOTP | `Format7VectorsTest` | `check_format7_vectors.py` (standard library) |
+| `bridge-vectors.json` | browser bridge protocol; format in `bridge-vectors.md` | `BridgeVectorsTest` | the extension's own tests; the cryptographic part also by `check_crypto_vectors.py` |
+
+The specifications are `docs/vault-format-7.md` (section 21 lists the vault vectors), `DESIGN.md`
+(section 2.3: passwords from tokens) and `docs/API.md` ("Browser bridge"). The age files follow the
+age v1 specification (C2SP), scrypt recipient only.
+
+## Running the checks
+
+Java (part of the build): `mvn verify`, or only these tests:
+`mvn test -Dtest='CryptoVectorsTest,Format6VectorsTest,Format7VectorsTest,BridgeVectorsTest'`.
+
+Python 3.10 or later, from the root of the repository:
+
+```sh
+python3 -I src/test/resources/vectors/check_format6_vectors.py
+python3 -I src/test/resources/vectors/check_format7_vectors.py
+
+python3 -m venv .venv
+.venv/bin/pip install -r src/test/resources/vectors/requirements.txt
+.venv/bin/python -I src/test/resources/vectors/check_crypto_vectors.py
+```
+
+Each script exits with 0 and prints the number of vectors it checked, or prints every mismatch and
+exits with 1. `check_crypto_vectors.py` takes about a second (Argon2id with 1 GiB included) and
+needs about 1.1 GiB of memory. A mismatch is a finding: either the Java code or the specification
+(or the script) is wrong, and the vectors are never written anew to make it go away. The
+constructions are released; a change would make existing vaults, tokens or exports unreadable.
+
+## `crypto-vectors.json`
+
+All byte strings are lower-case hex; text is given as it is (JSON strings). Every random value of a
+construction is an input of its vector, so every output is exact. `m`, `t`, `p` are the Argon2id
+memory (KiB), passes and lanes.
+
+| Key | Each item | Rule |
+|---|---|---|
+| `argon2id` | `name`, `passphrase` (optional), `input`, `salt`, `x`, `m`, `t`, `p`, `output` | `output = Argon2id(P = input, S = salt, m, t, p)`, version `0x13`, no secret, associated data `x` = `seed-perm-pw-mgr/v1/argon2id`, 64 bytes. With `passphrase`: `input = UTF-8(NFC(passphrase))`. Without: raw bytes (a recovery secret). The parameters range from the floor (64 MiB, `t` 3) to the default of new vaults (1 GiB, `t` 2, `p` 4) |
+| `argon2idParametersInvalid` | `name`, `m`, `t`, `p` | must be refused before any run (format 7, section 2: `65 536 ≤ m ≤ 2 097 152`, `1 ≤ t ≤ 16`, `1 ≤ p ≤ 16`, `196 608 ≤ m·t ≤ 8 388 608`) |
+| `hkdf` | `name`, `hash` (`sha512` or `sha256`), `salt`, `ikm`, `info`, `length`, `prk`, `okm` or `okmSha512` | RFC 5869: `prk = HKDF-Extract(salt, ikm)` (an empty salt is a block of zeros of the hash length), `okm = HKDF-Expand(prk, info, length)`; long outputs are given as `SHA-512(okm)`. Includes RFC 5869 A.1 and A.3 and the longest output (255 blocks) |
+| `hkdfInvalid` | `name`, `hash`, `prk`, `info`, `length` | longer than 255 blocks: refused |
+| `scrypt` | `name`, `passphrase`, `salt`, `logN`, `r`, `p`, `length`, `output` | RFC 7914 with `N = 2^logN`; the first is the RFC's own vector |
+| `tokens` | see below | a token, its text and its password |
+| `tokenTexts` | `name`, `text`, `canonical` | a text a reader accepts and the token it reads, in its canonical text |
+| `tokensInvalid` | `name`, `text`, `problem` | a text a reader refuses, and the problem it names: `prefix`, `characters`, `length`, `checksum`, `version` or `parameters` |
+| `age` | see below | a passphrase-encrypted age file |
+| `ageInvalid` | `name`, `passphraseUtf8`, `file`, `reason` | a file that must not decrypt, and the reason: `NOT_AN_AGE_FILE`, `AGE_UNSUPPORTED`, `AGE_WORK_FACTOR_TOO_HIGH`, `WRONG_EXPORT_PASSPHRASE` or `AGE_DAMAGED` |
+
+### `tokens`
+
+`name`, `keySource`, `master` (if `keySource` is `master`), `key`, `m`, `t`, `p`, `salt`, `seed`,
+`length`, `classes`, `alphabet`, `body`, `text`, `info`, `password`, `bytesConsumed`, `candidates`.
+
+```
+body     = 01 · m (4) · t (1) · p (1) · salt (32) · seed (32) · length (1) · classes (1)
+text     = "spm1:" || base64url(body || first 4 bytes of SHA-256(body)), no padding
+key      = Argon2id(UTF-8(NFC(master)), salt, m, t, p)       keySource "master" (a token outside a vault)
+key      = the 64-byte key given                             keySource "dataKey" (the vault's DK, or a keyring key)
+info     = "seed-perm-pw-mgr/v1/password\0" || body
+stream   = HKDF-Expand(key, info, …) with HMAC-SHA-512, read byte by byte
+password = Encode(stream, length, classes)
+```
+
+`classes` is a bit set: 1 lower case, 2 upper case, 4 digits, 8 symbols; `alphabet` is the
+concatenation of the selected classes in that order. `Encode` draws characters `alphabet[b mod n]`
+for each byte `b < 256 − (256 mod n)` (other bytes are skipped) until it has `length` of them, and
+discards the whole candidate and draws the next one from the same stream if a selected class is
+missing. `bytesConsumed` is the number of stream bytes read until the password was complete,
+`candidates` the number of candidates drawn (the last one is the password). A token is valid only
+if its parameters are (Argon2id bounds, `8 ≤ length ≤ 128`, at least one and only known classes,
+at least 64 bits of entropy: log2 of the number of passwords the policy allows).
+
+### `age`
+
+`name`, `passphrase`, `passphraseUtf8`, `logN`, `fileKey`, `salt`, `nonce`, `plaintext` or
+`plaintextGenerated` (`seed`, `length`), `wrapKey`, `header`, `fileLength`, `fileSha256`, `file`
+(short files only).
+
+The file is what the export writes for these values of its random source, drawn in the order file
+key (16 bytes), scrypt salt (16), payload nonce (16):
+
+```
+wrapKey = scrypt(passphraseUtf8, "age-encryption.org/v1/scrypt" || salt, 2^logN, r 8, p 1, 32 bytes)
+header  = "age-encryption.org/v1\n-> scrypt " || base64(salt) || " " || logN || "\n"
+          || base64(ChaCha20-Poly1305(wrapKey, nonce 0, fileKey)), in lines of 64, the last shorter
+          || "\n---"
+file    = header || " " || base64(HMAC-SHA-256(HKDF-SHA-256(fileKey, salt "", "header"), header)) || "\n"
+          || nonce || STREAM chunks of 64 KiB: ChaCha20-Poly1305(HKDF-SHA-256(fileKey, salt nonce, "payload"),
+             11-byte big-endian counter || 01 for the last chunk else 00, chunk)
+```
+
+base64 is the standard alphabet without padding. The passphrase is used exactly as typed: not
+normalised (the third vector has a decomposed character). A generated plaintext is
+`SHA-512(seed || uint32 i)` for `i` = 0, 1, …, concatenated and cut to `length` (as in
+`format7-vectors.json`). `header` is the part of the file the MAC covers.

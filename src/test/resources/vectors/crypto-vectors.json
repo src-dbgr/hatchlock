@@ -1,0 +1,601 @@
+{
+  "about" : "Known-answer vectors of the primitives below the vault format: Argon2id, HKDF, scrypt, tokens and their passwords, and passphrase-encrypted age files (docs/vault-format-7.md sections 2, 17, 21; DESIGN.md 2.3). Schema: README.md next to this file. Written by CryptoVectorsTest (Java), recomputed by check_crypto_vectors.py (Python).",
+  "argon2id" : [ {
+    "name" : "minimum parameters (64 MiB, t 3, p 4), ASCII",
+    "passphrase" : "correct horse battery staple",
+    "input" : "636f727265637420686f727365206261747465727920737461706c65",
+    "salt" : "5598208c1dd1465ab047c6b2222990e82abb2f5f3c0b936a6a2c744c21bd74e5",
+    "x" : "seed-perm-pw-mgr/v1/argon2id",
+    "m" : 65536,
+    "t" : 3,
+    "p" : 4,
+    "output" : "f07bf9c9213625859bd72ee88519c1f7b5816c90e8b18fd1a5bd72d871a80eb17f15901a9adc206deada8634edc6f43f28eaf0d1a4c2c5efbd335f8d9cbff4bd"
+  }, {
+    "name" : "one lane",
+    "passphrase" : "correct horse battery staple",
+    "input" : "636f727265637420686f727365206261747465727920737461706c65",
+    "salt" : "1ab3c6521315b942ad5e056138c35b0eca301763deecb4927edcecb4fe68f908",
+    "x" : "seed-perm-pw-mgr/v1/argon2id",
+    "m" : 65536,
+    "t" : 3,
+    "p" : 1,
+    "output" : "e28e2f497585d142875acf149b67e5eb40d0a57f5924f2a7c35630b195955ecaea680edc633bed997474c40be16216891cdc33c9e038be9562f5cb22aeb08d8d"
+  }, {
+    "name" : "t 1 at the cost floor (192 MiB, p 2)",
+    "passphrase" : "correct horse battery staple",
+    "input" : "636f727265637420686f727365206261747465727920737461706c65",
+    "salt" : "b7dadf2402199a098797a5851b2e78cc7d590418cb5ad8b08d21c7be1bdfb2a7",
+    "x" : "seed-perm-pw-mgr/v1/argon2id",
+    "m" : 196608,
+    "t" : 1,
+    "p" : 2,
+    "output" : "e592d718f784866692d75236828e93b4c4215459c2bc887e43c070d25141e7f143a187ecf5d8c3034ccea452b6a9a4f0587cb840fda6a5ccfe292e143ba9ffb1"
+  }, {
+    "name" : "16 lanes, 4 passes",
+    "passphrase" : "correct horse battery staple",
+    "input" : "636f727265637420686f727365206261747465727920737461706c65",
+    "salt" : "1ef82a5fe2dcdfff6c0653398ca52834ccd787a9e6c1d55afd83e4d07d6030b6",
+    "x" : "seed-perm-pw-mgr/v1/argon2id",
+    "m" : 65536,
+    "t" : 4,
+    "p" : 16,
+    "output" : "edec61ebb52006b2a9c26f6a74dce954a994dc80d4365f46573120e9329cf9a559eff54125d324ad292d8b83bad4f5b8eea9234a979f94bf2e39281931b0ce9c"
+  }, {
+    "name" : "NFD input, normalised to NFC before UTF-8",
+    "passphrase" : "Café über Αθήνα 🔑",
+    "input" : "436166c3a920c3bc62657220ce91ceb8ceaecebdceb120f09f9491",
+    "salt" : "4498da34002bb9a3114d8b918b4dd75aa2a7382b7bcd0f7e3d51cb0972aa3a29",
+    "x" : "seed-perm-pw-mgr/v1/argon2id",
+    "m" : 65536,
+    "t" : 3,
+    "p" : 4,
+    "output" : "c654dc02058236aa15ce3a2624b7b06f6aab53ff036d89dc8da07e757b225ad5c61d3218bc6310e5a7fb4f48310477bdd275b294293f8d08c21efef041f58127"
+  }, {
+    "name" : "raw 32-byte input (a recovery secret)",
+    "input" : "3763a812866324015d7b37f700e7145e3e4e88defdc30db5ae6040b812a31175",
+    "salt" : "1195b65fa20bbeab258196832fda8541b3a6cdf3c596eeb65f5fa1755b022b1c",
+    "x" : "seed-perm-pw-mgr/v1/argon2id",
+    "m" : 65536,
+    "t" : 3,
+    "p" : 4,
+    "output" : "be5db5f7045eb7607b7a6eb75f970490317500e3e1d643d0c5af9d8e414a5fc79dd496efee03bcaada93e33354c708a73c0413d240b2cbcebbd41ceed23d417b"
+  }, {
+    "name" : "default parameters (1 GiB, t 2, p 4)",
+    "passphrase" : "correct horse battery staple",
+    "input" : "636f727265637420686f727365206261747465727920737461706c65",
+    "salt" : "5055049abc4a00c3a8d5b046d420b84a2dee9059978db1a62a48cf80df3a252a",
+    "x" : "seed-perm-pw-mgr/v1/argon2id",
+    "m" : 1048576,
+    "t" : 2,
+    "p" : 4,
+    "output" : "11d336c501ccde2ef768bd11bd26b72442b3f0ba959716807fc1a9da52c822b82161cd62b3d4382c9d77991b5398b05e1868599a02773e99c8a7e7167b05b218"
+  } ],
+  "argon2idParametersInvalid" : [ {
+    "name" : "memory below 64 MiB",
+    "m" : 65535,
+    "t" : 3,
+    "p" : 4
+  }, {
+    "name" : "memory above 2 GiB",
+    "m" : 2097153,
+    "t" : 1,
+    "p" : 4
+  }, {
+    "name" : "no pass",
+    "m" : 65536,
+    "t" : 0,
+    "p" : 4
+  }, {
+    "name" : "17 passes",
+    "m" : 65536,
+    "t" : 17,
+    "p" : 4
+  }, {
+    "name" : "no lane",
+    "m" : 65536,
+    "t" : 3,
+    "p" : 0
+  }, {
+    "name" : "17 lanes",
+    "m" : 65536,
+    "t" : 3,
+    "p" : 17
+  }, {
+    "name" : "m * t below 196 608",
+    "m" : 65536,
+    "t" : 2,
+    "p" : 4
+  }, {
+    "name" : "m * t above 8 388 608",
+    "m" : 2097152,
+    "t" : 5,
+    "p" : 4
+  } ],
+  "hkdf" : [ {
+    "name" : "RFC 5869 A.1 (SHA-256, basic)",
+    "hash" : "sha256",
+    "salt" : "000102030405060708090a0b0c",
+    "ikm" : "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+    "info" : "f0f1f2f3f4f5f6f7f8f9",
+    "length" : 42,
+    "prk" : "077709362c2e32df0ddc3f0dc47bba6390b6c73bb50f9c3122ec844ad7c2b3e5",
+    "okm" : "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865"
+  }, {
+    "name" : "RFC 5869 A.3 (SHA-256, empty salt and info)",
+    "hash" : "sha256",
+    "salt" : "",
+    "ikm" : "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+    "info" : "",
+    "length" : 42,
+    "prk" : "19ef24a32c717b167f33a91d6f648bdf96596776afdb6377ac434c1c293ccb04",
+    "okm" : "8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d9d201395faa4b61a96c8"
+  }, {
+    "name" : "SHA-512, one byte",
+    "hash" : "sha512",
+    "salt" : "c0cf8c551272839ba0ee44ea3fcc10d84f5423686bf38fa8836fbb77784d12e2",
+    "ikm" : "5dd75852425403a36aa801298b32f657d9081c18a0e4150215f3b36cfa10a71b",
+    "info" : "78",
+    "length" : 1,
+    "prk" : "8ed076415be7bc7c3aa3469a3c67e83d87b224d2817b4cc2d360b0815dba28e57c0084f858a1ddbf6d527d903962afbe04d42664ab7a5fe10452930762a8b24c",
+    "okm" : "9a"
+  }, {
+    "name" : "SHA-512, one block",
+    "hash" : "sha512",
+    "salt" : "82fb36b36d69280facd2f72cd0c10e12",
+    "ikm" : "6b8147e0fae6b85cf5c0a356ba41c601a94f8bc4b1a990de8f1f98a02eae774e92e4895e62a7b34af1a0e5e7488046fd3a2e90d269b5b7c76311756ada337ac2",
+    "info" : "736565642d7065726d2d70772d6d67722f76312f7661756c742f736c6f742f646576696365",
+    "length" : 64,
+    "prk" : "c47d49b3d3d615703c94d04d80eb08f9e4a2b1ad663bcf33deaf3597d4c8876363adef49ed21553339ebfbe2e4dbd1fda947a5c659d06431fee4dfdd964658bf",
+    "okm" : "9de8d71af46cd5e7aca1ab2ff5abb3072135bbd88eb697d4a61f4d718daf2461041479cd104e75937445babb1e7833ce996bec7dc2ef4d02f81e1b35714db899"
+  }, {
+    "name" : "SHA-512, one block and one byte",
+    "hash" : "sha512",
+    "salt" : "2862d24f75863f30a59aecb912948e7503aa35cf413624c73fc9e449c193bd3beddf5381e981dcea5314de289c9f565a9f8421d1e1d8e7b09bdb943e8ce61ab7",
+    "ikm" : "7688b48955e6f1ee5e0be5275588a0b43099d19f56373b0f3437361eb626e521",
+    "info" : "5491182b31c85d12308d3dda97abf09bbb37b3ec6239107c93280d24492f96118a025a291dc2f0c1",
+    "length" : 65,
+    "prk" : "7a6694376b1dd8e0727f2d24caaa5fc2cb7b898a1008afdb85e56222f52fa83e64f7e04f547fb1d0307065be03055b3c4a2f405b649692301cbe99e557b2ec65",
+    "okm" : "8eae3a3aaa5cef35ffef6524e2af921190df969b55f7b388db53f0656b38c76485d31e092c45f47049524849533b99db3adb595a54f2662c0badefc01c22df8091"
+  }, {
+    "name" : "SHA-512, empty salt (64 zero bytes) and empty info",
+    "hash" : "sha512",
+    "salt" : "",
+    "ikm" : "b32b8d6481523f1bb72d2ac847af4a357bb46451e382a882c896509e39e212f1",
+    "info" : "",
+    "length" : 128,
+    "prk" : "3169f8eb74e37a687404477c5e01067cbff2f029cba621f4d94d3efa7b5e11922c6b234e1a4cb5052e65f4c734e19ad3f41a806ee9a99c3f4380156875f4183b",
+    "okm" : "a5cd634c112db0de1bada3b80873c5b6816c92c2c70acd74b5ca2f15708b7a7886ac1b2cfd58c5056efd4ad395c1eb5ab3fbc3a5d466f075a2196259ea20bae9df2651cd23a840bc91ca1ef3682a39d79f940983877b69d0b56a2cdac3cae0f5b06bc48322284739a05c17da2d02de42ab1cb4bee679663c5818e3eb93ca65c3"
+  }, {
+    "name" : "SHA-512, salt longer than the block (hashed by HMAC)",
+    "hash" : "sha512",
+    "salt" : "83d2880d0f7c54dba7cb1c42c7eae926071e838eceba3e370a8f03776f73de1547cfd6934b9faf427c7bd3a44876e5dc1ea2b5f597317bf8e45d12ea72a802c1f9ab8764429b538f01f6654bf9308dccf49b4c9e3e389003d0ee58c1a11a131e1acdda437792c153c42e23627b0c33fbdf331df926a76d693b4c865ff923ea1defe37868d4d0feab2709df16b025ae00b42cbdb723a38502ee6f6cdc16cbb575d7b2b2e97fa653e863ebf2eb7a70a5db66f3a50b0dac1f7a57b1f9d16d39fd0d519a7603dd000735",
+    "ikm" : "9d83281035f3fe10832d3f3aad5917a2",
+    "info" : "f926cb6eef712d",
+    "length" : 100,
+    "prk" : "aa1c8bb5180baca6f18ff05eb78d608f056f89f1d4dd6290c3345a678c857bb09f418dce27740f860e0cde518839a4d54b772f4080d2c6684b7c15712115fa9c",
+    "okm" : "ba1564b78298ad6521614f1f909dd6bbb2f8e5424c1b7c016be8ac4a6a3be40faa4cbca2b10b23e0ba0fa88e4dc0c7e2a1683770a0d45448a2fa032272f880dfa9c3a4d8c2a82b245f58c00420e8e423e0543c3f9957f212f8847eb4e2c38fe8e7615bde"
+  }, {
+    "name" : "SHA-512, the record limit: 255 blocks",
+    "hash" : "sha512",
+    "salt" : "e92223f735de5bd6b79267824dcba83191e31162f03faa42a647f40a1d802f01",
+    "ikm" : "91f10a05d95fa33e1c7d67f4a6e307c09e2f954bf2dc2793a50acf623de87149ef7b3da21797d41eabe94217584911dcaf07b8920cf28b869d1015a5218a039c",
+    "info" : "736565642d7065726d2d70772d6d67722f76312f7661756c742f6b657973747265616d",
+    "length" : 16320,
+    "prk" : "1a08054bd5ed9befc4ed62d2b0eae2e31e25c640ef69ea2a60f85906df90bde9f06a77a16f5b98af683d91e397244b2b712974e0d86d5473002be683d08f5dae",
+    "okmSha512" : "39d3a4008673f7ca9de56e8d2a7995695d71ae887da86e5e0a1a478c9a383138084b0ef47131be5a9dd4ad28ee4cdef672c3a7e1ed874fbaaeeead26f4ff9583"
+  }, {
+    "name" : "SHA-256, 255 blocks (the most)",
+    "hash" : "sha256",
+    "salt" : "5d5f55c65e0d5e53d196b52021b5d8e33d1bef5d77aa88f86e75adc6a84dc5f6",
+    "ikm" : "d9765a54c4cbd9cee8b2aac82ebb26344f556e1d92b5ccc70a4e82c023ed0048",
+    "info" : "7061796c6f6164",
+    "length" : 8160,
+    "prk" : "9295eb3f85fe768e5d6275a3b27ae2dec3641f80e33a4ea8e70f927fd0c0e5de",
+    "okmSha512" : "57bd681ceecb1371deb43bb2b6dd2c666119d376ae5ed8c6ef56043e5c38c044c9e48b4429ea0ee2aa353df82bc12730ea9c1f829daf2e3effadf68ec40028ff"
+  } ],
+  "hkdfInvalid" : [ {
+    "name" : "SHA-512, 256 blocks' worth (16 321 bytes)",
+    "hash" : "sha512",
+    "prk" : "5486eb6d61f8de8f877be98309fa9fa8f958e623ed14120e3defaeb47ef468d1dae929414f15261123359601f42bf514c4342a3cf104655e70d6c7e9b3f57b55",
+    "info" : "",
+    "length" : 16321
+  }, {
+    "name" : "SHA-256, 8 161 bytes",
+    "hash" : "sha256",
+    "prk" : "68878a17c92268909f69ca885f0f2aeb158f84f799aaa4d94ff1331a70af46de",
+    "info" : "",
+    "length" : 8161
+  } ],
+  "scrypt" : [ {
+    "name" : "RFC 7914 section 12, third vector (N 16384, r 8, p 1)",
+    "passphrase" : "706c656173656c65746d65696e",
+    "salt" : "536f6469756d43686c6f72696465",
+    "logN" : 14,
+    "r" : 8,
+    "p" : 1,
+    "length" : 64,
+    "output" : "7023bdcb3afd7348461c06cd81fd38ebfda8fbba904f8e3ea9b543f6545da1f2d5432955613f0fcf62d49705242a9af9e61e85dc0d651e40dfcf017b45575887"
+  }, {
+    "name" : "the smallest work factor accepted (2^10), age's labelled salt",
+    "passphrase" : "6578706f727420706173737068726173652031",
+    "salt" : "6167652d656e6372797074696f6e2e6f72672f76312f736372797074e1b2db68b57ad3747948cc02abda3f34",
+    "logN" : 10,
+    "r" : 8,
+    "p" : 1,
+    "length" : 32,
+    "output" : "841b32608def48f9dc576c02ad779fb03a432b4584409fa9d5ffa044121e0339"
+  }, {
+    "name" : "2^12, non-ASCII passphrase",
+    "passphrase" : "7061c39f2077c3b67274657220f09f9492",
+    "salt" : "5f12527ca293abeac3356f0b784ffe4d",
+    "logN" : 12,
+    "r" : 8,
+    "p" : 1,
+    "length" : 48,
+    "output" : "f922e67b91a13b372608374bd84f425394e6fcdeb35c8edf7f55d48c7d2811e6365594d0b3042fe74b05915c5e19d91d"
+  } ],
+  "tokens" : [ {
+    "name" : "master passphrase, default policy (32, all classes)",
+    "keySource" : "master",
+    "master" : "correct horse battery staple",
+    "key" : "747e5095a62851ed02bdc9ff4c1c9c29c9b2a36d0ecb4c830c9c97cacb75c73ecd304df623ca54c365f087b312b7f16eae17b6edbec3e7443b3b6fc08c4a59c3",
+    "m" : 65536,
+    "t" : 3,
+    "p" : 4,
+    "salt" : "8e10e731fba8abbacdfbf5d771e6f59ae04c5ccc13e509e1b0645fd6b1a09992",
+    "seed" : "3e690dba34fc9ec0b79d65f7129f4a5aaaf655c5f2fa8ac736d319ef1c13afae",
+    "length" : 32,
+    "classes" : 15,
+    "alphabet" : "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!#$%&()*+,-./:;<=>?@[]^_{|}~",
+    "body" : "010001000003048e10e731fba8abbacdfbf5d771e6f59ae04c5ccc13e509e1b0645fd6b1a099923e690dba34fc9ec0b79d65f7129f4a5aaaf655c5f2fa8ac736d319ef1c13afae200f",
+    "text" : "spm1:AQABAAADBI4Q5zH7qKu6zfv113Hm9ZrgTFzME-UJ4bBkX9axoJmSPmkNujT8nsC3nWX3Ep9KWqr2VcXy-orHNtMZ7xwTr64gD6X2pAk",
+    "info" : "736565642d7065726d2d70772d6d67722f76312f70617373776f726400010001000003048e10e731fba8abbacdfbf5d771e6f59ae04c5ccc13e509e1b0645fd6b1a099923e690dba34fc9ec0b79d65f7129f4a5aaaf655c5f2fa8ac736d319ef1c13afae200f",
+    "password" : "D&[n5udW{Bra!H0816)VjM^FecH(XlbI",
+    "bytesConsumed" : 50,
+    "candidates" : 1
+  }, {
+    "name" : "master passphrase, same salt, another seed (one Argon2id run per batch)",
+    "keySource" : "master",
+    "master" : "correct horse battery staple",
+    "key" : "747e5095a62851ed02bdc9ff4c1c9c29c9b2a36d0ecb4c830c9c97cacb75c73ecd304df623ca54c365f087b312b7f16eae17b6edbec3e7443b3b6fc08c4a59c3",
+    "m" : 65536,
+    "t" : 3,
+    "p" : 4,
+    "salt" : "8e10e731fba8abbacdfbf5d771e6f59ae04c5ccc13e509e1b0645fd6b1a09992",
+    "seed" : "42a406ab3af05da0c2342fd6dde3a11eaa38810e19f1c32a298dd04764115aa6",
+    "length" : 32,
+    "classes" : 15,
+    "alphabet" : "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!#$%&()*+,-./:;<=>?@[]^_{|}~",
+    "body" : "010001000003048e10e731fba8abbacdfbf5d771e6f59ae04c5ccc13e509e1b0645fd6b1a0999242a406ab3af05da0c2342fd6dde3a11eaa38810e19f1c32a298dd04764115aa6200f",
+    "text" : "spm1:AQABAAADBI4Q5zH7qKu6zfv113Hm9ZrgTFzME-UJ4bBkX9axoJmSQqQGqzrwXaDCNC_W3eOhHqo4gQ4Z8cMqKY3QR2QRWqYgD7NRJ2U",
+    "info" : "736565642d7065726d2d70772d6d67722f76312f70617373776f726400010001000003048e10e731fba8abbacdfbf5d771e6f59ae04c5ccc13e509e1b0645fd6b1a0999242a406ab3af05da0c2342fd6dde3a11eaa38810e19f1c32a298dd04764115aa6200f",
+    "password" : ">[^81aFqf@]>9N3Jy=VpT{J2/+Ti!k^-",
+    "bytesConsumed" : 43,
+    "candidates" : 1
+  }, {
+    "name" : "vault's own token: key = DK, default vault parameters",
+    "keySource" : "dataKey",
+    "key" : "45386ac774f52600d8f70aa667709d8d0eef8140ff1e5cd6bb52480debf178bf285553a7f9dd330ddd746c1c2828011dbb3182d93473e6fe49fdbcae8e92c56c",
+    "m" : 1048576,
+    "t" : 2,
+    "p" : 4,
+    "salt" : "f50b0612a0343f39c7071d2e9fa60d348704d7b536388d1b9bb2a3b8269cab63",
+    "seed" : "effd63a660a91b9149a383c22e596fe10250c67cdf50d08690f49b0eb988f846",
+    "length" : 32,
+    "classes" : 15,
+    "alphabet" : "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!#$%&()*+,-./:;<=>?@[]^_{|}~",
+    "body" : "01001000000204f50b0612a0343f39c7071d2e9fa60d348704d7b536388d1b9bb2a3b8269cab63effd63a660a91b9149a383c22e596fe10250c67cdf50d08690f49b0eb988f846200f",
+    "text" : "spm1:AQAQAAACBPULBhKgND85xwcdLp-mDTSHBNe1NjiNG5uyo7gmnKtj7_1jpmCpG5FJo4PCLllv4QJQxnzfUNCGkPSbDrmI-EYgD1ILBBY",
+    "info" : "736565642d7065726d2d70772d6d67722f76312f70617373776f72640001001000000204f50b0612a0343f39c7071d2e9fa60d348704d7b536388d1b9bb2a3b8269cab63effd63a660a91b9149a383c22e596fe10250c67cdf50d08690f49b0eb988f846200f",
+    "password" : "k%C4%,4v.)wdMXxxh|H^QeB-H3hPR&lz",
+    "bytesConsumed" : 55,
+    "candidates" : 1
+  }, {
+    "name" : "digits only, 20 (byte rejection: 250 of 256 used)",
+    "keySource" : "dataKey",
+    "key" : "45386ac774f52600d8f70aa667709d8d0eef8140ff1e5cd6bb52480debf178bf285553a7f9dd330ddd746c1c2828011dbb3182d93473e6fe49fdbcae8e92c56c",
+    "m" : 1048576,
+    "t" : 2,
+    "p" : 4,
+    "salt" : "f50b0612a0343f39c7071d2e9fa60d348704d7b536388d1b9bb2a3b8269cab63",
+    "seed" : "e193eff81c40ca176048ad924d150f56d85e7496da6b8f122cb6d60936034a6c",
+    "length" : 20,
+    "classes" : 4,
+    "alphabet" : "0123456789",
+    "body" : "01001000000204f50b0612a0343f39c7071d2e9fa60d348704d7b536388d1b9bb2a3b8269cab63e193eff81c40ca176048ad924d150f56d85e7496da6b8f122cb6d60936034a6c1404",
+    "text" : "spm1:AQAQAAACBPULBhKgND85xwcdLp-mDTSHBNe1NjiNG5uyo7gmnKtj4ZPv-BxAyhdgSK2STRUPVthedJbaa48SLLbWCTYDSmwUBPkxUCw",
+    "info" : "736565642d7065726d2d70772d6d67722f76312f70617373776f72640001001000000204f50b0612a0343f39c7071d2e9fa60d348704d7b536388d1b9bb2a3b8269cab63e193eff81c40ca176048ad924d150f56d85e7496da6b8f122cb6d60936034a6c1404",
+    "password" : "87227931725797613868",
+    "bytesConsumed" : 21,
+    "candidates" : 1
+  }, {
+    "name" : "symbols only, 14 (28 characters)",
+    "keySource" : "dataKey",
+    "key" : "45386ac774f52600d8f70aa667709d8d0eef8140ff1e5cd6bb52480debf178bf285553a7f9dd330ddd746c1c2828011dbb3182d93473e6fe49fdbcae8e92c56c",
+    "m" : 1048576,
+    "t" : 2,
+    "p" : 4,
+    "salt" : "f50b0612a0343f39c7071d2e9fa60d348704d7b536388d1b9bb2a3b8269cab63",
+    "seed" : "f5016cedfc165cbe1fca177eb4cca250b281454be9f06bc0bffa0cd53644a3c4",
+    "length" : 14,
+    "classes" : 8,
+    "alphabet" : "!#$%&()*+,-./:;<=>?@[]^_{|}~",
+    "body" : "01001000000204f50b0612a0343f39c7071d2e9fa60d348704d7b536388d1b9bb2a3b8269cab63f5016cedfc165cbe1fca177eb4cca250b281454be9f06bc0bffa0cd53644a3c40e08",
+    "text" : "spm1:AQAQAAACBPULBhKgND85xwcdLp-mDTSHBNe1NjiNG5uyo7gmnKtj9QFs7fwWXL4fyhd-tMyiULKBRUvp8GvAv_oM1TZEo8QOCKNsUVs",
+    "info" : "736565642d7065726d2d70772d6d67722f76312f70617373776f72640001001000000204f50b0612a0343f39c7071d2e9fa60d348704d7b536388d1b9bb2a3b8269cab63f5016cedfc165cbe1fca177eb4cca250b281454be9f06bc0bffa0cd53644a3c40e08",
+    "password" : "|.##,:>,|^#~:[",
+    "bytesConsumed" : 14,
+    "candidates" : 1
+  }, {
+    "name" : "lower and digits, 128 (the longest)",
+    "keySource" : "dataKey",
+    "key" : "45386ac774f52600d8f70aa667709d8d0eef8140ff1e5cd6bb52480debf178bf285553a7f9dd330ddd746c1c2828011dbb3182d93473e6fe49fdbcae8e92c56c",
+    "m" : 1048576,
+    "t" : 2,
+    "p" : 4,
+    "salt" : "f50b0612a0343f39c7071d2e9fa60d348704d7b536388d1b9bb2a3b8269cab63",
+    "seed" : "74e945b27dc9926b6144e9fe031e52253baceb7d026167037cfc485a2124b38f",
+    "length" : 128,
+    "classes" : 5,
+    "alphabet" : "abcdefghijklmnopqrstuvwxyz0123456789",
+    "body" : "01001000000204f50b0612a0343f39c7071d2e9fa60d348704d7b536388d1b9bb2a3b8269cab6374e945b27dc9926b6144e9fe031e52253baceb7d026167037cfc485a2124b38f8005",
+    "text" : "spm1:AQAQAAACBPULBhKgND85xwcdLp-mDTSHBNe1NjiNG5uyo7gmnKtjdOlFsn3JkmthROn-Ax5SJTus630CYWcDfPxIWiEks4-ABSQJ3_I",
+    "info" : "736565642d7065726d2d70772d6d67722f76312f70617373776f72640001001000000204f50b0612a0343f39c7071d2e9fa60d348704d7b536388d1b9bb2a3b8269cab6374e945b27dc9926b6144e9fe031e52253baceb7d026167037cfc485a2124b38f8005",
+    "password" : "c03eh556hycmf9d8zyvw0hhxqlafots9r9w3c0obpxp84ak1h5bo1k6t7gebpp8uz46yb3d4tddgymql3ro1xn0yw39wi9wj2rv58ena7x6oo6nxc7unnddofxu0nevn",
+    "bytesConsumed" : 131,
+    "candidates" : 1
+  }, {
+    "name" : "all classes, 11 (the shortest of 64 bits); a candidate is discarded",
+    "keySource" : "dataKey",
+    "key" : "45386ac774f52600d8f70aa667709d8d0eef8140ff1e5cd6bb52480debf178bf285553a7f9dd330ddd746c1c2828011dbb3182d93473e6fe49fdbcae8e92c56c",
+    "m" : 1048576,
+    "t" : 2,
+    "p" : 4,
+    "salt" : "f50b0612a0343f39c7071d2e9fa60d348704d7b536388d1b9bb2a3b8269cab63",
+    "seed" : "3e4a33de6396d53df26fdecc5e2e2224207996ffa9d18354f3e85c930ec5542f",
+    "length" : 11,
+    "classes" : 15,
+    "alphabet" : "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!#$%&()*+,-./:;<=>?@[]^_{|}~",
+    "body" : "01001000000204f50b0612a0343f39c7071d2e9fa60d348704d7b536388d1b9bb2a3b8269cab633e4a33de6396d53df26fdecc5e2e2224207996ffa9d18354f3e85c930ec5542f0b0f",
+    "text" : "spm1:AQAQAAACBPULBhKgND85xwcdLp-mDTSHBNe1NjiNG5uyo7gmnKtjPkoz3mOW1T3yb97MXi4iJCB5lv-p0YNU8-hckw7FVC8LD4fnZaw",
+    "info" : "736565642d7065726d2d70772d6d67722f76312f70617373776f72640001001000000204f50b0612a0343f39c7071d2e9fa60d348704d7b536388d1b9bb2a3b8269cab633e4a33de6396d53df26fdecc5e2e2224207996ffa9d18354f3e85c930ec5542f0b0f",
+    "password" : "5?Lfq,ZU6L&",
+    "bytesConsumed" : 47,
+    "candidates" : 3
+  }, {
+    "name" : "lower and upper, 16, imported parameters (keyring key)",
+    "keySource" : "dataKey",
+    "key" : "830298f61d239fe808bf0885d3abb0260ce64e6b4b26acbf1274dee1d6e9a243bebd58d6db5fb86563a7daff50f9ea3a226eeae0edff09cb2dd6e256061c32e2",
+    "m" : 262144,
+    "t" : 3,
+    "p" : 2,
+    "salt" : "989880fcb3ae9388fe3d161f1ec283842c5b9fe7d8913fe69cc4f8ba2edef0b8",
+    "seed" : "1a45e8a2d1181ff0935fd6d2d6b85cc23add4f59558b293ecf3c067acd43618f",
+    "length" : 16,
+    "classes" : 3,
+    "alphabet" : "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ",
+    "body" : "01000400000302989880fcb3ae9388fe3d161f1ec283842c5b9fe7d8913fe69cc4f8ba2edef0b81a45e8a2d1181ff0935fd6d2d6b85cc23add4f59558b293ecf3c067acd43618f1003",
+    "text" : "spm1:AQAEAAADApiYgPyzrpOI_j0WHx7Cg4QsW5_n2JE_5pzE-Lou3vC4GkXootEYH_CTX9bS1rhcwjrdT1lViyk-zzwGes1DYY8QA585eV0",
+    "info" : "736565642d7065726d2d70772d6d67722f76312f70617373776f72640001000400000302989880fcb3ae9388fe3d161f1ec283842c5b9fe7d8913fe69cc4f8ba2edef0b81a45e8a2d1181ff0935fd6d2d6b85cc23add4f59558b293ecf3c067acd43618f1003",
+    "password" : "pLKDkojfvnyvOJZL",
+    "bytesConsumed" : 18,
+    "candidates" : 1
+  } ],
+  "tokenTexts" : [ {
+    "name" : "line breaks and spaces anywhere are ignored",
+    "text" : "  spm1:AQABAAADBI4Q5zH7qKu6zfv113Hm9ZrgTFzME-UJ\n4bBkX9axoJmSPmkNujT8nsC3nWX3Ep9KWqr2VcXy \t-orHNtMZ7xwTr64gD6X2pAk\r\n",
+    "canonical" : "spm1:AQABAAADBI4Q5zH7qKu6zfv113Hm9ZrgTFzME-UJ4bBkX9axoJmSPmkNujT8nsC3nWX3Ep9KWqr2VcXy-orHNtMZ7xwTr64gD6X2pAk"
+  }, {
+    "name" : "a break inside the prefix",
+    "text" : "sp m1:AQABAAADBI4Q5zH7qKu6zfv113Hm9ZrgTFzME-UJ4bBkX9axoJmSPmkNujT8nsC3nWX3Ep9KWqr2VcXy-orHNtMZ7xwTr64gD6X2pAk",
+    "canonical" : "spm1:AQABAAADBI4Q5zH7qKu6zfv113Hm9ZrgTFzME-UJ4bBkX9axoJmSPmkNujT8nsC3nWX3Ep9KWqr2VcXy-orHNtMZ7xwTr64gD6X2pAk"
+  } ],
+  "tokensInvalid" : [ {
+    "name" : "no prefix",
+    "text" : "AQABAAADBI4Q5zH7qKu6zfv113Hm9ZrgTFzME-UJ4bBkX9axoJmSPmkNujT8nsC3nWX3Ep9KWqr2VcXy-orHNtMZ7xwTr64gD6X2pAk",
+    "problem" : "prefix"
+  }, {
+    "name" : "upper-case prefix",
+    "text" : "SPM1:AQABAAADBI4Q5zH7qKu6zfv113Hm9ZrgTFzME-UJ4bBkX9axoJmSPmkNujT8nsC3nWX3Ep9KWqr2VcXy-orHNtMZ7xwTr64gD6X2pAk",
+    "problem" : "prefix"
+  }, {
+    "name" : "standard base64 character",
+    "text" : "spm1:+QABAAADBI4Q5zH7qKu6zfv113Hm9ZrgTFzME-UJ4bBkX9axoJmSPmkNujT8nsC3nWX3Ep9KWqr2VcXy-orHNtMZ7xwTr64gD6X2pAk",
+    "problem" : "characters"
+  }, {
+    "name" : "one character missing",
+    "text" : "spm1:QABAAADBI4Q5zH7qKu6zfv113Hm9ZrgTFzME-UJ4bBkX9axoJmSPmkNujT8nsC3nWX3Ep9KWqr2VcXy-orHNtMZ7xwTr64gD6X2pAk",
+    "problem" : "length"
+  }, {
+    "name" : "one byte short",
+    "text" : "spm1:AQABAAADBI4Q5zH7qKu6zfv113Hm9ZrgTFzME-UJ4bBkX9axoJmSPmkNujT8nsC3nWX3Ep9KWqr2VcXy-orHNtMZ7xwTr64gD6X2pA",
+    "problem" : "length"
+  }, {
+    "name" : "a changed seed bit",
+    "text" : "spm1:AQABAAADBI4Q5zH7qKu6zfv113Hm9ZrgTFzME-UJ4bBkX9axoJmSPmgNujT8nsC3nWX3Ep9KWqr2VcXy-orHNtMZ7xwTr64gD6X2pAk",
+    "problem" : "checksum"
+  }, {
+    "name" : "version 2",
+    "text" : "spm1:AgABAAADBI4Q5zH7qKu6zfv113Hm9ZrgTFzME-UJ4bBkX9axoJmSPmkNujT8nsC3nWX3Ep9KWqr2VcXy-orHNtMZ7xwTr64gD8YaFr0",
+    "problem" : "version"
+  }, {
+    "name" : "memory below 64 MiB",
+    "text" : "spm1:AQAA__8DBI4Q5zH7qKu6zfv113Hm9ZrgTFzME-UJ4bBkX9axoJmSPmkNujT8nsC3nWX3Ep9KWqr2VcXy-orHNtMZ7xwTr64gD9p1VCY",
+    "problem" : "parameters"
+  }, {
+    "name" : "m * t below the floor (t 2)",
+    "text" : "spm1:AQABAAACBI4Q5zH7qKu6zfv113Hm9ZrgTFzME-UJ4bBkX9axoJmSPmkNujT8nsC3nWX3Ep9KWqr2VcXy-orHNtMZ7xwTr64gD_fsMuY",
+    "problem" : "parameters"
+  }, {
+    "name" : "17 lanes",
+    "text" : "spm1:AQABAAADEY4Q5zH7qKu6zfv113Hm9ZrgTFzME-UJ4bBkX9axoJmSPmkNujT8nsC3nWX3Ep9KWqr2VcXy-orHNtMZ7xwTr64gDxZe1kg",
+    "problem" : "parameters"
+  }, {
+    "name" : "length 7",
+    "text" : "spm1:AQABAAADBI4Q5zH7qKu6zfv113Hm9ZrgTFzME-UJ4bBkX9axoJmSPmkNujT8nsC3nWX3Ep9KWqr2VcXy-orHNtMZ7xwTr64HD3DFyMY",
+    "problem" : "parameters"
+  }, {
+    "name" : "length 129",
+    "text" : "spm1:AQABAAADBI4Q5zH7qKu6zfv113Hm9ZrgTFzME-UJ4bBkX9axoJmSPmkNujT8nsC3nWX3Ep9KWqr2VcXy-orHNtMZ7xwTr66BDxuJ70M",
+    "problem" : "parameters"
+  }, {
+    "name" : "no class",
+    "text" : "spm1:AQABAAADBI4Q5zH7qKu6zfv113Hm9ZrgTFzME-UJ4bBkX9axoJmSPmkNujT8nsC3nWX3Ep9KWqr2VcXy-orHNtMZ7xwTr64gAEA25eY",
+    "problem" : "parameters"
+  }, {
+    "name" : "unknown class bit 16",
+    "text" : "spm1:AQABAAADBI4Q5zH7qKu6zfv113Hm9ZrgTFzME-UJ4bBkX9axoJmSPmkNujT8nsC3nWX3Ep9KWqr2VcXy-orHNtMZ7xwTr64gH-LA8lw",
+    "problem" : "parameters"
+  }, {
+    "name" : "below 64 bits: digits only, 19",
+    "text" : "spm1:AQABAAADBI4Q5zH7qKu6zfv113Hm9ZrgTFzME-UJ4bBkX9axoJmSPmkNujT8nsC3nWX3Ep9KWqr2VcXy-orHNtMZ7xwTr64TBF5SgNA",
+    "problem" : "parameters"
+  } ],
+  "age" : [ {
+    "name" : "empty content",
+    "passphrase" : "correct horse battery staple",
+    "passphraseUtf8" : "636f727265637420686f727365206261747465727920737461706c65",
+    "logN" : 10,
+    "fileKey" : "a425e3334c16168bb3e663094239fb89",
+    "salt" : "a4fcc0a019fa8dd400409ce610d520ba",
+    "nonce" : "22545e55557babdd6a08241396494f0b",
+    "plaintext" : "",
+    "wrapKey" : "611a688d4f90a0b449e447c3be2fb3160d15f43dd349bf9426f573bfc18f9874",
+    "header" : "age-encryption.org/v1\n-> scrypt pPzAoBn6jdQAQJzmENUgug 10\n/GUlNeIWvrLE0qjH950f4iV2UjrFShGax+pQrCnDnx0\n---",
+    "fileLength" : 182,
+    "fileSha256" : "815feb508a9efc125f424879c7eaea92fc0a96036967850fb2a2bccd29e654b8",
+    "file" : "6167652d656e6372797074696f6e2e6f72672f76310a2d3e207363727970742070507a416f426e366a645141514a7a6d454e556775672031300a2f47556c4e65495776724c4530716a483935306634695632556a724653684761782b705172436e446e78300a2d2d2d2050543475354278753952787156546b766770677154783852763341794c594f61794a597142666d657976380a22545e55557babdd6a08241396494f0b3255b1f53781b3cda968285d14b9ebc6"
+  }, {
+    "name" : "short JSON export",
+    "passphrase" : "correct horse battery staple",
+    "passphraseUtf8" : "636f727265637420686f727365206261747465727920737461706c65",
+    "logN" : 10,
+    "fileKey" : "8ac9fd6017b4097e770273537249947c",
+    "salt" : "e474ce479dee02dcba05c3a257ee48f1",
+    "nonce" : "5106cd09ac6789399e093c541c1de1cd",
+    "plaintext" : "7b226974656d73223a5b7b227469746c65223a224578616d706c65222c2270617373776f7264223a2270347373227d5d7d",
+    "wrapKey" : "051fee80f3ece1dc3d7989d8897564e9910ae2a689951d313da80621ff76c762",
+    "header" : "age-encryption.org/v1\n-> scrypt 5HTOR53uAty6BcOiV+5I8Q 10\nzbdxzQlkAJHYp1MmSdacPqU9aKug/p51wkiGTgyNMm8\n---",
+    "fileLength" : 231,
+    "fileSha256" : "ea21c2964cefb2f124b93e56dc5dfc25bb1b4ca3fbaa6119fd16c42fd096ba7c",
+    "file" : "6167652d656e6372797074696f6e2e6f72672f76310a2d3e20736372797074203548544f523533754174793642634f69562b354938512031300a7a6264787a516c6b414a485970314d6d5364616350715539614b75672f703531776b69475467794e4d6d380a2d2d2d20587a6b38696741386a7141624c41647855426a2b7a78635a4f6f6f4b3733764655527556464742534f746b0a5106cd09ac6789399e093c541c1de1cd8e2d0f3e3b489cdc3b14d086138293499ac0ca943a6f42f1788d61d2e3530afe64ef205cb0f9c49dc64136aef1001aa90c61d5340914a0aca811e397413ca37ad6"
+  }, {
+    "name" : "passphrase as typed (NFD kept, not normalised)",
+    "passphrase" : "Café au lait sous la pluie",
+    "passphraseUtf8" : "43616665cc81206175206c61697420736f7573206c6120706c756965",
+    "logN" : 11,
+    "fileKey" : "49cd933d87c3719d695328592a90442e",
+    "salt" : "f2bb5b898eb664ada85daa3737428ada",
+    "nonce" : "a2ffd3e8f1f9f672044a0f904f36e317",
+    "plaintext" : "78",
+    "wrapKey" : "04bc6f7c7bebf578531ef781224d1ab497421c5f1465255693a29dcb64b88a70",
+    "header" : "age-encryption.org/v1\n-> scrypt 8rtbiY62ZK2oXao3N0KK2g 11\nCKtAj4R3/e7U2UCNRKUOcaKNX3HvcNg07LMe7knr5W8\n---",
+    "fileLength" : 183,
+    "fileSha256" : "7e96184f20bed98e30e676e1d07b9503dc83bd2bbb01614f38ce97c2ecf43c5b",
+    "file" : "6167652d656e6372797074696f6e2e6f72672f76310a2d3e207363727970742038727462695936325a4b326f58616f334e304b4b32672031310a434b74416a3452332f6537553255434e524b554f63614b4e58334876634e6730374c4d65376b6e723557380a2d2d2d202f66456d72324132302f66457139506c6c315870564437387144454867646b347046555841576c4e474b590aa2ffd3e8f1f9f672044a0f904f36e317d923114cd5456da245a4f0f4bb31e7f884"
+  }, {
+    "name" : "exactly one full chunk (65 536 bytes)",
+    "passphrase" : "correct horse battery staple",
+    "passphraseUtf8" : "636f727265637420686f727365206261747465727920737461706c65",
+    "logN" : 10,
+    "fileKey" : "58fa5f08b4ca96039299ee557d7db126",
+    "salt" : "fb303a0bce10665c2b0297fe90dfacca",
+    "nonce" : "08707dec00bfa1f10350d9055a81b5b4",
+    "plaintextGenerated" : {
+      "seed" : "seed-perm-pw-mgr/v1/test/age-64kib",
+      "length" : 65536
+    },
+    "wrapKey" : "862042033f81d77e48c4f5da5ec3daa21b1ce805ce184f1817b248bef6fe5400",
+    "header" : "age-encryption.org/v1\n-> scrypt +zA6C84QZlwrApf+kN+syg 10\na1YDI5gamlxVbNLWfxbeHAxkfnSLH1xOu6o6kseJJUM\n---",
+    "fileLength" : 65718,
+    "fileSha256" : "bb8e34117ed613bc58cf43fed72d0b1be781c4a3f2c6b41e56498e4e4224f92f"
+  }, {
+    "name" : "one chunk and one byte (65 537 bytes)",
+    "passphrase" : "correct horse battery staple",
+    "passphraseUtf8" : "636f727265637420686f727365206261747465727920737461706c65",
+    "logN" : 10,
+    "fileKey" : "ebeb99da61c850eff8795e4dd5cc2a4c",
+    "salt" : "db91e09669f465246621c9bad053674d",
+    "nonce" : "956445f9e08816994652c35281fd8538",
+    "plaintextGenerated" : {
+      "seed" : "seed-perm-pw-mgr/v1/test/age-64kib-plus-1",
+      "length" : 65537
+    },
+    "wrapKey" : "a549256e80653525f245f97e2e915291fb7db699f62954a496fa3fc129b0e3c3",
+    "header" : "age-encryption.org/v1\n-> scrypt 25Hglmn0ZSRmIcm60FNnTQ 10\nhLahXVRRyC1TCI4aWsQu1DNCoKWhjljovjAv9USLs/Q\n---",
+    "fileLength" : 65735,
+    "fileSha256" : "5c5719610c23f9be12ba1bb42535c927a4a4d91b72dbca2a2bd41ce635f2de1a"
+  }, {
+    "name" : "three chunks (200 000 bytes)",
+    "passphrase" : "correct horse battery staple",
+    "passphraseUtf8" : "636f727265637420686f727365206261747465727920737461706c65",
+    "logN" : 10,
+    "fileKey" : "54e31f7ec8b189725d02cc56480391e6",
+    "salt" : "c7936f58b1f54c6781a03d4591808794",
+    "nonce" : "50ab8c1ba940f4a7e99b6bd329587484",
+    "plaintextGenerated" : {
+      "seed" : "seed-perm-pw-mgr/v1/test/age-200000",
+      "length" : 200000
+    },
+    "wrapKey" : "e530b01b78142dc47aa75c29728bf55d0e4c519a46448860cd8b948b4dc897e6",
+    "header" : "age-encryption.org/v1\n-> scrypt x5NvWLH1TGeBoD1FkYCHlA 10\nD8/BoOFCOfcLlAsKR/PiOjW8NjMkKSeU7mA6KwHd9wc\n---",
+    "fileLength" : 200230,
+    "fileSha256" : "0ca4f2eadf9f4d145f92e8efb317b9bf5490d4b322d9ffacfce51efdb2879a83"
+  } ],
+  "ageInvalid" : [ {
+    "name" : "wrong passphrase",
+    "passphraseUtf8" : "636f727265637420686f727365206261747465727920737461706c6572",
+    "file" : "6167652d656e6372797074696f6e2e6f72672f76310a2d3e20736372797074203548544f523533754174793642634f69562b354938512031300a7a6264787a516c6b414a485970314d6d5364616350715539614b75672f703531776b69475467794e4d6d380a2d2d2d20587a6b38696741386a7141624c41647855426a2b7a78635a4f6f6f4b3733764655527556464742534f746b0a5106cd09ac6789399e093c541c1de1cd8e2d0f3e3b489cdc3b14d086138293499ac0ca943a6f42f1788d61d2e3530afe64ef205cb0f9c49dc64136aef1001aa90c61d5340914a0aca811e397413ca37ad6",
+    "reason" : "WRONG_EXPORT_PASSPHRASE"
+  }, {
+    "name" : "header MAC changed",
+    "passphraseUtf8" : "636f727265637420686f727365206261747465727920737461706c65",
+    "file" : "6167652d656e6372797074696f6e2e6f72672f76310a2d3e20736372797074203548544f523533754174793642634f69562b354938512031300a7a6264787a516c6b414a485970314d6d5364616350715539614b75672f703531776b69475467794e4d6d380a2d2d2d20417a6b38696741386a7141624c41647855426a2b7a78635a4f6f6f4b3733764655527556464742534f746b0a5106cd09ac6789399e093c541c1de1cd8e2d0f3e3b489cdc3b14d086138293499ac0ca943a6f42f1788d61d2e3530afe64ef205cb0f9c49dc64136aef1001aa90c61d5340914a0aca811e397413ca37ad6",
+    "reason" : "AGE_DAMAGED"
+  }, {
+    "name" : "payload tag changed",
+    "passphraseUtf8" : "636f727265637420686f727365206261747465727920737461706c65",
+    "file" : "6167652d656e6372797074696f6e2e6f72672f76310a2d3e20736372797074203548544f523533754174793642634f69562b354938512031300a7a6264787a516c6b414a485970314d6d5364616350715539614b75672f703531776b69475467794e4d6d380a2d2d2d20587a6b38696741386a7141624c41647855426a2b7a78635a4f6f6f4b3733764655527556464742534f746b0a5106cd09ac6789399e093c541c1de1cd8e2d0f3e3b489cdc3b14d086138293499ac0ca943a6f42f1788d61d2e3530afe64ef205cb0f9c49dc64136aef1001aa90c61d5340914a0aca811e397413ca37ad7",
+    "reason" : "AGE_DAMAGED"
+  }, {
+    "name" : "payload ciphertext changed",
+    "passphraseUtf8" : "636f727265637420686f727365206261747465727920737461706c65",
+    "file" : "6167652d656e6372797074696f6e2e6f72672f76310a2d3e20736372797074203548544f523533754174793642634f69562b354938512031300a7a6264787a516c6b414a485970314d6d5364616350715539614b75672f703531776b69475467794e4d6d380a2d2d2d20587a6b38696741386a7141624c41647855426a2b7a78635a4f6f6f4b3733764655527556464742534f746b0a5106cd09ac6789399e093c541c1de1cd0e2d0f3e3b489cdc3b14d086138293499ac0ca943a6f42f1788d61d2e3530afe64ef205cb0f9c49dc64136aef1001aa90c61d5340914a0aca811e397413ca37ad6",
+    "reason" : "AGE_DAMAGED"
+  }, {
+    "name" : "truncated by one byte",
+    "passphraseUtf8" : "636f727265637420686f727365206261747465727920737461706c65",
+    "file" : "6167652d656e6372797074696f6e2e6f72672f76310a2d3e20736372797074203548544f523533754174793642634f69562b354938512031300a7a6264787a516c6b414a485970314d6d5364616350715539614b75672f703531776b69475467794e4d6d380a2d2d2d20587a6b38696741386a7141624c41647855426a2b7a78635a4f6f6f4b3733764655527556464742534f746b0a5106cd09ac6789399e093c541c1de1cd8e2d0f3e3b489cdc3b14d086138293499ac0ca943a6f42f1788d61d2e3530afe64ef205cb0f9c49dc64136aef1001aa90c61d5340914a0aca811e397413ca37a",
+    "reason" : "AGE_DAMAGED"
+  }, {
+    "name" : "one byte appended",
+    "passphraseUtf8" : "636f727265637420686f727365206261747465727920737461706c65",
+    "file" : "6167652d656e6372797074696f6e2e6f72672f76310a2d3e20736372797074203548544f523533754174793642634f69562b354938512031300a7a6264787a516c6b414a485970314d6d5364616350715539614b75672f703531776b69475467794e4d6d380a2d2d2d20587a6b38696741386a7141624c41647855426a2b7a78635a4f6f6f4b3733764655527556464742534f746b0a5106cd09ac6789399e093c541c1de1cd8e2d0f3e3b489cdc3b14d086138293499ac0ca943a6f42f1788d61d2e3530afe64ef205cb0f9c49dc64136aef1001aa90c61d5340914a0aca811e397413ca37ad600",
+    "reason" : "AGE_DAMAGED"
+  }, {
+    "name" : "payload nonce missing",
+    "passphraseUtf8" : "636f727265637420686f727365206261747465727920737461706c65",
+    "file" : "6167652d656e6372797074696f6e2e6f72672f76310a2d3e20736372797074203548544f523533754174793642634f69562b354938512031300a7a6264787a516c6b414a485970314d6d5364616350715539614b75672f703531776b69475467794e4d6d380a2d2d2d20587a6b38696741386a7141624c41647855426a2b7a78635a4f6f6f4b3733764655527556464742534f746b0a5106cd09ac6789399e093c541c1de1",
+    "reason" : "AGE_DAMAGED"
+  }, {
+    "name" : "work factor 2^9 (below what the app accepts)",
+    "passphraseUtf8" : "636f727265637420686f727365206261747465727920737461706c65",
+    "file" : "6167652d656e6372797074696f6e2e6f72672f76310a2d3e20736372797074203548544f523533754174793642634f69562b3549385120390a7a6264787a516c6b414a485970314d6d5364616350715539614b75672f703531776b69475467794e4d6d380a2d2d2d20587a6b38696741386a7141624c41647855426a2b7a78635a4f6f6f4b3733764655527556464742534f746b0a51063f093f673f393f093c541c1d3f3f3f2d0f3e3b483f3f3b143f3f133f3f493f3f3f3f3a6f423f783f613f3f530a3f643f205c3f3f3f3f3f41363f3f001a3f0c613f3409143f3f3f113f3f413c3f7a3f",
+    "reason" : "AGE_UNSUPPORTED"
+  }, {
+    "name" : "work factor 2^21 (above what the app accepts)",
+    "passphraseUtf8" : "636f727265637420686f727365206261747465727920737461706c65",
+    "file" : "6167652d656e6372797074696f6e2e6f72672f76310a2d3e20736372797074203548544f523533754174793642634f69562b354938512032310a7a6264787a516c6b414a485970314d6d5364616350715539614b75672f703531776b69475467794e4d6d380a2d2d2d20587a6b38696741386a7141624c41647855426a2b7a78635a4f6f6f4b3733764655527556464742534f746b0a51063f093f673f393f093c541c1d3f3f3f2d0f3e3b483f3f3b143f3f133f3f493f3f3f3f3a6f423f783f613f3f530a3f643f205c3f3f3f3f3f41363f3f001a3f0c613f3409143f3f3f113f3f413c3f7a3f",
+    "reason" : "AGE_WORK_FACTOR_TOO_HIGH"
+  }, {
+    "name" : "work factor with a leading zero",
+    "passphraseUtf8" : "636f727265637420686f727365206261747465727920737461706c65",
+    "file" : "6167652d656e6372797074696f6e2e6f72672f76310a2d3e20736372797074203548544f523533754174793642634f69562b35493851203031300a7a6264787a516c6b414a485970314d6d5364616350715539614b75672f703531776b69475467794e4d6d380a2d2d2d20587a6b38696741386a7141624c41647855426a2b7a78635a4f6f6f4b3733764655527556464742534f746b0a51063f093f673f393f093c541c1d3f3f3f2d0f3e3b483f3f3b143f3f133f3f493f3f3f3f3a6f423f783f613f3f530a3f643f205c3f3f3f3f3f41363f3f001a3f0c613f3409143f3f3f113f3f413c3f7a3f",
+    "reason" : "AGE_DAMAGED"
+  }, {
+    "name" : "not an age file",
+    "passphraseUtf8" : "636f727265637420686f727365206261747465727920737461706c65",
+    "file" : "68656c6c6f20776f726c640a",
+    "reason" : "NOT_AN_AGE_FILE"
+  } ]
+}

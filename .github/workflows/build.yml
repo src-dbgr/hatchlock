@@ -47,6 +47,14 @@ jobs:
         # the Java side (Format7VectorsTest) runs in the build step; this is the second implementation
         if: runner.os == 'Linux'
         run: python3 -I src/test/resources/vectors/check_format7_vectors.py
+      - name: Recompute the Argon2id, token, age and bridge crypto vectors independently (Python)
+        # the Java side (CryptoVectorsTest) runs in the build step; this one needs the cryptography
+        # package (pinned in requirements.txt), installed into a throwaway virtual environment
+        if: runner.os == 'Linux'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/vectors-venv"
+          "$RUNNER_TEMP/vectors-venv/bin/pip" install --quiet --disable-pip-version-check -r src/test/resources/vectors/requirements.txt
+          "$RUNNER_TEMP/vectors-venv/bin/python" -I src/test/resources/vectors/check_crypto_vectors.py
       - name: Package the app image and start it
         # the same jpackage step as a release (module check against jdeps included), so a
         # packaging problem shows up here and not only when a release tag is pushed

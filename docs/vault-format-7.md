@@ -1286,7 +1286,16 @@ the header alone.
   id and text), `SK_P`, `SK_R`, `SK_D`, the recovery code (secret, check and text of four
   secrets, typed forms with prefix, case, spaces and aliases, invalid codes with their problem and
   group, and a whole recovery slot from its code: parameters, Argon2id of the raw secret, `SK_R`),
-  `RK` and the record encryption.
+  `RK` and the record encryption. Its Argon2id outputs are recomputed by `check_crypto_vectors.py`.
+* `src/test/resources/vectors/crypto-vectors.json`, checked by `CryptoVectorsTest` (Java) and recomputed
+  by `check_crypto_vectors.py` (Python with the `cryptography` package; `requirements.txt` and the
+  README in that folder): the primitives under the format — Argon2id with the program's associated
+  data from the floor of section 2 to the default parameters (1 GiB) and parameters that must be
+  refused, HKDF with HMAC-SHA-512 and HMAC-SHA-256 (RFC 5869 vectors, the longest output), scrypt,
+  tokens and their passwords (section 17) from a master passphrase and from `DK`, with the bytes
+  and candidates `Encode` uses, token texts that must be accepted or refused, and age export files
+  (scrypt recipient) for fixed file key, salt and nonce, with files that must be refused. The
+  same script recomputes the cryptographic part of `bridge-vectors.json`.
 * `src/test/resources/fixtures/format7/` (`Format7FixtureTest`; README there): a format 7 vault
   with published secrets that holds every kind, every field kind, a trashed entry, a tombstone and
   an attachment.
