@@ -1,7 +1,7 @@
 # Concept: k-of-n recovery shares (Shamir secret sharing of the recovery code)
 
-*Status: draft, December 2026 (revision 1, with the findings of an adversarial self-review folded
-in, section 16). Nothing in it is built. It adds a second **form** of the recovery code of
+*Status: draft, December 2026 (revision 2: the findings of an adversarial self-review and of an
+independent adversarial review folded in, section 16). Nothing in it is built. It adds a second **form** of the recovery code of
 [unlock-and-recovery.md](unlock-and-recovery.md) (section 3.3) and DESIGN 9.12: instead of one sheet,
 the 32-byte recovery secret is split into `n` paper shares, any `k` of which give it back. The vault
 file does **not** change: no new slot kind, no new `user_version`, no new reader rule. Section
@@ -35,7 +35,9 @@ Goals:
    of the existing code (Crockford base32, aliases, hyphens and spaces ignored, typo located by
    group), with a per-share checksum, the share's index, the threshold and a share-set id.
 5. **Wrong, mixed and substituted shares are caught when combining**, before any key derivation
-   where possible, and the wrong share is named when the user brings more than `k`.
+   where possible; a single altered share among more than `k` is named. No combination of shares,
+   however crafted, makes a wrong secret open the vault, and `k` honest shares always recover it,
+   whatever else was entered (6.3).
 6. **Old shares die with their code.** A new recovery code, a recovery or a re-key makes every share
    of the old code useless against the current file.
 7. **No new way out of the computer.** Shares are shown and printed locally; no network, no
@@ -123,14 +125,19 @@ V = S || D                                                 35 bytes
 
 `V` is shared, not `S`. Each byte position of `V` gets its own polynomial of degree `k − 1`, so a
 share is 35 bytes. Because `D` is inside the sharing, it is known only to someone who has already
-combined `k` shares and so knows `S`; to anyone with fewer, `(S, D)` is uniformly distributed (4.3).
+combined `k` shares and so knows `S`; any `k − 1` shares are independent of `V`, and so of `S` and
+`D` (4.3).
 This is the difference to SLIP-0039, which keeps the shares as long as the secret by placing the
 digest at a separate point of the polynomial and pays for it with 32 bits of information about the
 secret in every `k − 1` shares (13.2).
 
-24 bits are what fits (5.1). They are a fast pre-check and a way to name a wrong share (6.3), not
-the security boundary: the recovery slot's tag (512 bits, after Argon2id) is the final judge of a
-combined secret, exactly as for a typed code.
+24 bits are what fits (5.1). They are a fast pre-check and a way to rank candidates (6.3), not the
+security boundary: the recovery slot's tag (512 bits, after Argon2id) is the final judge of a
+combined secret, exactly as for a typed code. **`D` detects inconsistency, not authenticity.** It is
+unkeyed: anyone who knows a set's header (set id and `k`, printed on every sheet) can make a
+consistent set of their own for any secret `S*` they choose, and its digest will pass. Such a set
+can never open the vault (the slot decides), and 6.3 is built so that it cannot crowd out honest
+shares either.
 
 ### 4.3 Splitting
 
@@ -170,8 +177,8 @@ the first `k` (Lagrange evaluated at `x_j` instead of 0). The full procedure for
 is in 6.3. `S'` is then handed to the recover flow exactly as the secret of a typed code: Argon2id,
 `SK_R`, the slot's tag, the verification of the vault (F7 §5). Its code text
 `"spmr1:" || Crockford(S' || check)` is computable and the vectors fix it, so that the result of a
-combination can be compared with the existing recovery-code vectors; the web app never shows it,
-and the command line only with an explicit flag (11, open question 2).
+combination can be compared with the existing recovery-code vectors; neither the web app nor the
+command line ever shows it (6.2).
 
 ### 4.5 Randomness
 
@@ -190,8 +197,9 @@ two sets of one owner share an id with probability 2^-15 per pair (13.2 for why 
 
 ### 4.6 Constant time and memory
 
-* **Multiplication** runs a fixed eight rounds of mask-and-XOR (`p ^= a & -(b & 1)`;
-  `a = (a << 1) ^ (0x1B & -(a >>> 7))`; `b >>>= 1`), no lookup table, no branch on data. Log and
+* **Multiplication** of operands `a`, `b` in 0 … 255 (as `int`) runs a fixed eight rounds of
+  mask-and-XOR (`p ^= a & -(b & 1)`; `a = ((a << 1) ^ (0x1B & -((a >>> 7) & 1))) & 0xFF`;
+  `b >>>= 1`), no lookup table, no branch on data. Log and
   exponent tables are the usual implementation and leak operands through the cache; they are not
   used for any operand that depends on `S` or a coefficient. Inversion is `a^254` by the same
   multiplication (only public indices are ever inverted, but one code path is simpler to review).
@@ -212,7 +220,7 @@ two sets of one owner share an id with probability 2^-15 per pair (13.2 for why 
 
 ```
 bits   = setId (15) || k (5) || x (5) || y (280) || check (20)          325 bits, MSB first
-check  = first 20 bits of SHA-256("spms1" || setId (2 bytes, big-endian) || k (1) || x (1) || y (35))
+check  = first 20 bits of SHA-256("spms1-share" || setId (2 bytes, big-endian) || k (1) || x (1) || y (35))
 chars  = 65 characters: each 5 bits of `bits`, in order, from "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 text   = "spms1:" || the 65 characters in 13 groups of 5, joined by "-"
 ```
@@ -225,19 +233,21 @@ text   = "spms1:" || the 65 characters in 13 groups of 5, joined by "-"
 * **The last four characters** are the checksum.
 * There is no padding: 15 + 5 + 5 + 280 + 20 = 325 = 65 · 5.
 * `n` is not encoded; it is printed on the sheet ("share 2 of 5"). Combining does not need it.
+* The two hash labels, `spms1-share` (11 bytes) and `spms1-digest` (12 bytes), are of different
+  length and neither is a prefix of the other, so the two inputs can never be confused.
 * The prefix `spms1:` differs from the code's `spmr1:`, and the length differs (65 against 55), so a
   share is never read as a code or the other way round.
 
 An illustration (the secret of the first recovery-code vector of `format6-vectors.json`, set id
 `0x1234`, `k = 3`, `n = 5`, coefficients `c_i` = first 35 bytes of
-`SHA-512("example coefficient " || i)`; the vectors of section 17, not this example, are normative):
+`SHA-512("example coefficient " || i)` with `i` written as an ASCII decimal digit; the vectors of section 17, not this example, are normative):
 
 ```
-spms1:4HM31-4YR6T-S8FMX-F3PKM-Q9PDZ-R1V2D-E5QSW-N7RPE-770BA-KQHA6-RAMD0-JC6XN-F7ZXS
-spms1:4HM32-YAF2B-SWF9Z-5EZDY-C78NH-CRHB6-H4V5F-HDYQD-QEG2F-A6W9G-2GEAC-W3E79-F8HX6
-spms1:4HM33-HH4F0-MKQGM-TBV6V-J1J9Y-N535Q-PZ6D4-FAXKN-4TT6C-WEXPX-Y2FAZ-Q34GC-CGG8F
-spms1:4HM34-AEN2K-FBXND-VFDME-69PJD-AHVR0-GXGXV-XQW88-GDCK4-TWT3R-EBHST-9FWKN-9D1TN
-spms1:4HM35-5NYFR-245C6-4A9ZB-RFCE2-KC9PH-Q6DNG-3GZCG-3S6Q7-CMVWN-JSGS9-2FP4G-ANEWE
+spms1:4HM31-4YR6T-S8FMX-F3PKM-Q9PDZ-R1V2D-E5QSW-N7RPE-770BA-KQHA6-RAMD0-JC6XN-F8PBK
+spms1:4HM32-YAF2B-SWF9Z-5EZDY-C78NH-CRHB6-H4V5F-HDYQD-QEG2F-A6W9G-2GEAC-W3E79-FWS29
+spms1:4HM33-HH4F0-MKQGM-TBV6V-J1J9Y-N535Q-PZ6D4-FAXKN-4TT6C-WEXPX-Y2FAZ-Q34GC-CPX9G
+spms1:4HM34-AEN2K-FBXND-VFDME-69PJD-AHVR0-GXGXV-XQW88-GDCK4-TWT3R-EBHST-9FWKN-9TQW4
+spms1:4HM35-5NYFR-245C6-4A9ZB-RFCE2-KC9PH-Q6DNG-3GZCG-3S6Q7-CMVWN-JSGS9-2FP4G-A4TXQ
 ```
 
 Any three of them combine to `S = 5966b8d0…6cf2` with `D = c62a0c`, whose code is
@@ -275,6 +285,9 @@ reported the moment the share is entered.
 
 **Telling a code from a share.** In the recover field, a prefix decides; without one, 55 characters
 are a code and 65 a share; any other length is a `LENGTH` error that names both expected lengths.
+A share with characters missing is not read as a code: if it starts with the header of a share
+already entered, or has more than 55 characters, the message speaks of a share ("this share has 63
+of its 65 characters").
 
 ### 5.4 What a share reveals, and what the checks give away
 
@@ -312,20 +325,24 @@ left with garbage (Tompa and Woll [3]).
 | Option | Detects a wrong share | Names it with exactly `k` | Leaks | Verdict |
 |---|---|---|---|---|
 | A. Nothing: let the slot decide | yes, after one Argon2id run | no; with more shares only by Argon2id per subset | nothing | the floor, kept as the final check |
-| B. Digest hidden in the sharing (`V = S || D`) | yes, before Argon2id (2^-24 miss) | no; with `k + 1` yes, without Argon2id | nothing below `k` shares | **chosen**, together with A |
+| B. Digest hidden in the sharing (`V = S || D`) | an inconsistent set, before Argon2id (2^-24 miss); not a forged consistent set (unkeyed) | no; a single altered share among `k + 1`, yes | nothing below `k` shares | **chosen**, together with A |
 | C. SLIP-0039's digest share at a separate point | yes (2^-32 miss) | as B | 32 bits of the secret to every `k − 1` holders (13.2) | rejected: breaks goal 2 |
 | D. Set fingerprint on every share: a hash of all `n` shares (and so of the polynomial and `S`) | yes, even before combining | yes, by recomputing all shares | a public verifier of `S` on every sheet, without Argon2id | rejected: section 5.4's last point |
 | E. Every share carries short hashes of all `n` shares | yes | yes | per-share verifiers; with `n = 16`, 52 more characters per share | rejected: length, and the partial-read filter grows |
 | F. Feldman or Pedersen verifiable secret sharing (public commitments in a discrete-log group) [6][7] | yes, each share alone | yes | Feldman: `g^S`, which a quantum computer inverts; Pedersen: binding only computational | rejected: public-key cryptography, against SECURITY.md's "no public-key cryptography" and its post-quantum argument |
 | G. A MAC under a key in the vault | yes | yes | — | impossible: the vault is locked when shares are needed |
 
-Option B with A behind it gives everything the threat model needs (section 15): a wrong share cannot
-make the vault open with a wrong secret (the slot's 512-bit tag decides), it is noticed before the
-expensive step in all but 2^-24 of cases, and it is named as soon as one more share is brought.
+Option B with A behind it gives what the threat model needs (section 15): a wrong share cannot make
+the vault open with a wrong secret (the slot's 512-bit tag decides); an accidentally or individually
+altered share is noticed before the expensive step in all but 2^-24 of cases and named as soon as
+one more share is brought. The digest proves only that shares fit together, not that they are
+genuine: whoever knows the header can forge a whole consistent set for a secret of their choice.
+Therefore the slot, not the digest, decides which candidate wins, and a share is called wrong only
+relative to the value that actually opened the slot (6.3).
 
 **The Tompa–Woll attack** is answered by the flow, not by the cryptography: the combined value never
-leaves the process that combined it. It is not shown (web app), not printed (command line, unless the
-owner asks for it with a flag on their own computer, 11), not logged, not part of an error message.
+leaves the process that combined it. It is not shown, not printed, not logged, not part of an error
+message.
 An error names shares by their position and index, never a byte of the result. A cheater who hands
 in an altered share learns one bit, "it did not combine", which they knew.
 
@@ -344,19 +361,30 @@ Input: up to 16 typed shares, each already read by 5.3.
    (`CONFLICT`: "two different shares with index 3: one of them is wrong"), and never used together.
 4. **Enough**: fewer than `k` distinct indices: `NOT_ENOUGH` with the number still needed.
 5. **Fast path**: no conflicts; interpolate through the first `k` (in the order entered), check `D`,
-   check that every further share lies on the polynomial. All pass: done.
-6. **Search**: otherwise, every `k`-subset with distinct indices is interpolated (at most
-   C(16, 8) = 12 870, well under a second) and its digest checked. Among the values that pass, the
-   one whose polynomial contains the most entered shares wins; the shares not on it are named
-   (`INCONSISTENT`: "share 4 does not fit the others: it is damaged, from another set with the same
-   id, or was altered"). If none passes: `DO_NOT_COMBINE` ("at least one of these shares is wrong;
-   with one more share Hatchlock can tell which"). If two values tie: `TWO_SETS` (two sets with the
-   same id, 2^-15), the groups of shares are named, and nothing is combined.
-7. **Slot**: the winning `S'` goes to the recover flow. If the slot's tag fails although the digest
-   matched, the shares belong together but not to this vault's current code: "These shares do not
-   open this vault. They may be from an older recovery code (this vault is at recovery code 4) or
-   from another vault." The sequence number comes from the slot's public parameters (untrusted
-   before the vault is verified, and used only for this message).
+   check that every further share lies on the polynomial. All pass: this is the only candidate;
+   go to step 7.
+6. **Candidates**: otherwise, every `k`-subset with distinct indices is interpolated (at most
+   C(16, 8) = 12 870, well under a second) and its digest checked. Each distinct value that passes
+   is a candidate; its **support** is the number of entered shares on its polynomial. Candidates are
+   ranked by support, ties in the order of their first subset. None passes: `DO_NOT_COMBINE` ("at
+   least one of these shares is wrong; with one more share Hatchlock can tell which"). Nothing is
+   named as wrong at this step.
+7. **Slot**: the candidates are tried against the recovery slot in rank order, **at most three**
+   (three Argon2id runs, a few seconds): the first whose `SK_R` opens the slot wins. Only now are
+   shares named: those not on the winning polynomial are `INCONSISTENT` ("share 4 does not fit the
+   shares that opened the vault: it is damaged, from another set with the same id, or was
+   altered"), and the recovery proceeds. So a forged consistent set with more support than the
+   honest shares (or a spurious digest pass, about C(16, 8) · 2^-24 ≈ 0.08 % in the worst case)
+   costs one more Argon2id run, not the recovery: `k` honest shares among the input always win as
+   long as their candidate is among the first three, and a user with more than two forged or
+   spurious candidates ahead is told to remove shares they do not trust and try again. Two sets with
+   the same id (2^-15) are two candidates and are both tried; `TWO_SETS` remains only for the case
+   where neither opens the slot, with the groups of shares named.
+   If no candidate opens the slot, the shares do not open this vault's current code: "These shares
+   do not open this vault. They may be from an older recovery code (this vault is at recovery code
+   4) or from another vault." The sequence number comes from the slot's public parameters
+   (untrusted before the vault is verified, and used only for this message). No share is named as
+   wrong in this case.
 
 The message for an `INCONSISTENT` share also says what it may mean for security: a share that passes
 its own checksum but does not fit was most likely written by something other than Hatchlock, so the
@@ -409,7 +437,7 @@ move them to the trash, as it does for the code today.
 
 A successful recovery with shares therefore retires the set it used: every holder's sheet is
 outdated, and the recover flow offers the new code in share form with the same `k` and with `n` set
-to the highest index seen (the user can change both). This is intended: the combining computer has
+to the highest index seen (the user can change both), or as one sheet. This is intended: the combining computer has
 seen `k` shares and the secret, and those should not stay valid.
 
 ### 8.3 Revoking a holder
@@ -492,10 +520,9 @@ and then cleared from the form; the server holds nothing between requests (12).
 * `hatch recovery-shares check`: reads one share without echo, needs no vault, and prints its set
   id, threshold and index or the typo and its group. A holder can verify their own copy; it reveals
   nothing about the secret.
-* `hatch recovery-shares combine --print-recovery-code` (open question 2): combines shares without a
-  vault and prints the `spmr1:` code on standard output. Without the flag the command refuses (exit
-  code 2). It exists for one case: an owner who wants to turn shares back into a single sheet on a
-  computer they trust; everyone else uses `hatch recover`.
+* There is no command that combines shares into a printed code. A user who wants a single sheet
+  again recovers with the shares and chooses *one sheet* for the new code at the end of the recover
+  flow, with the vault open and the slot verified (8.2).
 * `hatch recovery-code` (status) is unchanged: number and date; the form is not stored (open
   question 3).
 
@@ -511,8 +538,10 @@ and then cleared from the form; the server holds nothing between requests (12).
   `shares` (the positions concerned). `WRONG_RECOVERY_CODE` (401) gets `"shares": true` and the
   current `sequence`. An `INCONSISTENT` share that was set aside while the rest combined is reported
   in the success answer as `"setAside": [4]`.
-* The endpoints that offer and confirm a code take `{"form": "shares", "threshold": 3, "count": 5}`
-  and answer with the `n` shares; confirmation takes `[{"share": 2, "group": 7, "typed": "…"}]`;
+* The endpoint that offers a code takes `{"form": "shares", "threshold": 3, "count": 5}` and answers
+  with the set id and `n`, never with shares; each share is fetched alone
+  (`GET …/offered/shares/{index}`) with `Cache-Control: no-store`, so that no response, cache entry
+  or log of one request holds a whole set. Confirmation takes `[{"share": 2, "group": 7, "typed": "…"}]`;
   `RECOVERY_CODE_CONFIRMATION` names the share and the group.
 
 ## 13. Relation to SLIP-0039
@@ -522,9 +551,11 @@ and then cleared from the form; the server holds nothing between requests (12).
 SLIP-0039 [2] is SatoshiLabs' standard for Shamir backups of wallet seeds, implemented by several
 hardware wallets and by a reference Python library [8]. In short: a master secret (128 to 256 bits)
 is first encrypted with an optional passphrase (a four-round Feistel network over PBKDF2-HMAC-SHA256
-with an iteration exponent); the result is split by Shamir over GF(2^8) with the AES polynomial, in
-two levels (groups, each with its own member threshold, and a group threshold); the secret sits at
-`x = 255` and a digest share at `x = 254` holding `HMAC-SHA256(R, secret)[:4] || R`; each share is
+with an iteration exponent; with an empty passphrase the Feistel step still runs); the resulting
+**encrypted master secret** (EMS), not the master secret itself, is split by Shamir over GF(2^8) with the AES polynomial, in
+two levels (groups, each with its own member threshold, and a group threshold); the shared value (the EMS, or at the second
+level a group share) sits at `x = 255` and a digest share at `x = 254` holding
+`HMAC-SHA256(R, value)[:4] || R`, at each level of the scheme; each share is
 encoded as words of a 1 024-word list (10 bits each) with a 15-bit identifier, the parameters, the
 padded share value, and an RS1024 checksum (three words) that is guaranteed to detect up to three
 wrong words. A share of a 256-bit secret is 33 words.
@@ -536,19 +567,24 @@ wrong words. A share of a 256-bit secret is 33 words.
 | Field, polynomial | GF(2^8), AES polynomial | same |
 | Limits | 16 members, 16 groups | 16 shares, one level |
 | Integrity | digest share at `x = 254`, 32 bits | digest inside the shared value, 24 bits; the slot's tag behind it |
-| `k − 1` shares reveal | 32 bits of the secret (below) | nothing |
+| `k − 1` shares reveal | a 2^-32 filter on the shared value, per level (below) | nothing |
 | Encryption layer | Feistel with PBKDF2, optional passphrase | none: Argon2id sits in front of the slot already |
 | Text | 33 words of 1 024 (about 200 letters; 4-letter prefixes unique) | 65 characters of base32, the code's rules and aliases |
 | Checksum | RS1024, detects ≤ 3 errors with certainty | 20-bit hash, 2^-20 miss; consistent with the code |
 | Identifier | 15 bits, random | 15 bits, random |
 | Interoperability | wallets and libraries can combine shares | the Python script of this repository (17) |
 
-**The 32 bits.** In SLIP-0039, with threshold `T`, the polynomial is fixed by `T − 2` random shares,
+**The 32 bits.** The specification says so itself in its design rationale: "an attacker who has
+knowledge of T − 1 share values can reduce the entropy of the shared secret to m − 32 bits" [2]. In
+SLIP-0039, with threshold `T`, the polynomial is fixed by `T − 2` random shares,
 the digest share `D || R` (`R` random, `L − 4` bytes for an `L`-byte secret) and the secret. Count the
 free random bytes: `L(T − 2) + (L − 4) + L = LT − 4`. `T − 1` shares fix `L(T − 1)` of them, leaving
 `L − 4` bytes, i.e. `8L − 32` bits of uncertainty about an `8L`-bit secret: given `T − 1` shares, a
 candidate secret determines the polynomial and so `D || R`, and only one candidate in 2^32 satisfies
-the digest. For a 256-bit secret, 224 bits remain, 112 against Grover, below the 128 that SECURITY.md
+the digest. No bit of the secret is revealed; `T − 1` holders get a filter that discards all but
+2^-32 of the candidates. The value concerned is the EMS; with an empty passphrase the EMS and the
+master secret determine each other through a public permutation, so the filter carries over. For a
+256-bit secret, 224 bits remain, 112 against Grover, below the 128 that SECURITY.md
 promises for every random key without counting Argon2id. Practically harmless (224 bits are not
 searchable), but it would turn a literal promise into a footnote. Appending the digest to the shared
 value costs three bytes per share and keeps the promise.
@@ -593,11 +629,11 @@ vault file's slot and manifest work as specified (F7).
 | T4 | social engineer | messages to holders ("I lost my vault, send me a photo of your share") | `S` if `k` holders comply. The real-world attack on any threshold scheme; answered by the sheet's instructions (9) and by the owner's choice of `k` and holders. **Residual** |
 | T5 | spy on the printer or print path | the print jobs | every share printed through it, so `S` if `≥ k` were printed there. Advice: home printer or handwriting (9); one job per share stops only accidental bundling. **Residual** for office and cloud printers |
 | T6 | malware on the creating or combining computer | everything shown or typed | `S` (as for the code). Out of scope (DESIGN 1). A combination on an untrusted computer that is cancelled leaves the set valid; the screen advises a new set in that case |
-| T7 | holder with an altered share | their share and the ability to hand in something else | denial of that share: detected (6.3) before Argon2id in all but 2^-24 of cases; named with `k + 1` shares; cannot make a wrong secret open the slot (512-bit tag); cannot learn `S` by Tompa–Woll, because the result is never shown (6.2) |
-| T8 | someone who replaces sheets in storage | write access to some storage places | as T7 for each replaced sheet; replacing `n − k + 1` sheets denies recovery. Answered by testing (8.4) and by the per-share `check` command |
+| T7 | holder with an altered share | their share and the ability to hand in something else | denial of that share: detected (6.3) before Argon2id in all but 2^-24 of cases; a single altered share among `k + 1` is named; a holder who knows the header can forge a whole consistent set, which costs one Argon2id run per forged candidate but never outranks the slot (6.3 step 7); cannot make a wrong secret open the slot (512-bit tag); cannot learn `S` by Tompa–Woll, because the result is never shown (6.2) |
+| T8 | someone who replaces sheets in storage | write access to some storage places | as T7 for each replaced sheet; replaced sheets are not necessarily named (a forged consistent set is only recognised as not opening the slot); replacing `n − k + 1` sheets denies recovery. Answered by testing (8.4) and by the per-share `check` command |
 | T9 | partial reader (a photo, a glimpse) | parts of shares | nothing unless they also hold `k − 1` whole shares; then 2^(u − 44) Argon2id runs for `u` unknown bits of the last share (5.4) |
 | T10 | finder of outdated shares | `k` shares of an older code | nothing in the current file; the old secret opens copies of the vault made before that code was replaced, with the same `DK` until a re-key (8.2) |
-| T11 | mixer (honest error) | shares of two sets | refused by set id; on an id collision (2^-15) by the digest and `TWO_SETS` (6.3) |
+| T11 | mixer (honest error) | shares of two sets | refused by set id; on an id collision (2^-15) both sets are candidates and only the one that opens the slot is used (6.3) |
 | T12 | tampered vault file | write access to the file | as today: cannot plant a recovery slot without `DK`; can make recovery fail (denial) |
 | T13 | quantum attacker, later | `k − 1` shares, a vault copy | nothing: `k − 1` shares carry no information; the slot as in SECURITY.md |
 
@@ -614,7 +650,7 @@ Severity as in the other concepts: critical, high, medium, low.
 | 2 | SLIP-0039's digest share leaks 32 bits to `k − 1` holders | medium | own construction with the digest appended to the shared value (13.2) | three bytes more per share |
 | 3 | Refusing zero coefficients ("so that the polynomial has full degree") biases the shares and leaks | medium | coefficients used as drawn; explicit rule and a test with a stub DRBG that returns zeros (4.3, 17) | none |
 | 4 | Index 0 is the secret; a reader that accepts index 0 lets a crafted "share" be the secret and, worse, a generator bug that emits `x = 0` would print the secret | high | generator uses `1 … n`; reader refuses 0 (`INDEX`); vector with a crafted index-0 share (4.3, 5.3, 17) | none |
-| 5 | Tompa–Woll: a cheater who sees the wrong result computes the right secret | high | the combined value is never shown, logged or put in an error; CLI output only by explicit flag on the owner's computer (6.2, 11) | the flag, if the owner chooses it (open question 2) |
+| 5 | Tompa–Woll: a cheater who sees the wrong result computes the right secret | high | the combined value is never shown, logged or put in an error, in no interface (6.2; the command that printed it was dropped after review, M2) | none |
 | 6 | Table-based GF(2^8) multiplication leaks operands through cache timing during split and combine | medium | mask-and-XOR multiplication, no tables on secret operands (4.6) | JIT behaviour, as for other constant-time code |
 | 7 | Printing all shares in one job (or one "Save as PDF") puts a whole set in one spool file or one PDF | high | one share per page and per job, no "print all" (9) | a user who saves every share as a PDF; warned per share |
 | 8 | Splitting the same secret twice leaves both sets valid; a holder of the old set still counts | medium | shares only with a new secret; no split of an existing code (8.1) | none |
@@ -622,8 +658,8 @@ Severity as in the other concepts: critical, high, medium, low.
 | 10 | Old shares plus an old vault copy still give `DK` | medium | same as the code: list of copies, re-key advice (8.2, 8.3) | as DESIGN 9.12 |
 | 11 | Social engineering of holders is the cheapest attack | medium | sheet instructions; dialog text on choosing holders (9, 15 T4) | inherent in any threshold scheme |
 | 12 | With exactly `k` shares a wrong one cannot be named; the user may give up | low | message asks for one more share; with `k + 1` the search names it (6.3) | `n = k` sets cannot name it |
-| 13 | Subset search over many shares could pick a false polynomial (2^-24 per subset, up to 12 870 subsets) | low | the most-supported polynomial wins; ties refuse; the slot's tag is final (6.3) | at worst one extra Argon2id run that fails |
-| 14 | 15-bit set id collides between two sets of one owner | low | digest and `TWO_SETS` (6.3); ids are a sorting aid, not a security property | none |
+| 13 | Subset search over many shares could pick a false polynomial (2^-24 per subset, up to 12 870 subsets) | low | candidates ranked by support and tried against the slot, at most three (6.3; revised after M1) | at worst extra Argon2id runs that fail |
+| 14 | 15-bit set id collides between two sets of one owner | low | both candidates tried against the slot (6.3); ids are a sorting aid, not a security property | none |
 | 15 | The pre-unlock `read` endpoint could become an oracle | low | it computes only the share's own checksum and header, which a holder computes offline; stateless (12) | none |
 | 16 | A 65-character share typed `k` times invites typos and abandonment | low | typo located by group on entry; shares read one by one; word form as a later option (5.2, 5.3, open question 1) | real-user feedback pending |
 | 17 | Shares without the vault name encoded could be typed into the wrong vault | low | digest passes, slot fails with "another vault or an older code" after one Argon2id run; the sheet prints the vault name (6.3, 9) | one Argon2id run |
@@ -634,14 +670,35 @@ Severity as in the other concepts: critical, high, medium, low.
 The high findings a naive design would leave open (#1, #4, #5, #7) are closed by rules of this
 design; none is accepted.
 
-### 16.2 Points for an independent review
+### 16.2 Independent review
 
-* The claim of 4.3 under the DRBG assumption, and that the appended digest leaves `(S, D)` uniform
-  for `k − 1` shares (an argument, not a proof written out here).
-* The count of 13.2 against SLIP-0039's own text and reference code.
-* Whether 24 bits of digest and 20 bits of checksum are the right split of the 44 spare bits.
-* The combine procedure of 6.3 against adversarial input: every error path must be free of
-  result-dependent output.
+An independent adversarial review of revision 1 found nothing critical or high. It confirmed that
+`k − 1` shares are independent of `V` (perfect secrecy, under the DRBG assumption), reproduced the
+illustration of 5.1 exactly, and verified the count of 13.2 against SLIP-0039's own design rationale.
+Its findings, each folded into revision 2:
+
+| # | Finding | Sev. | Resolution (section) |
+|---|---|---|---|
+| M1 | The digest is unkeyed: anyone who knows a header can forge a consistent set for a chosen `S*`. With "most support wins" the forged polynomial would win, honest shares would be blamed, and the recovery would fail although `k` honest shares were entered; exact ties refused as `TWO_SETS`; spurious digest passes about C(16, 8) · 2^-24 | medium | candidates ranked by support and tried against the slot, at most three Argon2id runs; two sets with one id are both tried; shares are named wrong only relative to the value that opened the slot; 4.2 and 6.2 say that `D` detects inconsistency, not authenticity; goal 5, T7, T8, T11 and finding 13 reworded (1, 4.2, 6.2, 6.3, 15, 16.1) |
+| M2 | `hatch recovery-shares combine --print-recovery-code` contradicted "one form at a time" (7) and "no split of an existing code" (8.1), and only the unkeyed digest vouched for the printed code | medium | dropped; a single sheet is reached by recovering and choosing *one sheet* for the new code, with the slot verified (8.2, 11); open question 2 replaced |
+| L1 | A weak combine oracle: `DO_NOT_COMBINE` against a slot failure tells whoever watches whether a set passed the digest | low | analysed below; accepted |
+| L2 | The multiplication formula of 4.6 did not mask the high bit to one bit or the result to a byte | low | corrected, operands 0 … 255 (4.6) |
+| L3 | The offer endpoint answered with all `n` shares in one response | low | one share per request, `Cache-Control: no-store` (12) |
+| L4 | The unlock-and-recovery concept still listed secret sharing as a non-goal for "further slot types" | low | its text points to this concept, which needs no slot type |
+| N1 | 13.1 and 13.2 imprecise: SLIP-0039 shares the EMS, the effect is a 2^-32 filter rather than 32 revealed bits, per level; the spec's own sentence | nit | reworded and quoted (13.1, 13.2) |
+| N2 | "`(S, D)` uniformly distributed" | nit | "the `k − 1` shares are independent of `V`" (4.2) |
+| N3 | The checksum label `spms1` was a prefix of the digest label | nit | labels `spms1-share` and `spms1-digest`, neither a prefix of the other; illustration recomputed (5.1) |
+| N4 | The illustration did not say how `i` is written | nit | ASCII decimal digit (5.1) |
+| N5 | A share with characters missing was reported as a wrong-length code | nit | the message speaks of a share (5.3) |
+
+**The combine oracle (L1).** Someone present at a combination who can see the outcome learns
+whether the entered set passed the digest (a slot failure or success) or not (`DO_NOT_COMBINE`).
+To use it against an unknown share they would have to enter guesses together with `k − 1` honest
+shares, at one guess per combination, each passing by chance with 2^-24, with the honest holders
+present. That is no better than the partial-read filter of 5.4 and needs far more access. Accepted.
+
+Still open for a later review: whether 24 bits of digest and 20 bits of checksum are the right split
+of the 44 spare bits.
 
 ## 17. Test vectors and tests
 
@@ -703,7 +760,9 @@ Other tests:
 * Acceptance (end-to-end on a fresh vault): create 3-of-5; `hatch recover` with shares {1, 3, 5}
   reaches `RECOVERING` and ends with a new code; shares {1, 2} say "1 more needed" without an
   Argon2id run; a share of another set is refused before any combination, naming it; four shares of
-  which one has an altered `y` and a recomputed checksum recover and name the altered one; after
+  which one has an altered `y` and a recomputed checksum recover and name the altered one; three
+  honest shares entered together with a forged consistent 4-share set of the same header (more
+  support) recover after two Argon2id runs and name only the forged shares; after
   `hatch recovery-code new` the old shares fail with the message naming the current sequence number
   after exactly one Argon2id run; a lock during the ceremony leaves the vault byte-identical; without
   a terminal and without the flag nothing is created and the exit code is 2.
@@ -730,9 +789,10 @@ Other tests:
 1. **Words as a second text form?** Base32 is proposed (one reader for codes and shares, 65
    keystrokes per share). A word form (for example SLIP-0039's list, 33 words per share) is easier to
    write by hand and read aloud. Recommendation: base32 now, words only if users ask.
-2. **`hatch recovery-shares combine --print-recovery-code`**: offer it (turn shares back into a sheet
-   on a trusted computer), or only `hatch recover`? Recommendation: offer it, flag required, command
-   line only; the web app never shows a combined code.
+2. **Form of the new code after a recovery with shares**: shares again (same `k`, preselected) or
+   one sheet? Both are offered (8.2); the question is the default. Recommendation: shares again,
+   since the user chose them before. (A command that combines shares into a printed code without a
+   recovery was dropped after review, 16.2 M2.)
 3. **Record the form in the slot meta** (a writer-only key `shares: {"threshold": 3, "count": 5}`,
    readers ignoring it, as the device-slot concept does for its keys), so that *Security* can say
    "recovery code 4, as 3-of-5 shares"? It is not readable before unlock and so does not help the
