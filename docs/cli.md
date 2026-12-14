@@ -139,11 +139,19 @@ can add JVM options or undo these, so:
   their values).
 - The installed app and its `hatch` start the hardened JVM directly. They do not
   read `JDK_JAVA_OPTIONS`; the JVM applies the other two. If they leave the
-  hardening intact you get one note; if they undo it (for example
-  `-XX:-DisableAttachMechanism`, `-XX:+HeapDumpOnOutOfMemoryError` or a
-  `-javaagent`), Hatchlock does not start and exits with code `1`: unset the
+  hardening intact you get one note; if they undo it or load code (for example
+  `-XX:-DisableAttachMechanism`, `-XX:+HeapDumpOnOutOfMemoryError`, a
+  `-javaagent` or `-Xbootclasspath/a:`), Hatchlock does not start and exits with code `1`: unset the
   variable for Hatchlock, for example `env -u _JAVA_OPTIONS hatch list` (Windows:
   `set _JAVA_OPTIONS=` in that console first).
+
+The browser connection (`hatchlock-bridge`, started by the browser) makes the same
+check: if a variable in the browser's environment undoes its hardening, the extension
+says "The connection to Hatchlock stopped." and the reason is in the browser's log.
+
+Running the jar directly needs a HotSpot JDK 25 with the `jdk.management` module (as
+in the usual JDK builds such as Temurin); OpenJ9 or a trimmed runtime without that
+module is refused, since the options in effect cannot be checked there.
 
 Proxy, trust store and other options set through these variables are therefore
 not supported. Hatchlock needs none of them: it makes no connection to the

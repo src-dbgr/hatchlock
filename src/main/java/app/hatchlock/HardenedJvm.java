@@ -2,15 +2,12 @@ package app.hatchlock;
 
 import app.hatchlock.web.JdkServerLimits;
 
-import com.sun.management.HotSpotDiagnosticMXBean;
-
 import java.io.IOException;
 import java.io.PrintStream;
 import java.lang.management.ManagementFactory;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
@@ -26,7 +23,7 @@ import java.util.stream.Stream;
  *       secret exists exactly once and is wiped in place. The program runs one short
  *       operation and exits, so it never needs to collect garbage (peak ~1.1 GiB).</li>
  *   <li><b>No attach mechanism:</b> other processes of the same user cannot attach with
- *       jcmd/jmap and take a heap dump.</li>
+ *       jcmd/jmap and take a heap dump, and no agent can be loaded into the running JVM.</li>
  *   <li><b>No core dump</b> on a JVM crash, no fatal-error report ({@code hs_err_pid*.log} with registers and
  *       stack contents, written to the working folder or the temporary folder, and its banner on standard
  *       output), and no shared performance-data file.</li>
@@ -36,7 +33,7 @@ import java.util.stream.Stream;
  *   <li><b>Limits of the web server</b> ({@link JdkServerLimits}): the JDK reads them once, so
  *       they are set before anything runs.</li>
  * </ul>
- * The JVM also takes options from the environment ({@link #OPTION_VARIABLES}), which could add
+ * The JVM also takes options from the environment ({@link JvmOptions#VARIABLES}), which could add
  * an agent or a heap dump, or (with {@code _JAVA_OPTIONS}, applied last) undo any of these
  * flags. The relaunch leaves them out of the hardened process's environment, and the hardened
  * process checks the options in effect ({@link #weakenings}) rather than its command line: a
@@ -49,6 +46,8 @@ final class HardenedJvm {
             "-XX:+UseEpsilonGC",
             "-Xmx3g",
             "-XX:+DisableAttachMechanism",
+            // no agent loaded into the running JVM (the JDK's default still allows it, with a warning)
+            "-XX:-EnableDynamicAgentLoading",
             "-XX:-CreateCoredumpOnCrash",
             "-XX:+SuppressFatalErrorMessage",
             "-XX:-UsePerfData",
@@ -57,26 +56,6 @@ final class HardenedJvm {
             "--enable-native-access=ALL-UNNAMED"),
             // limits of the web server's JDK HTTP server, in effect from the start of the JVM
             JdkServerLimits.jvmOptions().stream()).toList();
-
-    /**
-     * The environment variables from which a JVM takes options. The JVM itself reads
-     * {@code JAVA_TOOL_OPTIONS} (before the command line: it can add options, such as an agent or
-     * a heap dump, but a flag on the command line wins) and {@code _JAVA_OPTIONS} (after it: it
-     * can also undo any flag); the {@code java} launcher, but not a jpackage launcher, reads
-     * {@code JDK_JAVA_OPTIONS} (inserted before its own options, so it can add options as well).
-     */
-    static final List<String> OPTION_VARIABLES = List.of("JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS");
-
-    /** Options of the hardened JVM that its own flags do not set, with the value they must have. */
-    private static final Map<String, String> MORE_VM_OPTIONS = Map.of(
-            "HeapDumpOnOutOfMemoryError", "false",
-            "HeapDumpBeforeFullGC", "false",
-            "HeapDumpAfterFullGC", "false",
-            "OnError", "",
-            "OnOutOfMemoryError", "");
-
-    /** Command-line options that load code into the JVM before {@code main}. */
-    private static final List<String> AGENT_OPTIONS = List.of("-javaagent:", "-agentlib:", "-agentpath:", "-Xrun");
 
     /** How long a stopped launcher waits for the hardened process to end before it kills it. */
     static final int STOP_SECONDS = 5;
@@ -104,67 +83,22 @@ final class HardenedJvm {
 
     /**
      * What in this JVM is weaker than {@link #FLAGS} asks for, read from the options in effect (not
-     * from the command line, which a later option can override): every {@code -XX} flag and
-     * {@code -D} property of {@code FLAGS}, no heap dump and no command on an error or an
-     * {@code OutOfMemoryError}, no agent, and exclusive binds ({@code sun.net.useExclusiveBind},
-     * Windows). Empty if nothing is. Values are never part of the result: they may hold secrets.
+     * from the command line, which a later option can override); see {@link JvmOptions#weakenings}.
      */
     static List<String> weakenings() {
-        List<String> weaker = new ArrayList<>();
-        HotSpotDiagnosticMXBean vm;
-        try {
-            vm = ManagementFactory.getPlatformMXBean(HotSpotDiagnosticMXBean.class);
-        } catch (RuntimeException | LinkageError e) {
-            return List.of("the JVM's options cannot be read (" + e.getClass().getSimpleName() + ")");
-        }
-        for (String flag : FLAGS) {
-            if (flag.startsWith("-XX:+") || flag.startsWith("-XX:-")) {
-                checkVmOption(vm, flag.substring(5), flag.charAt(4) == '+' ? "true" : "false", weaker);
-            } else if (flag.startsWith("-D")) {
-                int eq = flag.indexOf('=');
-                String property = flag.substring(2, eq);
-                if (!flag.substring(eq + 1).equals(System.getProperty(property))) {
-                    weaker.add(property);
-                }
-            }
-        }
-        MORE_VM_OPTIONS.entrySet().stream().sorted(Map.Entry.comparingByKey())
-                .forEach(option -> checkVmOption(vm, option.getKey(), option.getValue(), weaker));
-        for (String argument : ManagementFactory.getRuntimeMXBean().getInputArguments()) {
-            for (String agent : AGENT_OPTIONS) {
-                if (argument.startsWith(agent) && !weaker.contains(agent + "...")) {
-                    weaker.add(agent + "...");
-                }
-            }
-        }
-        String exclusiveBind = System.getProperty("sun.net.useExclusiveBind");
-        // the JDK's rule: unset or empty means exclusive, else the boolean value
-        if (exclusiveBind != null && !exclusiveBind.isEmpty() && !Boolean.parseBoolean(exclusiveBind)) {
-            weaker.add("sun.net.useExclusiveBind");
-        }
-        return List.copyOf(weaker);
-    }
-
-    private static void checkVmOption(HotSpotDiagnosticMXBean vm, String name, String expected, List<String> weaker) {
-        try {
-            if (!expected.equals(vm.getVMOption(name).getValue())) {
-                weaker.add(name);
-            }
-        } catch (IllegalArgumentException e) {
-            weaker.add(name + " (unknown to this JVM)");
-        }
+        return JvmOptions.weakenings(FLAGS);
     }
 
     /**
      * Checks the hardened JVM at start, before any input is read: if a flag was undone, prints
      * why on {@code err} and returns {@code false} (the program must not start). Otherwise, if an
-     * {@link #OPTION_VARIABLES option variable} is set (only possible when a packaged launcher or a
+     * {@link JvmOptions#VARIABLES option variable} is set (only possible when a packaged launcher or a
      * hand-made command started the JVM; the relaunch removes them), prints one note that the
      * hardening is intact and that Hatchlock does not need them.
      */
     static boolean verify(Map<String, String> environment, PrintStream err) {
         List<String> weaker = weakenings();
-        List<String> set = setOptionVariables(environment);
+        List<String> set = JvmOptions.setVariables(environment);
         if (!weaker.isEmpty()) {
             err.println("Hatchlock does not start: the hardening of its JVM was undone ("
                     + String.join(", ", weaker) + ")."
@@ -177,11 +111,6 @@ final class HardenedJvm {
                     + "). Hatchlock does not need them; the hardening of its JVM is intact.");
         }
         return true;
-    }
-
-    /** The {@link #OPTION_VARIABLES} present in {@code environment}, in that order (names only). */
-    static List<String> setOptionVariables(Map<String, String> environment) {
-        return OPTION_VARIABLES.stream().filter(environment::containsKey).toList();
     }
 
     /**
@@ -197,12 +126,12 @@ final class HardenedJvm {
     /**
      * The hardened process of {@code mainClass}: this JVM's {@code java} with {@link #FLAGS} and
      * class path, standard streams inherited, and the environment without the
-     * {@link #OPTION_VARIABLES}, which could otherwise add to or undo the flags. If one was set,
+     * {@link JvmOptions#VARIABLES}, which could otherwise add to or undo the flags. If one was set,
      * one note on {@code err} says so (names only: a value can hold a secret, such as a trust
      * store password).
      */
     static ProcessBuilder hardenedProcess(String mainClass, List<String> args, PrintStream err) {
-        boolean windows = System.getProperty("os.name").toLowerCase(Locale.ROOT).startsWith("windows");
+        boolean windows = JvmOptions.windows();
         String java = Path.of(System.getProperty("java.home"), "bin", windows ? "java.exe" : "java").toString();
         List<String> command = new ArrayList<>();
         command.add(java);
@@ -212,8 +141,8 @@ final class HardenedJvm {
         command.add(mainClass);
         command.addAll(args);
         ProcessBuilder builder = new ProcessBuilder(command).inheritIO();
-        List<String> removed = setOptionVariables(builder.environment());
-        builder.environment().keySet().removeAll(OPTION_VARIABLES);
+        List<String> removed = JvmOptions.setVariables(builder.environment(), windows);
+        JvmOptions.removeVariables(builder.environment(), windows);
         if (!removed.isEmpty()) {
             err.println("Note: Java option variables are set in the environment (" + String.join(", ", removed)
                     + "). Hatchlock ignores them and starts its JVM without them.");

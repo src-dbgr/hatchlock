@@ -18,7 +18,7 @@ public final class HardenedJvmProbe {
         System.out.println("requested=" + HardenedJvm.isRequested());
         System.out.println("active=" + HardenedJvm.isActive());
         System.out.println("weakenings=" + String.join(";", HardenedJvm.weakenings()));
-        System.out.println("variables=" + String.join(";", HardenedJvm.setOptionVariables(System.getenv())));
+        System.out.println("variables=" + String.join(";", JvmOptions.setVariables(System.getenv())));
         ByteArrayOutputStream err = new ByteArrayOutputStream();
         boolean ok = HardenedJvm.verify(System.getenv(), new PrintStream(err, true, UTF_8));
         System.out.println("verify=" + ok);
