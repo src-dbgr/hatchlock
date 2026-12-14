@@ -105,7 +105,8 @@ public final class JvmOptions {
         }
         String exclusiveBind = System.getProperty("sun.net.useExclusiveBind");
         // the JDK's rule: unset or empty means exclusive, else the boolean value
-        if (exclusiveBind != null && !exclusiveBind.isEmpty() && !Boolean.parseBoolean(exclusiveBind)) {
+        if (exclusiveBind != null && !exclusiveBind.isEmpty() && !Boolean.parseBoolean(exclusiveBind)
+                && !weaker.contains("sun.net.useExclusiveBind")) { // reported already if the flags pin it
             weaker.add("sun.net.useExclusiveBind");
         }
         return List.copyOf(weaker);

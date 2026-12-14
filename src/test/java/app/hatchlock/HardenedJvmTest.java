@@ -200,11 +200,11 @@ class HardenedJvmTest {
                 "JAVA_TOOL_OPTIONS", "-XX:+HeapDumpOnOutOfMemoryError -XX:OnError=true -Dsun.net.useExclusiveBind=false"
                         + " -XX:+UsePerfData -Dsun.net.httpserver.maxReqTime=1000",
                 "_JAVA_OPTIONS", "-Dsun.net.httpserver.maxReqTime=1000 -XX:+CreateCoredumpOnCrash"
-                        + " -XX:-SuppressFatalErrorMessage"));
-        // UsePerfData from JAVA_TOOL_OPTIONS is overridden by the command line and stays off
-        assertEquals(List.of("CreateCoredumpOnCrash", "SuppressFatalErrorMessage",
-                        "sun.net.httpserver.maxReqTime", "HeapDumpOnOutOfMemoryError", "OnError",
-                        "sun.net.useExclusiveBind"),
+                        + " -XX:-SuppressFatalErrorMessage -Dsun.net.useExclusiveBind=false"));
+        // UsePerfData and useExclusiveBind from JAVA_TOOL_OPTIONS are overridden by the command line; those of
+        // _JAVA_OPTIONS are not (each reported once)
+        assertEquals(List.of("CreateCoredumpOnCrash", "SuppressFatalErrorMessage", "sun.net.useExclusiveBind",
+                        "sun.net.httpserver.maxReqTime", "HeapDumpOnOutOfMemoryError", "OnError"),
                 List.of(run.values().get("weakenings").split(";")), run.toString());
         assertEquals("false", run.values().get("verify"), run.toString());
     }
