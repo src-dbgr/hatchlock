@@ -51,6 +51,10 @@ jobs:
         # the Java side (RecoverySharesVectorsTest) runs in the build step; this is the second implementation
         if: runner.os == 'Linux'
         run: python3 -I src/test/resources/vectors/check_recovery_shares_vectors.py
+      - name: Recompute the sync merge vectors independently (Python)
+        # the Java side (SyncMergeVectorsTest) runs in the build step; this is the second implementation of docs/sync-1.md
+        if: runner.os == 'Linux'
+        run: python3 -I src/test/resources/vectors/check_sync_vectors.py
       - name: Recompute the Argon2id, token, age, re-key, bridge and device-slot crypto vectors independently (Python)
         # the Java side (CryptoVectorsTest, RekeyVectorsTest) runs in the build step; this one needs the cryptography
         # package (pinned with hashes in requirements.txt, wheels only), installed into a throwaway virtual environment

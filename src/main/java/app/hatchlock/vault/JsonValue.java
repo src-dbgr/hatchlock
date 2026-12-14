@@ -23,9 +23,10 @@ import static java.nio.charset.StandardCharsets.UTF_8;
  * 30-digit integer stay exactly as written), and {@link #canonical()} writes the canonical form
  * of 8.4. Jackson's tree model keeps neither (spec 23, problem 4), so this type is built from
  * Jackson's streaming parser. Instances are immutable. Entry JSON holds no secret, only
- * references to secret records, so strings are fine here.
+ * references to secret records, so strings are fine here. Public for the reference merge of
+ * docs/sync-1.md ({@code app.hatchlock.sync}), which works on the same plaintext JSON.
  */
-sealed interface JsonValue {
+public sealed interface JsonValue {
 
     /** The longest number literal format 7 accepts (8.1). */
     int MAX_NUMBER_LITERAL = 100;
@@ -37,7 +38,7 @@ sealed interface JsonValue {
     /** An object; its keys are distinct (compared as code points, which for valid UTF-16 is {@link String#equals}). */
     record Obj(List<Member> members) implements JsonValue {
 
-        static final Obj EMPTY = new Obj(List.of());
+        public static final Obj EMPTY = new Obj(List.of());
 
         public Obj {
             members = List.copyOf(members);
@@ -60,7 +61,7 @@ sealed interface JsonValue {
         }
 
         /** @return the value of {@code key}, null if absent */
-        JsonValue get(String key) {
+        public JsonValue get(String key) {
             for (Member member : members) {
                 if (member.key().equals(key)) {
                     return member.value();
@@ -69,22 +70,22 @@ sealed interface JsonValue {
             return null;
         }
 
-        boolean has(String key) {
+        public boolean has(String key) {
             return get(key) != null;
         }
 
-        List<String> keys() {
+        public List<String> keys() {
             return members.stream().map(Member::key).toList();
         }
 
-        boolean isEmpty() {
+        public boolean isEmpty() {
             return members.isEmpty();
         }
     }
 
     record Arr(List<JsonValue> items) implements JsonValue {
 
-        static final Arr EMPTY = new Arr(List.of());
+        public static final Arr EMPTY = new Arr(List.of());
 
         public Arr {
             items = List.copyOf(items);
@@ -111,7 +112,7 @@ sealed interface JsonValue {
             }
         }
 
-        static Num of(long value) {
+        public static Num of(long value) {
             return value >= 0 && value < SMALL.length ? SMALL[(int) value] : new Num(Long.toString(value));
         }
 
@@ -126,7 +127,7 @@ sealed interface JsonValue {
         static final Bool TRUE = new Bool(true);
         static final Bool FALSE = new Bool(false);
 
-        static Bool of(boolean value) {
+        public static Bool of(boolean value) {
             return value ? TRUE : FALSE;
         }
     }
