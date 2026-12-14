@@ -961,5 +961,10 @@
     "typed" : "B5KBH-M7QDP-G6JRH-9FCHG-1W9CW-9YAHQ-B0VJP-MKAF9-5ZGNB-4RNDK-S6QB",
     "headers" : [ ],
     "form" : "LENGTH"
+  }, {
+    "name" : "55 characters with the header of an entered share: a share",
+    "typed" : "4HM32YAF2BSWF9Z5EZDYC78NHCRHB6H4V5FHDYQDQEG2FA6W9G2GEAC",
+    "headers" : [ "4HM3" ],
+    "form" : "SHARE"
   } ]
 }

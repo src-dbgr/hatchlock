@@ -180,8 +180,6 @@ def form_of(typed, headers):
     if strip_prefix(typed, SHARE_PREFIX)[1]:
         return "SHARE"
     chars = [c for c in typed if c not in SEPARATORS and c != "-"]
-    if len(chars) == CODE_LENGTH:
-        return "CODE"
     start = ""
     for c in chars[:4]:
         upper = c.upper() if "a" <= c <= "z" else c
@@ -190,7 +188,11 @@ def form_of(typed, headers):
             start = None
             break
         start += upper
-    if len(chars) > CODE_LENGTH or (start is not None and len(start) == 4 and start in headers):
+    if start is not None and len(start) == 4 and start in headers:
+        return "SHARE"
+    if len(chars) == CODE_LENGTH:
+        return "CODE"
+    if len(chars) > CODE_LENGTH:
         return "SHARE"
     return "LENGTH"
 

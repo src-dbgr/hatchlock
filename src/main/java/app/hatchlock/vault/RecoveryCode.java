@@ -302,7 +302,7 @@ public final class RecoveryCode implements AutoCloseable {
                     throw new InvalidRecoveryCodeException(InvalidRecoveryCodeException.Problem.CHARACTER,
                             group <= GROUPS ? OptionalInt.of(group) : OptionalInt.empty(),
                             (Character.toUpperCase(c) == 'U' ? "U is not used in recovery codes"
-                                    : "A recovery code has only the digits 0-9 and the letters A-Z without I, L, O and U")
+                                    : "A recovery code has only the digits 0-9 and the letters A-Z except U")
                                     + (group <= GROUPS ? "; check group " + group + "." : "."),
                             java.util.Map.of("letterU", Character.toUpperCase(c) == 'U'));
                 }

@@ -278,7 +278,8 @@ construction so that every implementation splits and combines the same shares.
 reduction by `0x1B`; the inverse of `a ≠ 0` is `a^254` (and of 0, by definition, 0). For example
 `{57}·{83} = {C1}` and `{53}·{CA} = {01}`. Implementations multiply without lookup tables indexed
 by secret operands (the reference uses eight fixed rounds of mask-and-XOR), because the operands
-are the secret, the coefficients and the share values.
+are the secret, the coefficients and the share values. This concerns the field arithmetic; the
+text form (alphabet lookups when a share is written or read) is treated like that of the code.
 
 **The shared value.**
 
@@ -325,11 +326,12 @@ of `spmr1:` (and the group of an invalid character counted up to 13), then:
    lies in one group (1 to 13), names that group; otherwise none. Nothing is corrected silently.
 6. `k` must be 2 to 16 (`THRESHOLD`) and `x` 1 to 16 (`INDEX`); both are reported in group 1.
 
-**Code or share.** Where a code or a share may be typed, a prefix decides; without one, 55
-characters are a code and 65 a share (characters counted as in rule 4, white space and hyphens
-not counted). Text of more than 55 characters, or whose first four characters (after aliases) are
-the header (set id and `k`) of a share already entered, is read as a share, so that its length
-error speaks of a share. Any other length is a `LENGTH` error that names both lengths.
+**Code or share.** Where a code or a share may be typed, a prefix decides. Without one, text
+whose first four characters (after aliases) are the header (set id and `k`) of a share already
+entered is a share, whatever its length; otherwise 55 characters are a code, and 65 or any other
+number above 55 a share, so that its length error speaks of a share (characters counted as in
+rule 4, white space and hyphens not counted). Any other length is a `LENGTH` error that names
+both lengths.
 
 **Combining** up to 16 shares, each read as above. Shares are named by their position in the
 order entered, counted from 1.

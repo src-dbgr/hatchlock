@@ -36,7 +36,9 @@ import static java.nio.charset.StandardCharsets.US_ASCII;
  * <b>Public versus secret.</b> Indices, thresholds and set ids are public, and so are the Lagrange
  * coefficients computed from them; branches and loop bounds depend only on them and on whether a
  * digest passed. Products with a secret operand use {@link Gf256#mul}, which has no table and no
- * branch.
+ * branch. The claim is about the field arithmetic: the text encoding (the alphabet's
+ * {@code charAt} and {@code indexOf} when a share is written or read) is the same as that of the
+ * recovery code and has the same residual.
  */
 final class RecoveryShares {
 
@@ -115,18 +117,26 @@ final class RecoveryShares {
             throw new IllegalArgumentException("Not a shared value");
         }
         List<RecoveryShare> shares = new ArrayList<>(count);
-        for (int x = 1; x <= count; x++) {
-            byte[] y = new byte[RecoveryShare.VALUE_LENGTH];
-            for (int b = 0; b < y.length; b++) {
-                int accumulator = 0; // Horner's rule from the highest coefficient
-                for (int i = coefficients.length - 1; i >= 0; i--) {
-                    accumulator = Gf256.mul(accumulator, x) ^ (coefficients[i][b] & 0xFF);
+        boolean done = false;
+        try {
+            for (int x = 1; x <= count; x++) {
+                byte[] y = new byte[RecoveryShare.VALUE_LENGTH];
+                for (int b = 0; b < y.length; b++) {
+                    int accumulator = 0; // Horner's rule from the highest coefficient
+                    for (int i = coefficients.length - 1; i >= 0; i--) {
+                        accumulator = Gf256.mul(accumulator, x) ^ (coefficients[i][b] & 0xFF);
+                    }
+                    y[b] = (byte) (Gf256.mul(accumulator, x) ^ (value[b] & 0xFF));
                 }
-                y[b] = (byte) (Gf256.mul(accumulator, x) ^ (value[b] & 0xFF));
+                shares.add(new RecoveryShare(setId, threshold, x, y));
             }
-            shares.add(new RecoveryShare(setId, threshold, x, y));
+            done = true;
+            return shares;
+        } finally {
+            if (!done) {
+                shares.forEach(RecoveryShare::close); // nothing half-made survives a failure
+            }
         }
-        return shares;
     }
 
     // ------------------------------------------------------------------ interpolation
@@ -168,11 +178,13 @@ final class RecoveryShares {
     /** Whether a combined {@code V'} carries the digest of its secret part (constant-time compare). */
     static boolean digestMatches(byte[] value) {
         byte[] secret = Arrays.copyOf(value, SlotKeys.RECOVERY_SECRET_LENGTH);
+        byte[] carried = Arrays.copyOfRange(value, secret.length, value.length);
         byte[] digest = digest(secret);
         try {
-            return MessageDigest.isEqual(digest, Arrays.copyOfRange(value, secret.length, value.length));
+            return MessageDigest.isEqual(digest, carried);
         } finally {
             Arrays.fill(secret, (byte) 0);
+            Arrays.fill(carried, (byte) 0);
             Arrays.fill(digest, (byte) 0);
         }
     }
@@ -575,10 +587,10 @@ final class RecoveryShares {
     }
 
     /**
-     * Tells a recovery code from a share (4.4.2): a prefix decides; without one, 55 characters are
-     * a code and 65 a share. Text with more than 55 characters, or that starts with the header (set
-     * id and threshold) of a share already entered, counts as a share, so that its length error
-     * speaks of a share.
+     * Tells a recovery code from a share (4.4.2): a prefix decides; without one, text that starts
+     * with the header (set id and threshold) of a share already entered is a share; otherwise 55
+     * characters are a code, and 65, or any other number above 55, a share, so that its length
+     * error speaks of a share.
      *
      * @param headers the {@link RecoveryShare#header()}s of the shares already entered
      * @throws InvalidRecoveryShareException LENGTH, naming both lengths, for anything else
@@ -591,10 +603,13 @@ final class RecoveryShares {
             return Form.SHARE;
         }
         int length = RecoveryShare.countCharacters(typed);
+        if (startsWithHeader(typed, headers)) {
+            return Form.SHARE; // checked first: a share with 10 characters missing is still a share
+        }
         if (length == RecoveryCode.LENGTH) {
             return Form.CODE;
         }
-        if (length > RecoveryCode.LENGTH || startsWithHeader(typed, headers)) {
+        if (length > RecoveryCode.LENGTH) {
             return Form.SHARE;
         }
         throw new InvalidRecoveryShareException(InvalidRecoveryShareException.Problem.LENGTH, OptionalInt.empty(),

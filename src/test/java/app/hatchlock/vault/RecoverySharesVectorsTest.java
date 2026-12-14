@@ -699,6 +699,8 @@ class RecoverySharesVectorsTest {
         formNode(forms, "40 characters with the header of an entered share", bare(a.share(2)).substring(0, 40), List.of("4HM3"));
         formNode(forms, "40 characters, no header known", bare(a.share(2)).substring(0, 40), List.of());
         formNode(forms, "54 characters of a code", codeText(S1).substring(6, 70), List.of());
+        formNode(forms, "55 characters with the header of an entered share: a share",
+                bare(a.share(2)).substring(0, 55), List.of("4HM3"));
         return root;
     }
 }

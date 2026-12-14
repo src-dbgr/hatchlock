@@ -12,7 +12,9 @@ package app.hatchlock.vault;
  * ({@code Gf256Test}) compares the multiplication with a table-based reference on all 65 536
  * pairs and checks that this source file holds no table, branch or conditional expression. The
  * JIT gives no guarantee that branch-free code stays branch-free; that residual is the same as
- * for every constant-time comparison in Java.
+ * for every constant-time comparison in Java. The claim covers the field arithmetic only; the
+ * text form of a share (alphabet lookups when it is written or read) is handled like the recovery
+ * code's.
  */
 final class Gf256 {
 

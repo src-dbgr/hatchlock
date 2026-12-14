@@ -314,7 +314,7 @@ public final class RecoveryShare implements AutoCloseable {
                     throw new InvalidRecoveryShareException(InvalidRecoveryShareException.Problem.CHARACTER,
                             group <= GROUPS ? OptionalInt.of(group) : OptionalInt.empty(),
                             (letterU ? "U is not used in recovery shares"
-                                    : "A recovery share has only the digits 0-9 and the letters A-Z without I, L, O and U")
+                                    : "A recovery share has only the digits 0-9 and the letters A-Z except U")
                                     + (group <= GROUPS ? "; check group " + group + "." : "."),
                             Map.of("letterU", letterU));
                 }
