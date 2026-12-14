@@ -1,9 +1,9 @@
 # Concept: synchronising a vault through a shared folder
 
-*Status: draft, December 2026 (revision 2: the findings of a second independent adversarial
-review folded in, 12.3; revision 1: the author's attacker review and a first independent review,
-12.1 and 12.2). Not built. Section numbers of the form
-"DESIGN 9.4" refer to [DESIGN.md](../../DESIGN.md), "F7 §16" to the specification
+*Status: draft, December 2026 (revision 3: the findings of a re-review folded in, 12.4; revision 2:
+a second independent adversarial review, 12.3; revision 1: the author's attacker review and a first
+independent review, 12.1 and 12.2). Not built. Section numbers of the form "DESIGN 9.4" refer to
+[DESIGN.md](../../DESIGN.md), "F7 §16" to the specification
 [docs/vault-format-7.md](../vault-format-7.md), "EM2 9.1" to the concept
 [entry-model-2.md](entry-model-2.md) and "UR 15.5" to the concept
 [unlock-and-recovery.md](unlock-and-recovery.md).*
@@ -132,31 +132,44 @@ tombstones, attachments and chunks, the state record and the manifest. That make
 * a full copy of the vault under its slots of that time, as every backup is (UR 9.4).
 
 ```
-file    = header (68) || tag (64) || payload
-header  = "hlsync1\0" (8) || epoch (8) || dev (4) || seq (8) || ident (32) || length (8)
-payload = the format 7 vault file, `length` bytes
-epoch   = first 8 bytes of SHA-256(token_salt of the payload)                 7.2
+file    = header || tag (64) || payload
+header  = "hlsync2\0" (8) || epoch (8) || dev (4) || seq (8) || ident (32)
+          || unlock length (4) || unlock || payload length (8)
+unlock  = token_salt (32) || m (4) || t (1) || p (1)                         the payload's vault row
+          || slot count (1, 0 to 17)
+          || for each master and passkey slot of the payload, sorted by id:
+             id (16) || kind (1) || params length (2) || params || wrapped length (2) || wrapped
+payload = the format 7 vault file, `payload length` bytes
+epoch   = first 8 bytes of SHA-256(token_salt)                                7.2
 dev     = the publisher's device id (4 bytes)                                 3.3
 seq     = the publisher's sequence number in this epoch, 1 to 2^53 − 1       6.2
 ident   = SHA-256 of the payload's manifest record (193 bytes as stored)     the snapshot's identity
 K_snap  = HKDF-Expand(RK, "seed-perm-pw-mgr/v1/sync/snapshot", 64)
-tag     = HMAC(K_snap, header || payload)
+tag     = HMAC(K_snap, header || payload)                                     HMAC-SHA-512 (F7 §2)
 ```
 
+Every length is bounded before it is read: `unlock` at most 32 KiB, each `params` within its
+kind's bound (F7 §18.2 step 0), each `wrapped` exactly 161 bytes (97 + 64), `payload length`
+equal to the file size minus header and tag and at most the cap (3.6).
+
 * **Authenticated before SQLite.** A device of the same epoch checks the tag over the whole file
-  with a streaming HMAC through one reused buffer before it opens the payload with SQLite (3.6).
-  A file from someone without `RK` is noise to it; the SQLite parser, the schema check and the
-  bounds of F7 §18.2 are a second line, no longer the first.
+  with a streaming HMAC through one reused buffer, over the bytes as they are written into its
+  private copy, before it opens that copy with SQLite (3.6). A file from someone without `RK` is
+  noise to it; the SQLite parser, the schema check and the bounds of F7 §18.2 are a second line,
+  no longer the first.
+* **Unlock without SQLite.** The `unlock` block carries what a device needs to reach `RK` of the
+  file's epoch: the token salt and parameters, and the master and passkey slots (parameters and
+  wrap, F7 §4). A device that lacks that epoch's key (a re-key elsewhere, 7.2; joining, 8.2) opens
+  a slot from the header with the typed passphrase (aad of F7 §4.3 computed from the header),
+  derives `RK` and `K_snap`, and checks the tag before SQLite sees a byte of the payload. The block
+  is covered by the tag, and after the tag the reader checks that it equals the payload's `vault`
+  row and slots (3.6 step 6). It contains nothing that the payload does not hold in plain text
+  already (F7 §3, §4).
 * **Identity.** `VACUUM INTO` copies the manifest record byte for byte, so `ident` is the hash of
   the live vault's manifest record at the publish. It names a snapshot independently of nonces,
   page layout and file names; `seen` (4.2) and the configuration (3.3) record it.
-* **In plain text:** the epoch (the `token_salt` of the payload is plain text anyway, F7 §3), the
-  device id (also the file name), the sequence number (how often the device published) and the
-  length.
-* **Without `RK`** (a former epoch, a device that joins, 7.2 and 8.2) a payload is read only on
-  the user's request, after the user typed a passphrase, and only within the bounds of F7 §5
-  step 1 (the `vault` row and the master slot) before the slot opens. Once it opens, the device
-  derives `RK` of that epoch and checks the tag before it reads anything else of the payload.
+* **In plain text:** the epoch, the device id (also the file name), the sequence number (how often
+  the device published), the lengths and the unlock block (all plain text in the payload as well).
 
 The state record of the payload carries the publisher block `sync.pub` (4.2), which must agree
 with `dev` and `seq` of the header. Extension `.hlsync`, so that the vault list of the live folder
@@ -171,12 +184,22 @@ never mistakes one for a vault or for a conflict copy of one.
 * **Where it lives:** in the sync configuration (3.1), in the live vault's `sync.pub.dev`, and in
   the **high-water file** below. On unlock all must agree.
 * **The high-water file** `sync/<sha256>.hw`, beside the configuration, holds the device id, the
-  epoch, the last sequence number published, and the manifest generation of the live vault after
-  the last write of a sync-aware writer on this device. It is written (with `fsync`) by every such
-  write and every publish, and is **kept out of backups**: on macOS with the Time Machine exclusion
-  attribute (`tmutil addexclusion`), on Windows it lies in `%LOCALAPPDATA%`, which File History
-  does not back up by default; on Linux backup tools have no common exclusion, and the help says to
-  exclude the folder. A backup therefore cannot bring it back together with an old vault.
+  epoch, the last sequence number published, and the manifest generation of the live vault after the
+  last write of a sync-aware writer on this device. It is written (with `fsync`) **only after a
+  write transaction has committed**, with the generation that commit wrote (never before the commit,
+  never for a merge that was refused or rolled back), and by every publish (3.5 step 2). A crash
+  between a commit and this write leaves the file one generation behind the vault, which reads as
+  "only writers without sync wrote" and changes nothing; the opposite order would leave it ahead of
+  the vault and burn a device id for nothing. It is **kept out of backups**: on macOS with the Time
+  Machine exclusion attribute (`tmutil addexclusion`), on Windows it lies in `%LOCALAPPDATA%`, which
+  File History does not back up by default; on Linux backup tools have no common exclusion, and the
+  help says to exclude the folder. A backup therefore usually cannot bring it back together with an
+  old vault (exceptions in 10).
+* **The `sync/` files follow the vault.** `<sha256>` is derived from the vault's path (3.1).
+  `hatch vaults move`, a rename of the vault and *Restore* under the same name move or re-key the
+  configuration, high-water file and sync index together with the vault in the same operation;
+  a vault moved by other means (Finder) finds no high-water file at its new path and takes a new
+  device id (the safe side).
 * **Restore and copy detection (automatic, local).** If the high-water file is **missing**, names
   **another device id**, or records a **later state than the live vault** (a larger generation or
   sequence number: the vault went back), the vault's counters may already have been used for other
@@ -215,23 +238,27 @@ vault is unlocked and writable, because it needs `RK` and writes the live vault.
    taken in this order: the canonical names of registered devices (`<id>.hlsync`), then the others
    by name; at most 64 per cycle. The rest are skipped and reported ("the sync folder holds too
    many files"); they never stop the files that come first.
-2. **Pull**, within a **byte budget** of 512 MiB read per cycle: for each file read the header
-   (132 bytes, 3.2) and skip it without reading further if its `(dev, epoch, seq, ident)` was
-   already handled (merged, ignored, or refused) or is a duplicate of another file of this cycle.
-   Otherwise copy it into a private local temporary file, authenticate and verify it (3.6), and
-   decide what it is (3.7). Verdicts are cached by `(dev, epoch, seq, ident)` for files with a
-   valid tag and by the SHA-256 of the whole file for others, so a renamed or touched file is not
-   read again. A file that fails is reported once (6.3) and its name is retried with back-off
-   (1 minute, doubling, at most 1 hour). A failure of one file never stops the others.
+2. **Pull**, within a **byte budget** of 512 MiB read per cycle, and at most 1 GiB per hour spent on
+   files whose tag turned out wrong (further such files wait for the next hour): for each file read
+   the header (3.2) and skip it without reading further if its `(dev, epoch, seq, ident)` belongs to
+   a file whose tag **verified** earlier (merged, ignored, or refused) or earlier in this cycle. An
+   unauthenticated header never causes a skip by itself: a planted copy of a real header only costs
+   one read. Otherwise copy the file into a private local temporary file, authenticate and verify it
+   (3.6), and decide what it is (3.7). Verdicts are cached by `(dev, epoch, seq, ident)` for files
+   with a valid tag and by the SHA-256 of the whole file for others, so a renamed or touched file is
+   not read again. A file that fails is reported once (6.3) and its name is retried with back-off (1
+   minute, doubling, at most 1 hour). A failure of one file never stops the others.
 3. **Merge** all accepted snapshots and the live vault in **one write transaction** of the live
    vault (section 5), after the identity checks of 3.3: n-way, not one file after another, so that
    a version that is already superseded in some file never produces a conflict copy (5.4).
    Materialisation (5.2) is part of this transaction.
-4. **Publish** if the live vault changed since the last publish by anything but the publish's own
-   write of `sync.pub` and materialisation alone (a merge that took something, or a local write),
-   or if the last publish is more than 24 hours old (a **heartbeat**, so that the others can tell
-   a quiet device from a withheld one, 6.2): write `sync.pub` (4.2) in a write transaction, then
-   the snapshot (3.5).
+4. **Publish** if the live vault changed since the last publish by anything but a change of
+   `sync.pub` (its `seen` included) and materialisation alone (a merge that took something else,
+   or a local write), or if the last publish is more than 24 hours old (a **heartbeat**, so that
+   the others can tell a quiet device from a withheld one, 6.2): write `sync.pub` (4.2) in a write
+   transaction, then the snapshot (3.5). Because merging a peer's heartbeat changes only `seen`,
+   heartbeats never cause publishes elsewhere (no ping-pong). Each heartbeat costs every peer one
+   pull of the whole file per day; that is part of the budget of question 8 (15).
 
 **When.** At every unlock (after the purge of F7 §13.2), after every local write (debounced:
 5 s without a further write, and at once when the vault locks), and while the vault is unlocked
@@ -299,12 +326,15 @@ Every file in the exchange folder is **untrusted** until authenticated, whoever 
    not the number of entries; the cap is set from a vector of the largest vault the app supports
    (5 000 entries at the record limit, 32 MiB of attachments, every slot, with SQLite's page
    overhead), and the publisher checks its own snapshot against it (3.5).
-2. **Header** (132 bytes): the magic, `length` = file size − 132, `seq` within bounds. `epoch`
-   decides the path: the current epoch goes on with step 3; an epoch in this device's chain before
-   the current one is a **former epoch**: ignored and reported, never read further (7.2); an
-   unknown epoch goes to 7.2, which reads nothing further without the user.
+2. **Header** (3.2): the magic, every length within its bound, `payload length` = file size −
+   header − 64, `seq` within bounds, and `epoch` = the first 8 bytes of SHA-256 of the `unlock`
+   block's token salt. `epoch` decides the path: the current epoch goes on with step 3; an epoch in
+   this device's chain before the current one is a **former epoch**: ignored and reported, never
+   read further (7.2); an unknown epoch goes to 7.2, which reads nothing but the header without
+   the user, and nothing of the payload before the tag verified.
 3. Copy the file into `sync/tmp/` through one reused buffer, at most cap + 1 bytes, computing the
-   HMAC on the way. Check on the descriptor that size and modification time did not change during
+   HMAC over the bytes as they are written into the copy (so the bytes verified are the bytes
+   later opened). Check on the descriptor that size and modification time did not change during
    the copy; if they did, the file was being replaced: skip, try next cycle. **A wrong tag**:
    "damaged", skipped. Nothing of the payload has reached SQLite.
 4. Apply the rollback and plausibility rules of 6.2 to `dev` and `seq` (now authenticated).
@@ -313,8 +343,10 @@ Every file in the exchange folder is **untrusted** until authenticated, whoever 
    that Hatchlock must be updated here (6.3). WAL or another format: "damaged", skipped.
 6. Open the payload read-only (`immutable=1`, `trusted_schema = OFF`) and verify it exactly as an
    unlock does (F7 §18.2, step 0 bounds first). Then check: `sync.vault` equals the live vault's
-   (4.2); the last element of its epoch chain is the header's `epoch`; `sync.pub.dev` and
-   `sync.pub.seq` equal the header's; its manifest record hashes to `ident`. Against (K)
+   (4.2); the last element of its epoch chain is the header's `epoch`, which is also the first 8
+   bytes of SHA-256 of the payload's `token_salt`; the header's `unlock` block equals the payload's
+   `vault` row parameters and its master and passkey slots; `sync.pub.dev` and `sync.pub.seq` equal
+   the header's; its manifest record hashes to `ident`. Against (K)
    (section 11) these checks give no authenticity: a holder of a former `DK` knows `sync.vault`
    and the chain; 7.2 handles that.
 7. The **chunks** of every attachment header that the live vault does not hold yet are read one at
@@ -347,9 +379,9 @@ has merged the removal. It never deletes a file it could not authenticate.
 
 1. No SQLite connection is ever opened on a file in the sync folder. Snapshots are copied to a
    local temporary file first (3.6), authenticated by their envelope (3.2), and only then opened
-   `immutable`, read-only. The two exceptions, a former or unknown epoch (7.2) and joining (8.2),
-   start only on the user's request and read the bounded `vault` row and master slot before the
-   tag can be checked.
+   `immutable`, read-only. This holds for an unknown epoch (7.2) and for joining (8.2) too: the
+   slot is opened from the envelope's header, without SQLite. The one exception is the manual
+   merge of a conflict copy of a live vault, which has no envelope and is picked by the user (8.4).
 2. No SQLite file with a journal is ever created there: `VACUUM INTO` targets a local file (3.5).
 3. Format 7 and every later format keep `journal_mode = DELETE`; WAL files are refused (F7 §3).
 4. The live vault is refused as a sync source if it lies inside the sync folder (3.1).
@@ -698,13 +730,21 @@ service's history with an old slot secret (12.3, H3).
    * **a new master replacing the one this device has:** the user types the **new** master once
      here ("The master passphrase was changed on MacBook on 14 Dec. Type the new one to take it
      over here."). It must open the pending slot (one Argon2id run). Until then the old master
-     still opens the vault on this device;
+     still opens the vault on this device. So that this works at the **unlock screen** too, before
+     `RK` is available to open the sync index, the pending master slot's id, parameters and wrap
+     (not secret: the same bytes are plain text in every snapshot, F7 §4) are also kept in the sync
+     configuration (3.1). A passphrase that does not open the vault's master slot is tried on the
+     pending one; if it opens, it yields the same `DK`, the vault unlocks, and the change is
+     applied as confirmed;
    * **a new recovery slot:** "Was this you? Recovery code 4 was made on MacBook on 14 Dec.";
    * **a passkey or device slot added or removed elsewhere:** "Was this you?";
    * **a new device in the registry** (4.2): "New device <label> joined sync. Not you? Re-key now."
 
    *Yes* applies the change. *No* leaves it pending and offers the re-key (7.2), which ends with
-   every slot new; a rejected change is never applied.
+   every slot new; a rejected change is never applied. Pending changes are bounded: per bringing
+   device at most one pending master, one recovery slot and 16 others; a newer change of the same
+   kind from the same device replaces the older pending one (the user is asked about the latest
+   state, not every step), and the oldest beyond the bound are dropped with a notice.
 5. **No automatic winner.** Two masters or two recovery slots in the candidate (two devices changed
    the master, or the recovery code, while apart), or a candidate that breaks the slot set rule
    (F7 §4.6: A removed the master of `{M, R, P}` while B removed its last passkey) are held as in
@@ -714,11 +754,17 @@ service's history with an old slot secret (12.3, H3).
    by `created`, a sequence number or a clock, and nothing is put back by rule.
 6. **Limits.** More than 16 passkey or 16 device slots in the candidate: the snapshot that brings
    the excess is excluded from this merge and the user is told.
-7. **Capacity.** `removedSlots` holds at most 64 ids and is never shortened before phase 4; a slot
-   change that finds no room is refused with "sync your other devices first, then remove old
-   unlock methods" until retention exists. Phase 4 replaces ids that every registered device has
-   acknowledged by a compact floor `{"before": T, "live": [ids]}` (every slot created before `T`
-   that is not in `live` counts as removed); its join rule gets its own review in that phase.
+7. **Capacity.** `removedSlots` holds at most 64 ids and is never shortened within an epoch before
+   phase 4. A snapshot whose ids would take the union beyond 64 is excluded from the merge and
+   reported, like an excess of passkeys (step 6). A local slot change that finds no room is refused
+   with "This vault has recorded too many removed unlock methods. Re-key it to start anew." The
+   **re-key** is never refused for this: it replaces every slot, and the new epoch starts with
+   `removedSlots` empty (7.2), because ids of former-epoch slots mean nothing in it (former-epoch
+   files are never read). Someone with `DK` who fills the list with junk ids (12.4, N1) can
+   therefore block slot changes, but not the re-key that removes them. Phase 4 replaces ids that
+   every registered device has acknowledged by a compact floor `{"before": T, "live": [ids]}` (every
+   slot created before `T` that is not in `live` counts as removed); its join rule gets its own
+   review in that phase.
 8. **Unknown slot kinds** are merged by id like all others; a device that does not understand one
    is read-only and does not merge at all (3.4).
 
@@ -791,8 +837,12 @@ these rules apply (3.6 step 4). A peer's snapshot
 * with a number **more than 2^20 above** the recorded one: implausible (a device publishes a few
   thousand times a year). It is merged like any snapshot, but the number is **not recorded** and
   the user is told ("iMac's copy carries an implausible sequence number"), so that one file cannot
-  make every later file of that device look old. Only someone with the current `DK` can write such
-  a file (11, (D)); a re-key ends its effect.
+  make every later file of that device look old. When nothing is recorded yet for that device in
+  this epoch, the bound is absolute: a first number above 2^20 is treated the same way. The same
+  two bounds apply to a file with this device's own id before the identity-split prompt of 3.3: a
+  number more than 2^20 above its own last publish (or above 2^20 in a fresh epoch) is reported as
+  implausible, not taken as a second device. Only someone with the current `DK` can write such a
+  file (11, (D)); a re-key ends its effect.
 * **Freezing.** The status shows, per device, the time of its newest merged snapshot
   (`sync.pub.at`, sealed). Every device publishes at least daily while unlocked (the heartbeat,
   3.4). A device not heard from for 14 days is marked in the status ("iMac: no changes received
@@ -872,8 +922,10 @@ epochs of the vault, and the envelope carries the epoch of each file in plain te
 a device recognises a former or unknown epoch without reading the payload.
 
 **The device that re-keys (A)** appends the new salt's hash to the chain (dropping the oldest if
-there are 16 already), resets `sync.pub` (sequence numbers and `seen` start anew, 6.2), sets
-`epoch.since` to the new `rotation.since`, and from then on:
+there are 16 already), resets `sync.pub` (sequence numbers and `seen` start anew, 6.2), empties
+`removedSlots` (every slot is new; 5.8 step 7), sets every `lww.<key>.n` to 0 (so that a counter
+pushed up under the former key wins nothing in the new epoch), sets `epoch.since` to the new
+`rotation.since`, and from then on:
 
 * publishes under the new key;
 * **never merges a snapshot of a former epoch.** Whoever holds the former `DK` is exactly whom the
@@ -885,8 +937,9 @@ there are 16 already), resets `sync.pub` (sequence numbers and `seen` start anew
 
 **A re-key by a writer without sync** (an older version on this device) leaves the chain's last
 element unequal to the hash of the vault's `token_salt`. Materialisation (5.2) notices it, appends
-the hash, and treats it as a re-key of this device: `sync.pub` reset, `epoch.since` set, and the
-rules above from then on.
+the hash, and treats it as a re-key of this device: `sync.pub` reset, `removedSlots` emptied and
+`sync.slots` set to the new slots, `lww` counters reset, `epoch.since` set, and the rules above
+from then on.
 
 **While the re-key has not arrived.** A device that has not seen A's new epoch keeps working, and
 publishing, under the former `DK`: whatever the user writes there is readable by whoever holds that
@@ -906,11 +959,13 @@ per epoch). B:
    SHA-256 of the file, so that a different file of the same name asks again; a garbage file must
    not stop sync for good). Its wording warns: "Ignore it only if this vault was not re-keyed on
    another device.";
-2. on the user's request, reads the payload's `vault` row and master slot within the bounds of
-   F7 §5 step 1 (the only part of an unauthenticated payload ever read, 3.2) and runs one Argon2id
-   with the typed passphrase on that slot (a passkey slot once passkeys exist). A wrong passphrase
-   changes nothing. If it opens, B derives that epoch's `RK` and checks the envelope's tag before it
-   reads anything else;
+2. on the user's request, takes the master slot from the envelope's `unlock` block (3.2; a passkey
+   slot once passkeys exist), within its bounds, and runs one Argon2id with the typed passphrase on
+   it. No byte of the payload is read and SQLite is not involved. A wrong passphrase changes
+   nothing. If it opens, B derives that epoch's `RK` and `K_snap` and checks the tag over the whole
+   file before anything else (3.6). A planted file with an invented epoch can therefore make B ask
+   for the passphrase, but it gets nothing back: the typed passphrase never leaves B, and a file
+   whose slot does not open, or whose tag does not verify, is refused;
 3. **refuses a new epoch that opens with the former master.** If the same passphrase (and key
    file) also opens B's own master slot, the candidate is refused: a real re-key requires a new
    master passphrase (DESIGN 9.20), and (K), who may know the former master, could otherwise make
@@ -923,6 +978,9 @@ per epoch). B:
    file does not belong to this vault", and step 1's pause ends for that file. These checks keep
    files of other vaults out; against (K) they prove nothing (3.6 step 6); step 3 and the user's
    knowledge of the new master are what does;
+   a device whose current epoch is no longer in the peer's chain (more than 16 re-keys behind)
+   cannot catch up and must join again (8.2): "This computer missed too many re-keys; add it to
+   the synced vault anew.";
 5. shows the new epoch before taking it: made on <device label> at <`rotation.since`>, its slots
    (master, recovery code number, passkeys), and asks "Was this vault re-keyed on <device>?".
 
@@ -1005,11 +1063,18 @@ kept off the cloud, or passkeys only once they exist.
 
 *Add this computer to a synced vault*: choose the exchange folder; the app lists the snapshots
 (by file name only: nothing is authenticated yet); the user types the master passphrase; the
-app reads the `vault` row and master slot of the snapshot with the newest file time within the
-bounds of F7 §5 step 1, opens the slot, derives `RK` and checks the envelope's tag before it reads
-anything else (3.2). It then authenticates and verifies every snapshot of the folder with that key
-(3.6), merges them, and writes the result as a new local vault (a name of the user's choice),
-without the envelope, with a new device id and a new high-water file (3.3). It then publishes.
+app opens the master slot of the envelope's `unlock` block of the snapshot with the newest file
+time, derives `RK` and checks the tag over the whole file before SQLite sees the payload (3.2). It
+then authenticates and verifies every snapshot of the folder with that key (3.6), merges them, and
+writes the result as a new local vault (a name of the user's choice), without the envelope, with a
+new device id and a new high-water file (3.3). It then publishes.
+
+**Slots when joining.** The new vault takes the **slot set of the snapshot whose master slot the
+typed passphrase opened**, as it is in that file (its `removedSlots` included). Every difference in
+the slots of the other snapshots, additions and removals alike, becomes a pending change as in 5.8
+step 4, confirmed by the user; the `removedSlots` of the other snapshots do not remove a slot of the
+new vault without that. A snapshot whose author filled `removedSlots` to remove the user's master
+everywhere (12.4, N2) therefore cannot lock a joining device out.
 
 A joining device has no history: if every file in the folder is old (rolled back, 6.1), it starts
 from the old state and catches up as soon as another device publishes. If the folder holds
@@ -1109,9 +1174,13 @@ other devices*:
 * **Changes that have not arrived protect nothing yet.** A device that has not received a new
   master or a re-key keeps writing under the old secret or key (7.1, 7.2); the status says which
   device.
-* **Restores rely on the high-water file staying out of backups** (3.3). On Linux, and after a
-  direct computer-to-computer migration that copies it, a restore or clone can keep the old device
-  id; the split detection then needs the folder to show both devices' files.
+* **Restores rely on the high-water file staying out of backups** (3.3). It comes back, and a
+  restore or clone can keep the old device id, with: Linux backup tools; a direct
+  computer-to-computer migration; Windows system image backups and other whole-disk images (they
+  ignore File History's choice of folders); macOS clone tools that copy the disk and ignore Time
+  Machine's exclusions. The split detection then needs the folder to show both devices' files.
+* **A vault moved outside Hatchlock** (in the Finder) loses its `sync/` files and syncs as a new
+  device (3.3).
 * **Each device's snapshot is a full copy.** N devices keep N copies in the folder; every publish
   uploads the whole file. Sync clients that transfer changed blocks help little, because
   `VACUUM INTO` lays pages out anew. A later format could keep attachments as separate immutable
@@ -1119,7 +1188,7 @@ other devices*:
 * **Memory.** The JVM never frees memory (Epsilon GC, DESIGN 7.2). Authenticating a file streams
   it through one buffer; a pull of a new file then reads every record once to verify the manifest
   (about the size of the file in allocations). Old, duplicate and already-handled files are
-  rejected from their header (3.4), so a folder full of valid old copies costs 132 bytes each; a
+  rejected from their header (3.4), so a folder full of valid old copies costs one header read each; a
   per-cycle byte budget bounds the rest. A merge opens only the records whose bytes differ from the
   live vault's (adoption keeps unchanged records byte-identical across devices). A publish checks
   its file against the live vault's manifest without opening every record (3.5), but
@@ -1268,6 +1337,24 @@ found the points below. All are resolved in revision 2:
 | L8 | Adopting and copying read-only entries needed an amendment of F7 §12 rule 3. | low | Listed in 4.4. |
 | N | Nits: `ext.rekey` for `ext.sync.rekey` in 5.3; `ext.sync` size; member order of `ext.sync` and `vv` unspecified; 6.3 named devices after unverified file names; `K_sync` never rotates. | — | Corrected (5.3, 4.1); 1 210 bytes; canonical order defined (4.1); messages name a device only after the tag verified (6.3); stated with its consequence (4.3). |
 
+No high or medium finding of this round was open after revision 2; the re-review (12.4) found new
+ones.
+
+### 12.4 Re-review of revision 2
+
+A re-review of revision 2 confirmed that the resolutions of H1 to H4 and M1 to M7 hold, and found
+the points below. All are resolved in revision 3:
+
+| # | Finding | Severity | Resolution |
+|---|---|---|---|
+| N1 | The H3 attacker (an old slot secret and an old snapshot give `DK`) could fill `removedSlots`, which is merged at once even while slot changes are held, with 64 junk ids: every slot change was then refused, and so was a re-key, which records removed ids, so the user could not evict the attacker. | high | The re-key, and the materialisation of a re-key by an older writer, start the new epoch with `removedSlots` empty; the capacity refusal never applies to a re-key, and its message points to it; a snapshot that would take the union beyond 64 is excluded (5.8 step 7, 7.2). |
+| N2 | A joining device took `removedSlots` from every snapshot, so a poisoned one could remove the user's master on a new device. | medium | A joining device takes the slot set of the snapshot whose master slot the typed passphrase opened; every difference in other snapshots is pending as in 5.8 (8.2). |
+| N3 | The high-water file could be written before a commit or for a refused merge, leaving it ahead of the vault and burning device ids; moving a vault lost its `sync/` files; image backups and clone tools that ignore Time Machine exclusions restore the file. | medium | Written only after a commit, with the committed generation; `hatch vaults move`, rename and restore carry the `sync/` files; the backup exceptions are listed in 10 (3.3, 10). |
+| N4 | The plain, unauthenticated epoch in the header let (F) trigger the "re-keyed, unlock with the new master" prompt and have its planted payload parsed by SQLite. | medium | The envelope carries an `unlock` block (token salt, parameters, master and passkey slots), bounded and covered by the tag, so that 7.2 and joining open the slot, derive `RK` and check the tag without SQLite; `epoch` is checked against the block's salt; the planted prompt yields nothing (3.2, 3.6, 3.8, 7.2, 8.2). |
+| N5 | It was not stated that changes of `sync.pub` never trigger a publish, so heartbeats could ping-pong; heartbeat pulls were missing from the budget. | medium | Stated (3.4 step 4); heartbeat pulls and uploads are in question 8. |
+| N6 | Smaller points: the pending master could not be used at the unlock screen; pending changes were unbounded; no absolute bound for the first `seq` of an epoch, also before the own-id split prompt; `lww.n` survived a re-key; a device more than 16 re-keys behind was undefined; duplicates were skipped on an unauthenticated header; bad-tag files had no byte bound. | low | Pending master slot kept in the configuration and tried at unlock; pending changes bounded and collapsed per device and kind; absolute bound 2^20 in a fresh epoch, also for own ids; `lww.n` reset at a re-key; such a device joins again; skip only after a verified tag; 1 GiB per hour on bad-tag files (3.4, 5.8, 6.2, 7.2). |
+| N7 | Nits: the HMAC hash was unnamed; the tag should cover the bytes as written to the local copy; 3.6 step 6 should check `epoch` against the payload's `token_salt`. | — | HMAC-SHA-512 named; tag computed over the bytes written to `sync/tmp/`; check added (3.2, 3.6). |
+
 No high or medium finding of this round is open. Residual risks are in sections 10 and 11.
 
 ## 13. Test vectors and tests
@@ -1330,7 +1417,11 @@ copies with their derived ids, and the refusals. Cases:
 | E9 | a carried entry whose id is a tombstone of the new epoch | carried as a copy with a derived id |
 | N1 | the envelope: `K_snap`, the header, the tag for a fixed payload; one flipped byte in header, payload and tag | the tag; each flip refused |
 | N2 | `ident` of a snapshot and of the live vault it was made from | equal |
-| Q1 | a peer `seq` 2^20 + 1 above the recorded one | merged, not recorded, reported |
+| N3 | an envelope whose `unlock` block differs from the payload's slots; an `epoch` that is not the hash of the block's salt | refused (after the tag; before SQLite for the epoch) |
+| N4 | the master slot of an `unlock` block opened with a fixed passphrase, `RK` and the tag, with no SQLite call | the tag verifies |
+| S9 | a snapshot with 64 junk ids in `removedSlots`; then a re-key | slot changes refused with the re-key message; the re-key succeeds and its epoch starts with `removedSlots` empty |
+| S10 | a join where the opened snapshot holds `{M,R}` and another lists `M` in `removedSlots` | the new vault has `{M,R}`; the removal pending |
+| Q1 | a peer `seq` 2^20 + 1 above the recorded one; a first `seq` of 2^20 + 1 in a fresh epoch; an own-id file 2^20 + 1 above the last publish | merged, not recorded, reported; the same; reported, no split prompt |
 | D1 | `derived("copy", …)`, `derived("copy-secret", …)`, `derived("copy-attachment", …)` for fixed inputs | the UUIDs (version 4, variant 10) |
 | L1 | the largest `ext.sync` (32 members, 8 bases, `copy` and `rekey`) and the largest `sync` state key (32 devices with 48-byte labels of the costliest escaping, 34 slots, 64 removed ids, 16 epochs, full `seen`, every `lww`) | their exact byte counts: at most 1 210 and 12 000; the entry still within the record limit |
 
@@ -1440,9 +1531,11 @@ Small pull requests, each with its DESIGN.md, API.md, user-guide and SECURITY.md
    512 MiB per cycle, 128 MiB per snapshot, 64 removed slot ids before phase 4, 16 epochs?
 7. **Specification:** the merge rules as their own document docs/sync-1.md (recommended), or as a
    section of docs/vault-format-7.md?
-8. **Memory budget under the Epsilon GC:** accept a measured allocation per pull (about the
-   snapshot's size) with the 80 % heap check and "restart to continue", or move verification of
-   snapshots into a short-lived helper process (which would need the keys passed to it)?
+8. **Memory and transfer budget under the Epsilon GC:** accept a measured allocation per pull
+   (about the snapshot's size) with the 80 % heap check and "restart to continue", or move
+   verification of snapshots into a short-lived helper process (which would need the keys passed
+   to it)? The budget includes heartbeats: N devices each pull N − 1 whole snapshots a day even
+   when nothing changed (3.4), and each heartbeat uploads the whole file.
 9. **Non-interactive `hatch`:** never sync (recommended), or publish after a scripted write?
 10. **Conflict winner:** later `updated` (recommended) or "this device's version stays the main
     entry" (different on every device, so not deterministic; would need the copy to be chosen per
