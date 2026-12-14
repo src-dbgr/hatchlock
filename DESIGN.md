@@ -361,7 +361,9 @@ garbage collector.** What remains is listed at the end of this section.
     most ~1.1 GiB, measured with 100 passwords of 128 characters, so the heap
     of 3 GiB is never exhausted.
   * `-XX:+DisableAttachMechanism`: no `jcmd`/`jmap` heap dump by other
-    processes of the same user (tested: attaching fails).
+    processes of the same user (tested: attaching fails), and
+    `-XX:-EnableDynamicAgentLoading`: no agent loaded into the running JVM
+    (the JDK still allows it by default, with a warning).
   * `-XX:-CreateCoredumpOnCrash` and `-XX:-UsePerfData`: no core dump, no
     shared performance file.
   * `-XX:+SuppressFatalErrorMessage`: no fatal-error report after a JVM crash,
@@ -371,6 +373,67 @@ garbage collector.** What remains is listed at the end of this section.
 
   The flags are defined only in `HardenedJvm`, so `java -jar` is hardened as
   well.
+* **Java option variables cannot undo the flags.** A JVM also takes options
+  from the environment: `JAVA_TOOL_OPTIONS` (read by the JVM, before the
+  command line), `_JAVA_OPTIONS` (read by the JVM, *after* the command line, so
+  it wins over every flag: `-XX:-DisableAttachMechanism` there re-enables
+  `jcmd`/`jmap` heap dumps) and `JDK_JAVA_OPTIONS` (read by the `java`
+  launcher, before its own options). Any of them can also add an agent
+  (`-javaagent`, `-agentlib`, `-agentpath`), other code (below) or a heap
+  dump on `OutOfMemoryError`. So:
+  * The relaunch removes all three from the hardened process's environment.
+    If one was set, the launcher prints one note on standard error with the
+    names only, never the values (a trust store password could be among them).
+    The launcher's own JVM still applies them, and prints the JVM's own
+    "Picked up ..." line with the value; it reads no input and holds no
+    secret.
+  * The hardened process does not trust its command line: before it reads any
+    input it reads the options in effect (`HotSpotDiagnosticMXBean`, module
+    `jdk.management`) and checks (`JvmOptions`) every `-XX` flag and `-D`
+    property of `FLAGS`, no heap dump (`HeapDumpOnOutOfMemoryError`,
+    `HeapDumpBefore/AfterFullGC`), no `OnError`/`OnOutOfMemoryError` command,
+    none of the options that load code or open the JVM among all its input
+    arguments (those of the variables included): agents (`-javaagent`,
+    `-agentlib`, `-agentpath`, `-Xrun`), `-Xbootclasspath`, `--patch-module`
+    and `-Djdk.module.*`, `--module-path`, `--upgrade-module-path`,
+    `-Djava.system.class.loader`, `-Djava.security.properties`,
+    `-Dorg.sqlite.*` (`org.sqlite.lib.path` would load a native library of
+    one's choosing into the vault process), `-Dcom.sun.management.*` (JMX),
+    `-Djava.util.logging.config.*` (names classes), `-XX:StartFlightRecording`
+    and `-XX:FlightRecorderOptions`; in a packaged JVM (`jpackage.app-version`
+    set) a class path that is exactly the app's jar, the code source of the
+    check itself (a `-Djava.class.path` in `_JAVA_OPTIONS` could put a jar
+    ahead of it that shadows classes such as the SQLite driver's); and
+    `sun.net.useExclusiveBind` not `false` (on Windows that would let another
+    process bind the app's loopback address and port as well). If anything is
+    weaker it refuses to start (exit code 1), naming the settings and the
+    variables that are set, never their values; it does not relaunch again,
+    which would end the same way. If the options cannot be read at all, that
+    counts as weaker. This list of code-loading options is a denylist: it
+    covers the ways known to us, not every option a future JDK may add.
+    Running the jar directly needs a HotSpot JDK with `jdk.management`
+    (OpenJ9 or a trimmed runtime without it is refused).
+  * The packaged launchers (`Hatchlock`, `hatch`) start the hardened JVM
+    directly, without a relaunch (the flags are built into them). They are
+    jpackage launchers, which call `JLI_Launch` without the `java` launcher's
+    `JDK_JAVA_OPTIONS` handling: that variable has no effect on them (checked
+    on macOS with an app image). The JVM still applies `JAVA_TOOL_OPTIONS` and
+    `_JAVA_OPTIONS`, so the same check of the options in effect decides: a
+    weakened JVM refuses to start, a variable that leaves the hardening intact
+    (say a `-D` option) gets one note on standard error.
+  * The relay of the browser bridge (`hatchlock-bridge`, 9.19) is a jpackage
+    launcher as well, started by the browser with the browser's environment.
+    It runs the same check against its own flags (`Relay.JVM_FLAGS`: no
+    Epsilon and no server limits, which it does not set) before it reads
+    anything, since it may carry `K_p` in clear: if weaker, one line on
+    standard error (the browser's log; never standard output, the browser's
+    pipe) and exit code 4.
+  * Whoever can set the environment of your programs can usually run code as
+    you anyway; the point is that a stray or old setting (a proxy or debug
+    option in a shell profile, an IDE's agent) never silently runs the vault
+    with attach or heap dumps enabled. The app makes no outbound connection
+    (its only HTTP client talks to an instance of itself on loopback, without
+    a proxy), so it needs no proxy or trust store option.
 * **No core dump from the operating system either** (`CoreDumps`, through the
   Foreign Function API). `-XX:-CreateCoredumpOnCrash` only stops the JVM from
   asking for a dump of its own crashes (it handles `SIGQUIT` itself, as a
@@ -2162,6 +2225,12 @@ output is the browser's pipe; packaging/Package.java reads them from the jar). I
 ever carries in clear is `K_p` in the one `paired` answer; like the app it turns core dumps off for
 itself at start (`CoreDumps`, 7.2), a failure as one line on standard error. Steps:
 
+0. The JVM options in effect (`JvmOptions`, 7.2) against `Relay.JVM_FLAGS`, before anything else: a
+   flag undone or code loaded (typically by `_JAVA_OPTIONS` or `JAVA_TOOL_OPTIONS` in the browser's
+   environment) ends it with one line on standard error, naming the settings and the variables set but
+   no value, and exit code 4, nothing sent. The extension sees a host that exited before any answer
+   (`HOST_EXITED`) and shows "The connection to Hatchlock stopped." with its general advice to set up
+   the browsers again; the cause is in the browser's log of native hosts.
 1. The canonical caller `O` from the browser's arguments (`chrome-extension://<id>/`, Firefox's
    manifest path and add-on id); any other form ends it with exit code 2.
 2. Started from an installation, the installation check below on itself; if it fails, a line on
@@ -2483,6 +2552,7 @@ the Java backend on `127.0.0.1`. docs/API.md specifies the API.
 | Another process binding the same port (Windows) | the JDK binds with `SO_EXCLUSIVEADDRUSE` by default; the system property `sun.net.useExclusiveBind` turns it off. The app's JVM gets `-Dsun.net.useExclusiveBind=true` on its command line (`HardenedJvm.FLAGS`: the hardened restart and the packaged launchers, `hatch` included), which wins over `JAVA_TOOL_OPTIONS` and `JDK_JAVA_OPTIONS`; `_JAVA_OPTIONS` is applied after the command line and wins over it. So, as a second line, the browser app does not start on Windows when the JDK would read the property as off (any value but empty or `true`, case ignored), before the vault is opened. The `hatch` commands bind no port and are not affected; other systems ignore the property |
 | Caching | `Cache-Control: no-store` everywhere; passwords only via `POST` |
 | Forgotten open session | auto-lock after 5 minutes without requests, measured on the wall clock as well, and lock on wake from sleep (below); the tab asks for the state when it becomes visible again; Lock and Quit buttons |
+| Java option variables (`JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS`, `JDK_JAVA_OPTIONS`) undoing a hardening flag or loading an agent | the relaunch removes them from the app's environment; the app checks the JVM options in effect, not its command line, and refuses to start if a flag was undone, an agent loaded or a heap dump enabled (7.2) |
 | Memory | under Epsilon GC the heap only grows. Argon2id and scrypt share one block pool that is reused across runs (9.10), static files are cached, and before and after every request that reaches the app, after every rejected or rate-limited one, and once a second in any case, the server checks the heap: at 85 % the vault locks, a request gets `503` and the server stops, instead of failing in the middle of an operation. The periodic tasks (memory check, auto-lock) survive their own exceptions; an `Error` such as an `OutOfMemoryError` in one of them locks the vault and stops the server. Moving an attachment (upload, download, 9.15) is refused before anything is read if the used heap plus four times its size would pass 80 % (`vault/HeapCheck`, concept entry-model-2 7.4); request bodies are limited to 64 KiB (`Http.MAX_BODY_BYTES`), except the imports (5 MiB; 16 MiB for a ZIP archive; 64 MiB + 128 KiB for this app's complete export with attachments; the plain import after a heap check for four times the declared length, the encrypted one streamed into a private temporary file) and the upload of an attachment (1 MiB + 4 KiB) |
 | Slow or many connections (slowloris) | 4 worker threads; incomplete requests are dropped after 10 s, as are clients that do not read their response within 10 s; at most 32 connections; a rejected request's body is never read (the JDK server drains nothing). The JDK reads these limits once, with the first server of the JVM, so the app's JVM gets them on its command line |
 | A local process flooding the server | requests without the token pass a token bucket (64 at once, 16 per second), so they never block the user's own requests. It cannot protect the memory: every connection costs about 60 KiB that the Epsilon GC never frees, so a flood forces the clean stop of the memory budget within a minute: the vault locks, nothing leaks, the user restarts the app (availability only) |

@@ -6,17 +6,250 @@ import org.junit.jupiter.api.condition.OS;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import static java.nio.charset.StandardCharsets.US_ASCII;
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
 
 class HardenedJvmTest {
 
+    /** A value that must never be printed by the app: option variables can carry passwords. */
+    private static final String SECRET = "-Djavax.net.ssl.trustStorePassword=s3cret-value";
+
     @Test
     void testJvmIsNotHardenedSoMainWouldRelaunch() {
+        assertFalse(HardenedJvm.isRequested());
         assertFalse(HardenedJvm.isActive());
+    }
+
+    /** The output of a fresh JVM: its {@code key=value} lines (stdout) and its standard error. */
+    private record Run(Map<String, String> values, String stdout, String errors, int exitCode) {
+    }
+
+    private static Run run(List<String> options, String mainClass, Map<String, String> environment, String... args)
+            throws Exception {
+        String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+        List<String> command = new ArrayList<>();
+        command.add(java);
+        command.addAll(options);
+        command.add("-cp");
+        command.add(System.getProperty("java.class.path"));
+        command.add(mainClass);
+        command.addAll(List.of(args));
+        ProcessBuilder builder = new ProcessBuilder(command);
+        builder.environment().keySet().removeAll(JvmOptions.VARIABLES);
+        builder.environment().putAll(environment);
+        Process process = builder.start();
+        process.getOutputStream().close();
+        String err;
+        String out;
+        try (var errors = process.getErrorStream()) {
+            out = new String(process.getInputStream().readAllBytes(), UTF_8);
+            err = new String(errors.readAllBytes(), UTF_8);
+        }
+        assertTrue(process.waitFor(60, TimeUnit.SECONDS));
+        Map<String, String> values = new HashMap<>();
+        for (String line : out.split("\\R")) {
+            int eq = line.indexOf('=');
+            if (eq > 0) {
+                values.put(line.substring(0, eq), line.substring(eq + 1));
+            }
+        }
+        return new Run(values, out, err, process.exitValue());
+    }
+
+    private static Run probe(Map<String, String> environment) throws Exception {
+        return run(HardenedJvm.FLAGS, HardenedJvmProbe.class.getName(), environment);
+    }
+
+    /**
+     * The relaunch starts the hardened JVM without the three option variables (applied after the command line,
+     * they could undo any flag), says so in one note without their values, and the hardened JVM is intact.
+     */
+    @Test
+    void theRelaunchLeavesTheOptionVariablesOut() throws Exception {
+        Run run = run(List.of(), RelaunchFixture.class.getName(), Map.of(
+                "JAVA_TOOL_OPTIONS", SECRET,
+                "_JAVA_OPTIONS", "-XX:-DisableAttachMechanism",
+                "JDK_JAVA_OPTIONS", "-Dhatchlock.test=1"));
+        assertEquals(0, run.exitCode(), run.toString());
+        assertEquals("", run.values().get("variables"), "none reaches the hardened JVM: " + run);
+        assertEquals("true", run.values().get("requested"), run.toString());
+        assertEquals("", run.values().get("weakenings"), run.toString());
+        assertEquals("true", run.values().get("active"), run.toString());
+        assertEquals("true", run.values().get("verify"), run.toString());
+        assertEquals("", run.values().get("message"), "no note in the hardened JVM: " + run);
+        List<String> notes = run.errors().lines().filter(line -> line.startsWith("Note:")).toList();
+        assertEquals(List.of("Note: Java option variables are set in the environment (JAVA_TOOL_OPTIONS,"
+                + " _JAVA_OPTIONS, JDK_JAVA_OPTIONS). Hatchlock ignores them and starts its JVM without them."),
+                notes, run.errors());
+        // the launcher's own JVM ("Picked up ...") applied them; the hardened JVM did not
+        assertEquals(1, run.errors().lines().filter(line -> line.startsWith("Picked up _JAVA_OPTIONS")).count(),
+                run.errors());
+    }
+
+    /** Without any option variable the relaunch adds no note. */
+    @Test
+    void theRelaunchIsSilentWithoutOptionVariables() throws Exception {
+        Run run = run(List.of(), RelaunchFixture.class.getName(), Map.of());
+        assertEquals(0, run.exitCode(), run.toString());
+        assertEquals("true", run.values().get("active"), run.toString());
+        assertEquals("", run.values().get("message"), run.toString());
+        assertTrue(run.errors().lines().noneMatch(line -> line.startsWith("Note:")), run.toString());
+    }
+
+    /** Main itself, started hardened but with a flag undone: exit code 1 before it does anything. */
+    @Test
+    void mainExitsWithOneWhenTheHardeningWasUndone() throws Exception {
+        Run run = run(HardenedJvm.FLAGS, Main.class.getName(), Map.of("_JAVA_OPTIONS", "-XX:-DisableAttachMechanism"),
+                "passphrase");
+        assertEquals(1, run.exitCode(), run.toString());
+        assertTrue(run.errors().contains("Hatchlock does not start: the hardening of its JVM was undone"
+                + " (DisableAttachMechanism)."), run.errors());
+        assertTrue(run.values().isEmpty(), "nothing on standard output: " + run);
+    }
+
+    /**
+     * Options that load code or open the JVM, each set through a variable as a packaged launcher would apply it:
+     * the boot class path, patched modules, a system class loader, security properties, the SQLite driver's
+     * library path, JMX, and dynamically loaded agents.
+     */
+    @Test
+    void codeLoadingOptionsAreDetected() throws Exception {
+        Run run = probe(Map.of(
+                "JAVA_TOOL_OPTIONS", "-Xbootclasspath/a:/nonexistent --patch-module=java.sql=/nonexistent"
+                        + " -Djava.system.class.loader=" + PassThroughClassLoader.class.getName()
+                        + " -Djava.security.properties=/nonexistent -Dorg.sqlite.lib.path=/nonexistent",
+                "_JAVA_OPTIONS", "-Dcom.sun.management.jmxremote -XX:+EnableDynamicAgentLoading"));
+        assertEquals(List.of("EnableDynamicAgentLoading", "-Xbootclasspath...", "--patch-module...",
+                        "-Djava.system.class.loader...", "-Djava.security.properties...", "-Dorg.sqlite....",
+                        "-Dcom.sun.management...."),
+                List.of(run.values().get("weakenings").split(";")), run.toString());
+        assertEquals("false", run.values().get("verify"), run.toString());
+    }
+
+    /**
+     * A packaged JVM ({@code jpackage.app-version} set, as a jpackage launcher does) whose class path is more than
+     * the app's own code (here the test class path, as {@code -Djava.class.path} in {@code _JAVA_OPTIONS} could put
+     * a jar ahead of the app's) is refused; the same JVM unpackaged is not.
+     */
+    @Test
+    void aPackagedJvmWithAnotherClassPathIsRefused() throws Exception {
+        List<String> packaged = new ArrayList<>(List.of("-Djpackage.app-version=1.0"));
+        packaged.addAll(HardenedJvm.FLAGS);
+        Run run = run(packaged, HardenedJvmProbe.class.getName(), Map.of());
+        assertEquals("java.class.path", run.values().get("weakenings"), run.toString());
+        assertEquals("false", run.values().get("verify"), run.toString());
+        assertEquals("", probe(Map.of()).values().get("weakenings"), "unpackaged, the class path is not checked");
+    }
+
+    /**
+     * The relay of the browser bridge with its own flags: a flag undone through {@code _JAVA_OPTIONS} ends it with
+     * its own exit code and one line on standard error, and nothing on standard output (the browser's pipe).
+     */
+    @Test
+    void theRelayRefusesAWeakenedJvm() throws Exception {
+        Run run = run(app.hatchlock.bridge.relay.Relay.JVM_FLAGS, "app.hatchlock.bridge.relay.Relay",
+                Map.of("_JAVA_OPTIONS", "-XX:-DisableAttachMechanism " + SECRET), "chrome-extension://abc/");
+        assertEquals(4, run.exitCode(), run.toString());
+        assertEquals("", run.stdout(), "nothing on the browser's pipe");
+        List<String> lines = run.errors().lines().filter(line -> line.startsWith("hatchlock-bridge:")).toList();
+        assertEquals(List.of("hatchlock-bridge: does not start, the hardening of its JVM was undone"
+                + " (DisableAttachMechanism); Java option variables are set in the browser's environment"
+                + " (_JAVA_OPTIONS): unset them and restart the browser."), lines, run.errors());
+        assertFalse(run.errors().lines().filter(line -> !line.startsWith("Picked up")).anyMatch(
+                line -> line.contains("s3cret")), run.errors());
+    }
+
+    /**
+     * A flag undone by {@code _JAVA_OPTIONS} (applied after the command line) is still on the command line, but not
+     * in effect: the hardened JVM sees it and refuses to start, naming the setting and the variable, not the value.
+     */
+    @Test
+    void aFlagUndoneThroughJavaOptionsIsDetected() throws Exception {
+        Run run = probe(Map.of("_JAVA_OPTIONS", "-XX:-DisableAttachMechanism " + SECRET));
+        assertEquals("true", run.values().get("requested"), "the command line still has the flag: " + run);
+        assertEquals("false", run.values().get("active"), run.toString());
+        assertEquals("DisableAttachMechanism", run.values().get("weakenings"), run.toString());
+        assertEquals("false", run.values().get("verify"), run.toString());
+        String message = run.values().get("message");
+        assertTrue(message.startsWith("Hatchlock does not start: the hardening of its JVM was undone"
+                + " (DisableAttachMechanism)."), message);
+        assertTrue(message.endsWith("Java option variables are set in the environment (_JAVA_OPTIONS):"
+                + " unset them and start again."), message);
+        assertFalse(message.contains("s3cret"), message);
+    }
+
+    /**
+     * Each kind of weakening. {@code JAVA_TOOL_OPTIONS} comes before the command line, so it can only add options
+     * the flags leave alone (a heap dump, an error command, shared binds); {@code _JAVA_OPTIONS} comes after it
+     * and overrides them.
+     */
+    @Test
+    void otherWeakeningsAreDetected() throws Exception {
+        Run run = probe(Map.of(
+                "JAVA_TOOL_OPTIONS", "-XX:+HeapDumpOnOutOfMemoryError -XX:OnError=true -Dsun.net.useExclusiveBind=false"
+                        + " -XX:+UsePerfData -Dsun.net.httpserver.maxReqTime=1000",
+                "_JAVA_OPTIONS", "-Dsun.net.httpserver.maxReqTime=1000 -XX:+CreateCoredumpOnCrash"
+                        + " -XX:-SuppressFatalErrorMessage -Dsun.net.useExclusiveBind=false"));
+        // UsePerfData and useExclusiveBind from JAVA_TOOL_OPTIONS are overridden by the command line; those of
+        // _JAVA_OPTIONS are not (each reported once)
+        assertEquals(List.of("CreateCoredumpOnCrash", "SuppressFatalErrorMessage", "sun.net.useExclusiveBind",
+                        "sun.net.httpserver.maxReqTime", "HeapDumpOnOutOfMemoryError", "OnError"),
+                List.of(run.values().get("weakenings").split(";")), run.toString());
+        assertEquals("false", run.values().get("verify"), run.toString());
+    }
+
+    /** An agent loaded through an option variable (here the JDK's debugger agent) is a weakening. */
+    @Test
+    void anAgentIsDetected() throws Exception {
+        Run run = probe(Map.of("JAVA_TOOL_OPTIONS",
+                "-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=127.0.0.1:0"));
+        assertEquals("-agentlib:...", run.values().get("weakenings"), run.toString());
+        assertEquals("false", run.values().get("verify"), run.toString());
+    }
+
+    /**
+     * An option variable that leaves the hardening intact (as a packaged launcher would apply it) only gets a
+     * note, without its value.
+     */
+    @Test
+    void aHarmlessOptionVariableOnlyGetsANote() throws Exception {
+        Run run = probe(Map.of("JAVA_TOOL_OPTIONS", SECRET));
+        assertEquals("true", run.values().get("active"), run.toString());
+        assertEquals("true", run.values().get("verify"), run.toString());
+        assertEquals("Note: Java option variables are set in the environment (JAVA_TOOL_OPTIONS)."
+                + " Hatchlock does not need them; the hardening of its JVM is intact.", run.values().get("message"));
+    }
+
+    /**
+     * The check needs jdk.management: it works with the modules of the runtime image (Package.MODULES), and
+     * without that module it cannot read the options and refuses instead of passing.
+     */
+    @Test
+    void theCheckRunsWithTheModulesOfTheRuntimeImage() throws Exception {
+        Matcher m = Pattern.compile("MODULES = List\\.of\\(([^)]*)\\)")
+                .matcher(Files.readString(Path.of("packaging/Package.java")));
+        assertTrue(m.find(), "Package.MODULES not found");
+        String modules = m.group(1).replace("\"", "").replace(" ", "");
+        List<String> options = new ArrayList<>(List.of("--limit-modules", modules));
+        options.addAll(HardenedJvm.FLAGS);
+        Run run = run(options, HardenedJvmProbe.class.getName(), Map.of());
+        assertEquals("true", run.values().get("active"), run.toString());
+
+        options.set(1, modules.replace(",jdk.management", ""));
+        Run without = run(options, HardenedJvmProbe.class.getName(), Map.of());
+        assertEquals("false", without.values().get("verify"), without.toString());
+        assertTrue(without.values().get("weakenings").startsWith("the JVM's options cannot be read"), without.toString());
     }
 
     @Test

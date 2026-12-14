@@ -1,6 +1,7 @@
 package app.hatchlock.bridge.relay;
 
 import app.hatchlock.CoreDumps;
+import app.hatchlock.JvmOptions;
 import app.hatchlock.bridge.Caller;
 import app.hatchlock.bridge.host.Installation;
 import app.hatchlock.bridge.host.InstallationCheck;
@@ -74,10 +75,17 @@ public final class Relay {
     static final int EXIT_NOT_PRIVATE = 1;
     static final int EXIT_BAD_CALLER = 2;
     static final int EXIT_MALFORMED = 3;
+    /**
+     * The JVM options in effect are weaker than {@link #JVM_FLAGS} (attach, heap or core dumps, an agent or other
+     * code loaded, typically through {@code _JAVA_OPTIONS} or {@code JAVA_TOOL_OPTIONS} in the browser's
+     * environment): the relay may carry {@code K_p} in clear, so it ends before it reads anything.
+     */
+    static final int EXIT_WEAKENED = 4;
 
     /**
      * The JVM options of the {@code hatchlock-bridge} launcher (packaging/Package.java reads them from the jar): a
-     * small heap with the serial collector and the client compiler only, for a short start; no attach, no core dump,
+     * small heap with the serial collector and the client compiler only, for a short start; no attach and no agent
+     * loaded later, no core dump,
      * no fatal-error report (its banner would go to standard output and its {@code hs_err_pid*.log}, with registers
      * and stack of a process that may just hold {@code K_p}, to the browser's working or temporary folder),
      * no performance-data file; native access for the Windows start and the installation check; and the JVM's own
@@ -89,6 +97,7 @@ public final class Relay {
             "-Xmx64m",
             "-Xss512k",
             "-XX:+DisableAttachMechanism",
+            "-XX:-EnableDynamicAgentLoading",
             "-XX:-CreateCoredumpOnCrash",
             "-XX:+SuppressFatalErrorMessage",
             "-XX:+DisplayVMOutputToStderr",
@@ -224,6 +233,18 @@ public final class Relay {
         // the browser's pipe is the raw standard output; nothing else may ever write to it
         OutputStream browser = new FileOutputStream(FileDescriptor.out);
         System.setOut(System.err);
+        // it may carry K_p in clear: not in a JVM whose options were weakened (one line on standard error, the
+        // browser's log; never on the pipe)
+        List<String> weaker = JvmOptions.weakenings(JVM_FLAGS);
+        if (!weaker.isEmpty()) {
+            List<String> set = JvmOptions.setVariables(System.getenv());
+            System.err.println("hatchlock-bridge: does not start, the hardening of its JVM was undone ("
+                    + String.join(", ", weaker) + ")"
+                    + (set.isEmpty() ? "." : "; Java option variables are set in the browser's environment ("
+                    + String.join(", ", set) + "): unset them and restart the browser."));
+            System.exit(EXIT_WEAKENED);
+            return;
+        }
         // it may carry K_p in clear: no core dump of this process; a failure goes to standard error (the browser's
         // log), never to the pipe, and stops nothing
         CoreDumps.Result coreDumps = CoreDumps.prevent();
