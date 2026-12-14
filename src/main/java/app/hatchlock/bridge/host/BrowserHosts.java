@@ -16,6 +16,7 @@ import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -320,8 +321,21 @@ public final class BrowserHosts {
         return Optional.of(notice);
     }
 
+    /**
+     * Every {@code problem} of {@link Code#HOST_REMOVED_AT_START}, as docs/API.md and the web app list them; a test
+     * checks all three agree.
+     */
+    public static final List<String> REMOVAL_PROBLEMS = List.of("unreadable", "notRelay", "foreignManifest",
+            "placeholderIds", "refused", "checkFailed");
+
     /** Why a registration is not trusted: the English text and the values of {@link Code#HOST_REMOVED_AT_START}. */
     private record Distrust(String text, Map<String, Object> data) {
+        Distrust {
+            if (!REMOVAL_PROBLEMS.contains(data.get("problem"))) {
+                throw new IllegalArgumentException("Unknown problem: " + data.get("problem"));
+            }
+        }
+
         static Optional<Distrust> of(String problem, String text) {
             return Optional.of(new Distrust(text, Map.of("problem", problem)));
         }
@@ -403,7 +417,7 @@ public final class BrowserHosts {
             case LINUX -> "Install the .deb, or unpack the .tar.gz into ~/.local/opt/hatchlock, then set up again.";
         };
         return Notice.of(Code.HOSTS_INSTALLATION_REFUSED, refusal.message() + " " + what,
-                Map.of("os", os.name().toLowerCase(java.util.Locale.ROOT), "cause", Coded.nested(refusal)));
+                Map.of("os", os.name().toLowerCase(Locale.ROOT), "cause", Coded.nested(refusal)));
     }
 
     /** The manifest a registration names: the key's value on Windows, the fixed file elsewhere. */

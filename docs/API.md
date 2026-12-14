@@ -478,8 +478,10 @@ the English texts.
 |---|---|---|
 | `BRIDGE_NOT_STARTED` |  | `unavailableDetail`: the browser connection has not started |
 | `BRIDGE_PAIRINGS_FOLDER` |  | `unavailableDetail`: the folder for browser pairings cannot be used |
-| `BRIDGE_INSTANCE_FOLDER` |  | `unavailableDetail`: the instance folder cannot be used |
-| `BRIDGE_FOLDER_NOT_PRIVATE` | `folder` | `unavailableDetail`: a folder of the connection is not private (a link, another user's, or others may change it) |
+| `BRIDGE_INSTANCE_FOLDER` |  | `unavailableDetail`: the connection is off, the instance folder cannot be used |
+| `BRIDGE_START_INSTANCE_FOLDER` |  | `unavailableDetail`: the connection could not start, the instance folder cannot be used |
+| `BRIDGE_FOLDER_NOT_PRIVATE` | `folder` | `unavailableDetail`: the runtime folder for the socket, or its folder `hatchlock`, is not private |
+| `BRIDGE_INSTANCE_FOLDER_NOT_PRIVATE` | `folder` | `unavailableDetail`: the instance folder or one above it is not private (a link, another user's, or others may change it); the hatch commands work |
 | `BRIDGE_NO_RUNTIME_FOLDER` |  | `unavailableDetail`: the instance folder's path is too long for a socket, and there is no private runtime folder |
 | `BRIDGE_PATH_TOO_LONG` |  | `unavailableDetail`: no folder with a short enough path for the socket |
 | `BRIDGE_FILE_NOT_WRITTEN` |  | `unavailableDetail`: the file of the connection could not be written |

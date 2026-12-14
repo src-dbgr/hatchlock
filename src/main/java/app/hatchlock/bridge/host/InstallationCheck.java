@@ -91,6 +91,15 @@ public final class InstallationCheck {
     static final int MAX_ENTRIES = 20_000;
 
     /**
+     * Every {@code problem} of {@link Why}, as docs/API.md and the web app (VARIANTS in web/src/api/serverMessages.ts)
+     * list them; a test checks all three agree.
+     */
+    public static final List<String> PROBLEMS = List.of("notAbsolute", "notInApplications", "relayMissing",
+            "cannotCheck", "notRealFolder", "notRealFile", "missing", "link", "tooManyFiles", "specialFile", "linkLeaves",
+            "owner", "everyoneWrites", "groupWrites", "acl", "othersRename", "noSecurityInfo", "otherAccount",
+            "othersChange", "othersReplace", "othersRemove", "noAccessList", "unknownAccessEntry");
+
+    /**
      * What is wrong with a path: a stable {@code problem} (docs/API.md, "Message codes", {@code INSTALLATION_PATH}),
      * the values it names, and the English text.
      *
@@ -100,7 +109,9 @@ public final class InstallationCheck {
      */
     public record Why(String problem, String text, Map<String, Object> data) {
         public Why {
-            Objects.requireNonNull(problem, "problem");
+            if (!PROBLEMS.contains(problem)) {
+                throw new IllegalArgumentException("Unknown problem: " + problem);
+            }
             Objects.requireNonNull(text, "text");
             data = Map.copyOf(data);
         }

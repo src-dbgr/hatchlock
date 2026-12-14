@@ -235,7 +235,7 @@ public final class Relay {
                 refusal = InstallationCheck.forCurrentUser().check(installation.get());
             } catch (IOException | RuntimeException e) {
                 refusal = Optional.of(new InstallationCheck.Refusal(installation.get().top(),
-                        new InstallationCheck.Why("cannotCheck", "cannot be checked", java.util.Map.of())));
+                        new InstallationCheck.Why("cannotCheck", "cannot be checked", Map.of())));
             }
             if (refusal.isPresent()) {
                 System.err.println("hatchlock-bridge: " + refusal.get().message()

@@ -143,7 +143,7 @@ public final class BridgeEndpoint implements AutoCloseable {
             return start(local, vaultFolder, service, System.getProperty("os.name", ""), System.getenv(),
                     macTemporaryFolder(), currentUser());
         } catch (IOException e) {
-            service.unavailable(off(Code.BRIDGE_INSTANCE_FOLDER,
+            service.unavailable(off(Code.BRIDGE_START_INSTANCE_FOLDER,
                     "The browser connection could not start: the instance folder cannot be used."));
             return null;
         }
@@ -197,7 +197,8 @@ public final class BridgeEndpoint implements AutoCloseable {
                     TimeUnit.SECONDS);
             return endpoint;
         } catch (InstanceDirectory.NotPrivateException e) {
-            service.unavailable(Notice.of(Code.BRIDGE_FOLDER_NOT_PRIVATE, "The browser connection is off: " + e.getMessage(),
+            service.unavailable(Notice.of(Code.BRIDGE_INSTANCE_FOLDER_NOT_PRIVATE,
+                    "The browser connection is off: " + e.getMessage(),
                     Map.of("folder", e.folder().toString())));
             return null;
         } catch (IOException | RuntimeException e) {

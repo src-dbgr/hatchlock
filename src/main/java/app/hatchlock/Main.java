@@ -15,6 +15,8 @@ import app.hatchlock.bridge.host.BrowserHosts;
 import app.hatchlock.crypto.KdfParameters;
 import app.hatchlock.crypto.Randomness;
 import app.hatchlock.crypto.Argon2idKdf;
+import app.hatchlock.message.Code;
+import app.hatchlock.message.Notice;
 import app.hatchlock.vault.SqliteVault;
 import app.hatchlock.vault.SwitchableVault;
 import app.hatchlock.vault.VaultDirectory;
@@ -30,6 +32,7 @@ import java.io.IOException;
 import java.io.PrintStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
 
@@ -427,8 +430,8 @@ public final class Main {
             BridgeEndpoint bridge = published != null && published.failure().isEmpty()
                     ? BridgeEndpoint.start(vault.directory().path(), server.bridge()) : null;
             if (bridge == null && (published == null || published.failure().isPresent())) {
-                server.bridge().unavailable(app.hatchlock.message.Notice.of(app.hatchlock.message.Code.BRIDGE_INSTANCE_FOLDER,
-                        "The browser connection is off: the instance folder cannot be used.", java.util.Map.of()));
+                server.bridge().unavailable(Notice.of(Code.BRIDGE_INSTANCE_FOLDER,
+                        "The browser connection is off: the instance folder cannot be used.", Map.of()));
             }
             try (InstanceFile instance = published; BridgeEndpoint ignored = bridge) {
                 Runtime.getRuntime().addShutdownHook(new Thread(() -> {

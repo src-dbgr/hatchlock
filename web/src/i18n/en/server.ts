@@ -444,8 +444,10 @@ export const server = {
   "server.BRIDGE_NOT_STARTED": "The browser connection has not started.",
   "server.BRIDGE_PAIRINGS_FOLDER": "The browser connection is off: the folder for browser pairings cannot be used.",
   "server.BRIDGE_INSTANCE_FOLDER": "The browser connection is off: the instance folder cannot be used.",
-  "server.BRIDGE_FOLDER_NOT_PRIVATE":
-    "The browser connection is off: the folder {folder} is not private (it is a link, it belongs to another user, or others may change it).",
+  "server.BRIDGE_START_INSTANCE_FOLDER": "The browser connection could not start: the instance folder cannot be used.",
+  "server.BRIDGE_FOLDER_NOT_PRIVATE": "The browser connection is off: the folder {folder} is not private.",
+  "server.BRIDGE_INSTANCE_FOLDER_NOT_PRIVATE":
+    "The browser connection is off: the folder {folder} is not private (it is a link, it belongs to another user, or others may change it). The hatch commands work.",
   "server.BRIDGE_NO_RUNTIME_FOLDER":
     "The browser connection is off: the path of the instance folder is too long for a socket, and there is no private runtime folder.",
   "server.BRIDGE_PATH_TOO_LONG": "The browser connection is off: no folder has a short enough path for its socket.",

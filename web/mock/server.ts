@@ -117,9 +117,9 @@ export class MockServer {
       this.bridge.available = false;
       const folder = "/home/me/.local/state/hatchlock/instances";
       this.bridge.unavailable = {
-        reason: "BRIDGE_FOLDER_NOT_PRIVATE",
+        reason: "BRIDGE_INSTANCE_FOLDER_NOT_PRIVATE",
         data: { folder },
-        message: `The browser connection is off: the folder ${folder} is not private.`,
+        message: `The browser connection is off: The folder ${folder} is not private (it is a link, it belongs to another user, or others may change it). Hatchlock does not start the browser app; the hatch commands work.`,
       };
     }
   }
