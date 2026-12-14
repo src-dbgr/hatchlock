@@ -1,7 +1,7 @@
 # Concept: device slot with the Secure Enclave (Touch ID and Face ID)
 
-*Status: draft, December 2026 (revision 1, with the findings of one adversarial self-review folded
-in, section 15). Nothing in it is built. It refines the device slot of the concept
+*Status: draft, December 2026 (revision 2: the findings of an adversarial self-review and of an
+independent adversarial review folded in, section 15). Nothing in it is built. It refines the device slot of the concept
 [unlock-and-recovery.md](unlock-and-recovery.md) (section 3.5, owner decisions 10 and 11 in
 section 17), which left three points to the native-app work: how the device key is protected, what
 the app shows as the label, and how the app recognises its own slot. The slot itself (kind 4) is
@@ -93,16 +93,21 @@ Non-goals:
    device passcode.
 4. **The device-local state is a small file, not a keychain item** (section 5.2). CryptoKit hands
    the app an opaque, Secure-Enclave-bound blob for each key [7]; the app keeps these blobs and the
-   public values in a file of its own. This needs no keychain entitlement and therefore no
-   provisioning profile on the Mac (section 13), which is what makes an ad-hoc signed Mac build
-   possible **(spike S1)**.
+   public values in a file of its own. If this needs no keychain entitlement, it needs no
+   provisioning profile on the Mac, which is what would make an ad-hoc signed Mac build possible.
+   **This decision is conditional on spike S1**: Apple's TN3137 lists "Protecting a key with the
+   Secure Enclave" among the features that require the data protection keychain [1], which needs a
+   provisioning profile; only third-party evidence suggests that CryptoKit keys kept outside the
+   keychain do not (section 13.2). If S1 fails, S7 decides between a Personal Team build and the
+   paid program.
 5. **No format change.** The vault slot stays kind 4 version 1 exactly as F7 defines it; only the
-   wording "32 random bytes" in F7 §4.4 is clarified (section 6). Two optional slot-meta keys are
-   added (section 5.1), which F7 §4.5 already allows (readers ignore keys they do not know).
+   wording "32 random bytes" in F7 §4.4 is clarified (section 6). Three optional slot-meta keys are
+   added (section 5.1) under writer-only rules: readers accept any value in them (section 6).
 6. **Java lists, shows and removes device slots** (section 7); it never creates or opens one.
-7. **Slot id is the link** between the vault slot and the device-local record. No new vault
-   identifier is needed.
-8. **Mac first, ad-hoc signed, local builds.** The iPhone app waits for the owner's decision on the
+7. **Slot id is the link** between the vault slot and the device-local record, and a binding tag
+   under the vault's `RK` tells which vault a record belongs to (5.2). No new vault identifier is
+   needed.
+8. **Mac first, ad-hoc signed with the hardened runtime, local builds** (if S1 passes). The iPhone app waits for the owner's decision on the
    paid program (section 13.3, open question 1).
 
 ## 4. Key hierarchy
@@ -187,7 +192,8 @@ DeviceKey(slot id, ss_ec, ss_kem, Q_e, Q_se, ct, ek_se):
   adds a second AEAD and a second secret on disk, and gains nothing: the vault slot's 512-bit tag
   already tells a wrong device key from a right one, and each enrollment produces a fresh device key
   anyway (fresh `e`, fresh encapsulation, fresh slot id). To anyone without the Secure Enclave the
-  derived key is as random as a random one (section 6).
+  derived key is computationally indistinguishable from a uniformly random one, as long as ML-KEM-768
+  or the P-256 Diffie-Hellman problem holds and HKDF is a pseudorandom function (section 6).
 * **Point validation:** `Q_se` and `Q_e` are parsed with validating decoders (CryptoKit's
   `P256.KeyAgreement.PublicKey(x963Representation:)` on the device, the Rust core's P-256 decoder
   in software); the point at infinity, a point not on the curve, a compressed point or any other
@@ -217,11 +223,16 @@ Apple applies to its own stored passwords under Stolen Device Protection: "biome
 authentication with Face ID or Touch ID — with no passcode alternative or fallback" [19].
 
 **One match per unlock.** The app creates one `LAContext`, sets
-`touchIDAuthenticationAllowableReuseDuration = 0` (no reuse of the device unlock [10]), sets the
-reason ("Unlock the vault <name>"), evaluates it once, and passes the same context to both Secure
-Enclave operations through their `authenticationContext` parameters, so that one match authorises
-both **(spike S2: confirm one prompt for both keys)**. The context is invalidated right after
-the two operations.
+`touchIDAuthenticationAllowableReuseDuration = 0` (no reuse of the device unlock [10]) and
+`localizedFallbackTitle` to "Use master passphrase" (the fallback button would otherwise offer the
+device password [23]; the app handles `LAError.userFallback` by showing its master field). It
+evaluates the context once with `evaluateAccessControl(_:operation: .useKeyKeyExchange,
+localizedReason:)` against the keys' access control [24] — or, if S2 shows that this does not
+authorise the ML-KEM key, with the policy `.deviceOwnerAuthenticationWithBiometrics`, which has no
+passcode branch — and then loads both keys with
+`init(dataRepresentation:authenticationContext:)` [7][8] passing that same context, so that one
+match authorises both operations **(spike S2: which evaluation authorises both keys with exactly one
+prompt)**. The context is invalidated right after the two operations.
 
 **iOS needs `NSFaceIDUsageDescription`** in the app's `Info.plist`; without it the system does not
 allow Face ID [10].
@@ -254,12 +265,16 @@ not store it.
 | `wrapped` | `seal(SK_D, aad, DK)` (F7 §4.4) |
 | `meta` | `seal(RK, …, JSON)` with `label`, `created` and the two new optional keys below |
 
-New optional slot-meta keys (F7 §4.5 lets readers ignore unknown keys; meta is written once):
+New optional slot-meta keys. Their rules are **writer rules only** (section 6): a reader accepts any
+JSON value under these keys (within the depth and number rules of F7 §8.1 that every meta value
+already follows), shows a value of another type or an unknown string as "unknown", and never
+refuses a vault because of them. A writer bug can therefore not make a vault unreadable.
 
-| Key | Type | Meaning |
+| Key | Written as | Meaning |
 |---|---|---|
-| `protection` | string | `"biometry"` (the default of 4.5) or `"passcode"` (the Mac option of 4.5); a reader shows any other value as "unknown" |
-| `model` | string, at most 64 code units | the device family as the app reads it without special entitlements ("iPhone", "iPad", "Mac"); never a serial number or the user-assigned device name |
+| `protection` | string `"biometry"` (the default of 4.5) or `"passcode"` (the Mac option of 4.5) | how the device key is guarded |
+| `model` | string of at most 64 code units (a writer rule; readers cut what they show) | the device family as the app reads it without special entitlements ("iPhone", "iPad", "Mac"); never a serial number or the user-assigned device name |
+| `construction` | string `"se-hybrid-1"` | the device-local construction of section 4.4, so that a later one (option K, another KEM) can be told apart in the slot list; reserved now |
 
 The `label` defaults to the model and the date ("iPhone, 14 Dec 2026"); the user can change it
 before the slot is written. Since iOS 16, `UIDevice.name` returns only the generic model name unless
@@ -267,7 +282,8 @@ the app holds an entitlement for the user-assigned name; the app does not ask fo
 does not put the user's name (often "Anna's iPhone") into every copy of the vault by default.
 
 Meta is sealed under `RK`, so whoever holds `DK` could write any meta; it is informational and never
-a security decision.
+a security decision. What the slot list derives from it (section 7, item 5) is only as true as the
+app that wrote it was genuine.
 
 ### 5.2 On the device: the enrollment record
 
@@ -278,26 +294,43 @@ One file per enrolled vault slot, named `<hex(slot id)>.hdev`, in the app's priv
 * iOS: `Library/Application Support/devices/` in the app container, with
   `NSFileProtectionComplete` (unreadable while the device is locked, [18]).
 
-On both, the file carries `isExcludedFromBackupKey`, so neither iCloud Backup, a computer backup
-nor Time Machine copies it **(spike S5: confirm the exclusion for Time Machine and for encrypted
-Finder backups)**. A copy would be useless without the Secure Enclave anyway, but it should not
-travel.
+The **`devices` folder** carries `isExcludedFromBackupKey` (and, on iOS, the protection class
+`NSFileProtectionComplete`, which new files in it inherit); the temporary file of an atomic write
+gets both attributes set explicitly before it is renamed, so that the rename never leaves a record
+without them. iCloud Backup, a computer backup and Time Machine should then not copy it **(spike
+S5: confirm the exclusion for Time Machine, for encrypted Finder backups, and find out what APFS
+local snapshots keep)**. A copy would be useless without the Secure Enclave anyway, but it should
+not travel.
+
+**Deleting a record is not revocation.** APFS and Time Machine local snapshots, or malware that
+copied the file, may keep the blobs, and the keys inside the Secure Enclave stay usable as long as
+some copy of a blob exists and the enrolled biometry is unchanged. Revocation is the removal of the
+**vault slot** (section 10): without it, a surviving blob opens nothing that was written after the
+removal. Re-enrolling biometry (adding or removing a finger, resetting Face ID) invalidates the keys
+themselves (4.6). Deleting the record and the blobs is housekeeping.
 
 ```
 record = "HLDV" (4) · version 01 (1) · platform (1) · access policy (1: 01 biometry, 02 passcode)
-         · slot id (16) · Q_se (65) · ek_se (1 184) · Q_e (65) · ct (1 088)
-         · len_E (2) · blob_E (len_E) · len_K (2) · blob_K (len_K) · HMAC tag (32)
+         · slot id (16) · binding (32) · Q_se (65) · ek_se (1 184) · Q_e (65) · ct (1 088)
+         · len_E (2) · blob_E (len_E) · len_K (2) · blob_K (len_K) · checksum (32)
+
+binding  = first 32 bytes of HMAC(RK, "seed-perm-pw-mgr/v1/device/record-binding\0" || slot id)
+checksum = SHA-256(everything before it)
 ```
 
 * `blob_E`, `blob_K`: CryptoKit's `dataRepresentation` of the two Secure Enclave keys [7], opaque,
   each at most 4 096 bytes. They are usable only by the Secure Enclave that created them [2].
-* The **tag** is the first 32 bytes of `HMAC(key = SHA-512("seed-perm-pw-mgr/v1/device/record"),
-  everything before it)`. It has no key and is no protection against an attacker; it only detects a
-  truncated or corrupted file, so that the app says "damaged" instead of asking for a match that
-  cannot work.
-* A reader refuses any other magic, version, length, or a platform different from its own.
+* The **checksum** is a plain SHA-256, keyed by nothing and no protection against an attacker; it
+  only detects a truncated or corrupted file, so that the app says "damaged" instead of asking for a
+  match that cannot work.
+* The **binding** ties the record to one vault (and one `DK`): only after a verified unlock of a
+  vault can the app compute it, using that vault's `RK`. It reveals nothing about `RK` (HMAC-SHA-512
+  is a pseudorandom function, `RK` is 512 random bits). It is the only basis on which the app ever
+  deletes a record by itself (section 8, *Housekeeping*).
+* A reader refuses any other magic, version, length, a platform different from its own, or a record
+  whose inner slot id differs from the `hex(slot id)` in its file name.
 * **What the record does not contain:** the device key, `SK_D`, `DK`, any shared secret, the vault's
-  path or name. It links to the vault only through the slot id.
+  path or name. It links to the vault through the slot id and the binding.
 * At unlock the app also compares `Q_se` and `ek_se` with the public keys the Secure Enclave
   reports for the two blobs **(spike S6: reading the public key from a blob without a prompt)**; a
   mismatch means a damaged or mixed-up record.
@@ -332,9 +365,20 @@ Therefore:
   device can produce, never in the file. The native apps derive them from Secure Enclave key
   agreement (docs/concepts/device-slot.md); to anyone without that device they are uniformly
   random." The `SK_D` vectors stay valid.
-* **F7 §4.5** lists `protection` and `model` as known optional meta keys, and §19 rule 4 is extended
-  by "keys of a slot meta" in the list of what a later version may add without a new format, which
-  is what §4.5 already implies.
+* **F7 §4.5** names `protection`, `model` and `construction` with a sentence that keeps them out of
+  the reader rules: "These keys have writer rules only: a reader accepts any JSON value under them
+  and shows a value it does not expect as unknown; the rule *reject a known key of another type*
+  does not apply to them." Without that sentence they would become *known keys* whose wrong type
+  makes the vault damaged (F7 §4.5, §18.2 step 4), which is a new reader rule and would need format
+  8 (§19 rule 5). §19 rule 4 is extended by "keys of a slot meta, with writer rules only" in the list
+  of what a later version may add without a new format.
+* **SECURITY.md** changes with phase J: its statement "no public-key cryptography" stays true for
+  the vault, the passwords and the key file, and gains a sentence for the native apps: "The device
+  slot of the native apps uses a hybrid key agreement (P-256 and ML-KEM-768) inside the Secure
+  Enclave, on the device only; its post-quantum strength rests on ML-KEM-768, its classical strength
+  on either part. The vault file contains no public key." The device slot is listed with its
+  strength (the 32-byte device key, about 128 bits against Grover, and in practice the device and
+  its biometry).
 * **Older Java versions** (2.x before phase J) keep device slots, count them, and remove them only
   through a re-key with consent; they just cannot list or remove a single one.
 
@@ -350,14 +394,19 @@ must:
    meta; unknown kinds as "from a newer version") behind the session token, no re-entry (it shows
    no secret).
 3. **Remove one** with a re-entry (master, later a passkey; UR 5.3): `POST /api/slots/remove` with
-   the slot id and the re-entry, and `hatch slots remove <id prefix>`. One transaction, `SlotPolicy`
-   checked (removing a device slot never violates it). The confirmation says: "This device can no
+   the slot id and the re-entry, and `hatch slots remove <id prefix>`. Only slots of kind 4 with
+   version 1 parameters (passkeys later, with their own concept); never a master or recovery slot
+   (they have their own flows) and never a slot of an unknown kind or version (F7 §19: a writer never
+   drops what it does not understand; such a vault is read-only anyway). One transaction,
+   `SlotPolicy` checked (removing a device slot never violates it). The confirmation says: "This device can no
    longer unlock the current vault. Copies of the vault made before now can still be opened with
    that device. If the device may be in someone else's hands, also re-key the vault." (section 10).
 4. **Re-key**: unchanged (device slots are removed with consent, DESIGN 9.20); the outcome screen
    lists them by label, so the user knows which devices to enroll again.
 5. **Show the weakest way in** (UR 18 item 10): with a `passcode` device slot, the slot list says
-   "Anyone who knows the login password of <label> and has that Mac can open this vault".
+   "Anyone who knows the login password of <label> and has that Mac can open this vault". This rests
+   on the meta the native app wrote, so it is only as true as that app was genuine (5.1); a slot
+   whose `protection` is missing or unknown is shown as "protection unknown", never as biometric.
 
 ## 8. Enrollment (one device, one vault)
 
@@ -375,17 +424,27 @@ Precondition: the vault is unlocked in the native app, the Rust core holds `DK` 
 5. **Prove it before writing.** Run the unlock operations once (one match, 4.5) and check that they
    give the same device key. A user who cannot complete the match, or a Secure Enclave that behaves
    unexpectedly, is found before anything is written.
-6. **Write the record** (5.2), atomically.
+6. **Write the record** (5.2) with its binding under the vault's `RK`, atomically.
 7. **Write the slot** in one vault transaction (`BEGIN IMMEDIATE`, manifest compared, F7 §19):
    add the new device slot; if the record folder held a record of this device for a slot of this
    vault (an earlier enrollment), remove that slot in the same transaction. `SlotPolicy` checked.
-8. **On any failure** after step 3: delete the record and both blobs, wipe everything; the vault is
-   unchanged (if step 7 failed) or contains the new slot (if only the cleanup failed, which the next
-   start repairs: a record whose slot is missing is deleted, and a slot whose record is missing is
-   listed as "not on this device").
+8. **On any failure** after step 3: if step 7 reported an error, read the slots again (a commit can
+   succeed although its result was lost, for example on a full disk during the final `fsync` or a
+   crash of the sync client); delete the record and both blobs only if the new slot is absent. If
+   it is present, keep the record: the enrollment succeeded. Wipe everything either way.
 
-Order 6 before 7 is deliberate: a crash between them leaves an orphan record (harmless, deleted at
-the next start), never a vault slot no device can open.
+Order 6 before 7 is deliberate: a crash between them leaves an orphan record (harmless), never a
+vault slot no device can open.
+
+**Housekeeping of records.** The app deletes a record by itself only after a **verified master or
+passkey unlock** (F7 §5 step 3, not a Touch ID unlock and not before verification) of a vault whose
+`RK` reproduces the record's binding **and** whose verified slots lack the record's slot id: then
+the slot was removed from this vault (on another device or by the desktop) and the record is dead.
+A record whose binding matches no vault the app has unlocked is never deleted automatically; the
+settings list it as "Touch ID data for another vault, or for a vault before a re-key" with a delete
+button. An older copy of a vault, or a vault planted in a synced folder, therefore cannot make the
+app delete a working record: it either fails verification or does not reproduce the binding. A vault
+slot whose record is missing is listed as "not on this device".
 
 **One live slot per device and vault.** A second enrollment replaces the first (step 7).
 
@@ -395,8 +454,8 @@ the next start), never a vault slot no device can open.
    record whose slot id is a device slot of this vault with the device's own platform. None: no
    Touch ID button.
 2. Validate the record (5.2) and its points (4.4).
-3. One `LAContext` evaluation, then ECDH with `Q_e` and decapsulation of `ct` in the Secure Enclave
-   (4.5).
+3. One `LAContext` evaluation, then both keys loaded with that context, ECDH with `Q_e` and
+   decapsulation of `ct` in the Secure Enclave (4.5).
 4. Derive the device key, `SK_D`, open `wrapped`; then verify the whole vault in one read
    transaction (F7 §5 step 3). Wipe the shared secrets, the device key and `SK_D` at once.
 
@@ -405,8 +464,8 @@ the next start), never a vault slot no device can open.
 | the user cancels | back to the unlock screen; master offered |
 | match failed, lockout | "Touch ID did not match." master offered |
 | keys invalidated | section 4.6 |
-| no slot with the record's id | "Touch ID unlock was removed from this vault (on another device, or by a re-key)." Record and blobs deleted; master offered, then enrollment offered |
-| tag of `wrapped` fails | "This device's Touch ID does not open this vault file." Means a different vault with a colliding id or a tampered slot; nothing deleted; master offered |
+| no record matches a device slot of this vault | no Touch ID button; after a master unlock the housekeeping of section 8 runs and enrollment is offered |
+| tag of `wrapped` fails | "This device's Touch ID does not open this vault file." Means a swapped or rolled-back record, or a tampered slot; nothing deleted; master offered |
 | record damaged | "Touch ID data on this device is damaged." Record deleted after confirmation; master offered |
 | no Secure Enclave, OS too old | no Touch ID option |
 
@@ -415,8 +474,11 @@ because a failure does not reach the vault.
 
 ## 10. Revocation, lost or stolen device
 
-* **From the device:** *Turn off Touch ID unlock* removes the slot (one transaction, with a re-entry
-  — removing is a change of the slot set, UR 5.3), then deletes record and blobs.
+* **From the device:** *Turn off Touch ID unlock* removes the vault slot (one transaction, with a
+  re-entry — removing is a change of the slot set, UR 5.3); that removal is the revocation. Deleting
+  record and blobs afterwards is housekeeping, not destruction of the keys (5.2): copies of the blobs
+  may survive in snapshots. A user who wants the keys themselves dead re-enrolls a finger or resets
+  Face ID (4.6).
 * **From the desktop:** remove the slot as in section 7, step 3.
 * **What removal achieves** (UR 2, consequence 2): the current vault and every later copy no longer
   open with that device. Every copy from before the removal still does, and the lost device usually
@@ -434,8 +496,10 @@ because a failure does not reach the vault.
 ## 11. Re-key
 
 * A re-key in the Java app removes every device slot with the user's consent (DESIGN 9.20) — as
-  today. The native app then finds no slot with its record's id (section 9 table), deletes the
-  record and offers enrollment after a master unlock.
+  today. The native app then finds no device slot for its record (section 9 table) and offers
+  enrollment after a master unlock. The old record no longer reproduces a binding (the re-key changed
+  `RK`), so it is listed as "for another vault, or for a vault before a re-key" and deleted by the
+  user (section 8, *Housekeeping*).
 * A later re-key **in the native app** may keep its own device slot: it can repeat the Secure Enclave
   operations (one more match within the re-key request), derive a device key for a new slot id (a
   slot is never rewritten, F7 §19; the slot id is the salt of the derivation and of `SK_D`), wrap
@@ -449,7 +513,7 @@ because a failure does not reach the vault.
 * **Vault backups** (DESIGN 9.4, the user's own copies) contain the device
   slots. Without the device they are useless. Restoring an old backup brings back the device slots
   it had, including ones removed since; the app lists them after the restore and asks to remove
-  those whose devices are gone (threat T9, finding 9).
+  those whose devices are gone (threat T9, finding 9 of 15.1).
 * **Device backups and new devices.** The record is excluded from backups and the keys are
   device-only, so a restored or new device has no Touch ID unlock and enrolls again; its old slot is
   listed as "not on this device" and offered for removal.
@@ -465,14 +529,14 @@ because a failure does not reach the vault.
 
 | Capability | Needs | Source |
 |---|---|---|
-| Secure Enclave key created by CryptoKit, kept by the app as `dataRepresentation` in its own file | no keychain, so no keychain entitlement **(spike S1)** | [7]; third-party evidence: age-plugin-se keeps CryptoKit Secure Enclave keys in a plain file and is distributed outside the App Store [20] |
-| Secure Enclave key stored in the keychain (`kSecAttrIsPermanent`) | the data protection keychain | [1] ("Protecting a key with the Secure Enclave" is listed among the features that require it) |
+| Secure Enclave key created by CryptoKit, kept by the app as `dataRepresentation` in its own file | **unknown; spike S1.** Apple says the opposite in general terms: TN3137 lists "Protecting a key with the Secure Enclave" among the features that require the data protection keychain [1]. Against it stands only third-party evidence: age-plugin-se keeps CryptoKit Secure Enclave keys in a plain file and ships outside the App Store [20]; its README does not say how its binaries are signed, so it does not prove that an ad-hoc build works | [1], [7], [20] |
+| Secure Enclave key stored in the keychain (`kSecAttrIsPermanent`) | the data protection keychain | [1] |
 | data protection keychain on macOS | "these entitlements must be authorized by a provisioning profile", and an app-like bundle to embed it in | [1] |
 | keychain item protected by Touch ID or Face ID | the data protection keychain | [1] |
 | `keychain-access-groups` (sharing items between an app and its extensions) | the Keychain Sharing capability | [13][12] |
 | app groups (shared container) | the App Groups capability | [12][16] |
 | Touch ID prompt (`LAContext`) | no entitlement on macOS; on iOS `NSFaceIDUsageDescription` for Face ID | [10] |
-| Secure Enclave hardware | iPhone with A7 or later; Mac with Touch ID and Touch Bar, or Apple silicon | [2] |
+| Secure Enclave hardware | iPhone with A7 or later; Mac with Touch ID and Touch Bar, or Apple silicon [2]. Intel Macs with the T2 chip run macOS 26 too; whether their Secure Enclave offers ML-KEM is spike item S10. Until S10 passes on a T2 Mac, the Mac app requires Apple silicon | [2] |
 | ML-KEM-768 in the Secure Enclave | iOS 26, iPadOS 26, macOS 26 | [8] |
 
 Apple's capability tables list Keychain sharing and App groups for all three membership columns,
@@ -481,30 +545,48 @@ profiles expire after 7 days [15].
 
 ### 13.2 macOS without the paid program
 
-* **Local builds, ad-hoc signed.** Xcode or `codesign -s -` signs the app ad hoc. An ad-hoc
+Everything in this section is **conditional on spike S1** (13.1, first row). S1 runs before any
+work that assumes the Mac app (phase M), and if it fails, S7 becomes mandatory and the owner
+decides between a Personal Team build (7-day profiles) and the paid program.
+
+* **Local builds, ad-hoc signed with the hardened runtime** (`codesign -o runtime -s -`). An ad-hoc
   signature has no team identity and cannot carry restricted entitlements, so the data protection
-  keychain, keychain access groups and app groups are out of reach [1]. The design needs none of
-  them: the record is a file and the keys are CryptoKit blobs (5.2). **(spike S1: create, persist,
-  reload and use both Secure Enclave keys with biometry from an ad-hoc signed app and from a rebuilt
-  app with a different code hash.)**
+  keychain, keychain access groups and app groups are out of reach [1]. The design tries to need
+  none of them: the record is a file and the keys are CryptoKit blobs (5.2). **(spike S1: create,
+  persist, reload and use both Secure Enclave keys with biometry from an ad-hoc signed app with the
+  hardened runtime, and from a rebuilt app with a different code hash.)**
+* **Why the hardened runtime is required.** Without it, any process running as the user can start
+  the genuine app with `DYLD_INSERT_LIBRARIES` and run code inside it, which then unlocks through
+  the genuine app's own, genuine-looking prompt. The hardened runtime makes the dynamic loader
+  ignore such variables and refuses debuggers to attach. The Rust core is linked statically, so the
+  app loads no library of its own that library validation could trip over (S1 checks that the app
+  starts and that `DYLD_INSERT_LIBRARIES` is ignored).
+* **App Sandbox, optional.** A sandboxed ad-hoc app gets a private container, but the container's
+  owner is identified by the code signature, which for an ad-hoc build is its code hash; whether a
+  rebuild keeps access to the container (or macOS asks the user each time) is spike item S1b. If it
+  works, the record moves into the container and other same-user processes lose plain file access
+  to it; if not, the record stays in Application Support.
 * **Rebuilds do not lose the enrollment.** The blobs are not bound to the app's code signature, so a
   rebuilt (re-signed) app still uses them **(spike S1)**. The file-based login keychain, by
   contrast, ties its access lists to the code identity, and an ad-hoc identity changes with every
   build.
 * **The cost of no binding to the app.** Any process running as the same user can read the record
-  and ask the Secure Enclave to use the blobs. It still needs the user's match; the system prompt
-  names the requesting app [10], not Hatchlock. Malware running as the user is out of scope (DESIGN
-  1: it can read `DK` from the unlocked app anyway), but this is a cheaper phishing path for it
-  (threat T7, finding 8). With the paid program the keys could move into the data protection keychain under
-  the app's access group, which binds them to the team's signature (open question 2).
+  and ask the Secure Enclave to use the blobs. It still needs the user's match, but it controls the
+  prompt: its own app name and icon and the reason text, so it can pass for Hatchlock. One phished
+  match gives it `DK`, and with `DK` it can seal a slot of its own (a master slot, a passkey slot)
+  with its own software: access to every later copy of the vault, **until a re-key**. Recovery is a
+  re-key and the rotation of every password (DESIGN 9.20). Malware running as the user is out of
+  scope (DESIGN 1: it can also read `DK` from the unlocked app, or the master from the keyboard),
+  so this is not a new class of attack, but it is a cheaper path (threat T7, finding 8). With the
+  paid program the keys could move into the data protection keychain under the app's access group,
+  which binds them to the team's signature (open question 2).
 * **Distribution.** Unsigned and un-notarised builds, as for the Java app today (UR decision 9):
   the user approves the first start in System Settings, *Privacy & Security*, *Open Anyway*.
   Developer ID signing and notarisation need the paid program [15]. The release attestations
   (SECURITY.md, *Outside the app*) remain the integrity check.
 * **A Personal Team build** (free, Xcode signs with an Apple Development certificate and a 7-day
-  profile [15]) is possible but not needed for this design; whether an expired profile stops the
-  app from launching on macOS is left to the spike (S7) only if the owner wants option K before
-  paying.
+  profile [15]) is the fallback if S1 fails; whether an expired profile stops the app from
+  launching on macOS is spike item S7, **mandatory if S1 fails**.
 
 ### 13.3 iOS without the paid program
 
@@ -536,7 +618,7 @@ jailbroken.
 | T4 | partner or family member | an enrolled finger or face of their own | `DK`; **accepted**: whoever is enrolled on the device is trusted by the user's choice; `biometryCurrentSet` at least stops later additions |
 | T5 | file thief | a vault copy (sync, backup) | nothing new: the device slot needs the device |
 | T6 | forensic or backup copy | a vault copy and the record | nothing: the blobs work only in that Secure Enclave [2] |
-| T7 | malware as the user (Mac) | the record, the user's session | could request a Secure Enclave operation and phish a match (13.2); out of scope (DESIGN 1), it reads the unlocked app anyway |
+| T7 | malware as the user (Mac) | the record, the user's session | can request a Secure Enclave operation under a prompt it controls (name, icon, reason) and phish a match; one match gives `DK`, and with `DK` a slot of its own: persistent access until a re-key; recovery is a re-key and password rotation (13.2). Out of scope (DESIGN 1): it can read the unlocked app or the keyboard anyway |
 | T8 | quantum attacker, later | T6's copies, recorded today | nothing while ML-KEM-768 holds (4.3) |
 | T9 | old vault copy | a copy from before a slot removal, plus the removed device and its match | `DK`; answered by the re-key advice (10) |
 | T10 | tampered vault file | write access to the synced file | denial of service; cannot plant a usable device slot without a device key (it would need `SK_D`), cannot change what Touch ID opens without failing the tag |
@@ -544,8 +626,10 @@ jailbroken.
 
 ## 15. Attacker review
 
-An adversarial pass over sections 3 to 13 (by the author; an independent review is phase 0's exit
-criterion). Severity as in the browser-extension concept: critical, high, medium, low.
+### 15.1 Self-review
+
+An adversarial pass over sections 3 to 13 by the author. Severity as in the browser-extension
+concept: critical, high, medium, low.
 
 | # | Finding | Sev. | Answer (section) | Residual |
 |---|---|---|---|---|
@@ -556,10 +640,10 @@ criterion). Severity as in the browser-extension concept: critical, high, medium
 | 5 | A crafted record (invalid point, point at infinity, wrong length) fed to the Secure Enclave could act as an oracle on its key | medium | validating decoders before any operation, fixed lengths, all-zero secret refused (4.4, 5.2); the shared secret never leaves the app | the Secure Enclave's own checks, not visible to us |
 | 6 | A slot whose record is lost, or a device that is gone, stays in the vault and is forgotten, adding ways in | medium | the list shows "not on this device" and model and date; lost-device flow; cap of 16 (7, 9, 12) | users who ignore the list |
 | 7 | Removing a device slot looks like revocation but does not change `DK`; the lost iPhone even carries a vault copy | high | the removal dialog and the lost-device flow say so and offer a re-key (7, 10) | users who decline the re-key |
-| 8 | Ad-hoc builds cannot bind the keys to the app; any same-user process can request an operation and phish a match | medium | out of scope (DESIGN 1); the prompt names the requesting app; option K with the paid program (13.2) | a user who approves a prompt from another app |
+| 8 | Ad-hoc builds cannot bind the keys to the app; any same-user process can request an operation and phish a match | medium | out of scope (DESIGN 1); hardened runtime against code injection into the genuine app; optional App Sandbox (S1b); option K with the paid program (13.2). Revised after R2 | a user who approves a look-alike prompt; one such match gives persistent access until a re-key |
 | 9 | Restoring an old vault backup silently brings back removed device slots | medium | after a restore the slot list is shown with "devices restored from the backup" (12) | as #6 |
-| 10 | Order of writes: a crash between vault write and record write could leave a slot no device can open, or a record pointing to nothing | low | record first, slot second; start-up repair of orphans (8) | a dead slot if the record is deleted later by the user; removable from the desktop |
-| 11 | The device slot could be used as a re-entry to add a passkey, change the master or export, so that "device + biometry" becomes permanent control | high | never a re-entry (UR 3.5, 5.3); enrollment itself needs the master (8) | none |
+| 10 | Order of writes: a crash between vault write and record write could leave a slot no device can open, or a record pointing to nothing | low | record first, slot second; housekeeping only after a verified unlock (8; revised after R3) | a dead slot if the record is deleted later by the user; removable from the desktop |
+| 11 | The device slot could be used as a re-entry to add a passkey, change the master or export, so that "device + biometry" becomes permanent control | high | never a re-entry (UR 3.5, 5.3); enrollment itself needs the master (8) | none inside the genuine app; re-entry binds only honest software, so whoever obtains `DK` (a phished match, T7) can write a slot of their own with other software; recovery is a re-key and password rotation |
 | 12 | A label with the user's name (iPhone names) leaks personal data into every vault copy | low | default label from the model, no device-name entitlement (5.1) | a user who types their name |
 | 13 | A device slot of a new platform value (visionOS) would make every vault read-only for format 7 readers, including the Java app used to remove the lost device | high | platform values fixed at `01` and `02` for format 7 (6) | none |
 | 14 | Unlock reads slot data before the vault is verified; a swapped slot table could steer the app | medium | slots untrusted until F7 §5 step 3, re-read in the verifying transaction; the wrap's aad binds id and parameters (9) | none |
@@ -573,6 +657,31 @@ criterion). Severity as in the browser-extension concept: critical, high, medium
 The high findings a naive design would leave open (#1, #2, #3, #7, #11, #13, #19) are closed by rules
 of this design; none is accepted.
 
+### 15.2 Independent review
+
+An independent adversarial review of revision 1 found nothing critical or high and judged the
+cryptographic construction (4.4) sound. Its medium and low findings and nits, each folded into
+revision 2:
+
+| # | Finding | Sev. | Resolution (section) |
+|---|---|---|---|
+| R1 | The new meta keys `protection` and `model` would become known keys, so a wrong type would make the vault damaged (F7 §4.5 "reject a known key of another type", §18.2 step 4): a new reader rule under format 7, against F7 §19 rule 5, and a writer bug could brick vaults | medium | writer-only rules; readers accept any value and show it as unknown; no reader bound on `model`'s length; the F7 §4.5 wording says so (5.1, 6) |
+| R2 | T7 was overstated: same-user malware controls the prompt's app name, icon and reason; an ad-hoc build without the hardened runtime lets it inject code into the genuine app with `DYLD_INSERT_LIBRARIES`; with `DK` it can seal a slot of its own, persistent until a re-key | medium | the "prompt names the app" argument dropped; ad-hoc signing **with the hardened runtime** required and tested in S1; App Sandbox evaluated in S1b; T7, findings 8 and 11 state the persistence and that recovery is re-key plus rotation (13.2, 14, 15.1) |
+| R3 | Automatic deletion of records "whose slot is missing" was ill-defined: records had no vault binding, it contradicted section 9 step 1, and an older copy or a planted vault in a synced folder could trigger it before verification | medium | a binding `HMAC(RK, "seed-perm-pw-mgr/v1/device/record-binding\0" \|\| slot id)` in the record; automatic deletion only after a verified master or passkey unlock of the vault whose `RK` reproduces it; otherwise listed as "for another vault" (5.2, 8, 9, 11) |
+| R4 | TN3137, the concept's own source, lists "Protecting a key with the Secure Enclave" among the features needing the data protection keychain and hence a profile; age-plugin-se's README does not prove an ad-hoc build works | medium | decision 4 and 13.2 marked conditional on S1 with the contrary sentence cited; S7 mandatory if S1 fails; S1 ordered before any phase that assumes the Mac app (3, 13, 17) |
+| R5 | SECURITY.md ("no public-key cryptography", key strengths) becomes inaccurate | medium | the SECURITY.md change is part of phase J, with its wording (6, 17) |
+| R6 | Deleting the blobs does not destroy the keys (APFS and Time Machine local snapshots, malware copies); the temporary file of an atomic write drops `isExcludedFromBackupKey` and the file protection class | medium | attributes on the `devices` folder and on the temporary file before the rename; S5 covers local snapshots; *Turn off Touch ID unlock* revokes through the vault slot, re-enrolled biometry kills the keys (5.2, 10, 17) |
+| L1 | After an error in step 7 the record was deleted although the commit might have succeeded | low | re-read the slots; delete only if the slot is absent (8) |
+| L2 | The `LAContext` hand-over was imprecise | low | the context goes into `init(dataRepresentation:authenticationContext:)`; the evaluation (`evaluateAccessControl` with `.useKeyKeyExchange`, or `.deviceOwnerAuthenticationWithBiometrics`) is chosen by S2; `localizedFallbackTitle` leads to the master passphrase (4.5, 9, 17) |
+| L3 | The "weakest way in" text trusts meta the native app wrote | low | stated; missing or unknown `protection` is shown as unknown, never as biometric (5.1, 7) |
+| L4 | The slot-removal API was not restricted by kind | low | kind 4 version 1 only; never master, recovery, or an unknown kind or version (7) |
+| L5 | A later device-local construction could not be told apart | low | meta `construction: "se-hybrid-1"` reserved (5.1) |
+| L6 | Intel Macs with T2 were not covered | low | spike item S10; Apple silicon required until it passes (13.1, 17) |
+| N1 | "as random as a random one" | nit | "computationally indistinguishable from uniformly random" with its assumptions (4.4) |
+| N2 | The file name's `hex(slot id)` was not checked against the record's slot id | nit | a mismatch refuses the record (5.2) |
+| N3 | Section 9's "colliding id" row | nit | now "a swapped or rolled-back record, or a tampered slot" (9) |
+| N4 | The record's keyless "HMAC tag" was misleading | nit | now a plain SHA-256 checksum (5.2) |
+
 ## 16. Test vectors and acceptance of the construction
 
 A new file `src/test/resources/vectors/device-vectors.json`, produced and checked by the Java
@@ -584,13 +693,15 @@ reference (`DeviceVectorsTest`), passed unchanged by the Rust core, and recomput
   the slot id; `DK`; the `seal` nonce.
 * **Outputs:** `Q_se`, `ek_se`, `Q_e`, `ss_ec`, `ct`, `ss_kem`, `ikm` (as SHA-512, to keep the file
   short, plus one full `ikm`), the device key, the `params`, the aad, `SK_D`, `wrapped`, a meta record
-  with `protection` and `model`, and a whole enrollment record (5.2) with fixed placeholder blobs.
+  with `protection`, `model` and `construction`, the record binding for a fixed `RK`, and a whole
+  enrollment record (5.2) with fixed placeholder blobs and its checksum.
 * **Both directions:** encapsulation (from `ek_se` and `m`) and decapsulation (from the private key
   and `ct`) must give the same `ss_kem`; ECDH from both sides must give the same `ss_ec`.
 * **Negative cases:** `Q_e` or `Q_se` not on the curve, the point at infinity, compressed points,
   wrong lengths (each refused before any key operation); one changed bit in `Q_e`, `ct`, `ek_se`,
   `Q_se` or the slot id (each gives a different device key, so the slot's tag fails); records with
-  a wrong magic, version, platform, length, blob length over 4 096, or tag.
+  a wrong magic, version, platform, length, blob length over 4 096, checksum, or a slot id that
+  differs from the file name; a binding computed under another `RK`.
 * **How Java produces them:** JDK 25 has P-256 ECDH (`KeyAgreement "ECDH"`) and ML-KEM (`KEM
   "ML-KEM"`, JEP 496); determinism comes from a fixed `SecureRandom` that returns exactly the seed and
   `m` (that the JDK draws them in exactly these portions is checked against FIPS 203's own known
@@ -609,34 +720,40 @@ locally; nothing of it is merged. It answers, with the result recorded in this s
 
 | | Question | Pass |
 |---|---|---|
-| S1 | Ad-hoc signed app: create both Secure Enclave keys with biometry, persist the blobs in a file, quit, relaunch, use them; rebuild with a changed binary and use them again | all operations succeed with a Touch ID prompt; no keychain entitlement in the binary (`codesign -d --entitlements -` shows none) |
-| S2 | One `LAContext` evaluated once authorises both operations | exactly one prompt per unlock |
+| S1 | Ad-hoc signed app with the hardened runtime (`codesign -o runtime -s -`): create both Secure Enclave keys with biometry, persist the blobs in a file, quit, relaunch, use them; rebuild with a changed binary and use them again; start it with `DYLD_INSERT_LIBRARIES` set | all operations succeed with a Touch ID prompt; no entitlement in the binary (`codesign -d --entitlements -` shows none); `codesign -d -v` shows the runtime flag; the inserted library is not loaded |
+| S1b | (optional) the same app with the App Sandbox: does a rebuild keep its container, or does macOS ask | documented answer |
+| S2 | Which evaluation (`evaluateAccessControl` with `.useKeyKeyExchange`, or `.deviceOwnerAuthenticationWithBiometrics`) passed to `init(dataRepresentation:authenticationContext:)` authorises both keys; the fallback button | exactly one prompt per unlock; the fallback button leads to the app's master field |
 | S3 | (phase I, iPhone) removing the device passcode makes the blobs unusable, as for keychain items of the class | blobs fail after passcode removal |
 | S4 | Adding a fingerprint invalidates both keys; the error codes | both fail with a distinguishable error |
-| S5 | Backup exclusion of the record holds for Time Machine | the file is absent from a Time Machine snapshot |
+| S5 | Backup exclusion of the `devices` folder holds for Time Machine backups, also after an atomic rewrite; what APFS local snapshots keep | the file is absent from a Time Machine backup; local-snapshot behaviour documented |
 | S6 | Public keys can be read from the blobs without a prompt | no prompt |
-| S7 | (only if option K is wanted) does a Personal Team profile's expiry stop a Mac app | documented answer |
+| S7 | (**mandatory if S1 fails**, or if option K is wanted) does a Personal Team profile's expiry stop a Mac app; does a Personal Team build get the data protection keychain | documented answer |
 | S8, S9 | (phase I) reinstall keeps record and keys; Simulator has no Secure Enclave | documented answers |
+| S10 | (if a T2 Mac is available) ML-KEM-768 in the Secure Enclave of an Intel Mac with T2 on macOS 26 | works, or the Mac app requires Apple silicon |
 
-Exit: S1, S2, S4, S6 pass; an independent review of this concept and the spike's results. If S1
-fails, the Mac design falls back to option K with a Personal Team or the paid program (owner
-decision).
+Exit: S1, S2, S4, S6 pass; a review of the spike's results. S1 runs first and gates phase M: if it
+fails, S7 runs, and the Mac design falls back to option K with a Personal Team or the paid program
+(owner decision) before any Mac app code is written. Phases J and R do not depend on S1.
 
 **Phase J, Java (independent of the native apps; can start now):**
 
 * `GET /api/slots`, `POST /api/slots/remove`, `hatch slots`, `hatch slots remove`; the slot list in
   *Unlock methods* with the text of section 7; the lost-device flow with the re-key offer.
-* F7 text changes of section 6; `device-vectors.json` and `DeviceVectorsTest`.
-* Acceptance: a fixture vault with two device slots (one with `protection: "passcode"`, one with an
-  unknown `protection` value and an unknown meta key) is listed with all fields; removing one
+* F7 text changes of section 6 (including the writer-only rule for the new meta keys) and the
+  SECURITY.md change of section 6; `device-vectors.json` and `DeviceVectorsTest`.
+* Acceptance: a fixture vault with three device slots (one with `protection: "passcode"`, one with an
+  unknown `protection` value and an unknown meta key, one with `protection: 7` and `model` as a
+  500-character string) opens, stays writable and is listed with all fields, the odd values shown
+  as unknown or cut; removing a master, recovery or unknown-kind slot through the removal API is
+  refused; removing one
   writes one transaction, keeps the other byte-identical, and passes `SlotPolicy` property tests
   extended by device-slot removal; a re-key's outcome names the removed device slots; the vectors
   file is checked by Java and Python in CI.
 
 **Phase R, Rust core (with the core's format 7 writer):**
 
-* The derivation (4.4), the record (5.2), slot creation and removal with the writer rules of F7 §19,
-  start-up repair of orphans (8).
+* The derivation (4.4), the record with its binding (5.2), slot creation and removal with the writer
+  rules of F7 §19, housekeeping of records (8).
 * Acceptance: `device-vectors.json` passes unchanged; a vault with a device slot written by the Rust
   core opens in the Java reference, passes its 18.2 verification, lists the slot with its meta, and
   stays writable; the Java reference removes it and the Rust core then reports "removed" (9);
@@ -650,8 +767,10 @@ decision).
   unlock says Touch ID changed and offers the master; after the master, enrollment replaces the dead
   slot in one transaction (the vault then has exactly one device slot of this Mac); the desktop
   removes the slot and the app reports it at the next unlock; a re-key in the Java app does the
-  same; killing the app between record and vault write leaves no dead slot; the release binary
-  contains no software Secure Enclave type (CI check).
+  same; killing the app between record and vault write leaves no dead slot; a record bound to
+  another vault is never deleted automatically, and an older copy of the vault opened by master does
+  not delete a working record; the release binary is signed with the hardened runtime and contains
+  no software Secure Enclave type (CI check).
 
 **Phase I, iOS app** (after open question 1): as phase M, plus Face ID's `NSFaceIDUsageDescription`,
 `NSFileProtectionComplete`, S3, S8 and S9, and the 7-day profile limits documented in the README if
@@ -664,7 +783,8 @@ the Personal Team route is taken.
    distribution, Developer ID and notarisation for the Mac as well (UR decision 9 would then be
    revisited), and option K.
 2. **Option K with the paid program:** move the keys (or a symmetric device key) into the data
-   protection keychain under the app's access group, which binds them to the signed app (finding 8)?
+   protection keychain under the app's access group, which binds them to the signed app (finding 8
+   of 15.1)?
    Recommendation: keep the hybrid for its post-quantum property and its independence from signing;
    add the access-group binding only if the keys can be kept in the keychain *as Secure Enclave keys*
    (`kSecAttrTokenIDSecureEnclave`), which changes nothing in the vault or the vectors.
@@ -672,14 +792,14 @@ the Personal Team route is taken.
    `passcode` option (the Mac's login password protects the key; weaker, labelled so), or no device
    slot there? Recommendation: no device slot; such a Mac uses the Java app or the master.
 4. **Periodic master check:** ask for the master every 14 days (or another interval) even when Touch
-   ID works, so that it is not forgotten (finding 20)? Apple's own Face ID asks for the passcode after
+   ID works, so that it is not forgotten (finding 20 of 15.1)? Apple's own Face ID asks for the passcode after
    48 hours without an unlock; 14 days is a suggestion.
 5. **Minimum OS 26** for both apps (ML-KEM in the Secure Enclave). Acceptable, or is a P-256-only
    device slot on older systems wanted, with the post-quantum exception stated in SECURITY.md?
    Recommendation: OS 26 only.
 6. **Hardware coverage of ML-KEM in the Secure Enclave:** Apple documents the API from OS 26 but not
-   which Secure Enclave generations implement it; if some supported devices lack it, should those get
-   no device slot (recommended) or the P-256-only variant?
+   which Secure Enclave generations implement it (Intel Macs with T2 included, S10); if some supported
+   devices lack it, should those get no device slot (recommended) or the P-256-only variant?
 
 ## 19. Sources
 
@@ -728,3 +848,8 @@ the Personal Team route is taken.
     https://csrc.nist.gov/pubs/fips/203/final
 22. D. Connolly, P. Schwabe, B. Westerbaan, *X-Wing: general-purpose hybrid post-quantum KEM*
     (IETF CFRG draft). https://datatracker.ietf.org/doc/draft-connolly-cfrg-xwing-kem/
+23. Apple, `LAContext.localizedFallbackTitle`.
+    https://developer.apple.com/documentation/localauthentication/lacontext/localizedfallbacktitle
+24. Apple, `LAAccessControlOperation` (`useKeyKeyExchange`) and
+    `LAContext.evaluateAccessControl(_:operation:localizedReason:reply:)`.
+    https://developer.apple.com/documentation/localauthentication/laaccesscontroloperation
