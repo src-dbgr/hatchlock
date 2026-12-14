@@ -819,7 +819,8 @@ Rules for every implementation that writes:
    them.
 
 **Unknown field kinds** (9.3): the field is kept unchanged, at its position, with all its keys; it
-is shown with its label as "a field of a newer Hatchlock", without a value; its `secret` and
+is shown with its label as "a field of a newer Hatchlock", without a value, and an export leaves
+out its `value` and its secret records (the reference names the field instead); its `secret` and
 `secrets` are references. The entry stays writable unless rule 3 applies. Writing it again uses the
 canonical form (8.4) with the optional keys in the order `value`, `secret`, `secrets`.
 
@@ -1213,7 +1214,12 @@ Rules for later format changes:
    (section 12), state keys, and parameters of the TOTP URI that a reader may ignore. A later field
    kind uses only the keys of the unknown-kind column of 9.3, with their types (`value` a string of
    at most 4 000 code units, `secret` an id, `secrets` an array of at most 8 ids); field kinds that
-   need several secrets use `secrets`.
+   need several secrets use `secrets`. **Writer rule:** the plaintext of every secret record that a
+   field of a later kind names (through `secret` or `secrets`) begins with the byte `0xFF`, which
+   never occurs in UTF-8, so that a reader that takes it for text by mistake refuses it as damaged
+   (section 10: "not valid UTF-8") instead of showing or exporting it. Such a record is therefore
+   at least 1 byte long. Readers of format 7 never interpret these records (10, 12.3); they do not
+   check this byte.
 5. **A new `user_version`** (format 8) is needed for anything a reader of format 7 could damage or
    refuses: a new table or record type; a change of `seal`/`open`, of any aad, of the manifest, of
    a slot, of the keyring or of tokens; a new key outside `ext` in the entry, in a history item, in

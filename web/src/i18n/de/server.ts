@@ -400,7 +400,9 @@ export const server: Translation<typeof source> = {
   "server.ITEM_NOTES_AS_BODY": "{where}: Die Notizen sind länger als {max} Zeichen, als geheimer Text der Notiz importiert.",
   "server.ITEM_NOTES_AS_FIELDS": "{where}: Die Notizen sind länger als {max} Zeichen, als verborgene Felder «Notes» importiert.",
 
-  // ---- Warnungen eines vollständigen Exports ----
+  // ---- Warnungen eines Exports ----
+  "server.EXPORT_FIELD_OF_NEWER_VERSION":
+    "{title}: Das Feld «{label}» stammt aus einer neueren Hatchlock-Version und wird nicht exportiert. Öffnen Sie den Tresor mit dieser Version, um es zu exportieren.",
   "server.EXPORT_TOO_LARGE_TO_IMPORT":
     "Der Export hat {size} MiB, mehr als Hatchlock importiert ({max} MiB): Er kann nicht als eine Datei in Hatchlock importiert werden. Bewahren Sie eine Sicherung der Tresordatei auf, um ihn wiederherzustellen.",
   "server.EXPORT_TITLE_TOO_LONG": "{title}: Der Titel ist länger, als Bitwarden importiert.",

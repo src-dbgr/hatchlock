@@ -43,8 +43,12 @@ import static java.nio.charset.StandardCharsets.UTF_8;
  * 2; card → type 3 and identity → type 4 with the values of their roles in Bitwarden's card and identity
  * fields where Bitwarden has a place that keeps them exactly (number, holder, security code, brand, expiry
  * {@code YYYY-MM}; name, e-mail, phone, address, company, document number as passport number); other → type
- * 2 (secure note). Every other field is a Bitwarden custom field: text and dates as text (type 0), hidden
- * values and further one-time codes as hidden (type 1). The first tag is the item's folder.
+ * 2 (secure note). An entry of a kind of a later version → type 1 if it has a password or a username (so that
+ * neither is lost: Bitwarden's secure note has no place for them), else type 2. Every other field is a Bitwarden
+ * custom field: text and dates as text (type 0), hidden values and further one-time codes as hidden (type 1). A
+ * field of a kind of a later version is not exported (neither its value nor its secret records: only that version
+ * knows what they hold); it is named in the warnings ({@code EXPORT_FIELD_OF_NEWER_VERSION}). The first tag is the
+ * item's folder.
  * <p>
  * Custom fields of this app (read by {@link BitwardenJson}, ignored or shown as text by others):
  * {@code hatchlock-token} (the token of a generated entry, as in the CSV export), {@code hatchlock-tags}
@@ -283,6 +287,7 @@ public final class BitwardenJsonExport {
             Entry entry = entries.get(i);
             try (EntryExport export = vault.exportOf(entry.id())) {
                 export.skipped().forEach(label -> skipped.add(entry.draft().site() + ": " + label));
+                CsvExport.newerFields(entry, export, warnings);
                 item(out, vault, entry, details.get(i), export, folders, skipped, warnings);
             }
         }
@@ -486,7 +491,10 @@ public final class BitwardenJsonExport {
             case EntryContent.LOGIN -> 1;
             case EntryContent.CARD -> 3;
             case EntryContent.IDENTITY -> 4;
-            default -> 2; // note, other and kinds of later versions: a secure note
+            case EntryContent.NOTE, EntryContent.OTHER -> 2; // a secure note
+            // a kind of a later version: a login if it has a password or a username (a secure note has no place for
+            // them), else a secure note
+            default -> export.hasPassword() || !d.username().isEmpty() ? 1 : 2;
         };
         // where each field goes: a native slot of Bitwarden (by role), login.totp, or a custom field
         Map<String, EntryExport.Field> natives = new LinkedHashMap<>();

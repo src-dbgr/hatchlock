@@ -377,7 +377,9 @@ export const server = {
   "server.ITEM_NOTES_AS_BODY": "{where}: the notes are longer than {max} characters, imported as the secret text of the note.",
   "server.ITEM_NOTES_AS_FIELDS": "{where}: the notes are longer than {max} characters, imported as hidden fields “Notes”.",
 
-  // ---- warnings of a complete export ----
+  // ---- warnings of an export ----
+  "server.EXPORT_FIELD_OF_NEWER_VERSION":
+    "{title}: the field “{label}” is of a newer Hatchlock version and is not exported. Open the vault with that version to export it.",
   "server.EXPORT_TOO_LARGE_TO_IMPORT":
     "The export has {size} MiB, more than Hatchlock imports ({max} MiB): it cannot be imported into Hatchlock as one file. Keep a backup of the vault file to restore it.",
   "server.EXPORT_TITLE_TOO_LONG": "{title}: the title is longer than Bitwarden imports.",

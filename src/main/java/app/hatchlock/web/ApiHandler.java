@@ -1687,6 +1687,7 @@ final class ApiHandler implements HttpHandler {
         byte[] file;
         int count;
         List<String> skipped = new ArrayList<>();
+        List<Notice> warnings = new ArrayList<>(); // fields of later kinds, left out
         int last = ReEntryFields.MASTER_FIELDS;
         try (SecretFrame frame = readFrame(exchange, last + 1);
              ReEntryFields reEntry = ReEntryFields.read(frame, 0, preloadedKeyFile)) {
@@ -1698,7 +1699,7 @@ final class ApiHandler implements HttpHandler {
                 vault.verifyReEntry(reEntry.reEntry());
                 List<Entry> entries = vault.entries();
                 count = entries.size();
-                byte[] csv = CsvExport.build(vault, entries, skipped);
+                byte[] csv = CsvExport.build(vault, entries, skipped, warnings);
                 try {
                     file = AgeFile.encrypt(csv, passphrase, exportLogN, random);
                 } finally {
@@ -1706,6 +1707,7 @@ final class ApiHandler implements HttpHandler {
                 }
             }
         }
+        setExportWarnings(exchange, warnings);
         sendExport(exchange, "application/octet-stream", ".csv.age", count, skipped, file);
     }
 
@@ -1718,13 +1720,15 @@ final class ApiHandler implements HttpHandler {
         byte[] csv;
         int count;
         List<String> skipped = new ArrayList<>();
+        List<Notice> warnings = new ArrayList<>(); // fields of later kinds, left out
         try (SecretFrame frame = readFrame(exchange, ReEntryFields.MASTER_FIELDS);
              ReEntryFields reEntry = ReEntryFields.read(frame, 0, preloadedKeyFile)) {
             vault.verifyReEntry(reEntry.reEntry());
             List<Entry> entries = vault.entries();
             count = entries.size();
-            csv = CsvExport.build(vault, entries, skipped);
+            csv = CsvExport.build(vault, entries, skipped, warnings);
         }
+        setExportWarnings(exchange, warnings);
         sendExport(exchange, "text/csv; charset=utf-8", ".csv", count, skipped, csv); // wiped after sending
     }
 
@@ -1908,7 +1912,7 @@ final class ApiHandler implements HttpHandler {
     }
 
     /**
-     * The warnings of a complete export: {@code X-Export-Warnings} their English texts, {@code X-Export-Notices} the
+     * The warnings of an export: {@code X-Export-Warnings} their English texts, {@code X-Export-Notices} the
      * same with their codes ({@link NoticeDto}); both JSON arrays, percent-encoded like {@code X-Export-Skipped}.
      */
     private static void setExportWarnings(HttpExchange exchange, List<Notice> warnings) throws IOException {

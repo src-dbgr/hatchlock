@@ -191,8 +191,8 @@ code. The code is the `reason`:
 
 - of an error body, with the values the message names as further fields:
   `{"error": "This recovery code has a typo. Check group 3.", "reason": "RECOVERY_CODE_TYPO", "problem": "CHECKSUM", "group": 3}`;
-- of a warning of an import (`warningDetails` of `POST /api/import/csv`, next to the English `warnings`) or of a
-  complete export (the header `X-Export-Notices`, next to `X-Export-Warnings`): `{"reason", "data", "message"}`;
+- of a warning of an import (`warningDetails` of `POST /api/import/csv`, next to the English `warnings`) or of an
+  export (the header `X-Export-Notices`, next to `X-Export-Warnings`): `{"reason", "data", "message"}`;
 - of a line of `notImported` (`reason` and `data`, next to the English `what`);
 - of `readOnly` in `GET /api/state` (`reason` and `data`, next to the English `message`);
 - of the status of the browser connection (`unavailableDetail` of `GET /api/browsers`; `refusalDetail`,
@@ -379,6 +379,7 @@ below are all the server sends (a test checks this list against the server and t
 | Code | Data | Meaning |
 |---|---|---|
 | `ATTACHMENTS_WITHOUT_ITEM` | `count` | attachments of a complete export whose `item` is no item of the file, left out |
+| `EXPORT_FIELD_OF_NEWER_VERSION` | `title`, `label` | a field of a kind of a newer Hatchlock version: neither its value nor its hidden values are exported (any export) |
 | `EXPORT_TITLE_TOO_LONG` | `title` | a title longer than Bitwarden imports |
 | `EXPORT_TOO_LARGE_TO_IMPORT` | `size`, `max` (MiB) | the export (or its entries without the attachments) is larger than this app imports |
 | `EXPORT_VALUE_TOO_LONG` | `title`, `what`: `password` · `previousPassword`, `max` (bytes) | a value longer than Bitwarden imports |
@@ -1226,6 +1227,8 @@ Two contents, each encrypted (age) or plain:
   tag as the folder, and the custom fields `hatchlock-token` (as in the CSV), `hatchlock-tags` (all tags,
   comma separated), `hatchlock-expires`, `hatchlock-kind`, `hatchlock-urls` (websites of an entry that is
   not a login) and `hatchlock-fields` (a JSON array: kind, label, role and source of every field in order).
+  An entry of a kind of a newer Hatchlock version is a login (type 1) if it has a password or a username, else a
+  secure note.
   `POST /api/export/json-age`, `POST /api/export/json`. The encrypted forms (`json-age`, `selected`) also hold
   the attachments, see "Attachments in the complete export" below; the plain one does not.
 - **CSV**: logins and notes for other managers, `POST /api/export/age`, `POST /api/export/csv`, below.
@@ -1238,7 +1241,9 @@ field quoted, CRLF, UTF-8 without BOM). `type` is `note` for an entry of the kin
 else `login`; an entry without a password has an empty `login_password`. `fields` holds, one
 per line, `hatchlock-token: <token>` for a `GENERATED` entry and every field of the entry as
 `<label>: <value>`, hidden values included; a field that cannot be written on one
-line (a line break, or `": "` in the value) goes into `notes` instead. Previous passwords are not exported. The vault
+line (a line break, or `": "` in the value) goes into `notes` instead. A field of a kind of a newer Hatchlock version
+(shown as "a field of a newer Hatchlock") is in no export, neither its value nor its hidden values: this version does
+not know what they hold. It is named in `X-Export-Warnings`. Previous passwords are not exported. The vault
 must be unlocked (also a read-only one), and the request carries a re-entry with the master
 passphrase, checked first (one Argon2id run): someone at an unlocked, unattended vault must
 not get every password.
@@ -1247,12 +1252,13 @@ Response: `200` with the file as the body and the headers
 - `Content-Disposition: attachment; filename="hatchlock-<vault>-<YYYY-MM-DD>.csv.age"`
   (or `.csv`, `.json.age`, `.json`; the frontend names its download the same way with the local date),
 - `X-Export-Entries: <n>` – the number of entries,
-- `X-Export-Warnings` – complete export only, always present: a JSON array (encoded like `X-Export-Skipped`)
+- `X-Export-Warnings` – always present: a JSON array (encoded like `X-Export-Skipped`) of the fields of a newer
+  Hatchlock version that are left out (every export, `EXPORT_FIELD_OF_NEWER_VERSION`), and, for the complete export,
   of what Bitwarden's server would refuse (`"<title>: the password is longer than Bitwarden imports …"`:
   longer field values and notes are split into several custom fields instead, which this app's import joins
   again) and a note if the file is larger than this app's import reads (16 MiB of entries, 48 MiB of
   attachments); usually `[]`,
-- `X-Export-Notices` – complete export only, always present: the same warnings with their codes, a JSON array of
+- `X-Export-Notices` – always present: the same warnings with their codes, a JSON array of
   `{ "reason", "data", "message" }` encoded the same way (see "Message codes"),
 - `X-Export-Skipped` – only if values were left out: a password, hidden or TOTP value whose secret
   record cannot be opened (missing, damaged, not text) or an attachment that does not open never fails the
