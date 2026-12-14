@@ -52,7 +52,7 @@ class ExportFieldsTest {
         List<Notice> warnings = new ArrayList<>();
         byte[] bytes = CsvExport.build(vault, vault.entries(), skipped, warnings);
         assertEquals(List.of(), skipped);
-        assertEquals(newer, warnings.stream().map(w -> w.data().get("title") + ": " + w.data().get("label")).toList());
+        assertEquals(newer, warnings.stream().map(w -> w.data().get("title") + ": " + w.data().get("labels")).toList());
         assertTrue(warnings.stream().allMatch(w -> w.code() == Code.EXPORT_FIELD_OF_NEWER_VERSION), warnings.toString());
         return new String(bytes, UTF_8);
     }
@@ -120,7 +120,8 @@ class ExportFieldsTest {
             assertEquals(List.of("Broken login: password", "Damaged: Bytes", "Damaged: Code"), skipped.stream()
                     .sorted().toList());
             // the field of a later kind is not opened at all: named as such, not as damaged
-            assertEquals(List.of(Map.of("title", "Damaged", "label", "Key")), warnings.stream().map(Notice::data).toList());
+            assertEquals(List.of(Map.of("title", "Damaged", "count", 1, "labels", "\"Key\"")),
+                    warnings.stream().map(Notice::data).toList());
             assertTrue(csv.contains("still here"), "the rest of the damaged entry");
             assertTrue(csv.contains("2468"));
             assertTrue(csv.contains("fine.example"));
@@ -150,7 +151,7 @@ class ExportFieldsTest {
                     .replace("\"fields\":[]", "\"fields\":[" + text("dough", "Oven", "", "220 C") + "]").getBytes(UTF_8),
                     Map.of());
 
-            String csv = csv(vault, List.of("Bread: Oven"));
+            String csv = csv(vault, List.of("Bread: \"Oven\""));
             assertEquals(5, csv.split("\r\n").length, "header and four rows: nothing failed\n" + csv);
             assertTrue(csv.contains("\"\",\"\",\"login\",\"github.com\",\"\",\"hatchlock-token: "
                     + TokenCodec.encode(login.token()) + "\",\"0\",\"https://github.com\",\"octo\",\"" + password + "\",\"\""));
@@ -197,10 +198,11 @@ class ExportFieldsTest {
 
     private static void assertNamed(List<Notice> warnings) {
         List<Notice> newer = warnings.stream().filter(w -> w.code() == Code.EXPORT_FIELD_OF_NEWER_VERSION).toList();
-        assertEquals(List.of(Map.of("title", "Later", "label", "Key"), Map.of("title", "Later", "label", "Vault code")),
+        // one warning per entry, with the number and the labels of its fields of later kinds
+        assertEquals(List.of(Map.of("title", "Later", "count", 2, "labels", "\"Key\", \"Vault code\"")),
                 newer.stream().map(Notice::data).toList());
-        assertEquals("Later: the field \"Key\" is of a newer Hatchlock version and is not exported",
-                newer.getFirst().message());
+        assertEquals("Later: 2 fields of a newer Hatchlock version are not exported (\"Key\", \"Vault code\"). Open the"
+                + " vault with that version to export them.", newer.getFirst().message());
     }
 
     /** CSV: neither value nor secrets of a field of a later kind; named in the warnings, not as damaged. */

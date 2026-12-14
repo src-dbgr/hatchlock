@@ -1263,7 +1263,10 @@ the header alone.
   * **canonical form and byte count**: an entry at exactly 14 000 bytes and one at 14 001, with
     their canonical bytes and counts, including characters of every escaping cost of 8.4;
   * **secret records** of every reference type (password, hidden value, `note.body`, TOTP URI, a
-    field of an unknown kind), with aad and sealed record for a fixed nonce;
+    field of an unknown kind), with aad and sealed record for a fixed nonce. The two records of a
+    field of an unknown kind (random bytes, and an empty one) are reader vectors: a reader opens
+    them and re-seals them unchanged, and does not check the first byte. Their plaintexts do not
+    follow the writer rule of section 19 rule 4 (first byte `0xFF`);
   * a **tombstone** (JSON, aad, sealed record);
   * **state records**: `formatUpdates` with one and with two items; a state record with
     `formatUpdates` and an unknown key holding the number literals `1e2` and `1.50`, which must

@@ -314,7 +314,8 @@ class FieldsCliTest {
                 + secret + "\"],\"ext\":{},\"crit\":[]}]",
                 java.util.Map.of(secret, "LATER-SECRET".getBytes(java.nio.charset.StandardCharsets.UTF_8)));
         vault.lockVault();
-        String named = "Later: the field \"Key\" is of a newer Hatchlock version and is not exported";
+        String named = "Later: 1 field of a newer Hatchlock version is not exported (\"Key\"). Open the vault with that"
+                + " version to export it.";
 
         Path csv = dir.resolve("export.csv");
         ScriptedTerminal csvRun = hatch("export-csv " + csv + " --yes", MASTER);

@@ -1,7 +1,6 @@
 package app.hatchlock.importer;
 
 import app.hatchlock.crypto.Secret;
-import app.hatchlock.message.Code;
 import app.hatchlock.message.Notice;
 import app.hatchlock.password.Password;
 import app.hatchlock.token.Token;
@@ -21,7 +20,6 @@ import java.nio.file.attribute.FileAttribute;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Arrays;
 import java.util.List;
-import java.util.Map;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 
@@ -72,7 +70,7 @@ public final class CsvExport {
      * Builds the CSV for {@code entries} of an unlocked vault. The caller wipes the result. A value that cannot be
      * opened (a damaged secret record) is left out and the export goes on; {@code skipped} gets
      * {@code "<title>: <label>"} for each, {@code "<title>: password"} for a password. A field of a kind of a later
-     * version is left out and named in {@code warnings} ({@link Code#EXPORT_FIELD_OF_NEWER_VERSION}).
+     * version is left out and named in {@code warnings} ({@code EXPORT_FIELD_OF_NEWER_VERSION}).
      */
     public static byte[] build(VaultService vault, List<Entry> entries, List<String> skipped, List<Notice> warnings) {
         try (WipingBuffer out = new WipingBuffer()) {
@@ -81,24 +79,11 @@ public final class CsvExport {
             for (Entry entry : entries) {
                 try (EntryExport export = vault.exportOf(entry.id())) {
                     export.skipped().forEach(label -> skipped.add(entry.draft().site() + ": " + label));
-                    newerFields(entry, export, warnings);
+                    ExportWarnings.newerFields(entry, export, warnings);
                     row(out, vault, entry, export, skipped);
                 }
             }
             return out.toByteArray();
-        }
-    }
-
-    /**
-     * Adds a warning ({@link Code#EXPORT_FIELD_OF_NEWER_VERSION}) for each field of a kind of a later version: the
-     * export leaves out its value, which only that version can interpret.
-     */
-    static void newerFields(Entry entry, EntryExport export, List<Notice> warnings) {
-        String title = BitwardenJson.shown(entry.draft().site(), 60);
-        for (String newer : export.newer()) {
-            String label = BitwardenJson.shown(newer, 60);
-            warnings.add(Notice.of(Code.EXPORT_FIELD_OF_NEWER_VERSION, title + ": the field \"" + label
-                    + "\" is of a newer Hatchlock version and is not exported", Map.of("title", title, "label", label)));
         }
     }
 

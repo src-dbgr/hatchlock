@@ -12,6 +12,7 @@ import app.hatchlock.crypto.PassphraseGenerator;
 import app.hatchlock.crypto.Secret;
 import app.hatchlock.importer.BitwardenJsonExport;
 import app.hatchlock.importer.CsvExport;
+import app.hatchlock.importer.ExportWarnings;
 import app.hatchlock.importer.ImportFile;
 import app.hatchlock.importer.ImportPreview;
 import app.hatchlock.importer.CsvReader;
@@ -1913,9 +1914,11 @@ final class ApiHandler implements HttpHandler {
 
     /**
      * The warnings of an export: {@code X-Export-Warnings} their English texts, {@code X-Export-Notices} the
-     * same with their codes ({@link NoticeDto}); both JSON arrays, percent-encoded like {@code X-Export-Skipped}.
+     * same with their codes ({@link NoticeDto}); both JSON arrays, percent-encoded like {@code X-Export-Skipped}. At most
+     * {@link ExportWarnings#MAX_SENT} warnings and one with the number of the others.
      */
-    private static void setExportWarnings(HttpExchange exchange, List<Notice> warnings) throws IOException {
+    private static void setExportWarnings(HttpExchange exchange, List<Notice> all) throws IOException {
+        List<Notice> warnings = ExportWarnings.capped(all); // headers stay small, whatever the vault holds
         exchange.getResponseHeaders().set("X-Export-Warnings", percentEncoded(Http.JSON.writeValueAsString(messages(warnings))));
         exchange.getResponseHeaders().set("X-Export-Notices",
                 percentEncoded(Http.JSON.writeValueAsString(NoticeDto.of(warnings))));

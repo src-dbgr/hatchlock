@@ -287,7 +287,7 @@ public final class BitwardenJsonExport {
             Entry entry = entries.get(i);
             try (EntryExport export = vault.exportOf(entry.id())) {
                 export.skipped().forEach(label -> skipped.add(entry.draft().site() + ": " + label));
-                CsvExport.newerFields(entry, export, warnings);
+                ExportWarnings.newerFields(entry, export, warnings);
                 item(out, vault, entry, details.get(i), export, folders, skipped, warnings);
             }
         }

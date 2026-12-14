@@ -379,7 +379,8 @@ below are all the server sends (a test checks this list against the server and t
 | Code | Data | Meaning |
 |---|---|---|
 | `ATTACHMENTS_WITHOUT_ITEM` | `count` | attachments of a complete export whose `item` is no item of the file, left out |
-| `EXPORT_FIELD_OF_NEWER_VERSION` | `title`, `label` | a field of a kind of a newer Hatchlock version: neither its value nor its hidden values are exported (any export) |
+| `EXPORT_FIELD_OF_NEWER_VERSION` | `title`, `count`, `labels` (quoted, comma separated, shortened) | an entry with fields of a kind of a newer Hatchlock version: neither their values nor their hidden values are exported (any export; one warning per entry) |
+| `EXPORT_MORE_WARNINGS` | `count`, `total` | the last warning of an export response that has more than 20: the number of warnings not sent, and of all (`hatch export` prints them all) |
 | `EXPORT_TITLE_TOO_LONG` | `title` | a title longer than Bitwarden imports |
 | `EXPORT_TOO_LARGE_TO_IMPORT` | `size`, `max` (MiB) | the export (or its entries without the attachments) is larger than this app imports |
 | `EXPORT_VALUE_TOO_LONG` | `title`, `what`: `password` · `previousPassword`, `max` (bytes) | a value longer than Bitwarden imports |
@@ -1257,7 +1258,7 @@ Response: `200` with the file as the body and the headers
   of what Bitwarden's server would refuse (`"<title>: the password is longer than Bitwarden imports …"`:
   longer field values and notes are split into several custom fields instead, which this app's import joins
   again) and a note if the file is larger than this app's import reads (16 MiB of entries, 48 MiB of
-  attachments); usually `[]`,
+  attachments); usually `[]`. At most 20 warnings, then one `EXPORT_MORE_WARNINGS` with the number of the others,
 - `X-Export-Notices` – always present: the same warnings with their codes, a JSON array of
   `{ "reason", "data", "message" }` encoded the same way (see "Message codes"),
 - `X-Export-Skipped` – only if values were left out: a password, hidden or TOTP value whose secret
