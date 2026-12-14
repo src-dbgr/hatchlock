@@ -47,6 +47,10 @@ jobs:
         # the Java side (Format7VectorsTest) runs in the build step; this is the second implementation
         if: runner.os == 'Linux'
         run: python3 -I src/test/resources/vectors/check_format7_vectors.py
+      - name: Recompute the recovery share vectors independently (Python)
+        # the Java side (RecoverySharesVectorsTest) runs in the build step; this is the second implementation
+        if: runner.os == 'Linux'
+        run: python3 -I src/test/resources/vectors/check_recovery_shares_vectors.py
       - name: Recompute the Argon2id, token, age, re-key and bridge crypto vectors independently (Python)
         # the Java side (CryptoVectorsTest, RekeyVectorsTest) runs in the build step; this one needs the cryptography
         # package (pinned with hashes in requirements.txt, wheels only), installed into a throwaway virtual environment

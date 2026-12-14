@@ -81,9 +81,9 @@ export const server = {
 
   // ---- errors: recovery code ----
   "server.RECOVERY_CODE_TYPO.LENGTH": "A recovery code has 55 characters (11 groups of 5); this one has {length}.",
-  "server.RECOVERY_CODE_TYPO.CHARACTER": "A recovery code has only the digits 0–9 and the letters A–Z without I, L, O and U.",
+  "server.RECOVERY_CODE_TYPO.CHARACTER": "A recovery code has only the digits 0–9 and the letters A–Z except U.",
   "server.RECOVERY_CODE_TYPO.CHARACTER.group":
-    "A recovery code has only the digits 0–9 and the letters A–Z without I, L, O and U. Check group {group}.",
+    "A recovery code has only the digits 0–9 and the letters A–Z except U. Check group {group}.",
   "server.RECOVERY_CODE_TYPO.CHARACTER.letterU": "U is not used in recovery codes.",
   "server.RECOVERY_CODE_TYPO.CHARACTER.letterU.group": "U is not used in recovery codes. Check group {group}.",
   "server.RECOVERY_CODE_TYPO.CHECKSUM": "This recovery code has a typo. Check it group by group.",
