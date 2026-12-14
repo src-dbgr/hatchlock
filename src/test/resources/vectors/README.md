@@ -12,22 +12,25 @@ not use the Java code at all.
 | `rekey-vectors.json` | the cryptographic steps of a re-key: `RK` before and after, the keyring with the former `DK`, the state with `rotation`, records sealed anew, passwords of tokens from before and after, an entry with `rotationDone` (below) | `RekeyVectorsTest` | `check_crypto_vectors.py` |
 | `format6-vectors.json` | key slots (parameters, aad, `SK_M` with and without key file, `SK_P`, `SK_R`, `SK_D`), key file id and text, recovery code, `RK`, record encryption | `Format6VectorsTest` | `check_format6_vectors.py` (standard library; its Argon2id outputs by `check_crypto_vectors.py`) |
 | `format7-vectors.json` | entries, canonical JSON and byte count, secret records, tombstones, state records, attachments and chunks, manifest, TOTP | `Format7VectorsTest` | `check_format7_vectors.py` (standard library) |
+| `sync-merge-vectors.json` | the merge of folder sync: hashes and derived ids, materialisation, entries and conflict copies, tombstones, the state record, keyring, held slot changes, sequence numbers, epochs and the catch-up, the snapshot envelope and its `unlock` block, the largest values (below) | `SyncMergeVectorsTest` | `check_sync_vectors.py` (standard library; loads `check_format7_vectors.py` for JSON) |
 | `bridge-vectors.json` | browser bridge protocol; format in `bridge-vectors.md` | `BridgeVectorsTest` | the extension's own tests; the cryptographic part also by `check_crypto_vectors.py` |
 
-The specifications are `docs/vault-format-7.md` (section 21 lists the vault vectors), `DESIGN.md`
+The specifications are `docs/vault-format-7.md` (section 21 lists the vault vectors), `docs/sync-1.md`
+(section 16 lists the sync vectors), `DESIGN.md`
 (section 2.3: passwords from tokens) and `docs/API.md` ("Browser bridge"). The age files follow the
 age v1 specification (C2SP), scrypt recipient only.
 
 ## Running the checks
 
 Java (part of the build): `mvn verify`, or only these tests:
-`mvn test -Dtest='CryptoVectorsTest,Argon2idDefaultVectorTest,RekeyVectorsTest,Format6VectorsTest,Format7VectorsTest,BridgeVectorsTest'`.
+`mvn test -Dtest='CryptoVectorsTest,Argon2idDefaultVectorTest,RekeyVectorsTest,Format6VectorsTest,Format7VectorsTest,BridgeVectorsTest,SyncMergeVectorsTest'`.
 
 Python 3.10 or later (the oldest version the pinned packages are resolved for), from the root of the repository:
 
 ```sh
 python3 -I src/test/resources/vectors/check_format6_vectors.py
 python3 -I src/test/resources/vectors/check_format7_vectors.py
+python3 -I src/test/resources/vectors/check_sync_vectors.py
 
 python3 -m venv .venv
 .venv/bin/pip install --require-hashes --only-binary :all: -r src/test/resources/vectors/requirements.txt
@@ -133,3 +136,43 @@ given.
 
 The re-key transaction itself (new master and recovery slots, rows, manifest) draws its random values
 inside the vault and is tested by `RekeyTest`; these vectors fix each cryptographic step it consists of.
+
+## `sync-merge-vectors.json`
+
+The rules are `docs/sync-1.md`; section numbers below are its own. Records are given as their JSON text
+(entries, tombstones, attachment headers, state records), so that number literals stay as written;
+byte strings are hex. `kSync` at the top is `K_sync` of every vector unless a vector names its own.
+
+| Key | Each item | Rule |
+|---|---|---|
+| `derivedIds` | `name`, `purpose`, `inputs`, `id` | `derived(purpose, inputs…)` under `kSync` (section 2) |
+| `contentHashes`, `valueHashes` | `json` and `hash`; `json` (a JSON value or `null` for absent) and `v` | `H` and `V` (section 2) |
+| `merge` | `name`, `input`, `result` | the merge (section 5), see below |
+| `catchUp` | `name`, `input` (`kSync`, `localDevice`, `now`, `former`, `formerVault`, `authority`), `result` | section 13.4: `entries`, `tombstones`, `secrets`, `attachments`, `copies` as for a merge, and `carried`, `listedTombstones`, `discardedSlots`, `keyring`, `formerKeyNeeded`, `slots`, `removedSlots`, `state` |
+| `epochs` | `ownVault`, `ownChain`, `peerVault`, `peerChain`, `opensOwnMaster`, `verdict` | section 13.3 |
+| `epochAppend` | `chain`, `epoch`, `result` | the chain after a re-key (13.1) |
+| `sequences` | `peer`: `seenSeq`, `seenIdent`, `seq`, `ident`, `verdict`; `own`: `lastPublished`, `publishes`, `seq`, `ident`, `verdict` | sections 11.1 and 11.2 |
+| `slotChanges` | `newCreated` (`now`, `replaced`, `created`), `recordRemoval` (`removedSlots`, `id`, `result` or `refused`), `confirm` (`live`, `removedSlots`, `change`, `slot`, `slots` and `resultRemovedSlots` or `refused`), `rekeyState` (`state`, `localDevice`, `epoch`, `slots`, `since`, `result`) | sections 10.5, 10.4, 10.3, 13.1 |
+| `envelope` | `recordKey`, `snapshotKey`, `dev`, `seq`, `ident`, `unlock`, `payload`, `epoch`, `tag`, `file` | section 14.1: `K_snap` from `RK`, the header around the `unlock` block, the tag, the whole file |
+| `envelopeInvalid` | `snapshotKey`, `file`, `reason` | the first refusal of section 14.3 |
+| `unlockMatch` | `unlock`, `payload` (`tokenSalt`, `m`, `t`, `p`, `slots`), `matches` | section 14.4 |
+| `unlockCandidates` | `files` (`name`, `epoch`, `slotId`, `params`), `registered` (or `null` when joining), `candidates` | section 14.5 |
+| `limits` | `extSync`, `extSyncBytes`, `entryBytes`, `syncState`, `syncStateBytes` | section 15 (L1) |
+
+A merge `input` has `kSync`, `localDevice`, `now`, `vault` (`tokenSalt`, `m`, `t`, `p` of the live
+vault), `live`, `peers` and optionally `index` (`seq`, `generation`, `entries`: id → `vv`, `base`;
+section 7.4). Each vault has `device`, `epoch`, `seq`, `ident` (peers only), `generation`, `entries`,
+`tombstones` (id → JSON text), `secrets` (id → hex), `attachments` (id → header JSON text), `slots`
+(`id`, `kind`, `params`, `created`), `keyring` (`salt`, `m`, `t`, `p`, `key`) and `state` (JSON text).
+
+A merge `result` has `refused` (a reason of section 5.4, or `null`) and `excluded` (`device`, `seq`,
+`reason`; section 5.2); unless refused also `entries` and `tombstones` (id → JSON text), `secrets`
+(id → `entry`, `aad`, `value`), `attachments` (id → `entry`, `aad`, `header`, `chunkAads`), `copies`
+(`id`, `of`, `why`), `keyring`, `state`, `slots` (`live`, `candidate`, `removedSlots`, `pending` with
+`change`, `id`, `kind`, `from`, and `decision`; section 10.2) and `notices` (section 5.3).
+
+The vectors are built from fixed labels by `SyncMergeVectorsTest` (`-Dhatchlock.writeVectors=<path>`
+writes them); the test also checks, for each case, the property the specification states (the winner,
+the number of copies, a refusal), so that a change of the reference that keeps Java and Python in
+agreement but breaks a rule still fails.
+
