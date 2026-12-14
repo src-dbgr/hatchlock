@@ -21,7 +21,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0  # full history for a better relevancy of SonarCloud analysis
       - name: Install Java, Maven and Node from mise.toml
-        uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
       - name: Cache Maven repository
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -47,6 +47,10 @@ jobs:
         # the Java side (Format7VectorsTest) runs in the build step; this is the second implementation
         if: runner.os == 'Linux'
         run: python3 -I src/test/resources/vectors/check_format7_vectors.py
+      - name: Recompute the recovery share vectors independently (Python)
+        # the Java side (RecoverySharesVectorsTest) runs in the build step; this is the second implementation
+        if: runner.os == 'Linux'
+        run: python3 -I src/test/resources/vectors/check_recovery_shares_vectors.py
       - name: Recompute the Argon2id, token, age, re-key, bridge and device-slot crypto vectors independently (Python)
         # the Java side (CryptoVectorsTest, RekeyVectorsTest) runs in the build step; this one needs the cryptography
         # package (pinned with hashes in requirements.txt, wheels only), installed into a throwaway virtual environment

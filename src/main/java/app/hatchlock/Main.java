@@ -258,6 +258,12 @@ public final class Main {
         if (handedOff.isPresent()) {
             return handedOff.getAsInt();
         }
+        Optional<String> bindRefusal = exclusiveBindRefusal(System.getProperty("os.name"),
+                System.getProperty(USE_EXCLUSIVE_BIND));
+        if (bindRefusal.isPresent()) { // before the vault is opened or a port is bound
+            System.err.println(bindRefusal.get());
+            return 1;
+        }
         SwitchableVault vault;
         try {
             vault = new SwitchableVault(location.directory(), location.name(), new Argon2idKdf(), Randomness.drbg());
@@ -374,6 +380,32 @@ public final class Main {
                     + " address (::1) that another program could take. Nothing was opened; quit Hatchlock and start it again.");
             default -> Optional.empty();
         };
+    }
+
+    /** The JDK's switch for exclusive port binding on Windows ({@code SO_EXCLUSIVEADDRUSE}). */
+    static final String USE_EXCLUSIVE_BIND = "sun.net.useExclusiveBind";
+
+    /**
+     * Why the browser app does not start on this JVM: on Windows, only the JDK's exclusive
+     * binding ({@code SO_EXCLUSIVEADDRUSE}, on by default) keeps another process from binding
+     * the app's loopback port as well and receiving its requests. A value of
+     * {@code sun.net.useExclusiveBind} that the JDK reads as off turns it off: it reads the
+     * property as on when it is absent or empty, otherwise as {@link Boolean#parseBoolean}
+     * (so {@code false} in any case, but also any other word). {@code HardenedJvm} pins it to
+     * {@code true} on the command line; this check catches what still overrides that, such as
+     * {@code _JAVA_OPTIONS}, which the JVM applies after the command line. No effect on other systems.
+     *
+     * @param osName    the value of {@code os.name}
+     * @param property  the value of {@code sun.net.useExclusiveBind}, null if not set
+     */
+    static Optional<String> exclusiveBindRefusal(String osName, String property) {
+        boolean windows = osName != null && osName.toLowerCase(java.util.Locale.ROOT).startsWith("windows");
+        if (!windows || property == null || property.isEmpty() || Boolean.parseBoolean(property)) {
+            return Optional.empty();
+        }
+        return Optional.of("Hatchlock does not start the browser app: the Java option " + USE_EXCLUSIVE_BIND + "="
+                + property + " (for example from _JAVA_OPTIONS) turns off exclusive port binding, so another"
+                + " program could listen on the app's address as well. Remove the option and start again.");
     }
 
     /**

@@ -2399,15 +2399,22 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         requireUnlocked();
         StoredEntry entry = existing(id);
         EntryV2 v2 = entry.v2();
-        if (entry.hasPassword() || v2.fields().stream().anyMatch(field -> field.secret() != null || field.secrets() != null)) {
+        if (entry.hasPassword() || v2.fields().stream().anyMatch(field -> field.knownKind() && field.secret() != null)) {
             requireReprompt(entry, "its password and hidden values are exported");
         }
         List<Password> opened = new ArrayList<>();
         List<String> skipped = new ArrayList<>();
+        List<String> newer = new ArrayList<>();
         boolean done = false;
         try {
             List<EntryExport.Field> fields = new ArrayList<>();
             for (EntryV2.Field field : v2.fields()) {
+                if (!field.knownKind()) {
+                    // a field kind of a later version: its value and secret records are defined there, not here
+                    // (docs/vault-format-7.md, 10 and 12.3), so nothing of them is opened or exported; it is named
+                    newer.add(field.label());
+                    continue;
+                }
                 List<Password> values = new ArrayList<>();
                 if (field.value() != null) {
                     values.add(new Password(field.value().toCharArray()));
@@ -2418,18 +2425,10 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                         values.add(value);
                     }
                 }
-                if (field.secrets() != null) { // a field of a later kind
-                    for (UUID secret : field.secrets()) {
-                        Password value = openForExport(id, secret, field.label(), skipped);
-                        if (value != null) {
-                            values.add(value);
-                        }
-                    }
-                }
                 opened.addAll(values);
                 values.forEach(value -> fields.add(new EntryExport.Field(field.label(), field.kind(), field.role(), value)));
             }
-            EntryExport export = new EntryExport(v2.kind(), entry.hasPassword(), fields, skipped);
+            EntryExport export = new EntryExport(v2.kind(), entry.hasPassword(), fields, skipped, newer);
             done = true;
             return export;
         } finally {

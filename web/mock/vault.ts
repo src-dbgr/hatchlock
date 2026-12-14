@@ -245,7 +245,7 @@ function recoveryDigits(typed: string): string {
     const value = upper === "O" ? "0" : upper === "I" || upper === "L" ? "1" : upper;
     if (!CROCKFORD.includes(value)) {
       const group = Math.floor(digits.length / 5) + 1;
-      throw new HttpError(400, `${upper === "U" ? "U is not used in recovery codes" : "A recovery code has only the digits 0-9 and the letters A-Z without I, L, O and U"}; check group ${group}.`, "RECOVERY_CODE_TYPO", {
+      throw new HttpError(400, `${upper === "U" ? "U is not used in recovery codes" : "A recovery code has only the digits 0-9 and the letters A-Z except U"}; check group ${group}.`, "RECOVERY_CODE_TYPO", {
         problem: "CHARACTER",
         letterU: upper === "U",
         group,

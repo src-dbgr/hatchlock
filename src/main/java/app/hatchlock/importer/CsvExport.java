@@ -1,6 +1,7 @@
 package app.hatchlock.importer;
 
 import app.hatchlock.crypto.Secret;
+import app.hatchlock.message.Notice;
 import app.hatchlock.password.Password;
 import app.hatchlock.token.Token;
 import app.hatchlock.token.TokenCodec;
@@ -36,8 +37,9 @@ import static java.nio.charset.StandardCharsets.UTF_8;
  * <p>
  * {@code notes} holds the notes. {@code fields} holds Bitwarden custom fields, one {@code name: value} per line: for a
  * generated entry {@code hatchlock-token: spm1:...} ({@link #TOKEN_FIELD}), the entry's token, then every
- * field of the entry (text, hidden - with its value, like the password -, date, one-time code, and fields of
- * later kinds) as label and value. A field that this line format cannot carry intact (a line break in its
+ * field of the entry (text, hidden - with its value, like the password -, date, one-time code) as label and value.
+ * A field of a kind of a later version is not exported (neither its value nor its secret records: only that version
+ * knows what they hold); it is named in the warnings. A field that this line format cannot carry intact (a line break in its
  * label or value, or {@code ": "} in its value, where Bitwarden splits a line) is appended to the notes
  * instead, as its label, a colon and a line break, then the value, so nothing is lost.
  * <p>
@@ -67,15 +69,17 @@ public final class CsvExport {
     /**
      * Builds the CSV for {@code entries} of an unlocked vault. The caller wipes the result. A value that cannot be
      * opened (a damaged secret record) is left out and the export goes on; {@code skipped} gets
-     * {@code "<title>: <label>"} for each, {@code "<title>: password"} for a password.
+     * {@code "<title>: <label>"} for each, {@code "<title>: password"} for a password. A field of a kind of a later
+     * version is left out and named in {@code warnings} ({@code EXPORT_FIELD_OF_NEWER_VERSION}).
      */
-    public static byte[] build(VaultService vault, List<Entry> entries, List<String> skipped) {
+    public static byte[] build(VaultService vault, List<Entry> entries, List<String> skipped, List<Notice> warnings) {
         try (WipingBuffer out = new WipingBuffer()) {
             out.append(HEADER.getBytes(UTF_8));
             out.append(CRLF);
             for (Entry entry : entries) {
                 try (EntryExport export = vault.exportOf(entry.id())) {
                     export.skipped().forEach(label -> skipped.add(entry.draft().site() + ": " + label));
+                    ExportWarnings.newerFields(entry, export, warnings);
                     row(out, vault, entry, export, skipped);
                 }
             }

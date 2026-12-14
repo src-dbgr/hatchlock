@@ -178,6 +178,8 @@ public enum Code {
 
     // ---- warnings of an import or export (warningDetails, X-Export-Notices) ----
     ATTACHMENTS_WITHOUT_ITEM,
+    EXPORT_FIELD_OF_NEWER_VERSION,
+    EXPORT_MORE_WARNINGS,
     EXPORT_TITLE_TOO_LONG,
     EXPORT_TOO_LARGE_TO_IMPORT,
     EXPORT_VALUE_TOO_LONG,

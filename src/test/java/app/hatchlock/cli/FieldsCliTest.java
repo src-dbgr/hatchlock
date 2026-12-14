@@ -297,6 +297,53 @@ class FieldsCliTest {
         assertTrue(csv.contains("2468") && csv.contains("Damaged"), csv);
     }
 
+    /**
+     * Every export of the command line (CSV, plain and encrypted complete JSON) leaves out the value and the secret
+     * records of a field of a later kind, also valid UTF-8, and names the field.
+     */
+    @Test
+    void everyExportLeavesOutFieldsOfLaterKindsAndNamesThem() throws Exception {
+        hatch("new --kind note Diary", MASTER);
+        hatch("field add Diary --label PIN --kind hidden", MASTER, "2468", "2468");
+        try (app.hatchlock.crypto.Secret master = app.hatchlock.crypto.Secret.fromPassphrase(MASTER.toCharArray())) {
+            vault.unlockVault(master);
+        }
+        java.util.UUID secret = java.util.UUID.randomUUID();
+        app.hatchlock.vault.TestVaults.insertRawEntry(vault, "recipe", "Later", "[{\"id\":\"" + java.util.UUID.randomUUID()
+                + "\",\"kind\":\"passkey\",\"label\":\"Key\",\"role\":\"\",\"value\":\"LATER-VALUE\",\"secrets\":[\""
+                + secret + "\"],\"ext\":{},\"crit\":[]}]",
+                java.util.Map.of(secret, "LATER-SECRET".getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        vault.lockVault();
+        String named = "Later: 1 field of a newer Hatchlock version is not exported (\"Key\"). Open the vault with that"
+                + " version to export it.";
+
+        Path csv = dir.resolve("export.csv");
+        ScriptedTerminal csvRun = hatch("export-csv " + csv + " --yes", MASTER);
+        assertTrue(csvRun.output.contains(named), csvRun.output.toString());
+        assertLeftOut(java.nio.file.Files.readString(csv));
+
+        Path json = dir.resolve("export.json");
+        ScriptedTerminal jsonRun = hatch("export " + json + " --plain --format json --yes", MASTER);
+        assertTrue(jsonRun.output.contains(named), jsonRun.output.toString());
+        assertLeftOut(java.nio.file.Files.readString(json));
+
+        Path age = dir.resolve("export.json.age");
+        String passphrase = "export passphrase for the backup";
+        ScriptedTerminal ageRun = new ScriptedTerminal(MASTER, passphrase, passphrase);
+        assertEquals(VaultCli.OK, new VaultCli(ageRun, vault, new SecureRandom()).exportWorkFactor(10)
+                .run(Arguments.parse(("export " + age).split(" "))), ageRun.errors.toString());
+        assertTrue(ageRun.output.contains(named), ageRun.output.toString());
+        try (app.hatchlock.crypto.Secret key = app.hatchlock.age.AgeFile.passphrase(passphrase.toCharArray())) {
+            assertLeftOut(new String(app.hatchlock.age.AgeFile.decrypt(java.nio.file.Files.readAllBytes(age), key, 1 << 20),
+                    java.nio.charset.StandardCharsets.UTF_8));
+        }
+    }
+
+    private static void assertLeftOut(String export) {
+        assertTrue(export.contains("2468") && export.contains("Later"), export);
+        assertFalse(export.contains("LATER-VALUE") || export.contains("LATER-SECRET"), export);
+    }
+
     @Test
     void newNeedsAKindWithoutPassword() {
         assertEquals("hatch new needs --kind note, card, identity or other.", hatch("new Title").errors.getFirst());

@@ -86,9 +86,9 @@ export const server = {
 
   // ---- errors: recovery code ----
   "server.RECOVERY_CODE_TYPO.LENGTH": "A recovery code has 55 characters (11 groups of 5); this one has {length}.",
-  "server.RECOVERY_CODE_TYPO.CHARACTER": "A recovery code has only the digits 0–9 and the letters A–Z without I, L, O and U.",
+  "server.RECOVERY_CODE_TYPO.CHARACTER": "A recovery code has only the digits 0–9 and the letters A–Z except U.",
   "server.RECOVERY_CODE_TYPO.CHARACTER.group":
-    "A recovery code has only the digits 0–9 and the letters A–Z without I, L, O and U. Check group {group}.",
+    "A recovery code has only the digits 0–9 and the letters A–Z except U. Check group {group}.",
   "server.RECOVERY_CODE_TYPO.CHARACTER.letterU": "U is not used in recovery codes.",
   "server.RECOVERY_CODE_TYPO.CHARACTER.letterU.group": "U is not used in recovery codes. Check group {group}.",
   "server.RECOVERY_CODE_TYPO.CHECKSUM": "This recovery code has a typo. Check it group by group.",
@@ -382,7 +382,15 @@ export const server = {
   "server.ITEM_NOTES_AS_BODY": "{where}: the notes are longer than {max} characters, imported as the secret text of the note.",
   "server.ITEM_NOTES_AS_FIELDS": "{where}: the notes are longer than {max} characters, imported as hidden fields “Notes”.",
 
-  // ---- warnings of a complete export ----
+  // ---- warnings of an export ----
+  "server.EXPORT_FIELD_OF_NEWER_VERSION": {
+    one: "{title}: 1 field of a newer Hatchlock version is not exported ({labels}). Open the vault with that version to export it.",
+    other: "{title}: {count} fields of a newer Hatchlock version are not exported ({labels}). Open the vault with that version to export them.",
+  },
+  "server.EXPORT_MORE_WARNINGS": {
+    one: "1 more warning ({total} in all); the command line export (hatch export) shows them all.",
+    other: "{count} more warnings ({total} in all); the command line export (hatch export) shows them all.",
+  },
   "server.EXPORT_TOO_LARGE_TO_IMPORT":
     "The export has {size} MiB, more than Hatchlock imports ({max} MiB): it cannot be imported into Hatchlock as one file. Keep a backup of the vault file to restore it.",
   "server.EXPORT_TITLE_TOO_LONG": "{title}: the title is longer than Bitwarden imports.",
