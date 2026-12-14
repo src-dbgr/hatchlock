@@ -289,6 +289,9 @@ SK_D       = HKDF-Expand(HKDF-Extract(salt = slot id, IKM = device key),
   desktop which slot is its own. The construction of `SK_D` and the parameter
   encoding of 4.2 are fixed with format 6 (15.7, rule 1), with known-answer
   vectors like the other slots.
+  The concept [device-slot.md](device-slot.md) refines these points (Secure
+  Enclave key agreement, labels, the slot id as the link) without changing the
+  format.
 
 ## 4. Vault format 6
 
