@@ -60,8 +60,10 @@ Non-goals:
 * **No server, no account, no e-mail reset.** Everything needed to open a vault
   is in the vault file plus what the user holds. Losing every slot secret loses
   the vault; that is the price of having no third party.
-* **No secret sharing** (Shamir) of the recovery code, and no "trusted contact"
-  recovery. Both could be added later as further slot types.
+* **No secret sharing** (Shamir) of the recovery code in this concept, and no
+  "trusted contact" recovery. Splitting the recovery code into k-of-n paper
+  shares is specified in [recovery-shares.md](recovery-shares.md) as a second
+  form of the code, without a new slot type or a format change.
 * **No public-key cryptography in the vault** (SECURITY.md, *Post-quantum
   cryptography*). WebAuthn uses public keys internally; Hatchlock does not verify
   assertion signatures and stores no public key (7.2, 9.5).
