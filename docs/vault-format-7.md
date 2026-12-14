@@ -264,6 +264,109 @@ run. A typed code that passes the checksum but does not open the slot is a wrong
 chooses at random (two different numbers from 1 to 11); a typed group is read like a code (case,
 white space, hyphens, aliases) and compared with the group of the code.
 
+#### 4.4.2 Recovery shares
+
+The recovery secret of 4.4.1 can also be written as `n` shares, any `k` of which give it back
+(Shamir's secret sharing; the reasons are in the concept
+[recovery-shares.md](concepts/recovery-shares.md)). Like the code, the shares are a text form of a
+value that is **not in the file**: the file, the recovery slot and its parameters are the same for
+a code and for shares, and a reader of the file needs nothing of this section. It fixes the
+construction so that every implementation splits and combines the same shares.
+
+**Field.** GF(2^8) as in AES (FIPS 197, section 4): bytes are polynomials over GF(2) modulo
+`x^8 + x^4 + x^3 + x + 1` (`0x11B`). Addition is XOR; multiplication is shift-and-add with
+reduction by `0x1B`; the inverse of `a ≠ 0` is `a^254` (and of 0, by definition, 0). For example
+`{57}·{83} = {C1}` and `{53}·{CA} = {01}`. Implementations multiply without lookup tables indexed
+by secret operands (the reference uses eight fixed rounds of mask-and-XOR), because the operands
+are the secret, the coefficients and the share values.
+
+**The shared value.**
+
+```
+S  = the 32-byte recovery secret (4.4.1)
+D  = first 3 bytes of SHA-256("spms1-digest" || S)          "spms1-digest": 12 ASCII bytes
+V  = S || D                                                 35 bytes
+```
+
+**Splitting.** `2 ≤ k ≤ n ≤ 16`.
+
+```
+draw    setId = 2 random bytes, big-endian, & 0x7FFF        15 bits
+        c_1, …, c_{k−1} = 35 random bytes each              in this order, after setId
+f(x)    = V ⊕ c_1·x ⊕ c_2·x^2 ⊕ … ⊕ c_{k−1}·x^{k−1}         byte by byte in GF(2^8), Horner's rule
+share i = (setId, k, x = i, y = f(i))                       i = 1 … n; y is 35 bytes
+```
+
+Every coefficient is used as drawn, zero included (also as the leading coefficient); a writer
+never redraws one. `x = 0` is `V` itself and is never a share. Shares are made only together with
+a new secret, never for an existing one.
+
+**Text.**
+
+```
+check  = first 20 bits of SHA-256("spms1-share" || setId (2 bytes) || k (1) || x (1) || y (35))
+bits   = setId (15) || k (5) || x (5) || y (280) || check (20)          325 bits, most significant first
+chars  = 65 characters: each 5 bits of `bits`, in order, from "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+text   = "spms1:" || the 65 characters in 13 groups of 5, joined by "-"
+```
+
+`"spms1-share"` has 11 ASCII bytes. The first group is the header: three characters of set id,
+then `k` and `x` as one character each (`2` … `9`, `A` … `G` for 10 … 16). Groups 2 to 12 and the
+first character of group 13 are `y`; the last four characters are the check. `n` is not encoded.
+There is no padding: 15 + 5 + 5 + 280 + 20 = 325 = 65 · 5.
+
+**Reading** a typed share: rules 1 to 3 of 4.4.1 apply unchanged with the prefix `spms1:` instead
+of `spmr1:` (and the group of an invalid character counted up to 13), then:
+
+4. Exactly 65 characters must remain (`LENGTH`). Text that starts with the prefix `spmr1:` is a
+   recovery code, not a share, and is refused as `LENGTH`.
+5. The check must match (`CHECKSUM`). On a mismatch the reader tries every single substitution
+   (65 positions × 31 other values) and, if every candidate that passes the check **and** rule 6
+   lies in one group (1 to 13), names that group; otherwise none. Nothing is corrected silently.
+6. `k` must be 2 to 16 (`THRESHOLD`) and `x` 1 to 16 (`INDEX`); both are reported in group 1.
+
+**Code or share.** Where a code or a share may be typed, a prefix decides; without one, 55
+characters are a code and 65 a share (characters counted as in rule 4, white space and hyphens
+not counted). Text of more than 55 characters, or whose first four characters (after aliases) are
+the header (set id and `k`) of a share already entered, is read as a share, so that its length
+error speaks of a share. Any other length is a `LENGTH` error that names both lengths.
+
+**Combining** up to 16 shares, each read as above. Shares are named by their position in the
+order entered, counted from 1.
+
+1. *Duplicates*: a share equal in all fields to an earlier one is dropped (and noted).
+2. *Set*: every share must have the set id and `k` of the first (`OTHER_SET`, or
+   `THRESHOLD_MISMATCH` when only `k` differs; both naming the first share and the differing one).
+   More than 16 shares are refused first (`TOO_MANY`).
+3. *Conflicts*: two shares with the same `x` and different `y` are both kept and never used
+   together.
+4. *Enough*: fewer than `k` distinct `x`: `NOT_ENOUGH`, with the number still needed.
+5. *Fast path*: if there is no conflict, interpolate through the first `k` shares (Lagrange at 0,
+   below); if its digest matches and every further share lies on the same polynomial, this is the
+   only candidate.
+6. *Search*: otherwise every `k`-subset with distinct `x` is interpolated, the subsets in
+   lexicographic order of the positions of their shares. A value `V'` whose last 3 bytes equal
+   the digest of its first 32 (compared in constant time) is a candidate; the candidate's
+   *support* is the number of shares (after step 1) on its polynomial. If two subsets give the
+   same value, it is one candidate with the larger support. Candidates are ranked by support,
+   ties in the order of their first subset, and at most the first **three** are kept. None:
+   `CONFLICT` naming the conflicting shares if step 3 found any, else `DO_NOT_COMBINE` naming none.
+7. *Slot*: the candidates are tried in rank order as the secret of the recovery slot (`SK_R`,
+   then the slot's tag, as for a typed code in section 5); the first that opens it wins. The
+   shares not on its polynomial are *set aside* (`INCONSISTENT`; the recovery proceeds). If none
+   opens: `TWO_SETS` with the shares of each candidate when there were several, otherwise the
+   shares are of an older code or of another vault (a wrong recovery code, naming no share).
+
+```
+λ_i(t) = Π_{j ≠ i} (t ⊕ x_j) / (x_i ⊕ x_j)        Lagrange coefficient at t; public (indices only)
+f(t)   = ⊕_i λ_i(t) · y_i                          byte by byte; t = 0 gives V', t = x tests a further share
+S', D' = first 32 bytes, last 3 bytes of V'
+```
+
+The combined secret is never shown, printed, logged or put into an error: errors name shares by
+position only. Its code text (4.4.1) is fixed by the vectors so that a combination can be compared
+with the recovery-code vectors.
+
 ### 4.5 Slot meta
 
 `meta = seal(RK, "vault-slot-meta/" || hex(id), JSON)` with `RK` from section 6. The JSON is
@@ -1287,6 +1390,16 @@ the header alone.
   secrets, typed forms with prefix, case, spaces and aliases, invalid codes with their problem and
   group, and a whole recovery slot from its code: parameters, Argon2id of the raw secret, `SK_R`),
   `RK` and the record encryption. Its Argon2id outputs are recomputed by `check_crypto_vectors.py`.
+* `src/test/resources/vectors/recovery-shares-vectors.json`, checked by `RecoverySharesVectorsTest`
+  (Java) and recomputed by `check_recovery_shares_vectors.py` (Python standard library only): the
+  recovery shares of 4.4.2 — products and inverses of the field, splits for given coefficients
+  (`k = 2` with `n = 2` and `n = 16`, `k = 16` with `n = 16`, the secrets `00…00` and `FF…FF`,
+  coefficients of zeros, the example of the concept), the draw order from a generated random
+  stream, combinations (typed forms, duplicates, extra and inconsistent shares, a conflict, forged
+  consistent sets and the order in which candidates are tried against a slot), refused
+  combinations with their problem and the shares named, refused shares with their problem and
+  group, and telling a code from a share. Every secret that is also a recovery-code vector of
+  `format6-vectors.json` has the same code text there.
 * `src/test/resources/vectors/crypto-vectors.json`, checked by `CryptoVectorsTest` (Java) and recomputed
   by `check_crypto_vectors.py` (Python with the `cryptography` package; `requirements.txt` and the
   README in that folder): the primitives under the format — Argon2id with the program's associated

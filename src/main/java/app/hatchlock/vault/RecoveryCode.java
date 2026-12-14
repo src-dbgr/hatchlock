@@ -252,23 +252,38 @@ public final class RecoveryCode implements AutoCloseable {
 
     /** The characters after an optional prefix "spmr1:" (any case, surrounding white space ignored). */
     private static char[] withoutPrefix(char[] typed) {
+        return withoutPrefix(typed, PREFIX);
+    }
+
+    /**
+     * The characters after an optional {@code prefix} (lower case, with its colon; matched in any case
+     * after leading white space); a copy of {@code typed} if it has none. Shared with
+     * {@link RecoveryShare}, whose prefix is {@code spms1:}.
+     */
+    static char[] withoutPrefix(char[] typed, String prefix) {
+        int start = prefixStart(typed, prefix);
+        return start < 0 ? typed.clone() : Arrays.copyOfRange(typed, start + prefix.length(), typed.length);
+    }
+
+    /** Whether {@code typed} starts, after leading white space, with {@code prefix} in any case. */
+    static boolean hasPrefix(char[] typed, String prefix) {
+        return prefixStart(typed, prefix) >= 0;
+    }
+
+    private static int prefixStart(char[] typed, String prefix) {
         int start = 0;
         while (start < typed.length && isSeparator(typed[start])) {
             start++;
         }
-        if (typed.length - start >= PREFIX.length()) {
-            boolean prefixed = true;
-            for (int i = 0; i < PREFIX.length(); i++) {
-                if (Character.toLowerCase(typed[start + i]) != PREFIX.charAt(i)) {
-                    prefixed = false;
-                    break;
-                }
-            }
-            if (prefixed) {
-                return Arrays.copyOfRange(typed, start + PREFIX.length(), typed.length);
+        if (typed.length - start < prefix.length()) {
+            return -1;
+        }
+        for (int i = 0; i < prefix.length(); i++) {
+            if (Character.toLowerCase(typed[start + i]) != prefix.charAt(i)) {
+                return -1;
             }
         }
-        return typed.clone();
+        return start;
     }
 
     /** Values of the characters, without spaces and hyphens; {@code chars} is not modified. */

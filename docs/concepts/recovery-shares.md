@@ -1,7 +1,8 @@
 # Concept: k-of-n recovery shares (Shamir secret sharing of the recovery code)
 
 *Status: draft, December 2026 (revision 2: the findings of an adversarial self-review and of an
-independent adversarial review folded in, section 16). Nothing in it is built. It adds a second **form** of the recovery code of
+independent adversarial review folded in, section 16). Phase 1 is built: the construction, its
+specification in F7 §4.4.2 and the vectors (section 17); nothing a user sees yet. It adds a second **form** of the recovery code of
 [unlock-and-recovery.md](unlock-and-recovery.md) (section 3.3) and DESIGN 9.12: instead of one sheet,
 the 32-byte recovery secret is split into `n` paper shares, any `k` of which give it back. The vault
 file does **not** change: no new slot kind, no new `user_version`, no new reader rule. Section
