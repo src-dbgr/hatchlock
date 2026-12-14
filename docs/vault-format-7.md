@@ -1296,6 +1296,12 @@ the header alone.
   and candidates `Encode` uses, token texts that must be accepted or refused, and age export files
   (scrypt recipient) for fixed file key, salt and nonce, with files that must be refused. The
   same script recomputes the cryptographic part of `bridge-vectors.json`.
+* `src/test/resources/vectors/rekey-vectors.json`, checked by `RekeyVectorsTest` (Java) and
+  recomputed by `check_crypto_vectors.py`: the steps of a re-key (section 19) applied to the vault
+  of `format7-vectors.json` — `RK` and `RK'`, the keyring that keeps the imported keys still needed
+  and adds the former `DK` under the former token salt and parameters (section 15), the state with
+  `rotation` (section 16), an entry, a secret, a tombstone, an attachment header and a chunk sealed
+  anew, the passwords of tokens from before and after, and an entry with `rotationDone` (12.2).
 * `src/test/resources/fixtures/format7/` (`Format7FixtureTest`; README there): a format 7 vault
   with published secrets that holds every kind, every field kind, a trashed entry, a tombstone and
   an attachment.

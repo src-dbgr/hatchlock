@@ -151,8 +151,24 @@ class CryptoVectorsTest {
      * of the test JVM once this test is done.
      */
     private static byte[] argon2id(Secret input, byte[] salt, KdfParameters kdf) {
+        byte[] result;
         try (Secret output = new Argon2idKdf(new KdfMemory()).deriveKey(input, salt, kdf)) {
-            return output.bytes().clone();
+            result = output.bytes().clone();
+        }
+        if (kdf.memoryKiB() > KdfParameters.MIN_MEMORY_KIB) {
+            releaseHeap();
+        }
+        return result;
+    }
+
+    /**
+     * Collects the blocks of the pool just used before the next test runs: the heap checks of the key derivations
+     * (KdfMemory) count used heap, garbage included, and the test JVM has 2 GiB.
+     */
+    private static void releaseHeap() {
+        Runtime runtime = Runtime.getRuntime();
+        for (int i = 0; i < 5 && runtime.totalMemory() - runtime.freeMemory() > 512L << 20; i++) {
+            System.gc();
         }
     }
 

@@ -9,6 +9,7 @@ not use the Java code at all.
 | File | What it fixes | Java test | Python check |
 |---|---|---|---|
 | `crypto-vectors.json` | Argon2id, HKDF, scrypt, tokens and their passwords, age export files (below) | `CryptoVectorsTest` | `check_crypto_vectors.py` (needs `cryptography`) |
+| `rekey-vectors.json` | the cryptographic steps of a re-key: `RK` before and after, the keyring with the former `DK`, the state with `rotation`, records sealed anew, passwords of tokens from before and after, an entry with `rotationDone` (below) | `RekeyVectorsTest` | `check_crypto_vectors.py` |
 | `format6-vectors.json` | key slots (parameters, aad, `SK_M` with and without key file, `SK_P`, `SK_R`, `SK_D`), key file id and text, recovery code, `RK`, record encryption | `Format6VectorsTest` | `check_format6_vectors.py` (standard library; its Argon2id outputs by `check_crypto_vectors.py`) |
 | `format7-vectors.json` | entries, canonical JSON and byte count, secret records, tombstones, state records, attachments and chunks, manifest, TOTP | `Format7VectorsTest` | `check_format7_vectors.py` (standard library) |
 | `bridge-vectors.json` | browser bridge protocol; format in `bridge-vectors.md` | `BridgeVectorsTest` | the extension's own tests; the cryptographic part also by `check_crypto_vectors.py` |
@@ -33,6 +34,8 @@ python3 -m venv .venv
 .venv/bin/python -I src/test/resources/vectors/check_crypto_vectors.py
 ```
 
+`check_crypto_vectors.py` reads the files from its own folder (or from the folder given as its
+argument) and loads `check_format7_vectors.py` from there for the entry and state reader rules.
 Each script exits with 0 and prints the number of vectors it checked, or prints every mismatch and
 exits with 1. `check_crypto_vectors.py` takes about a second (Argon2id with 1 GiB included) and
 needs about 1.1 GiB of memory. A mismatch is a finding: either the Java code or the specification
@@ -105,3 +108,23 @@ base64 is the standard alphabet without padding. The passphrase is used exactly 
 normalised (the third vector has a decomposed character). A generated plaintext is
 `SHA-512(seed || uint32 i)` for `i` = 0, 1, …, concatenated and cut to `length` (as in
 `format7-vectors.json`). `header` is the part of the file the MAC covers.
+
+## `rekey-vectors.json`
+
+A re-key (DESIGN.md 9.20; format 7, section 19) gives the vault a new data key `DK'` and token salt
+and seals every record anew. The former vault is the one of `format7-vectors.json` (its `DK` and
+records). All byte strings are hex; every record is `seal` of format 7, section 7, with the nonce
+given.
+
+| Key | Content |
+|---|---|
+| `former` | `dataKey` (`DK`, that of `format7-vectors.json`), `recordKey` (`RK`), `tokenSalt`, `m`, `t`, `p` (the vault's parameters, unchanged by the re-key) |
+| `new` | `dataKey` (`DK'`), `recordKey` (`RK'`), `tokenSalt`, `tokenHeaderDigest` = `SHA-512(tokenSalt \|\| m (4) \|\| t \|\| p)` (the first hash of the manifest digest, section 18.1) |
+| `keyring` | `formerPlaintext` and `formerRecord` (under `RK`, `formerNonce`): an imported key still needed (`importedSalt`, `importedKdf`, `importedKey`) and one no token needs any more (`droppedSalt`); `newPlaintext` and `newRecord` (under `RK'`, `newNonce`): the kept keys in their order, then the former `DK` under the former token salt and parameters (entries of section 15: `salt (32) \|\| m (4) \|\| t (1) \|\| p (1) \|\| key (64)`); aad `vault-keyring` |
+| `state` | `since`, `json` = `{"rotation":{"since":…,"entries":[]}}`, `aad`, `nonce`, `record` under `RK'` |
+| `resealed` | an entry, a secret, a tombstone, an attachment header and a chunk: `table`, `aad`, `plaintext`, `formerNonce`, `formerRecord` (as in `format7-vectors.json`, under `RK`), `newNonce`, `newRecord` (under `RK'`, same aad and plaintext). Neither record opens under the other key |
+| `tokens` | `name`, `text`, `keyFrom`, `password`: a token of the former vault and an imported one take their key from the new keyring (looked up by salt and parameters) and keep their password; a token made after the re-key has no keyring key and uses `DK'` |
+| `rotationDone` | `entryId`, `json` (the entry of `resealed`, checked off the rotation list: `ext.rotationDone.at` at or after `since`, `rev` + 1), `nonce`, `record` under `RK'` |
+
+The re-key transaction itself (new master and recovery slots, rows, manifest) draws its random values
+inside the vault and is tested by `RekeyTest`; these vectors fix each cryptographic step it consists of.

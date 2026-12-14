@@ -10,6 +10,10 @@ format of C2SP; docs/API.md "Browser bridge"):
   the same bytes from the same file key, salt and nonce, decryption, and the files that must be refused;
 * format6-vectors.json, the part check_format6_vectors.py leaves out: the Argon2id outputs (the master KEKs
   and the stretched recovery secret), so that every slot key there is checked from the passphrase or code on;
+* rekey-vectors.json, all of it: the record keys before and after a re-key, the keyring that keeps the imported
+  keys still needed and adds the former data key, the state with `rotation`, every kind of record sealed anew
+  under the new record key, the passwords of tokens from before and after, and an entry checked off the
+  rotation list (its JSON validated by the reader rules of check_format7_vectors.py);
 * bridge-vectors.json, the cryptographic part: session keys and hello MAC, nonces, AES-256-GCM sealed
   messages and the ones that must not open, secret frames and pairing keys.
 
@@ -24,6 +28,7 @@ Exit code 0 if every vector matches; it prints the number of checked vectors per
 import base64
 import hashlib
 import hmac
+import importlib.util
 import json
 import os
 import re
@@ -552,6 +557,124 @@ def check_bridge(v):
     return count
 
 
+# ---------------------------------------------------------------------------- rekey-vectors.json (format 7, 6, 7, 15, 16, 19)
+
+RECORD_LABEL = b"seed-perm-pw-mgr/v1/vault/record\0"
+KEYSTREAM_LABEL = b"seed-perm-pw-mgr/v1/vault/keystream"
+
+
+def record_seal(key, aad, plaintext, nonce):
+    k = hkdf_expand("sha512", key, RECORD_LABEL + nonce, 128)
+    stream = hkdf_expand("sha512", k[:64], KEYSTREAM_LABEL, len(plaintext)) if plaintext else b""
+    ciphertext = bytes(a ^ b for a, b in zip(plaintext, stream))
+    tag = hmac.new(k[64:], b"\x01" + struct.pack(">H", len(aad)) + aad + nonce + ciphertext, hashlib.sha512).digest()
+    return b"\x01" + nonce + ciphertext + tag
+
+
+def record_open(key, aad, record):
+    """The plaintext, or None if the tag does not verify (format 7, section 7)."""
+    if len(record) < 97 or record[0] != 1:
+        return None
+    nonce, ciphertext, tag = record[1:33], record[33:-64], record[-64:]
+    k = hkdf_expand("sha512", key, RECORD_LABEL + nonce, 128)
+    expected = hmac.new(k[64:], b"\x01" + struct.pack(">H", len(aad)) + aad + nonce + ciphertext, hashlib.sha512).digest()
+    if not hmac.compare_digest(expected, tag):
+        return None
+    stream = hkdf_expand("sha512", k[:64], KEYSTREAM_LABEL, len(ciphertext)) if ciphertext else b""
+    return bytes(a ^ b for a, b in zip(ciphertext, stream))
+
+
+def record_key(data_key):
+    return hkdf_expand("sha512", data_key, b"seed-perm-pw-mgr/v1/vault/record-key", 64)
+
+
+def keyring_entries(plaintext):
+    """salt (32) || m (4) || t (1) || p (1) || key (64), section 15."""
+    if len(plaintext) % 102:
+        raise ValueError("keyring length")
+    return [(plaintext[i:i + 32], struct.unpack(">IBB", plaintext[i + 32:i + 38]), plaintext[i + 38:i + 102])
+            for i in range(0, len(plaintext), 102)]
+
+
+def check_rekey(v, f7, format7):
+    count = 0
+    former, new = v["former"], v["new"]
+    former_dk, new_dk = bytes.fromhex(former["dataKey"]), bytes.fromhex(new["dataKey"])
+    former_rk, new_rk = record_key(former_dk), record_key(new_dk)
+    check(former_dk.hex(), f7["recordKey"]["dk"], "re-key: the former vault is the one of format7-vectors.json")
+    check(former_rk.hex(), former["recordKey"], "re-key: former RK")
+    check(new_rk.hex(), new["recordKey"], "re-key: new RK")
+    kdf = struct.pack(">IBB", former["m"], former["t"], former["p"])
+    check(hashlib.sha512(bytes.fromhex(new["tokenSalt"]) + kdf).hexdigest(), new["tokenHeaderDigest"],
+          "re-key: manifest digest of the new token salt and parameters")
+    count += 1
+
+    k = v["keyring"]
+    former_keys = record_open(former_rk, b"vault-keyring", bytes.fromhex(k["formerRecord"]))
+    check(former_keys and former_keys.hex(), k["formerPlaintext"], "re-key: former keyring opens under RK")
+    check(record_seal(former_rk, b"vault-keyring", former_keys or b"", bytes.fromhex(k["formerNonce"])).hex(),
+          k["formerRecord"], "re-key: former keyring record")
+    imported_kdf = (k["importedKdf"]["m"], k["importedKdf"]["t"], k["importedKdf"]["p"])
+    former_salt = bytes.fromhex(former["tokenSalt"])
+    # kept: the keys a token still needs (the imported one; the dropped one is no longer needed), in their order,
+    # then the former DK under the former token salt and the vault's parameters
+    kept = [e for e in keyring_entries(former_keys or b"")
+            if (e[0], e[1]) == (bytes.fromhex(k["importedSalt"]), imported_kdf)]
+    check(len(kept), 1, "re-key: the imported key is kept")
+    check(any(e[0] == bytes.fromhex(k["droppedSalt"]) for e in keyring_entries(former_keys or b"")), True,
+          "re-key: the former keyring holds the key that is dropped")
+    new_keys = b"".join(s + struct.pack(">IBB", *p) + key for s, p, key in kept) + former_salt + kdf + former_dk
+    check(new_keys.hex(), k["newPlaintext"], "re-key: new keyring plaintext")
+    check(record_seal(new_rk, b"vault-keyring", new_keys, bytes.fromhex(k["newNonce"])).hex(), k["newRecord"],
+          "re-key: new keyring record")
+    check(record_open(former_rk, b"vault-keyring", bytes.fromhex(k["newRecord"])), None,
+          "re-key: the new keyring does not open under the former RK")
+    count += 1
+
+    st = v["state"]
+    state = json.loads(st["json"])
+    check(state, {"rotation": {"since": st["since"], "entries": []}}, "re-key: state with rotation")
+    format7.read_state(st["json"].encode("utf-8"))
+    check(record_seal(new_rk, st["aad"].encode("ascii"), st["json"].encode("utf-8"), bytes.fromhex(st["nonce"])).hex(),
+          st["record"], "re-key: state record")
+    count += 1
+
+    for r in v["resealed"]:
+        what = "re-key: " + r["what"]
+        aad, plaintext = r["aad"].encode("ascii"), bytes.fromhex(r["plaintext"])
+        check(record_open(former_rk, aad, bytes.fromhex(r["formerRecord"])), plaintext, what + ": opens under RK")
+        check(record_seal(former_rk, aad, plaintext, bytes.fromhex(r["formerNonce"])).hex(), r["formerRecord"],
+              what + ": former record")
+        new_record = record_seal(new_rk, aad, plaintext, bytes.fromhex(r["newNonce"]))
+        check(new_record.hex(), r["newRecord"], what + ": sealed anew under RK'")
+        check(record_open(former_rk, aad, new_record), None, what + ": not under the former RK")
+        count += 1
+
+    ring = {(s, p): key for s, p, key in keyring_entries(new_keys)}
+    for t in v["tokens"]:
+        d = token_decode(t["text"])
+        found = ring.get((d["salt"], (d["m"], d["t"], d["p"])))
+        if t["keyFrom"] == "keyring":
+            check(found is not None, True, "re-key token " + t["name"] + ": key in the keyring")
+            key = found or b""
+        else:
+            check((t["keyFrom"], found), ("newDataKey", None), "re-key token " + t["name"] + ": no keyring key")
+            key = new_dk
+        body = token_body(d["m"], d["t"], d["p"], d["salt"], d["seed"], d["length"], d["classes"])
+        check(password(key, PASSWORD_LABEL + body, d["length"], d["classes"])[0], t["password"],
+              "re-key token " + t["name"])
+        count += 1
+
+    done = v["rotationDone"]
+    entry = format7.read_entry(done["json"])
+    at = json.loads(done["json"])["ext"]["rotationDone"]["at"]
+    check(at >= st["since"], True, "re-key: rotationDone at or after since")
+    check(record_seal(new_rk, done["entryId"].encode("ascii"), done["json"].encode("utf-8"),
+                      bytes.fromhex(done["nonce"])).hex(), done["record"], "re-key: checked-off entry record")
+    count += 1
+    return count
+
+
 def main():
     folder = sys.argv[1] if len(sys.argv) > 1 else os.path.dirname(os.path.abspath(__file__))
 
@@ -559,7 +682,12 @@ def main():
         with open(os.path.join(folder, name), encoding="utf-8") as f:
             return json.load(f)
 
+    sys.dont_write_bytecode = True  # no __pycache__ next to the vectors
+    spec = importlib.util.spec_from_file_location("check_format7_vectors", os.path.join(folder, "check_format7_vectors.py"))
+    format7 = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(format7)
     counts = [("crypto-vectors.json", check_crypto(load("crypto-vectors.json"))),
+              ("rekey-vectors.json", check_rekey(load("rekey-vectors.json"), load("format7-vectors.json"), format7)),
               ("format6-vectors.json (Argon2id)", check_format6_argon2id(load("format6-vectors.json"))),
               ("bridge-vectors.json (cryptography)", check_bridge(load("bridge-vectors.json")))]
     if FAILURES:
