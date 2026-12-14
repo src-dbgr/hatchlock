@@ -27,9 +27,9 @@ public final class Sequences {
 
     /** What a file with this device's own id is. */
     public enum OwnVerdict {
-        /** one of the last publishes of this device (a sync tool's copy of it) */
+        /** a sync tool's copy of this device's last publish: deleted */
         OWN_COPY,
-        /** an older copy of this device's file: ignored, publish again */
+        /** an older copy of this device's file: ignored (deleted if it is a copy of an earlier publish), publish again */
         ROLLBACK,
         /** a file this device did not write: stop publishing, ask (identity split) */
         SPLIT,
@@ -66,15 +66,16 @@ public final class Sequences {
      */
     public static OwnVerdict classifyOwn(long lastPublished, List<Publish> publishes, long seq, String ident) {
         for (Publish publish : publishes) {
-            if (publish.seq() == seq) {
-                return publish.ident().equals(ident) ? OwnVerdict.OWN_COPY : OwnVerdict.SPLIT;
+            if (publish.seq() == seq && !publish.ident().equals(ident)) {
+                return OwnVerdict.SPLIT;
             }
         }
         if (seq < lastPublished) {
             return OwnVerdict.ROLLBACK;
         }
         if (seq == lastPublished) {
-            return OwnVerdict.SPLIT;
+            boolean known = publishes.stream().anyMatch(p -> p.seq() == seq && p.ident().equals(ident));
+            return known ? OwnVerdict.OWN_COPY : OwnVerdict.SPLIT;
         }
         return seq - lastPublished > PLAUSIBLE_STEP ? OwnVerdict.IMPLAUSIBLE : OwnVerdict.SPLIT;
     }

@@ -286,6 +286,8 @@ final class SyncFixtures {
         List<Slot> slots = new ArrayList<>(List.of(M1, R1));
         final List<KeyringKey> keyring = new ArrayList<>();
         St state;
+        /** Applied to the built state record: for malformed {@code sync} members. */
+        java.util.function.UnaryOperator<Obj> tamper = x -> x;
 
         Snap(String device, long seq) {
             this.device = device;
@@ -316,7 +318,7 @@ final class SyncFixtures {
 
         Snapshot build(boolean live) {
             return new Snapshot(device, epoch, live ? 0 : seq, live ? null : ident(), generation, entries, tombstones,
-                    secrets, attachments, slots, keyring, state.obj());
+                    secrets, attachments, slots, keyring, tamper.apply(state.obj()));
         }
     }
 }

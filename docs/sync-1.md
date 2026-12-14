@@ -18,7 +18,9 @@ already opened and verified.
 * As F7 §1: `||` concatenation, integers unsigned and big-endian, hex lower case, labels ASCII.
 * JSON is format 7 JSON (F7 §8): parsed by the reader rules of F7 §8.1, written in the canonical form of
   F7 §8.4, number literals inside undefined values kept as written.
-* An *instant* is F7 §8.2; instants are compared as points in time (not as text).
+* An *instant* is F7 §8.2 (year 0001 to 9999, a valid date, seconds 00 to 59: no leap second); instants
+  are compared as points in time (not as text). A value that is not such an instant is not an instant,
+  wherever this text asks for one.
 * "Bytes" of a string is its UTF-8. Strings compared "as bytes" are compared as unsigned byte strings, a
   proper prefix first. Hex strings of equal length compare the same as text.
 * A *device id* is 8 lower-case hex digits (4 bytes). A *content hash* is 16 lower-case hex digits.
@@ -83,6 +85,8 @@ without `ext.sync` (section 6.2). It is not damage and refuses nothing. The keys
   if `ext` has no `sync`, it is appended as the last member of `ext`. Every other member of `ext` keeps its
   position and its literal text (F7 §12 rule 1).
 * `ext.sync` alone is not content: writing it changes neither `rev` nor `updated` (amends F7 §9.8).
+* **Saturation:** every increment of a vector component (6.2, 7.4, 9.5) or of an `lww` counter (9.3)
+  stops at `MAX`.
 * **Joins:** the *join* of vectors is the member-wise maximum (absent members count 0). The join of bases
   is their union; if it has more than 8 items, the 8 smallest (as text) are kept.
 
@@ -94,7 +98,7 @@ The merge is a function of plaintext records. An **input** is one vault:
 |---|---|
 | `device` | the publisher's device id; for the live vault, this device's |
 | `epoch` | `epoch` of the vault's `token_salt` |
-| `seq`, `ident` | of a snapshot: the sequence number and `ident` (64 hex digits) of its authenticated header (section 14) |
+| `seq`, `ident` | of a snapshot: the sequence number (1 to `MAX`) and `ident` (64 hex digits) of its authenticated header (section 14) |
 | `generation` | of the live vault: its manifest generation (F7 §18) |
 | entries | id → entry JSON (F7 §9) |
 | tombstones | id → tombstone JSON (F7 §13.3) |
@@ -138,6 +142,7 @@ Each peer, in the order of step 2, is excluded with the first reason that applie
 
 | Reason | Condition |
 |---|---|
+| `damaged-state` | its state key `sync` breaks the form of 8.1 |
 | `other-vault` | its `sync.vault` differs from the live vault's |
 | `other-epoch` | its `epoch` differs from the live vault's (after materialisation); such files go to section 13, never into a merge |
 | `own-id` | its device id is this device's (FS 3.3; the engine decides by 11.2 what it is) |
@@ -177,6 +182,7 @@ The merge is refused, and nothing is written, with the first reason that applies
 
 | Reason | Condition |
 |---|---|
+| `damaged-state` | the live vault's state key `sync` breaks the form of 8.1 (checked before materialisation) |
 | `removed-slots-full` | the materialised live vault records more than 64 removed slot ids (a writer without sync removed slots, 10.1) |
 | `vector-full` | a join of vectors in 6.4 has more than 32 members |
 | `keyring-conflict` | two inputs hold one `(salt, m, t, p)` with different keys (9.6) |
@@ -282,6 +288,11 @@ tombstone; no entry with it is written.
 A fallback tombstone `t` dominates a version `v` if `v.rev < t.rev` and `v.updated ≤ t.deleted`
 (instants), and nothing else.
 
+**Order dependence.** The rule belongs to the fallback tombstone as an input. Once a merge has joined it
+with a tombstone that has an `ext.sync` (7.1), the result carries that `ext.sync` and is no fallback
+tombstone any more: a version that arrives later and that only the fallback rule would have deleted is
+then kept as a `purge` copy (vectors L3a, L3b). The difference is a spurious copy, never a lost edit.
+
 ### 7.4 Materialisation from the sync index
 
 The **sync index** (FS 5.5) is an application file of this device: the `sync.pub.seq` and the manifest
@@ -318,6 +329,24 @@ refers to are not in the result.
 | `forgot` | an instant or `null` |
 | `pub` | `{"dev", "epoch", "seq", "at" (optional), "seen": {device id → {"seq", "ident" (16 hex)}}}` |
 
+**Reader rule.** `sync` is an object with the members `vault`, `epoch`, `devices`, `removedSlots`,
+`lww`, `merge`, `forgot` and `pub` (`slots` optional; other members are ignored), and:
+
+* `vault` 64 hex digits; `epoch` an object with exactly `chain` (an array of 1 to 16 epochs of 16 hex
+  digits) and optionally `since` (an instant);
+* `devices`: every key a device id; every value either exactly `{"removed"}` with an instant, or exactly
+  `label`, `labelAt`, `added`, with `label` a string of at most 48 bytes in its canonical form (quotes
+  not counted) and the two others instants;
+* `slots` (if present) and `removedSlots`: arrays of 32 hex digits;
+* `lww`: every value exactly `n` (an integer 0 to `MAX`), `dev` (a device id), `v` (16 hex digits), `at`
+  (an instant);
+* `merge`: every value `"lww"`, `"union"` or `"local"`; `forgot`: `null` or an instant;
+* `pub`: exactly `dev` (a device id), `epoch` (16 hex digits), `seq` (an integer 0 to `MAX`), `seen`, and
+  optionally `at` (an instant); every key of `seen` a device id, every value exactly `seq` (1 to `MAX`)
+  and `ident` (16 hex digits).
+
+The counts of `devices` and `removedSlots` are bounded by 5.2 and 5.4, not here.
+
 ### 8.2 Canonical form
 
 The members in the order of 8.1; `chain` in its order; `devices`, `lww`, `merge` and `seen` sorted by key;
@@ -353,7 +382,8 @@ not written (a later revision of this specification that adds one says how it me
 | `migratedFrom`, `migratedAt`, `recoveryCode`, `preUpdateBackups` | `local` |
 | any other key | the class the merged `merge` declares for it; undeclared: `local` |
 
-* **`local`:** the live vault's value; if the live vault lacks the key, the value with the smallest
+* **`local`:** the live vault's value. If the live vault lacks the key: for the `local` keys of format
+  7 above, absent (they describe this device's file); for any other key, the value with the smallest
   canonical form (as bytes) among the inputs that have it.
 * **`union`** (declared): if every input's value of the key is an array, the union of the items by
   canonical bytes, ordered by canonical bytes; else as `local`.
@@ -397,8 +427,11 @@ After 9.2, with the merged `cardNumberHint` (absent means `true`) and the live v
   ASCII digits of the value, or `""`);
 * otherwise nothing.
 
-An entry changed so gets `rev + 1`, `updated = now`, and `ext.sync` with this device's member + 1 and
-`rev` the new `rev`: a local edit. An entry whose `rev` is `MAX` is skipped.
+An entry changed so gets `rev + 1`, `updated` = the later of its `updated` and the `at` of the merged
+`lww.cardNumberHint` item (its `updated` if there is no item), and `ext.sync` with this device's member
++ 1 and `rev` the new `rev`. An entry whose `rev` is `MAX` is skipped. `now` is not used: every device
+that re-applies the setting to the same version writes the same content, so that their versions combine
+(6.4 step 2) instead of becoming conflict copies (vectors T8, T9).
 
 ### 9.6 Keyring
 
@@ -434,6 +467,12 @@ ids. (Not after a re-key found by 13.2.)
 The result's slot outcome: the live slot ids (unchanged), `candidate`, `removed` and the pending changes
 with the decision. `sync.slots` and the live slots stay as they are.
 
+**Engine scope.** Keeping pending changes between merges is the engine's (phase 2, in the sync index):
+per bringing device at most one pending master, one pending recovery slot and 16 others; a newer change
+of the same kind from the same device replaces the older one; the oldest beyond the bound are dropped
+with a notice (FS 5.8 step 4). The merge itself recomputes the pending changes from its inputs every
+time.
+
 ### 10.3 Confirmation
 
 When the user confirms a pending change (the new master typed and opening the pending slot; "Was this
@@ -453,7 +492,8 @@ which empties the list, 13.1).
 ### 10.5 `created`
 
 A new slot written with sync gets `created = max(now, c + 1 ms)` over the `created` `c` of every slot it
-replaces, written as F7 §8.2 writes instants (no fraction if zero, else 3, 6 or 9 digits).
+replaces, but never later than `9999-12-31T23:59:59.999999999Z` (then exactly that), written as F7 §8.2
+writes instants (no fraction if zero, else 3, 6 or 9 digits).
 
 ## 11. Sequence numbers
 
@@ -479,10 +519,10 @@ With this device's last published number `L` (0 if none in this epoch) and its l
 
 | Verdict | Condition, in this order |
 |---|---|
-| `OWN_COPY` | a publish has this `seq` and this `ident` (a sync tool's copy: deleted, FS 3.7) |
 | `SPLIT` | a publish has this `seq` with another `ident` |
-| `ROLLBACK` | `seq < L` |
-| `SPLIT` | `seq = L` |
+| `ROLLBACK` | `seq < L`: an old copy of this device's file; not merged, published again; deleted if it is a copy (by `seq` and `ident`) of one of the publishes |
+| `OWN_COPY` | `seq = L` and the last publish has this `ident`: a sync tool's copy of the current file, deleted (FS 3.7) |
+| `SPLIT` | `seq = L` with another `ident` |
 | `IMPLAUSIBLE` | `seq − L > 2^20` (reported, no split prompt) |
 | `SPLIT` | otherwise (`seq > L`): another device publishes with this id (FS 3.3) |
 
@@ -524,7 +564,8 @@ applies:
 
 ### 13.4 Catch-up
 
-Inputs: this device's live vault of the former epoch (the *former*), its token salt and parameters, the
+Both inputs' `sync` must pass 8.1 (else the file is damaged and there is no catch-up). Inputs: this
+device's live vault of the former epoch (the *former*), its token salt and parameters, the
 new epoch's snapshot (the *authority*), `K_sync`, this device's id and `now`. The authority decides
 everything but the former's entries:
 
@@ -536,7 +577,8 @@ everything but the former's entries:
   * the authority holds a tombstone with the id: nothing if it dominates `x` (by its effective
     `ext.sync`, or as a fallback tombstone by 7.3); otherwise a copy with `why = "rekey"`, nothing shared,
     `rekey = now`;
-  * neither: `x` is **carried** under its own id, with `ext.sync` = its effective one plus `rekey = now`.
+  * neither: `x` is **carried** under its own id, with `ext.sync` = `{"vv":{}, "base":[H(x)], "rev":
+    x.rev, "rekey": now}`: its former vector is dropped, it starts a lineage of its own.
 
   No former version ever wins: a former vector is self-asserted (FS 7.2, R2). Copies are made by 6.5
   against the ids of the authority's entries and tombstones.
@@ -648,7 +690,7 @@ Declared merge classes (`merge`) are not bounded by this text; each costs its ke
 | Group | Cases (FS 13.1) |
 |---|---|
 | `derivedIds`, `contentHashes`, `valueHashes` | D1; `H` with and without `ext.sync`, number literals; `V` |
-| `merge` | M1–M22 (M13 in the tombstone group), M21a–d (index, fallback, index of a later generation); MAT1–4 (materialisation); X1–X3 (exclusions); Q1; L2 (attachment limit); S1–S6, S8, S9a, S9b, S10; T1–T7; K1, K2 |
+| `merge` | M1–M24 (M13 in the tombstone group; M23 invalid instants, M24 saturation), M21a–d (index, fallback, index of a later generation); MAT1–4 (materialisation); X1–X5 (exclusions, malformed `sync` in a snapshot and in the live vault); Q1; L2 (attachment limit); L3a, L3b (the fallback after a join); S1–S6, S8, S9a, S9b, S10; T1–T10 (T8, T9: a setting re-applied on two devices, and their results merged without a copy; T10: local keys); K1, K2 |
 | `catchUp` | E4, E5, E8, E9 and a carried entry |
 | `epochs`, `epochAppend` | E1, E2, E3, E6, E7, same and former epochs |
 | `sequences` | Q1 and every verdict of 11.1 and 11.2 |
@@ -683,8 +725,9 @@ than a lost edit or an applied one):
 10. **Settings re-applied** clear hints when the result is `false` and fill them only when the live vault
     changes from `false` to `true` (9.5); FS 5.11 names only the first.
 11. **Identity split by the last 16 publishes**: a number equal to one of them with another `ident` is a
-    split even when smaller than the last (11.2).
-12. **`local` keys the live vault lacks** take the value with the smallest canonical form (9.1).
+    split even when smaller than the last; a copy of an earlier publish is a rollback, deleted (11.2).
+12. **Unknown `local` keys the live vault lacks** take the value with the smallest canonical form; the
+    `local` keys of format 7 are never taken from a peer (9.1).
 13. **The re-key materialised** (13.2) resets the publisher block and empties `removedSlots`, as a re-key
     on this device does (FS 7.2).
 14. **`added` of a device** is the earliest of the inputs' (8.3); the concept names only `label`.
@@ -694,3 +737,7 @@ than a lost edit or an applied one):
     candidate, and the live slots stay `{M1,R1}` with the change pending until confirmed (10.2, 10.3).
 17. **Refusal codes and their order** (5.4, 14.3) are fixed by this text so that two implementations
     report the same reason; the concept names only the conditions.
+18. **Settings re-applied write `updated` from the setting's `at`** (9.5), not from the clock, so that
+    re-application is deterministic; `at` is still never compared to decide a winner.
+19. **A malformed `sync`** excludes that snapshot (`damaged-state`) and, in the live vault, refuses the
+    merge (5.2, 5.4).

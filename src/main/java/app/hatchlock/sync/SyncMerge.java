@@ -89,7 +89,8 @@ public final class SyncMerge {
             Obj entry = lww.get(key);
             String v = SyncHashes.valueHash(state.get(key));
             if (entry != null && !v.equals(Json.str(entry.get("v")))) {
-                lww.put(key, SyncState.lwwEntry(Json.integer(entry.get("n")) + 1, local, v, in.now()));
+                lww.put(key, SyncState.lwwEntry(Math.min(Json.integer(entry.get("n")) + 1, Json.MAX_INTEGER), local, v,
+                        in.now()));
             }
         }
         String forgot = sync.forgot();
@@ -177,6 +178,9 @@ public final class SyncMerge {
     /** Merges the live vault with every accepted snapshot (section 5). */
     public static MergeResult merge(MergeInput in) {
         String local = in.localDevice();
+        if (!SyncState.valid(in.live().state())) {
+            return refused("damaged-state", List.of());
+        }
         Snapshot live = materialise(in);
         SyncState liveSync = SyncState.of(live.state());
         List<String> notices = new ArrayList<>();
@@ -284,6 +288,10 @@ public final class SyncMerge {
         peers.sort(Comparator.comparing(Snapshot::device).thenComparingLong(Snapshot::seq));
         List<Snapshot> candidates = new ArrayList<>();
         for (Snapshot peer : peers) {
+            if (!SyncState.valid(peer.state())) {
+                excluded.add(new Exclusion(peer.device(), peer.seq(), "damaged-state"));
+                continue;
+            }
             SyncState ps = SyncState.of(peer.state());
             String reason = null;
             if (!liveSync.vault().equals(ps.vault())) {
@@ -665,6 +673,9 @@ public final class SyncMerge {
         if (on && wasOn) {
             return;
         }
+        // the time of the setting's change, so that every device that re-applies it writes the same content
+        Obj setting = Json.obj(Json.obj(Json.obj(state.get("sync")).get("lww")).get("cardNumberHint"));
+        String at = setting == null ? null : Json.str(setting.get("at"));
         for (Map.Entry<String, Obj> e : new ArrayList<>(entries.entrySet())) {
             Obj entry = e.getValue();
             if (EntryRefs.readOnly(entry) || EntryRefs.rev(entry) >= Json.MAX_INTEGER) {
@@ -687,8 +698,9 @@ public final class SyncMerge {
             }
             if (changed) {
                 long rev = EntryRefs.rev(entry) + 1;
+                String updated = later(Json.str(entry.get("updated")), at);
                 Obj next = Json.with(Json.with(Json.with(entry, "fields", new Arr(fields)), "rev", Num.of(rev)),
-                        "updated", new Str(in.now()));
+                        "updated", new Str(updated));
                 SyncMeta meta = SyncMeta.read(ext(entry).get("sync")).plus(in.localDevice(), 1).withRev(rev);
                 entries.put(e.getKey(), withMeta(next, meta));
             }
@@ -1015,10 +1027,13 @@ public final class SyncMerge {
         return Json.compareUtf8(a, b);
     }
 
-    /** A local key: the live vault's value; a key the live vault lacks is taken over (the smallest by bytes). */
+    /**
+     * A local key: the live vault's value. An unknown key the live vault lacks is taken over (the
+     * smallest by bytes); a local key of format 7 never is.
+     */
     private static JsonValue local(List<Obj> states, String key) {
         JsonValue liveValue = states.getFirst().get(key);
-        if (liveValue != null) {
+        if (liveValue != null || LOCAL_KEYS.contains(key)) {
             return liveValue;
         }
         JsonValue best = null;

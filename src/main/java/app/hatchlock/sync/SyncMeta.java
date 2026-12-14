@@ -142,10 +142,10 @@ public record SyncMeta(SortedMap<String, Long> vv, SortedSet<String> base, long 
         return new SyncMeta(vv, base, rev, of, why, instant);
     }
 
-    /** One more edit by {@code device} (saturating at 2^53 − 1 is never needed: rev bounds it). */
+    /** {@code count} more edits by {@code device}; a component saturates at 2^53 − 1. */
     SyncMeta plus(String device, long count) {
         TreeMap<String, Long> next = new TreeMap<>(vv);
-        next.merge(device, count, Long::sum);
+        next.merge(device, count, (a, b) -> Math.min(Json.MAX_INTEGER, a + b));
         return withVv(next);
     }
 

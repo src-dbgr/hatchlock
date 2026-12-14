@@ -32,7 +32,10 @@ every construction (section 21).*
   only one operation fails (sections 4.2, 4.3, 10, 11.1, 12, 14.4, 16, 19).
 * **Ids.** A *canonical UUID* is 36 ASCII characters
   `[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}` (any version and variant bits;
-  writers use random version 4 UUIDs). Any other spelling, upper-case digits included, is invalid.
+  writers use random version 4 UUIDs, except the *derived ids* of conflict copies and their secrets and
+  attachments, which writers with sync compute by [docs/sync-1.md](sync-1.md), section 2; two writers
+  that compute the same derived id do not reuse an id, they write the same record). Any other
+  spelling, upper-case digits included, is invalid.
 * **White space for trimming** (writer rule wherever a value is "trimmed"): the code points
   U+0009–U+000D, U+001C–U+0020, U+1680, U+2000–U+2006, U+2008–U+200A, U+2028, U+2029, U+205F
   and U+3000 (exactly those for which Java's `Character.isWhitespace` is true; `String.strip()`
@@ -280,7 +283,9 @@ reject a known key of another type. **`created`**: a reader tolerates there any 
 Java's `Instant.parse` accepts (slot metas are written once and never rewritten, so a value stays
 as its writer wrote it); writers write the *instant* grammar of 8.2. A meta record is written
 once, with its slot, and never rewritten: a slot is replaced as a whole, with a new id. The
-reference writes `{"label":"","created":"…"}` for master slots.
+reference writes `{"label":"","created":"…"}` for master slots. **Writers with sync**
+([docs/sync-1.md](sync-1.md), 10.5) always write `created`, at least 1 ms after the `created` of every
+slot the new one replaces; it is shown to the user and never decides anything.
 
 ### 4.6 The slot set
 
@@ -414,8 +419,8 @@ state record — follows these rules.
   same JSON object**. A `crit` that names a key not present in that `ext`, or names one twice, is
   invalid. `crit` strings are compared with each other and with the keys of `ext` as sequences of
   code points after unescaping.
-* This specification defines **two keys of `ext`**, `passwordSet` (12.1) and `rotationDone` (12.2), both on
-  the entry. The meaning
+* This specification defines **three keys of `ext`**, `passwordSet` (12.1) and `rotationDone` (12.2) on
+  the entry, and `sync` (12.3) on the entry and on tombstones. The meaning
   of `ext` keys and the rules for keeping them are in section 12.
 
 ### 8.4 Canonical form
@@ -613,6 +618,9 @@ fields* (ordinary fields with a role) it offers. Known roles:
   array changes). `updated` is set to the time of that change.
 * **Re-sealing** the same content (a re-key, a later format update) changes neither `rev` nor
   `updated`.
+* **`ext.sync` alone** (12.3) is not content: writing only it changes neither `rev` nor `updated`. A
+  conflict copy made by a merge keeps the `rev`, `created` and `updated` of the version it copies
+  instead of starting at `rev` 1 (docs/sync-1.md, 6.5).
 * A writer refuses a change that would raise `rev` above 2^53 − 1, and a purge of an entry whose
   `rev` is 2^53 − 1 (its tombstone could not hold `rev + 1`).
 
@@ -640,6 +648,10 @@ fields* (ordinary fields with a role) it offers. Known roles:
   fraction digits instead of `null`), 15 (a 16-digit `rev`), 10 (an `updated` of 9 fraction
   digits instead of none) and 4 (`kind` `identity` instead of `note`), so an entry within the byte
   limit takes at most 14 000 + 780 + 28 + 15 + 10 + 4 = **14 837** < 16 320 bytes.
+* **`ext.sync`** (12.3, top-level `ext` of the entry only) is left out of the byte count by writers with
+  sync. It takes at most 1 204 bytes with its key and separator (docs/sync-1.md, section 15), so an entry
+  still fits: 14 837 + 1 204 = **16 041** < 16 320. A writer without sync counts it and may therefore
+  refuse an edit of an entry close to the limit; that is the only effect.
 
 ## 10. Secret records
 
@@ -787,9 +799,10 @@ It is a rule of the app, not encryption: the file is the same with or without it
 `ext` exists on the entry, on every field, on every URL object (optional there), on attachment
 headers and on tombstones. `crit` exists on the entry, on every field and on every URL object
 (optional there), not on headers or tombstones. Their form is section 8.3. A reader *understands*
-a key of `ext` if the version of the specification it implements defines it. Format 7 defines two,
-both on the entry and both added to format 7 under rule 4 of section 19: `passwordSet` (12.1) and
-`rotationDone` (12.2). A reader of format 7 that predates one keeps it unchanged and treats it as below.
+a key of `ext` if the version of the specification it implements defines it. Format 7 defines three,
+all added to format 7 under rule 4 of section 19: `passwordSet` (12.1) and `rotationDone` (12.2) on the
+entry, and `sync` (12.3) on the entry and on tombstones. A reader of format 7 that predates one keeps it
+unchanged and treats it as below.
 
 Rules for every implementation that writes:
 
@@ -806,8 +819,11 @@ Rules for every implementation that writes:
    does not understand. For a format 7 reader that is every entry with a non-empty `crit` anywhere.
    A read-only entry is shown and its values can be copied, but the reader does not edit, trash,
    restore or purge it, does not change its `kind`, and does not change its `hint` (section 16).
-   **Re-sealing** its records unchanged (a re-key, a later format update) is always allowed. The
-   rest of the vault stays writable.
+   **Re-sealing** its records unchanged (a re-key, a later format update) is always allowed. A merge
+   with sync may also adopt a read-only entry (section 19), write its `ext.sync`, and make a conflict
+   copy of it that differs only in its id, the ids of its secrets and attachments, and `ext.sync`
+   (docs/sync-1.md, 6.5); nothing else of a read-only entry is changed. The rest of the vault stays
+   writable.
 4. **Removing objects.** Removing a whole field or URL object (with its `ext`) is allowed, unless
    its own `crit` names a key the writer does not understand (then rule 3 applies to the entry
    anyway). Removing a field removes its references: the secrets it names are deleted in the same
@@ -863,6 +879,20 @@ entry's secrets were changed at their source ("Changed at the site", section 16,
   from every entry together with `rotation` (section 16). Read-only entries (rule 3) are not checked off.
 * **Size:** at most 46 bytes in the byte count.
 
+### 12.3 `sync`: the version of an entry for sync
+
+An optional key of the **entry's** and the **tombstone's** `ext` (never in `crit`), written by versions
+with sync: version vector, bases and the `rev` it was written for, on conflict copies also `copy` and
+`rekey`. Its form, its canonical form and how it is merged are [docs/sync-1.md](sync-1.md), section 3.
+
+* **Reading:** a reader without sync keeps it unchanged (rule 1); a malformed value is not damage
+  (sync treats it as absent).
+* **Writing:** writing it alone is not a content change (9.8); it is left out of the byte count by
+  writers with sync (9.9). Its position among the other keys of `ext` is kept; a writer that adds it
+  appends it.
+* A writer without sync that edits the entry keeps it, and `rev` moves past `ext.sync.rev`: sync counts
+  that edit to the device whose live vault it is (docs/sync-1.md, 6.2).
+
 **Importers** never take `ext` or `crit` from a file (not even a Hatchlock export): they write
 `{}` and `[]` (and omit them on URL objects). They always assign new random ids to entries, fields,
 secrets and attachments.
@@ -909,7 +939,10 @@ Row id = the entry id; record = `seal(RK, "tombstone/" || entry id, JSON)`:
 Every key is present; no other key (no `crit`). Canonical order as the table.
 
 * An entry and a tombstone with the same id never exist together (reader rule).
-* Tombstones are **never removed** in format 7 and never rewritten except by re-sealing.
+* Tombstones are **never removed** in format 7 and never rewritten except by re-sealing, and by a
+  merge with sync, which may set or rewrite their `ext.sync` (12.3; docs/sync-1.md, section 7). Writers
+  with sync write a tombstone's `ext` with `sync` (the purged entry's with this device's member + 1);
+  writers without sync write `{}`.
 
 ## 14. Attachments
 
@@ -1041,7 +1074,11 @@ its entries and slots. Keys, all optional:
   `entries` that names an entry without `rotationDone` is open. Writers write `entries` as `[]`: a list of entry
   ids (39 bytes each) would not fit into the 16 320 bytes of the state record for a vault of more than about 400
   entries. A writer that finds ids there keeps them. A new re-key sets `since` anew, which puts every entry back
-  on the list; the forget step removes `rotation`.
+  on the list; the forget step removes `rotation`. An entry carried over a re-key by sync has `ext.sync.rekey`
+  (12.3): it is also open if that instant is later than its `rotationDone.at`, or if it has no `rotationDone`.
+* **`sync`** (written by versions with sync): the sync state of this vault — sync id, epochs, device registry,
+  removed slots, last-writer-wins counters, the publisher block. Its form and merge are
+  [docs/sync-1.md](sync-1.md), section 8; a reader without sync keeps it as an unknown key.
 * **Changing `cardNumberHint`** (writer rule): setting it to `false` sets `hint = ""` on every
   field with a non-empty hint; setting it to `true` (or removing it) writes the hint of every
   `hidden` field with role `card.number` from its secret (9.3.1). Both happen in the same
@@ -1183,6 +1220,9 @@ consistent copy.
   slot (4.6), an empty keyring, the state record `{}` and the manifest with generation 0.
 * **Entry records.** Every write of an entry checks the reader rules of section 9 and the writer
   rules of 9.1–9.9, writes the canonical form (8.4), and applies 9.8 for `rev`.
+* **Adoption by a merge with sync** (docs/sync-1.md): a merge may put a peer's sealed record into the
+  vault byte for byte when it has the same id and is sealed under the same `RK` (the same aad). An adopted
+  entry keeps its `rev`, `updated` and `ext`.
 * **Secrets, headers and chunks are immutable** (10, 14.2). A write that drops a reference deletes
   the record it named in the same transaction (a removed field, a password moved out of the
   history, a removed attachment with all its chunks). Nothing is ever orphaned, even for a moment
@@ -1258,13 +1298,13 @@ the header alone.
     their canonical bytes and counts, including characters of every escaping cost of 8.4;
   * **secret records** of every reference type (password, hidden value, `note.body`, TOTP URI, a
     field of an unknown kind), with aad and sealed record for a fixed nonce;
-  * a **tombstone** (JSON, aad, sealed record);
+  * **tombstones** (JSON, aad, sealed record), one with `ext.sync` (12.3);
   * **state records**: `formatUpdates` with one and with two items; a state record with
     `formatUpdates` and an unknown key holding the number literals `1e2` and `1.50`, which must
-    survive a rewrite byte for byte; invalid: a `formatUpdates` item with `from` not less than
-    `to`;
+    survive a rewrite byte for byte; a state record with the key `sync` (16), kept byte for byte by a
+    writer without sync; invalid: a `formatUpdates` item with `from` not less than `to`;
   * **entry rewrites**: a writer keeps `ext` unchanged when it changes the title and when it
-    moves an entry to the trash;
+    moves an entry to the trash, and keeps an `ext.sync` (12.3) byte for byte when it renames the entry;
   * **attachment headers** with `digest` and their chunks for files of 0 bytes, 1 chunk, exactly
     16 000 bytes, 16 001 bytes and 1 048 576 bytes (aad of every chunk, `digest`). The content of
     the 1 MiB file is generated, not listed: SHA-512 in counter mode, block `i` =

@@ -52,6 +52,9 @@ public final class CatchUp {
      */
     public static Result catchUp(byte[] kSync, String localDevice, String now, Snapshot former, VaultParams formerVault,
                                  Snapshot authority) {
+        if (!SyncState.valid(former.state()) || !SyncState.valid(authority.state())) {
+            throw new IllegalArgumentException("damaged-state");
+        }
         Map<String, byte[]> secretValues = new HashMap<>(authority.secrets());
         former.secrets().forEach(secretValues::putIfAbsent);
         Map<String, Obj> headerValues = new HashMap<>(authority.attachments());
@@ -83,7 +86,8 @@ public final class CatchUp {
                     maker.make(id, mine, "rekey", null, now);
                 }
             } else {
-                entries.put(id, SyncMerge.withMeta(mine, myMeta.withRekey(now)));
+                // a former vector is self-asserted: the carried entry starts a lineage of its own
+                entries.put(id, SyncMerge.withMeta(mine, SyncMeta.fresh(myHash, EntryRefs.rev(mine)).withRekey(now)));
                 carried.add(id);
             }
         }

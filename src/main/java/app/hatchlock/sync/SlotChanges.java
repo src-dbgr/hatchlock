@@ -38,7 +38,13 @@ public final class SlotChanges {
         return List.copyOf(out);
     }
 
-    /** The {@code created} of a new slot: {@code now}, but at least 1 ms after the latest {@code created} it replaces. */
+    /** The latest instant format 7 can write (8.2). */
+    static final Instant LAST = Instant.parse("9999-12-31T23:59:59.999999999Z");
+
+    /**
+     * The {@code created} of a new slot: {@code now}, but at least 1 ms after the latest {@code created}
+     * it replaces, and never after 9999-12-31T23:59:59.999999999Z (then exactly that).
+     */
     public static String newCreated(String now, List<String> replaced) {
         Instant created = Instant.parse(now);
         for (String r : replaced) {
@@ -47,7 +53,7 @@ public final class SlotChanges {
                 created = floor;
             }
         }
-        return created.toString();
+        return (created.isAfter(LAST) ? LAST : created).toString();
     }
 
     /** The slots after the user confirmed a pending change (section 10.3), and the ids it removed. */

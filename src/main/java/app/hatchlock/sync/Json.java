@@ -51,16 +51,24 @@ final class Json {
         return -1;
     }
 
+    /**
+     * An instant of format 7, 8.2: {@code YYYY-MM-DDTHH:MM:SS[.F]Z}, year 0001 to 9999, a valid date of
+     * the proleptic Gregorian calendar, hour 00 to 23, minute and second 00 to 59 (no leap second).
+     */
     static boolean isInstant(String text) {
         if (text == null || !INSTANT.matcher(text).matches()) {
             return false;
         }
-        try {
-            Instant.parse(text);
-            return true;
-        } catch (RuntimeException e) {
+        int year = Integer.parseInt(text.substring(0, 4));
+        int month = Integer.parseInt(text.substring(5, 7));
+        int day = Integer.parseInt(text.substring(8, 10));
+        int hour = Integer.parseInt(text.substring(11, 13));
+        int minute = Integer.parseInt(text.substring(14, 16));
+        int second = Integer.parseInt(text.substring(17, 19));
+        if (year < 1 || month < 1 || month > 12 || day < 1 || hour > 23 || minute > 59 || second > 59) {
             return false;
         }
+        return day <= java.time.YearMonth.of(year, month).lengthOfMonth();
     }
 
     /** Compares two instants of 8.2 as points in time. */

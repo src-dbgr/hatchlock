@@ -42,6 +42,113 @@ record SyncState(String vault, List<String> chain, String since, TreeMap<String,
     record Seen(long seq, String ident) {
     }
 
+    private static final java.util.regex.Pattern DEVICE = java.util.regex.Pattern.compile("[0-9a-f]{8}");
+    private static final java.util.regex.Pattern EPOCH = java.util.regex.Pattern.compile("[0-9a-f]{16}");
+    private static final java.util.regex.Pattern SLOT = java.util.regex.Pattern.compile("[0-9a-f]{32}");
+    private static final java.util.regex.Pattern VAULT = java.util.regex.Pattern.compile("[0-9a-f]{64}");
+    static final int MAX_LABEL = 48;
+
+    /**
+     * Whether the state record's {@code sync} has the form of docs/sync-1.md, 8.1. A snapshot whose
+     * {@code sync} breaks it is excluded ({@code damaged-state}); a live vault's refuses the merge.
+     */
+    static boolean valid(Obj state) {
+        try {
+            return check(state);
+        } catch (RuntimeException e) { // a member of another type
+            return false;
+        }
+    }
+
+    private static boolean check(Obj state) {
+        if (!(state.get("sync") instanceof Obj sync)) {
+            return false;
+        }
+        if (!sync.keys().containsAll(List.of("vault", "epoch", "devices", "removedSlots", "lww", "merge", "forgot",
+                "pub"))) {
+            return false;
+        }
+        if (!matches(VAULT, sync.get("vault"))) {
+            return false;
+        }
+        Obj epoch = (Obj) sync.get("epoch");
+        if (!onlyKeys(epoch, List.of("chain", "since"), List.of("chain"))) {
+            return false;
+        }
+        List<JsonValue> chain = ((Arr) epoch.get("chain")).items();
+        if (chain.isEmpty() || chain.size() > MAX_EPOCHS || !all(EPOCH, chain)
+                || epoch.has("since") && !Json.isInstant(Json.str(epoch.get("since")))) {
+            return false;
+        }
+        for (Member m : ((Obj) sync.get("devices")).members()) {
+            Obj d = (Obj) m.value();
+            if (!DEVICE.matcher(m.key()).matches()) {
+                return false;
+            }
+            if (d.has("removed")) {
+                if (!onlyKeys(d, List.of("removed"), List.of("removed")) || !Json.isInstant(Json.str(d.get("removed")))) {
+                    return false;
+                }
+            } else if (!onlyKeys(d, List.of("label", "labelAt", "added"), List.of("label", "labelAt", "added"))
+                    || Json.str(d.get("label")) == null || d.get("label").canonical().length - 2 > MAX_LABEL
+                    || !Json.isInstant(Json.str(d.get("labelAt"))) || !Json.isInstant(Json.str(d.get("added")))) {
+                return false;
+            }
+        }
+        if (sync.has("slots") && !all(SLOT, ((Arr) sync.get("slots")).items())
+                || !all(SLOT, ((Arr) sync.get("removedSlots")).items())) {
+            return false;
+        }
+        for (Member m : ((Obj) sync.get("lww")).members()) {
+            Obj e = (Obj) m.value();
+            if (!onlyKeys(e, List.of("n", "dev", "v", "at"), List.of("n", "dev", "v", "at")) || Json.integer(e.get("n")) < 0
+                    || !matches(DEVICE, e.get("dev")) || !matches(EPOCH, e.get("v")) || !Json.isInstant(Json.str(e.get("at")))) {
+                return false;
+            }
+        }
+        for (Member m : ((Obj) sync.get("merge")).members()) {
+            if (!List.of("lww", "union", "local").contains(Json.str(m.value()))) {
+                return false;
+            }
+        }
+        JsonValue forgot = sync.get("forgot");
+        if (forgot != JsonValue.Null.NULL && !Json.isInstant(Json.str(forgot))) {
+            return false;
+        }
+        Obj pub = (Obj) sync.get("pub");
+        if (!onlyKeys(pub, List.of("dev", "epoch", "seq", "at", "seen"), List.of("dev", "epoch", "seq", "seen"))
+                || !matches(DEVICE, pub.get("dev")) || !matches(EPOCH, pub.get("epoch")) || Json.integer(pub.get("seq")) < 0
+                || pub.has("at") && !Json.isInstant(Json.str(pub.get("at")))) {
+            return false;
+        }
+        for (Member m : ((Obj) pub.get("seen")).members()) {
+            Obj e = (Obj) m.value();
+            if (!DEVICE.matcher(m.key()).matches() || !onlyKeys(e, List.of("seq", "ident"), List.of("seq", "ident"))
+                    || Json.integer(e.get("seq")) < 1 || !matches(EPOCH, e.get("ident"))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean onlyKeys(Obj obj, List<String> allowed, List<String> required) {
+        return allowed.containsAll(obj.keys()) && obj.keys().containsAll(required);
+    }
+
+    private static boolean matches(java.util.regex.Pattern p, JsonValue value) {
+        String s = Json.str(value);
+        return s != null && p.matcher(s).matches();
+    }
+
+    private static boolean all(java.util.regex.Pattern p, List<JsonValue> items) {
+        for (JsonValue item : items) {
+            if (!matches(p, item)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     static SyncState of(Obj state) {
         Obj sync = Json.obj(state.get("sync"));
         if (sync == null) {

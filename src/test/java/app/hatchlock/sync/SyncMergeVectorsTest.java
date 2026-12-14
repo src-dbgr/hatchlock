@@ -119,9 +119,12 @@ class SyncMergeVectorsTest {
         return MAPPER.readTree(MAPPER.writeValueAsString(node));
     }
 
-    /** Every result of M9 is the same in every order of pairwise merges, and n-way (section 5.1). */
+    /**
+     * M9 merged pairwise in every order converges (every order gives the same entries), and nothing is
+     * lost: every version's content is a result or a copy, pairwise and n-way.
+     */
     @Test
-    void threeConcurrentVersionsGiveOneResultInEveryOrder() {
+    void threeConcurrentVersionsConvergeAndNothingIsLost() {
         List<Snap> devices = m9Inputs();
         Map<String, Obj> expected = null;
         for (List<Integer> order : List.of(List.of(0, 1, 2), List.of(0, 2, 1), List.of(1, 0, 2), List.of(1, 2, 0),
@@ -131,18 +134,27 @@ class SyncMergeVectorsTest {
             for (int k = 1; k < 3; k++) {
                 MergeResult r = SyncMerge.merge(new MergeInput(K_SYNC, local, NOW, VAULT, live, null,
                         List.of(devices.get(order.get(k)).build(false))));
+                assertNull(r.refused(), order + " " + k + " " + r.refused() + " " + r.excluded());
                 live = asLive(live, r);
             }
             Map<String, Obj> entries = withoutSync(live.entries());
             if (expected == null) {
                 expected = entries;
-                assertEquals(3, entries.size());
             }
             assertEquals(expected, entries, "order " + order);
+            assertNothingLost(devices, entries.values());
         }
         MergeResult nWay = SyncMerge.merge(new MergeInput(K_SYNC, A, NOW, VAULT, devices.get(0).build(true), null,
                 List.of(devices.get(1).build(false), devices.get(2).build(false))));
-        assertEquals(expected, withoutSync(nWay.entries()));
+        assertNothingLost(devices, withoutSync(nWay.entries()).values());
+    }
+
+    private static void assertNothingLost(List<Snap> devices, java.util.Collection<Obj> results) {
+        Set<String> titles = new java.util.HashSet<>();
+        results.forEach(e -> titles.add(title(e)));
+        for (Snap d : devices) {
+            d.entries.values().forEach(e -> assertTrue(titles.contains(title(e)), title(e)));
+        }
     }
 
     private static Map<String, Obj> withoutSync(Map<String, Obj> entries) {
@@ -174,6 +186,7 @@ class SyncMergeVectorsTest {
         slotMerges();
         stateMerges();
         keyrings();
+        reviewCases();
         catchUps();
         epochs();
         sequences();
@@ -416,7 +429,7 @@ class SyncMergeVectorsTest {
 
     private static List<Snap> m9Inputs() {
         return List.of(
-                with(A, 0, login("Mail (A)").rev(3).updated("2026-12-10T08:00:00Z").sync(vv(A, 2), List.of(X), 3)),
+                with(A, 1, login("Mail (A)").rev(3).updated("2026-12-10T08:00:00Z").sync(vv(A, 2), List.of(X), 3)),
                 with(B, 1, login("Mail (B)").rev(3).updated("2026-12-11T08:00:00Z").sync(vv(A, 1, B, 1), List.of(X), 3)),
                 with(C, 1, login("Mail (C)").rev(3).updated("2026-12-12T08:00:00Z").sync(vv(A, 1, C, 1), List.of(X), 3)));
     }
@@ -785,6 +798,129 @@ class SyncMergeVectorsTest {
         assertEquals("keyring-conflict", r.refused());
     }
 
+    // ------------------------------------------------------------------ settings on several devices, damaged state,
+    // local keys, saturation, invalid instants, the fallback after a join
+
+    private MergeResult mergeSnapshots(String name, String local, Snapshot live, Snapshot... peers) {
+        MergeInput in = new MergeInput(K_SYNC, local, NOW, VAULT, live, null, List.of(peers));
+        MergeResult r = SyncMerge.merge(in);
+        ObjectNode v = merges.addObject();
+        v.put("name", name);
+        v.set("input", SyncVectorsJson.input(in));
+        v.set("result", SyncVectorsJson.result(r));
+        return r;
+    }
+
+    private static Snapshot asPeer(String device, long seq, Snapshot base, MergeResult r) {
+        Snapshot live = asLive(base, r);
+        return new Snapshot(device, live.epoch(), seq, hex("ident/" + device + "/" + seq, 32), 0, live.entries(),
+                live.tombstones(), live.secrets(), live.attachments(), live.slots(), live.keyring(), live.state());
+    }
+
+    private void reviewCases() {
+        String card = uuid("card-2");
+        String number = uuid("card-number-2");
+        for (boolean toFalse : new boolean[]{true, false}) {
+            String hint = toFalse ? "4242" : "";
+            Ent entry = new Ent("Visa", null).set("kind", "\"card\"").set("username", "\"\"")
+                    .set("fields", "[{\"id\":" + q(uuid("field-n2")) + ",\"kind\":\"hidden\",\"label\":\"Number\","
+                            + "\"role\":\"card.number\",\"secret\":" + q(number) + ",\"hint\":" + q(hint)
+                            + ",\"ext\":{},\"crit\":[]}]")
+                    .sync(vv(C, 1), List.of(X), 1);
+            String before = toFalse ? "true" : "false";
+            String after = toFalse ? "false" : "true";
+            Snap a = snap(A, 0).entry(card, entry).secret(number, "4111 1111 1111 4242");
+            Snap b = snap(B, 0).entry(card, entry).secret(number, "4111 1111 1111 4242");
+            for (Snap s : List.of(a, b)) {
+                s.state.other.put("cardNumberHint", before);
+                s.state.lww("cardNumberHint", 1, A, before, "2026-12-02T08:00:00Z");
+            }
+            Snap c = snap(C, 3);
+            c.state.other.put("cardNumberHint", after);
+            c.state.lww("cardNumberHint", 2, C, after, "2026-12-15T08:00:00Z");
+            String tag = toFalse ? "T8 cleared" : "T9 filled";
+            MergeResult ra = mergeSnapshots(tag + " on A: updated is the setting's at, not the clock", A, a.build(true),
+                    c.build(false));
+            MergeResult rb = mergeSnapshots(tag + " on B: the same content as on A", B, b.build(true), c.build(false));
+            assertEquals(SyncHashes.contentHash(ra.entries().get(card)), SyncHashes.contentHash(rb.entries().get(card)));
+            assertEquals("2026-12-15T08:00:00Z", Json.str(ra.entries().get(card).get("updated")));
+            MergeResult rab = mergeSnapshots(tag + ": A merges B's result: no conflict copy", A, asLive(a.build(true), ra),
+                    asPeer(B, 4, b.build(true), rb));
+            assertTrue(rab.copies().isEmpty());
+        }
+
+        // M2: malformed members of sync
+        Ent e = login("Mail").sync(vv(A, 1), List.of(X), 1);
+        List<Snap> bad = new ArrayList<>();
+        Object[][] tampers = {
+                {"0000000b", "vault", "\"" + "a".repeat(63) + "\""},
+                {"0000000c", "epoch", "{\"chain\":[]}"},
+                {"0000000d", "devices", "{\"" + B + "\":{\"label\":\"x\",\"labelAt\":\"2026-13-01T00:00:00Z\",\"added\":\"2026-12-01T00:00:00Z\"}}"},
+                {"0000000e", "devices", "{\"" + B + "\":{\"label\":" + q("x".repeat(49)) + ",\"labelAt\":\"2026-12-01T00:00:00Z\",\"added\":\"2026-12-01T00:00:00Z\"}}"},
+                {"0000000f", "lww", "{\"cardNumberHint\":{\"n\":1e2,\"dev\":\"" + B + "\",\"v\":\"0000000000000000\",\"at\":\"2026-12-01T00:00:00Z\"}}"},
+                {"00000010", "forgot", "\"2026-12-31T23:59:60Z\""},
+                {"00000011", "pub", "{\"dev\":\"" + B + "\",\"epoch\":\"" + EPOCH + "\",\"seq\":1,\"seen\":{\"" + C + "\":{\"seq\":1,\"ident\":\"abc\"}}}"},
+                {"00000012", "merge", "{\"x\":\"sometimes\"}"},
+                {"00000013", "removedSlots", "[\"zz\"]"},
+                {"00000014", "epoch", "{\"chain\":[\"" + EPOCH + "\"],\"since\":\"0000-01-01T00:00:00Z\"}"},
+                {"00000015", "pub", null}};
+        for (Object[] t : tampers) {
+            Snap p = with((String) t[0], 1, e);
+            String key = (String) t[1];
+            String raw = (String) t[2];
+            p.tamper = st -> {
+                Obj sync = (Obj) st.get("sync");
+                return Json.with(st, "sync", raw == null ? Json.without(sync, key)
+                        : Json.with(sync, key, Json.parse("{\"x\":" + raw + "}").get("x")));
+            };
+            bad.add(p);
+        }
+        MergeResult r = merge("X4 malformed members of sync in snapshots: each excluded as damaged-state", with(A, 0, e),
+                bad.toArray(Snap[]::new));
+        assertEquals(tampers.length, r.excluded().size());
+        assertTrue(r.excluded().stream().allMatch(x -> x.reason().equals("damaged-state")));
+        Snap live = with(A, 0, e);
+        live.tamper = st -> Json.with(st, "sync", Json.with((Obj) st.get("sync"), "forgot", new app.hatchlock.vault.JsonValue.Num("5")));
+        r = merge("X5 a malformed sync in the live vault: the merge is refused", live, with(B, 1, e));
+        assertEquals("damaged-state", r.refused());
+
+        // L1: a local key of format 7 is never taken from a peer
+        live = with(A, 0, e);
+        Snap peer = with(B, 1, e);
+        peer.state.other.put("migratedFrom", "5");
+        peer.state.other.put("preUpdateBackups", "[]");
+        r = merge("T10 local keys of format 7 that only a peer has are not taken over", live, peer);
+        assertNull(r.state().get("migratedFrom"));
+
+        // L4: a component saturates at 2^53 - 1
+        r = merge("M24 a vector component saturates at 2^53 - 1",
+                with(A, 0, login("Mail").rev(5).sync(vv(A, MAX - 1), List.of(X), 1)));
+        assertEquals(MAX, meta(r.entries().get(E1)).vv().get(A));
+
+        // L5: instants of format 7, 8.2 only
+        r = merge("M23 ext.sync with rekey in year 0000 or second 60 is invalid: treated as without",
+                with(A, 0, login("Mail").set("ext", "{\"sync\":{\"vv\":{\"" + A + "\":2},\"base\":[\"" + X
+                        + "\"],\"rev\":1,\"rekey\":\"0000-01-01T00:00:00Z\"}}")),
+                with(B, 1, login("Mail").set("ext", "{\"sync\":{\"vv\":{\"" + B + "\":2},\"base\":[\"" + Y
+                        + "\"],\"rev\":1,\"rekey\":\"2026-12-31T23:59:60Z\"}}")));
+        assertEquals(vv(), meta(r.entries().get(E1)).vv());
+        assertTrue(r.copies().isEmpty());
+
+        // L3: a fallback tombstone's rule is lost once it was joined with one that has ext.sync
+        Ent late = login("Mail (C)").rev(3).updated("2026-12-11T08:00:00Z").sync(vv(A, 2, C, 1), List.of(X), 3);
+        Snap l3live = snap(A, 0);
+        l3live.tombstones.put(E1, tombstone("2026-12-12T08:00:00Z", 5, "{}"));
+        Snap l3b = snap(B, 1);
+        l3b.tombstones.put(E1, tombstone("2026-12-10T08:00:00Z", 4, "{\"sync\":" + syncJson(vv(A, 3, B, 1), List.of(X), 4) + "}"));
+        r = merge("L3a n-way: the fallback tombstone deletes a version its vector would not", l3live, l3b, with(C, 1, late));
+        assertTrue(r.copies().isEmpty());
+        Snap joined = snap(A, 0);
+        joined.tombstones.put(E1, tombstone("2026-12-12T08:00:00Z", 5, "{\"sync\":" + syncJson(vv(A, 3, B, 1), List.of(X), 5) + "}"));
+        r = merge("L3b the same after an earlier join: the version is kept as a purge copy (order dependent, never a loss)",
+                joined, with(C, 1, late));
+        assertEquals(1, r.copies().size());
+    }
+
     // ------------------------------------------------------------------ E: catch-up and epochs (section 13)
 
     private void catchUps() {
@@ -841,6 +977,7 @@ class SyncMergeVectorsTest {
         assertEquals(List.of(mNew.id(), rNew.id()).stream().sorted().toList(), r.slots());
         assertTrue(r.removedSlots().isEmpty());
         assertEquals(NOW, meta(r.entries().get(carriedId)).rekey());
+        assertEquals(vv(), meta(r.entries().get(carriedId)).vv());
         Obj pub = (Obj) ((Obj) r.state().get("sync")).get("pub");
         assertEquals("{}", Json.text(pub.get("seen")));
         assertEquals("5", Json.text(r.state().get("migratedFrom")));
@@ -957,10 +1094,13 @@ class SyncMergeVectorsTest {
         ArrayNode created = s.putArray("newCreated");
         String[][] cases = {
                 {"S7 a clock behind the replaced slot", "2026-12-01T08:00:00Z", "2026-12-05T08:00:00.5Z"},
-                {"a clock ahead", "2026-12-20T08:00:00Z", "2026-12-05T08:00:00Z"}};
+                {"a clock ahead", "2026-12-20T08:00:00Z", "2026-12-05T08:00:00Z"},
+                {"a replaced slot dated at the end of 9999: clamped to the last instant", "2026-12-20T08:00:00Z",
+                        "9999-12-31T23:59:59.9995Z"}};
         for (String[] c : cases) {
             String out = SlotChanges.newCreated(c[1], List.of(c[2]));
-            assertTrue(Json.compareInstants(out, c[2]) > 0);
+            assertTrue(Json.compareInstants(out, c[2]) > 0 || out.equals("9999-12-31T23:59:59.999999999Z"));
+            assertTrue(Json.isInstant(out));
             ObjectNode o = created.addObject();
             o.put("name", c[0]);
             o.put("now", c[1]);

@@ -235,7 +235,7 @@ def effective(x, publisher):
         return meta({}, [H(x)], rev)
     if m["rev"] < rev:
         vv = dict(m["vv"])
-        vv[publisher] = vv.get(publisher, 0) + rev - m["rev"]
+        vv[publisher] = min(MAX, vv.get(publisher, 0) + rev - m["rev"])
         return dict(m, vv=vv, rev=rev)
     return m
 
@@ -382,6 +382,68 @@ class Sync:
         return Obj(pairs)
 
 
+def valid_sync(state):
+    """The form of section 8.1 of the state key sync."""
+    try:
+        return check_sync(state)
+    except (AttributeError, TypeError, KeyError):
+        return False
+
+
+def hexstr(v, n):
+    return isinstance(v, str) and re.fullmatch("[0-9a-f]{%d}" % n, v) is not None
+
+
+def only(obj, allowed, required):
+    return isinstance(obj, F7.Obj) and set(obj.keys()) <= set(allowed) and set(required) <= set(obj.keys())
+
+
+def check_sync(state):
+    s = state.get("sync")
+    if not only(s, set(s.keys()) if isinstance(s, F7.Obj) else (), ["vault", "epoch", "devices", "removedSlots", "lww",
+                                                                       "merge", "forgot", "pub"]):
+        return False
+    if not hexstr(s.get("vault"), 64):
+        return False
+    e = s.get("epoch")
+    if not only(e, ["chain", "since"], ["chain"]) or not isinstance(e.get("chain"), list):
+        return False
+    chain = e.get("chain")
+    if not 1 <= len(chain) <= 16 or not all(hexstr(x, 16) for x in chain):
+        return False
+    if "since" in e and not is_instant(e.get("since")):
+        return False
+    for k, d in s.get("devices").pairs:
+        if not hexstr(k, 8):
+            return False
+        if isinstance(d, F7.Obj) and "removed" in d:
+            if not only(d, ["removed"], ["removed"]) or not is_instant(d.get("removed")):
+                return False
+        elif (not only(d, ["label", "labelAt", "added"], ["label", "labelAt", "added"]) or not isinstance(d.get("label"), str)
+              or len(canonical(d.get("label"))) - 2 > 48 or not is_instant(d.get("labelAt")) or not is_instant(d.get("added"))):
+            return False
+    for key in ("slots", "removedSlots"):
+        if key in s and (not isinstance(s.get(key), list) or not all(hexstr(x, 32) for x in s.get(key))):
+            return False
+    for k, item in s.get("lww").pairs:
+        if (not only(item, ["n", "dev", "v", "at"], ["n", "dev", "v", "at"]) or integer(item.get("n")) < 0
+                or not hexstr(item.get("dev"), 8) or not hexstr(item.get("v"), 16) or not is_instant(item.get("at"))):
+            return False
+    if any(v not in ("lww", "union", "local") for _, v in s.get("merge").pairs):
+        return False
+    if s.get("forgot") is not None and not is_instant(s.get("forgot")):
+        return False
+    p = s.get("pub")
+    if (not only(p, ["dev", "epoch", "seq", "at", "seen"], ["dev", "epoch", "seq", "seen"]) or not hexstr(p.get("dev"), 8)
+            or not hexstr(p.get("epoch"), 16) or integer(p.get("seq")) < 0 or ("at" in p and not is_instant(p.get("at")))):
+        return False
+    for k, item in p.get("seen").pairs:
+        if (not hexstr(k, 8) or not only(item, ["seq", "ident"], ["seq", "ident"]) or integer(item.get("seq")) < 1
+                or not hexstr(item.get("ident"), 16)):
+            return False
+    return True
+
+
 def lww_item(n, dev, v, at):
     return Obj([("n", num(n)), ("dev", dev), ("v", v), ("at", at)])
 
@@ -424,7 +486,7 @@ def materialise(inp):
         item = s.lww.get(key)
         v = V(state.get(key))
         if item is not None and v != item.get("v"):
-            s.lww[key] = lww_item(integer(item.get("n")) + 1, local, v, now)
+            s.lww[key] = lww_item(min(MAX, integer(item.get("n")) + 1), local, v, now)
     rotation = state.get("rotation")
     if rotation is not None:
         s.since = rotation.get("since")
@@ -440,7 +502,7 @@ def materialise(inp):
         if tomb_meta(t) is None and applies and k in idx["entries"]:
             ie = idx["entries"][k]
             vv = dict(ie["vv"])
-            vv[local] = vv.get(local, 0) + 1
+            vv[local] = min(MAX, vv.get(local, 0) + 1)
             t = with_meta(t, meta(vv, ie["base"], rev_of(t)))
         tombs[k] = t
     live["tombstones"] = tombs
@@ -461,13 +523,12 @@ def peer_verdict(seen_seq, seen_ident, seq, ident):
 
 
 def own_verdict(last, publishes, seq, ident):
-    for p in publishes:
-        if p["seq"] == seq:
-            return "OWN_COPY" if p["ident"] == ident else "SPLIT"
+    if any(p["seq"] == seq and p["ident"] != ident for p in publishes):
+        return "SPLIT"
     if seq < last:
         return "ROLLBACK"
     if seq == last:
-        return "SPLIT"
+        return "OWN_COPY" if any(p["seq"] == seq and p["ident"] == ident for p in publishes) else "SPLIT"
     return "IMPLAUSIBLE" if seq - last > 2 ** 20 else "SPLIT"
 
 
@@ -476,6 +537,9 @@ def select(inp, live, ls, excluded, notices):
     candidates = []
     reasons = {"OLDER": "older", "REUSED": "reused-seq", "KNOWN": "already-merged"}
     for p in peers:
+        if not valid_sync(p["state"]):
+            excluded.append((p["device"], p["seq"], "damaged-state"))
+            continue
         ps = Sync(p["state"])
         reason = None
         if ps.vault != ls.vault:
@@ -666,7 +730,7 @@ def join_device(a, b):
 
 
 def local_value(states, key):
-    if states[0].get(key) is not None:
+    if states[0].get(key) is not None or key in LOCAL_KEYS:
         return states[0].get(key)
     values = [s.get(key) for s in states if s.get(key) is not None]
     return min(values, key=canonical) if values else None
@@ -788,6 +852,8 @@ def apply_settings(inp, live_state, state, entries, secrets):
     on = state.get("cardNumberHint") is not False
     if on and was:
         return
+    item = state.get("sync").get("lww").get("cardNumberHint")
+    at = item.get("at") if item is not None else None
     for k in list(entries):
         e = entries[k]
         if read_only(e) or rev_of(e) >= MAX:
@@ -804,10 +870,10 @@ def apply_settings(inp, live_state, state, entries, secrets):
             fields.append(f)
         if changed:
             rev = rev_of(e) + 1
-            n = with_(with_(with_(e, "fields", fields), "rev", num(rev)), "updated", inp["now"])
+            n = with_(with_(with_(e, "fields", fields), "rev", num(rev)), "updated", later(e.get("updated"), at))
             m = read_meta(ext(e).get("sync"))
             vv = dict(m["vv"])
-            vv[inp["localDevice"]] = vv.get(inp["localDevice"], 0) + 1
+            vv[inp["localDevice"]] = min(MAX, vv.get(inp["localDevice"], 0) + 1)
             entries[k] = with_meta(n, dict(m, vv=vv, rev=rev))
 
 
@@ -882,6 +948,8 @@ def records_json(entries, tombstones, secrets, headers, copies, refs_from):
 
 
 def merge(inp):
+    if not valid_sync(inp["live"]["state"]):
+        return {"refused": "damaged-state", "excluded": []}
     live = materialise(inp)
     ls = Sync(live["state"])
     notices, excluded = [], []
@@ -954,7 +1022,7 @@ def catch_up(inp):
             if not dom:
                 maker.make(i, mine, "rekey", None, now)
         else:
-            entries[i] = with_meta(mine, dict(mm, rekey=now))
+            entries[i] = with_meta(mine, meta({}, [mh], rev_of(mine), rekey=now))
             carried.append(i)
     listed = [i for i in sorted(former["tombstones"]) if i in auth["entries"]]
     out = records_json(entries, auth["tombstones"], secrets, headers, copies, None)
@@ -1013,15 +1081,20 @@ def plus_ms(t):
     import datetime
     y, mo, d, h, mi, s, nanos = t
     total = nanos + 1_000_000
+    if (y, mo, d, h, mi, s) == (9999, 12, 31, 23, 59, 59) and total >= 1_000_000_000:
+        return (10000, 1, 1, 0, 0, 0, total - 1_000_000_000)
     dt = datetime.datetime(y, mo, d, h, mi, s) + datetime.timedelta(seconds=total // 1_000_000_000)
     return (dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second, total % 1_000_000_000)
+
+
+LAST = (9999, 12, 31, 23, 59, 59, 999999999)
 
 
 def new_created(now, replaced):
     c = instant(now)
     for r in replaced:
         c = max(c, plus_ms(instant(r)))
-    return format_instant(c)
+    return format_instant(min(c, LAST))
 
 
 def record_removal(removed, i):
