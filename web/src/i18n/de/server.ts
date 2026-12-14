@@ -83,9 +83,9 @@ export const server: Translation<typeof source> = {
 
   // ---- Fehler: Wiederherstellungscode ----
   "server.RECOVERY_CODE_TYPO.LENGTH": "Ein Wiederherstellungscode hat 55 Zeichen (11 Gruppen zu 5); dieser hat {length}.",
-  "server.RECOVERY_CODE_TYPO.CHARACTER": "Ein Wiederherstellungscode enthält nur die Ziffern 0–9 und die Buchstaben A–Z ohne I, L, O und U.",
+  "server.RECOVERY_CODE_TYPO.CHARACTER": "Ein Wiederherstellungscode enthält nur die Ziffern 0–9 und die Buchstaben A–Z ausser U.",
   "server.RECOVERY_CODE_TYPO.CHARACTER.group":
-    "Ein Wiederherstellungscode enthält nur die Ziffern 0–9 und die Buchstaben A–Z ohne I, L, O und U. Prüfen Sie Gruppe {group}.",
+    "Ein Wiederherstellungscode enthält nur die Ziffern 0–9 und die Buchstaben A–Z ausser U. Prüfen Sie Gruppe {group}.",
   "server.RECOVERY_CODE_TYPO.CHARACTER.letterU": "U kommt in Wiederherstellungscodes nicht vor.",
   "server.RECOVERY_CODE_TYPO.CHARACTER.letterU.group": "U kommt in Wiederherstellungscodes nicht vor. Prüfen Sie Gruppe {group}.",
   "server.RECOVERY_CODE_TYPO.CHECKSUM": "Dieser Wiederherstellungscode enthält einen Tippfehler. Prüfen Sie ihn Gruppe für Gruppe.",
@@ -400,7 +400,15 @@ export const server: Translation<typeof source> = {
   "server.ITEM_NOTES_AS_BODY": "{where}: Die Notizen sind länger als {max} Zeichen, als geheimer Text der Notiz importiert.",
   "server.ITEM_NOTES_AS_FIELDS": "{where}: Die Notizen sind länger als {max} Zeichen, als verborgene Felder «Notes» importiert.",
 
-  // ---- Warnungen eines vollständigen Exports ----
+  // ---- Warnungen eines Exports ----
+  "server.EXPORT_FIELD_OF_NEWER_VERSION": {
+    one: "{title}: 1 Feld einer neueren Hatchlock-Version wird nicht exportiert ({labels}). Öffnen Sie den Tresor mit dieser Version, um es zu exportieren.",
+    other: "{title}: {count} Felder einer neueren Hatchlock-Version werden nicht exportiert ({labels}). Öffnen Sie den Tresor mit dieser Version, um sie zu exportieren.",
+  },
+  "server.EXPORT_MORE_WARNINGS": {
+    one: "1 weitere Warnung ({total} insgesamt); der Export auf der Kommandozeile (hatch export) zeigt alle.",
+    other: "{count} weitere Warnungen ({total} insgesamt); der Export auf der Kommandozeile (hatch export) zeigt alle.",
+  },
   "server.EXPORT_TOO_LARGE_TO_IMPORT":
     "Der Export hat {size} MiB, mehr als Hatchlock importiert ({max} MiB): Er kann nicht als eine Datei in Hatchlock importiert werden. Bewahren Sie eine Sicherung der Tresordatei auf, um ihn wiederherzustellen.",
   "server.EXPORT_TITLE_TOO_LONG": "{title}: Der Titel ist länger, als Bitwarden importiert.",

@@ -12,10 +12,11 @@ not use the Java code at all.
 | `rekey-vectors.json` | the cryptographic steps of a re-key: `RK` before and after, the keyring with the former `DK`, the state with `rotation`, records sealed anew, passwords of tokens from before and after, an entry with `rotationDone` (below) | `RekeyVectorsTest` | `check_crypto_vectors.py` |
 | `format6-vectors.json` | key slots (parameters, aad, `SK_M` with and without key file, `SK_P`, `SK_R`, `SK_D`), key file id and text, recovery code, `RK`, record encryption | `Format6VectorsTest` | `check_format6_vectors.py` (standard library; its Argon2id outputs by `check_crypto_vectors.py`) |
 | `format7-vectors.json` | entries, canonical JSON and byte count, secret records, tombstones, state records, attachments and chunks, manifest, TOTP | `Format7VectorsTest` | `check_format7_vectors.py` (standard library) |
+| `recovery-shares-vectors.json` | the k-of-n recovery shares: field, split, draw order, share text and reader, the combine procedure with its candidate order, refused combinations and shares (below) | `RecoverySharesVectorsTest` | `check_recovery_shares_vectors.py` (standard library) |
 | `sync-merge-vectors.json` | the merge of folder sync: hashes and derived ids, materialisation, entries and conflict copies, tombstones, the state record, keyring, held slot changes, sequence numbers, epochs and the catch-up, the snapshot envelope and its `unlock` block, the largest values (below) | `SyncMergeVectorsTest` | `check_sync_vectors.py` (standard library; loads `check_format7_vectors.py` for JSON) |
 | `bridge-vectors.json` | browser bridge protocol; format in `bridge-vectors.md` | `BridgeVectorsTest` | the extension's own tests; the cryptographic part also by `check_crypto_vectors.py` |
 
-The specifications are `docs/vault-format-7.md` (section 21 lists the vault vectors), `docs/sync-1.md`
+The specifications are `docs/vault-format-7.md` (section 21 lists the vault vectors; 4.4.2 the recovery shares), `docs/sync-1.md`
 (section 16 lists the sync vectors), `DESIGN.md`
 (section 2.3: passwords from tokens) and `docs/API.md` ("Browser bridge"). The age files follow the
 age v1 specification (C2SP), scrypt recipient only.
@@ -23,13 +24,14 @@ age v1 specification (C2SP), scrypt recipient only.
 ## Running the checks
 
 Java (part of the build): `mvn verify`, or only these tests:
-`mvn test -Dtest='CryptoVectorsTest,Argon2idDefaultVectorTest,RekeyVectorsTest,Format6VectorsTest,Format7VectorsTest,BridgeVectorsTest,SyncMergeVectorsTest'`.
+`mvn test -Dtest='CryptoVectorsTest,Argon2idDefaultVectorTest,RekeyVectorsTest,Format6VectorsTest,Format7VectorsTest,RecoverySharesVectorsTest,BridgeVectorsTest,SyncMergeVectorsTest'`.
 
 Python 3.10 or later (the oldest version the pinned packages are resolved for), from the root of the repository:
 
 ```sh
 python3 -I src/test/resources/vectors/check_format6_vectors.py
 python3 -I src/test/resources/vectors/check_format7_vectors.py
+python3 -I src/test/resources/vectors/check_recovery_shares_vectors.py
 python3 -I src/test/resources/vectors/check_sync_vectors.py
 
 python3 -m venv .venv
@@ -137,6 +139,26 @@ given.
 The re-key transaction itself (new master and recovery slots, rows, manifest) draws its random values
 inside the vault and is tested by `RekeyTest`; these vectors fix each cryptographic step it consists of.
 
+## `recovery-shares-vectors.json`
+
+The recovery shares of `docs/vault-format-7.md`, 4.4.2: the 32-byte recovery secret `S` and its
+digest `D = SHA-256("spms1-digest" || S)[0:3]` shared as `V = S || D` over GF(2^8) with the AES
+polynomial. Positions count the shares of a list as entered, from 1. A slot is simulated by
+`opens`: it opens for that secret only.
+
+| Key | Each item | Fixes |
+|---|---|---|
+| `gf256` | `mul`: `a`, `b`, `product` (FIPS 197's `57·83 = C1` and `53·CA = 01` among them); `inverse`: the inverse of every byte (0 → 0), 256 bytes | the field (the Python script also compares all 65 536 products with a table reference) |
+| `splits` | `name`, `secret`, `digest`, `value`, `setId`, `setIdText`, `threshold`, `count`, `coefficients`, `shares` (`index`, `y`, `check`, `text`), `codeText` | split and text for given coefficients |
+| `draws` | `name`, `seed`, `secret`, `threshold`, `count`, `setId`, `coefficients`, `shares` (texts) | the draw order: the random bytes are `SHA-512(seed \|\| uint32 i)` for `i` = 0, 1, …, concatenated (as in `format7-vectors.json`); `setId` is the first 2 bytes `& 0x7FFF`, then the coefficients of 35 bytes each |
+| `combines` | `name`, `typed`, `opens`, `candidates` (`secret`, `onPolynomial`: at most three, in the order tried), `duplicates` (`[dropped, earlier]`), `secret`, `codeText`, `setAside`, `trials` | the combine procedure, steps 1 to 7 |
+| `combinesInvalid` | `name`, `typed`, `opens` (or null), `problem`, `shares`, and `needed` or `groups` | `TOO_MANY`, `OTHER_SET`, `THRESHOLD_MISMATCH`, `NOT_ENOUGH`, `CONFLICT`, `DO_NOT_COMBINE`, `TWO_SETS`, and `WRONG_RECOVERY_CODE` (no candidate opens the slot) |
+| `sharesInvalid` | `name`, `typed`, `problem`, `group` (or null), `recoveryCode` | the reader: `LENGTH`, `CHARACTER`, `CHECKSUM` with and without a group, `THRESHOLD`, `INDEX`; a recovery code typed as a share |
+| `forms` | `name`, `typed`, `headers` (of shares already entered), `form` (`CODE`, `SHARE` or `LENGTH`) | telling a code from a share |
+
+Every secret of `splits` and `combines` that is also in `recoveryCode` of `format6-vectors.json`
+has the same `codeText` there, so that share, secret, code and slot are chained by vectors.
+
 ## `sync-merge-vectors.json`
 
 The rules are `docs/sync-1.md`; section numbers below are its own. Records are given as their JSON text
@@ -175,4 +197,3 @@ The vectors are built from fixed labels by `SyncMergeVectorsTest` (`-Dhatchlock.
 writes them); the test also checks, for each case, the property the specification states (the winner,
 the number of copies, a refusal), so that a change of the reference that keeps Java and Python in
 agreement but breaks a rule still fails.
-

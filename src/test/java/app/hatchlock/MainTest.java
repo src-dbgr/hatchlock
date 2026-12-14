@@ -171,4 +171,25 @@ class MainTest {
         }
         assertFalse(Main.USAGE.contains("--cli"));
     }
+
+    @Test
+    void browserAppRefusesWindowsWithoutExclusiveBinding() {
+        for (String off : java.util.List.of("false", "FALSE", "False", "no", "0")) {
+            String refusal = Main.exclusiveBindRefusal("Windows 11", off).orElseThrow(() -> new AssertionError(off));
+            assertTrue(refusal.contains("sun.net.useExclusiveBind=" + off), refusal);
+            assertTrue(refusal.contains("_JAVA_OPTIONS"), refusal);
+        }
+        // the JDK reads absent, empty and true as on
+        for (String on : java.util.Arrays.asList(null, "", "true", "TRUE")) {
+            assertTrue(Main.exclusiveBindRefusal("Windows Server 2025", on).isEmpty(), String.valueOf(on));
+        }
+    }
+
+    @Test
+    void exclusiveBindingOptionHasNoEffectOnOtherSystems() {
+        for (String os : java.util.Arrays.asList("Mac OS X", "Linux", "FreeBSD", null)) {
+            assertTrue(Main.exclusiveBindRefusal(os, "false").isEmpty(), String.valueOf(os));
+            assertTrue(Main.exclusiveBindRefusal(os, null).isEmpty(), String.valueOf(os));
+        }
+    }
 }

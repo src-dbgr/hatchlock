@@ -29,6 +29,13 @@ class HardenedJvmTest {
         assertTrue(HardenedJvm.FLAGS.indexOf("-XX:+UnlockExperimentalVMOptions") < HardenedJvm.FLAGS.indexOf("-XX:+UseEpsilonGC"));
     }
 
+    /** Windows: a false from JAVA_TOOL_OPTIONS or JDK_JAVA_OPTIONS loses against the command line. */
+    @Test
+    void flagsKeepThePortExclusive() {
+        assertTrue(HardenedJvm.FLAGS.contains("-D" + Main.USE_EXCLUSIVE_BIND + "=true"));
+        assertTrue(Main.exclusiveBindRefusal("Windows 11", "true").isEmpty(), "the pinned value passes the start check");
+    }
+
     /**
      * The JDK reads the limits of its HTTP server once, with the first server of the JVM: on the
      * command line they hold no matter which class is loaded first.

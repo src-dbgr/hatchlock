@@ -1,7 +1,8 @@
 # Concept: k-of-n recovery shares (Shamir secret sharing of the recovery code)
 
 *Status: draft, December 2026 (revision 2: the findings of an adversarial self-review and of an
-independent adversarial review folded in, section 16). Nothing in it is built. It adds a second **form** of the recovery code of
+independent adversarial review folded in, section 16). Phase 1 is built: the construction, its
+specification in F7 §4.4.2 and the vectors (section 17); nothing a user sees yet. It adds a second **form** of the recovery code of
 [unlock-and-recovery.md](unlock-and-recovery.md) (section 3.3) and DESIGN 9.12: instead of one sheet,
 the 32-byte recovery secret is split into `n` paper shares, any `k` of which give it back. The vault
 file does **not** change: no new slot kind, no new `user_version`, no new reader rule. Section
@@ -717,9 +718,10 @@ mismatch is a finding, and the vectors are never written anew to make it go away
 | `gf256` | `mul`: pairs `a`, `b`, `product` (FIPS 197's `57·83 = C1` and `53·CA = 01`, 0, 1, `FF`); `inverse`: 256 bytes, the inverse of every byte (0 → 0) | the field |
 | `splits` | `name`, `secret`, `digest`, `value` (`V`), `setId`, `threshold`, `count`, `coefficients` (hex, 35 bytes each), `shares` (`index`, `y`, `check`, `text`), `codeText` | split and encoding |
 | `draws` | `name`, a DRBG output stream given as `seed` (generated as `SHA-512(seed || uint32 i)`, as in `format7-vectors.json`), `threshold`, `count`, the `setId` and `coefficients` it yields, `shares` | the draw order of 4.5 |
-| `combines` | `name`, `typed` (list), `secret`, `codeText`, `setAside` | combination from every kind of subset, typed forms (prefix or not, case, aliases, white space, line breaks), duplicates, extra consistent shares, one inconsistent extra share |
-| `combinesInvalid` | `name`, `typed`, `problem`, `shares` | `OTHER_SET`, `THRESHOLD_MISMATCH`, `CONFLICT`, `NOT_ENOUGH`, `DO_NOT_COMBINE` (a share with a recomputed valid checksum and an altered `y`), `INCONSISTENT` with exactly `k + 1`, `TWO_SETS`, `TOO_MANY` |
-| `sharesInvalid` | `typed`, `problem`, `group` | `LENGTH`, `CHARACTER` (incl. `U` and U+00A0), `CHECKSUM` with and without a located group, `THRESHOLD` (`k` = 0, 1, 17), `INDEX` (`x` = 0, 17), a code typed where a share is expected and the reverse |
+| `combines` | `name`, `typed` (list), `opens` (the one secret the simulated slot accepts), `candidates` (at most three, in the order tried: `secret`, `onPolynomial`), `duplicates` (`[dropped, earlier]`), `secret`, `codeText`, `setAside`, `trials` | combination from every kind of subset, typed forms (prefix or not, case, aliases, white space, line breaks), duplicates, extra consistent shares, an inconsistent share with exactly `k + 1` (a success with `setAside`: `INCONSISTENT` is a note, not a refusal, 6.3 step 7), a conflict, a forged consistent set with more support (tried first, two trials), both tie orders |
+| `combinesInvalid` | `name`, `typed`, `opens` (or null), `problem`, `shares`, and `needed` or `groups` | `OTHER_SET`, `THRESHOLD_MISMATCH`, `CONFLICT`, `NOT_ENOUGH`, `DO_NOT_COMBINE` (a share with a recomputed valid checksum and an altered `y`), `TWO_SETS` (neither of two sets opens; three forged sets outrank the honest shares), `TOO_MANY`, `WRONG_RECOVERY_CODE` (the only candidate does not open the slot) |
+| `sharesInvalid` | `name`, `typed`, `problem`, `group`, `recoveryCode` | `LENGTH`, `CHARACTER` (incl. `U` and U+00A0), `CHECKSUM` with and without a located group, `THRESHOLD` (`k` = 0, 1, 17), `INDEX` (`x` = 0, 17), a code typed where a share is expected |
+| `forms` | `name`, `typed`, `headers` (of shares already entered), `form` (`CODE`, `SHARE` or `LENGTH`) | telling a code from a share (5.3), including a share typed where a code may be expected and text with the header of an entered share |
 
 Every `splits` and `combines` vector of a secret that also appears in `recoveryCode` of
 `format6-vectors.json` has the same `codeText` there, so that the chain share → secret → code → slot
