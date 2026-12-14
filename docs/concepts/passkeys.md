@@ -1,7 +1,7 @@
 # Concept: Hatchlock as a passkey provider
 
-*Status: draft, December 2026 (revision 2: the findings of an independent adversarial review
-folded in, section 11.2; revision 1: an adversarial self-review, section 11.1). Nothing in it is built. It adds **stored passkeys** (WebAuthn credentials of websites)
+*Status: draft, December 2026 (revision 3: the re-check of revision 2 folded in, section 11.3;
+revision 2: the findings of an independent adversarial review folded in, section 11.2; revision 1: an adversarial self-review, section 11.1). Nothing in it is built. It adds **stored passkeys** (WebAuthn credentials of websites)
 to the vault and lets the browser extension of [browser-extension.md](browser-extension.md) sign
 in with them, with the native credential provider of macOS and iOS as a later step. The vault file
 keeps `user_version = 7`: everything fits the rules for later additions of format 7. Section
@@ -275,7 +275,10 @@ page's registrable domain resembles one that has passkeys.
 * **Vault locked or app not running:** a modal request opens the chooser with *Open Hatchlock*
   (unlock happens in the app, BE 3.4) and *Use another device or security key*; it stays pending
   until the vault is unlocked and then lists the passkeys. Conditional requests stay with the
-  browser.
+  browser. The MV3 background (a service worker in Chrome) may be stopped while it waits; the open
+  chooser and the relay's port keep it alive with periodic messages, and if it is stopped anyway the
+  request fails closed (the page gets `NotAllowedError`, the chooser closes) and the user retries
+  (finding N3). Also bounded by the page's own `timeout`.
 * **Other mediation modes and methods** (finding M6). Hatchlock acts only through the chooser or the
   popup, never without UI:
   * `mediation: "silent"` and `"immediate"`, and `create` with `mediation: "conditional"`
@@ -288,12 +291,21 @@ page's registrable domain resembles one that has passkeys.
     `signalCurrentUserDetails`): passed to the browser; a later phase may *mark* a Hatchlock passkey
     the RP says it no longer knows ("the site says this passkey was removed"), never delete or
     change one by itself.
-* **The same account again** (finding M7): a `create` for an RP ID and user handle for which the
-  vault already has a passkey replaces it, as WebAuthn expects of an authenticator: the chooser says
-  "Replace the passkey for `<user name>` on `<rpId>`"; on confirmation the new passkey is a new field
-  (new credential id, new key) in the same entry, and the old field and its secret are deleted in
-  the same transaction. The old credential then no longer signs; it remains registered at the RP
-  until removed there.
+* **The same account again** (findings M7, N1, N2): a `create` for an RP ID and user handle for which
+  the vault already has a passkey. Order: `excludeCredentials` is checked **first** (5.6); if it lists
+  the existing passkey, the page gets `InvalidStateError` after the click and nothing is replaced.
+  Only if the RP did not exclude it does the chooser say "Replace the passkey for `<user name>` on
+  `<rpId>`". On confirmation the new passkey is a new field (new credential id, new key) in the same
+  entry, and the old field is **kept and marked superseded** (`ext.passkey.supersededBy`: the new
+  credential id; `rev` + 1), never deleted in the create transaction: the registration can still fail
+  after Hatchlock signed (the page aborts, the network fails, the tab closes), and a deletion would
+  then lock the user out at the RP, on every synced device. A superseded passkey is not listed in the
+  chooser, except under a collapsed *Replaced passkeys* and whenever the RP's `allowCredentials`
+  names it but not its successor. The entry view offers *Remove the old passkey*; after the first
+  sign-in with the new passkey in the same unlock, the app offers it in a notice (held in memory
+  only: using a passkey writes nothing, 5.3). Fallback: if the entry with the existing passkey is
+  read-only for this version, in the trash, or protected by re-prompt without a re-entry, the new
+  passkey is saved as a new entry and the old entry is left as it is.
 
 ### 4.7 Other providers in the same browser
 
@@ -437,7 +449,8 @@ runs, without attestation to make it trustworthy [13]. Privacy first; open quest
 * **`excludeCredentials`** in `create`: if the vault holds a passkey of the RP ID with a listed id,
   the chooser says "You already have a passkey for this account in Hatchlock"; after the click the
   page gets `InvalidStateError`, without the click `NotAllowedError` ([1] §6.3.2: the error is
-  returned only after user consent, so that a page cannot probe for credentials silently).
+  returned only after user consent, so that a page cannot probe for credentials silently). This
+  check comes before the replacement of 4.6 (finding N2): an excluded credential is never replaced.
 * **Transports** reported in `create`: `["internal"]` would claim a platform authenticator; the
   shim reports `[]` (unknown) **(spike S1: what RPs do with an empty list)**.
 
@@ -490,7 +503,8 @@ every bridge request.
 
 * `passkey.list` has a **budget of its own**, 100 per unlock, separate from the fill lookups of
   BE 5.2, so that a page that loops `get` and `abort` cannot use up the user's fill lookups (finding
-  M3). The background keeps the answer per tab and origin for 60 seconds and asks again only after
+  M3), and one origin may use at most a quarter of it (25 per unlock) however many tabs it opens
+  (finding N3). The background keeps the answer per tab and origin for 60 seconds and asks again only after
   that, a change in the vault (the app says so in the session) or a `create`. With the cooldown of
   4.6 and the activation rule, a hostile page gets a few lists per minute at most; beyond the budget
   `CONFIRM_IN_APP` as for lookups. The budget bounds what a compromised extension can probe.
@@ -542,7 +556,8 @@ required `ext` and `crit` always present, `crit` as `[]`):
   `userHandle` in base64url without padding; `userName`, `userDisplayName`, `rpName` as truncated
   (5.6, may be `""`); `alg` `-7` or `-8`; `publicKey` the COSE_Key in base64url (needed by phase 3
   export and for display of the fingerprint; recomputable from the private key, and checked against
-  it on every use); `created` an *instant*. At most about 1 900 bytes with a 1 023-byte imported
+  it on every use); `created` an *instant*; optional `supersededBy`, the base64url credential id of
+  the passkey that replaced this one (4.6). At most about 1 900 bytes with a 1 023-byte imported
   id, well inside the 14 000-byte entry limit (F7 §9.9).
 * **No `crit`.** A version that predates passkeys keeps the field byte for byte (F7 §12, unknown
   field kinds), so nothing in it can go stale; `crit` would make every login that has a passkey
@@ -596,8 +611,9 @@ version, in the trash, or protected by re-prompt without a re-entry.
 ### 6.5 The secret record
 
 Every secret record of a passkey field begins with `0xFF` and a three-byte type tag: `hpk` the
-private key (below), `hpr` the PRF key (5.8: `0xFF`, `hpr`, version `0x01`, the same 16-byte
-binding, 32 random bytes). The plaintext of the private key's secret record (sealed as every
+private key (below), `hpr` the PRF key (5.8: `0xFF`, `hpr`, version `0x01`, a 16-byte binding
+computed as below but with the label `seed-perm-pw-mgr/v1/passkey/prf-bind`, so that a PRF key can
+never pass for a private key's binding, then 32 random bytes). The plaintext of the private key's secret record (sealed as every
 secret, F7 §10, aad `entry id || "/secret/" || secret id`):
 
 | Bytes | Content |
@@ -675,6 +691,10 @@ values it does not understand.
 
 ### 7.2 Export
 
+* **PRF keys** (phase 4, 5.8): Bitwarden's shape has no place for them, so the encrypted complete
+  export carries them in the Hatchlock-only part (as attachments, `hatchlock-passkeys`: credential id
+  and the PRF key in base64url); Hatchlock's import restores them, other managers ignore the part and
+  the passkey loses its PRF results there. Plain exports: never.
 * **Encrypted complete export** (`.json.age`, DESIGN 9.10): passkeys are included, in the item's
   `login.fido2Credentials` array in Bitwarden's JSON shape (private key as PKCS#8 in base64url,
   counter `"0"`) [3], so that the file, once the user decrypts it on purpose, also moves passkeys to
@@ -830,6 +850,18 @@ Separately, the reviewer's observation that today's exporter writes the values o
 kinds into exports is being fixed in the app; the `0xFF` rule stays for released versions and is
 proposed as a general rule (6.5, 6.8).
 
+### 11.3 Re-check of revision 2
+
+A re-check confirmed the resolutions of H1, H2 and M1–M7 and found no open critical or high
+finding. Its findings, folded into revision 3:
+
+| # | Finding | Sev. | Resolution (section) |
+|---|---|---|---|
+| N1 | The replacement of M7 deleted the old field and key in the create transaction; if the registration then fails (abort after signing, network error, tab closed) the user is locked out at the RP, and folder sync spreads it | medium | the old field is kept and marked superseded, hidden from the chooser except when the RP asks for it; removal is offered later; fallback to a new entry when the old entry is read-only, in the trash or protected (4.6) |
+| N2 | The order of `excludeCredentials` and replacement was not stated | low | exclusion first, `InvalidStateError` after the click; replacement only when not excluded (4.6, 5.6) |
+| N3 | Many tabs of one site could share out the `passkey.list` budget; a chooser waiting for an unlock depends on the MV3 service worker's lifetime; spike S3 did not name the opaque-origin check | low | per-origin share of 25; keep-alive and fail closed; S3 extended (4.6, 5.10, 13.2) |
+| N4 | `authData` vectors lacked `0x1d` and `0x59`; the PRF key shared the private key's binding label; the export of PRF keys was undefined | nit | vectors added; own label `prf-bind`; PRF keys only in the Hatchlock part of the encrypted export (6.5, 7.2, 12) |
+
 Still open for a later review, after the spikes of phase 0: whether the isolated-world policy check
 (4.5) and the activation check (4.6) are sound in each browser, and whether the
 conditional-mediation race (4.6) can leak an assertion to a document other than the caller.
@@ -849,7 +881,7 @@ mismatch is a finding, never a reason to rewrite the vectors.
 | `rpIdChecks` | `origin`, `rpId` (or absent), `result` (`ok` or `browser`) | 4.4: equal host; parent domain; port; public suffix (`com`, `co.uk`, `github.io` from `alice.github.io`); IP address; `localhost`; `http:`; trailing dot; upper case; A-label vs U-label; `xn--pypal-4ve.com` asking for `paypal.com`; 254 characters |
 | `clientData` | `type`, `challenge` (hex), `origin`, `bytes` (hex), `sha256` | 5.2, with a 1-byte, a 32-byte and a 1 024-byte challenge and a non-default port |
 | `cose` | `alg`, private key (hex), `coseKey` (hex) | ES256 `{1: 2, 3: -7, -1: 1, -2: x, -3: y}` and Ed25519 `{1: 1, 3: -8, -1: 6, -2: x}` in canonical CBOR |
-| `authData` | `rpId`, flags, counter, attested data, `bytes` | 5.3: `0x09`, `0x0d`, `0x49`, `0x4d`, `0x19`, `0x5d` |
+| `authData` | `rpId`, flags, counter, attested data, `bytes` | 5.3: `0x09`, `0x0d`, `0x49`, `0x4d`, `0x19`, `0x1d`, `0x59`, `0x5d` |
 | `registrations` | inputs, DRBG stream (as `format7-vectors.json`), `credentialId`, `attestationObject` (hex) | 5.4: `fmt` `none`, AAGUID 0 |
 | `assertions` | private key, `authenticatorData`, `clientDataJSON`, `signature` (DER for ES256, 64 bytes for Ed25519) | 5.5; anchors: the P-256/SHA-256 vectors of RFC 6979 A.2.5 [17] and vectors 1–3 of RFC 8032 7.1 [18] |
 | `secrets` | key, `rpId`, `credentialId`, plaintext (hex), for `hpk` and `hpr`; invalid ones (wrong prefix or tag, binding, range of `d`, `d = 0`, `d = n`) | 6.5 |
@@ -908,7 +940,8 @@ rest goes on. The passkey provider stays an opt-in setting in every phase.
 * Spikes: **S1** a Chrome and Firefox shim at `document_start` that is in place before the first
   page script, returns objects that pass `instanceof PublicKeyCredential` and `toJSON()`, and works
   on the test RPs; **S2** Firefox: registered content scripts in the main world, or
-  `exportFunction` from the isolated world; **S3** reading the permissions policy in the isolated
+  `exportFunction` from the isolated world; **S3** whether `self.origin` in the isolated world reports `"null"` for an opaque-origin
+  (CSP-sandboxed) document in Firefox and Chrome (4.3, H2); reading the permissions policy in the isolated
   world in Chrome and Firefox, and whether `navigator.userActivation` there reflects the page's
   activation (4.6); **S4** `webAuthenticationProxy`: confirm that it does not let the browser build
   the client data (expected negative, 4.1); **S5** RP behaviour with counter 0, AAGUID 0, empty
