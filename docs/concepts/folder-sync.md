@@ -1486,8 +1486,8 @@ Small pull requests, each with its DESIGN.md, API.md, user-guide and SECURITY.md
    keeps every version of every entry; merging the same copy twice writes nothing the second time;
    a crafted copy with a damaged chunk, a duplicate secret id with other content, or 33 MiB of
    attachments in the union is refused and the live vault is byte-identical afterwards.
-2. **Folder sync.** Exchange folder, the envelope, snapshots, publish and pull (3.2–3.7), the high-
-   water file and restore detection, device registry, sequence numbers, heartbeat, cross-check and
+2. **Folder sync.** Exchange folder, the envelope, snapshots, publish and pull (3.2–3.7), the
+   high-water file and restore detection, device registry, sequence numbers, heartbeat, cross-check and
    the rollback notices (6.2), slot merge with held changes and their confirmation (5.8, 9.3),
    status UI, `hatch sync …`, the amended *Something leaked?* triage (4.4). A re-key on a vault with
    sync is refused in this phase ("stop syncing on the other devices, re-key, set up sync again").
