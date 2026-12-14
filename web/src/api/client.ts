@@ -1,6 +1,7 @@
 import { t } from "../i18n";
 import { noticeText, serverText, type MessageData, type ServerNotice } from "./serverMessages";
 import type {
+  SlotInfo,
   Attachment,
   BrowserHostsReport,
   BrowsersInfo,
@@ -416,6 +417,13 @@ export const api = {
       await sendSecret("POST", "/api/vault/rekey",
         buildSecretFrame([...reEntryFields(reEntry), ...keyFileChoiceFields(keyFile), master, Uint8Array.of(removeOtherSlots ? 1 : 0), groups[0], groups[1]])),
     ),
+
+  /** Every key slot of the unlocked vault: master, passkeys, recovery code, devices (GET /api/slots). */
+  slots: async (): Promise<SlotInfo[]> => json<SlotInfo[]>(await request("GET", "/api/slots")),
+
+  /** Removes a device slot (POST /api/slots/remove) with a re-entry; answers the slot removed. */
+  removeDeviceSlot: async (reEntry: ReEntry, id: string): Promise<SlotInfo> =>
+    json<SlotInfo>(await sendSecret("POST", "/api/slots/remove", buildSecretFrame([...reEntryFields(reEntry), id]))),
 
   /** The open rotation list of the last re-key; 409 NO_ROTATION without one. */
   rotation: async (): Promise<RotationList> => json<RotationList>(await request("GET", "/api/rotation")),

@@ -46,7 +46,7 @@ The reasoning behind every choice is in **[DESIGN.md](../DESIGN.md)**.
 | A malicious website while the app runs | The app listens only on `127.0.0.1`, needs a secret session token, checks `Host` and `Origin`, and uses a strict CSP. |
 | An unattended computer | The vault locks after 5 minutes without activity, and on wake from sleep. The session token is kept in a private local folder, never in the (possibly synced) vault folder. |
 | Secrets lingering in memory | Secrets are never Java `String`s and are wiped after use. A non-moving garbage collector never copies them, and heap and core dumps are blocked: besides the JVM's own options, every process that may hold a key (the app, `hatch`, the browser relay) turns core dumps off for itself at start, on Linux (`prctl(PR_SET_DUMPABLE, 0)`, which also keeps other programs of your user from reading its memory through `ptrace` or `/proc`, and `RLIMIT_CORE` 0) and macOS (`RLIMIT_CORE` 0). Programs it starts inherit the limit: on Linux, a browser the app starts because none was running writes no core dumps either until you restart it. If that fails, it says so in one line on standard error and keeps running. Java option variables (`JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS`, `JDK_JAVA_OPTIONS`) cannot undo this: the app and `hatch` start their hardened JVM without them or check the options actually in effect, and refuse to start if attach, heap dumps, core dumps, an agent or other loaded code got through; the browser relay makes the same check on its own options and ends without connecting (see [the command line](cli.md#java-option-variables)). |
-| Future quantum computers | There is no public-key cryptography, nothing that Shor's algorithm breaks. Every random key of the vault keeps at least 128 bits against Grover's algorithm (an encrypted export's 128-bit file key keeps about 64, as in the age format); keys derived from the master passphrase keep about half of its bits against Grover, and each guess still costs a full Argon2id run (see [Post-quantum status](#post-quantum-status)). |
+| Future quantum computers | The vault file contains no public-key cryptography, nothing that Shor's algorithm breaks (the device slot of the native apps uses a hybrid key agreement, P-256 and ML-KEM-768, on the device only, so its post-quantum strength rests on ML-KEM-768). Every random key of the vault keeps at least 128 bits against Grover's algorithm (an encrypted export's 128-bit file key keeps about 64, as in the age format); keys derived from the master passphrase keep about half of its bits against Grover, and each guess still costs a full Argon2id run (see [Post-quantum status](#post-quantum-status)). |
 
 ## Limits
 
@@ -88,6 +88,7 @@ Details are in [DESIGN.md](../DESIGN.md) and [SECURITY.md](../SECURITY.md).
 
 ## Post-quantum status
 
-Hatchlock uses no public-key cryptography, so the move to post-quantum cryptography
-requires no change to it: vaults, tokens, passwords and key files stay valid. The algorithms, their strength against quantum computers and the date of the last
+The vault, the passwords and the key file use no public-key cryptography (the device slot of
+the native apps uses a hybrid post-quantum key agreement on the device only), so the move to
+post-quantum cryptography requires no change to it: vaults, tokens, passwords and key files stay valid. The algorithms, their strength against quantum computers and the date of the last
 review are in [SECURITY.md](../SECURITY.md#cryptography).

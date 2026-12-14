@@ -7,7 +7,7 @@ December 2026, what was fixed, and how the tests keep it so.
 
 Every screen and dialog, in light and dark mode, in English and German: unlock, create vault,
 recovery, vault list (also its selection mode for the export of chosen entries), every entry kind (opened, edit, fields, attachments, passwords), trash, import
-(file, token), export, password health, security, browsers, manage vaults, the menus, the toasts and
+(file, token), export, password health, security (with its devices and their removal), browsers, manage vaults, the menus, the toasts and
 the language switch.
 
 - **Automated:** [axe-core](https://github.com/dequelabs/axe-core) with the WCAG 2.0–2.2 A/AA rules
