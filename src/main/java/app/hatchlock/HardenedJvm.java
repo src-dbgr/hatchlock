@@ -29,6 +29,11 @@ import java.util.stream.Stream;
  *   <li><b>Native access</b> is enabled explicitly for the class path (the shaded jar),
  *       because the SQLite driver loads its native library and, on Windows, the instance file
  *       check calls the Windows API ({@code web.WindowsSecurity}); Java 24+ would warn otherwise.</li>
+ *   <li><b>Exclusive port binding</b> on Windows ({@code sun.net.useExclusiveBind=true}, the JDK's
+ *       default): no other process can bind the web server's loopback port as well. On the command
+ *       line it overrides a {@code false} from {@code JAVA_TOOL_OPTIONS} or {@code JDK_JAVA_OPTIONS};
+ *       {@code _JAVA_OPTIONS} is applied after the command line, so {@code Main} still refuses the
+ *       browser app if the property ends up off.</li>
  *   <li><b>Limits of the web server</b> ({@link JdkServerLimits}): the JDK reads them once, so
  *       they are set before anything runs.</li>
  * </ul>
@@ -45,7 +50,10 @@ final class HardenedJvm {
             "-XX:-UsePerfData",
             // the SQLite driver loads a native library, WindowsSecurity calls the Windows API
             // (class path is one unnamed module)
-            "--enable-native-access=ALL-UNNAMED"),
+            "--enable-native-access=ALL-UNNAMED",
+            // Windows: the web server's port stays exclusive (SO_EXCLUSIVEADDRUSE); wins over
+            // JAVA_TOOL_OPTIONS and JDK_JAVA_OPTIONS, not over _JAVA_OPTIONS (Main refuses then)
+            "-Dsun.net.useExclusiveBind=true"),
             // limits of the web server's JDK HTTP server, in effect from the start of the JVM
             JdkServerLimits.jvmOptions().stream()).toList();
 

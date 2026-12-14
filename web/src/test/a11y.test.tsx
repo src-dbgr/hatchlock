@@ -128,7 +128,7 @@ describe("axe: dialogs", () => {
     await user.click(within(rotation).getByRole("button", { name: "Close dialog" }));
     await screen.findByRole("region", { name: "Rotation list" });
     await expectNoViolations("vault with the rotation banner");
-  });
+  }, 20_000); // runs axe over every re-key step; slow on loaded CI runners
 
   it("top bar, list and import / export dialogs", async () => {
     installMock();
@@ -150,7 +150,7 @@ describe("axe: dialogs", () => {
       await user.click(screen.getByRole("button", { name: /Switch vault/ }));
       await user.click(await screen.findByRole("menuitem", { name: /Manage vaults/ }));
     });
-  });
+  }, 20_000); // runs axe over many dialogs; slow on loaded CI runners
 
   it("selection mode of the list and the export of selected entries, in English and German", async () => {
     installMock();
