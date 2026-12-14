@@ -1,8 +1,9 @@
 # Concept: synchronising a vault through a shared folder
 
-*Status: draft, December 2026 (revision 3: the findings of a re-review folded in, 12.4; revision 2:
-a second independent adversarial review, 12.3; revision 1: the author's attacker review and a first
-independent review, 12.1 and 12.2). Not built. Section numbers of the form "DESIGN 9.4" refer to
+*Status: draft, December 2026 (revision 4: the final check folded in, 12.5; revision 3: a
+re-review, 12.4; revision 2: a second independent adversarial review, 12.3; revision 1: the
+author's attacker review and a first independent review, 12.1 and 12.2). The attacker review has no
+open high or critical finding. Not built. Section numbers of the form "DESIGN 9.4" refer to
 [DESIGN.md](../../DESIGN.md), "F7 §16" to the specification
 [docs/vault-format-7.md](../vault-format-7.md), "EM2 9.1" to the concept
 [entry-model-2.md](entry-model-2.md) and "UR 15.5" to the concept
@@ -150,7 +151,12 @@ tag     = HMAC(K_snap, header || payload)                                     HM
 
 Every length is bounded before it is read: `unlock` at most 32 KiB, each `params` within its
 kind's bound (F7 §18.2 step 0), each `wrapped` exactly 161 bytes (97 + 64), `payload length`
-equal to the file size minus header and tag and at most the cap (3.6).
+equal to the file size minus header and tag and at most the cap (3.6). The `unlock` block has a
+strict grammar; anything else refuses the file before any key derivation: `unlock length` equals
+the bytes the grammar consumes (no trailing bytes); the parameters pass F7 §2; `slot count` equals
+the number of slots that follow; every slot's `kind` is 1 (master) or 2 (passkey), an unknown kind
+is refused; at most one master and at most 16 passkeys; slot ids distinct and strictly increasing
+as unsigned bytes; each `params` decodes as F7 §4.2 for its kind with version 1.
 
 * **Authenticated before SQLite.** A device of the same epoch checks the tag over the whole file
   with a streaming HMAC through one reused buffer, over the bytes as they are written into its
@@ -734,8 +740,12 @@ service's history with an old slot secret (12.3, H3).
      `RK` is available to open the sync index, the pending master slot's id, parameters and wrap
      (not secret: the same bytes are plain text in every snapshot, F7 §4) are also kept in the sync
      configuration (3.1). A passphrase that does not open the vault's master slot is tried on the
-     pending one; if it opens, it yields the same `DK`, the vault unlocks, and the change is
-     applied as confirmed;
+     pending one (one more Argon2id run for every wrong passphrase while a change is pending; the
+     unlock screen says that a new master is waiting). If it opens, it yields `DK` and the vault
+     unlocks, but the change is applied **from the sealed sync index's copy** of the slot, and only
+     if that copy equals the configuration's byte for byte: the configuration is not sealed, so it
+     only says which slot to try, never what to write. If they differ, nothing is applied, the
+     pending change is dropped, and the user is told;
    * **a new recovery slot:** "Was this you? Recovery code 4 was made on MacBook on 14 Dec.";
    * **a passkey or device slot added or removed elsewhere:** "Was this you?";
    * **a new device in the registry** (4.2): "New device <label> joined sync. Not you? Re-key now."
@@ -962,9 +972,14 @@ per epoch). B:
 2. on the user's request, takes the master slot from the envelope's `unlock` block (3.2; a passkey
    slot once passkeys exist), within its bounds, and runs one Argon2id with the typed passphrase on
    it. No byte of the payload is read and SQLite is not involved. A wrong passphrase changes
-   nothing. If it opens, B derives that epoch's `RK` and `K_snap` and checks the tag over the whole
-   file before anything else (3.6). A planted file with an invented epoch can therefore make B ask
-   for the passphrase, but it gets nothing back: the typed passphrase never leaves B, and a file
+   nothing. **One prompt costs few runs:** candidates are the distinct `(epoch, master slot id,
+   params)` of the unknown-epoch files, the canonical files of registered devices first; they are
+   tried in that order, the first that opens ends the search, and one typed passphrase is tried on
+   at most **3** candidates (each a run of up to the largest parameters of F7 §2). Planted files
+   with invented epochs can therefore cost at most three runs per prompt, and the prompt names the
+   files it tried. If it opens, B derives that epoch's `RK` and `K_snap` and checks the tag over the
+   whole file before anything else (3.6). A planted file with an invented epoch can therefore make B
+   ask for the passphrase, but it gets nothing back: the typed passphrase never leaves B, and a file
    whose slot does not open, or whose tag does not verify, is refused;
 3. **refuses a new epoch that opens with the former master.** If the same passphrase (and key
    file) also opens B's own master slot, the candidate is refused: a real re-key requires a new
@@ -1063,8 +1078,12 @@ kept off the cloud, or passkeys only once they exist.
 
 *Add this computer to a synced vault*: choose the exchange folder; the app lists the snapshots
 (by file name only: nothing is authenticated yet); the user types the master passphrase; the
-app opens the master slot of the envelope's `unlock` block of the snapshot with the newest file
-time, derives `RK` and checks the tag over the whole file before SQLite sees the payload (3.2). It
+app tries the master slots of the envelopes' `unlock` blocks, one candidate per distinct
+`(epoch, slot id, params)`, in this order: canonical file names (`<id>.hlsync`) first, sorted by
+name, then the others; file times are not used (anyone with the folder sets them). It stops at
+the first slot that opens and tries at most **3** candidates per typed passphrase ("The passphrase
+opened none of the first three copies; try again or choose a copy"; the user can pick a file). It
+then derives `RK` and checks the tag over the whole file before SQLite sees the payload (3.2). It
 then authenticates and verifies every snapshot of the folder with that key (3.6), merges them, and
 writes the result as a new local vault (a name of the user's choice), without the envelope, with a
 new device id and a new high-water file (3.3). It then publishes.
@@ -1355,7 +1374,22 @@ the points below. All are resolved in revision 3:
 | N6 | Smaller points: the pending master could not be used at the unlock screen; pending changes were unbounded; no absolute bound for the first `seq` of an epoch, also before the own-id split prompt; `lww.n` survived a re-key; a device more than 16 re-keys behind was undefined; duplicates were skipped on an unauthenticated header; bad-tag files had no byte bound. | low | Pending master slot kept in the configuration and tried at unlock; pending changes bounded and collapsed per device and kind; absolute bound 2^20 in a fresh epoch, also for own ids; `lww.n` reset at a re-key; such a device joins again; skip only after a verified tag; 1 GiB per hour on bad-tag files (3.4, 5.8, 6.2, 7.2). |
 | N7 | Nits: the HMAC hash was unnamed; the tag should cover the bytes as written to the local copy; 3.6 step 6 should check `epoch` against the payload's `token_salt`. | — | HMAC-SHA-512 named; tag computed over the bytes written to `sync/tmp/`; check added (3.2, 3.6). |
 
-No high or medium finding of this round is open. Residual risks are in sections 10 and 11.
+No high or medium finding of this round is open.
+
+### 12.5 Final check of revision 3
+
+A final check of revision 3 confirmed N1 to N7 and judged the `unlock` block sound. It found no
+high or critical point; the remaining ones are resolved in revision 4:
+
+| # | Finding | Severity | Resolution |
+|---|---|---|---|
+| F1 | One typed passphrase could cost many Argon2id runs against planted files with invented epochs (up to 63 at the largest parameters). | low | One candidate per distinct epoch and slot, canonical files of registered devices first, stop at the first that opens, at most 3 runs per prompt (7.2 step 2). |
+| F2 | Joining opened "the snapshot with the newest file time", which anyone with the folder sets. | low | Canonical snapshots of registered devices first, by name, at most 3 per passphrase; the user can pick a file (8.2). |
+| F3 | A pending master confirmed at the unlock screen was applied from the unsealed configuration's copy of the slot. | low | Applied from the sealed sync index's copy, only if it equals the configuration's; the extra Argon2id run per wrong attempt is stated (5.8 step 4). |
+| F4 | The `unlock` block's grammar was loose (trailing bytes, unknown kinds, duplicates, order, count). | nit | Strict grammar (3.2); malformed-block vectors (13.1, N5). |
+
+**The attacker review has no open high or critical finding.** Residual risks are in sections 10
+and 11.
 
 ## 13. Test vectors and tests
 
@@ -1419,6 +1453,8 @@ copies with their derived ids, and the refusals. Cases:
 | N2 | `ident` of a snapshot and of the live vault it was made from | equal |
 | N3 | an envelope whose `unlock` block differs from the payload's slots; an `epoch` that is not the hash of the block's salt | refused (after the tag; before SQLite for the epoch) |
 | N4 | the master slot of an `unlock` block opened with a fixed passphrase, `RK` and the tag, with no SQLite call | the tag verifies |
+| N5 | malformed `unlock` blocks: a length one byte longer and shorter than the grammar consumes, a slot of kind 3, two masters, two slots with one id, ids out of order, a count that does not match | each refused before any key derivation |
+| N6 | four planted files with invented epochs and three distinct slots, and one canonical file of a registered device | the canonical file tried first; at most 3 Argon2id runs per passphrase |
 | S9 | a snapshot with 64 junk ids in `removedSlots`; then a re-key | slot changes refused with the re-key message; the re-key succeeds and its epoch starts with `removedSlots` empty |
 | S10 | a join where the opened snapshot holds `{M,R}` and another lists `M` in `removedSlots` | the new vault has `{M,R}`; the removal pending |
 | Q1 | a peer `seq` 2^20 + 1 above the recorded one; a first `seq` of 2^20 + 1 in a fresh epoch; an own-id file 2^20 + 1 above the last publish | merged, not recorded, reported; the same; reported, no split prompt |
