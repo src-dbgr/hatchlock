@@ -47,7 +47,7 @@ jobs:
       tag_name: ${{ steps.release.outputs.tag_name }}
     steps:
       - id: release
-        uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v5.0.2
         with:
           token: ${{ github.token }}
           config-file: release-please-config.json
@@ -125,7 +125,7 @@ jobs:
           ref: refs/tags/${{ needs.prepare.outputs.tag }}
           persist-credentials: false
       - name: Install Java, Maven and Node from mise.toml
-        uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
           cache: false
       - name: Tag must match the pom version
