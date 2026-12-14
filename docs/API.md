@@ -194,7 +194,10 @@ code. The code is the `reason`:
 - of a warning of an import (`warningDetails` of `POST /api/import/csv`, next to the English `warnings`) or of a
   complete export (the header `X-Export-Notices`, next to `X-Export-Warnings`): `{"reason", "data", "message"}`;
 - of a line of `notImported` (`reason` and `data`, next to the English `what`);
-- of `readOnly` in `GET /api/state` (`reason` and `data`, next to the English `message`).
+- of `readOnly` in `GET /api/state` (`reason` and `data`, next to the English `message`);
+- of the status of the browser connection (`unavailableDetail` of `GET /api/browsers`; `refusalDetail`,
+  `changeDetails` and `noticeDetails` of `/api/browsers/hosts`, next to the English `unavailable`, `refusal`,
+  `changes` and `notice`): `{"reason", "data", "message"}`.
 
 Values are numbers, strings, lists or a nested code (`cause`: `{"reason", …data}`); never a secret, never a
 value of an import file (a title or a column header may be named). A field given as `what`, `problem`, … with
@@ -465,6 +468,40 @@ A warning of a JSON import names the item by its number (`item`, from 1) and its
 | `LOST_TAGS_TOO_LARGE` |  | tags that did not fit |
 | `LOST_UNKNOWN_FIELD_TYPE` |  | custom fields of an unknown type |
 | `LOST_UNKNOWN_TYPE` |  | items of an unknown type |
+
+### The browser connection (`/api/browsers`, `/api/browsers/hosts`)
+
+Paths, browser names and exception names are values of the data; the command line (`hatch browser …`) prints
+the English texts.
+
+| Code | Data | Meaning |
+|---|---|---|
+| `BRIDGE_NOT_STARTED` |  | `unavailableDetail`: the browser connection has not started |
+| `BRIDGE_PAIRINGS_FOLDER` |  | `unavailableDetail`: the folder for browser pairings cannot be used |
+| `BRIDGE_INSTANCE_FOLDER` |  | `unavailableDetail`: the connection is off, the instance folder cannot be used |
+| `BRIDGE_START_INSTANCE_FOLDER` |  | `unavailableDetail`: the connection could not start, the instance folder cannot be used |
+| `BRIDGE_FOLDER_NOT_PRIVATE` | `folder` | `unavailableDetail`: the runtime folder for the socket, or its folder `hatchlock`, is not private |
+| `BRIDGE_INSTANCE_FOLDER_NOT_PRIVATE` | `folder` | `unavailableDetail`: the instance folder or one above it is not private (a link, another user's, or others may change it); the hatch commands work |
+| `BRIDGE_NO_RUNTIME_FOLDER` |  | `unavailableDetail`: the instance folder's path is too long for a socket, and there is no private runtime folder |
+| `BRIDGE_PATH_TOO_LONG` |  | `unavailableDetail`: no folder with a short enough path for the socket |
+| `BRIDGE_FILE_NOT_WRITTEN` |  | `unavailableDetail`: the file of the connection could not be written |
+| `BRIDGE_START_FAILED` | `exception` (its class name) | `unavailableDetail`: the connection could not start |
+| `BRIDGE_SOCKET_LOST` |  | `unavailableDetail`: the socket could not be bound again |
+| `BRIDGE_STOPPED` |  | `unavailableDetail`: the connection has stopped |
+| `HOSTS_NOT_PUBLISHED` |  | `refusalDetail`: the extension ids are placeholders, setup registers nothing |
+| `HOSTS_NOT_PUBLISHED_DEVELOPMENT` |  | `refusalDetail`: the same, while a browser is set up for the development build |
+| `HOSTS_NOT_INSTALLED` |  | `refusalDetail`: the app was not started from an installed package |
+| `HOSTS_INSTALLATION_REFUSED` | `os`: `mac` · `windows` · `linux` (which advice), `cause` (an `INSTALLATION_PATH`) | `refusalDetail`: others could change the installation |
+| `INSTALLATION_PATH` | `path`, `problem`: `notAbsolute` · `notInApplications` · `relayMissing` · `cannotCheck` (`exception` if known) · `notRealFolder` · `notRealFile` · `missing` · `link` · `tooManyFiles` · `specialFile` · `linkLeaves` · `owner` (`owner`) · `everyoneWrites` · `groupWrites` (`groupName`) · `acl` · `othersRename` · `noSecurityInfo` · `otherAccount` · `othersChange` · `othersReplace` · `othersRemove` · `noAccessList` · `unknownAccessEntry` | only as `cause`: a path of the installation or of a manifest, and what is wrong with it |
+| `HOST_SET_UP` | `browser`, `manifest` | `changeDetails`: registered |
+| `HOST_SET_UP_DEVELOPMENT` | `browser`, `manifest` | `changeDetails`: registered for the development build (`hatch browser setup --dev`) |
+| `HOST_NOT_SET_UP` | `browser`, `cause` (an `INSTALLATION_PATH`) | `changeDetails`: the written manifest failed its check and was taken back |
+| `HOST_SETUP_FAILED` | `browser`, `detail` | `changeDetails`: could not be set up |
+| `HOSTS_NO_BROWSER` |  | `changeDetails`: no supported browser was found |
+| `HOST_REMOVED` | `browser` | `changeDetails`: registration removed |
+| `HOST_REMOVE_FAILED` | `browser`, `detail` | `changeDetails`: could not be removed |
+| `HOSTS_NOTHING_REGISTERED` |  | `changeDetails`: nothing was registered |
+| `HOST_REMOVED_AT_START` | `browser`, `problem`: `unreadable` · `notRelay` (`relay`) · `foreignManifest` · `placeholderIds` · `refused` (`cause`, an `INSTALLATION_PATH`) · `checkFailed` (`detail`) | `noticeDetails`, one per browser: the check at the app's start removed its registration |
 
 ## Types
 
@@ -1633,7 +1670,7 @@ below). Every endpoint needs the session token and an unlocked vault (`423` othe
 
 | Request | Answer |
 |---|---|
-| `GET /api/browsers` | `200 { "available", "unavailable", "pairings": [ { "id", "label", "browser", "caller", "created": "2026-12-10", "lastUsed": "2026-12-10", "write": false, "identities": false } ], "browserAccess": true, "activity": [ { "time", "browser", "label", "entry", "host", "what" } ] }`: every pairing of this computer (oldest first, last use to the day), the open vault's setting, the last 100 releases (memory only, newest first) |
+| `GET /api/browsers` | `200 { "available", "unavailable", "unavailableDetail", "pairings": [ { "id", "label", "browser", "caller", "created": "2026-12-10", "lastUsed": "2026-12-10", "write": false, "identities": false } ], "browserAccess": true, "activity": [ { "time", "browser", "label", "entry", "host", "what" } ] }`: every pairing of this computer (oldest first, last use to the day), the open vault's setting, the last 100 releases (memory only, newest first). `unavailable`: why the connection does not run, in English, `null` while it runs; `unavailableDetail`: the same with its code (`{"reason", "data", "message"}`, "Message codes") |
 | `DELETE /api/browsers/pairings/{id}` | `204`; `404` if there is none. Deletes the pairing's file; its sessions in every instance end at their next request (`UNPAIRED`) |
 | `PUT /api/browsers/pairings/{id}/write` | body `{ "enabled": true }` → `200 { "write": true }`; `404` if there is none. "May save logins" for this pairing (all vaults on this computer). Off: the proposals of its sessions are dropped at once |
 | `PUT /api/browsers/pairings/{id}/identities` | body `{ "enabled": true }` → `200 { "identities": true }`; `404` if there is none. "May fill identities" for this pairing (all vaults on this computer; off by default, also granted by *Allow* on the request a first identity fill raises) |
@@ -1669,7 +1706,12 @@ the focus; the server's `TOO_EARLY` holds without the UI.
                   "manifest": "/Users/me/Library/Application Support/Google/Chrome/NativeMessagingHosts/app.hatchlock.bridge.json",
                   "relay": "/Applications/Hatchlock.app/Contents/MacOS/hatchlock-bridge" } ],
   "changes": [ "Chrome: set up (/Users/me/Library/…/app.hatchlock.bridge.json)" ],
-  "notice": null }
+  "changeDetails": [ { "reason": "HOST_SET_UP",
+                       "data": { "browser": "Chrome", "manifest": "/Users/me/Library/…/app.hatchlock.bridge.json" },
+                       "message": "Chrome: set up (/Users/me/Library/…/app.hatchlock.bridge.json)" } ],
+  "refusalDetail": null,
+  "notice": null,
+  "noticeDetails": [] }
 ```
 
 * `installation`: the top folder of the installation the app runs from; `null` if it was not started
@@ -1684,6 +1726,10 @@ the focus; the server's `TOO_EARLY` holds without the UI.
   for another copy, older ids or a manifest Hatchlock did not write; `relay` names it).
 * `changes`: one line per browser for setup and remove.
 * `notice`: what the check at the app's start removed, and why.
+* `refusal`, `changes` and `notice` are English (the texts of `hatch browser`); `refusalDetail` (or `null`),
+  `changeDetails` and `noticeDetails` (one per browser the check removed) are the same with their codes,
+  `{"reason", "data", "message"}` ("Message codes", "The browser connection"). The app shows its own text for a
+  code and the English `message` for a code it does not know.
 
 ## Browser bridge
 

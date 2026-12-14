@@ -439,4 +439,73 @@ export const server = {
   "server.LOST_ALIASES": "Alias settings (only the alias address is kept; the alias stays at Proton)",
   "server.LOST_ANDROID_APPS": "Linked Android apps",
   "server.LOST_UNKNOWN_FIELD_TYPE": "Custom fields of a type this version does not know",
+
+  // ---- the browser connection (GET /api/browsers, /api/browsers/hosts) ----
+  "server.BRIDGE_NOT_STARTED": "The browser connection has not started.",
+  "server.BRIDGE_PAIRINGS_FOLDER": "The browser connection is off: the folder for browser pairings cannot be used.",
+  "server.BRIDGE_INSTANCE_FOLDER": "The browser connection is off: the instance folder cannot be used.",
+  "server.BRIDGE_START_INSTANCE_FOLDER": "The browser connection could not start: the instance folder cannot be used.",
+  "server.BRIDGE_FOLDER_NOT_PRIVATE": "The browser connection is off: the folder {folder} is not private.",
+  "server.BRIDGE_INSTANCE_FOLDER_NOT_PRIVATE":
+    "The browser connection is off: the folder {folder} is not private (it is a link, it belongs to another user, or others may change it). The hatch commands work.",
+  "server.BRIDGE_NO_RUNTIME_FOLDER":
+    "The browser connection is off: the path of the instance folder is too long for a socket, and there is no private runtime folder.",
+  "server.BRIDGE_PATH_TOO_LONG": "The browser connection is off: no folder has a short enough path for its socket.",
+  "server.BRIDGE_FILE_NOT_WRITTEN": "The browser connection could not start: its file could not be written.",
+  "server.BRIDGE_START_FAILED": "The browser connection could not start ({exception}).",
+  "server.BRIDGE_SOCKET_LOST": "The browser connection stopped: its socket could not be bound again.",
+  "server.BRIDGE_STOPPED": "The browser connection has stopped.",
+  "server.HOSTS_NOT_PUBLISHED":
+    "The Hatchlock browser extension is not published yet, so this version registers no browser: its extension ids are still placeholders, and a placeholder add-on id could be claimed by someone else's add-on.",
+  "server.HOSTS_NOT_PUBLISHED_DEVELOPMENT":
+    "The Hatchlock browser extension is not published yet. The browsers marked as such are set up for its development build (hatch browser setup --dev); the normal setup registers no browser until the extension is published, because a placeholder add-on id could be claimed by someone else's add-on.",
+  "server.HOSTS_NOT_INSTALLED":
+    "Browsers can be set up only from an installed Hatchlock (the .dmg, .msi, .zip, .deb or .tar.gz package), not from the jar or a development build.",
+  "server.HOSTS_INSTALLATION_REFUSED.mac": "{cause} Move Hatchlock to Applications first, then set up again.",
+  "server.HOSTS_INSTALLATION_REFUSED.windows":
+    "{cause} Move Hatchlock to %LOCALAPPDATA%\\Programs\\Hatchlock (or install it with the .msi), then set up again.",
+  "server.HOSTS_INSTALLATION_REFUSED.linux":
+    "{cause} Install the .deb, or unpack the .tar.gz into ~/.local/opt/hatchlock, then set up again.",
+  "server.INSTALLATION_PATH.notAbsolute": "{path} is not an absolute path.",
+  "server.INSTALLATION_PATH.notInApplications": "{path} is not in /Applications or ~/Applications.",
+  "server.INSTALLATION_PATH.relayMissing": "{path} is missing (the relay).",
+  "server.INSTALLATION_PATH.cannotCheck": "{path} cannot be checked.",
+  "server.INSTALLATION_PATH.notRealFolder": "{path} is not a real folder.",
+  "server.INSTALLATION_PATH.notRealFile": "{path} is not a real file.",
+  "server.INSTALLATION_PATH.missing": "{path} is missing.",
+  "server.INSTALLATION_PATH.link": "{path} is a link or junction.",
+  "server.INSTALLATION_PATH.tooManyFiles": "{path} has too many files.",
+  "server.INSTALLATION_PATH.specialFile": "{path} is a junction or special file.",
+  "server.INSTALLATION_PATH.linkLeaves": "{path} is a link that leaves the installation.",
+  "server.INSTALLATION_PATH.owner": "{path} is owned by {owner}.",
+  "server.INSTALLATION_PATH.everyoneWrites": "{path} is writable by everyone.",
+  "server.INSTALLATION_PATH.groupWrites": "{path} is writable by the group {groupName}.",
+  "server.INSTALLATION_PATH.acl": "{path} has an access control list (setfacl) that may let others write.",
+  "server.INSTALLATION_PATH.othersRename": "{path} lets others rename what it contains.",
+  "server.INSTALLATION_PATH.noSecurityInfo": "{path} has no security information.",
+  "server.INSTALLATION_PATH.otherAccount": "{path} is owned by another account.",
+  "server.INSTALLATION_PATH.othersChange": "{path} lets others change it.",
+  "server.INSTALLATION_PATH.othersReplace": "{path} lets others rename it or change its permissions.",
+  "server.INSTALLATION_PATH.othersRemove": "{path} lets others remove what it contains.",
+  "server.INSTALLATION_PATH.noAccessList": "{path} lets everyone change it (no access list).",
+  "server.INSTALLATION_PATH.unknownAccessEntry": "{path} has an access entry that cannot be checked.",
+  "server.HOST_SET_UP": "{browser}: set up ({manifest})",
+  "server.HOST_SET_UP_DEVELOPMENT": "{browser}: set up for the development build ({manifest})",
+  "server.HOST_NOT_SET_UP": "{browser}: not set up. {cause}",
+  "server.HOST_SETUP_FAILED": "{browser}: could not be set up ({detail})",
+  "server.HOSTS_NO_BROWSER":
+    "No supported browser was found for this user (Chrome, Edge, Brave, Chromium, Firefox). Start the browser once, then set up again.",
+  "server.HOST_REMOVED": "{browser}: removed",
+  "server.HOST_REMOVE_FAILED": "{browser}: could not be removed ({detail})",
+  "server.HOSTS_NOTHING_REGISTERED": "Nothing was registered.",
+  "server.HOST_REMOVED_AT_START.unreadable": "Hatchlock removed its registration for {browser}: its manifest cannot be read.",
+  "server.HOST_REMOVED_AT_START.notRelay":
+    "Hatchlock removed its registration for {browser}: {relay} is not the relay of a Hatchlock installation.",
+  "server.HOST_REMOVED_AT_START.foreignManifest":
+    "Hatchlock removed its registration for {browser}: its manifest is not one that Hatchlock writes (other extension ids or other fields).",
+  "server.HOST_REMOVED_AT_START.placeholderIds":
+    "Hatchlock removed its registration for {browser}: its manifest allows the placeholder extension ids.",
+  "server.HOST_REMOVED_AT_START.refused": "Hatchlock removed its registration for {browser}: {cause}",
+  "server.HOST_REMOVED_AT_START.checkFailed":
+    "Hatchlock removed its registration for {browser}, or tried to: it could not be checked or removed ({detail}).",
 } as const satisfies Record<string, Message>;

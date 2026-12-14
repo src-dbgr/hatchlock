@@ -64,6 +64,13 @@ const SAMPLE: MessageData = {
   field: "hatchlock-kind",
   state: "LOCKED",
   cause: { reason: "OTP_DIGITS" },
+  browser: "Chrome",
+  manifest: "/home/me/.config/google-chrome/NativeMessagingHosts/app.hatchlock.bridge.json",
+  path: "/opt/hatchlock",
+  owner: "bob",
+  groupName: "users",
+  exception: "IOException",
+  relay: "/opt/other/bin/hatchlock-bridge",
 };
 
 /** Every combination of variant values a code has (the code alone if it has none). */
@@ -158,6 +165,23 @@ describe("the texts of the server's message codes", () => {
     expect(new ApiError(400, "Something new.", "A_CODE_OF_A_LATER_VERSION").message).toBe("Something new.");
     expect(new ApiError(400, "Something.", null).message).toBe("Something.");
     expect(noticeText({ reason: "MOCK_ONLY", data: { line: 3 }, message: "line 3: odd – skipped" })).toBe("line 3: odd – skipped");
+  });
+
+  it("shows the English message when a nested cause has no text in this version, never a message without its reason", async () => {
+    await setLanguage("de");
+    const unknownProblem = { reason: "INSTALLATION_PATH", path: "/Applications/Hatchlock.app", problem: "aCheckOfALaterVersion" };
+    expect(serverText("HOSTS_INSTALLATION_REFUSED", { os: "mac", cause: unknownProblem })).toBeNull();
+    expect(serverText("HOST_NOT_SET_UP", { browser: "Chrome", cause: { reason: "A_CODE_OF_A_LATER_VERSION" } })).toBeNull();
+    const english = "Chrome: not set up. /x is checked in a new way.";
+    expect(noticeText({ reason: "HOST_NOT_SET_UP", data: { browser: "Chrome", cause: unknownProblem }, message: english })).toBe(english);
+    // a known cause is shown in the text, and a code whose cause is optional still has a text without one
+    expect(
+      serverText("HOSTS_INSTALLATION_REFUSED", {
+        os: "mac",
+        cause: { reason: "INSTALLATION_PATH", path: "/Users/me/Downloads/Hatchlock.app", problem: "notInApplications" },
+      }),
+    ).toMatch(/^\/Users\/me\/Downloads\/Hatchlock\.app liegt nicht in \/Applications/);
+    expect(serverText("ITEM_BREAKS_RULE", { item: 2, title: "Mail" })).toBe("Element 2 (Mail): nicht importiert.");
   });
 
   it("puts the text of the code into the error, the English message stays beside it", async () => {

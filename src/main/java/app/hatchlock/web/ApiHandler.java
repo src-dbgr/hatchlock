@@ -431,9 +431,27 @@ final class ApiHandler implements HttpHandler {
     record BrowserAccessDto(boolean browserAccess) {
     }
 
-    /** The "Browsers" area: pairings of this computer, the vault's setting, the last released secrets. */
-    record BrowsersDto(boolean available, String unavailable, List<BridgeService.PairingView> pairings,
-                       boolean browserAccess, List<BridgeService.ActivityView> activity) {
+    /**
+     * The "Browsers" area: pairings of this computer, the vault's setting, the last released secrets.
+     * {@code unavailable}: why the bridge does not run, in English; {@code unavailableDetail} the same with its code.
+     */
+    record BrowsersDto(boolean available, String unavailable, NoticeDto unavailableDetail,
+                       List<BridgeService.PairingView> pairings, boolean browserAccess,
+                       List<BridgeService.ActivityView> activity) {
+    }
+
+    /**
+     * "Set up browsers" ({@link BrowserHosts.Report}): {@code refusal}, {@code changes} and {@code notice} in English,
+     * {@code refusalDetail}, {@code changeDetails} and {@code noticeDetails} the same with their codes.
+     */
+    record BrowserHostsDto(String installation, String refusal, NoticeDto refusalDetail, boolean placeholderIds,
+                           List<BrowserHosts.BrowserStatus> browsers, List<String> changes,
+                           List<NoticeDto> changeDetails, String notice, List<NoticeDto> noticeDetails) {
+        static BrowserHostsDto of(BrowserHosts.Report report) {
+            return new BrowserHostsDto(report.installation(), report.refusal(), NoticeDto.of(report.refusalDetail()),
+                    report.placeholderIds(), report.browsers(), report.changes(), NoticeDto.of(report.changeDetails()),
+                    report.notice(), NoticeDto.of(report.noticeDetails()));
+        }
     }
 
     /**
@@ -519,7 +537,12 @@ final class ApiHandler implements HttpHandler {
     /** A warning of an import or export: its code, the values it names and the English text (docs/API.md). */
     record NoticeDto(String reason, Map<String, Object> data, String message) {
         static List<NoticeDto> of(List<Notice> notices) {
-            return notices.stream().map(n -> new NoticeDto(n.code().name(), n.data(), n.message())).toList();
+            return notices.stream().map(NoticeDto::of).toList();
+        }
+
+        /** Null for null. */
+        static NoticeDto of(Notice notice) {
+            return notice == null ? null : new NoticeDto(notice.code().name(), notice.data(), notice.message());
         }
     }
 
@@ -754,20 +777,22 @@ final class ApiHandler implements HttpHandler {
                 requireUnlocked();
                 BridgeService.UiState state = bridge.uiState();
                 state.wipe(); // only availability is used here
-                Http.sendJson(exchange, 200, new BrowsersDto(state.available(), state.unavailable(), bridge.pairings(),
-                        vault.browserAccess(), bridge.activity()));
+                Notice unavailable = state.available() ? null : bridge.unavailableReason();
+                Http.sendJson(exchange, 200, new BrowsersDto(state.available(),
+                        unavailable == null ? state.unavailable() : unavailable.message(), NoticeDto.of(unavailable),
+                        bridge.pairings(), vault.browserAccess(), bridge.activity()));
             }
             case "GET /api/browsers/hosts" -> {
                 requireUnlocked();
-                Http.sendJson(exchange, 200, hosts().status());
+                Http.sendJson(exchange, 200, BrowserHostsDto.of(hosts().status()));
             }
             case "POST /api/browsers/hosts/setup" -> {
                 requireUnlocked();
-                Http.sendJson(exchange, 200, hosts().setup());
+                Http.sendJson(exchange, 200, BrowserHostsDto.of(hosts().setup()));
             }
             case "POST /api/browsers/hosts/remove" -> {
                 requireUnlocked();
-                Http.sendJson(exchange, 200, hosts().remove());
+                Http.sendJson(exchange, 200, BrowserHostsDto.of(hosts().remove()));
             }
             case "POST /api/browsers/pairings/remove-all" -> {
                 requireUnlocked();

@@ -63,12 +63,22 @@ export const MOCK_ALLOW_DELAY_MS = 1000;
 const CHROME = "chromium:abcdefghijklmnopabcdefghijklmnop";
 const FIREFOX = "gecko:hatchlock@example.org";
 
+/** A status text of the browser connection as the server sends it: its code, values and English text. */
+export interface MockCoded {
+  reason: string;
+  data: Record<string, unknown>;
+  message: string;
+}
+
+const coded = (reason: string, message: string, data: Record<string, unknown> = {}): MockCoded => ({ reason, data, message });
+
 let counter = 0;
 const nextId = (length: number): string => (++counter).toString(16).padStart(length, "0");
 
 export class MockBridge {
   available = true;
-  unavailable: string | null = null;
+  /** Why the connection does not run (`unavailable` and `unavailableDetail`), or null. */
+  unavailable: MockCoded | null = null;
   sessions = 0;
   pending: MockPending | null = null;
   /** The open picker ("Search in Hatchlock"), and what was chosen in it last. */
@@ -83,7 +93,9 @@ export class MockBridge {
   private readonly shownAt = new Map<string, number>();
   /** The registration of the browser connection: the installation (null: not a package) and the browsers found. */
   installation: string | null = "/Applications/Hatchlock.app";
-  hostRefusal: string | null = null;
+  hostRefusal: MockCoded | null = null;
+  /** What the check at start removed, one notice per browser (`notice` and `noticeDetails`). */
+  hostNotices: MockCoded[] = [];
   readonly hosts = new Map<string, { found: boolean; setUp: boolean }>([
     ["Chrome", { found: true, setUp: false }],
     ["Edge", { found: false, setUp: false }],
@@ -175,7 +187,7 @@ export class MockBridge {
     }
     return {
       available: this.available,
-      unavailable: this.unavailable,
+      unavailable: this.unavailable?.message ?? null,
       sessions: unlocked ? this.sessions : 0,
       pairing: unlocked ? this.pending : null,
       notices: unlocked ? this.notices.map((n) => ({ ...n })) : [],
@@ -189,7 +201,8 @@ export class MockBridge {
   list(browserAccess: boolean) {
     return {
       available: this.available,
-      unavailable: this.unavailable,
+      unavailable: this.unavailable?.message ?? null,
+      unavailableDetail: this.unavailable,
       pairings: this.pairings.map((p) => ({ ...p })),
       browserAccess,
       activity: this.activity.map(({ id: _, ...a }) => a),
@@ -197,43 +210,57 @@ export class MockBridge {
   }
 
   /** GET /api/browsers/hosts and the answers of setup and remove. */
-  hostsReport(changes: string[] = []) {
-    const refusal = this.installation === null ? "Browsers can be set up only from an installed Hatchlock." : this.hostRefusal;
+  hostsReport(changes: MockCoded[] = []) {
+    const refusal =
+      this.installation === null
+        ? coded("HOSTS_NOT_INSTALLED", "Browsers can be set up only from an installed Hatchlock.")
+        : this.hostRefusal;
     return {
       installation: this.installation,
-      refusal,
+      refusal: refusal?.message ?? null,
+      refusalDetail: refusal,
       placeholderIds: false,
       browsers: [...this.hosts].map(([browser, h]) => ({
         browser,
         found: h.found,
         state: h.setUp ? "SET_UP" : h.found ? "NOT_SET_UP" : "NOT_FOUND",
-        manifest: `/home/me/.config/${browser.toLowerCase()}/NativeMessagingHosts/app.hatchlock.bridge.json`,
+        manifest: this.manifest(browser),
         relay: h.setUp ? `${this.installation}/Contents/MacOS/hatchlock-bridge` : null,
       })),
-      changes,
-      notice: null,
+      changes: changes.map((c) => c.message),
+      changeDetails: changes,
+      notice:
+        this.hostNotices.length === 0
+          ? null
+          : `Hatchlock removed its browser registration: ${this.hostNotices.map((n) => n.message).join("; ")}. Set up browsers again; if others could change a path, move Hatchlock to a private location first.`,
+      noticeDetails: this.hostNotices,
     };
+  }
+
+  private manifest(browser: string): string {
+    return `/home/me/.config/${browser.toLowerCase()}/NativeMessagingHosts/app.hatchlock.bridge.json`;
   }
 
   setUpHosts() {
     if (this.installation === null || this.hostRefusal !== null) return this.hostsReport();
-    const changes: string[] = [];
+    const changes: MockCoded[] = [];
     for (const [browser, h] of this.hosts) {
       if (!h.found) continue;
       h.setUp = true;
-      changes.push(`${browser}: set up`);
+      const manifest = this.manifest(browser);
+      changes.push(coded("HOST_SET_UP", `${browser}: set up (${manifest})`, { browser, manifest }));
     }
     return this.hostsReport(changes);
   }
 
   removeHosts() {
-    const changes: string[] = [];
+    const changes: MockCoded[] = [];
     for (const [browser, h] of this.hosts) {
       if (!h.setUp) continue;
       h.setUp = false;
-      changes.push(`${browser}: removed`);
+      changes.push(coded("HOST_REMOVED", `${browser}: removed`, { browser }));
     }
-    return this.hostsReport(changes.length === 0 ? ["Nothing was registered."] : changes);
+    return this.hostsReport(changes.length === 0 ? [coded("HOSTS_NOTHING_REGISTERED", "Nothing was registered.")] : changes);
   }
 
   remove(id: string): void {

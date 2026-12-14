@@ -71,6 +71,35 @@ export const VARIANTS: Readonly<Record<string, Readonly<Record<string, readonly 
   LOST_ATTACHMENT_FILES: { problem: ["missing", "tooLarge", "beyond", "vaultFull", "damaged"] },
   ZIP_INVALID: { problem: ["damaged", "zip64", "split", "encrypted", "method", "tooManyFiles", "twice", "path"] },
   PGP_UNSUPPORTED: { problem: ["noIntegrity", "publicKey", "signed", "notPassphrase", "algorithm"] },
+  HOSTS_INSTALLATION_REFUSED: { os: ["mac", "windows", "linux"] },
+  INSTALLATION_PATH: {
+    problem: [
+      "notAbsolute",
+      "notInApplications",
+      "relayMissing",
+      "cannotCheck",
+      "notRealFolder",
+      "notRealFile",
+      "missing",
+      "link",
+      "tooManyFiles",
+      "specialFile",
+      "linkLeaves",
+      "owner",
+      "everyoneWrites",
+      "groupWrites",
+      "acl",
+      "othersRename",
+      "noSecurityInfo",
+      "otherAccount",
+      "othersChange",
+      "othersReplace",
+      "othersRemove",
+      "noAccessList",
+      "unknownAccessEntry",
+    ],
+  },
+  HOST_REMOVED_AT_START: { problem: ["unreadable", "notRelay", "foreignManifest", "placeholderIds", "refused", "checkFailed"] },
 };
 
 /**
@@ -114,21 +143,29 @@ function isData(value: unknown): value is MessageData {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-/** A value of the data as the text shows it. */
-function shown(name: string, value: unknown): string | number {
+/** A value of the data as the text shows it; null for a nested code this version has no text for. */
+function shown(name: string, value: unknown): string | number | null {
   if (typeof value === "number") return value;
   if (Array.isArray(value)) return formatList(value.map((v) => (typeof v === "number" ? formatNumber(v) : String(v))));
   if ((name === "kind" || name === "from" || name === "to") && (ENTRY_KINDS as readonly unknown[]).includes(value)) {
     return t(`fields.kind.${value as (typeof ENTRY_KINDS)[number]}`);
   }
-  if (isData(value)) return serverText(value["reason"], value) ?? "";
+  if (isData(value)) return serverText(value["reason"], value);
   return String(value ?? "");
 }
 
-/** The parameters of a message: every value of the data, and the derived `{where}`, `{count}` of a list. */
-function params(data: MessageData): Record<string, string | number> {
+/**
+ * The parameters of a message: every value of the data, and the derived `{where}`, `{count}` of a list. Null if a
+ * nested code has no text in this version: the whole message then falls back to the server's English text, which
+ * names the reason, rather than leaving it out.
+ */
+function params(data: MessageData): Record<string, string | number> | null {
   const result: Record<string, string | number> = {};
-  for (const [name, value] of Object.entries(data)) result[name] = shown(name, value);
+  for (const [name, value] of Object.entries(data)) {
+    const text = shown(name, value);
+    if (text === null) return null;
+    result[name] = text;
+  }
   if (typeof data["item"] === "number") {
     result["where"] =
       typeof data["title"] === "string" && data["title"] !== ""
@@ -150,7 +187,9 @@ export function serverText(reason: unknown, data: MessageData = {}): string | nu
   if (typeof reason !== "string") return null;
   const key = messageKey(reason, data);
   if (key === null) return null;
-  const text = translate(key, params(data)).trim();
+  const values = params(data);
+  if (values === null) return null;
+  const text = translate(key, values).trim();
   // a value the text names is missing (an older server): its English message says more than a gap would
   return /\{\w+\}/.test(text) ? null : text;
 }
@@ -165,4 +204,17 @@ export interface ServerNotice {
 /** The text of a notice, or its English message for a code this version does not know. */
 export function noticeText(notice: ServerNotice): string {
   return serverText(notice.reason, notice.data ?? {}) ?? notice.message;
+}
+
+/**
+ * The text of a status the server sends in English and, from a version on, also with its code (`…Detail`):
+ * the coded one if there is one, else the English text.
+ */
+export function codedText(detail: ServerNotice | null | undefined, english: string | null): string | null {
+  return detail != null ? noticeText(detail) : english;
+}
+
+/** The same for a list: the coded lines if the server sent them, else the English ones. */
+export function codedTexts(details: readonly ServerNotice[] | undefined, english: readonly string[]): string[] {
+  return details !== undefined && details.length === english.length ? details.map(noticeText) : [...english];
 }

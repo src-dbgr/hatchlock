@@ -84,6 +84,8 @@ export const security: Translation<typeof source> = {
   "security.browsers.hosts.state.OTHER": "eingerichtet für eine andere Kopie von Hatchlock",
   "security.browsers.hosts.none":
     "Für Ihren Benutzer wurde kein unterstützter Browser gefunden (Chrome, Edge, Brave, Chromium, Firefox).",
+  "security.browsers.hosts.noticeAdvice":
+    "Richten Sie die Browser erneut ein; falls andere einen Pfad ändern könnten, verschieben Sie Hatchlock zuerst an einen privaten Ort.",
   "security.browsers.hosts.setUp": "Browser einrichten",
   "security.browsers.hosts.remove": "Aus Browsern entfernen",
   "security.browsers.vault.heading": "Dieser Tresor",

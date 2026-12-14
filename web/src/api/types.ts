@@ -203,7 +203,9 @@ export interface BrowserActivity {
 /** GET /api/browsers. */
 export interface BrowsersInfo {
   available: boolean;
+  /** Why the connection does not run, in English; the app shows `unavailableDetail` (the same with its code). */
   unavailable: string | null;
+  unavailableDetail?: ServerNotice | null;
   pairings: BrowserPairing[];
   browserAccess: boolean;
   activity: BrowserActivity[];
@@ -225,14 +227,18 @@ export interface BrowserHostStatus {
 export interface BrowserHostsReport {
   /** The installation the app runs from; null if it was not started from a package. */
   installation: string | null;
-  /** Why setup is not possible; null if it is. */
+  /** Why setup is not possible, in English; null if it is. The app shows `refusalDetail` (the same with its code). */
   refusal: string | null;
+  refusalDetail?: ServerNotice | null;
   placeholderIds: boolean;
   browsers: BrowserHostStatus[];
-  /** What the last setup or remove did, one line per browser. */
+  /** What the last setup or remove did, one line per browser, in English; `changeDetails` the same with codes. */
   changes: string[];
-  /** What the check at the app's start removed, and why; null if nothing. */
+  changeDetails?: ServerNotice[];
+  /** What the check at the app's start removed, and why, in English; null if nothing. */
   notice: string | null;
+  /** The same with codes, one notice per browser it removed. */
+  noticeDetails?: ServerNotice[];
 }
 
 export interface RecoveryCodeInfo {

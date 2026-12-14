@@ -80,6 +80,8 @@ export const security = {
   "security.browsers.hosts.state.DEVELOPMENT": "set up for the development build of the extension",
   "security.browsers.hosts.state.OTHER": "set up for another copy of Hatchlock",
   "security.browsers.hosts.none": "No supported browser was found for your user (Chrome, Edge, Brave, Chromium, Firefox).",
+  "security.browsers.hosts.noticeAdvice":
+    "Set up browsers again; if others could change a path, move Hatchlock to a private location first.",
   "security.browsers.hosts.setUp": "Set up browsers",
   "security.browsers.hosts.remove": "Remove from browsers",
   "security.browsers.vault.heading": "This vault",

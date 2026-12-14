@@ -462,4 +462,74 @@ export const server: Translation<typeof source> = {
   "server.LOST_ALIASES": "Alias-Einstellungen (nur die Alias-Adresse wird übernommen; der Alias bleibt bei Proton)",
   "server.LOST_ANDROID_APPS": "Verknüpfte Android-Apps",
   "server.LOST_UNKNOWN_FIELD_TYPE": "Benutzerdefinierte Felder eines Typs, den diese Version nicht kennt",
+
+  // ---- die Browser-Verbindung (GET /api/browsers, /api/browsers/hosts) ----
+  "server.BRIDGE_NOT_STARTED": "Die Browser-Verbindung wurde noch nicht gestartet.",
+  "server.BRIDGE_PAIRINGS_FOLDER": "Die Browser-Verbindung ist aus: Der Ordner für Browser-Kopplungen kann nicht verwendet werden.",
+  "server.BRIDGE_INSTANCE_FOLDER": "Die Browser-Verbindung ist aus: Der Instanzordner kann nicht verwendet werden.",
+  "server.BRIDGE_START_INSTANCE_FOLDER":
+    "Die Browser-Verbindung konnte nicht starten: Der Instanzordner kann nicht verwendet werden.",
+  "server.BRIDGE_FOLDER_NOT_PRIVATE": "Die Browser-Verbindung ist aus: Der Ordner {folder} ist nicht privat.",
+  "server.BRIDGE_INSTANCE_FOLDER_NOT_PRIVATE":
+    "Die Browser-Verbindung ist aus: Der Ordner {folder} ist nicht privat (er ist ein Link, gehört einem anderen Benutzer, oder andere können ihn ändern). Die hatch-Befehle funktionieren.",
+  "server.BRIDGE_NO_RUNTIME_FOLDER":
+    "Die Browser-Verbindung ist aus: Der Pfad des Instanzordners ist für einen Socket zu lang, und es gibt keinen privaten Laufzeitordner.",
+  "server.BRIDGE_PATH_TOO_LONG": "Die Browser-Verbindung ist aus: Kein Ordner hat einen genügend kurzen Pfad für den Socket.",
+  "server.BRIDGE_FILE_NOT_WRITTEN": "Die Browser-Verbindung konnte nicht starten: Die Datei der Verbindung konnte nicht geschrieben werden.",
+  "server.BRIDGE_START_FAILED": "Die Browser-Verbindung konnte nicht starten ({exception}).",
+  "server.BRIDGE_SOCKET_LOST": "Die Browser-Verbindung wurde beendet: Der Socket der Verbindung konnte nicht erneut gebunden werden.",
+  "server.BRIDGE_STOPPED": "Die Browser-Verbindung wurde beendet.",
+  "server.HOSTS_NOT_PUBLISHED":
+    "Die Hatchlock-Browser-Erweiterung ist noch nicht veröffentlicht, deshalb registriert diese Version keinen Browser: Deren Erweiterungs-IDs sind noch Platzhalter, und eine Platzhalter-Add-on-ID könnte von einem fremden Add-on beansprucht werden.",
+  "server.HOSTS_NOT_PUBLISHED_DEVELOPMENT":
+    "Die Hatchlock-Browser-Erweiterung ist noch nicht veröffentlicht. Die entsprechend markierten Browser sind für deren Entwicklungsversion eingerichtet (hatch browser setup --dev); die normale Einrichtung registriert keinen Browser, bis die Erweiterung veröffentlicht ist, weil eine Platzhalter-Add-on-ID von einem fremden Add-on beansprucht werden könnte.",
+  "server.HOSTS_NOT_INSTALLED":
+    "Browser lassen sich nur aus einem installierten Hatchlock einrichten (dem Paket .dmg, .msi, .zip, .deb oder .tar.gz), nicht aus dem JAR oder einer Entwicklungsversion.",
+  "server.HOSTS_INSTALLATION_REFUSED.mac": "{cause} Verschieben Sie Hatchlock zuerst in «Programme», dann richten Sie die Browser erneut ein.",
+  "server.HOSTS_INSTALLATION_REFUSED.windows":
+    "{cause} Verschieben Sie Hatchlock nach %LOCALAPPDATA%\\Programs\\Hatchlock (oder installieren Sie es mit der .msi-Datei), dann richten Sie die Browser erneut ein.",
+  "server.HOSTS_INSTALLATION_REFUSED.linux":
+    "{cause} Installieren Sie das .deb-Paket oder entpacken Sie die .tar.gz-Datei nach ~/.local/opt/hatchlock, dann richten Sie die Browser erneut ein.",
+  "server.INSTALLATION_PATH.notAbsolute": "{path} ist kein absoluter Pfad.",
+  "server.INSTALLATION_PATH.notInApplications": "{path} liegt nicht in /Applications oder ~/Applications.",
+  "server.INSTALLATION_PATH.relayMissing": "{path} fehlt (das Relay).",
+  "server.INSTALLATION_PATH.cannotCheck": "{path} kann nicht geprüft werden.",
+  "server.INSTALLATION_PATH.notRealFolder": "{path} ist kein echter Ordner.",
+  "server.INSTALLATION_PATH.notRealFile": "{path} ist keine echte Datei.",
+  "server.INSTALLATION_PATH.missing": "{path} fehlt.",
+  "server.INSTALLATION_PATH.link": "{path} ist ein Link oder eine Verzeichnisverbindung.",
+  "server.INSTALLATION_PATH.tooManyFiles": "{path} enthält zu viele Dateien.",
+  "server.INSTALLATION_PATH.specialFile": "{path} ist eine Verzeichnisverbindung oder Spezialdatei.",
+  "server.INSTALLATION_PATH.linkLeaves": "{path} ist ein Link, der aus der Installation hinausführt.",
+  "server.INSTALLATION_PATH.owner": "{path} gehört {owner}.",
+  "server.INSTALLATION_PATH.everyoneWrites": "{path} ist für alle beschreibbar.",
+  "server.INSTALLATION_PATH.groupWrites": "{path} ist für die Gruppe {groupName} beschreibbar.",
+  "server.INSTALLATION_PATH.acl": "{path} hat eine Zugriffssteuerungsliste (setfacl), die anderen das Schreiben erlauben könnte.",
+  "server.INSTALLATION_PATH.othersRename": "Andere können den Inhalt von {path} umbenennen.",
+  "server.INSTALLATION_PATH.noSecurityInfo": "{path} hat keine Sicherheitsinformationen.",
+  "server.INSTALLATION_PATH.otherAccount": "{path} gehört einem anderen Konto.",
+  "server.INSTALLATION_PATH.othersChange": "Andere können {path} ändern.",
+  "server.INSTALLATION_PATH.othersReplace": "Andere können {path} umbenennen oder die Berechtigungen von {path} ändern.",
+  "server.INSTALLATION_PATH.othersRemove": "Andere können den Inhalt von {path} entfernen.",
+  "server.INSTALLATION_PATH.noAccessList": "Alle können {path} ändern (keine Zugriffsliste).",
+  "server.INSTALLATION_PATH.unknownAccessEntry": "{path} hat einen Zugriffseintrag, der nicht geprüft werden kann.",
+  "server.HOST_SET_UP": "{browser}: eingerichtet ({manifest})",
+  "server.HOST_SET_UP_DEVELOPMENT": "{browser}: eingerichtet für die Entwicklungsversion ({manifest})",
+  "server.HOST_NOT_SET_UP": "{browser}: nicht eingerichtet. {cause}",
+  "server.HOST_SETUP_FAILED": "{browser}: konnte nicht eingerichtet werden ({detail})",
+  "server.HOSTS_NO_BROWSER":
+    "Für diesen Benutzer wurde kein unterstützter Browser gefunden (Chrome, Edge, Brave, Chromium, Firefox). Starten Sie den Browser einmal, dann richten Sie ihn erneut ein.",
+  "server.HOST_REMOVED": "{browser}: entfernt",
+  "server.HOST_REMOVE_FAILED": "{browser}: konnte nicht entfernt werden ({detail})",
+  "server.HOSTS_NOTHING_REGISTERED": "Es war nichts registriert.",
+  "server.HOST_REMOVED_AT_START.unreadable": "Hatchlock hat seine Registrierung für {browser} entfernt: Das Manifest kann nicht gelesen werden.",
+  "server.HOST_REMOVED_AT_START.notRelay":
+    "Hatchlock hat seine Registrierung für {browser} entfernt: {relay} ist nicht das Relay einer Hatchlock-Installation.",
+  "server.HOST_REMOVED_AT_START.foreignManifest":
+    "Hatchlock hat seine Registrierung für {browser} entfernt: Das Manifest stammt nicht von Hatchlock (andere Erweiterungs-IDs oder andere Felder).",
+  "server.HOST_REMOVED_AT_START.placeholderIds":
+    "Hatchlock hat seine Registrierung für {browser} entfernt: Das Manifest erlaubt die Platzhalter-Erweiterungs-IDs.",
+  "server.HOST_REMOVED_AT_START.refused": "Hatchlock hat seine Registrierung für {browser} entfernt: {cause}",
+  "server.HOST_REMOVED_AT_START.checkFailed":
+    "Hatchlock hat seine Registrierung für {browser} entfernt oder es versucht: Die Registrierung konnte nicht geprüft oder entfernt werden ({detail}).",
 };

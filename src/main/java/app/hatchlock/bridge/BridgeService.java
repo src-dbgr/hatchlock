@@ -3,6 +3,7 @@ package app.hatchlock.bridge;
 import app.hatchlock.crypto.PassphraseGenerator;
 import app.hatchlock.crypto.Utf8;
 import app.hatchlock.message.Code;
+import app.hatchlock.message.Notice;
 import app.hatchlock.message.RefusedException;
 import app.hatchlock.password.CharacterClass;
 import app.hatchlock.password.Password;
@@ -672,7 +673,7 @@ public final class BridgeService {
         }
     }
 
-    private record Notice(String id, Instant time, String browser, String label, String entry, String host,
+    private record ReleaseNotice(String id, Instant time, String browser, String label, String entry, String host,
                           String what) {
         NoticeView view() {
             return new NoticeView(id, time.toString(), browser, label, entry, host, what);
@@ -692,7 +693,9 @@ public final class BridgeService {
     private final Set<Connection> connections = new LinkedHashSet<>();
 
     private String instance;
-    private String unavailable = "The browser connection has not started.";
+    /** Why the bridge does not run, with its code (docs/API.md, "Message codes"); null while it runs. */
+    private Notice unavailable = Notice.of(
+            Code.BRIDGE_NOT_STARTED, "The browser connection has not started.", Map.of());
 
     private long serial;
     private int secretsThisUnlock;
@@ -725,7 +728,7 @@ public final class BridgeService {
     private final List<Confirmation> confirmations = new ArrayList<>();
     private final List<Allowance> allowances = new ArrayList<>();
     private final List<Grant> grants = new ArrayList<>();
-    private final LinkedHashMap<String, Notice> notices = new LinkedHashMap<>();
+    private final LinkedHashMap<String, ReleaseNotice> notices = new LinkedHashMap<>();
     /** The one open picker (all pairings together), or null. */
     private Pick pick;
     /** The login whose password check a browser asked to see in the app ({@code health.show}), or null. */
@@ -736,7 +739,7 @@ public final class BridgeService {
     private final Map<String, Long> lastPickNanos = new HashMap<>();
     /** Per pairing: until when it waits after a picker without a choice, and the next wait. */
     private final Map<String, long[]> pickBackoff = new HashMap<>();
-    private final ArrayDeque<Notice> activity = new ArrayDeque<>();
+    private final ArrayDeque<ReleaseNotice> activity = new ArrayDeque<>();
 
     public BridgeService(VaultService vault, PairingStore store, SecureRandom random, Clock clock, LongSupplier nanos,
                          Hooks hooks) {
@@ -747,7 +750,8 @@ public final class BridgeService {
         this.nanos = Objects.requireNonNull(nanos, "nanos");
         this.hooks = Objects.requireNonNull(hooks, "hooks");
         if (store == null) {
-            unavailable = "The folder for browser pairings cannot be used.";
+            unavailable = Notice.of(Code.BRIDGE_PAIRINGS_FOLDER,
+                    "The folder for browser pairings cannot be used.", Map.of());
         }
     }
 
@@ -766,10 +770,15 @@ public final class BridgeService {
         }
     }
 
-    /** The bridge cannot run; {@code reason} is shown in the app. */
-    public synchronized void unavailable(String reason) {
+    /** The bridge cannot run; {@code reason} is shown in the app (its English text on the command line). */
+    public synchronized void unavailable(Notice reason) {
         this.instance = null;
         this.unavailable = Objects.requireNonNull(reason, "reason");
+    }
+
+    /** Why the bridge does not run, with its code; null while it runs. */
+    public synchronized Notice unavailableReason() {
+        return unavailable;
     }
 
     /** The instance handle, once attached. */
@@ -1671,7 +1680,7 @@ public final class BridgeService {
     private void show(Session session, String title, Origin origin, String what) {
         byte[] id = new byte[8];
         random.nextBytes(id);
-        Notice notice = new Notice(HexFormat.of().formatHex(id), clock.instant(), session.browser, session.label,
+        ReleaseNotice notice = new ReleaseNotice(HexFormat.of().formatHex(id), clock.instant(), session.browser, session.label,
                 title, origin.host(), what);
         notices.put(notice.id(), notice);
         while (notices.size() > MAX_NOTICES) {
@@ -1682,10 +1691,10 @@ public final class BridgeService {
 
     /** A line of Browser activity only: what the user did in the app needs no notice. */
     private void log(Session session, String title, Origin origin, String what) {
-        log(new Notice("", clock.instant(), session.browser, session.label, title, origin.host(), what));
+        log(new ReleaseNotice("", clock.instant(), session.browser, session.label, title, origin.host(), what));
     }
 
-    private void log(Notice notice) {
+    private void log(ReleaseNotice notice) {
         activity.addFirst(notice);
         while (activity.size() > MAX_ACTIVITY) {
             activity.removeLast();
@@ -2766,7 +2775,7 @@ public final class BridgeService {
                 pairing = new PendingView(pending.browser, pending.label, pending.caller.value(), pending.code.clone(),
                         pending.expires.toString());
             }
-            noticeViews = notices.values().stream().map(Notice::view).toList();
+            noticeViews = notices.values().stream().map(ReleaseNotice::view).toList();
             long now = nanos.getAsLong();
             if (pick != null && openPick(pick.id) != null) {
                 if (pick.shownNanos < 0) {
@@ -2802,7 +2811,7 @@ public final class BridgeService {
                 access = null; // locked meanwhile
             }
         }
-        return new UiState(instance != null, unavailable, sessions(), pairing, noticeViews, confirmationViews, access,
+        return new UiState(instance != null, unavailable == null ? null : unavailable.message(), sessions(), pairing, noticeViews, confirmationViews, access,
                 pickView, focusView);
     }
 
@@ -2838,7 +2847,7 @@ public final class BridgeService {
 
     /** The last released secrets, newest first (in memory only). */
     public synchronized List<ActivityView> activity() {
-        return activity.stream().map(Notice::activity).toList();
+        return activity.stream().map(ReleaseNotice::activity).toList();
     }
 
     /** Removes a pairing: its file goes, and its sessions in every instance end at their next request. */
