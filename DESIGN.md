@@ -373,9 +373,12 @@ garbage collector.** What remains is listed at the end of this section.
   well.
 * **No core dump from the operating system either** (`CoreDumps`, through the
   Foreign Function API). `-XX:-CreateCoredumpOnCrash` only stops the JVM from
-  asking for a dump of its own crashes; a signal from another process
-  (`SIGQUIT`, `SIGABRT`, `SIGSEGV`) or a crash in native code past the JVM's
-  handlers would still leave a core file with every key in memory. So the
+  asking for a dump of its own crashes (it handles `SIGQUIT` itself, as a
+  thread dump, and a `SIGSEGV` goes into its crash handler). Signals it leaves
+  to the default action would still leave a core file with every key in
+  memory: `SIGABRT` (also `abort()` in native code, such as SQLite's heap
+  checks), `SIGSYS`, `SIGTRAP`, `SIGXCPU`, or a crash inside the JVM's own
+  error handler. So the
   hardened JVM, before it reads any input, and the relay (9.19), first thing,
   call:
   * Linux: `prctl(PR_SET_DUMPABLE, 0)`: no core dump whatever the signal or the
@@ -394,7 +397,10 @@ garbage collector.** What remains is listed at the end of this section.
     DACLs are deferred).
 
   Both limits, soft and hard, go to 0, so nothing in the process can raise them
-  again; programs it starts inherit the limit. Each step is read back
+  again (the hard limit also holds where `fs.suid_dumpable` is 2); programs it
+  starts inherit the limit, among them the browser on Linux when the app opens
+  it with `xdg-open` and none is running yet, which then writes no core dump
+  either. Each step is read back
   (`PR_GET_DUMPABLE`, `getrlimit`). A failure (no native access, a missing
   symbol, an error number) stops nothing: the process prints one warning line
   on standard error and goes on. Tested in a fresh JVM with the JVM options of

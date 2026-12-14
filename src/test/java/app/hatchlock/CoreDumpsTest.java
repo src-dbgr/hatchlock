@@ -60,6 +60,8 @@ class CoreDumpsTest {
             assertEquals("true", state.get("ok"), state.toString());
             assertEquals("0", state.get("after.dumpable"), state.toString());
             assertEquals("0,0", state.get("after.core"), state.toString());
+            assertEquals(state.get("before.ifInet6"), state.get("after.ifInet6"),
+                    "/proc/net/if_inet6 (InstanceFile) seen alike: " + state);
             assertFalse(errors.toString().contains("WARNING"), "no restricted-method warning: " + errors);
         }
     }

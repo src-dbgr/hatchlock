@@ -33,13 +33,15 @@ import static java.lang.foreign.ValueLayout.JAVA_LONG;
  *       of the memory on macOS is the hardened runtime of a signed app (concept 11 and 15.2).</li>
  *   <li><b>Windows:</b> nothing (see {@link #prevent()}).</li>
  * </ul>
- * The JVM flag {@code -XX:-CreateCoredumpOnCrash} only stops the JVM from asking for a dump when it crashes itself;
- * these calls cover every other way to end the process with a core dump (a {@code SIGQUIT}, {@code SIGABRT} or
- * {@code SIGSEGV} sent by another process, a crash in native code past the JVM's handlers).
+ * The JVM flag {@code -XX:-CreateCoredumpOnCrash} only stops the JVM from asking for a dump when it crashes itself
+ * (it handles {@code SIGQUIT} as a thread dump, and a {@code SIGSEGV} goes into its crash handler); these calls also
+ * cover the signals it leaves to their default action: {@code SIGABRT} (also {@code abort()} in native code, such as
+ * SQLite's heap checks), {@code SIGSYS}, {@code SIGTRAP}, {@code SIGXCPU}, and a crash inside the JVM's own error
+ * handler.
  * <p>
  * The hard limit is lowered as well, so nothing in the process can raise it again; programs this process starts
- * (the browser opener) inherit the limit, the "not dumpable" state ends at their {@code exec}. A failure stops
- * nothing: it is returned, and the caller shows it.
+ * (the browser opener, and on Linux the browser itself when {@code xdg-open} starts it) inherit the limit, the
+ * "not dumpable" state ends at their {@code exec}. A failure stops nothing: it is returned, and the caller shows it.
  */
 public final class CoreDumps {
 
