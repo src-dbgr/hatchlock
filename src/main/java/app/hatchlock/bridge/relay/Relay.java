@@ -1,5 +1,6 @@
 package app.hatchlock.bridge.relay;
 
+import app.hatchlock.CoreDumps;
 import app.hatchlock.bridge.Caller;
 import app.hatchlock.bridge.host.Installation;
 import app.hatchlock.bridge.host.InstallationCheck;
@@ -223,6 +224,12 @@ public final class Relay {
         // the browser's pipe is the raw standard output; nothing else may ever write to it
         OutputStream browser = new FileOutputStream(FileDescriptor.out);
         System.setOut(System.err);
+        // it may carry K_p in clear: no core dump of this process; a failure goes to standard error (the browser's
+        // log), never to the pipe, and stops nothing
+        CoreDumps.Result coreDumps = CoreDumps.prevent();
+        if (!coreDumps.ok()) {
+            System.err.println("hatchlock-bridge: " + coreDumps.warning());
+        }
         Optional<Caller> caller = callerOf(args);
         if (caller.isEmpty()) {
             System.exit(EXIT_BAD_CALLER);
