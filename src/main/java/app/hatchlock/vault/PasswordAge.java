@@ -77,18 +77,26 @@ final class PasswordAge {
     }
 
     private static EntryV2 withValue(EntryV2 entry, JsonValue value) {
+        return withExtKey(entry, KEY, value);
+    }
+
+    /**
+     * The entry with the key {@code key} of its {@code ext} set to {@code value} (in place of an earlier value, at the
+     * same position, else at the end), or without it for null; every other key as it was (section 12, rules 1 and 5).
+     */
+    static EntryV2 withExtKey(EntryV2 entry, String key, JsonValue value) {
         List<JsonValue.Member> members = new ArrayList<>();
         boolean placed = false;
         for (JsonValue.Member member : entry.ext().members()) {
-            if (!member.key().equals(KEY)) {
+            if (!member.key().equals(key)) {
                 members.add(member);
             } else if (value != null) {
-                members.add(new JsonValue.Member(KEY, value));
+                members.add(new JsonValue.Member(key, value));
                 placed = true;
             }
         }
         if (value != null && !placed) {
-            members.add(new JsonValue.Member(KEY, value));
+            members.add(new JsonValue.Member(key, value));
         }
         JsonValue.Obj ext = new JsonValue.Obj(members);
         if (ext.equals(entry.ext())) {

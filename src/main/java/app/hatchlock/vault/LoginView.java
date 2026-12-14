@@ -76,6 +76,13 @@ final class LoginView {
         return revised(old, next, now);
     }
 
+    /** The entry with another history (the same revision: {@link #revised} sets it). */
+    static EntryV2 withHistory(EntryV2 old, List<EntryV2.PasswordRef> history) {
+        return new EntryV2(old.kind(), old.title(), old.username(), old.urls(), old.token(), old.secret(), history,
+                old.notes(), old.fields(), old.attachments(), old.tags(), old.favorite(), old.expires(), old.reprompt(),
+                old.trashed(), old.rev(), old.created(), old.updated(), old.ext(), old.crit());
+    }
+
     /** {@code old} with another current password and history (references); everything else kept. */
     static EntryV2 withPasswords(EntryV2 old, Token token, UUID secret, List<EntryV2.PasswordRef> history, Instant now) {
         EntryV2 next = new EntryV2(old.kind(), old.title(), old.username(), old.urls(),

@@ -15,12 +15,14 @@ import { withDetails } from "../lib/entryModel";
 import { RenameTagDialog } from "../components/RenameTagDialog";
 import { HealthDialog } from "../components/HealthDialog";
 import type { TagRename } from "../api/types";
-import { ClockIcon, EditIcon, GlobeIcon, ImportIcon, KeyIcon, LockIcon, PlusIcon, PowerIcon, SearchIcon, ShieldIcon, StarIcon, TagIcon, TrashIcon } from "../components/Icons";
+import { AlertIcon, ClockIcon, EditIcon, GlobeIcon, ImportIcon, KeyIcon, LockIcon, PlusIcon, PowerIcon, SearchIcon, ShieldIcon, StarIcon, TagIcon, TrashIcon } from "../components/Icons";
 import { TrashView } from "../components/TrashView";
 import { RepromptProvider } from "../components/Reprompt";
 import { MenuButton } from "../components/MenuButton";
 import { ReadOnlyBanner, readOnlyHint, useReadOnlyControl, writeTitle } from "../components/ReadOnly";
 import { SecurityDialog } from "../components/SecurityDialog";
+import { RekeyDialog } from "../components/RekeyDialog";
+import { RotationDialog } from "../components/RotationDialog";
 import { BrowserRequests } from "../components/BrowserRequests";
 import { BrowsersDialog } from "../components/BrowsersDialog";
 import { VaultSwitcher } from "../components/VaultSwitcher";
@@ -40,7 +42,9 @@ type DialogState =
   | { kind: "export" }
   | { kind: "exportSelected" }
   | { kind: "quit" }
-  | { kind: "security" }
+  | { kind: "security"; mode?: "master" | "recovery" }
+  | { kind: "rekey" }
+  | { kind: "rotation" }
   | { kind: "browsers" }
   | { kind: "renameTag"; tag: string; count: number }
   | { kind: "health"; focus?: string }
@@ -335,6 +339,17 @@ export function Vault() {
 
         <main className="vault" aria-busy={entries === null}>
           <ReadOnlyBanner readOnly={info.readOnly} />
+          {info.rotation ? (
+            <section className="warning rotation-banner" aria-label={t("rotation.title")}>
+              <AlertIcon />
+              <p>
+                {info.rotation.open > 0 ? t("rekey.banner.text", { count: info.rotation.open }) : t("rekey.banner.done")}
+              </p>
+              <button type="button" className="button button-sm" onClick={() => setDialog({ kind: "rotation" })}>
+                {t("rekey.banner.open")}
+              </button>
+            </section>
+          ) : null}
           <BrowserRequests entries={entries} onEntriesChanged={reloadEntries} />
           {showTrash ? (
             <TrashView onBack={closeTrash} onRestored={upsert} />
@@ -583,7 +598,23 @@ export function Vault() {
             </p>
           </ConfirmDialog>
         ) : null}
-        {dialog?.kind === "security" ? <SecurityDialog onClose={closeDialog} /> : null}
+        {dialog?.kind === "security" ? (
+          <SecurityDialog
+            onClose={closeDialog}
+            initialMode={dialog.mode ?? "status"}
+            onRekey={() => setDialog({ kind: "rekey" })}
+            onOpenRotation={() => setDialog({ kind: "rotation" })}
+          />
+        ) : null}
+        {dialog?.kind === "rekey" ? (
+          <RekeyDialog
+            onClose={closeDialog}
+            onChangeMaster={() => setDialog({ kind: "security", mode: "master" })}
+            onNewRecoveryCode={() => setDialog({ kind: "security", mode: "recovery" })}
+            onOpenRotation={() => setDialog({ kind: "rotation" })}
+          />
+        ) : null}
+        {dialog?.kind === "rotation" ? <RotationDialog onClose={closeDialog} entries={entries} onEntriesChanged={reloadEntries} /> : null}
         {dialog?.kind === "browsers" ? <BrowsersDialog onClose={closeDialog} /> : null}
         {dialog?.kind === "health" ? <HealthDialog focus={dialog.focus} onClose={closeDialog} onShow={showEntry} onTrashed={(trashed) => setEntries((list) => (list ?? []).filter((e) => e.id !== trashed.id))} /> : null}
         {dialog?.kind === "renameTag" ? <RenameTagDialog tag={dialog.tag} count={dialog.count} onClose={closeDialog} onRenamed={tagRenamed} /> : null}

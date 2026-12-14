@@ -204,6 +204,40 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     }
 
     @Override
+    public synchronized RecoveryCodeOffer offerRekey(ReEntry reEntry, Secret newMaster, KeyFile newKeyFile,
+                                                     boolean removeOtherSlots)
+            throws WrongMasterException, WrongKeyFileException {
+        return current.offerRekey(reEntry, newMaster, newKeyFile, removeOtherSlots);
+    }
+
+    @Override
+    public synchronized RekeyOutcome rekey(ReEntry reEntry, Secret newMaster, KeyFile newKeyFile,
+                                           boolean removeOtherSlots, RecoveryConfirmation confirmation)
+            throws WrongMasterException, WrongKeyFileException {
+        return current.rekey(reEntry, newMaster, newKeyFile, removeOtherSlots, confirmation);
+    }
+
+    @Override
+    public synchronized Optional<RotationList> rotation() {
+        return current.rotation();
+    }
+
+    @Override
+    public synchronized Optional<RotationList.Summary> rotationSummary() {
+        return current.rotationSummary();
+    }
+
+    @Override
+    public synchronized void rotationDone(UUID id) {
+        current.rotationDone(id);
+    }
+
+    @Override
+    public synchronized ForgetOutcome forgetBeforeRekey(ReEntry reEntry) throws WrongMasterException, WrongKeyFileException {
+        return current.forgetBeforeRekey(reEntry);
+    }
+
+    @Override
     public synchronized void commitRecoveryCode(RecoveryConfirmation confirmation) {
         current.commitRecoveryCode(confirmation);
     }

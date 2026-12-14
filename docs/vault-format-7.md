@@ -414,7 +414,8 @@ state record — follows these rules.
   same JSON object**. A `crit` that names a key not present in that `ext`, or names one twice, is
   invalid. `crit` strings are compared with each other and with the keys of `ext` as sequences of
   code points after unescaping.
-* This specification defines **one key of `ext`**, `passwordSet` on the entry (12.1). The meaning
+* This specification defines **two keys of `ext`**, `passwordSet` (12.1) and `rotationDone` (12.2), both on
+  the entry. The meaning
   of `ext` keys and the rules for keeping them are in section 12.
 
 ### 8.4 Canonical form
@@ -786,9 +787,9 @@ It is a rule of the app, not encryption: the file is the same with or without it
 `ext` exists on the entry, on every field, on every URL object (optional there), on attachment
 headers and on tombstones. `crit` exists on the entry, on every field and on every URL object
 (optional there), not on headers or tombstones. Their form is section 8.3. A reader *understands*
-a key of `ext` if the version of the specification it implements defines it. Format 7 defines one,
-`passwordSet` on the entry (12.1), added to format 7 under rule 4 of section 19: a reader of
-format 7 that predates it understands none, keeps it unchanged and treats it as below.
+a key of `ext` if the version of the specification it implements defines it. Format 7 defines two,
+both on the entry and both added to format 7 under rule 4 of section 19: `passwordSet` (12.1) and
+`rotationDone` (12.2). A reader of format 7 that predates one keeps it unchanged and treats it as below.
 
 Rules for every implementation that writes:
 
@@ -848,6 +849,19 @@ Entry-level `updated` cannot say this: a new tag changes it too.
   `ext` and every other key stay as they are (rules 1 and 5); `crit` is never touched. Importers
   do not write it.
 * **Size:** the key adds at most 80 bytes to the byte count; it is part of `ext` and counted there.
+
+### 12.2 `rotationDone`: checked off the rotation list of a re-key
+
+An optional key of the **entry's** `ext` (never in `crit`): when the user confirmed, after a re-key, that the
+entry's secrets were changed at their source ("Changed at the site", section 16, `rotation`).
+
+* **Value:** `{"at": instant}`. It records only its time, which is all its meaning depends on (rule 2): it
+  checks the entry off the rotation list of a re-key whose `since` is not after `at`, and of no later one.
+* **Reading:** a malformed value counts as absent (the entry is open).
+* **Writing:** checking an entry off sets it (in place of an earlier value, else at the end of `ext`), `rev` + 1;
+  it is a content change (9.8) and subject to the byte limit (9.9). The forget step of the re-key removes it
+  from every entry together with `rotation` (section 16). Read-only entries (rule 3) are not checked off.
+* **Size:** at most 46 bytes in the byte count.
 
 **Importers** never take `ext` or `crit` from a file (not even a Hatchlock export): they write
 `{}` and `[]` (and omit them on URL objects). They always assign new random ids to entries, fields,
@@ -1004,7 +1018,7 @@ its entries and slots. Keys, all optional:
 | `migratedAt` | instant | reserved |
 | `recoveryCode` | object `{"requiredSince": instant}` | reserved; `requiredSince` is optional inside the object, other keys inside it are kept and ignored |
 | `preUpdateBackups` | array of `{"file": string, "fromFormat": integer, "created": instant}` | reserved |
-| `rotation` | object `{"since": instant, "entries": [id, …]}` | the open rotation list of a re-key (used from a later version on) |
+| `rotation` | object `{"since": instant, "entries": [id, …]}` | the open rotation list of the last re-key (see below) |
 | `formatUpdates` | array of `{"from": integer, "to": integer, "at": instant}` | reserved; `from` and `to` integers from 2 to 2^31 − 1 with `from < to` |
 | `cardNumberHint` | boolean | the vault setting for the card number hint (9.3.1); absent means `true` |
 | `browserAccess` | boolean | the vault setting "browser access" of the app's browser bridge; absent means `true`. It is a rule of the app, not of the format: `false` makes an app answer every request of a browser extension for this vault with a refusal |
@@ -1021,6 +1035,13 @@ its entries and slots. Keys, all optional:
   position and the literal text of their numbers (8.1): an implementation keeps the parsed JSON
   values and changes only the keys it owns.
 * The record must fit into one record plaintext (16 320 bytes).
+* **`rotation`** (written by versions after 2.2.0; the re-key itself is not part of the format, section 19). `since` is
+  when the re-key was made. The rotation list is **derived**, not stored: an entry is open if its `created` is not
+  after `since` and its `ext` has no `rotationDone` (12.2) whose `at` is at or after `since`; besides, every id in
+  `entries` that names an entry without `rotationDone` is open. Writers write `entries` as `[]`: a list of entry
+  ids (39 bytes each) would not fit into the 16 320 bytes of the state record for a vault of more than about 400
+  entries. A writer that finds ids there keeps them. A new re-key sets `since` anew, which puts every entry back
+  on the list; the forget step removes `rotation`.
 * **Changing `cardNumberHint`** (writer rule): setting it to `false` sets `hint = ""` on every
   field with a non-empty hint; setting it to `true` (or removing it) writes the hint of every
   `hidden` field with role `card.number` from its secret (9.3.1). Both happen in the same
@@ -1166,10 +1187,13 @@ consistent copy.
   the record it named in the same transaction (a removed field, a password moved out of the
   history, a removed attachment with all its chunks). Nothing is ever orphaned, even for a moment
   between transactions.
-* **Re-key** (a new `DK`) is not defined by format 7: it is a later phase of the concept
-  [unlock-and-recovery](concepts/unlock-and-recovery.md) (section 9). This rule fixes only what
-  re-sealing must keep: entries and tombstones with the same JSON (`rev` and `updated` unchanged),
-  secrets and chunks with the same bytes, headers with the same JSON (the `digest` is over the
+* **Re-key** (a new `DK`) is not a part of the format: the concept
+  [unlock-and-recovery](concepts/unlock-and-recovery.md) (section 9) and DESIGN.md 9.20 describe the
+  reference's. A re-key writes a valid file of this format in one transaction: a new `token_salt`, every slot
+  replaced, the former `DK` in the keyring under the former token salt and parameters (section 15) while a
+  token needs it, the state with `rotation` (section 16), and every record sealed anew under the new `RK`. This
+  rule fixes what re-sealing must keep: entries and tombstones with the same JSON (`rev` and `updated`
+  unchanged), secrets and chunks with the same bytes, headers with the same JSON (the `digest` is over the
   plaintext); read-only entries too.
 * A vault that is read-only for a reader (a slot it does not understand, rule 2) is not written at
   all: no purge, no setting, no update of the format.
@@ -1283,7 +1307,7 @@ Details the concept leaves open or ambiguous, and the rule chosen here:
    Strings in `ext` are kept by content and re-escaped canonically; only numbers keep their literal.
    Member order of `ext` objects is kept as read (8.3, 8.4).
 5. **`crit` naming a key absent from the same `ext`** is invalid (8.3).
-6. **Format 7 defines no `ext` key that may be named in `crit`** (`passwordSet`, 12.1, never is),
+6. **Format 7 defines no `ext` key that may be named in `crit`** (`passwordSet`, 12.1, and `rotationDone`, 12.2, never are),
    so any non-empty `crit` makes the entry read-only (12).
 7. **URL objects:** writers omit `ext`/`crit` when empty; a present empty one is accepted and
    dropped on rewrite (9.4).
