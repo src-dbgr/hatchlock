@@ -220,8 +220,9 @@ wrapped   = seal(SK, aad, DK)                                                   
   the text; its parameters are those of the slot (the reference writes the vault's parameters).
   The sequence number counts new codes (1 for the first code, one more for each that replaces
   it).
-* **Device.** 32 random bytes kept in the platform keychain of one device, never in the file.
-  (Used by the native apps.)
+* **Device.** 32 bytes that only one device can produce, never in the file. The native apps derive
+  them from Secure Enclave key agreement ([concepts/device-slot.md](concepts/device-slot.md)); to
+  anyone without that device they are uniformly random.
 
 The plaintext of `wrapped` is exactly 64 bytes (`DK`); any other length is invalid.
 
@@ -274,10 +275,17 @@ an object (JSON of section 8.1); its keys, all optional:
 | `label` | string | what the user calls the slot ("iPhone"); `""` if none |
 | `created` | string | when the slot was written (ISO-8601 instant, UTC) |
 | `transports` | array of strings | WebAuthn transports of a passkey |
+| `protection` | string `"biometry"` or `"passcode"` | device slots: how the device key is guarded |
+| `model` | string of at most 64 code units | device slots: the device family ("iPhone", "iPad", "Mac"), never a serial number or the user's device name |
+| `construction` | string `"se-hybrid-1"` | device slots: how the device produces its key ([concepts/device-slot.md](concepts/device-slot.md), 4.4) |
 
 Readers ignore keys they do not know (their values follow the depth and number rules of 8.1) and
-reject a known key of another type. **`created`**: a reader tolerates there any instant that
-Java's `Instant.parse` accepts (slot metas are written once and never rewritten, so a value stays
+reject a known key of another type. **`protection`, `model` and `construction`** have writer rules
+only: a reader accepts any JSON value under them (within the rules of 8.1) and shows a value of
+another type, or a string it does not expect, as unknown; the rule *reject a known key of another
+type* does not apply to them, and a reader has no bound on the length of `model` (it may cut what it
+shows). A missing or unknown `protection` is shown as unknown, never as biometric.
+**`created`**: a reader tolerates there any instant that Java's `Instant.parse` accepts (slot metas are written once and never rewritten, so a value stays
 as its writer wrote it); writers write the *instant* grammar of 8.2. A meta record is written
 once, with its slot, and never rewritten: a slot is replaced as a whole, with a new id. The
 reference writes `{"label":"","created":"…"}` for master slots.
@@ -1210,7 +1218,8 @@ Rules for later format changes:
 4. **Without a new format**, a later version may add: entry kinds and field kinds (matching the
    grammar of 9.1 and 9.3), roles (matching the grammar `[a-z]{1,15}\.[a-z]{1,24}` of 9.3: no
    digits), keys of `ext` on any object, with `crit` where a reader must understand them
-   (section 12), state keys, and parameters of the TOTP URI that a reader may ignore. A later field
+   (section 12), state keys, keys of a slot meta with writer rules only (as `protection`, `model`
+   and `construction` of 4.5), and parameters of the TOTP URI that a reader may ignore. A later field
    kind uses only the keys of the unknown-kind column of 9.3, with their types (`value` a string of
    at most 4 000 code units, `secret` an id, `secrets` an array of at most 8 ids); field kinds that
    need several secrets use `secrets`.
@@ -1302,6 +1311,14 @@ the header alone.
   and adds the former `DK` under the former token salt and parameters (section 15), the state with
   `rotation` (section 16), an entry, a secret, a tombstone, an attachment header and a chunk sealed
   anew, the passwords of tokens from before and after, and an entry with `rotationDone` (12.2).
+* `src/test/resources/vectors/device-vectors.json`, checked by `DeviceVectorsTest` (Java) and
+  recomputed by `check_crypto_vectors.py`: how the native apps produce the device key of a device
+  slot (concept device-slot, 4.4: P-256 ECDH and ML-KEM-768, combined by HKDF), `SK_D`, the wrap and a
+  meta record with `protection`, `model` and `construction` (4.5), and the record the device keeps
+  (concept 5.2), with invalid points and records.
+* `DeviceSlotsTest`: a vault with three device slots whose meta holds a value this version does
+  not know, an unknown key, `protection: 7`, a 500-character `model` and a `construction` of the
+  wrong type opens, stays writable and lists them; only device slots of version 1 are removed.
 * `src/test/resources/fixtures/format7/` (`Format7FixtureTest`; README there): a format 7 vault
   with published secrets that holds every kind, every field kind, a trashed entry, a tombstone and
   an attachment.

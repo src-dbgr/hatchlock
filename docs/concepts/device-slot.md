@@ -1,7 +1,8 @@
 # Concept: device slot with the Secure Enclave (Touch ID and Face ID)
 
 *Status: draft, December 2026 (revision 2: the findings of an adversarial self-review and of an
-independent adversarial review folded in, section 15). Nothing in it is built. It refines the device slot of the concept
+independent adversarial review folded in, section 15). Phase J (the Java side, section 7) is built;
+nothing else is. It refines the device slot of the concept
 [unlock-and-recovery.md](unlock-and-recovery.md) (section 3.5, owner decisions 10 and 11 in
 section 17), which left three points to the native-app work: how the device key is protected, what
 the app shows as the label, and how the app recognises its own slot. The slot itself (kind 4) is
