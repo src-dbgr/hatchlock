@@ -152,6 +152,11 @@ public final class Main {
             // Before any input is read: restart with the memory-hardening JVM flags
             System.exit(HardenedJvm.relaunch(args));
         }
+        // Before any input is read or any key exists: no core dump of this process (a failure stops nothing)
+        CoreDumps.Result coreDumps = CoreDumps.prevent();
+        if (!coreDumps.ok()) {
+            System.err.println(coreDumps.warning());
+        }
         System.exit(run(arguments));
     }
 

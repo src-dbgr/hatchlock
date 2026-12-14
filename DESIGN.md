@@ -371,6 +371,36 @@ garbage collector.** What remains is listed at the end of this section.
 
   The flags are defined only in `HardenedJvm`, so `java -jar` is hardened as
   well.
+* **No core dump from the operating system either** (`CoreDumps`, through the
+  Foreign Function API). `-XX:-CreateCoredumpOnCrash` only stops the JVM from
+  asking for a dump of its own crashes; a signal from another process
+  (`SIGQUIT`, `SIGABRT`, `SIGSEGV`) or a crash in native code past the JVM's
+  handlers would still leave a core file with every key in memory. So the
+  hardened JVM, before it reads any input, and the relay (9.19), first thing,
+  call:
+  * Linux: `prctl(PR_SET_DUMPABLE, 0)`: no core dump whatever the signal or the
+    `core_pattern` (systemd-coredump included), and other processes of the same
+    user without `CAP_SYS_PTRACE` can no longer `ptrace` it or read
+    `/proc/<pid>/mem`. Then `setrlimit(RLIMIT_CORE, {0, 0})`.
+  * macOS: `setrlimit(RLIMIT_CORE, {0, 0})`, no core file in `/cores`.
+    `ptrace(PT_DENY_ATTACH)` is not used: it has nothing to do with core dumps,
+    leaves the task port open and is easy to get around; keeping other
+    processes out of the memory is the hardened runtime of a signed app.
+  * Windows: nothing. There is no per-process switch a program may set for
+    itself; dumps come from Windows Error Reporting only where an administrator
+    configured them, its one exclusion (`WerAddExcludedApplication`) is a
+    lasting registry setting for every process of that name, and other
+    processes of the same user can read this one's memory there anyway (process
+    DACLs are deferred).
+
+  Both limits, soft and hard, go to 0, so nothing in the process can raise them
+  again; programs it starts inherit the limit. Each step is read back
+  (`PR_GET_DUMPABLE`, `getrlimit`). A failure (no native access, a missing
+  symbol, an error number) stops nothing: the process prints one warning line
+  on standard error and goes on. Tested in a fresh JVM with the JVM options of
+  each launcher: not dumpable and both limits 0 on Linux, both limits 0 on
+  macOS, no restricted-method warning, and a visible failure without native
+  access.
 * Library behaviour, checked in the sources:
   * One memory pool for both memory-hard functions (`crypto/KdfMemory`):
     Argon2id and scrypt use the same 1 KiB blocks, one run at a time (a
@@ -2123,7 +2153,8 @@ neither the `hs_err_pid*.log` with registers and stack of a process that may jus
 banner, which would go to standard output), no performance-data file, and the JVM's own output and
 log on standard error (`-XX:+DisplayVMOutputToStderr`, `-Xlog:all=warning:stderr`), since standard
 output is the browser's pipe; packaging/Package.java reads them from the jar). It is not hardened like the app (7.2): it holds no key and no vault, and the only secret it
-ever carries in clear is `K_p` in the one `paired` answer. Steps:
+ever carries in clear is `K_p` in the one `paired` answer; like the app it turns core dumps off for
+itself at start (`CoreDumps`, 7.2), a failure as one line on standard error. Steps:
 
 1. The canonical caller `O` from the browser's arguments (`chrome-extension://<id>/`, Firefox's
    manifest path and add-on id); any other form ends it with exit code 2.

@@ -45,7 +45,7 @@ The reasoning behind every choice is in **[DESIGN.md](../DESIGN.md)**.
 | You forget the master passphrase | The recovery code (256 random bits, kept on paper offline) sets a new master. It opens nothing else, and the file holds only its salt; guessing it is out of reach. Whoever has the code and a copy of the file has the vault: keep the sheet like a house key. |
 | A malicious website while the app runs | The app listens only on `127.0.0.1`, needs a secret session token, checks `Host` and `Origin`, and uses a strict CSP. |
 | An unattended computer | The vault locks after 5 minutes without activity, and on wake from sleep. The session token is kept in a private local folder, never in the (possibly synced) vault folder. |
-| Secrets lingering in memory | Secrets are never Java `String`s and are wiped after use. A non-moving garbage collector never copies them, and heap and core dumps are blocked. |
+| Secrets lingering in memory | Secrets are never Java `String`s and are wiped after use. A non-moving garbage collector never copies them, and heap and core dumps are blocked: besides the JVM's own options, every process that may hold a key (the app, `hatch`, the browser relay) turns core dumps off for itself at start, on Linux (`prctl(PR_SET_DUMPABLE, 0)`, which also keeps other programs of your user from reading its memory through `ptrace` or `/proc`, and `RLIMIT_CORE` 0) and macOS (`RLIMIT_CORE` 0). If that fails, it says so in one line on standard error and keeps running. |
 | Future quantum computers | There is no public-key cryptography, nothing that Shor's algorithm breaks. Every random key of the vault keeps at least 128 bits against Grover's algorithm (an encrypted export's 128-bit file key keeps about 64, as in the age format); keys derived from the master passphrase keep about half of its bits against Grover, and each guess still costs a full Argon2id run (see [Post-quantum status](#post-quantum-status)). |
 
 ## Limits
@@ -69,6 +69,10 @@ Details are in [DESIGN.md](../DESIGN.md) and [SECURITY.md](../SECURITY.md).
 - **The vault locks on wake, not before sleep:** while the computer sleeps, its
   keys are still in memory (on disk during hibernation, where only full-disk
   encryption such as FileVault, BitLocker or LUKS protects them).
+- **On Windows, other programs of your user can read the app's memory** while it
+  runs, and crash dumps are up to Windows Error Reporting: Hatchlock turns off the
+  JVM's own crash dump, but writes no lasting Windows setting to exclude itself
+  from dumps an administrator has configured.
 - **No program protects against malware** already running on your computer.
 - **Not yet independently audited.** Besides the author's own, reviews so far
   were done by AI models during development; no human cryptographer or security firm has audited the

@@ -22,7 +22,9 @@ rotation, section 9) is implemented after 2.2.0, as DESIGN 9.20 describes, with 
 concept left open or could not foresee: the rotation list is derived instead of stored as a list of ids (9.2,
 step 4), a re-key of this version removes passkey and device slots with the user's consent (phase 3 is not
 implemented, 9.2 step 3), and the forget step removes every previous password of the entries from before the
-re-key (9.3). Everything else here is not implemented yet. Section numbers of the form
+re-key (9.3). Phase 5 (memory hardening: `PR_SET_DUMPABLE` and `RLIMIT_CORE` through the Foreign Function
+API, section 11) is implemented after 2.2.0, as DESIGN 7.2 describes, for the app, `hatch` and the relay; on
+Windows nothing is done (DESIGN 7.2 says why). Everything else here is not implemented yet. Section numbers of the form
 "DESIGN 9.1" refer to [DESIGN.md](../../DESIGN.md), which describes what the code
 does.*
 
@@ -1960,7 +1962,9 @@ L. **localhost** (section 6), its own release after U, **after a second
    nothing; an old copy plus an old slot secret does not open the new file;
    rotation empties the list; "forget" removes the former key from the keyring;
    keyring-full refusal.
-5. **Memory hardening**: `PR_SET_DUMPABLE`, `RLIMIT_CORE` via FFM.
+5. **Memory hardening**: `PR_SET_DUMPABLE`, `RLIMIT_CORE` via FFM. *Implemented* (DESIGN 7.2): the hardened
+   JVM and the relay call them at start and read them back; a failure is one line on standard error and
+   stops nothing; `PT_DENY_ATTACH` on macOS and a Windows Error Reporting exclusion are deliberately not used.
 
 Throughout: every claim in DESIGN.md backed by a test, as today; no change to
 any existing label; the hardened JVM flags unchanged.
