@@ -91,6 +91,8 @@ public final class Main {
               hatch recover               forgot the master passphrase: set a new one with the
                                           recovery code (you get a new recovery code)
               hatch recovery-code [new]   show whether the vault has a recovery code; replace it
+              hatch slots                 the ways to unlock the vault (devices with Touch ID or Face ID too)
+              hatch slots remove <id>     remove a lost or stolen device
               hatch master                change the master passphrase - no password changes
               hatch keyfile               show whether the vault uses a key file (a second factor)
               hatch keyfile new <file>    write a new key file (keep a backup of it!)

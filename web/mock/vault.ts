@@ -284,6 +284,30 @@ const duplicateKey = (site: string, username: string): string => `${site.toLower
 
 export type DuplicateMode = "skip" | "add";
 
+/** A key slot as GET /api/slots answers it (docs/API.md "Key slots"). */
+export interface MockSlot {
+  id: string;
+  shortId: string;
+  kind: string;
+  kindCode: number;
+  newer: boolean;
+  label: string;
+  created: string | null;
+  platform: string | null;
+  protection: string | null;
+  model: string | null;
+  construction: string | null;
+  removable: boolean;
+}
+
+/** A device slot of a native app; `id` is 32 hex digits. */
+export function mockDevice(id: string, values: Partial<MockSlot> = {}): MockSlot {
+  return {
+    id, shortId: id.slice(0, 8), kind: "device", kindCode: 4, newer: false, label: "", created: "2026-12-01T09:00:00Z",
+    platform: "iOS", protection: "biometry", model: null, construction: "se-hybrid-1", removable: true, ...values,
+  };
+}
+
 export class MockVault {
   state: "UNINITIALIZED" | "LOCKED" | "UNLOCKED" | "TOO_NEW" | "RECOVERING" = "UNINITIALIZED";
   /** The vault's recovery code (canonical text), its number and date; null before the vault exists. */
@@ -626,8 +650,56 @@ export class MockVault {
 
   // ---- re-key and rotation (concept unlock-and-recovery 9; docs/API.md "Re-key and rotation") ----
 
-  /** Passkey and device slots (tests: a re-key must have consent to remove them). */
-  otherSlots = { passkeys: 0, devices: 0 };
+  /** Passkey slots (only counted) and device slots (GET /api/slots); tests set them. */
+  private passkeyCount = 0;
+  deviceSlots: MockSlot[] = [];
+
+  /** Passkey and device slots (tests: a re-key must have consent to remove them); setting it makes generic devices. */
+  get otherSlots(): { passkeys: number; devices: number } {
+    return { passkeys: this.passkeyCount, devices: this.deviceSlots.length };
+  }
+
+  set otherSlots(value: { passkeys: number; devices: number }) {
+    this.passkeyCount = value.passkeys;
+    this.deviceSlots = Array.from({ length: value.devices }, (_, i) =>
+      mockDevice(`d${String(i).padStart(31, "0")}`, { label: `iPhone ${i + 1}`, platform: "iOS", protection: "biometry", model: "iPhone" }),
+    );
+  }
+
+  // ---- key slots (docs/API.md "Key slots") ----
+
+  /** GET /api/slots: master, passkeys, recovery, devices. */
+  slotList(): MockSlot[] {
+    this.requireUnlocked();
+    const fixed = (id: string, kind: string, kindCode: number, created: string | null): MockSlot => ({
+      id, shortId: id.slice(0, 8), kind, kindCode, newer: false, label: "", created,
+      platform: null, protection: null, model: null, construction: null, removable: false,
+    });
+    const passkeys = Array.from({ length: this.passkeyCount }, (_, i) =>
+      ({ ...fixed(`b${String(i).padStart(31, "0")}`, "passkey", 2, null), label: `Passkey ${i + 1}` }));
+    return [
+      ...(this.master !== null ? [fixed("a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1", "master", 1, null)] : []),
+      ...passkeys,
+      ...(this.recovery !== null ? [fixed("c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3", "recovery", 3, this.recovery.created)] : []),
+      ...this.deviceSlots,
+    ];
+  }
+
+  /** POST /api/slots/remove: device slots of this version only, after the re-entry. */
+  removeDeviceSlot(keyFile: string, master: string, id: string): MockSlot {
+    this.requireUnlocked();
+    const slot = this.slotList().find((s) => s.id === id.toLowerCase());
+    if (slot === undefined) {
+      throw new HttpError(409, "The vault has no slot with this id (it may have been removed meanwhile). Nothing was changed.", "SLOT_NOT_FOUND");
+    }
+    if (!slot.removable) {
+      throw new HttpError(409, "This slot is not removed here. Nothing was changed.", "SLOT_NOT_REMOVABLE", { kind: slot.newer ? "newer" : slot.kind });
+    }
+    this.requireWritable();
+    this.checkCredentials(master, keyFile);
+    this.deviceSlots = this.deviceSlots.filter((s) => s.id !== slot.id);
+    return slot;
+  }
   /** The open re-key: when, and the entries checked off since. */
   private rotation: { since: string; done: Set<string> } | null = null;
 

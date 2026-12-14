@@ -35,6 +35,7 @@ import app.hatchlock.vault.ReEntry;
 import app.hatchlock.vault.ForgetOutcome;
 import app.hatchlock.vault.RekeyOutcome;
 import app.hatchlock.vault.RotationList;
+import app.hatchlock.vault.SlotInfo;
 import app.hatchlock.vault.SlotSummary;
 import app.hatchlock.vault.ReadOnly;
 import app.hatchlock.vault.SlotPolicyException;
@@ -101,6 +102,7 @@ import java.util.function.Supplier;
  *   hatch init                       create the vault, with its recovery code
  *   hatch recover                    forgot the master: new master and new recovery code with the recovery code
  *   hatch recovery-code [new]        whether the vault has a recovery code; a new one that replaces it
+ *   hatch slots [remove &lt;id&gt;]        the ways to unlock the vault; remove a device (Touch ID, Face ID)
  *   hatch list [search]              list entries
  *   hatch get &lt;search&gt;               show a password (masked unless --show; --copy: clipboard)
  *   hatch notes &lt;search&gt;             show the notes of an entry
@@ -152,7 +154,7 @@ public final class VaultCli {
     /** Commands that write the vault; on a read-only vault they are refused before anything is asked. */
     private static final Set<String> WRITING = Set.of("init", "add", "rotate", "rm", "import", "set-password", "import-csv",
             "master", "keyfile", "recover", "recovery-code", "field", "new", "attach", "detach", "reprompt",
-            "tag", "favorite", "expires", "rekey", "rotation");
+            "tag", "favorite", "expires", "rekey", "rotation", "slots");
 
     /** What the recovery code is for and how to keep it (concept 5.4); shown before every new code. */
     static final List<String> RECOVERY_CODE_EXPLANATION = List.of(
@@ -305,6 +307,7 @@ public final class VaultCli {
                 case "keyfile" -> keyFile(args);
                 case "rekey" -> rekey(args);
                 case "rotation" -> rotation(args);
+                case "slots" -> slots(args);
                 default -> throw new IllegalArgumentException("Unknown command \"" + args.command() + "\" - see --help");
             }
             return OK;
@@ -357,6 +360,9 @@ public final class VaultCli {
         }
         if (command.equals("recovery-code")) {
             return !args.positional().isEmpty() && args.positional().getFirst().equals("new");
+        }
+        if (command.equals("slots")) {
+            return !args.positional().isEmpty() && args.positional().getFirst().equals("remove");
         }
         if (command.equals("rotation")) {
             return !args.positional().isEmpty() && Set.of("done", "forget").contains(args.positional().getFirst());
@@ -2285,6 +2291,111 @@ public final class VaultCli {
             }
             default -> throw new IllegalArgumentException("Usage: hatch rotation [done <entry> | forget]");
         }
+    }
+
+    /** The confirmation of a device slot's removal (docs/concepts/device-slot.md, section 7). */
+    static final String DEVICE_REMOVAL = "This device can no longer unlock the current vault. Copies of the vault made"
+            + " before now can still be opened with that device. If the device may be in someone else's hands, also"
+            + " re-key the vault.";
+
+    /**
+     * {@code hatch slots}: every way to unlock the vault, without secrets; {@code hatch slots remove <id>}: removes a
+     * device slot (Touch ID or Face ID of a native app) after a lost or stolen device, with the master typed for it.
+     */
+    private void slots(Arguments args) throws WrongMasterException, WrongKeyFileException {
+        String action = args.positional().isEmpty() ? "" : args.positional().getFirst();
+        switch (action) {
+            case "" -> {
+                unlock();
+                List<SlotInfo> list = vault.slotList();
+                terminal.info(vaultLabel() + " opens with:");
+                for (SlotInfo slot : list) {
+                    terminal.info("  " + slot.shortId() + "  " + describe(slot));
+                    if ("passcode".equals(slot.protection())) {
+                        terminal.warning("Anyone who knows the login password of " + deviceName(slot)
+                                + " and has that Mac can open this vault.");
+                    }
+                }
+                if (list.stream().anyMatch(SlotInfo::removable)) {
+                    terminal.info("Remove a device that is lost or no longer used: hatch slots remove <id>" + hint.option());
+                }
+            }
+            case "remove" -> {
+                if (args.positional().size() != 2) {
+                    throw new UsageException("Usage: hatch slots remove <id> (the first digits of the id hatch slots shows)");
+                }
+                String prefix = args.positional().get(1).toLowerCase(Locale.ROOT);
+                if (!prefix.matches("[0-9a-f]{1,32}")) {
+                    throw new UsageException("\"" + Printable.of(args.positional().get(1)) + "\" is not the id of a slot: use"
+                            + " the hex digits hatch slots shows.");
+                }
+                try (Secret master = unlockWithMaster("Master passphrase:");
+                     KeyFile keyFile = vault.requiresKeyFile() ? KeyFile.read(keyFilePath) : null) {
+                    List<SlotInfo> matches = vault.slotList().stream().filter(s -> s.id().startsWith(prefix)).toList();
+                    if (matches.isEmpty()) {
+                        throw new IllegalArgumentException("No slot of " + vaultLabel() + " has an id that starts with "
+                                + prefix + ". See hatch slots" + hint.option() + ". Nothing was changed.");
+                    }
+                    if (matches.size() > 1) {
+                        throw new IllegalArgumentException(matches.size() + " slots have an id that starts with " + prefix
+                                + ": type more digits. Nothing was changed.");
+                    }
+                    SlotInfo slot = matches.getFirst();
+                    ReEntry.Master reEntry = new ReEntry.Master(master, keyFile);
+                    if (!slot.removable()) {
+                        vault.removeDeviceSlot(reEntry, slot.id()); // refused with the reason, before anything is written
+                        return;
+                    }
+                    terminal.info("Remove " + slot.shortId() + "  " + describe(slot) + "?");
+                    terminal.info(DEVICE_REMOVAL);
+                    String answer;
+                    try {
+                        answer = args.flag("--yes") ? "y" : terminal.readLine("Remove this device? [y/N]:");
+                    } catch (Terminal.EndOfInputException e) {
+                        answer = "";
+                    }
+                    if (!answer.equalsIgnoreCase("y")) {
+                        terminal.info("Nothing was changed.");
+                        return;
+                    }
+                    vault.removeDeviceSlot(reEntry, slot.id());
+                    terminal.info("Removed: " + deviceName(slot) + " can no longer unlock " + vaultLabel() + ".");
+                    SlotSummary left = vault.slots();
+                    terminal.info("If the device may be in someone else's hands, re-key the vault: "
+                            + (left.passkeys() == 0 && left.devices() == 0 ? "hatch rekey" + hint.option()
+                            : "in the web app (hatch" + hint.option() + ", Security, \"Something leaked?\")") + ".");
+                }
+            }
+            default -> throw new UsageException("Usage: hatch slots [remove <id>]");
+        }
+    }
+
+    /** One line of the slot list; label and meta are written by other apps, so they are made printable. */
+    private static String describe(SlotInfo slot) {
+        String created = slot.created() == null ? "" : ", added " + DATE.format(slot.created());
+        String label = slot.label().isEmpty() ? "" : " \"" + Printable.of(slot.label()) + "\"";
+        if (slot.newer()) {
+            return "added by a newer Hatchlock (kind " + slot.kindCode() + ")" + label + created + "; kept as it is";
+        }
+        return switch (slot.kind()) {
+            case "master" -> "master passphrase" + created;
+            case "recovery" -> "recovery code" + created;
+            case "passkey" -> "passkey" + label + created;
+            case "device" -> "device" + label + ": " + slot.platform()
+                    + (slot.model() == null ? "" : ", " + Printable.of(slot.model()))
+                    + ", " + switch (slot.protection()) {
+                        case "biometry" -> "Touch ID or Face ID";
+                        case "passcode" -> "device password";
+                        default -> "protection unknown";
+                    } + created;
+            default -> "kind " + slot.kindCode() + label + created;
+        };
+    }
+
+    /** The label of a device slot, or its platform and id when it has none. */
+    private static String deviceName(SlotInfo slot) {
+        return slot.label().isEmpty() ? "the " + slot.platform() + " device " + slot.shortId()
+                : "\"" + Printable.of(slot.label()) + "\"";
     }
 
     private static String rotationState(RotationList.Item item) {

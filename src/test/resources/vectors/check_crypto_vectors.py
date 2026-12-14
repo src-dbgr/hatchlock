@@ -15,9 +15,13 @@ format of C2SP; docs/API.md "Browser bridge"):
   under the new record key, the passwords of tokens from before and after, and an entry checked off the
   rotation list (its JSON validated by the reader rules of check_format7_vectors.py);
 * bridge-vectors.json, the cryptographic part: session keys and hello MAC, nonces, AES-256-GCM sealed
-  messages and the ones that must not open, secret frames and pairing keys.
+  messages and the ones that must not open, secret frames and pairing keys;
+* device-vectors.json, all of it: the device slot of the native apps (docs/concepts/device-slot.md 4.4, 5.1, 5.2):
+  the P-256 points and both ECDH directions, the ML-KEM-768 public key from its seed and the decapsulation of the
+  ciphertext, the hybrid derivation of the device key, SK_D, the wrap and the meta record, the record binding, the
+  enrollment record and its reader rules, and the invalid points and records.
 
-It needs the "cryptography" package (Argon2id, ChaCha20-Poly1305, AES-GCM; see requirements.txt next to
+It needs the "cryptography" package (Argon2id, ChaCha20-Poly1305, AES-GCM, P-256, ML-KEM-768; see requirements.txt next to
 this file); everything else is Python's standard library. Run from anywhere:
 
     python3 -m venv .venv
@@ -39,10 +43,12 @@ import sys
 import unicodedata
 
 from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.asymmetric import ec, mlkem
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM, ChaCha20Poly1305
 from cryptography.hazmat.primitives.hashes import SHA512
 from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
 from cryptography.hazmat.primitives.kdf.hkdf import HKDFExpand
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 FAILURES = []
 
@@ -706,6 +712,160 @@ def check_rekey(v, f7, format7):
     return count
 
 
+# ---------------------------------------------------------------------------- device slot (concept device-slot)
+
+DEVICE_IKM_LABEL = b"seed-perm-pw-mgr/v1/device/se-hybrid\0"
+DEVICE_KEY_LABEL = b"seed-perm-pw-mgr/v1/device/key"
+DEVICE_SLOT_LABEL = b"seed-perm-pw-mgr/v1/vault/slot/device"
+DEVICE_BINDING_LABEL = b"seed-perm-pw-mgr/v1/device/record-binding\0"
+P256_P = 2 ** 256 - 2 ** 224 + 2 ** 192 + 2 ** 96 - 1
+P256_B = 0x5AC635D8AA3A93E7B3EBBD55769886BC651D06B0CC53B0F63BCE3C3E27D2604B
+
+
+def device_point(encoded):
+    """The validating decoder of concept 4.4: 65 bytes, 04, coordinates below p, on the curve; else ValueError."""
+    if len(encoded) != 65 or encoded[0] != 4:
+        raise ValueError("not an uncompressed point")
+    x, y = int.from_bytes(encoded[1:33], "big"), int.from_bytes(encoded[33:], "big")
+    if x >= P256_P or y >= P256_P or (y * y - (x ** 3 - 3 * x + P256_B)) % P256_P:
+        raise ValueError("not on P-256")
+    return ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), encoded)
+
+
+def device_public(scalar):
+    key = ec.derive_private_key(int.from_bytes(scalar, "big"), ec.SECP256R1())
+    return key, key.public_key().public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)
+
+
+def device_ecdh(private_key, point):
+    secret = private_key.exchange(ec.ECDH(), device_point(point))
+    if len(secret) != 32 or secret == bytes(32):
+        raise ValueError("an all-zero shared secret is refused")
+    return secret
+
+
+def device_key(slot_id, ss_ec, ss_kem, q_e, q_se, ct, ek_se):
+    ikm = DEVICE_IKM_LABEL + ss_kem + ss_ec + ct + q_e + q_se + ek_se
+    return hkdf_expand("sha512", hkdf_extract("sha512", slot_id, ikm), DEVICE_KEY_LABEL, 32)
+
+
+def device_record_problem(file_name, record, own_platform):
+    """The reader rules of concept 5.2, in the order checked; None if the record is accepted."""
+    fixed = 4 + 3 + 16 + 32 + 65 + 1184 + 65 + 1088
+    if len(record) < 7 or record[:4] != b"HLDV":
+        return "magic"
+    if record[4] != 1:
+        return "version"
+    if record[5] != own_platform:
+        return "platform"
+    if record[6] not in (1, 2):
+        return "accessPolicy"
+    if len(record) < fixed + 2:
+        return "length"
+    length_e = struct.unpack(">H", record[fixed:fixed + 2])[0]
+    if not 1 <= length_e <= 4096:
+        return "blobLength"
+    at_k = fixed + 2 + length_e
+    if len(record) < at_k + 2:
+        return "length"
+    length_k = struct.unpack(">H", record[at_k:at_k + 2])[0]
+    if not 1 <= length_k <= 4096:
+        return "blobLength"
+    if len(record) != at_k + 2 + length_k + 32:
+        return "length"
+    if hashlib.sha256(record[:-32]).digest() != record[-32:]:
+        return "checksum"
+    if file_name != record[7:23].hex() + ".hdev":
+        return "fileName"
+    return None
+
+
+def check_device(v):
+    count = 0
+    h = bytes.fromhex
+    inputs = v["inputs"]
+    slot_id, data_key, platform = h(inputs["slotId"]), h(inputs["dataKey"]), inputs["platform"]
+    d_e, q_se = device_public(h(inputs["dE"]))
+    check(q_se.hex(), v["secureEnclave"]["qSe"], "device: Q_se")
+    kem_key = mlkem.MLKEM768PrivateKey.from_seed_bytes(h(inputs["mlkemSeed"]))
+    ek_se = kem_key.public_key().public_bytes_raw()
+    check(ek_se.hex(), v["secureEnclave"]["ekSe"], "device: ek_se from the seed d || z")
+    enrollment = v["enrollment"]
+    e, q_e = device_public(h(inputs["e"]))
+    check(q_e.hex(), enrollment["qE"], "device: Q_e")
+    ss_ec = device_ecdh(e, q_se)
+    check(ss_ec.hex(), enrollment["ssEc"], "device: ss_ec = x(e * Q_se)")
+    check(device_ecdh(d_e, q_e).hex(), enrollment["ssEc"], "device: ss_ec = x(d_E * Q_e)")
+    ct = h(enrollment["ct"])
+    ss_kem = kem_key.decapsulate(ct)
+    check(ss_kem.hex(), enrollment["ssKem"], "device: ss_kem = Decaps(ct)")
+    count += 5
+    ikm = DEVICE_IKM_LABEL + ss_kem + ss_ec + ct + q_e + q_se + ek_se
+    check(ikm.hex(), v["ikm"], "device: ikm")
+    check(hashlib.sha512(ikm).hexdigest(), v["ikmSha512"], "device: SHA-512(ikm)")
+    dkey = device_key(slot_id, ss_ec, ss_kem, q_e, q_se, ct, ek_se)
+    check(dkey.hex(), v["deviceKey"], "device: device key")
+    count += 2
+
+    slot = v["slot"]
+    params = bytes([1, platform])
+    check(params.hex(), slot["params"], "device: params")
+    aad = b"vault-slot/device/" + slot_id.hex().encode() + b"/" + hashlib.sha512(params).hexdigest().encode()
+    check(aad.decode(), slot["aad"], "device: aad")
+    sk = hkdf_expand("sha512", hkdf_extract("sha512", slot_id, dkey), DEVICE_SLOT_LABEL, 64)
+    check(sk.hex(), slot["slotKey"], "device: SK_D")
+    wrapped = record_seal(sk, aad, data_key, h(inputs["wrapNonce"]))
+    check(wrapped.hex(), slot["wrapped"], "device: wrapped")
+    check(record_open(sk, aad, wrapped), data_key, "device: the wrap opens to DK")
+    rk = record_key(data_key)
+    check(rk.hex(), slot["recordKey"], "device: RK")
+    meta_aad = b"vault-slot-meta/" + slot_id.hex().encode()
+    check(meta_aad.decode(), slot["metaAad"], "device: meta aad")
+    check(record_seal(rk, meta_aad, slot["metaJson"].encode(), h(inputs["metaNonce"])).hex(), slot["meta"], "device: meta")
+    meta = json.loads(slot["metaJson"])
+    check((meta["protection"], meta["model"], meta["construction"]), ("biometry", "iPhone", "se-hybrid-1"), "device: meta keys")
+    count += 4
+
+    binding = v["binding"]
+    bound = hmac.new(rk, DEVICE_BINDING_LABEL + slot_id, hashlib.sha512).digest()[:32]
+    check(bound.hex(), binding["binding"], "device: record binding")
+    other = hmac.new(h(binding["otherRecordKey"]), DEVICE_BINDING_LABEL + slot_id, hashlib.sha512).digest()[:32]
+    check(other.hex(), binding["otherBinding"], "device: binding under another RK")
+    check(other != bound, True, "device: another RK gives another binding")
+    record = v["record"]
+    blob_e, blob_k = h(record["blobE"]), h(record["blobK"])
+    body = (b"HLDV" + bytes([1, platform, record["accessPolicy"]]) + slot_id + bound + q_se + ek_se + q_e + ct
+            + struct.pack(">H", len(blob_e)) + blob_e + struct.pack(">H", len(blob_k)) + blob_k)
+    whole = body + hashlib.sha256(body).digest()
+    check(whole.hex(), record["record"], "device: enrollment record")
+    check(hashlib.sha256(body).hexdigest(), record["checksum"], "device: record checksum")
+    check(record["fileName"], slot_id.hex() + ".hdev", "device: record file name")
+    check(device_record_problem(record["fileName"], whole, platform), None, "device: the record is accepted")
+    count += 3
+
+    for point in v["pointsInvalid"]:
+        try:
+            device_point(h(point["point"]))
+            FAILURES.append("device: accepted the invalid point " + point["name"])
+        except ValueError:
+            pass
+        count += 1
+    fields = {"slotId": slot_id, "qE": q_e, "qSe": q_se, "ct": ct, "ekSe": ek_se}
+    for flip in v["bitFlips"]:
+        changed = dict(fields)
+        value = bytearray(changed[flip["field"]])
+        value[flip["byte"]] ^= 1 << flip["bit"]
+        changed[flip["field"]] = bytes(value)
+        key = device_key(changed["slotId"], ss_ec, ss_kem, changed["qE"], changed["qSe"], changed["ct"], changed["ekSe"])
+        check(key.hex(), flip["deviceKey"], "device: one bit of " + flip["field"])
+        check(key != dkey, True, "device: one bit of " + flip["field"] + " changes the device key")
+        count += 1
+    for bad in v["recordsInvalid"]:
+        check(device_record_problem(bad["fileName"], h(bad["record"]), platform), bad["problem"], "device: " + bad["name"])
+        count += 1
+    return count
+
+
 def main():
     folder = sys.argv[1] if len(sys.argv) > 1 else os.path.dirname(os.path.abspath(__file__))
 
@@ -720,7 +880,8 @@ def main():
     counts = [("crypto-vectors.json", check_crypto(load("crypto-vectors.json"))),
               ("rekey-vectors.json", check_rekey(load("rekey-vectors.json"), load("format7-vectors.json"), format7)),
               ("format6-vectors.json (Argon2id)", check_format6_argon2id(load("format6-vectors.json"))),
-              ("bridge-vectors.json (cryptography)", check_bridge(load("bridge-vectors.json")))]
+              ("bridge-vectors.json (cryptography)", check_bridge(load("bridge-vectors.json"))),
+              ("device-vectors.json", check_device(load("device-vectors.json")))]
     if FAILURES:
         for failure in FAILURES:
             print("MISMATCH " + failure)

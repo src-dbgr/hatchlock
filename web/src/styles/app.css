@@ -2042,7 +2042,8 @@ html:has(.topbar) {
   font-size: 15px;
 }
 
-.browser-pairings {
+.browser-pairings,
+.device-slots {
   display: grid;
   gap: 8px;
   margin: 0 0 10px;
@@ -2050,7 +2051,8 @@ html:has(.topbar) {
   list-style: none;
 }
 
-.browser-pairings li {
+.browser-pairings li,
+.device-slots li {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2058,6 +2060,11 @@ html:has(.topbar) {
   padding: 10px 12px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
+}
+
+.device-slots li > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .browser-hosts {

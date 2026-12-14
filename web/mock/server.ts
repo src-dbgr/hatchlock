@@ -256,6 +256,15 @@ export class MockServer {
       vault.unlock(master, keyFile);
       return empty();
     }
+    if (route === "GET /api/slots") return json(200, vault.slotList());
+    if (route === "POST /api/slots/remove") {
+      const fields = frameFields(body, RE_ENTRY_FIELDS + 1);
+      const reEntry = readReEntry(fields, 0);
+      const id = ascii(fields[RE_ENTRY_FIELDS]!);
+      if (!/^[0-9a-fA-F]{32}$/.test(id)) throw new HttpError(400, "Malformed request", "MALFORMED_REQUEST");
+      await this.delay(1000); // Argon2id for the re-entry
+      return json(200, vault.removeDeviceSlot(reEntry.keyFile, reEntry.master, id));
+    }
     if (route === "POST /api/slots/recovery/new") {
       const reEntry = body.length === 0 ? null : readReEntry(frameFields(body, RE_ENTRY_FIELDS), 0);
       if (reEntry !== null) await this.delay(1000);
@@ -814,6 +823,7 @@ const OCTET_ROUTES = new Set([
   "POST /api/entries/kinds",
   "POST /api/entries/login",
   "POST /api/rotation/forget",
+  "POST /api/slots/remove",
 ]);
 
 /** Replaced by PUT /api/vault/master in vault format 6: the server answers 404. */

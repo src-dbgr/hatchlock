@@ -40,6 +40,8 @@ hatch export shared.json.age --select github   # only these entries, to give the
 hatch master                                # change the master passphrase
 hatch recover                               # forgot the master: new master and new code with the recovery code
 hatch recovery-code new                     # a new recovery code (the old one works until you confirm it)
+hatch slots                                 # the ways in: master, recovery code, devices with Touch ID or Face ID
+hatch slots remove 0a1b2c3d                 # remove a lost device (the first digits hatch slots shows)
 hatch rekey                                 # something leaked: new data key, master and recovery code
 hatch rotation                              # after a re-key: the entries whose passwords to change
 hatch rotation done github                  # ... checked off once changed at the site; then: hatch rotation forget

@@ -238,6 +238,19 @@ final class ApiHandler implements HttpHandler {
     record RotationStateDto(String since, int open) {
     }
 
+    /**
+     * One key slot (docs/API.md, GET /api/slots): never a secret. Device fields are null for other kinds; meta values
+     * of the wrong type, or values this version does not know, are "unknown".
+     */
+    record SlotDto(String id, String shortId, String kind, int kindCode, boolean newer, String label, String created,
+                   String platform, String protection, String model, String construction, boolean removable) {
+        static SlotDto of(app.hatchlock.vault.SlotInfo slot) {
+            return new SlotDto(slot.id(), slot.shortId(), slot.kind(), slot.kindCode(), slot.newer(), slot.label(),
+                    slot.created() == null ? null : slot.created().toString(), slot.platform(), slot.protection(),
+                    slot.model(), slot.construction(), slot.removable());
+        }
+    }
+
     /** What a re-key did (docs/API.md, POST /api/vault/rekey). */
     record RekeyDto(String since, int open, int removedPasskeys, int removedDevices, long recoverySequence) {
     }
@@ -747,6 +760,11 @@ final class ApiHandler implements HttpHandler {
             case "POST /api/vault" -> createVault(exchange);
             case "POST /api/slots/recovery/new" -> offerRecoveryCode(exchange);
             case "POST /api/slots/recovery" -> commitRecoveryCode(exchange);
+            case "GET /api/slots" -> {
+                requireUnlocked();
+                Http.sendJson(exchange, 200, vault.slotList().stream().map(SlotDto::of).toList());
+            }
+            case "POST /api/slots/remove" -> removeDeviceSlot(exchange);
             case "POST /api/recover/start" -> startRecovery(exchange);
             case "POST /api/recover/finish" -> finishRecovery(exchange);
             case "POST /api/unlock" -> unlock(exchange);
@@ -1249,6 +1267,27 @@ final class ApiHandler implements HttpHandler {
         }
         Http.sendJson(exchange, 200, new RekeyDto(outcome.since().toString(), outcome.open(), outcome.removedPasskeys(),
                 outcome.removedDevices(), outcome.recoverySequence()));
+    }
+
+    /** A slot id in a request: 32 hex digits. */
+    private static final Pattern SLOT_ID = Pattern.compile("[0-9a-fA-F]{32}");
+
+    /**
+     * Removes a device slot (docs/API.md, POST /api/slots/remove). Frame: a re-entry (three fields), then (4) the slot
+     * id, 32 hex digits. Answers the slot removed.
+     */
+    private void removeDeviceSlot(HttpExchange exchange) throws IOException, WrongMasterException, WrongKeyFileException {
+        requireUnlocked();
+        app.hatchlock.vault.SlotInfo removed;
+        try (SecretFrame frame = readFrame(exchange, ReEntryFields.MASTER_FIELDS + 1);
+             ReEntryFields reEntry = ReEntryFields.read(frame, 0, preloadedKeyFile)) {
+            String id = new String(frame.field(ReEntryFields.MASTER_FIELDS), java.nio.charset.StandardCharsets.US_ASCII);
+            if (!SLOT_ID.matcher(id).matches()) {
+                throw new InvalidInputException(Code.MALFORMED_REQUEST, "Malformed request");
+            }
+            removed = vault.removeDeviceSlot(reEntry.reEntry(), id);
+        }
+        Http.sendJson(exchange, 200, SlotDto.of(removed));
     }
 
     /** GET /api/rotation: the open rotation list, or 409 NO_ROTATION. */

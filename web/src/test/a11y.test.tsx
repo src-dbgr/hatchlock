@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { setLanguage } from "../i18n";
 import { axeViolations } from "./axe";
 import { escape, installMock, renderApp, waitForVault } from "./harness";
+import { mockDevice } from "../../mock/vault.ts";
 
 /**
  * Accessibility checks (docs/accessibility.md): axe-core over every screen and dialog, and the keyboard
@@ -83,6 +84,25 @@ describe("axe: screens", () => {
 });
 
 describe("axe: dialogs", () => {
+  it("security: devices and the removal of one", async () => {
+    const mock = installMock();
+    mock.server.dir.current.deviceSlots = [
+      mockDevice("01010101010101010101010101010101", { label: "Work Mac", platform: "macOS", protection: "passcode", model: "Mac" }),
+      mockDevice("02020202020202020202020202020202", { label: "", protection: "unknown", model: "unknown", created: null }),
+    ];
+    const user = await openVault();
+    await user.click(screen.getByRole("button", { name: /Security/ }));
+    const security = await screen.findByRole("dialog", { name: "Security" });
+    await within(security).findByText("Work Mac");
+    await expectNoViolations("security: devices");
+    await user.click(within(security).getByRole("button", { name: "Remove Work Mac" }));
+    const dialog = await screen.findByRole("dialog", { name: "Remove device?" });
+    expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "Cancel" }));
+    await user.click(within(dialog).getByRole("button", { name: "Remove device" }));
+    await waitFor(() => expect(document.querySelector(".form-error")).not.toBeNull());
+    await expectNoViolations("security: remove a device, with an error");
+  });
+
   it("re-key steps and the rotation list", async () => {
     const mock = installMock();
     mock.server.dir.current.otherSlots = { passkeys: 1, devices: 0 };

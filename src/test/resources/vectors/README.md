@@ -12,6 +12,7 @@ not use the Java code at all.
 | `rekey-vectors.json` | the cryptographic steps of a re-key: `RK` before and after, the keyring with the former `DK`, the state with `rotation`, records sealed anew, passwords of tokens from before and after, an entry with `rotationDone` (below) | `RekeyVectorsTest` | `check_crypto_vectors.py` |
 | `format6-vectors.json` | key slots (parameters, aad, `SK_M` with and without key file, `SK_P`, `SK_R`, `SK_D`), key file id and text, recovery code, `RK`, record encryption | `Format6VectorsTest` | `check_format6_vectors.py` (standard library; its Argon2id outputs by `check_crypto_vectors.py`) |
 | `format7-vectors.json` | entries, canonical JSON and byte count, secret records, tombstones, state records, attachments and chunks, manifest, TOTP | `Format7VectorsTest` | `check_format7_vectors.py` (standard library) |
+| `device-vectors.json` | the device slot of the native apps: the hybrid derivation of the device key (P-256 ECDH and ML-KEM-768), `SK_D`, the wrap and the meta record, the record binding and the enrollment record on the device, invalid points and records (below) | `DeviceVectorsTest` | `check_crypto_vectors.py` |
 | `bridge-vectors.json` | browser bridge protocol; format in `bridge-vectors.md` | `BridgeVectorsTest` | the extension's own tests; the cryptographic part also by `check_crypto_vectors.py` |
 
 The specifications are `docs/vault-format-7.md` (section 21 lists the vault vectors), `DESIGN.md`
@@ -21,7 +22,7 @@ age v1 specification (C2SP), scrypt recipient only.
 ## Running the checks
 
 Java (part of the build): `mvn verify`, or only these tests:
-`mvn test -Dtest='CryptoVectorsTest,Argon2idDefaultVectorTest,RekeyVectorsTest,Format6VectorsTest,Format7VectorsTest,BridgeVectorsTest'`.
+`mvn test -Dtest='CryptoVectorsTest,Argon2idDefaultVectorTest,RekeyVectorsTest,DeviceVectorsTest,Format6VectorsTest,Format7VectorsTest,BridgeVectorsTest'`.
 
 Python 3.10 or later (the oldest version the pinned packages are resolved for), from the root of the repository:
 
@@ -133,3 +134,43 @@ given.
 
 The re-key transaction itself (new master and recovery slots, rows, manifest) draws its random values
 inside the vault and is tested by `RekeyTest`; these vectors fix each cryptographic step it consists of.
+
+## `device-vectors.json`
+
+The device slot of the native apps ([docs/concepts/device-slot.md](../../../../docs/concepts/device-slot.md),
+sections 4.4, 5.1 and 5.2). The vault sees an ordinary device slot of format 7 (section 4.4); the device key
+behind it is derived on the device from two Secure Enclave keys. The Java app never creates or opens such a
+slot: `DeviceVectorsTest` holds the reference of the device side, which the native apps' core must reproduce.
+All byte strings are hex; points are uncompressed (`04 || x || y`), ML-KEM values in the encodings of FIPS 203.
+
+```
+Q_se       = d_E · G                         Q_e = e · G
+ss_ec      = x(e · Q_se) = x(d_E · Q_e)      32 bytes, big-endian
+(ct, ss_kem) = ML-KEM-768.Encaps(ek_se; m)   ek_se from the key-generation seed d || z (64 bytes)
+ikm        = "seed-perm-pw-mgr/v1/device/se-hybrid\0" || ss_kem || ss_ec || ct || Q_e || Q_se || ek_se
+device key = HKDF-Expand(HKDF-Extract(salt = slot id, ikm), "seed-perm-pw-mgr/v1/device/key", 32)   HKDF-SHA-512
+SK_D       = HKDF-Expand(HKDF-Extract(salt = slot id, device key), "seed-perm-pw-mgr/v1/vault/slot/device", 64)
+binding    = first 32 bytes of HMAC-SHA-512(RK, "seed-perm-pw-mgr/v1/device/record-binding\0" || slot id)
+record     = "HLDV" · 01 · platform · access policy (01 biometry, 02 passcode) · slot id (16) · binding (32)
+             · Q_se (65) · ek_se (1184) · Q_e (65) · ct (1088) · len_E (2) · blob_E · len_K (2) · blob_K
+             · SHA-256 of everything before (32)
+```
+
+| Key | Content |
+|---|---|
+| `inputs` | `dE` (the Secure Enclave P-256 scalar), `mlkemSeed` (`d \|\| z`), `e` (the ephemeral scalar), `m` (the encapsulation message), `slotId`, `dataKey` (`DK`), `platform` (2, iOS), `wrapNonce`, `metaNonce` |
+| `secureEnclave` | `qSe`, `ekSe` |
+| `enrollment` | `qE`, `ssEc`, `ct`, `ssKem` (decapsulating `ct` with the key of `mlkemSeed` gives it too) |
+| `ikm`, `ikmSha512`, `deviceKey` | the whole `ikm`, its SHA-512, and the device key |
+| `slot` | `params`, `aad` (text), `slotKey` (`SK_D`), `wrapped` = `seal(SK_D, aad, DK)`, `recordKey` (`RK` of `DK`), `metaJson` with `protection`, `model` and `construction`, `metaAad` (text), `meta` = `seal(RK, metaAad, metaJson)` |
+| `binding` | `label` (text, `\0` for the zero byte), `binding`; `otherRecordKey` and `otherBinding`: the binding under another vault's `RK` differs |
+| `record` | `fileName` (`hex(slot id) + ".hdev"`), `accessPolicy`, `blobE`, `blobK` (placeholders for the Secure Enclave key blobs), `checksum`, `record` |
+| `pointsInvalid` | `name`, `point`: refused by the validating decoder before any key operation (not on the curve, the point at infinity, compressed, a coordinate not below p, 64 or 66 bytes) |
+| `bitFlips` | `field` (`slotId`, `qE`, `qSe`, `ct`, `ekSe`), `byte`, `bit`, `deviceKey`: one changed bit of an input of the derivation (with the same shared secrets) gives another device key, so the slot's tag fails |
+| `recordsInvalid` | `name`, `fileName`, `record`, `problem`: a record the reader refuses, with the first problem in this order: `magic`, `version`, `platform` (not the reader's own; the reader here is iOS), `accessPolicy`, `length` (any other length), `blobLength` (a blob of 0 or more than 4 096 bytes), `checksum`, `fileName` (the slot id differs from the file name). Except for `checksum`, each record has a correct checksum, so that it shows one problem only |
+
+The JDK draws the ML-KEM key-generation seed `d || z` and the encapsulation message `m` in one portion
+each; `DeviceVectorsTest` checks this, and Bouncy Castle's ML-KEM gives the same `ct` and `ss_kem` from
+`ek_se` and `m`. `check_crypto_vectors.py` derives `ek_se` from the seed and decapsulates `ct` with
+pyca/cryptography (it has no encapsulation with a given `m`), recomputes both ECDH directions, every derivation,
+the wrap, the meta record, the binding and the record, and applies the reader rules to every record.

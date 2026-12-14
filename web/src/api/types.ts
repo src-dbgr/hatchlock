@@ -281,6 +281,25 @@ export interface RotationState {
   open: number;
 }
 
+/**
+ * One key slot of the vault (GET /api/slots), never a secret. Device fields are null for other kinds; values the
+ * native app wrote that this version does not know are "unknown".
+ */
+export interface SlotInfo {
+  id: string;
+  shortId: string;
+  kind: "master" | "passkey" | "recovery" | "device" | "unknown";
+  kindCode: number;
+  newer: boolean;
+  label: string;
+  created: string | null;
+  platform: "macOS" | "iOS" | null;
+  protection: "biometry" | "passcode" | "unknown" | null;
+  model: string | null;
+  construction: string | null;
+  removable: boolean;
+}
+
 /** What a re-key did (POST /api/vault/rekey). */
 export interface RekeyOutcome {
   since: string;

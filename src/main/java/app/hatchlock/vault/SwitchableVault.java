@@ -294,6 +294,16 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     }
 
     @Override
+    public synchronized List<SlotInfo> slotList() {
+        return current.slotList();
+    }
+
+    @Override
+    public synchronized SlotInfo removeDeviceSlot(ReEntry reEntry, String id) throws WrongMasterException, WrongKeyFileException {
+        return current.removeDeviceSlot(reEntry, id);
+    }
+
+    @Override
     public synchronized void lockVault() {
         current.lockVault();
     }
