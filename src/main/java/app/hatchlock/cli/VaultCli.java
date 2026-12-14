@@ -1970,7 +1970,8 @@ public final class VaultCli {
             content = withReprompt(() -> {
                 skipped.clear();
                 warnings.clear();
-                return json ? BitwardenJsonExport.build(vault, entries, skipped, warnings) : CsvExport.build(vault, entries, skipped);
+                return json ? BitwardenJsonExport.build(vault, entries, skipped, warnings)
+                        : CsvExport.build(vault, entries, skipped, warnings);
             });
         } else {
             terminal.info("Choose a passphrase for the export (at least " + AgeFile.MIN_PASSPHRASE_CHARACTERS
@@ -1999,7 +2000,7 @@ public final class VaultCli {
                     byte[] csv = withReprompt(() -> {
                         skipped.clear();
                         warnings.clear();
-                        return CsvExport.build(vault, entries, skipped);
+                        return CsvExport.build(vault, entries, skipped, warnings);
                     });
                     try {
                         content = AgeFile.encrypt(csv, passphrase, exportLogN, random);
