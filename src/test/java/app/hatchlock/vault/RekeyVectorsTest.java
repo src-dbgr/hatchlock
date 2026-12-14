@@ -215,6 +215,7 @@ class RekeyVectorsTest {
             assertEquals(r.get("newRecord").asText(), hex(resealed), what);
             assertArrayEquals(plaintext, open(newRk, aad, resealed), what);
             assertThrows(RecordCipher.InvalidRecordException.class, () -> open(formerRk, aad, resealed), what);
+            assertThrows(RecordCipher.InvalidRecordException.class, () -> open(newRk, aad, unhex(r.get("formerRecord"))), what);
         }
 
         // passwords: a former token's key comes from the keyring now, a new token's is DK'
@@ -239,7 +240,14 @@ class RekeyVectorsTest {
         // an entry checked off after the re-key (ext.rotationDone, section 12.2)
         JsonNode done = v.get("rotationDone");
         byte[] entryJson = done.get("json").asText().getBytes(UTF_8);
-        EntryV2Codec.decode(UUID.fromString(done.get("entryId").asText()), entryJson);
+        UUID entryId = UUID.fromString(done.get("entryId").asText());
+        EntryV2 checked = EntryV2Codec.decode(entryId, entryJson);
+        EntryV2 before = EntryV2Codec.decode(entryId, unhex(v.get("resealed").get(0).get("plaintext")));
+        Instant since = Instant.parse(state.get("since").asText());
+        assertTrue(RotationDone.open(before, since), "the entry is on the rotation list after the re-key");
+        assertEquals(false, RotationDone.open(checked, since), "checked off");
+        assertEquals(before.rev() + 1, checked.rev(), "checking off is a content change");
+        assertEquals(checked.updated(), RotationDone.at(checked));
         assertEquals(done.get("record").asText(),
                 hex(seal(newRk, done.get("entryId").asText().getBytes(US_ASCII), entryJson, unhex(done.get("nonce")))));
     }

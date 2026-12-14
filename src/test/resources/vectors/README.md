@@ -8,7 +8,7 @@ not use the Java code at all.
 
 | File | What it fixes | Java test | Python check |
 |---|---|---|---|
-| `crypto-vectors.json` | Argon2id, HKDF, scrypt, tokens and their passwords, age export files (below) | `CryptoVectorsTest` | `check_crypto_vectors.py` (needs `cryptography`) |
+| `crypto-vectors.json` | Argon2id, HKDF, scrypt, tokens and their passwords, age export files (below) | `CryptoVectorsTest`; the 1 GiB Argon2id vector `Argon2idDefaultVectorTest`, in a JVM of its own | `check_crypto_vectors.py` (needs `cryptography`) |
 | `rekey-vectors.json` | the cryptographic steps of a re-key: `RK` before and after, the keyring with the former `DK`, the state with `rotation`, records sealed anew, passwords of tokens from before and after, an entry with `rotationDone` (below) | `RekeyVectorsTest` | `check_crypto_vectors.py` |
 | `format6-vectors.json` | key slots (parameters, aad, `SK_M` with and without key file, `SK_P`, `SK_R`, `SK_D`), key file id and text, recovery code, `RK`, record encryption | `Format6VectorsTest` | `check_format6_vectors.py` (standard library; its Argon2id outputs by `check_crypto_vectors.py`) |
 | `format7-vectors.json` | entries, canonical JSON and byte count, secret records, tombstones, state records, attachments and chunks, manifest, TOTP | `Format7VectorsTest` | `check_format7_vectors.py` (standard library) |
@@ -21,24 +21,29 @@ age v1 specification (C2SP), scrypt recipient only.
 ## Running the checks
 
 Java (part of the build): `mvn verify`, or only these tests:
-`mvn test -Dtest='CryptoVectorsTest,Format6VectorsTest,Format7VectorsTest,BridgeVectorsTest'`.
+`mvn test -Dtest='CryptoVectorsTest,Argon2idDefaultVectorTest,RekeyVectorsTest,Format6VectorsTest,Format7VectorsTest,BridgeVectorsTest'`.
 
-Python 3.10 or later, from the root of the repository:
+Python 3.10 or later (the oldest version the pinned packages are resolved for), from the root of the repository:
 
 ```sh
 python3 -I src/test/resources/vectors/check_format6_vectors.py
 python3 -I src/test/resources/vectors/check_format7_vectors.py
 
 python3 -m venv .venv
-.venv/bin/pip install -r src/test/resources/vectors/requirements.txt
+.venv/bin/pip install --require-hashes --only-binary :all: -r src/test/resources/vectors/requirements.txt
 .venv/bin/python -I src/test/resources/vectors/check_crypto_vectors.py
 ```
+
+`requirements.txt` pins every package with its hashes, so pip installs exactly the reviewed wheels.
+It is generated from `requirements.in` (the direct dependency) with
+`uv pip compile --generate-hashes --universal --python-version 3.10 requirements.in -o requirements.txt`
+in this folder; Dependabot keeps it up to date.
 
 `check_crypto_vectors.py` reads the files from its own folder (or from the folder given as its
 argument) and loads `check_format7_vectors.py` from there for the entry and state reader rules.
 Each script exits with 0 and prints the number of vectors it checked, or prints every mismatch and
 exits with 1. `check_crypto_vectors.py` takes about a second (Argon2id with 1 GiB included) and
-needs about 1.1 GiB of memory. A mismatch is a finding: either the Java code or the specification
+needs about 1.4 GB of memory. A mismatch is a finding: either the Java code or the specification
 (or the script) is wrong, and the vectors are never written anew to make it go away. The
 constructions are released; a change would make existing vaults, tokens or exports unreadable.
 

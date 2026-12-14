@@ -38,3 +38,14 @@ updates:
     groups:
       npm-minor-patch:
         update-types: [minor, patch]
+
+  - package-ecosystem: pip
+    directory: /src/test/resources/vectors
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: chore(deps-dev) # the independent vector check in CI (cryptography); nothing of it ships
+    groups:
+      pip-minor-patch:
+        update-types: [minor, patch]

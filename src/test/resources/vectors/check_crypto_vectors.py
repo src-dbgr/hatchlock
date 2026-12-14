@@ -20,12 +20,14 @@ format of C2SP; docs/API.md "Browser bridge"):
 It needs the "cryptography" package (Argon2id, ChaCha20-Poly1305, AES-GCM; see requirements.txt next to
 this file); everything else is Python's standard library. Run from anywhere:
 
-    python3 -m venv .venv && .venv/bin/pip install -r src/test/resources/vectors/requirements.txt
+    python3 -m venv .venv
+    .venv/bin/pip install --require-hashes --only-binary :all: -r src/test/resources/vectors/requirements.txt
     .venv/bin/python -I src/test/resources/vectors/check_crypto_vectors.py [folder of the vector files]
 
 Exit code 0 if every vector matches; it prints the number of checked vectors per file.
 """
 import base64
+import datetime
 import hashlib
 import hmac
 import importlib.util
@@ -614,16 +616,21 @@ def check_rekey(v, f7, format7):
     check(former_keys and former_keys.hex(), k["formerPlaintext"], "re-key: former keyring opens under RK")
     check(record_seal(former_rk, b"vault-keyring", former_keys or b"", bytes.fromhex(k["formerNonce"])).hex(),
           k["formerRecord"], "re-key: former keyring record")
-    imported_kdf = (k["importedKdf"]["m"], k["importedKdf"]["t"], k["importedKdf"]["p"])
     former_salt = bytes.fromhex(former["tokenSalt"])
-    # kept: the keys a token still needs (the imported one; the dropped one is no longer needed), in their order,
-    # then the former DK under the former token salt and the vault's parameters
-    kept = [e for e in keyring_entries(former_keys or b"")
-            if (e[0], e[1]) == (bytes.fromhex(k["importedSalt"]), imported_kdf)]
-    check(len(kept), 1, "re-key: the imported key is kept")
-    check(any(e[0] == bytes.fromhex(k["droppedSalt"]) for e in keyring_entries(former_keys or b"")), True,
-          "re-key: the former keyring holds the key that is dropped")
-    new_keys = b"".join(s + struct.pack(">IBB", *p) + key for s, p, key in kept) + former_salt + kdf + former_dk
+    former_id = (former_salt, (former["m"], former["t"], former["p"]))
+    # needed after the re-key (section 15): the key of every token that does not use DK' (here the tokens whose key
+    # comes from the keyring) and the former DK, under the former token salt and the vault's parameters
+    needed = {former_id}
+    for t in v["tokens"]:
+        if t["keyFrom"] == "keyring":
+            d = token_decode(t["text"])
+            needed.add((d["salt"], (d["m"], d["t"], d["p"])))
+    old_entries = keyring_entries(former_keys or b"")
+    kept = [e for e in old_entries if (e[0], e[1]) in needed]  # retained in their order
+    check(len(kept) < len(old_entries), True, "re-key: a key no token needs is dropped")
+    new_keys = b"".join(s + struct.pack(">IBB", *p) + key for s, p, key in kept)
+    if not any((e[0], e[1]) == former_id for e in kept):
+        new_keys += former_salt + kdf + former_dk  # then appended
     check(new_keys.hex(), k["newPlaintext"], "re-key: new keyring plaintext")
     check(record_seal(new_rk, b"vault-keyring", new_keys, bytes.fromhex(k["newNonce"])).hex(), k["newRecord"],
           "re-key: new keyring record")
@@ -648,6 +655,7 @@ def check_rekey(v, f7, format7):
         new_record = record_seal(new_rk, aad, plaintext, bytes.fromhex(r["newNonce"]))
         check(new_record.hex(), r["newRecord"], what + ": sealed anew under RK'")
         check(record_open(former_rk, aad, new_record), None, what + ": not under the former RK")
+        check(record_open(new_rk, aad, bytes.fromhex(r["formerRecord"])), None, what + ": former record not under RK'")
         count += 1
 
     ring = {(s, p): key for s, p, key in keyring_entries(new_keys)}
@@ -667,8 +675,24 @@ def check_rekey(v, f7, format7):
 
     done = v["rotationDone"]
     entry = format7.read_entry(done["json"])
-    at = json.loads(done["json"])["ext"]["rotationDone"]["at"]
-    check(at >= st["since"], True, "re-key: rotationDone at or after since")
+    checked = json.loads(done["json"])
+    resealed_entry = next(r for r in v["resealed"] if r["table"] == "entries")
+    before = json.loads(bytes.fromhex(resealed_entry["plaintext"]))
+    check(done["entryId"], resealed_entry["aad"], "re-key: checked-off entry id")
+    at = checked["ext"]["rotationDone"]["at"]
+
+    def when(text):  # (second, nanosecond): fromisoformat of Python 3.10 does not take 9 fraction digits
+        canonical = format7.instant(text, "an instant")
+        return (datetime.datetime.strptime(canonical[:19], "%Y-%m-%dT%H:%M:%S"),
+                int(canonical[20:-1].ljust(9, "0")) if canonical[19] == "." else 0)
+
+    check(when(at) >= when(st["since"]), True, "re-key: rotationDone at or after since")
+    check(checked["rev"], before["rev"] + 1, "re-key: checking off adds 1 to rev")
+    check(checked["updated"], at, "re-key: updated is the time of the check mark")
+    rest = {k: x for k, x in checked.items() if k not in ("rev", "updated")}
+    rest["ext"] = {k: x for k, x in checked["ext"].items() if k != "rotationDone"}
+    check(rest, {k: x for k, x in before.items() if k not in ("rev", "updated")},
+          "re-key: the checked-off entry is the re-sealed one apart from rotationDone, rev and updated")
     check(record_seal(new_rk, done["entryId"].encode("ascii"), done["json"].encode("utf-8"),
                       bytes.fromhex(done["nonce"])).hex(), done["record"], "re-key: checked-off entry record")
     count += 1

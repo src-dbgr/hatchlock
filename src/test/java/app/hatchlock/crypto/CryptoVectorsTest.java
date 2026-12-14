@@ -54,6 +54,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * age encryptions draw theirs from a {@link SecureRandom} that hands out the listed bytes, through the public
  * {@code SecureRandom} parameter of {@link AgeFile}; no production code was changed for these vectors.
  * <p>
+ * The Argon2id vector of the default parameters (1 GiB) is checked by {@link Argon2idDefaultVectorTest}, which
+ * surefire runs in a JVM of its own (pom.xml); writing the file computes it here.
+ * <p>
  * The constructions are released and must never change, so the file is not written anew.
  */
 class CryptoVectorsTest {
@@ -151,26 +154,16 @@ class CryptoVectorsTest {
      * of the test JVM once this test is done.
      */
     private static byte[] argon2id(Secret input, byte[] salt, KdfParameters kdf) {
-        byte[] result;
         try (Secret output = new Argon2idKdf(new KdfMemory()).deriveKey(input, salt, kdf)) {
-            result = output.bytes().clone();
+            return output.bytes().clone();
         }
-        if (kdf.memoryKiB() > KdfParameters.MIN_MEMORY_KIB) {
-            releaseHeap();
-        }
-        return result;
     }
 
     /**
-     * Collects the blocks of the pool just used before the next test runs: the heap checks of the key derivations
-     * (KdfMemory) count used heap, garbage included, and the test JVM has 2 GiB.
+     * Vectors of more memory than this are checked by {@link Argon2idDefaultVectorTest} in a JVM of its own: 1 GiB
+     * of Argon2id in the shared test JVM would leave garbage that the heap checks of later key derivations count.
      */
-    private static void releaseHeap() {
-        Runtime runtime = Runtime.getRuntime();
-        for (int i = 0; i < 5 && runtime.totalMemory() - runtime.freeMemory() > 512L << 20; i++) {
-            System.gc();
-        }
-    }
+    static final int SHARED_JVM_MAX_MEMORY_KIB = 256 * 1024;
 
     private static byte[] argon2idOfPassphrase(String passphrase, byte[] salt, KdfParameters kdf) {
         try (Secret input = Secret.fromPassphrase(passphrase.toCharArray())) {
@@ -309,7 +302,7 @@ class CryptoVectorsTest {
 
     // ------------------------------------------------------------------ check
 
-    private static JsonNode vectors() throws Exception {
+    static JsonNode vectors() throws Exception {
         try (InputStream in = CryptoVectorsTest.class.getResourceAsStream(RESOURCE)) {
             assertNotNull(in, "src/test/resources" + RESOURCE);
             return new ObjectMapper().readTree(in);
@@ -326,6 +319,9 @@ class CryptoVectorsTest {
         int checked = 0;
 
         for (JsonNode v : all.get("argon2id")) {
+            if (v.get("m").asInt() > SHARED_JVM_MAX_MEMORY_KIB) {
+                continue; // Argon2idDefaultVectorTest, in a fork of its own
+            }
             assertEquals("seed-perm-pw-mgr/v1/argon2id", new String(Argon2idKdf.ASSOCIATED_DATA, US_ASCII));
             assertEquals(v.get("x").asText(), new String(Argon2idKdf.ASSOCIATED_DATA, US_ASCII));
             byte[] input = unhex(v.get("input"));
