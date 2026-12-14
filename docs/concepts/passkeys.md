@@ -1,7 +1,7 @@
 # Concept: Hatchlock as a passkey provider
 
-*Status: draft, December 2026 (revision 1: the findings of an adversarial self-review folded in,
-section 11). Nothing in it is built. It adds **stored passkeys** (WebAuthn credentials of websites)
+*Status: draft, December 2026 (revision 2: the findings of an independent adversarial review
+folded in, section 11.2; revision 1: an adversarial self-review, section 11.1). Nothing in it is built. It adds **stored passkeys** (WebAuthn credentials of websites)
 to the vault and lets the browser extension of [browser-extension.md](browser-extension.md) sign
 in with them, with the native credential provider of macOS and iOS as a later step. The vault file
 keeps `user_version = 7`: everything fits the rules for later additions of format 7. Section
@@ -96,14 +96,14 @@ What exists:
 | # | Question | Decision | Section |
 |---|---|---|---|
 | D1 | How does the extension take WebAuthn calls? | A content script in the page's main world replaces `navigator.credentials.create`/`get`, as Bitwarden, 1Password and Proton Pass do; no browser offers a provider API to extensions. Opt-in, with the all-sites permission it needs | 4 |
-| D2 | Who decides origin and RP ID? | The background, from the browser's `sender` data of the isolated-world content script; checked again in the app. The main-world shim has no authority | 4.3, 4.4 |
+| D2 | Who decides origin and RP ID? | The background, from the browser's `sender` data of the isolated-world content script, which must agree with the document's own `self.origin`; checked again in the app. The main-world shim has no authority, and the relay accepts messages only from its own window | 4.3, 4.4 |
 | D3 | Where is the key used? | Only in the app. The extension sends the request; the app builds `clientDataJSON` and the authenticator data and signs | 5 |
 | D4 | Frames, related origins, permissions policy | Top-level documents only; a cross-origin iframe, a related-origin RP ID or a policy that forbids the call goes to the browser's own WebAuthn unchanged | 4.5 |
-| D5 | Counter, flags | Signature counter always 0; BE = 1; BS as the app knows the vault is backed up; UV only after a real verification | 5.3, 5.7 |
+| D5 | Counter, flags | Signature counter always 0; BE = 1; BS = 1 only with folder sync on; UV only after a verification made in this ceremony | 5.3, 5.7 |
 | D6 | Attestation | `none`, AAGUID all zeros | 5.4 |
 | D7 | Algorithms | ES256 required, EdDSA (Ed25519) when the RP offers it first | 5.5 |
 | D8 | Storage | Field kind `passkey` (public data in the field's `ext.passkey`, private key in its `secret`), on `login` entries and on a new entry kind `passkey` for accounts without a password; no `crit`; no new `user_version` | 6 |
-| D9 | Protection of pre-passkey exports | The secret record begins with the byte `0xFF`, so no version that predates passkeys can open it as text and export it | 6.5 |
+| D9 | Protection of pre-passkey exports | Every passkey secret record begins with the byte `0xFF` and a type tag, so no released version can open it as text and export it; proposed as a general F7 §19 rule for records of later kinds | 6.5 |
 | D10 | Export | Only the encrypted complete export carries private keys; plain JSON and CSV never | 7.2 |
 | D11 | Recommendation | Implement, in phases, starting after the extension's MVP has shipped; phase 0 (specification, vectors, spikes) can start now | 13 |
 
@@ -113,8 +113,8 @@ What exists:
 
 | Mechanism | What it is | Usable here? |
 |---|---|---|
-| **Main-world override** of `navigator.credentials.create`/`get` by a content script | The extension injects a script into the page that keeps references to the native functions and replaces them with its own; Bitwarden documents exactly this [8], 1Password and Bitwarden both still do it [10], and Proton Pass offers passkeys in its extension [9] | **Yes**, Chrome, Edge and Firefox. Chrome runs content scripts in `world: "MAIN"` and warns that "the host page can access and interfere with the injected script" [5]. Firefox supports the main world for `scripting.executeScript` since Firefox 128 [6]; for registered content scripts **(spike S2)**; alternatively Firefox's `exportFunction` defines the replacement from the isolated world |
-| **`chrome.webAuthenticationProxy`** | Lets an extension intercept WebAuthn requests and answer them; documented for "remote desktop software running on a remote host"; only one extension can be attached at a time [4] | **No** as the basis: its stated purpose is remote desktop, a second extension (a remote-desktop tool) cannot attach while it is attached, and store review for another purpose is uncertain. Whether it would let the browser build the client data from its own origin is **(spike S4)**, kept as an option |
+| **Main-world override** of `navigator.credentials.create`/`get` by a content script | The extension injects a script into the page that keeps references to the native functions and replaces them with its own; Bitwarden documents exactly this [8]; 1Password does it too [10], and a WebAuthn working-group post notes that both still do [20]; Proton Pass offers passkeys in its extension [9] | **Yes**, Chrome, Edge and Firefox. Chrome runs content scripts in `world: "MAIN"` and warns that "the host page can access and interfere with the injected script" [5]. Firefox supports the main world for `scripting.executeScript` since Firefox 128 [6]; for registered content scripts **(spike S2)**; alternatively Firefox's `exportFunction` defines the replacement from the isolated world |
+| **`chrome.webAuthenticationProxy`** | Lets an extension intercept WebAuthn requests and answer them; documented for "remote desktop software running on a remote host"; only one extension can be attached at a time [4] | **No**: its stated purpose is remote desktop; only one extension can attach; while attached the browser's own WebAuthn is set aside and the extension answers with the complete response, client data included, so it gains nothing over the override in who builds the client data, and it takes the browser's own passkeys and security keys away. Spike S4 only confirms this and is expected to be negative |
 | **Firefox: extensions asserting RP IDs** | Firefox lets an extension's own pages use the RP ID of a domain the extension has host permission for (bug 1956484, fixed) [7] | **No**: that is the extension *using* WebAuthn as a client for its own service, not providing credentials to pages |
 | **OS provider interfaces** | Windows 11 plugin passkey managers (general availability with the November 2025 update; 1Password and Bitwarden first) [11]; Apple `ASCredentialProviderExtension` with passkey registration from iOS 17 and macOS 14 [12]; Android Credential Manager | Not through the extension; only by a native app (section 9). The browser then asks the OS, and the OS asks the provider, which is the cleanest model: the browser keeps building the client data |
 | **Safari Web Extensions** | Content scripts as in the other browsers; Proton Pass reports creating and using passkeys in Safari through its extension [9] | Not now: Hatchlock has no Safari extension (BE 10.4); the native provider (section 9) is the better route on Apple platforms |
@@ -152,19 +152,37 @@ page script ──▶ shim (main world) ──▶ relay script (isolated world) 
   `getTransports()`) **(spike S1)**. It defines the replacements as non-writable, non-configurable
   properties, which only keeps honest page code from breaking them by accident. It is **not a
   security boundary**: any script of the page can call it, replace it, wrap it or post the same
-  messages it posts [10].
+  messages it posts [10]. A page can also detect it (its functions are not native code).
 * **Why that is acceptable:** the shim can only ask for what the page could ask for anyway, a
   WebAuthn ceremony *for this document*. The page cannot choose the origin, cannot widen the RP
   ID beyond what the origin allows, and cannot skip the user's click. A forged message is the same
   as a legitimate call. Everything that decides is outside the page's reach.
-* **The relay script** (isolated world) accepts one message type, validates its shape and sizes
-  (5.9), checks the permissions policy (4.5) and forwards it with `runtime.sendMessage`. It adds no
-  origin of its own.
-* **The background** takes the document's origin from the browser: `sender.origin` (Chrome) or the
-  origin of `sender.url` (Firefox), together with `sender.frameId` (must be 0) and
-  `sender.documentId` where available; it refuses an opaque origin, a scheme other than `https:`
-  and a sender that is not a tab. It never takes an origin from the message. This is the rule of
-  BE 5.1 ("the URL is the browser's") applied to WebAuthn.
+* **The relay script** (isolated world) accepts a message from the shim only if
+  `event.source === window` and `event.origin === self.origin` (its own isolated-world view of the
+  document), so that a frame of another origin cannot `parent.postMessage` a forged request into the
+  top document and have it treated as a top-level call (finding H1). It answers only into the same
+  window, with `window.postMessage(answer, self.origin)`, never with the target `"*"`, and only once
+  per request id. It accepts one message type, validates its shape and sizes (5.9), checks the
+  permissions policy (4.5), refuses to act if `self.origin` is `"null"` (an opaque origin), and
+  forwards the request on a `runtime.connect` port of its own, one per request, together with
+  `self.origin`.
+* **The background** takes the document's origin from the browser and requires that it agrees with
+  the document's own view: in Chrome `sender.origin`, which must equal the origin of `sender.url`
+  and the relay's `self.origin`; in Firefox, which has no `sender.origin`, the origin of
+  `sender.url`, which must equal the relay's `self.origin`. A missing value, `"null"` or any
+  disagreement hands the request to the browser. The reason (finding H2): a document served from
+  the RP's URL with CSP `sandbox` (a user-upload preview on the RP's own host) has an opaque origin,
+  for which native WebAuthn refuses, while `sender.url` still says `https://rp.example`; the
+  document's `self.origin` is `"null"` and the isolated world sees it unmodified by the page.
+  Further: `sender.frameId` must be 0; in Chrome `sender.documentLifecycle` must be `"active"`
+  (no prerendered or back/forward-cached document); the sender must be a tab; the scheme `https:`.
+  It never takes an origin from the message alone. This is the rule of BE 5.1 ("the URL is the
+  browser's") applied to WebAuthn.
+* **One channel per request** (finding M4): the answer goes back only on the port the request came
+  on; the port's disconnect (the relay sends it on `pagehide`, the browser on navigation) cancels the
+  request in the chooser and in the app. Before it asks the app to sign, and again before it sends
+  the answer, the background reads the tab's current URL (`tabs.get`) and cancels if its origin is
+  no longer the request's.
 * **The app** re-checks the RP ID against that origin (4.4) with its own code, so that a bug in the
   extension's check is not enough.
 
@@ -191,7 +209,12 @@ browser gives the page the answer it would have given without Hatchlock.
 The app runs the same check on the origin it receives and on the RP ID of the request, and adds the
 RP ID's registrable domain to the confirmation text. **PSL drift:** a suffix added to the PSL after
 the snapshot makes our check more permissive than the browser's until the next release (BE
-finding 22); the release checklist already updates the snapshot.
+finding 22); the release checklist already updates the snapshot. Because of it (finding M5), the
+chooser names both whenever the page's host is not the RP ID itself, as its first line:
+"`evil.foo.app` asks for a passkey of `foo.app`", and lists each passkey with the host it was
+created on (the entry's website); a page on a host that is neither the RP ID, nor the creation
+host, nor a subdomain of the creation host gets the passkey only after a second click on that
+line, like a `site` match of BE 6.3.
 
 Phishing follows from rule 3: on `paypa1.com` or `xn--pypal-4ve.com` no passkey of `paypal.com`
 can be requested, so none is offered; the lookalike warning of BE 6.4 is shown in the chooser if the
@@ -231,9 +254,11 @@ page's registrable domain resembles one that has passkeys.
   active after 600 ms and while the window has had the focus for that time, as *Allow once* does
   (BE 5.2).
 * **No passkey for this RP ID** (`get`), or none of the `allowCredentials`: the request goes to the
-  browser at once, without a chooser. The page cannot tell the difference from timing that it
-  could not already see (the browser's own UI appears either way), and the user is not shown an
-  empty window.
+  browser at once, without a chooser, so the user is not shown an empty window. A page *can* tell
+  the two cases apart for its own RP ID (the chooser and the browser's UI settle the promise
+  differently, and the shim is detectable), so it learns whether this user keeps a passkey for it
+  in Hatchlock. It learns nothing about other RP IDs. Accepted (finding L1): the RP already knows
+  which credentials it registered.
 * **Conditional mediation** (`mediation: "conditional"`, passkeys in the autofill of a username
   field): phase 2 passes it to the native function **and** keeps it pending in the relay script;
   if the user opens the extension's popup on that page and chooses a passkey, the extension aborts
@@ -241,15 +266,43 @@ page's registrable domain resembles one that has passkeys.
   the assertion. Nothing happens without that click. Hatchlock passkeys in the browser's own
   autofill list are not possible from an extension.
 * **`AbortSignal` from the page:** closes the chooser and cancels the request in the app.
-* **One request per tab** at a time; a second while one is pending is handed to the browser.
-  Navigating away cancels it.
+* **Against chooser spam** (finding M3): one request per tab at a time, and **at most one chooser
+  open in the whole browser**; a further request is handed to the browser. After a chooser is
+  aborted by the page or cancelled by the user, the same tab and origin get no chooser for 10
+  seconds (handed to the browser). A modal request made without transient user activation
+  (`navigator.userActivation.isActive` read in the isolated world) is handed to the browser, except
+  conditional mediation, which never opens a chooser by itself. Navigating away cancels a request.
+* **Vault locked or app not running:** a modal request opens the chooser with *Open Hatchlock*
+  (unlock happens in the app, BE 3.4) and *Use another device or security key*; it stays pending
+  until the vault is unlocked and then lists the passkeys. Conditional requests stay with the
+  browser.
+* **Other mediation modes and methods** (finding M6). Hatchlock acts only through the chooser or the
+  popup, never without UI:
+  * `mediation: "silent"` and `"immediate"`, and `create` with `mediation: "conditional"`
+    (conditional create, an automatic upgrade to a passkey after a password sign-in): handed to the
+    browser.
+  * `PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()`,
+    `isConditionalMediationAvailable()`, `getClientCapabilities()` and the parsing helpers: not
+    replaced; the browser answers.
+  * The L3 signal methods (`signalUnknownCredential`, `signalAllAcceptedCredentials`,
+    `signalCurrentUserDetails`): passed to the browser; a later phase may *mark* a Hatchlock passkey
+    the RP says it no longer knows ("the site says this passkey was removed"), never delete or
+    change one by itself.
+* **The same account again** (finding M7): a `create` for an RP ID and user handle for which the
+  vault already has a passkey replaces it, as WebAuthn expects of an authenticator: the chooser says
+  "Replace the passkey for `<user name>` on `<rpId>`"; on confirmation the new passkey is a new field
+  (new credential id, new key) in the same entry, and the old field and its secret are deleted in
+  the same transaction. The old credential then no longer signs; it remains registered at the RP
+  until removed there.
 
 ### 4.7 Other providers in the same browser
 
 Two extensions that both replace `navigator.credentials` break each other: the last one wins, or a
 non-configurable property of the first makes the second fail; users of 1Password and Bitwarden
-report this [10]. The shim detects a replaced (non-native) function at injection, does not
-install itself on such a page, and the popup says which setting conflicts. The user guide advises
+report this [21]. The shim detects another provider at injection, by checking that
+`navigator.credentials` is still the original `CredentialsContainer` object (not a `Proxy` or a
+replacement, finding L5) and that its `create` and `get` are the native functions; it then does
+not install itself on that page, and the popup says which setting conflicts. The user guide advises
 one passkey provider per browser profile.
 
 ## 5. The authenticator in the app
@@ -260,7 +313,7 @@ Two requests are added to the bridge API (BE 5.1), carried in the existing encry
 
 | Request | Needs | Answer |
 |---|---|---|
-| `passkey.list {origin, rpId, allow: [credentialId…] \| null, mediation}` | session | up to 20 `{ref, title, userName, userDisplayName, created}` for the RP ID: display data only; counts as a lookup (200 per unlock) |
+| `passkey.list {origin, rpId, allow: [credentialId…] \| null, mediation}` | session | up to 20 `{ref, title, userName, userDisplayName, created}` for the RP ID: display data only; its own budget (5.10) |
 | `passkey.get {ref, origin, rpId, challenge, uv}` | session, user gesture in the chooser | `{credentialId, clientDataJSON, authenticatorData, signature, userHandle}` |
 | `passkey.create {origin, rp, user, challenge, pubKeyCredParams, excludeCredentials, uv, residentKey, extensions, attach}` | session, pairing scope `write`, user gesture in the chooser | `{credentialId, clientDataJSON, attestationObject, publicKeyAlgorithm, publicKey}`; the shim adds the transports (5.6) |
 
@@ -303,12 +356,12 @@ No extension outputs in the authenticator data (`ED` = 0).
 |---|---|---|
 | UP | 0 | 1: every ceremony needs the click in the chooser |
 | UV | 2 | 1 only after a verification (5.7) |
-| BE | 3 | **1**: the key lives in a file that is backed up, copied and synced; it is a multi-device credential, and BE is permanent [1] |
-| BS | 4 | 1 if the app knows the vault is backed up since the credential was created: folder sync is on (FS), or the newest backup in the app's backup folder (DESIGN, *Back up*) is later than the passkey's `created`; else 0. BS may change over time [1] |
+| BE | 3 | **1**: the key lives in a file that can be backed up, copied and synced; it is a multi-device credential, and BE is permanent [1] |
+| BS | 4 | 1 only while folder sync is on (FS): then another device holds a copy. A backup in the app's backup folder may sit on the same disk and does not count (finding L4); the app cannot know where the user copied it. Else 0. BS may change over time [1] |
 | AT | 6 | 1 in `create` only |
 
-So a `get` has flags `0x19` (UP, BE, BS) or `0x1d` (with UV), a `create` `0x59` or `0x5d`, and
-`0x09`/`0x0d`/`0x49`/`0x4d` without BS.
+So a `get` has flags `0x09` (UP, BE) or `0x0d` (with UV), a `create` `0x49` or `0x4d`, and with
+folder sync on `0x19`/`0x1d`/`0x59`/`0x5d`.
 
 **The signature counter is always 0.** Authenticators that do not implement a counter keep it at
 zero, and RPs then skip the clone check [1] (§6.1.1). An incremented counter would be wrong for
@@ -347,6 +400,9 @@ runs, without attestation to make it trustworthy [13]. Privacy first; open quest
 * **Signing.** Over `authenticatorData || SHA-256(clientDataJSON)` ([1] §6.3.3). ES256 with
   **deterministic nonces (RFC 6979)** [17], so that no signature depends on the DRBG at signing
   time and the vectors pin exact bytes; Ed25519 is deterministic by construction (RFC 8032 [18]).
+  *Hedged* signatures (RFC 6979 with added randomness) resist fault injection better; faults need
+  physical or local access, which is out of scope (DESIGN 1), and they would make the vectors
+  verify-only, so the deterministic form is chosen.
   The key pair is generated from the app's DRBG (F7 §1): Ed25519 a 32-byte seed, P-256 a scalar
   drawn uniformly from `[1, n − 1]` by rejection.
 * **Memory.** Bouncy Castle's `Ed25519` works on byte arrays the app can wipe. Its ECDSA signer
@@ -391,13 +447,18 @@ runs, without attestation to make it trustworthy [13]. Privacy first; open quest
   page cannot synthesise or cover. Every ceremony needs one. The app cannot verify the gesture
   (BE 5.2); its budgets (5.10) hold against a compromised extension.
 * **User verification** means the authenticator verified *who* the user is [1] (§6.2.3), and many
-  RPs treat a passkey with UV as two factors. Hatchlock sets UV only after a real verification:
-  an interactive unlock or a re-entry (master, passkey slot, later device slot with biometry,
-  UR 5.3) **within the two-minute grace window** of re-prompt (EM2 4.2).
-  * `userVerification: "required"` without a fresh verification: the chooser says "Confirm in
-    Hatchlock" and the app asks for the re-entry; then UV = 1.
-  * `"preferred"` (the default) and `"discouraged"`: UV = 1 if fresh, otherwise 0 without asking.
-    An RP that needs UV sets `required`.
+  RPs treat a passkey with UV as two factors. Hatchlock sets UV = 1 only if a verification was made
+  **in this ceremony** (finding M2): a re-entry (master, passkey slot, later device slot with
+  biometry, UR 5.3) or an interactive unlock that the chooser asked for. A verification made
+  earlier for something else (a re-prompt, an export) does not count: it says "verified recently",
+  not "verified for this sign-in".
+  * `userVerification: "required"`: the chooser says "Confirm in Hatchlock" and the app asks for the
+    re-entry; then UV = 1. To spare a second prompt in one sign-in flow, a re-entry made for an
+    earlier ceremony **of the same RP ID** within the last two minutes counts.
+  * `"preferred"` (the default): the chooser offers *Verify in Hatchlock* beside the plain choice;
+    UV = 1 only if the user takes it (or the vault had to be unlocked for this ceremony), otherwise
+    0. An RP that needs UV sets `required`.
+  * `"discouraged"`: UV = 0 unless the ceremony included a verification anyway.
   * The native apps later verify with Touch ID or Face ID for every ceremony (section 9).
 * The alternative, "an unlocked vault is a verified user" (unlock counts for the whole session),
   would give UV = 1 to anyone at an unattended, unlocked computer for up to five minutes of
@@ -407,9 +468,12 @@ runs, without attestation to make it trustworthy [13]. Privacy first; open quest
 
 * `credProps`: answered by the shim (`rk: true`).
 * `prf` (L3): useful (some sites derive encryption keys from it) and simple (an HMAC-SHA-256 under a
-  per-credential 32-byte random key, stored as a second secret of the field, F7 §9.3 `secrets`).
-  Later, phase 4; until then the shim answers `prf: {enabled: false}` on `create` and nothing on
-  `get`.
+  per-credential 32-byte random key). Later, phase 4; until then the shim answers
+  `prf: {enabled: false}` on `create` and nothing on `get`. Its storage is fixed now, so that the
+  first passkey-aware readers already keep it (finding M1): the PRF key is a second secret record of
+  the field, named in the field's `secrets` (`[prf key id]`), with the same `0xFF` prefix and its own
+  type tag (6.5). A version-1 reader keeps `secrets`, counts its ids as references (F7 §10.1) and
+  ignores them otherwise.
 * Every other extension input is ignored, as the client may do; `getClientExtensionResults()`
   returns only what Hatchlock answered.
 
@@ -424,9 +488,12 @@ every bridge request.
 
 ### 5.10 Budgets and visibility
 
-* `passkey.list` counts as a lookup (200 per unlock, BE 5.2). A page that calls `get` on every load
-  costs the user nothing until the chooser is clicked, and the budget bounds what a compromised
-  extension can probe.
+* `passkey.list` has a **budget of its own**, 100 per unlock, separate from the fill lookups of
+  BE 5.2, so that a page that loops `get` and `abort` cannot use up the user's fill lookups (finding
+  M3). The background keeps the answer per tab and origin for 60 seconds and asks again only after
+  that, a change in the vault (the app says so in the session) or a `create`. With the cooldown of
+  4.6 and the activation rule, a hostile page gets a few lists per minute at most; beyond the budget
+  `CONFIRM_IN_APP` as for lookups. The budget bounds what a compromised extension can probe.
 * `passkey.get` counts as a **secret** (20 per unlock, 60 per pairing and day; beyond them
   `CONFIRM_IN_APP`). A signature is not the key, but it is a sign-in, and a compromised extension
   must not sign in to fifty sites unseen.
@@ -457,8 +524,11 @@ counter) predates this concept; this section replaces it.
 
 ### 6.2 The field kind `passkey`
 
+Shown wrapped; the stored form is the canonical form of F7 §8.4 (no white space; the field's
+required `ext` and `crit` always present, `crit` as `[]`):
+
 ```json
-{"id":"7d0c…","kind":"passkey","label":"Passkey","role":"","secret":"5f0c…",
+{"id":"7d0c…","kind":"passkey","label":"Passkey (example.com)","role":"","secret":"5f0c…",
  "ext":{"passkey":{"v":1,"rpId":"example.com","credentialId":"q1Xh…","userHandle":"AAEC…",
    "userName":"octo@example.com","userDisplayName":"Octo","rpName":"Example",
    "alg":-7,"publicKey":"pQECAyYgASFYI…","created":"2026-12-14T10:00:00Z"}},
@@ -478,16 +548,21 @@ counter) predates this concept; this section replaces it.
   field kinds), so nothing in it can go stale; `crit` would make every login that has a passkey
   read-only for that version, which would block password changes during a mixed-version period
   (FS: several devices) for no gain. The one thing an old version can do is delete the whole field
-  on the user's request, and that is a deletion the user asked for.
-* **The label** written by passkey-aware versions is "Passkey (`rpId`)"; an old version shows it
-  with "a field of a newer Hatchlock", which is enough to recognise it.
+  on the user's request, and that is a deletion the user asked for. The release notes of the first
+  passkey version say so (finding L3): "Hatchlock versions before X.Y show passkeys as a field of a
+  newer Hatchlock and let you delete them; a deleted passkey cannot be recovered except from a
+  backup."
+* **The label** written by passkey-aware versions is "Passkey (`rpId`)", truncated to the field
+  label limit of 100 code units (F7 §9.3; finding L2) on a code point boundary; an old version shows
+  it with "a field of a newer Hatchlock", which is enough to recognise it.
 * **Using a passkey never writes it:** no counter, no "last used" (5.3). Only the user changes it:
   editing the shown user name rewrites `ext.passkey` with the same `secret` (`rev` + 1, an ordinary
   content change, F7 §9.8); the key, the RP ID, the credential id and the user handle never change.
 * **Where allowed (writer rule):** on entries of kind `login` and `passkey`, at most 8 per entry,
   at most one per `(rpId, credentialId)` in the whole vault (6.7).
 * **Reader rules of a passkey-aware version** for a field of kind `passkey`: `secret` present,
-  `secrets` and `value` absent, `ext.passkey` of the form above. A field that breaks them is shown
+  `value` absent, `secrets` absent or an array of ids (kept and ignored by version 1, used for the
+  PRF key, 5.8), `ext.passkey` of the form above. A field that breaks them is shown
   as damaged and never used to sign; it does not refuse the vault (a version that predates them
   could have written nothing else, so only a bug or a hostile writer with `RK` produces it).
 
@@ -520,8 +595,10 @@ version, in the trash, or protected by re-prompt without a re-entry.
 
 ### 6.5 The secret record
 
-The plaintext of the private key's secret record (sealed as every secret, F7 §10, aad
-`entry id || "/secret/" || secret id`):
+Every secret record of a passkey field begins with `0xFF` and a three-byte type tag: `hpk` the
+private key (below), `hpr` the PRF key (5.8: `0xFF`, `hpr`, version `0x01`, the same 16-byte
+binding, 32 random bytes). The plaintext of the private key's secret record (sealed as every
+secret, F7 §10, aad `entry id || "/secret/" || secret id`):
 
 | Bytes | Content |
 |---|---|
@@ -545,7 +622,9 @@ the value is "left out and named" as a value that cannot be opened, and the expo
 it. Without the prefix a raw 32-byte key would be refused only by chance, and a key stored as text
 (PKCS#8 in base64, as other managers keep it) would land in a **plain** export in clear. A vector
 (12) proves the refusal with the reference's own decoder. The same holds for the CSV export and for
-copying: `fieldValue` refuses fields of unknown kinds (`FIELD_NOT_HIDDEN`).
+copying: `fieldValue` refuses fields of unknown kinds (`FIELD_NOT_HIDDEN`). The exporter will be
+changed separately to leave out the values of unknown field kinds altogether; the prefix still
+protects every version released before that change, and it becomes a general rule (6.8).
 
 ### 6.6 What each version does
 
@@ -571,8 +650,13 @@ and, if they differ, the passkey is refused as damaged and the app names both en
 
 F7 gets, under §19 rule 4 like `passwordSet`: the field kind `passkey` (a row in §9.3, its reader
 rules for passkey-aware readers), the entry kind `passkey` (§9.1, §9.6), the key `passkey` of a
-field's `ext` (§12.3), the secret plaintext (a row in §10 and 6.5 of this concept), and the vectors
+field's `ext` (§12.3), the secret plaintexts (a row in §10 and 6.5 of this concept), and the vectors
 (§21). No reader rule of format 7 changes, and nothing an older reader checks.
+
+Proposed in addition, as a writer rule in F7 §19 rule 4 for every later addition: **a secret record
+of a later field kind begins with a byte that is invalid in UTF-8 (`0xFF`), followed by a type
+tag**, so that no version that predates the kind can ever open it as text, whatever it does with
+values it does not understand.
 
 ## 7. Sync, backup, export and import
 
@@ -587,7 +671,7 @@ field's `ext` (§12.3), the secret plaintext (a row in §10 and 6.5 of this conc
   the RP until the user removes one there.
 * Deleting a passkey in Hatchlock does not delete it at the RP; the app says so and offers to open
   the site's security page (the entry's first website).
-* BS (5.3) is 1 on a synced vault.
+* BS (5.3) is 1 only on a synced vault.
 
 ### 7.2 Export
 
@@ -596,6 +680,11 @@ field's `ext` (§12.3), the secret plaintext (a row in §10 and 6.5 of this conc
   counter `"0"`) [3], so that the file, once the user decrypts it on purpose, also moves passkeys to
   Bitwarden; a `passkey` entry is a Bitwarden login without a password. The exact field names are
   taken from Bitwarden's current exporter in phase 3, with a round-trip test.
+* **Several passkeys in one entry** (up to 8, 6.2; Bitwarden keeps one per login [3], finding L6):
+  the first goes into the entry's own item; each further one becomes an item of its own, a login
+  without a password with the same title, username and websites and the custom field
+  `hatchlock-passkey-of` naming the export position of the first item. Bitwarden imports them as
+  separate logins; Hatchlock's import joins them back into one entry.
 * **Plain JSON and CSV:** never a private key. The passkey is left out and named in the warnings
   (`PASSKEY_NOT_EXPORTED`), as attachments are left out of plain exports today (docs/backup.md).
 * **Selected export** and every later export path: the same rule, enforced in the exporter, not in
@@ -657,7 +746,7 @@ the user while the app runs is out of scope; the browser is not compromised.
 
 | # | Attacker | Has | Can, with this design |
 |---|---|---|---|
-| T1 | malicious web page (any origin) | script in its own documents | ask for a ceremony **for its own origin** only; cannot name another site's RP ID (4.4); cannot click the chooser (4.6); can annoy (one chooser at a time, 4.6) |
+| T1 | malicious web page (any origin), also as a frame inside another site or as a sandboxed document | script in its own documents | ask for a ceremony **for its own origin** only; cannot name another site's RP ID (4.4); cannot post requests into the embedding page's relay (4.3, H1); cannot use an opaque-origin document on the RP's host (4.3, H2); cannot click the chooser (4.6); can annoy within the limits of 4.6 |
 | T2 | script injected into an RP's page (XSS, third-party script) | the RP's origin | what it can do with native WebAuthn: start a ceremony that the user may confirm [15]. Permissions policy honoured (4.5). Not worse than the browser alone |
 | T3 | malicious RP | its own pages and server | crafted options (huge, nested, bidi text): bounded (5.6, 5.9); learns no provider identity (AAGUID 0, 5.4); cannot learn other RPs' credentials (index per RP ID) |
 | T4 | phishing site on a lookalike domain | a page on `paypa1.com` | nothing: RP ID rule (4.4); a warning in the chooser (BE 6.4) |
@@ -667,7 +756,7 @@ the user while the app runs is out of scope; the browser is not compromised.
 | T8 | local malware | user's session | out of scope (DESIGN 1): could read keys from the unlocked app's memory (5.5), or the master |
 | T9 | thief of a vault copy | the file | nothing without a slot secret; with the master, every passkey (as every password). Passkeys in Hatchlock are **exactly as strong as the vault**, not as a security key |
 | T10 | replay of an assertion | a captured response | nothing new: the RP's challenge is single-use; the app signs only fresh requests and keeps no assertions |
-| T11 | someone at the unlocked, unattended computer | the mouse | sign in with passkeys (UP) without UV unless within two minutes of a verification (5.7); visible in the app |
+| T11 | someone at the unlocked, unattended computer | the mouse | sign in with passkeys (UP) without UV unless a verification is made in the ceremony (5.7); visible in the app |
 | T12 | another passkey extension | its own shim | breaks Hatchlock's or is broken by it (4.7); no secret crosses |
 
 ## 11. Attacker review
@@ -690,9 +779,9 @@ An adversarial pass over sections 4 to 7 by the author, each answer folded into 
 | 6 | An in-page chooser can be covered, imitated or clickjacked into a sign-in | high | chooser in an extension window; 600 ms and focus rule (4.6) | a user who confirms a site they did not mean; the chooser names RP ID and host |
 | 7 | A PSL snapshot older than the browser's accepts an RP ID the browser would refuse (a new public suffix) | medium | snapshot updated each release; the app shows the RP ID's registrable domain (4.4) | the window between a PSL change and the next release |
 | 8 | An incremented counter in a synced vault goes backwards and locks the user out at RPs that enforce the clone check; each use writes the entry and causes sync conflicts | high | counter always 0 (5.3) | RPs that require a counter (rare; none known) refuse Hatchlock passkeys |
-| 9 | UV = 1 for "the vault is unlocked" lets anyone at an unattended computer pass an RP's second factor | medium | UV only within two minutes of a verification; `required` asks for a re-entry (5.7) | open question 2 |
+| 9 | UV = 1 for "the vault is unlocked" lets anyone at an unattended computer pass an RP's second factor | medium | UV only for a verification made in the ceremony; `required` asks for a re-entry (5.7) | open question 2 |
 | 10 | `excludeCredentials` answered without consent lets a page probe which accounts the user has at the RP | medium | error only after the click (5.6) | none |
-| 11 | `passkey.list` on every page load leaks to the app (and to a compromised extension) which sites the user visits and has passkeys for | low | counts as a lookup; only for pages that call WebAuthn; the list stays in the extension's chooser | the app learns the RP IDs of pages that call WebAuthn, as it learns origins on fills |
+| 11 | `passkey.list` on every page load leaks to the app (and to a compromised extension) which sites the user visits and has passkeys for | low | own budget and cache (5.10); only for pages that call WebAuthn; the list stays in the extension's chooser | the app learns the RP IDs of pages that call WebAuthn, as it learns origins on fills |
 | 12 | Page-supplied strings (RP name, user name) with bidi overrides or control characters disguise the RP ID in the chooser | medium | removed before display; the RP ID is shown from the checked value, not from `rp.name` (5.6) | none |
 | 13 | A conflict copy duplicates a credential; two keys for one id could sign inconsistently | low | deduplicated by `(rpId, credentialId)`; differing keys refused (6.7) | none |
 | 14 | A key moved to another field by a faulty writer signs for the wrong RP | medium | binding hash in the secret, public-key check on every use (6.5) | none |
@@ -709,12 +798,41 @@ The critical and high findings (#1–#6, #8) are closed by rules of this design;
 
 ### 11.2 Independent review
 
-Not yet done. The other security concepts had one or two independent adversarial reviews before
-they were accepted; this one should too, after the spikes of phase 0, with these questions:
-whether the isolated-world policy check (4.5) is sound in each browser; whether `sender.origin`
-can disagree with the document that ran the shim (navigation during the call, `about:blank`
-documents, `document.open`); whether the conditional-mediation race (4.6) can leak an assertion
-to a document other than the caller.
+An independent adversarial review of revision 1 found nothing critical. It confirmed the core
+trust model (origin from the browser, key only in the app, top-level documents only) and verified
+the claims about F7 §19 and about the `0xFF` prefix against the code of the current exporter. Its
+findings, each folded into revision 2:
+
+| # | Finding | Sev. | Resolution (section) |
+|---|---|---|---|
+| H1 | The channel from the shim to the relay did not check the sender: a cross-origin iframe could `parent.postMessage` a forged request that the top document's relay accepted as a top-level call, bypassing the frame rule (D4) and the frame's permissions policy | high | the relay accepts only `event.source === window` and `event.origin === self.origin`, answers only into the same window with its own origin as target, never `"*"`; a phase 2 test posts forged requests from a cross-origin frame and expects nothing to happen (4.3, 12, 13.2) |
+| H2 | Firefox has no `sender.origin`; the origin of `sender.url` is `https://rp.example` also for a CSP-sandboxed document with an opaque origin (an upload preview on the RP's host), so Hatchlock would sign where native WebAuthn refuses | high | the relay sends `self.origin`; the background requires it to equal the origin of `sender.url` (Firefox) and `sender.origin` to equal both (Chrome); `"null"` or a missing value goes to the browser; vector and end-to-end test with a sandboxed page (4.3, 12) |
+| M1 | The planned PRF key contradicted the reader rule "`secrets` absent" and had no `0xFF` prefix | medium | storage fixed now: `secrets` allowed and ignored by version 1; every passkey record starts with `0xFF` and a type tag (`hpk`, `hpr`) (5.8, 6.2, 6.5) |
+| M2 | UV = 1 within the vault-wide two-minute window means "recently verified", not "verified for this ceremony" | medium | UV only for a verification in this ceremony; `preferred` offers it in the chooser; a re-entry carries over only within two minutes and only for the same RP ID (5.7) |
+| M3 | `get` and `abort` loops exhaust the lookup budget (and with it the user's fills) and spam choosers | medium | own budget for `passkey.list` with a 60-second cache per tab and origin; one chooser in the whole browser; 10-second cooldown per tab and origin after an abort or cancel; requests without transient activation go to the browser, except conditional mediation (4.6, 5.10) |
+| M4 | Answers could reach another document of the tab (navigation, back/forward cache, prerender) | medium | one port per request, answers only on it; `pagehide` and disconnect cancel; `documentLifecycle` must be `"active"` (Chrome); the tab's current origin re-checked before signing and before answering (4.3) |
+| M5 | With a stale PSL the chooser might offer a parent domain's passkey on a new public-suffix tenant without the user noticing | medium | the chooser's first line names the asking host and the RP ID whenever they differ; passkeys show their creation host; a host unrelated to the creation host needs a second click (4.4) |
+| M6 | The behaviour for `silent` and `immediate` mediation, conditional `create`, the static capability methods and the L3 signal methods was not defined | medium | all handed to the browser; signals may later only mark a passkey, never delete it; Hatchlock never acts without UI (4.6) |
+| M7 | A second `create` for the same RP ID and user handle was undefined; WebAuthn expects the authenticator to replace the credential | medium | replace, confirmed in the chooser: new field, the old one and its secret deleted in the same transaction (4.6) |
+| L1 | "The page cannot tell the difference" was too strong: the shim is detectable, and chooser versus browser UI reveals whether a passkey exists for the page's own RP ID | low | text corrected, accepted as residual (4.3, 4.6) |
+| L2 | The label "Passkey (`rpId`)" could exceed the label limit of 100 code units | low | truncated on a code point boundary (6.2) |
+| L3 | Older versions let the user delete the field; users should be told | low | release-notes text (6.2) |
+| L4 | BS from "a backup newer than the passkey" counted backups on the same disk | low | BS = 1 only with folder sync on (5.3) |
+| L5 | Detecting another provider by checking only the functions misses a `Proxy` around `navigator.credentials` | low | the container object itself is checked as well (4.7) |
+| L6 | The Bitwarden-shaped export did not say what happens with up to 8 passkeys per entry, as Bitwarden keeps one per login | low | one item per further passkey, joined back by Hatchlock's import (7.2) |
+| N1 | Hedged ECDSA not considered | nit | considered and declined, with the reason (5.5) |
+| N2 | The field example was not in canonical form | nit | marked as wrapped; the canonical form stated (6.2) |
+| N3 | Behaviour with a locked vault undefined | nit | the chooser offers *Open Hatchlock* and waits (4.6) |
+| S1 | Source [10] (Helme) does not mention Bitwarden | source | Bitwarden's override cited to its own documentation [8] and the working-group post [20]; the extension conflict to [21] (4.1, 4.7) |
+| S2 | `webAuthenticationProxy` deserved a clearer verdict | source | stated as very likely negative: the extension builds the whole response and the browser's own WebAuthn is set aside (4.1) |
+
+Separately, the reviewer's observation that today's exporter writes the values of unknown field
+kinds into exports is being fixed in the app; the `0xFF` rule stays for released versions and is
+proposed as a general rule (6.5, 6.8).
+
+Still open for a later review, after the spikes of phase 0: whether the isolated-world policy check
+(4.5) and the activation check (4.6) are sound in each browser, and whether the
+conditional-mediation race (4.6) can leak an assertion to a document other than the caller.
 
 ## 12. Test vectors and tests
 
@@ -727,13 +845,14 @@ mismatch is a finding, never a reason to rewrite the vectors.
 
 | Key | Each item | Fixes |
 |---|---|---|
+| `originChecks` | `senderUrl`, `senderOrigin` (or absent, Firefox), `selfOrigin`, `result` | 4.3: agreement rules, `"null"` from a sandboxed document, missing values |
 | `rpIdChecks` | `origin`, `rpId` (or absent), `result` (`ok` or `browser`) | 4.4: equal host; parent domain; port; public suffix (`com`, `co.uk`, `github.io` from `alice.github.io`); IP address; `localhost`; `http:`; trailing dot; upper case; A-label vs U-label; `xn--pypal-4ve.com` asking for `paypal.com`; 254 characters |
 | `clientData` | `type`, `challenge` (hex), `origin`, `bytes` (hex), `sha256` | 5.2, with a 1-byte, a 32-byte and a 1 024-byte challenge and a non-default port |
 | `cose` | `alg`, private key (hex), `coseKey` (hex) | ES256 `{1: 2, 3: -7, -1: 1, -2: x, -3: y}` and Ed25519 `{1: 1, 3: -8, -1: 6, -2: x}` in canonical CBOR |
-| `authData` | `rpId`, flags, counter, attested data, `bytes` | 5.3: `0x19`, `0x1d`, `0x59`, `0x5d`, `0x09` |
+| `authData` | `rpId`, flags, counter, attested data, `bytes` | 5.3: `0x09`, `0x0d`, `0x49`, `0x4d`, `0x19`, `0x5d` |
 | `registrations` | inputs, DRBG stream (as `format7-vectors.json`), `credentialId`, `attestationObject` (hex) | 5.4: `fmt` `none`, AAGUID 0 |
 | `assertions` | private key, `authenticatorData`, `clientDataJSON`, `signature` (DER for ES256, 64 bytes for Ed25519) | 5.5; anchors: the P-256/SHA-256 vectors of RFC 6979 A.2.5 [17] and vectors 1–3 of RFC 8032 7.1 [18] |
-| `secrets` | key, `rpId`, `credentialId`, plaintext (hex); invalid ones (wrong prefix, binding, range of `d`, `d = 0`, `d = n`) | 6.5 |
+| `secrets` | key, `rpId`, `credentialId`, plaintext (hex), for `hpk` and `hpr`; invalid ones (wrong prefix or tag, binding, range of `d`, `d = 0`, `d = n`) | 6.5 |
 | `utf8Refusal` | the plaintexts of `secrets` | each is refused by a strict UTF-8 decoder (the reference's `Utf8.decode`) |
 | `fields` | entries with passkey fields and `passkey` entries, canonical JSON, byte count | 6.2, 6.3, F7 §9.9 |
 
@@ -750,7 +869,12 @@ Other tests:
 * **Extension:** end-to-end against `webauthn.io` and a local RP test page in Chrome and Firefox
   (Playwright): create, get (modal, with and without `allowCredentials`), conditional, abort,
   `excludeCredentials`, fallback to the browser, a policy-forbidden page, a cross-origin iframe
-  (goes to the browser), two calls at once, navigation during a call.
+  (goes to the browser), two calls at once, navigation during a call; a cross-origin iframe that
+  `parent.postMessage`s forged shim requests into the top document (nothing happens, H1); a
+  document on the RP's host served with CSP `sandbox` (the browser's own answer, no chooser, H2); a
+  back/forward-cached and a prerendered document (no answer reaches them, M4); a `get`/`abort` loop
+  (cooldown, no second chooser, the fill lookup budget untouched, M3); a second `create` for the
+  same user handle (replaced, M7).
 * **Budgets:** the 21st assertion of an unlock answers `CONFIRM_IN_APP`; the notice appears.
 * **Memory:** allocation per `passkey.get` and `passkey.create` within a pinned budget; the key
   arrays are wiped (a test reads them after the call).
@@ -767,7 +891,7 @@ fully testable with vectors.
 **Against, or for waiting:** the extension is not published yet, and its least-privilege design
 (`activeTab`) is one of its strengths; the provider needs the all-sites permission and code in the
 page's own world, which is the most fragile and most attacked part of every password manager
-extension (4.7, [10]); the native path (section 9), which avoids all of that, depends on the open
+extension (4.7, [10], [21]); the native path (section 9), which avoids all of that, depends on the open
 Apple program question; and passkeys in a file vault are only as strong as the vault (T9), which
 the user must understand.
 
@@ -785,10 +909,11 @@ rest goes on. The passkey provider stays an opt-in setting in every phase.
   page script, returns objects that pass `instanceof PublicKeyCredential` and `toJSON()`, and works
   on the test RPs; **S2** Firefox: registered content scripts in the main world, or
   `exportFunction` from the isolated world; **S3** reading the permissions policy in the isolated
-  world in Chrome and Firefox; **S4** `webAuthenticationProxy`: does the browser supply the origin
-  and build the client data, may it be used outside remote desktop; **S5** RP behaviour with
-  counter 0, AAGUID 0, empty transports, BE/BS, at five large RPs; **S6** the AutoFill credential
-  provider capability without the paid program.
+  world in Chrome and Firefox, and whether `navigator.userActivation` there reflects the page's
+  activation (4.6); **S4** `webAuthenticationProxy`: confirm that it does not let the browser build
+  the client data (expected negative, 4.1); **S5** RP behaviour with counter 0, AAGUID 0, empty
+  transports, BE/BS, at five large RPs; **S6** the AutoFill credential provider capability without
+  the paid program.
 * F7 text of 6.8; `passkey-vectors.json`; `PasskeyVectorsTest`; `check_passkey_vectors.py`; README
   row.
 * Acceptance: Java and Python agree on every vector; the RFC 6979 and RFC 8032 anchors pass in
@@ -806,7 +931,7 @@ rest goes on. The passkey provider stays an opt-in setting in every phase.
   before any key is generated; the plain export of a vault with passkeys contains no key byte and
   names each passkey; the encrypted export round-trips them; the old-reader test of 12 passes;
   the 21st `passkey.get` of an unlock answers `CONFIRM_IN_APP`; `userVerification: "required"`
-  without a re-entry in the last two minutes returns no assertion until the re-entry is made.
+  returns no assertion until a re-entry is made for that ceremony (or one for the same RP ID within two minutes).
 
 **Phase 2: the extension (Chrome, Edge, then Firefox).**
 
@@ -818,7 +943,10 @@ rest goes on. The passkey provider stays an opt-in setting in every phase.
   function); a page with `Permissions-Policy: publickey-credentials-get=()` gets the browser's
   `NotAllowedError` and no chooser; a passkey of `example.com` is not offered on a lookalike test
   domain; a cross-origin iframe's call shows the browser's own UI; no message from the page can
-  change the origin the app receives (a test page posts forged messages with another origin).
+  change the origin the app receives (a test page posts forged messages with another origin); a
+  forged request posted by a cross-origin iframe into the top document opens no chooser and reaches
+  neither the background nor the app; a CSP-sandboxed document on the RP's host gets the browser's
+  own answer in Chrome and Firefox.
 
 **Phase 3: exchange.** Bitwarden JSON import and the encrypted export in its shape (7.2, 7.3),
 with round-trip tests against a Bitwarden export file; same-origin frames (4.5).
@@ -830,13 +958,12 @@ decision.
 
 1. **Go ahead with phase 0 now**, and with phases 1 and 2 after the extension MVP? Recommendation:
    yes (13.1).
-2. **User verification:** UV only within two minutes of a verification, with a re-entry for
-   `required` (recommended, 5.7), or "unlocked counts as verified" like other managers (fewer
-   prompts, weaker against an unattended computer)?
+2. **User verification:** UV only for a verification made in the ceremony (recommended, 5.7; a
+   re-entry carries over two minutes for the same RP ID only), or "unlocked counts as verified" like
+   other managers (fewer prompts, weaker against an unattended computer)?
 3. **AAGUID:** all zeros (recommended, privacy) or a registered Hatchlock AAGUID so that RPs can
    name the provider?
-4. **BS flag:** from the app's knowledge of sync and backups (recommended, 5.3), or always 1 as
-   other managers do?
+4. **BS flag:** 1 only with folder sync on (recommended, 5.3), or always 1 as other managers do?
 5. **P-256 key memory:** implement ECDSA over wipeable arrays (more code to review), or accept the
    `BigInteger` copy and record it in DESIGN 7 (5.5)? Recommendation: wipeable, since phase 1 has
    vectors to check it against.
@@ -880,11 +1007,8 @@ Password managers
    https://proton.me/blog/pass-roadmap-spring-summer-2026
 10. S. Helme, *Passkeys, Permissions Policy and bug hunting in 1Password's WebAuthn wrapper*, 21 May
     2026 (main-world wrapper ignores the permissions policy, unauthenticated bridge, proxy
-    replacement; 1Password and Bitwarden both patch `navigator.credentials`):
-    https://scotthelme.co.uk/passkeys-permissions-policy-and-bug-hunting-in-1passwords-webauthn-wrapper/ ;
-    W3C public-webauthn list, April 2025: https://lists.w3.org/Archives/Public/public-webauthn/2025Apr/0035.html ;
-    1Password community, extension conflict with Bitwarden passkeys:
-    https://www.1password.community/1password-at-home-31/1password-extension-breaks-bitwarden-passkey-support-24740
+    replacement):
+    https://scotthelme.co.uk/passkeys-permissions-policy-and-bug-hunting-in-1passwords-webauthn-wrapper/
 
 Platforms
 
@@ -918,3 +1042,11 @@ Algorithms
     section 7.1: https://www.rfc-editor.org/rfc/rfc8032
 19. IETF, RFC 9053, *CBOR Object Signing and Encryption (COSE): Initial Algorithms* (ES256 `-7`,
     EdDSA `-8`): https://www.rfc-editor.org/rfc/rfc9053
+
+Further sources on extension providers
+
+20. W3C public-webauthn list, April 2025 (1Password and Bitwarden still patch
+    `navigator.credentials`): https://lists.w3.org/Archives/Public/public-webauthn/2025Apr/0035.html
+21. 1Password community, *1Password extension breaks Bitwarden passkey support* (two providers
+    overriding the same functions):
+    https://www.1password.community/1password-at-home-31/1password-extension-breaks-bitwarden-passkey-support-24740
