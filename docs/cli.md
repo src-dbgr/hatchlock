@@ -151,7 +151,7 @@ symbolic link (for example into a synced dotfiles folder), belongs to another
 user, or others may write to it; the browser app does not start until that is
 fixed, the `hatch` commands work. "A newer Hatchlock is running" means that a newer version has the vault
 folder open: update this one, or quit the running one. On Windows the browser app does not start while the Java
-option `sun.net.useExclusiveBind` is set to `false` (for example in `JAVA_TOOL_OPTIONS`): it lets another program
+option `sun.net.useExclusiveBind` is set to `false` (for example in `_JAVA_OPTIONS`): it lets another program
 listen on the app's address as well. Remove the option and start again.
 
 ## The browser connection: `hatch browser`

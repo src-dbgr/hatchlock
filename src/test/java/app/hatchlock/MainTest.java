@@ -177,7 +177,7 @@ class MainTest {
         for (String off : java.util.List.of("false", "FALSE", "False", "no", "0")) {
             String refusal = Main.exclusiveBindRefusal("Windows 11", off).orElseThrow(() -> new AssertionError(off));
             assertTrue(refusal.contains("sun.net.useExclusiveBind=" + off), refusal);
-            assertTrue(refusal.contains("JAVA_TOOL_OPTIONS"), refusal);
+            assertTrue(refusal.contains("_JAVA_OPTIONS"), refusal);
         }
         // the JDK reads absent, empty and true as on
         for (String on : java.util.Arrays.asList(null, "", "true", "TRUE")) {
