@@ -803,7 +803,7 @@ public final class VaultCli {
         PasswordHealth health;
         try {
             if (file.isPresent()) {
-                breaches = app.hatchlock.health.BreachList.open(Path.of(file.get()));
+                breaches = app.hatchlock.health.BreachList.open(app.hatchlock.health.BreachList.localPath(file.get()));
             }
             unlock();
             health = vault.passwordHealth(breaches);

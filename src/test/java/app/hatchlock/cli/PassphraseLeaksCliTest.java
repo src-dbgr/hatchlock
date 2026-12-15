@@ -85,6 +85,22 @@ class PassphraseLeaksCliTest {
     }
 
     @Test
+    void everyCommandNamesAFileThatCannotBeUsedBeforeAnyPrompt() throws Exception {
+        ScriptedTerminal init = ok("init", MASTER, MASTER, GROUP, GROUP);
+        Path notes = Files.writeString(dir.resolve("notes.txt"), "hello\n");
+        for (String command : new String[] {"master", "rekey", "recover", "export " + dir.resolve("out.json.age")}) {
+            ScriptedTerminal terminal = new ScriptedTerminal(init.recoveryCode(), MASTER, "y");
+            assertEquals(VaultCli.FAILED, run(terminal, command + " --breached " + notes), command);
+            assertTrue(String.join("\n", terminal.errors).contains("not a Pwned Passwords file"), command + ": " + terminal.errors);
+            assertTrue(terminal.prompts.isEmpty(), command + ": " + terminal.prompts);
+        }
+        ScriptedTerminal network = new ScriptedTerminal();
+        assertEquals(VaultCli.FAILED, run(network, "master --breached //fileserver/share/pwned.txt"));
+        assertTrue(String.join("\n", network.errors).contains("Not a path on this computer"), network.errors.toString());
+        assertTrue(network.prompts.isEmpty(), network.prompts.toString());
+    }
+
+    @Test
     void masterRekeyAndRecoverRefuseALeakedMaster() {
         ScriptedTerminal init = ok("init", MASTER, MASTER, GROUP, GROUP);
         String code = init.recoveryCode();

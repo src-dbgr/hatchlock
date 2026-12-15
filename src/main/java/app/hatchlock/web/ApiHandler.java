@@ -1252,7 +1252,9 @@ final class ApiHandler implements HttpHandler {
              KeyFile newKeyFile = newKeyFileOf(frame, ReEntryFields.MASTER_FIELDS);
              Secret next = frame.passphrase(ReEntryFields.MASTER_FIELDS + 2, "new master passphrase")) {
             MasterPassphrase.requireStrongEnough(next);
-            checkLeaks(exchange, next);
+            if (!MasterPassphrase.same(reEntry.master().passphrase(), next)) {
+                checkLeaks(exchange, next); // the same master is SAME_MASTER, refused first by the vault
+            }
             sendOffer(exchange, vault.offerRekey(reEntry.reEntry(), next, newKeyFile,
                     removeOtherSlots(frame, REKEY_FIELDS - 1)));
         }
@@ -1271,7 +1273,9 @@ final class ApiHandler implements HttpHandler {
              Secret next = frame.passphrase(ReEntryFields.MASTER_FIELDS + 2, "new master passphrase");
              Groups groups = Groups.read(frame, REKEY_FIELDS)) {
             MasterPassphrase.requireStrongEnough(next);
-            checkLeaks(exchange, next);
+            if (!MasterPassphrase.same(reEntry.master().passphrase(), next)) {
+                checkLeaks(exchange, next); // the same master is SAME_MASTER, refused first by the vault
+            }
             outcome = vault.rekey(reEntry.reEntry(), next, newKeyFile, removeOtherSlots(frame, REKEY_FIELDS - 1),
                     groups.confirmation());
         }
@@ -2451,13 +2455,7 @@ final class ApiHandler implements HttpHandler {
         if (request.breachFile() == null || request.breachFile().isBlank()) {
             throw new InvalidInputException(Code.VALUE_REQUIRED, "The path of the Pwned Passwords file is required", Map.of("what", "breachFile"));
         }
-        Path path;
-        try {
-            path = Path.of(request.breachFile().strip());
-        } catch (java.nio.file.InvalidPathException e) {
-            throw new InvalidInputException(Code.BREACH_FILE_INVALID, "Not a valid path: " + request.breachFile().strip(),
-                    Map.of("problem", "path", "file", request.breachFile().strip()));
-        }
+        Path path = app.hatchlock.health.BreachList.localPath(request.breachFile());
         PasswordHealth health;
         HeapCheck.require(vault.healthPassCost()); // the report opens every password once (409 MEMORY_LOW)
         try (app.hatchlock.health.BreachList breaches = app.hatchlock.health.BreachList.open(path)) {

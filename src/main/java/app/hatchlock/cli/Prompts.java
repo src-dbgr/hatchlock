@@ -81,8 +81,8 @@ final class Prompts {
             return null;
         }
         try {
-            return BreachList.open(java.nio.file.Path.of(file.get()));
-        } catch (java.io.UncheckedIOException | java.nio.file.InvalidPathException e) {
+            return BreachList.open(BreachList.localPath(file.get()));
+        } catch (java.io.UncheckedIOException e) {
             throw new IllegalArgumentException("Cannot read the Pwned Passwords file " + file.get());
         }
     }

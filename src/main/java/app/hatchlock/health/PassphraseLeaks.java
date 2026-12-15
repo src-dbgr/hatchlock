@@ -4,7 +4,6 @@ import app.hatchlock.message.Code;
 import app.hatchlock.message.InvalidInputException;
 
 import java.io.UncheckedIOException;
-import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.Map;
 
@@ -54,8 +53,8 @@ public final class PassphraseLeaks {
     public static Outcome check(String path, byte[] utf8) {
         Path file;
         try {
-            file = Path.of(path.strip());
-        } catch (InvalidPathException e) {
+            file = BreachList.localPath(path);
+        } catch (InvalidInputException e) {
             return new Outcome(false, "path");
         }
         BreachList list;

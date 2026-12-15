@@ -40,6 +40,8 @@ class PassphraseLeaksApiTest {
     private static final String NO_KEY_FILE = "\u0000";
     private static final String NO = "\u0000";
     private static final ObjectMapper JSON = new ObjectMapper();
+    /** A header value sent as it is, not percent-encoded. */
+    private static final String RAW = "raw:";
 
     @TempDir
     Path dir;
@@ -78,7 +80,8 @@ class PassphraseLeaksApiTest {
             request.header("Content-Type", "application/octet-stream");
         }
         if (breachFile != null) {
-            request.header("X-Breach-File", URLEncoder.encode(breachFile, UTF_8).replace("+", "%20"));
+            request.header("X-Breach-File", breachFile.startsWith(RAW) ? breachFile.substring(RAW.length())
+                    : URLEncoder.encode(breachFile, UTF_8).replace("+", "%20"));
         }
         return client.send(request.method(method, body == null ? HttpRequest.BodyPublishers.noBody()
                 : HttpRequest.BodyPublishers.ofByteArray(body)).build(), HttpResponse.BodyHandlers.ofByteArray());
@@ -106,7 +109,11 @@ class PassphraseLeaksApiTest {
     }
 
     private static void assertLeaked(HttpResponse<byte[]> response) throws Exception {
-        assertEquals(400, response.statusCode(), text(response));
+        assertLeaked(response, "");
+    }
+
+    private static void assertLeaked(HttpResponse<byte[]> response, String why) throws Exception {
+        assertEquals(400, response.statusCode(), why + " " + text(response));
         JsonNode body = JSON.readTree(response.body());
         assertEquals(Code.PASSPHRASE_BREACHED.name(), body.path("reason").asText(), text(response));
         assertEquals(3_645_804L, body.path("count").asLong(), text(response));
@@ -129,6 +136,75 @@ class PassphraseLeaksApiTest {
         assertEquals(204, created.statusCode(), text(created));
         assertEquals(Optional.of("checked"), check(created), "a path with a space and an umlaut, percent-encoded");
         assertEquals(Optional.empty(), created.headers().firstValue("X-Breach-Check-Problem"));
+    }
+
+    /** Two groups of an offered code, as typed. */
+    private static String[] groups(HttpResponse<byte[]> offer) {
+        String[] numbers = offer.headers().firstValue("X-Recovery-Groups").orElseThrow().split(",");
+        String[] groups = new String(offer.body(), UTF_8).substring("spmr1:".length()).split("-");
+        return new String[] {groups[Integer.parseInt(numbers[0]) - 1], groups[Integer.parseInt(numbers[1]) - 1]};
+    }
+
+    @Test
+    void theOfferedCodeStaysValidAfterALeakedMaster() throws Exception {
+        String[] groups = groups(post("POST", "/api/slots/recovery/new", null, null));
+        assertLeaked(post("POST", "/api/vault", breaches.toString(), frame("", LEAKED, groups[0], groups[1])));
+        HttpResponse<byte[]> created = post("POST", "/api/vault", breaches.toString(), frame("", MASTER, groups[0], groups[1]));
+        assertEquals(204, created.statusCode(), text(created));
+        assertEquals("UNLOCKED", state());
+    }
+
+    @Test
+    void theRecoverFlowRefusesALeakedMasterAndGoesOn() throws Exception {
+        HttpResponse<byte[]> first = post("POST", "/api/slots/recovery/new", null, null);
+        String code = text(first);
+        String[] initial = groups(first);
+        assertEquals(204, post("POST", "/api/vault", null, frame("", MASTER, initial[0], initial[1])).statusCode());
+        assertEquals(204, post("POST", "/api/lock", null, null).statusCode());
+        HttpResponse<byte[]> offer = post("POST", "/api/recover/start", null, frame(code));
+        assertEquals(200, offer.statusCode(), text(offer));
+        String[] groups = groups(offer);
+        assertLeaked(post("POST", "/api/recover/finish", breaches.toString(), frame(NO_KEY_FILE, "", LEAKED, groups[0], groups[1])));
+        assertEquals("RECOVERING", state());
+        HttpResponse<byte[]> finished = post("POST", "/api/recover/finish", breaches.toString(),
+                frame(NO_KEY_FILE, "", NEW_MASTER, groups[0], groups[1]));
+        assertEquals(204, finished.statusCode(), text(finished));
+        assertEquals(Optional.of("checked"), check(finished));
+        assertEquals("UNLOCKED", state());
+    }
+
+    @Test
+    void theHeaderIsPercentDecoded() throws Exception {
+        Path plus = Files.copy(breaches, dir.resolve("pwned+passwords.txt"));
+        assertLeaked(create(LEAKED, RAW + plus), "a literal + is the character itself");
+        HttpResponse<byte[]> malformed = create(LEAKED, RAW + "/data/%zz.txt");
+        assertEquals(204, malformed.statusCode(), text(malformed));
+        assertEquals(Optional.of("skipped"), check(malformed));
+        assertEquals(Optional.of("path"), malformed.headers().firstValue("X-Breach-Check-Problem"));
+    }
+
+    @Test
+    void networkPathsAndUnreadableFilesAreSkipped() throws Exception {
+        HttpResponse<byte[]> network = create(LEAKED, "//fileserver/share/pwnedpasswords.txt");
+        assertEquals(204, network.statusCode(), text(network));
+        assertEquals(Optional.of("path"), network.headers().firstValue("X-Breach-Check-Problem"));
+        org.junit.jupiter.api.Assumptions.assumeTrue(breaches.getFileSystem().supportedFileAttributeViews().contains("posix"));
+        Path locked = Files.copy(breaches, dir.resolve("locked.txt"));
+        Files.setPosixFilePermissions(locked, java.util.Set.of());
+        org.junit.jupiter.api.Assumptions.assumeFalse(Files.isReadable(locked), "not when run as root");
+        HttpResponse<byte[]> changed = post("PUT", "/api/vault/master", locked.toString(),
+                frame(M, "", LEAKED, NO_KEY_FILE, "", NEW_MASTER));
+        assertEquals(204, changed.statusCode(), text(changed));
+        assertEquals(Optional.of("unreadable"), changed.headers().firstValue("X-Breach-Check-Problem"));
+    }
+
+    @Test
+    void aReKeyToTheSameMasterIsSameMasterFirst() throws Exception {
+        assertEquals(204, create(LEAKED, null).statusCode());
+        HttpResponse<byte[]> same = post("POST", "/api/vault/rekey/new", breaches.toString(),
+                frame(M, "", LEAKED, NO_KEY_FILE, "", LEAKED, NO));
+        assertEquals(400, same.statusCode(), text(same));
+        assertEquals("SAME_MASTER", JSON.readTree(same.body()).path("reason").asText(), text(same));
     }
 
     @Test
