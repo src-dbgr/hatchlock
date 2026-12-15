@@ -137,6 +137,7 @@ export function Recover({ interrupted, onCancel, onDone }: { interrupted: boolea
       }
     }
     master.current = checked.passphrase;
+    if (choice.current.kind === "file" && choice.current !== next) choice.current.bytes.fill(0); // from an earlier try
     choice.current = next;
     setBusy(false);
     setStep("newCode");

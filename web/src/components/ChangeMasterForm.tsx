@@ -208,6 +208,7 @@ export function ChangeMasterForm({
         firstLabel={t("auth.master.newLabel")}
         secondLabel={t("auth.master.repeatNewLabel")}
         errorId={error ? errorId : undefined}
+        leakCheck={hasKeyFile && removeKeyFile ? "ifChanged" : "always"}
       />
       <div role="status" aria-live="polite">
         {same && error?.message !== sameMasterMessage ? (

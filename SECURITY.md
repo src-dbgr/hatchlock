@@ -130,7 +130,9 @@ app*):
   still costs a full Argon2id run, by default with 1 GiB of memory. The web app's strength
   meter rates a new master passphrase for exactly this offline attack and refuses one
   estimated below about 10^8 guesses (DESIGN.md §6.2). It rates a new export passphrase
-  the same way, at one scrypt run per guess (DESIGN.md §9.10).
+  the same way, at one scrypt run per guess (DESIGN.md §9.10). With a downloaded Pwned
+  Passwords file, a new master or export passphrase found in it is refused, looked up on
+  this computer only (DESIGN.md §6.2).
 
 ### Outside the app
 

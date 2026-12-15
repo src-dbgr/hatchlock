@@ -52,6 +52,7 @@ export const auth = {
 
   // create vault
   "auth.create.saveKeyFileFirst": "Save the key file and tick “{label}” first.",
+  "auth.create.codeKept": "Your recovery code stays the same: keep the one you wrote down. You type two of its groups again.",
   "auth.create.codeDiscarded":
     "The app was locked meanwhile, so the code shown before was discarded. {destroy} This is a new one: write down this one.",
   "auth.create.codeTitle": "Your recovery code",
@@ -173,6 +174,8 @@ export const auth = {
 
   // leak check against the Pwned Passwords file of "Check passwords" (done by the server, on this computer)
   "auth.leakCheck.on": "Checked against your Pwned Passwords file {file} when you continue.",
+  "auth.leakCheck.onIfChanged":
+    "Checked against your Pwned Passwords file {file} when you continue, unless you keep the current master passphrase.",
   "auth.leakCheck.off": "Not checked against leaked passwords: no Pwned Passwords file is set (see “Check passwords”).",
   "auth.leakCheck.skipped": "The leak check was skipped: {reason} Choose the file again in “Check passwords”.",
 

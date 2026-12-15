@@ -28,8 +28,9 @@ code** brings you back in (step 2); there is no reset by e-mail.
   (up to 10^12); *Strong* (from 10^12) and *Very strong* (from 10^16) pass
   without a warning. A suggested passphrase is *Very strong*. The estimate
   knows common passwords and English and German words and names. The command line
-  only requires the minimum of 12 characters (and so does the web app in the
-  rare case that the strength checker cannot be loaded).
+  only requires the minimum of 12 characters, and with `--breached <file>` also
+  refuses a passphrase found in the Pwned Passwords file (the web app too requires
+  only the length in the rare case that the strength checker cannot be loaded).
 - **Leaked passphrases:** if you set up the Pwned Passwords file (see
   [below](#optional-check-for-leaked-passwords-offline)), a passphrase found
   in it is refused, however strong it looks. Below the fields the app says

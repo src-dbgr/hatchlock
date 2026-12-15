@@ -321,6 +321,10 @@ the server adds a lookup in a downloaded leak list (below):
   cannot be used (moved, deleted, another format) does not block: the
   request goes on and the app says that the check was skipped and why. A
   change that keeps the master (only the key file changes) is not checked.
+  A network path (`\\host\share\…`, `//host/…`) is never opened, here or
+  for the password report (`BreachList.localPath`): it would contact that
+  host, on Windows with the user's credentials, and an unreachable share can
+  hang the request.
   On the command line `--breached <file>` does the same for `hatch init`,
   `recover`, `master`, `rekey` and `export`; there a file that cannot be used
   is an error before any passphrase is asked for, since it was just typed.

@@ -181,6 +181,11 @@ interface NewPassphraseFieldsProps {
   /** Replaces the note about the master passphrase (e.g. for the export passphrase). */
   note?: string;
   /**
+   * The leak check note: "always" (default), or "ifChanged" where the form can keep the current master (a key
+   * file removal), which the server does not check.
+   */
+  leakCheck?: "always" | "ifChanged";
+  /**
    * What the passphrase protects, for the Fair warning: "vault file" (default) or "export file"
    * ("vault" and "export" work too); any other text is put into the warning as it is.
    */
@@ -200,11 +205,13 @@ export function NewPassphraseFields({
   keyFileNote = false,
   note,
   fileNoun = "vault",
+  leakCheck = "always",
 }: NewPassphraseFieldsProps) {
   const { handleError } = useApp();
   const { t } = useI18n();
   const hintId = useId();
   const strengthId = useId();
+  const leakId = useId();
   const { stats, suggested } = model;
   const words = suggested?.words ?? stats.words;
   const lengthOk = stats.length >= min;
@@ -221,7 +228,7 @@ export function NewPassphraseFields({
         inputRef={model.first}
         disabled={locked}
         autoFocus={autoFocus}
-        describedBy={`${hintId} ${strengthId}`}
+        describedBy={`${hintId} ${strengthId} ${leakId}`}
         visible={model.visible}
         onVisibleChange={model.setVisible}
         onInput={() => {
@@ -252,7 +259,7 @@ export function NewPassphraseFields({
         {note ?? t("auth.newPassphrase.note")}
         {keyFileNote ? t("auth.newPassphrase.keyFileNote") : null}
       </p>
-      <LeakCheckNote />
+      <LeakCheckNote id={leakId} ifChanged={leakCheck === "ifChanged"} />
       <PassphraseInput
         label={secondLabel ?? t("auth.master.repeatLabel")}
         inputRef={model.second}
@@ -275,12 +282,25 @@ export function NewPassphraseFields({
  * Whether the server will check the passphrase against the Pwned Passwords file remembered by "Check
  * passwords" (DESIGN.md §6.2): the client sends that file's path with the request that sets the passphrase.
  */
-function LeakCheckNote() {
+function LeakCheckNote({ id, ifChanged }: { id: string; ifChanged: boolean }) {
   const { t } = useI18n();
-  const [file] = useState(rememberedBreachFile);
+  // read on every render, and again when the window gets the focus or another tab changes it
+  const [, refresh] = useState(0);
+  useEffect(() => {
+    const again = () => refresh((n) => n + 1);
+    window.addEventListener("focus", again);
+    window.addEventListener("storage", again);
+    return () => {
+      window.removeEventListener("focus", again);
+      window.removeEventListener("storage", again);
+    };
+  }, []);
+  const file = rememberedBreachFile();
   return (
-    <p className="field-hint leak-check-note">
-      {file === "" ? t("auth.leakCheck.off") : t("auth.leakCheck.on", { file: fileName(file) })}
+    <p id={id} className="field-hint leak-check-note">
+      {file === ""
+        ? t("auth.leakCheck.off")
+        : t(ifChanged ? "auth.leakCheck.onIfChanged" : "auth.leakCheck.on", { file: fileName(file) })}
     </p>
   );
 }

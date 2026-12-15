@@ -595,8 +595,11 @@ accepted request says what happened:
 - `X-Breach-Check: skipped` with `X-Breach-Check-Problem` (a `problem` of `BREACH_FILE_INVALID`: `notAFile`,
   `ntlm`, `format`, `path`, `unreadable`) – the file could not be used; this never blocks the request.
 
-Without the header nothing is checked and neither header is answered; nor when `PUT /api/vault/master` keeps the
-current master (a key file change).
+Without the header nothing is checked and neither header is answered; nor when the new master is the current one
+(`PUT /api/vault/master` changing only the key file; a re-key answers `400 SAME_MASTER` first). A network path
+(`\\host\share\…`, `//host/…`) is never opened: it counts as `path`, as in `POST /api/health`. The header lets
+a holder of the session token have the server open a local path and say whether it is a Pwned Passwords file:
+the same as `POST /api/health` already does, nothing more.
 
 ## Endpoints
 
@@ -876,8 +879,9 @@ passphrase"), puts it into both passphrase fields, shows it in plain text with
 a note to write it down (hidden again with the field's eye button, never in a
 live region), and drops every other reference. There is no
 endpoint that rates a passphrase: the strength estimate of a typed passphrase
-runs in the browser (DESIGN.md §6.2); the server only enforces
-`minMasterLength`.
+runs in the browser (DESIGN.md §6.2); the server enforces
+`minMasterLength` and, with `X-Breach-File`, refuses a passphrase found in that Pwned Passwords
+file ("Leak check of a new passphrase"); it does not rate strength.
 
 ### `PUT /api/vault/master` – a new master slot: master passphrase and key file
 Vault must be unlocked and writable. Replaces `POST /api/vault/master`, `PUT /api/vault/keyfile`
