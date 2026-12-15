@@ -8,13 +8,13 @@ export const app = {
   "app.noToken.text":
     "This page works only in the tab that the app opens for you. Start the app (or start it again if it is already running) and use the tab it opens.",
   "app.closed.title": "The app has been closed",
-  "app.closed.text": "The vault is locked. You can close this tab, and start the app again when you need it.",
+  "app.closed.text": "The vault is locked. This tab empties itself in a few seconds; start Hatchlock again from your applications when you need it.",
   "app.fatal.session.title": "This tab is no longer connected",
   "app.fatal.session.text": "Start the app again. It opens a new tab with a valid session; you can close this one.",
   "app.fatal.shutdown.title": "The app has stopped",
   "app.fatal.shutdown.text": "The app is shutting down and has locked the vault. Start it again to continue.",
-  "app.fatal.network.title": "The app is not running",
-  "app.fatal.network.text": "This tab cannot reach the app any more. Start the app again; it opens a new tab.",
+  "app.fatal.network.title": "Hatchlock has stopped",
+  "app.fatal.network.text": "Start it again from your applications. This tab no longer connects to it; you can close it.",
 
   // vault written by a newer version (TooNew)
   "app.tooNew.needsVersion": "Hatchlock {version} or newer",
@@ -91,6 +91,7 @@ export const app = {
   "app.unlockFailure.wrongMaster": "Wrong master passphrase",
 
   // api/client: texts for an error without a message from the server
+  "app.network.interrupted": "The connection to the app was interrupted. Try again.",
   "app.http.0": "The app is not reachable. Start the app again.",
   "app.http.400": "Invalid input.",
   "app.http.401": "Wrong master passphrase.",

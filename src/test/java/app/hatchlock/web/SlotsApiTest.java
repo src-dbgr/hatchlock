@@ -47,7 +47,7 @@ class SlotsApiTest {
         vaults = new SwitchableVault(new VaultDirectory(dir), "vault", new FastTestKdf(), new SecureRandom());
         server = WebServer.start(vaults, new SecureRandom(), 600, "/web-test", null, () -> false, System::nanoTime,
                 System::currentTimeMillis);
-        base = "http://127.0.0.1:" + server.port();
+        base = "http://localhost:" + server.port();
         token = server.launchUrl().substring(server.launchUrl().indexOf("#token=") + 7);
     }
 

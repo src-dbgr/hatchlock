@@ -1933,6 +1933,13 @@ L. **localhost** (section 6), its own release after U, **after a second
    non-synced instance directory; retry-before-wipe in the frontend; a forged
    instance file on Windows; resolution check with a fake resolver; a
    recording listener proves that no starter ever sends the token.
+   *Implemented* (DESIGN 9.4 and 10). The RP ID stays `localhost` (7.1): Safari
+   sends `*.localhost` through a configured proxy but not `localhost`, WebAuthn
+   allows plain `http` only for `localhost`, and on Windows Java cannot check
+   reliably how `*.localhost` resolves. The challenge is answered only when
+   `Host` is the literal of the accepting listener, so a request to the IPv4
+   listener with `Host: [::1]:P` gets `403`, not the IPv4 proof (stricter than
+   the test wording above; the proof never depends on `Host` either way).
 1. **Format 6** (on the integration branch, 15.10): `slots` table with all
    four kinds, state record with all keys, slot parameters and aad, manifest
    over every record (4.4), migration 5 → 6 after the existing 2–4 → 5 path,
@@ -2031,9 +2038,8 @@ Owner decisions are recorded in section 17; what remains open is listed here.
    review, given the local instance directory and `proto=` (now in 6.6). The
    phase 0, U and L pull requests get the same adversarial review against
    the code.
-2. **RP ID `localhost` versus `hatchlock.localhost`** (7.1): run the test plan;
-   `hatchlock.localhost` only if every supported browser resolves it to
-   loopback without DNS.
+2. **RP ID `localhost` versus `hatchlock.localhost`** (7.1): decided,
+   `localhost` (16, phase L).
 3. **Per-OS confirmations** (6.2, 6.3, 15.1): browsers' resolution of
    `localhost`, precedence of specific over wildcard binds, exclusive binds on
    Windows, Safari with PAC files, MSI downgrade behaviour.

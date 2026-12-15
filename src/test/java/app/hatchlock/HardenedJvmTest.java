@@ -44,7 +44,7 @@ class HardenedJvmTest {
     void flagsCarryTheLimitsOfTheWebServer() {
         assertTrue(HardenedJvm.FLAGS.contains("-Dsun.net.httpserver.drainAmount=0"), "a slow body never pins a thread");
         assertTrue(HardenedJvm.FLAGS.contains("-Dsun.net.httpserver.maxReqTime=10"));
-        assertTrue(HardenedJvm.FLAGS.contains("-Djdk.httpserver.maxConnections=32"));
+        assertTrue(HardenedJvm.FLAGS.contains("-Djdk.httpserver.maxConnections=16"));
         assertTrue(HardenedJvm.FLAGS.containsAll(app.hatchlock.web.JdkServerLimits.jvmOptions()));
     }
 

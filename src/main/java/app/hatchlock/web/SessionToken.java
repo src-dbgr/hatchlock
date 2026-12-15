@@ -53,12 +53,8 @@ final class SessionToken {
         return MessageDigest.isEqual(presented, value.getBytes(US_ASCII));
     }
 
-    /** Answer of this server to an instance challenge (docs/API.md, {@code POST /api/instance}). */
-    String proof(String nonce) {
-        return proof(value, nonce);
-    }
-
     /**
+     * Challenge v1, answered by older instances ({@code proto=1}), which a starter still checks:
      * {@code base64url(HMAC-SHA-256(key = token, message = nonce))}, both as ASCII. Proves
      * knowledge of the token without revealing it.
      */

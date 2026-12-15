@@ -43,7 +43,7 @@ The reasoning behind every choice is in **[DESIGN.md](../DESIGN.md)**.
 | Someone steals the vault file | Everything is encrypted, saved passwords included. Each guess of the master passphrase costs one Argon2id run with 1 GiB of memory. With a key file, guessing is impossible without it. |
 | Someone tampers with the vault file | Each record is authenticated, and a manifest detects modified, rolled-back or deleted records. |
 | You forget the master passphrase | The recovery code (256 random bits, kept on paper offline) sets a new master. It opens nothing else, and the file holds only its salt; guessing it is out of reach. Whoever has the code and a copy of the file has the vault: keep the sheet like a house key. |
-| A malicious website while the app runs | The app listens only on `127.0.0.1`, needs a secret session token, checks `Host` and `Origin`, and uses a strict CSP. |
+| A malicious website while the app runs | The app is served at `http://localhost` and listens only on the computer's own addresses, `127.0.0.1` and `::1`, both on the same port so that no other program can take one of them. It needs a secret session token, accepts only `Host: localhost:<port>` and its own `Origin`, and uses a strict CSP. |
 | An unattended computer | The vault locks after 5 minutes without activity, and on wake from sleep. The session token is kept in a private local folder, never in the (possibly synced) vault folder. |
 | Secrets lingering in memory | Secrets are never Java `String`s and are wiped after use. A non-moving garbage collector never copies them, and heap and core dumps are blocked: besides the JVM's own options, every process that may hold a key (the app, `hatch`, the browser relay) turns core dumps off for itself at start, on Linux (`prctl(PR_SET_DUMPABLE, 0)`, which also keeps other programs of your user from reading its memory through `ptrace` or `/proc`, and `RLIMIT_CORE` 0) and macOS (`RLIMIT_CORE` 0). Programs it starts inherit the limit: on Linux, a browser the app starts because none was running writes no core dumps either until you restart it. If that fails, it says so in one line on standard error and keeps running. |
 | Future quantum computers | The vault file contains no public-key cryptography, nothing that Shor's algorithm breaks (the device slot of the native apps uses a hybrid key agreement, P-256 and ML-KEM-768, on the device only, so its post-quantum strength rests on ML-KEM-768). Every random key of the vault keeps at least 128 bits against Grover's algorithm (an encrypted export's 128-bit file key keeps about 64, as in the age format); keys derived from the master passphrase keep about half of its bits against Grover, and each guess still costs a full Argon2id run (see [Post-quantum status](#post-quantum-status)). |
@@ -79,6 +79,12 @@ Details are in [DESIGN.md](../DESIGN.md) and [SECURITY.md](../SECURITY.md).
   everything the app sends to the browser, passwords included. Use no PAC file
   that sends local addresses to a proxy (its script returns `DIRECT` for them), or
   use Chrome or Firefox for the app.
+- **Other programs on `localhost`.** Every local web app shares the name
+  `localhost` (and so, later, the passkey RP ID). Another program cannot read
+  Hatchlock's tab or call its API (other origin, no token), but once Hatchlock has
+  quit, a program could take its old address. The old tab therefore never reloads
+  by itself: it forgets its session and says that Hatchlock has stopped; reloading
+  such a tab by hand could show that program's page.
 - **No program protects against malware** already running on your computer.
 - **Not yet independently audited.** Besides the author's own, reviews so far
   were done by AI models during development; no human cryptographer or security firm has audited the
