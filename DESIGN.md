@@ -421,6 +421,28 @@ garbage collector.** What remains is listed at the end of this section.
     `_JAVA_OPTIONS`, so the same check of the options in effect decides: a
     weakened JVM refuses to start, a variable that leaves the hardening intact
     (say a `-D` option) gets one note on standard error.
+  * Started from the desktop (macOS Finder or Dock, the Windows launcher,
+    which has no console, a Linux desktop entry), nobody sees standard error,
+    and the app would silently not appear. So when the browser app (no
+    command, no `--no-browser`) is refused and the JVM was started by the
+    app's own launcher (`jpackage.app-path` ends in `Hatchlock`, not `hatch`
+    or the relay), it also opens a page in the default browser
+    (`web.WeakenedJvmPage`) the way the app opens its own address
+    (`BrowserLauncher.showPage`: an owner-only temporary file, opened with
+    `open`, `rundll32 url.dll,FileProtocolHandler` or `xdg-open` with the
+    file's path as the one argument, deleted once the browser has read it).
+    The page has no script and a Content Security Policy of
+    `default-src 'none'`; it names the weakened settings and the variables
+    that are set (from the fixed lists of `JvmOptions`, reduced to plain
+    characters and escaped), never a value, and says where desktop apps get
+    such variables on that system (`launchctl setenv` on macOS, the user and
+    system environment variables on Windows, `~/.profile`, `environment.d`
+    or `/etc/environment` on Linux). The weakened process does nothing else:
+    no vault, no input, no server. A native dialog (`osascript`, PowerShell
+    or `msg`, `zenity`/`kdialog`) was not taken: three tools with their own
+    quoting, missing on many systems (`msg` on Windows Home, `zenity` and
+    `kdialog` on many Linux desktops), while a browser is what the app needs
+    anyway.
   * The relay of the browser bridge (`hatchlock-bridge`, 9.19) is a jpackage
     launcher as well, started by the browser with the browser's environment.
     It runs the same check against its own flags (`Relay.JVM_FLAGS`: no
@@ -2229,8 +2251,9 @@ itself at start (`CoreDumps`, 7.2), a failure as one line on standard error. Ste
    flag undone or code loaded (typically by `_JAVA_OPTIONS` or `JAVA_TOOL_OPTIONS` in the browser's
    environment) ends it with one line on standard error, naming the settings and the variables set but
    no value, and exit code 4, nothing sent. The extension sees a host that exited before any answer
-   (`HOST_EXITED`) and shows "The connection to Hatchlock stopped." with its general advice to set up
-   the browsers again; the cause is in the browser's log of native hosts.
+   (`HOST_EXITED`) and shows "The connection to Hatchlock stopped." with a list of likely causes,
+   Java option variables in the browser's environment among them; the exact cause is in the browser's
+   log of native hosts.
 1. The canonical caller `O` from the browser's arguments (`chrome-extension://<id>/`, Firefox's
    manifest path and add-on id); any other form ends it with exit code 2.
 2. Started from an installation, the installation check below on itself; if it fails, a line on

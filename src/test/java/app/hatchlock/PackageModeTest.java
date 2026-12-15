@@ -29,6 +29,7 @@ class PackageModeTest {
     private static final Map<String, String> CI = Map.of("CI", "true");
 
     private static Method mode;
+    private static Class<?> packageClass;
 
     @BeforeAll
     static void compilePackageJava(@TempDir Path classes) throws Exception {
@@ -38,7 +39,8 @@ class PackageModeTest {
         // not closed: the test calls into the class after this method
         @SuppressWarnings("resource")
         URLClassLoader loader = new URLClassLoader(new URL[] {classes.toUri().toURL()}, null);
-        mode = loader.loadClass("Package").getDeclaredMethod("mode", Set.class, Map.class);
+        packageClass = loader.loadClass("Package");
+        mode = packageClass.getDeclaredMethod("mode", Set.class, Map.class);
         mode.setAccessible(true);
     }
 
@@ -103,5 +105,13 @@ class PackageModeTest {
         String release = Files.readString(Path.of(".github", "workflows", "release.yml"));
         assertTrue(release.contains("java packaging/Package.java --no-build --installers"), "release.yml");
         assertFalse(release.contains("--allow-local-installers"), "CI must not need the local override");
+    }
+
+    /** The start refusal is shown in the browser only for the app's own launcher, which Package names. */
+    @Test
+    void theAppLauncherHasTheNameMainExpects() throws Exception {
+        var appName = packageClass.getDeclaredField("APP_NAME");
+        appName.setAccessible(true);
+        assertEquals(Main.APP_LAUNCHER, appName.get(null));
     }
 }
