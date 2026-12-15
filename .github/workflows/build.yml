@@ -70,12 +70,28 @@ jobs:
         run: |
           java packaging/Package.java --no-build --image-only
           case "${RUNNER_OS}" in
-            macOS)   hatch="target/jpackage/image/Hatchlock.app/Contents/MacOS/hatch" ;;
-            Windows) hatch="target/jpackage/image/Hatchlock/hatch.exe" ;;
-            *)       hatch="target/jpackage/image/Hatchlock/bin/hatch" ;;
+            macOS)   bin="target/jpackage/image/Hatchlock.app/Contents/MacOS"; exe="" ;;
+            Windows) bin="target/jpackage/image/Hatchlock"; exe=".exe" ;;
+            *)       bin="target/jpackage/image/Hatchlock/bin"; exe="" ;;
           esac
+          hatch="$bin/hatch$exe"
+          bridge="$bin/hatchlock-bridge$exe"
           "$hatch" --version
           "$hatch" --help > /dev/null
+          # --version and --help return before the JVM check; these run through it (HardenedJvm.verify,
+          # JvmOptions) in the packaged image: the exit code alone decides
+          expect() {
+            want="$1"; shift
+            set +e; "$@" < /dev/null > /dev/null; got=$?; set -e
+            if [ "$got" != "$want" ]; then echo "::error::$* ended with $got, expected $want"; exit 1; fi
+            echo "ok ($got): $*"
+          }
+          expect 0 "$hatch" passphrase
+          expect 2 "$bridge" chrome-extension://not-a-caller   # passes the check, then refuses the caller
+          export _JAVA_OPTIONS=-XX:-DisableAttachMechanism
+          expect 1 "$hatch" passphrase                         # a flag undone: the app does not start
+          expect 4 "$bridge" chrome-extension://not-a-caller   # nor does the relay
+          unset _JAVA_OPTIONS
 #      - name: Analyze
 #        if: runner.os == 'Linux'
 #        env:

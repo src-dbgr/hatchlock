@@ -55,7 +55,11 @@ import javax.xml.parsers.DocumentBuilderFactory;
  * </ul>
  * The hardening JVM flags are read from {@code HardenedJvm.FLAGS} in the built jar and baked
  * into the launchers, so the packaged app starts hardened and never relaunches itself (the
- * runtime image has no bin/java to relaunch with anyway).
+ * runtime image has no bin/java to relaunch with anyway). A jpackage launcher starts the JVM
+ * through JLI_Launch, not through the {@code java} launcher's main: it does not read
+ * {@code JDK_JAVA_OPTIONS}, but the JVM itself still applies {@code JAVA_TOOL_OPTIONS} and
+ * {@code _JAVA_OPTIONS} after these flags. So the app checks the options in effect at start
+ * ({@code HardenedJvm.verify}) and refuses to run if one was undone.
  */
 public class Package {
 
@@ -77,11 +81,12 @@ public class Package {
     /**
      * The runtime modules, for all three launchers (the relay {@code hatchlock-bridge} runs from the same jar and
      * needs java.base and jdk.net, both covered). jdeps --print-module-deps on the shaded jar reports
-     * java.base, java.management, java.net.http, java.sql, jdk.httpserver and jdk.net (the peer
+     * java.base, java.management, java.net.http, java.sql, jdk.httpserver, jdk.management (the check of
+     * the JVM options in effect, HardenedJvm) and jdk.net (the peer
      * check of the browser bridge socket; java.sql pulls in java.logging and java.xml). jdk.charsets adds the console code pages of Windows (e.g. IBM850) and other
      * legacy encodings for System.out. Checked against jdeps on every build.
      */
-    static final List<String> MODULES = List.of("java.base", "java.management", "java.net.http", "java.sql", "jdk.httpserver", "jdk.net", "jdk.charsets");
+    static final List<String> MODULES = List.of("java.base", "java.management", "java.net.http", "java.sql", "jdk.httpserver", "jdk.management", "jdk.net", "jdk.charsets");
 
     enum Os { MAC, WINDOWS, LINUX }
 
