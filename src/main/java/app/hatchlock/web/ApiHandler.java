@@ -985,6 +985,7 @@ final class ApiHandler implements HttpHandler {
              Secret master = frame.passphrase(1, "master passphrase");
              Groups groups = Groups.read(frame, 2)) {
             MasterPassphrase.requireStrongEnough(master);
+            checkLeaks(exchange, master);
             vault.create(master, keyFile, groups.confirmation());
         }
         Http.sendNoContent(exchange);
@@ -1107,6 +1108,7 @@ final class ApiHandler implements HttpHandler {
              Secret next = frame.passphrase(2, "new master passphrase");
              Groups groups = Groups.read(frame, 3)) {
             MasterPassphrase.requireStrongEnough(next);
+            checkLeaks(exchange, next);
             vault.finishRecovery(next, newKeyFile, groups.confirmation());
         }
         Http.sendNoContent(exchange);
@@ -1217,6 +1219,7 @@ final class ApiHandler implements HttpHandler {
              KeyFile newKeyFile = newKeyFileOf(frame, ReEntryFields.MASTER_FIELDS);
              Secret next = frame.passphrase(ReEntryFields.MASTER_FIELDS + 2, "new master passphrase")) {
             MasterPassphrase.requireStrongEnough(next);
+            checkLeaks(exchange, next);
             vault.setMaster(reEntry.reEntry(), next, newKeyFile);
         }
         Http.sendNoContent(exchange);
@@ -1247,6 +1250,7 @@ final class ApiHandler implements HttpHandler {
              KeyFile newKeyFile = newKeyFileOf(frame, ReEntryFields.MASTER_FIELDS);
              Secret next = frame.passphrase(ReEntryFields.MASTER_FIELDS + 2, "new master passphrase")) {
             MasterPassphrase.requireStrongEnough(next);
+            checkLeaks(exchange, next);
             sendOffer(exchange, vault.offerRekey(reEntry.reEntry(), next, newKeyFile,
                     removeOtherSlots(frame, REKEY_FIELDS - 1)));
         }
@@ -1265,6 +1269,7 @@ final class ApiHandler implements HttpHandler {
              Secret next = frame.passphrase(ReEntryFields.MASTER_FIELDS + 2, "new master passphrase");
              Groups groups = Groups.read(frame, REKEY_FIELDS)) {
             MasterPassphrase.requireStrongEnough(next);
+            checkLeaks(exchange, next);
             outcome = vault.rekey(reEntry.reEntry(), next, newKeyFile, removeOtherSlots(frame, REKEY_FIELDS - 1),
                     groups.confirmation());
         }
@@ -1738,6 +1743,7 @@ final class ApiHandler implements HttpHandler {
             }
             try (Secret passphrase = AgeFile.passphraseFromUtf8(frame.field(last).clone())) {
                 AgeFile.requireStrongEnough(passphrase);
+                checkLeaks(exchange, passphrase);
                 vault.verifyReEntry(reEntry.reEntry());
                 List<Entry> entries = vault.entries();
                 count = entries.size();
@@ -1790,6 +1796,7 @@ final class ApiHandler implements HttpHandler {
             }
             try (Secret passphrase = AgeFile.passphraseFromUtf8(frame.field(last).clone())) {
                 AgeFile.requireStrongEnough(passphrase);
+                checkLeaks(exchange, passphrase);
                 vault.verifyReEntry(reEntry.reEntry());
                 List<Entry> entries = vault.entries();
                 sendStreamedExport(exchange, ".json.age", entries, skipped, warnings, passphrase);
@@ -1839,6 +1846,7 @@ final class ApiHandler implements HttpHandler {
             }
             try (Secret passphrase = AgeFile.passphraseFromUtf8(frame.field(last).clone())) {
                 AgeFile.requireStrongEnough(passphrase);
+                checkLeaks(exchange, passphrase);
                 vault.verifyReEntry(reEntry.reEntry());
                 List<Entry> entries = vault.entries().stream().filter(e -> ids.contains(e.id())).toList();
                 if (entries.size() != ids.size()) {
@@ -2524,6 +2532,35 @@ final class ApiHandler implements HttpHandler {
     }
 
     /** Reads a secret frame of docs/API.md with exactly {@code fields} fields; the body is wiped. */
+    /**
+     * The leak check of a new master or export passphrase (DESIGN.md 6.2, docs/API.md "Leak check of a new
+     * passphrase"): with the request header {@code X-Breach-File} (the path of a Pwned Passwords file on this
+     * computer, percent-encoded UTF-8) the passphrase is looked up there and refused if found
+     * ({@code PASSPHRASE_BREACHED}). The answer says what happened in {@code X-Breach-Check}: {@code checked}, or
+     * {@code skipped} with {@code X-Breach-Check-Problem} (a problem of {@code BREACH_FILE_INVALID}) when the file
+     * cannot be used, which never blocks. Without the header nothing is checked and nothing is said.
+     */
+    private static void checkLeaks(HttpExchange exchange, Secret passphrase) {
+        String header = exchange.getRequestHeaders().getFirst("X-Breach-File");
+        if (header == null || header.isBlank()) {
+            return;
+        }
+        String path;
+        try {
+            // encodeURIComponent never sends '+', so a '+' is the character itself
+            path = java.net.URLDecoder.decode(header.strip().replace("+", "%2B"), java.nio.charset.StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            path = "";
+        }
+        app.hatchlock.health.PassphraseLeaks.Outcome outcome = path.isBlank()
+                ? new app.hatchlock.health.PassphraseLeaks.Outcome(false, "path")
+                : app.hatchlock.health.PassphraseLeaks.check(path, passphrase.bytes());
+        exchange.getResponseHeaders().set("X-Breach-Check", outcome.checked() ? "checked" : "skipped");
+        if (!outcome.checked()) {
+            exchange.getResponseHeaders().set("X-Breach-Check-Problem", outcome.problem());
+        }
+    }
+
     private static SecretFrame readFrame(HttpExchange exchange, int fields) throws IOException {
         Http.requireContentType(exchange, "application/octet-stream");
         byte[] body = Http.readBody(exchange);

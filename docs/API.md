@@ -313,6 +313,7 @@ below are all the server sends (a test checks this list against the server and t
 | `OTP_PERIOD` | 400 | `min`, `max` | a period out of range |
 | `OTP_TOO_LONG` | 400 | `max` (bytes) | the URI is too long |
 | `OTP_VENDOR` | 400 |  | a vendor-specific code (the `encoder` parameter, e.g. Steam) |
+| `PASSPHRASE_BREACHED` | 400 | `count` | a new master or export passphrase is in the Pwned Passwords file the request names (`X-Breach-File`, see "Leak check of a new passphrase"); nothing changed |
 | `PASSWORD_EMPTY` | 400 |  | an empty password |
 | `PASSWORD_INVALID_CHARACTER` | 400 |  | a password with an invalid character |
 | `PASSWORD_TOO_LONG` | 400 | `max` | a password longer than a saved one may be |

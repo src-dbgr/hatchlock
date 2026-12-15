@@ -3,6 +3,8 @@ package app.hatchlock.cli;
 import app.hatchlock.crypto.KdfParameters;
 import app.hatchlock.crypto.MasterPassphrase;
 import app.hatchlock.crypto.Secret;
+import app.hatchlock.health.BreachList;
+import app.hatchlock.health.PassphraseLeaks;
 import app.hatchlock.password.PasswordPolicy;
 
 import java.util.Arrays;
@@ -22,6 +24,14 @@ final class Prompts {
 
     /** Like {@link #newMaster(Terminal)} with other prompts (e.g. for changing the master). */
     static Secret newMaster(Terminal terminal, String prompt, String repeatPrompt) {
+        return newMaster(terminal, prompt, repeatPrompt, null);
+    }
+
+    /**
+     * Like {@link #newMaster(Terminal, String, String)}, and with a Pwned Passwords file ({@code --breached}, null
+     * for none) a passphrase found there is refused (DESIGN.md 6.2).
+     */
+    static Secret newMaster(Terminal terminal, String prompt, String repeatPrompt, BreachList breaches) {
         char[] first = terminal.readSecret(prompt);
         char[] second = null;
         try {
@@ -32,6 +42,7 @@ final class Prompts {
             Secret master = Secret.fromPassphrase(first);
             try {
                 MasterPassphrase.requireStrongEnough(master);
+                requireNotLeaked(terminal, breaches, master);
             } catch (IllegalArgumentException e) {
                 master.close();
                 throw e;
@@ -42,6 +53,37 @@ final class Prompts {
             if (second != null) {
                 Arrays.fill(second, '\0');
             }
+        }
+    }
+
+    /**
+     * With a Pwned Passwords file, refuses a new passphrase found there ({@code PASSPHRASE_BREACHED}) and says that
+     * it was checked; without one does nothing.
+     */
+    static void requireNotLeaked(Terminal terminal, BreachList breaches, Secret passphrase) {
+        if (breaches == null) {
+            return;
+        }
+        try {
+            PassphraseLeaks.requireNotLeaked(breaches, passphrase.bytes());
+        } catch (java.io.UncheckedIOException e) {
+            throw new IllegalArgumentException("Cannot read the Pwned Passwords file. Nothing was changed.", e);
+        }
+        terminal.info("Checked against the Pwned Passwords file: not found.");
+    }
+
+    /**
+     * The Pwned Passwords file of {@code --breached}, opened and checked before any passphrase is asked for; null
+     * without the option. The caller closes it.
+     */
+    static BreachList breachList(java.util.Optional<String> file) {
+        if (file.isEmpty()) {
+            return null;
+        }
+        try {
+            return BreachList.open(java.nio.file.Path.of(file.get()));
+        } catch (java.io.UncheckedIOException | java.nio.file.InvalidPathException e) {
+            throw new IllegalArgumentException("Cannot read the Pwned Passwords file " + file.get());
         }
     }
 
