@@ -1,15 +1,20 @@
 // @vitest-environment jsdom
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
+import { pageProof } from "../lib/instanceProof";
+import { RETRY_DELAY_MS } from "../lib/stopped";
 import { TOKEN_KEY } from "../lib/token";
-import { installMock, renderApp, waitForVault } from "./harness";
+import { installMock, renderApp, SAMPLE_MASTER, waitForVault } from "./harness";
 
 describe("session token", () => {
   it("adopts a new #token from a second start (hashchange), strips it and reloads", async () => {
-    installMock();
+    const mock = installMock();
     renderApp("stale-token");
-    await screen.findByRole("heading", { name: "This tab is no longer connected" });
-    expect(screen.getByText(/Start the app again/)).toBeTruthy();
+    // the server does not know this token, so it cannot prove itself: the tab sends it nothing
+    await screen.findByRole("heading", { name: "Hatchlock has stopped" });
+    expect(mock.calls).toEqual([]);
+    expect(mock.proofs).toHaveLength(1);
 
     act(() => {
       window.location.hash = "#token=test-token";
@@ -140,32 +145,34 @@ describe("keep-alive", () => {
 });
 
 describe("the tab after the app is gone", () => {
-  it("retries once after about a second, then forgets the token and shows the stopped screen", async () => {
+  it("retries once after a few seconds, then forgets the token and shows the stopped screen", async () => {
     const mock = installMock();
     renderApp();
     await waitForVault();
     expect(window.sessionStorage.getItem(TOKEN_KEY)).toBe("test-token");
-    const before = mock.callsTo("GET", "/api/state").length;
+    const calls = mock.calls.length;
+    const proofs = mock.proofs.length;
     mock.server.quit = true; // no answer at all from now on
     act(() => {
       window.dispatchEvent(new Event("focus"));
     });
-    await waitFor(() => expect(mock.callsTo("GET", "/api/state")).toHaveLength(before + 1));
+    await waitFor(() => expect(mock.proofs).toHaveLength(proofs + 1)); // the heartbeat's proof gets no answer
     expect(screen.getByRole("heading", { name: /Passwords/ })).toBeTruthy(); // not yet: the retry first
-    await screen.findByRole("heading", { name: "Hatchlock has stopped" }, { timeout: 3000 });
-    expect(mock.callsTo("GET", "/api/state")).toHaveLength(before + 2); // the request and one retry
+    await screen.findByRole("heading", { name: "Hatchlock has stopped" }, { timeout: RETRY_DELAY_MS + 3000 });
+    expect(mock.proofs).toHaveLength(proofs + 2); // the request and one retry
+    expect(mock.calls).toHaveLength(calls); // neither carried the token
     expect(window.sessionStorage.getItem(TOKEN_KEY)).toBeNull();
     expect(screen.queryByLabelText("Master passphrase")).toBeNull(); // no unlock form
     expect(document.body.textContent).toMatch(/Start it again from your applications/);
 
-    const calls = mock.calls.length;
     act(() => {
       window.dispatchEvent(new Event("focus"));
       document.dispatchEvent(new Event("visibilitychange"));
     });
     await new Promise((resolve) => setTimeout(resolve, 1200));
     expect(mock.calls).toHaveLength(calls); // no further retry, no reload
-  });
+    expect(mock.proofs).toHaveLength(proofs + 2);
+  }, RETRY_DELAY_MS + 8000);
 
   it("keeps the tab when the retry gets an answer (a transient failure)", async () => {
     const mock = installMock();
@@ -182,8 +189,75 @@ describe("the tab after the app is gone", () => {
     act(() => {
       window.dispatchEvent(new Event("focus"));
     });
-    await screen.findByText("The connection to the app was interrupted. Try again.", {}, { timeout: 3000 });
+    await screen.findByText("The connection to the app was interrupted. Try again.", {}, { timeout: RETRY_DELAY_MS + 3000 });
     expect(screen.getByRole("heading", { name: /Passwords/ })).toBeTruthy();
     expect(window.sessionStorage.getItem(TOKEN_KEY)).toBe("test-token");
+  }, RETRY_DELAY_MS + 8000);
+
+});
+
+/**
+ * A tab left open after the app stopped, while another program took its address: that program
+ * cannot prove that it knows the token (lib/instanceProof), so the tab sends it nothing, neither the
+ * token nor the master passphrase, and says that Hatchlock has stopped.
+ */
+describe("a program that took the app's address", () => {
+  const squatter = async (nonce: string) =>
+    new Response(JSON.stringify({ proof: await pageProof("the squatter's own token", nonce, window.location.origin) }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+
+  it("never receives the master passphrase typed into the open unlock form", async () => {
+    const mock = installMock({ initial: "locked" });
+    const user = userEvent.setup();
+    renderApp();
+    await screen.findByRole("heading", { name: /Unlock/ });
+    const calls = mock.calls.length;
+    mock.proof.answer = squatter; // the app stopped; something else answers at its address
+
+    await user.type(screen.getByLabelText("Master passphrase"), SAMPLE_MASTER);
+    await user.click(screen.getByRole("button", { name: "Unlock" }));
+    await screen.findByRole("heading", { name: "Hatchlock has stopped" });
+    expect(screen.getByText(/Something else now answers at this tab's address/)).toBeTruthy();
+    expect(mock.calls).toHaveLength(calls); // no POST /api/unlock, nothing with the token
+    expect(mock.callsTo("POST", "/api/unlock")).toEqual([]);
+    expect(window.sessionStorage.getItem(TOKEN_KEY)).toBeNull();
+    expect(screen.queryByLabelText("Master passphrase")).toBeNull();
+  });
+
+  it("is noticed when the tab comes back to the foreground, before anything is typed", async () => {
+    const mock = installMock({ initial: "locked" });
+    renderApp();
+    await screen.findByRole("heading", { name: /Unlock/ });
+    const calls = mock.calls.length;
+    const proofs = mock.proofs.length;
+
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await waitFor(() => expect(mock.proofs).toHaveLength(proofs + 1)); // the heartbeat, on the unlock screen too
+    expect(screen.getByRole("heading", { name: /Unlock/ })).toBeTruthy(); // the real app proved itself
+
+    mock.proof.answer = squatter;
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await screen.findByRole("heading", { name: "Hatchlock has stopped" });
+    expect(mock.calls).toHaveLength(calls); // the heartbeat sends only the nonce
+    expect(window.sessionStorage.getItem(TOKEN_KEY)).toBeNull();
+  });
+
+  it("an answer without a proof counts the same", async () => {
+    const mock = installMock();
+    renderApp();
+    await waitForVault();
+    const calls = mock.calls.length;
+    mock.proof.answer = () => new Response("<html>a page</html>", { status: 200, headers: { "Content-Type": "text/html" } });
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await screen.findByRole("heading", { name: "Hatchlock has stopped" });
+    expect(mock.calls).toHaveLength(calls);
   });
 });

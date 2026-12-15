@@ -32,8 +32,9 @@ import java.util.function.Predicate;
  *       budget.</li>
  *   <li><b>Guard:</b> every request passes {@link RequestGuard} first.</li>
  *   <li><b>Rate limit:</b> requests without a valid session token pass a {@link RateLimiter}:
- *       rejected ones one bucket, static files and the instance challenge another, so a flood
- *       of rejected requests never blocks a page load or a second start. Beyond the rate a
+ *       rejected ones one bucket, static files and the instance challenge another, the page proof
+ *       a third, so a flood of rejected requests never blocks a page load, a second start or an
+ *       open tab. Beyond the rate a
  *       request gets {@code 429} without any work. Rejected requests are answered without
  *       reading their body.</li>
  *   <li><b>Auto-lock:</b> the vault locks itself after a period without API requests, and
@@ -80,6 +81,15 @@ public final class WebServer implements AutoCloseable {
     /** Request header of the instance challenge (docs/API.md, {@code POST /api/instance}). */
     // protocol identifier from the original name (older instances send it); never change
     static final String NONCE_HEADER = "X-Spm-Nonce";
+    /** Request header of the page proof (docs/API.md, {@code GET /api/proof}): the tab's random nonce. */
+    static final String PROOF_NONCE_HEADER = "X-Hatchlock-Proof-Nonce";
+    /**
+     * Budget of the page proof: an open tab asks for one before every request that carries a secret
+     * and at most once a second besides, so this is far above what a tab needs; a bucket of its own,
+     * so that neither a page load nor a second start competes with it.
+     */
+    static final int PROOF_BURST = 64;
+    static final int PROOF_PER_SECOND = 32;
 
     static {
         JdkServerLimits.apply(); // before the first HttpServer of this JVM, which reads them once
@@ -125,6 +135,8 @@ public final class WebServer implements AutoCloseable {
     private final RateLimiter rejected;
     /** Static files and the instance challenge: never drained by rejected requests. */
     private final RateLimiter publicRequests;
+    /** The page proof: never drained by rejected requests or page loads. */
+    private final RateLimiter proofRequests;
     private final CountDownLatch stopped = new CountDownLatch(1);
     /** Set by the first check that finds the budget exceeded: only that one stops the server. */
     private final AtomicBoolean memoryBudgetReached = new AtomicBoolean();
@@ -145,6 +157,7 @@ public final class WebServer implements AutoCloseable {
         this.lastClockMillis = lastActivityMillis;
         this.rejected = new RateLimiter(UNAUTHENTICATED_BURST, UNAUTHENTICATED_PER_SECOND, nanoClock);
         this.publicRequests = new RateLimiter(UNAUTHENTICATED_BURST, UNAUTHENTICATED_PER_SECOND, nanoClock);
+        this.proofRequests = new RateLimiter(PROOF_BURST, PROOF_PER_SECOND, nanoClock);
         this.idleLockSeconds = idleLockSeconds;
         this.listeners = bound.listeners();
         this.port = bound.port();
@@ -407,7 +420,8 @@ public final class WebServer implements AutoCloseable {
                 }
                 return;
             }
-            if (verdict == RequestGuard.Verdict.PUBLIC && !publicRequests.tryAcquire()) {
+            RateLimiter bucket = RequestGuard.PROOF_PATH.equals(path) ? proofRequests : publicRequests;
+            if (verdict == RequestGuard.Verdict.PUBLIC && !bucket.tryAcquire()) {
                 Http.tooManyRequests(exchange);
                 return;
             }
@@ -428,6 +442,10 @@ public final class WebServer implements AutoCloseable {
         }
         if (path.equals(RequestGuard.INSTANCE_PATH)) {
             answerInstanceChallenge(exchange, listener); // no activity: it carries no token
+            return;
+        }
+        if (path.equals(RequestGuard.PROOF_PATH)) {
+            answerPageProof(exchange); // no activity: it carries no token
             return;
         }
         if (verdict == RequestGuard.Verdict.PUBLIC) {
@@ -480,6 +498,25 @@ public final class WebServer implements AutoCloseable {
         }
         Http.sendJson(exchange, 200, new InstanceProof(SessionToken.proofV2(token.value(), nonce, listener),
                 api.currentVaultName(), app.hatchlock.Version.current().orElse("unknown")));
+    }
+
+    /**
+     * {@code GET /api/proof} with a random nonce in {@value #PROOF_NONCE_HEADER}: proves to an open tab
+     * that this is the app whose token it holds, without the tab sending the token
+     * ({@link SessionToken#pageProof}, bound to the app's origin). The tab asks before it sends its token
+     * or a secret; a program that took the address after the app stopped cannot answer it.
+     */
+    private void answerPageProof(HttpExchange exchange) throws IOException {
+        if (!exchange.getRequestMethod().equals("GET")) {
+            Http.sendError(exchange, 405, "Method not allowed");
+            return;
+        }
+        String nonce = exchange.getRequestHeaders().getFirst(PROOF_NONCE_HEADER);
+        if (nonce == null || !SessionToken.FORMAT.matcher(nonce).matches()) {
+            Http.sendError(exchange, 400, "Invalid nonce");
+            return;
+        }
+        Http.sendJson(exchange, 200, java.util.Map.of("proof", SessionToken.pageProof(token.value(), nonce, guard.origin())));
     }
 
     /**

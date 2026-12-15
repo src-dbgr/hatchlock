@@ -15,20 +15,31 @@ It serves the frontend (static files) and this JSON API under `/api`.
   - removes it from the address bar with
     `history.replaceState(null, "", location.pathname)`,
   - sends `Authorization: Bearer <token>` with **every** `/api` request,
-  - after a request that got no answer at all, asks once more after about a
-    second (`GET /api/state`); if that gets no answer either, it removes the
-    token from `sessionStorage` and shows a static "Hatchlock has stopped"
-    message, with no further request and no automatic reload,
-  - after `POST /api/quit`, shows a message for a few seconds and then leaves
-    for `about:blank` with `location.replace`.
+  - before it does, has the server prove that it knows the token, without
+    sending it (`GET /api/proof`, below): before every request with a body
+    (where secrets travel) and every other request but a `GET` with a fresh
+    nonce; a `GET` may rely on a proof verified less than a second earlier; and again whenever
+    the tab becomes visible, is restored or gets the focus. A wrong or
+    missing proof sends nothing: the tab forgets the token, shows "Hatchlock
+    has stopped" and after a few seconds leaves for `about:blank` with
+    `location.replace`,
+  - after a request that got no answer at all, asks once more after five
+    seconds (`GET /api/state`, with its proof); if that gets no answer either,
+    it removes the token from `sessionStorage` and shows a static "Hatchlock
+    has stopped" message, with no further request and no automatic reload,
+  - after `POST /api/quit`, and after a `503` (the app is shutting down),
+    shows a message for a few seconds and then leaves for `about:blank` with
+    `location.replace`.
 
-  Requests without a valid token get `403` (except `POST /api/instance`, below).
+  Requests without a valid token get `403` (except `GET /api/proof` and
+  `POST /api/instance`, below).
 - **Requests without a valid token are cheap and rate limited.** A rejected
   request (`403`) is answered with a constant body and `Connection: close`;
-  its body is never read. Requests without a valid token have two budgets of
-  64 at once and 16 per second each: one for rejected requests, one for static
-  files and `POST /api/instance`, so a flood of wrong tokens never blocks a
-  page load or a second start. Beyond its budget a request gets `429` without
+  its body is never read. Requests without a valid token have three budgets:
+  64 at once and 16 per second for rejected requests, the same for static
+  files and `POST /api/instance`, and 64 at once and 32 per second for
+  `GET /api/proof`, so a flood of wrong tokens never blocks a page load, a
+  second start or an open tab. Beyond its budget a request gets `429` without
   a body, with `Connection: close` and without any work. Requests with the
   token are never limited.
 - **Host and Origin.** `Host` must be exactly `localhost:<port>`; this blocks
@@ -36,7 +47,8 @@ It serves the frontend (static files) and this JSON API under `/api`.
   `http://localhost:<port>`. Comparisons are exact (no case folding, no trailing
   dot): `127.0.0.1:<port>`, `[::1]:<port>`, `LOCALHOST:<port>`, `localhost.:<port>`,
   `localhost` without the port and any other name (`evil.localhost` included)
-  get `403`. The only exception is `POST /api/instance` (below).
+  get `403`. The only exception is `POST /api/instance` (below);
+  `GET /api/proof` follows these rules but needs no token.
 - **No CORS.** The server never sends CORS headers. `OPTIONS` returns `403`.
 - **Body limit.** Request bodies are limited to 64 KiB; larger bodies get
   `413`. Only the import of a file accepts more (`POST /api/import/csv`: 5 MiB of CSV or JSON,
@@ -61,7 +73,7 @@ It serves the frontend (static files) and this JSON API under `/api`.
   `application/octet-stream`. Anything else
   gets `415`.
 - **Slow clients.** A request whose line and headers are not complete within
-  10 s is disconnected. At most 16 connections per listening address (32 in
+  10 s is disconnected. At most 32 connections per listening address (64 in
   all) and 50 headers per request are allowed.
 - **Headers on every response:**
   - `Cache-Control: no-store`
@@ -595,6 +607,25 @@ recovery code typed where the master is expected is just a wrong master.
 
 ## Endpoints
 
+### `GET /api/proof` – page proof (no session token)
+Used by the frontend before it sends its token or a secret (see "Session
+token" above), so that a program that took the app's address after the app
+stopped receives neither. Header `X-Hatchlock-Proof-Nonce: <nonce>`, 43
+base64url characters (32 random bytes from `crypto.getRandomValues`); no
+body, no `Authorization`. `Host` and `Origin` as for every request
+(`localhost:<port>`, and no `Origin` or exactly `http://localhost:<port>`).
+→ `200 {"proof": "<proof>"}`, where `<proof>` =
+`base64url(HMAC-SHA-256(key = token, message = "hatchlock page proof" || 0x00
+|| nonce || 0x00 || origin))` without padding, all as ASCII, and `origin` is
+`http://localhost:<port>`. The frontend checks it with WebCrypto and the token
+it holds. The label starts every message with a character no nonce contains
+(a space), so no answer of this endpoint is an answer of `POST /api/instance`
+or the other way round. Known answer (`PageProofTest`,
+`web/src/lib/instanceProof.test.ts`): token `L`×43, nonce `n`×43, origin
+`http://localhost:50123` → `Uu-71ki6BrMFy4F17iZg-LqcPWuFhHqMS8ilVgUEIYI`.
+· `400` missing or malformed nonce · `405` other methods · `503` while the app
+shuts down. Does not count as activity for the auto-lock.
+
 ### `POST /api/instance` – instance challenge (no session token)
 Used by a second start of the app, not by the frontend. Sent to each address
 the instance file lists, `http://127.0.0.1:<port>` and `http://[::1]:<port>`.
@@ -1060,7 +1091,7 @@ instance has the vault open, so there is no `409`.
 
 ### `POST /api/lock` → `204`
 ### `POST /api/ping` → `204` (keep-alive; counts as activity, no body)
-### `POST /api/quit` → `204`, then the server stops. The frontend shows a "closed, you can close this tab" screen.
+### `POST /api/quit` → `204`, then the server stops. The frontend shows a "closed" screen for a few seconds, then leaves for `about:blank`.
 
 ### `GET /api/entries` → `200 [Entry, …]` sorted by site, then username
 

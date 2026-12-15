@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import { forgetToken, isGone, LEAVE_AFTER_QUIT_MS, leaveAfterQuit, RETRY_DELAY_MS } from "./stopped";
+import { forgetToken, isGone, LEAVE_AFTER_STOP_MS, leaveAfterStop, RETRY_DELAY_MS } from "./stopped";
 
 describe("isGone (retry before wipe)", () => {
-  it("waits about a second and asks once more before it gives up", async () => {
+  it("waits a few seconds and asks once more before it gives up", async () => {
     const calls: string[] = [];
     const gone = await isGone(
       async () => {
@@ -15,7 +15,7 @@ describe("isGone (retry before wipe)", () => {
     );
     expect(gone).toBe(true);
     expect(calls).toEqual([`wait ${RETRY_DELAY_MS}`, "ask"]);
-    expect(RETRY_DELAY_MS).toBeGreaterThanOrEqual(1000);
+    expect(RETRY_DELAY_MS).toBeGreaterThanOrEqual(5000); // a wake's network change, a connection flood
   });
 
   it("a transient failure is not the end: an answer on the retry keeps the tab", async () => {
@@ -50,18 +50,18 @@ describe("forgetToken", () => {
   });
 });
 
-describe("leaveAfterQuit", () => {
+describe("leaveAfterStop", () => {
   it("leaves for about:blank with replace after a few seconds", () => {
     const replaced: string[] = [];
     let scheduled: { run: () => void; ms: number } | null = null;
-    leaveAfterQuit({ replace: (url) => replaced.push(String(url)) }, (run, ms) => {
+    leaveAfterStop({ replace: (url) => replaced.push(String(url)) }, (run, ms) => {
       scheduled = { run, ms };
       return () => undefined;
     });
     expect(replaced).toEqual([]);
     expect(scheduled).not.toBeNull();
     const { run, ms } = scheduled as unknown as { run: () => void; ms: number };
-    expect(ms).toBe(LEAVE_AFTER_QUIT_MS);
+    expect(ms).toBe(LEAVE_AFTER_STOP_MS);
     run();
     expect(replaced).toEqual(["about:blank"]);
   });

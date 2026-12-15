@@ -12,7 +12,11 @@ export const app = {
   "app.fatal.session.title": "This tab is no longer connected",
   "app.fatal.session.text": "Start the app again. It opens a new tab with a valid session; you can close this one.",
   "app.fatal.shutdown.title": "The app has stopped",
-  "app.fatal.shutdown.text": "The app is shutting down and has locked the vault. Start it again to continue.",
+  "app.fatal.shutdown.text":
+    "The app is shutting down and has locked the vault. This tab empties itself in a few seconds; start Hatchlock again from your applications to continue.",
+  "app.fatal.unverified.title": "Hatchlock has stopped",
+  "app.fatal.unverified.text":
+    "Something else now answers at this tab's address, so the tab sent it nothing. Start Hatchlock again from your applications. This tab empties itself in a few seconds.",
   "app.fatal.network.title": "Hatchlock has stopped",
   "app.fatal.network.text": "Start it again from your applications. This tab no longer connects to it; you can close it.",
 
@@ -99,6 +103,7 @@ export const app = {
   "app.http.404": "Entry not found.",
   "app.http.409": "Conflict with the current vault state.",
   "app.http.413": "The request is too large.",
+  "app.http.421": "The app could not be confirmed; nothing was sent. Start the app again.",
   "app.http.423": "The vault is locked.",
   "app.http.503": "The app is shutting down. Start it again.",
   "app.http.other": "Unexpected error (HTTP {status}).",

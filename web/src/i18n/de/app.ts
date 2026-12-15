@@ -13,7 +13,11 @@ export const app: Translation<typeof source> = {
   "app.fatal.session.text":
     "Starten Sie die App erneut. Sie öffnet einen neuen Tab mit einer gültigen Sitzung; diesen hier können Sie schliessen.",
   "app.fatal.shutdown.title": "Die App wurde gestoppt",
-  "app.fatal.shutdown.text": "Die App wird beendet und hat den Tresor gesperrt. Starten Sie sie erneut, um fortzufahren.",
+  "app.fatal.shutdown.text":
+    "Die App wird beendet und hat den Tresor gesperrt. Dieser Tab leert sich in wenigen Sekunden; starten Sie Hatchlock wieder über Ihre Programme, um fortzufahren.",
+  "app.fatal.unverified.title": "Hatchlock wurde beendet",
+  "app.fatal.unverified.text":
+    "Unter der Adresse dieses Tabs antwortet jetzt etwas anderes; der Tab hat ihm nichts gesendet. Starten Sie Hatchlock erneut über Ihre Programme. Dieser Tab leert sich in wenigen Sekunden.",
   "app.fatal.network.title": "Hatchlock wurde beendet",
   "app.fatal.network.text":
     "Starten Sie Hatchlock erneut über Ihre Programme. Dieser Tab verbindet sich nicht mehr mit der App; Sie können ihn schliessen.",
@@ -94,6 +98,7 @@ export const app: Translation<typeof source> = {
   "app.http.404": "Eintrag nicht gefunden.",
   "app.http.409": "Konflikt mit dem aktuellen Zustand des Tresors.",
   "app.http.413": "Die Anfrage ist zu gross.",
+  "app.http.421": "Die App konnte nicht bestätigt werden; es wurde nichts gesendet. Starten Sie die App erneut.",
   "app.http.423": "Der Tresor ist gesperrt.",
   "app.http.503": "Die App wird beendet. Starten Sie sie erneut.",
   "app.http.other": "Unerwarteter Fehler (HTTP {status}).",

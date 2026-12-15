@@ -10,6 +10,8 @@ package app.hatchlock.web;
  *   <tr><th>Request</th><th>{@code Host}</th><th>{@code Origin}</th><th>Token</th></tr>
  *   <tr><td>static files, {@code /api/*}</td><td>exactly {@code localhost:P}</td>
  *       <td>absent, or exactly {@code http://localhost:P}</td><td>required for {@code /api/*}</td></tr>
+ *   <tr><td>{@value #PROOF_PATH} (page proof)</td><td>exactly {@code localhost:P}</td>
+ *       <td>absent, or exactly {@code http://localhost:P}</td><td>none</td></tr>
  *   <tr><td>{@value #INSTANCE_PATH} (challenge)</td><td>exactly the address of the listener that
  *       received it: {@code 127.0.0.1:P} or {@code [::1]:P}</td><td>must be absent</td><td>none</td></tr>
  *   <tr><td>{@code OPTIONS}</td><td colspan="3">never</td></tr>
@@ -23,15 +25,18 @@ package app.hatchlock.web;
  *   <li>The challenge is reachable only on an IP literal and never with an {@code Origin}: no
  *       web page can call it, and it cannot be reached through DNS rebinding. It proves knowledge
  *       of the token without receiving it.</li>
+ *   <li>The page proof needs no token: the tab asks for it precisely so that it never sends its
+ *       token to a program that is not this app. It proves knowledge of the token without receiving it.</li>
  *   <li>{@code OPTIONS} (CORS preflight) is always rejected; no CORS header is ever sent.</li>
  * </ul>
  */
 final class RequestGuard {
 
-    /** Rejected; allowed without a token (static files, instance challenge); allowed with the token. */
+    /** Rejected; allowed without a token (static files, page proof, instance challenge); allowed with the token. */
     enum Verdict { FORBIDDEN, PUBLIC, AUTHENTICATED }
 
     static final String INSTANCE_PATH = "/api/instance";
+    static final String PROOF_PATH = "/api/proof";
 
     private final String expectedHost;
     private final String expectedOrigin;
@@ -65,7 +70,7 @@ final class RequestGuard {
         if (origin != null && !expectedOrigin.equals(origin)) {
             return Verdict.FORBIDDEN;
         }
-        if (!isApi(path)) {
+        if (!isApi(path) || PROOF_PATH.equals(path)) {
             return Verdict.PUBLIC;
         }
         return token.matchesHeader(authorization) ? Verdict.AUTHENTICATED : Verdict.FORBIDDEN;

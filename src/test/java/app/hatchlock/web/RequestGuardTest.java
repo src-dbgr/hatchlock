@@ -110,6 +110,29 @@ class RequestGuardTest {
         }
     }
 
+    /** The page proof: the tab's own origin only, like a static file, and without the token (it is asked for before the token is sent). */
+    @Test
+    void thePageProofAcceptsExactlyLocalhostWithoutTheToken() {
+        String path = RequestGuard.PROOF_PATH;
+        for (String listener : LISTENERS) {
+            for (String origin : Arrays.asList(null, "http://localhost:" + P)) {
+                assertEquals(Verdict.PUBLIC, guard.check("GET", path, "localhost:" + P, origin, null, listener));
+                assertEquals(Verdict.PUBLIC, guard.check("GET", path, "localhost:" + P, origin, bearer, listener));
+            }
+            for (String host : FOREIGN_HOSTS) {
+                assertEquals(Verdict.FORBIDDEN, guard.check("GET", path, host, null, null, listener),
+                        "page proof Host=" + host + " on " + listener);
+            }
+            for (String origin : FOREIGN_ORIGINS) {
+                assertEquals(Verdict.FORBIDDEN, guard.check("GET", path, "localhost:" + P, origin, null, listener),
+                        "page proof Origin=" + origin);
+            }
+            assertEquals(Verdict.FORBIDDEN, guard.check("GET", path + "/x", "localhost:" + P, null, null, listener),
+                    "only the exact path is public");
+            assertEquals(Verdict.FORBIDDEN, guard.check("OPTIONS", path, "localhost:" + P, null, null, listener));
+        }
+    }
+
     @Test
     void optionsIsNeverAllowed() {
         for (String listener : LISTENERS) {

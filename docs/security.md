@@ -82,9 +82,13 @@ Details are in [DESIGN.md](../DESIGN.md) and [SECURITY.md](../SECURITY.md).
 - **Other programs on `localhost`.** Every local web app shares the name
   `localhost` (and so, later, the passkey RP ID). Another program cannot read
   Hatchlock's tab or call its API (other origin, no token), but once Hatchlock has
-  quit, a program could take its old address. The old tab therefore never reloads
-  by itself: it forgets its session and says that Hatchlock has stopped; reloading
-  such a tab by hand could show that program's page.
+  quit, a program could take its old address. An open tab therefore has the app
+  prove that it knows the tab's session token before it sends the token or
+  anything secret, and again whenever you return to the tab; a program that is not
+  Hatchlock cannot, and the tab then sends it nothing, says that Hatchlock has
+  stopped and empties itself. The old tab never reloads by itself either.
+  Reloading by hand a tab that shows "Hatchlock has stopped" could show that
+  program's page, so close it instead.
 - **No program protects against malware** already running on your computer.
 - **Not yet independently audited.** Besides the author's own, reviews so far
   were done by AI models during development; no human cryptographer or security firm has audited the

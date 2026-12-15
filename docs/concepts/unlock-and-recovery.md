@@ -628,9 +628,10 @@ as "Could not find a free address".
 
 **Start of a new instance**, step by step:
 
-1. If `java.net.preferIPv4Stack` is set to `true` (it can also arrive through
-   `JAVA_TOOL_OPTIONS`; `HardenedJvm` never sets it), the probe cannot be
-   trusted: refuse web mode with the explanation page "IPv4-only Java setting"
+1. `HardenedJvm` pins `java.net.preferIPv4Stack=false` on the command line,
+   which wins over `JAVA_TOOL_OPTIONS` and `JDK_JAVA_OPTIONS`. If it is still
+   `true` (through `_JAVA_OPTIONS`, applied last, or a JVM started without the
+   flags), the probe cannot be trusted: refuse web mode with the explanation page "IPv4-only Java setting"
    (6.8). The command line works.
 2. **macOS, Windows, and Linux when the probe finds `::1`:** the
    instance must hold both addresses. Bind `127.0.0.1:0`, the system picks `P`;
@@ -663,8 +664,11 @@ as "Could not find a free address".
    `127.0.0.1:P` today as well.)
 6. **Two listeners, today's limits.** Two JDK `HttpServer`s share the handler,
    the guard, the token, the rate limiters, the 4 worker threads and the memory
-   budget. `jdk.httpserver.maxConnections` applies per server, so it is set to
-   16, which keeps 32 connections in total as today (`JdkServerLimits`).
+   budget. `jdk.httpserver.maxConnections` applies per server and is 32, so a
+   browser that reaches the app through one address has as many connections as
+   before, 64 in all (`JdkServerLimits`). A local flood that fills them makes
+   a request of the tab fail; the tab retries after five seconds before it
+   gives up (6.5).
 
 **Availability.** A local process (of any user) that binds `[::1]:Q` for every
 ephemeral port `Q` makes step 2 fail ten times: Hatchlock does not start in web
@@ -719,6 +723,7 @@ normalisation. Browsers send the host in lower case.
 | Request | `Host` accepted | `Origin` accepted | Token |
 |---|---|---|---|
 | static files, `/api/*` | exactly `localhost:P` | absent, or exactly `http://localhost:P` | required for `/api/*` |
+| `GET /api/proof` (page proof, 6.5) | exactly `localhost:P` | absent, or exactly `http://localhost:P` | none |
 | `POST /api/instance` (challenge) | exactly the IP literal of the listener that received it: `127.0.0.1:P` on the IPv4 listener, `[::1]:P` on the IPv6 listener | **must be absent** | none |
 | `OPTIONS` | never | – | – |
 
@@ -777,23 +782,56 @@ other `localhost` ports have other origins and cannot read this origin's
 `sessionStorage`. Browser extensions with access to all sites can, as today.
 
 **The tab after the server is gone.** Once the instance has quit, another user
-can bind `127.0.0.1:P` and `[::1]:P`; a reload of the old tab would then load
-*their* page under the *same* origin, in a tab the user trusts, where it could
-ask for the master or trigger a passkey prompt. The frontend therefore:
+can bind `127.0.0.1:P` and `[::1]:P`. A tab that is still open would send its
+next request to them, with the session token in its header and perhaps the
+master passphrase in its body; a reload of the tab would load *their* page
+under the *same* origin, in a tab the user trusts, where it could ask for the
+master or trigger a passkey prompt. The frontend therefore:
 
-* **On a failed request** (no answer at all): it retries once after about one
-  second, because transient failures exist (Chrome's `ERR_NETWORK_CHANGED`
-  after a Wi-Fi change or wake, a local flood that fills the server's
-  connections or rate limit). Only if the retry fails too does it treat the
-  server as gone: clear `sessionStorage` and replace the page with a static
-  "Hatchlock has stopped. Start it again from your applications." (no unlock
-  form, no further retry, no automatic reload).
-* **On Quit**: it shows the same message for a few seconds, then navigates to
-  `about:blank` with `location.replace`, so that a reload does not reach the
-  port. The tab is then empty; that is intended and the message said why.
+* **Proves the server before it sends anything (page proof).** Before a
+  request that carries the token or a secret, the tab sends `GET /api/proof`
+  with a fresh random nonce (32 bytes) and no token. The server answers
+  `HMAC-SHA-256(key = token, message = "hatchlock page proof" || 0x00 ||
+  nonce || 0x00 || origin)`, `origin` being `http://localhost:P`; the tab
+  checks it with WebCrypto and the token it holds. Whoever does not know the
+  token cannot answer, and the request reveals nothing about it. The label
+  starts every message with a space, which no nonce contains, so neither
+  instance challenge (6.4, 6.6) can be answered with a page proof or the
+  other way round. Which requests: **every request with a body** (all secrets
+  travel in bodies: unlock, master change, recovery, entries, exports), and
+  every other request but a `GET`, gets a fresh proof right before it; a `GET`
+  may use a proof verified less than a second earlier; and the tab asks again (a
+  **heartbeat**) whenever it becomes visible, is restored from the
+  back/forward cache or gets the focus, on every screen with a session, so a
+  tab left open learns that the app is gone before anything is typed into it.
+  Nothing is sent without a token at all.
+* **On a wrong or missing proof**: nothing is sent; the tab forgets the token
+  (in memory and in `sessionStorage`), replaces the page with "Hatchlock has
+  stopped. Something else now answers at this tab's address, so the tab sent
+  it nothing.", and after a few seconds navigates to `about:blank` with
+  `location.replace`, so that neither a reload nor the back button reaches the
+  port again.
+* **On a failed request** (no answer at all, to the proof or the request): it
+  retries once after five seconds, because transient failures exist (Chrome's
+  `ERR_NETWORK_CHANGED` after a Wi-Fi change or wake, a local flood that fills
+  the server's connections or rate limit). The retry asks for a fresh proof
+  too. Only if the retry fails as well does it treat the server as gone: clear
+  `sessionStorage` and replace the page with a static "Hatchlock has stopped.
+  Start it again from your applications." (no unlock form, no further retry,
+  no automatic reload).
+* **On Quit, and on a `503` of a server that is shutting down**: it shows the
+  message for a few seconds, then navigates to `about:blank` with
+  `location.replace`. The tab is then empty; that is intended and the message
+  said why.
 
-A manual reload of a tab that was left on the "stopped" screen is still
-possible; section 12 lists it.
+What remains: the proof and the request that follows it are two requests, so
+an instance that quits and a program that binds both addresses in the
+moment between them (a few milliseconds on loopback) would receive that one
+request. A `GET` within a second of the last proof
+carries the token, which ends with the instance and is
+worthless then, and no secret (a `GET` carries none). A manual reload of a tab that was left on the
+"stopped" screen after no answer at all loads whatever answers there; section
+12 lists both.
 
 ### 6.6 Handing off to a running instance
 
@@ -897,8 +935,8 @@ A second start (new version), step by step:
    (plus unknown lines). Anything else: wait briefly (a starting instance may
    be writing it), then report "Hatchlock is running but cannot be reached;
    quit it and start again".
-3. **Old instance** (the in-folder two-line file, or a local `proto=1` file):
-   challenge (old proof) on `127.0.0.1:P`. On
+3. **Old instance** (a local `proto=1` file): challenge (old proof) on
+   `127.0.0.1:P`; a failure is the alarm of step 6. On
    success, open `http://127.0.0.1:P/#token=…`, that instance's own page,
    exactly as today; the old instance does not listen on `::1` and is not
    reached through `localhost`. The terminal notes that an older version runs.
@@ -922,6 +960,15 @@ A second start (new version), step by step:
    the starter says so itself ("An older Hatchlock is running; quit it to use
    this version"). The `version` from the challenge is shown only as
    information after the proof verified.
+8. **Accepted window.** Between the last verified challenge and the browser
+   loading the page (the starter exits, the system opens the redirect file,
+   the browser connects), the instance could quit and another program bind
+   both addresses of its port. The browser would then load that program's
+   page, which can read the token from the fragment: worthless by then, since
+   it ends with the instance, but the page could ask for the master in a tab
+   that looks like Hatchlock's. The page proof (6.5) does not help here: the
+   page is not ours. This needs the instance to quit at exactly that moment
+   and is accepted (section 12).
 
 ### 6.7 Mixed versions running at the same time
 
@@ -963,7 +1010,9 @@ that came from the network or from another process. Each links to a
 | second start: old instance running | old page opened | old UI; terminal note |
 | old starter, new instance | nothing opened | old message ("in use" / "does not answer") |
 | request with `Host: 127.0.0.1:P` (typed by hand) | `403` | the browser's error page; the start message names `http://localhost:P` |
-| server stopped while a tab is open | – | "Hatchlock has stopped" (6.5) |
+| server stopped while a tab is open, nothing answers | – | "Hatchlock has stopped" after one retry (6.5) |
+| server stopped while a tab is open, something else answers there | nothing sent | "Hatchlock has stopped", then `about:blank` (6.5, page proof) |
+| server shutting down (`503`) or Quit | – | message, then `about:blank` (6.5) |
 
 In every refused case the command line keeps working.
 
@@ -1427,7 +1476,7 @@ Further attackers:
 |---|---|---|
 | a page on another `localhost` port | trigger a prompt for RP ID `localhost`; with the salt and the user's verification, get a PRF output | open anything without the file (7.1); read the session token or call the API (6.4, 6.5) |
 | a local process (any user) that binds loopback ports | while the instance holds both addresses (6.2): nothing; squatting `[::1]:P` for every port: no web start (availability, 6.2); squatting one family at a second start: a refused handoff (6.6); calling the challenge: learn the open vault's name and the app version (6.4) | receive the session token; relay a challenge (6.4) |
-| a local user who binds the port after the instance quit | serve a page at the same origin if the user manually reloads a tab left on the "Hatchlock has stopped" screen (6.5), and ask for the master there | read the old session token (`sessionStorage` cleared) |
+| a local user who binds the port after the instance quit | serve a page at the same origin if the user manually reloads a tab left on the "Hatchlock has stopped" screen after no answer at all (6.5), and ask for the master there; receive the one request a tab sends in the moment between its page proof and that request, if the instance quits and they bind both addresses exactly then; receive the token (worthless once the instance is gone, and no secret) with a `GET` within a second of the last proof; serve their page to a second start that opened the browser just as the instance quit (6.6, step 8) | answer the page proof (they lack the token), so receive a secret or the token from an open tab: the tab checks a fresh proof before every request but a `GET`, before a `GET` one at most a second old, and again on every focus or return to the tab; on a wrong proof it sends nothing, forgets the token and leaves for `about:blank` (6.5) |
 | another account that syncs the same cloud folder as the vault | **today**: read `.instance` with the session token from its synced copy and use the running app; fixed in phase 0 by the local instance directory (6.6) | after phase 0: get the token, which is never in the vault folder |
 | someone who can write the vault folder (a shared folder) | before phase 0 / U: plant an instance file (on Windows, where no owner check exists today) and get a lookalike page opened | after: anything; the instance file is per user and checked (6.6) |
 | someone at an unlocked, unattended session | show and copy passwords one by one (as today); **with the device password, pass a passkey re-entry**: export, add their own passkey, change the master (5.3) | anything sensitive without the device password or the master |
@@ -1940,6 +1989,14 @@ L. **localhost** (section 6), its own release after U, **after a second
    `Host` is the literal of the accepting listener, so a request to the IPv4
    listener with `Host: [::1]:P` gets `403`, not the IPv4 proof (stricter than
    the test wording above; the proof never depends on `Host` either way).
+   The rows of 6.7 are tested against fake instances and starters that speak
+   each protocol exactly (`proto=1` with challenge v1, `proto=2` with the
+   frozen v2 vectors), not with real old jars: the build and CI run offline
+   and hold no released jars, each released jar committed to the
+   repository would add about 20 MB of binary, and building one from its
+   tag inside a test would need a second build with its own frontend. The
+   protocols those jars speak are pinned instead by the frozen vectors and by
+   the fake instances of `InstanceFileTest` and `LocalhostHandOffTest`.
 1. **Format 6** (on the integration branch, 15.10): `slots` table with all
    four kinds, state record with all keys, slot parameters and aad, manifest
    over every record (4.4), migration 5 → 6 after the existing 2–4 → 5 path,

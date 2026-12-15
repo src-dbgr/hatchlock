@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, ApiError, setSessionToken } from "./api/client";
+import { api, ApiError, forgetProof, isFatal, setSessionToken } from "./api/client";
 import type { StateInfo } from "./api/types";
 import { AlertIcon, PowerIcon } from "./components/Icons";
 import { ToastRegion, useToasts } from "./components/Toasts";
@@ -8,7 +8,7 @@ import { browserClipboardEnv, createSecretClipboard } from "./lib/clipboard";
 import { useI18n } from "./i18n";
 import { awayNotice, lockedMessage } from "./lib/format";
 import { RepromptCancelled } from "./lib/reprompt";
-import { forgetToken, isGone, leaveAfterQuit } from "./lib/stopped";
+import { forgetToken, isGone, leaveAfterStop } from "./lib/stopped";
 import { TOKEN_KEY, bootstrapToken, browserTokenEnv, tokenFromHash } from "./lib/token";
 import { CreateVault } from "./screens/CreateVault";
 import { LoadingScreen, MessageScreen } from "./screens/MessageScreen";
@@ -17,8 +17,14 @@ import { TooNew } from "./screens/TooNew";
 import { Unlock } from "./screens/Unlock";
 import { Vault } from "./screens/Vault";
 
-/** Why this tab cannot go on: its session is invalid, the app is shutting down, or it is not running. */
-type FatalReason = "session" | "shutdown" | "network";
+/**
+ * Why this tab cannot go on: its session is invalid, the app is shutting down, it is not running,
+ * or something else answers at its address (no page proof, lib/instanceProof).
+ */
+type FatalReason = "session" | "shutdown" | "network" | "unverified";
+
+/** After these the tab leaves its address for about:blank (lib/stopped): the app ended, or someone else answers there. */
+const LEAVES: readonly FatalReason[] = ["shutdown", "unverified"];
 
 type Screen =
   | { kind: "loading" }
@@ -92,6 +98,7 @@ export function App() {
         notify(t("common.somethingWentWrong"), "error");
         return;
       }
+      if (stoppedRef.current && isFatal(err)) return; // the tab already shows why it stopped
       switch (err.kind) {
         case "locked":
           if (err.reason === "RECOVERING") {
@@ -107,8 +114,12 @@ export function App() {
         case "shutdown":
           stopped("shutdown");
           return;
+        case "unverified":
+          // the server did not prove that it knows the token: it is not the app, and was sent nothing
+          stopped("unverified");
+          return;
         case "network":
-          // no answer at all: one retry after about a second before the tab gives up (lib/stopped)
+          // no answer at all: one retry after a few seconds before the tab gives up (lib/stopped)
           if (stoppedRef.current || checkingRef.current) return;
           checkingRef.current = true;
           void isGone(api.answers).then((gone) => {
@@ -167,11 +178,22 @@ export function App() {
   // server at once, so the lock screen shows instead of the entry list (DESIGN.md, section
   // 10); an unlocked vault's state brings what browsers asked for meanwhile. Asking for the
   // state does not count as activity on the server.
+  //
+  // The same moments are the heartbeat of the page proof (lib/instanceProof): on every screen with a
+  // session the tab asks the app to prove itself again, so that a tab left open while the app stopped
+  // learns it before the user types anything into it.
   const screenRef = useRef(screen);
   screenRef.current = screen;
   useEffect(() => {
     const check = () => {
-      if (document.visibilityState === "hidden" || screenRef.current.kind !== "vault") return;
+      if (document.visibilityState === "hidden" || stoppedRef.current) return;
+      const kind = screenRef.current.kind;
+      if (kind === "noToken" || kind === "fatal" || kind === "closed" || kind === "loading") return;
+      forgetProof();
+      if (kind !== "vault") {
+        api.verifyInstance().catch((err: unknown) => handleError(err));
+        return;
+      }
       api.state().then(
         (next) => {
           if (screenRef.current.kind !== "vault") return;
@@ -233,11 +255,13 @@ export function App() {
     setScreen({ kind: "closed" });
   }, [clipboard, handleError]);
 
-  // After Quit: the message for a few seconds, then about:blank, so a reload never reaches the port again.
+  // After Quit, a shutdown or a failed proof: the message for a few seconds, then about:blank, so a
+  // reload never reaches the port again.
+  const leaves = screen.kind === "closed" || (screen.kind === "fatal" && LEAVES.includes(screen.reason));
   useEffect(() => {
-    if (screen.kind !== "closed") return;
-    return leaveAfterQuit(window.location);
-  }, [screen.kind]);
+    if (!leaves) return;
+    return leaveAfterStop(window.location);
+  }, [leaves]);
 
   const refreshInfo = useCallback(async () => {
     try {

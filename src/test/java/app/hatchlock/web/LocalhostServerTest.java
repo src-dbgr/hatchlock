@@ -299,6 +299,35 @@ class LocalhostServerTest {
         }
     }
 
+    private static String pageProofRequest(int port, String method, String nonceLine) {
+        return method + " /api/proof HTTP/1.1\r\nHost: localhost:" + port + "\r\nOrigin: http://localhost:" + port + "\r\n"
+                + nonceLine + "Content-Length: 0\r\nConnection: close\r\n\r\n";
+    }
+
+    /**
+     * The page proof on both listeners: without the token, bound to the origin, never the token
+     * itself; a wrong method or nonce gets no proof, and asking is no activity (it carries no token).
+     */
+    @Test
+    void thePageProofAnswersWithoutTheToken() throws Exception {
+        WebServer server = dualServer();
+        int port = server.port();
+        String token = token(server);
+        String nonceLine = WebServer.PROOF_NONCE_HEADER + ": " + NONCE + "\r\n";
+        for (String address : List.of("127.0.0.1", "::1")) {
+            String response = raw(address, port, pageProofRequest(port, "GET", nonceLine));
+            assertEquals(SessionToken.pageProof(token, NONCE, "http://localhost:" + port), proofOf(response), address);
+            assertFalse(response.contains(token), "the token is never in the answer");
+            assertTrue(response.toLowerCase(java.util.Locale.ROOT).contains("cache-control: no-store"), response);
+        }
+        assertTrue(raw("127.0.0.1", port, pageProofRequest(port, "POST", nonceLine)).startsWith("HTTP/1.1 405"));
+        assertTrue(raw("127.0.0.1", port, pageProofRequest(port, "GET", "")).startsWith("HTTP/1.1 400"), "no nonce");
+        assertTrue(raw("127.0.0.1", port, pageProofRequest(port, "GET", WebServer.PROOF_NONCE_HEADER + ": short\r\n"))
+                .startsWith("HTTP/1.1 400"), "a nonce of the wrong form");
+        assertTrue(raw("127.0.0.1", port, "GET /api/proof HTTP/1.1\r\nHost: 127.0.0.1:" + port + "\r\n" + nonceLine
+                + "Connection: close\r\n\r\n").startsWith("HTTP/1.1 403"), "only on the name localhost");
+    }
+
     /** The safety net of section 6.3 on this system: localhost resolves to the loopback addresses only. */
     @Test
     void localhostResolvesToLoopbackOnlyOnThisSystem() {

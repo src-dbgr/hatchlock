@@ -106,7 +106,7 @@ When the browser app cannot start safely, Hatchlock opens a page that explains w
 
 ### Hatchlock has stopped
 
-The tab shows this when the app is no longer running (you quit it, or the computer restarted). Start Hatchlock again from your applications; it opens a new tab. The old tab does not reload by itself, so that no other program that might now use the same address can show a page there.
+The tab shows this when the app is no longer running (you quit it, or the computer restarted), or when something other than Hatchlock now answers at the tab's address; the tab then sent it nothing. Start Hatchlock again from your applications; it opens a new tab. The old tab does not reload by itself, so that no other program that might now use the same address can show a page there; after Quit, or when something else answers, it also empties itself after a few seconds. Close it rather than reloading it.
 
 ### Could not find a free address
 
@@ -114,7 +114,7 @@ The browser app runs at `http://localhost:<port>` and holds that port on both of
 
 ### IPv4-only Java setting
 
-The Java option `java.net.preferIPv4Stack=true` keeps Hatchlock from holding `::1`, which another program could then take. Remove it from `JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS` or wherever it is set, and start again.
+The Java option `java.net.preferIPv4Stack=true` keeps Hatchlock from holding `::1`, which another program could then take. Hatchlock's own launcher overrides it from `JAVA_TOOL_OPTIONS` and `JDK_JAVA_OPTIONS`, but not from `_JAVA_OPTIONS`. Remove it from `_JAVA_OPTIONS` or wherever else it is set, and start again.
 
 ### IPv6 loopback missing
 
