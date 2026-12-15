@@ -2,6 +2,7 @@ import { useId, useRef, useState, type FormEvent } from "react";
 import { api, ApiError, hasReason, isReadOnlyRefusal, UNLOCK_FAILURE_MESSAGES, unlockFailure } from "../api/client";
 import type { KeyFileChoice, RecoveryOffer, RekeyOutcome } from "../api/types";
 import { useApp } from "../context";
+import { leakCheckNotice } from "../lib/leakCheck";
 import { useI18n } from "../i18n";
 import { Dialog } from "./Dialog";
 import { AlertIcon } from "./Icons";
@@ -111,6 +112,7 @@ export function RekeyDialog({
   const failed = (err: unknown) => {
     const failure = unlockFailure(err);
     if (hasReason(err, "SAME_MASTER")) fail("next", t("rekey.form.sameMaster"));
+    else if (hasReason(err, "PASSPHRASE_BREACHED")) fail("next", (err as ApiError).message);
     else if (failure === "wrongMaster") {
       if (current.current) current.current.value = "";
       fail("current", t("security.error.wrongMaster"));
@@ -153,6 +155,8 @@ export function RekeyDialog({
       if (form === null) return setBusy(false);
       const next = await api.offerRekey({ master: form.master, keyFile: form.bytes }, form.choice, form.next, consent);
       setOffer(next);
+      const notice = leakCheckNotice(next.leakCheck);
+      if (notice !== null) notify(notice, "info");
       setStep("code");
       setBusy(false);
     } catch (err) {

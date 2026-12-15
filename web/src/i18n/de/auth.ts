@@ -177,6 +177,11 @@ export const auth: Translation<typeof source> = {
   "auth.strength.problem":
     "Diese Passphrase ist zu schwach: Wer eine Kopie der damit geschützten Datei hat, könnte sie erraten. Fügen Sie weitere zufällige Wörter hinzu oder verwenden Sie «Passphrase vorschlagen».",
 
+  // Prüfung mit der Pwned-Passwords-Datei von «Passwörter prüfen» (durch den Server, auf diesem Computer)
+  "auth.leakCheck.on": "Wird beim Fortfahren mit Ihrer Pwned-Passwords-Datei {file} abgeglichen.",
+  "auth.leakCheck.off": "Nicht auf geleakte Passwörter geprüft: Keine Pwned-Passwords-Datei festgelegt (siehe «Passwörter prüfen»).",
+  "auth.leakCheck.skipped": "Die Prüfung auf geleakte Passwörter wurde übersprungen: {reason} Wählen Sie die Datei in «Passwörter prüfen» erneut.",
+
   // change master passphrase
   "auth.change.sameMaster": "Das neue Master-Passwort ist dasselbe wie das aktuelle.",
   "auth.change.enterCurrent": "Geben Sie Ihr aktuelles Master-Passwort ein.",

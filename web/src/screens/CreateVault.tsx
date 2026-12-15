@@ -11,10 +11,11 @@ import { VaultSwitcher, type SwitcherHandle } from "../components/VaultSwitcher"
 import { useApp } from "../context";
 import { useI18n } from "../i18n";
 import { useApiKeepAlive } from "../lib/useKeepAlive";
+import { leakCheckNotice } from "../lib/leakCheck";
 import { keyFileBytesFromText } from "../lib/unlockFrame";
 
 export function CreateVault({ onCreated }: { onCreated: () => void }) {
-  const { info, handleError } = useApp();
+  const { info, notify, handleError } = useApp();
   const { t, rich } = useI18n();
   // while the code is written down, the user's activity keeps the server's idle lock from discarding it
   useApiKeepAlive(api.ping, handleError);
@@ -79,14 +80,17 @@ export function CreateVault({ onCreated }: { onCreated: () => void }) {
     const master = checkedPassphrase.current;
     if (master === null) return;
     const keyBytes = useKeyFile && keyText !== null ? keyFileBytesFromText(keyText) : null;
+    let leakCheck;
     try {
-      await api.createVault(master, keyBytes, groups);
+      leakCheck = await api.createVault(master, keyBytes, groups);
     } finally {
       keyBytes?.fill(0);
     }
     checkedPassphrase.current = null;
     passphrase.clear();
     onCreated();
+    const notice = leakCheckNotice(leakCheck);
+    if (notice !== null) notify(notice, "info");
   };
 
   const createFailed = async (err: unknown) => {

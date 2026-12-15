@@ -3,6 +3,7 @@ import { api, ApiError, UNLOCK_FAILURE_MESSAGES, unlockFailure } from "../api/cl
 import type { Entry } from "../api/types";
 import { useApp } from "../context";
 import { useI18n } from "../i18n";
+import { leakCheckNotice } from "../lib/leakCheck";
 import { downloadBytes } from "../lib/download";
 import {
   confirmsVaultName,
@@ -131,6 +132,8 @@ export function ExportDialog({
       clearAll();
       notify(selection ? t("io.exportSelected.exported", { count: file.entries, fileName: name }) : exportedMessage(file.entries, name), "success");
       for (const warning of file.warnings) notify(warning, "info");
+      const leakNotice = leakCheckNotice(file.leakCheck);
+      if (leakNotice !== null) notify(leakNotice, "info");
       if (file.skipped.length > 0) {
         notify(t("io.export.skipped", { names: file.skipped.join(", ") }), "error");
       }

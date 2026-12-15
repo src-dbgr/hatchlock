@@ -2,6 +2,7 @@ import { useId, useRef, useState, type FormEvent } from "react";
 import { api, ApiError, hasReason, isReadOnlyRefusal, UNLOCK_FAILURE_MESSAGES, unlockFailure } from "../api/client";
 import type { KeyFileChoice } from "../api/types";
 import { useApp } from "../context";
+import { leakCheckNotice } from "../lib/leakCheck";
 import { useI18n } from "../i18n";
 import { AlertIcon } from "./Icons";
 import { keyFileName } from "./KeyFile";
@@ -130,7 +131,7 @@ export function ChangeMasterForm({
       // The inputs keep their values while the request runs (they are disabled), so that a
       // failure clears only the field that was wrong.
       setSending(true);
-      await api.setMaster({ master: cur, keyFile: bytes }, choice, next);
+      const leakCheck = await api.setMaster({ master: cur, keyFile: bytes }, choice, next);
       submitting.current = false;
       clearAll();
       if (hasKeyFile && removeKeyFile) {
@@ -139,6 +140,8 @@ export function ChangeMasterForm({
       } else {
         notify(t("auth.change.done"), "success");
       }
+      const notice = leakCheckNotice(leakCheck);
+      if (notice !== null) notify(notice, "info");
       onDone();
     } catch (err) {
       submitting.current = false;

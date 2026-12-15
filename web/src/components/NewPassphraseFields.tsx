@@ -22,6 +22,7 @@ import {
   type StrengthEstimate,
   type Verdict,
 } from "../lib/strength";
+import { fileName, rememberedBreachFile } from "../lib/breachFile";
 import { AlertIcon } from "./Icons";
 import { PassphraseInput } from "./PassphraseInput";
 
@@ -251,6 +252,7 @@ export function NewPassphraseFields({
         {note ?? t("auth.newPassphrase.note")}
         {keyFileNote ? t("auth.newPassphrase.keyFileNote") : null}
       </p>
+      <LeakCheckNote />
       <PassphraseInput
         label={secondLabel ?? t("auth.master.repeatLabel")}
         inputRef={model.second}
@@ -266,6 +268,20 @@ export function NewPassphraseFields({
         {stats.confirmTouched ? (stats.matches ? t("auth.newPassphrase.match") : t("auth.newPassphrase.noMatchYet")) : " "}
       </p>
     </>
+  );
+}
+
+/**
+ * Whether the server will check the passphrase against the Pwned Passwords file remembered by "Check
+ * passwords" (DESIGN.md §6.2): the client sends that file's path with the request that sets the passphrase.
+ */
+function LeakCheckNote() {
+  const { t } = useI18n();
+  const [file] = useState(rememberedBreachFile);
+  return (
+    <p className="field-hint leak-check-note">
+      {file === "" ? t("auth.leakCheck.off") : t("auth.leakCheck.on", { file: fileName(file) })}
+    </p>
   );
 }
 
