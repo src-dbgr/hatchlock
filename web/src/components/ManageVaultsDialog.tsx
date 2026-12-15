@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useState, type FormEvent } from "react";
 import { api, ApiError, isFatal, vaultFailure, vaultFailureMessage } from "../api/client";
-import type { VaultList } from "../api/types";
+import type { MergeResult, VaultList } from "../api/types";
 import { useApp } from "../context";
 import { useI18n } from "../i18n";
 import { vaultNameProblem, vaultNameRule } from "../lib/vaultName";
@@ -13,10 +13,14 @@ type View =
   | { kind: "rename"; name: string }
   | { kind: "delete"; name: string }
   | { kind: "backedUp"; name: string; file: string }
-  | { kind: "deleted"; name: string; trashedTo: string };
+  | { kind: "deleted"; name: string; trashedTo: string }
+  | { kind: "merged"; file: string; result: MergeResult };
 
-/** Rename, back up and delete vaults. The current vault cannot be deleted. */
-export function ManageVaultsDialog({ unlocked, onClose }: { unlocked: boolean; onClose: () => void }) {
+/**
+ * Rename, back up and delete vaults. The current vault cannot be deleted. A possible sync conflict copy of the
+ * folder can be merged into the open vault when it is unlocked (concept folder-sync 8.4).
+ */
+export function ManageVaultsDialog({ unlocked, onClose, onMerged }: { unlocked: boolean; onClose: () => void; onMerged?: () => void }) {
   const { info, clipboard, notify, handleError, reload } = useApp();
   const { t, rich } = useI18n();
   const current = info.vault.name;
@@ -63,6 +67,21 @@ export function ManageVaultsDialog({ unlocked, onClose }: { unlocked: boolean; o
     }
   };
 
+  const merge = async (file: string) => {
+    setBusy(`merge:${file}`);
+    try {
+      const result = await api.mergeCopy(file);
+      setView({ kind: "merged", file, result });
+      if (result.changed) onMerged?.();
+    } catch (err) {
+      if (isFatal(err)) handleError(err);
+      else if (err instanceof ApiError) notify(err.message, "error");
+      else handleError(err);
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const copyPath = async (path: string) => {
     try {
       await clipboard.copyText(path);
@@ -89,7 +108,9 @@ export function ManageVaultsDialog({ unlocked, onClose }: { unlocked: boolean; o
           ? t("vault.manage.backedUpTitle")
           : view.kind === "deleted"
             ? t("vault.manage.deletedTitle", { name: view.name })
-            : t("vault.manage.title");
+            : view.kind === "merged"
+              ? t("vault.manage.mergedTitle")
+              : t("vault.manage.title");
 
   return (
     <Dialog
@@ -176,14 +197,30 @@ export function ManageVaultsDialog({ unlocked, onClose }: { unlocked: boolean; o
               </h3>
               <ul className="small" aria-label={t("vault.manage.conflictTitle")}>
                 {list.conflictCopies.map((copy) => (
-                  <li key={copy.file}>
-                    <span className="mono">{copy.file}</span>
-                    {copy.vault ? <span className="muted">{t("vault.manage.copyOf", { vault: copy.vault })}</span> : null}
+                  <li key={copy.file} className="conflict-copy">
+                    <span>
+                      <span className="mono">{copy.file}</span>
+                      {copy.vault ? <span className="muted">{t("vault.manage.copyOf", { vault: copy.vault })}</span> : null}
+                    </span>
+                    {unlocked ? (
+                      <button
+                        type="button"
+                        className="button button-sm"
+                        onClick={() => void merge(copy.file)}
+                        disabled={anyBusy || info.readOnly !== null}
+                        title={writeTitle(info)}
+                        {...ro.a11y}
+                        aria-label={t("vault.manage.mergeName", { file: copy.file, vault: current })}
+                      >
+                        {busy === `merge:${copy.file}` ? <span className="spinner" aria-hidden="true" /> : <ImportIcon />} {t("vault.manage.merge", { vault: current })}
+                      </button>
+                    ) : null}
                   </li>
                 ))}
               </ul>
+              {unlocked ? null : <p className="small muted">{t("vault.manage.mergeUnlock", { vault: current })}</p>}
               <p className="small muted">
-                {rich("vault.manage.conflictText", { command: <span className="mono">hatch vaults restore &lt;file&gt; &lt;new name&gt;</span> })}
+                {rich("vault.manage.conflictText", { command: <span className="mono">hatch vaults merge &lt;file&gt; &lt;vault&gt;</span> })}
               </p>
             </section>
           ) : null}
@@ -251,6 +288,50 @@ export function ManageVaultsDialog({ unlocked, onClose }: { unlocked: boolean; o
           <div className="dialog-actions">
             <button type="button" className="button button-primary" onClick={back} data-autofocus>
               Done
+            </button>
+          </div>
+        </>
+      ) : null}
+
+      {view.kind === "merged" ? (
+        <>
+          {view.result.changed ? (
+            <>
+              <p className="small dialog-lead" role="status">
+                {rich("vault.manage.mergedSummary", {
+                  file: <span className="mono">{view.file}</span>,
+                  vault: <span className="mono">{current}</span>,
+                  added: view.result.added,
+                  updated: view.result.updated,
+                  removed: view.result.removed,
+                })}
+              </p>
+              {view.result.copies.length > 0 ? (
+                <p className="warning small">
+                  <AlertIcon />
+                  <span>{t("vault.manage.mergedConflicts", { count: view.result.copies.length })}</span>
+                </p>
+              ) : null}
+            </>
+          ) : (
+            <p className="small dialog-lead" role="status">
+              {rich("vault.manage.mergedNothing", { file: <span className="mono">{view.file}</span>, vault: <span className="mono">{current}</span> })}
+            </p>
+          )}
+          {view.result.settings.length > 0 ? (
+            <p className="small">
+              {t("vault.manage.mergedSettings", {
+                settings: view.result.settings
+                  .map((s) => (s === "browserAccess" ? t("vault.manage.settingBrowserAccess") : t("vault.manage.settingCardNumberHint")))
+                  .join(", "),
+              })}
+            </p>
+          ) : null}
+          {view.result.heldSlots > 0 ? <p className="small muted">{t("vault.manage.mergedSlots")}</p> : null}
+          <p className="small muted">{t("vault.manage.mergedFile")}</p>
+          <div className="dialog-actions">
+            <button type="button" className="button button-primary" onClick={back} data-autofocus>
+              {t("common.done")}
             </button>
           </div>
         </>

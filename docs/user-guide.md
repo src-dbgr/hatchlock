@@ -345,8 +345,27 @@ file `<name>.db` in `~/.hatchlock/`; the first one is called `vault`.
   same time, the sync service may leave a copy such as
   `vault (conflicted copy 2026-12-24).db`. Changes made in it are not in the
   vault. *Manage vaults…* and `hatch vaults` list such files as "Possible sync
-  conflict copies"; Hatchlock never changes them. Restore one under a new name
-  to look at it, and delete it yourself when you no longer need it.
+  conflict copies"; Hatchlock never changes them.
+- **Merge a conflict copy:** unlock the vault, open *Manage vaults…* and choose
+  *Merge into <vault>* next to the copy, or run
+  `hatch vaults merge <file> <vault>` in a terminal. The merge brings the
+  copy's changes into the vault and loses nothing: new entries are added,
+  entries changed only in the copy are updated, entries deleted in the copy for
+  good are deleted. Where an entry was changed in both, the later edit stays the
+  entry and the other version is kept as a **second version** next to it. Only a
+  copy of this vault under its current key can be merged; the master
+  passphrase, recovery code and passkeys of the vault are never taken from the
+  copy, and a damaged copy is refused with nothing changed. Merging the same copy
+  again changes nothing. The file itself is not changed: delete it yourself
+  afterwards. The summary names any setting (card number hints, browser access)
+  that was taken from the copy; check it in the app.
+- **Review second versions:** after a merge the list says how many entries were
+  changed in two places, and the filter *Conflicts* shows their second versions
+  (marked "Second version"). Open one: it names the other version. *Keep this
+  version* makes the entry this version (its attachments move with it; the
+  entry's own attachments stay) and removes the second version; *Delete this
+  version* deletes the second version for good. Until then both are ordinary
+  entries: you can open, copy and edit either.
 
 ## Share some logins with someone
 

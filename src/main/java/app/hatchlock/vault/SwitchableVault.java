@@ -233,6 +233,21 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     }
 
     @Override
+    public synchronized EntryDetails keepConflictVersion(UUID id) {
+        return current.keepConflictVersion(id);
+    }
+
+    @Override
+    public synchronized void deleteConflictVersion(UUID id) {
+        current.deleteConflictVersion(id);
+    }
+
+    @Override
+    public synchronized MergeOutcome mergeCopy(Path copy) {
+        return current.mergeCopy(copy);
+    }
+
+    @Override
     public synchronized ForgetOutcome forgetBeforeRekey(ReEntry reEntry) throws WrongMasterException, WrongKeyFileException {
         return current.forgetBeforeRekey(reEntry);
     }

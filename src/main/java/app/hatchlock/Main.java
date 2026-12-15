@@ -32,6 +32,7 @@ import java.io.IOException;
 import java.io.PrintStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
@@ -108,6 +109,8 @@ public final class Main {
                                           consistent copy, by default into <vault folder>/backups
               hatch vaults restore <file> [<name>]
                                           take a backup or sync conflict copy in as a new vault
+              hatch vaults merge <file> <vault>
+                                          merge a sync conflict copy into the vault: nothing is lost
               --vault <name>              use another vault, e.g. --vault work (created with hatch init
                                           or in the browser app); default: vault
               --vault <file>.db           a vault file somewhere else
@@ -217,6 +220,10 @@ public final class Main {
             System.err.println(e.getMessage());
             return VaultCli.USAGE;
         }
+        if (command.equals("vaults") && arguments.positional().size() >= 1
+                && arguments.positional().getFirst().equals("merge")) {
+            return mergeCopy(arguments, location);
+        }
         if (command.equals("vaults")) {
             return new VaultsCli(ConsoleTerminal.create(), location.directory(),
                     VaultHint.of(location, DEFAULT_DIRECTORY).defaultFolder()).run(arguments);
@@ -245,6 +252,43 @@ public final class Main {
             return 1;
         } catch (app.hatchlock.vault.VaultStorageException e) {
             System.err.println(e.getMessage()); // e.g. a vault file of an older format, which is not opened
+            return 1;
+        } catch (OutOfMemoryError e) {
+            System.err.println("Not enough memory for Argon2id.");
+            return 1;
+        }
+    }
+
+    /**
+     * {@code hatch vaults merge <file> <vault>}: opens the vault of the folder by name and merges the copy into
+     * it (concept folder-sync 8.4); the vault is unlocked from the terminal.
+     */
+    private static int mergeCopy(Arguments arguments, VaultDirectory.Location location) {
+        List<String> words = arguments.positional();
+        if (words.size() != 3) {
+            System.err.println("Usage: hatch vaults merge <file> <vault>");
+            return VaultCli.USAGE;
+        }
+        VaultDirectory.Location target;
+        try {
+            VaultDirectory.requireValidName(words.get(2));
+            target = new VaultDirectory.Location(location.directory(), words.get(2));
+            location.directory().requireExists(words.get(2));
+        } catch (IllegalArgumentException | java.util.NoSuchElementException e) {
+            System.err.println(e.getMessage());
+            return VaultCli.USAGE;
+        }
+        List<String> argv = new java.util.ArrayList<>(List.of(VaultCli.MERGE_COMMAND, words.get(1)));
+        arguments.value("--keyfile").ifPresent(file -> argv.addAll(List.of("--keyfile", file)));
+        boolean interactive = ConsoleTerminal.isInteractive();
+        try (SqliteVault vault = SqliteVault.open(target.file(), new Argon2idKdf(), Randomness.drbg(), interactive)) {
+            return new VaultCli(ConsoleTerminal.create(), vault, Randomness.drbg(), VaultHint.of(target, DEFAULT_DIRECTORY))
+                    .interactive(interactive).run(Arguments.parse(argv.toArray(String[]::new)));
+        } catch (VaultInUseException e) {
+            System.err.println(vaultInUseMessage(target, false));
+            return 1;
+        } catch (app.hatchlock.vault.VaultStorageException e) {
+            System.err.println(e.getMessage());
             return 1;
         } catch (OutOfMemoryError e) {
             System.err.println("Not enough memory for Argon2id.");

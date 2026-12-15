@@ -7,6 +7,7 @@ import type {
   BrowsersInfo,
   EntryContent,
   EntryDetails,
+  MergeResult,
   TagRename,
   PasswordHealth,
   FieldSpec,
@@ -545,6 +546,19 @@ export const api = {
     (await json<{ trashedTo: string }>(await request("POST", "/api/vaults/delete", { kind: "json", value: { name } }))).trashedTo,
 
   /** Writes a backup copy; returns its path. */
+  /** Merges a file of `conflictCopies` (GET /api/vaults) into the open vault (concept folder-sync 8.4). */
+  mergeCopy: async (file: string): Promise<MergeResult> =>
+    json<MergeResult>(await request("POST", "/api/vault/merge", { kind: "json", value: { file } })),
+
+  /** Keep this version of a conflict copy: the entry it was split from becomes it; the copy is purged. */
+  keepConflictVersion: async (id: string): Promise<EntryDetails> =>
+    json<EntryDetails>(await request("POST", `${entryPath(id)}/keep-version`)),
+
+  /** Delete this version of a conflict copy: it is purged. */
+  deleteConflictVersion: async (id: string): Promise<void> => {
+    await request("POST", `${entryPath(id)}/delete-version`);
+  },
+
   backupVault: async (name: string): Promise<string> =>
     (await json<{ file: string }>(await request("POST", "/api/vaults/backup", { kind: "json", value: { name } }))).file,
 

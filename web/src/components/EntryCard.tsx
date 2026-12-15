@@ -13,6 +13,7 @@ import { OneTimeCode } from "./OneTimeCode";
 import { useReprompt } from "./Reprompt";
 import { useReadOnlyControl, writeTitle } from "./ReadOnly";
 import {
+  AlertIcon,
   ChevronIcon,
   ClockIcon,
   CopyIcon,
@@ -44,6 +45,11 @@ interface EntryCardProps {
   onFilterTag?: (tag: string) => void;
   /** In the selection mode of the list (export of chosen entries): whether this entry is ticked. */
   selection?: { selected: boolean; onChange: (selected: boolean) => void };
+  /**
+   * A second version kept by a merge (a conflict copy): why, the title of the other version (null if it is
+   * gone), and the two ways to resolve it.
+   */
+  conflict?: { why: string; mainTitle: string | null; onKeep: () => void; onDelete: () => void };
 }
 
 /** "current" or "h0", "h1", … for previous passwords. */
@@ -53,9 +59,9 @@ type SecretKey = string;
 
 const keyFor = (history?: number): PasswordKey => (history === undefined ? "current" : `h${history}`);
 
-export function EntryCard({ entry, expanded, onToggle, onAction, onToggleFavorite, onFilterTag, selection }: EntryCardProps) {
+export function EntryCard({ entry, expanded, onToggle, onAction, onToggleFavorite, onFilterTag, selection, conflict }: EntryCardProps) {
   const { info, clipboard, notify, handleError } = useApp();
-  const { t } = useI18n();
+  const { t, rich } = useI18n();
   const { revealed, show, hide } = useReveal();
   const confirm = useReprompt();
   // A read-only vault: reading and copying stay, every change is disabled up front.
@@ -174,6 +180,7 @@ export function EntryCard({ entry, expanded, onToggle, onAction, onToggleFavorit
         <button type="button" className="entry-main" aria-expanded={expanded} aria-controls={detailsId} onClick={onToggle}>
           <span className="entry-site">{entry.site}</span>
           <span className="entry-meta">
+            {conflict ? <span className="conflict-badge">{t("vault.conflict.badge")}</span> : null}
             {isLogin ? null : <span className="kind-label">{kindLabel(details.kind)}</span>}
             {details.reprompt ? (
               <span className="reprompt-mark" title={t("vault.entry.repromptTitle")}>
@@ -267,6 +274,50 @@ export function EntryCard({ entry, expanded, onToggle, onAction, onToggleFavorit
       <div id={detailsId} className="entry-details" hidden={!expanded}>
         {expanded ? (
           <>
+            {conflict ? (
+              <div className="conflict-note warning small">
+                <AlertIcon />
+                <div>
+                  <p>
+                    {conflict.why === "purge"
+                      ? t("vault.conflict.purge")
+                      : conflict.why === "rekey"
+                        ? t("vault.conflict.rekey")
+                        : conflict.mainTitle === null
+                          ? t("vault.conflict.gone")
+                          : rich("vault.conflict.edit", { title: <strong>{conflict.mainTitle}</strong> })}
+                  </p>
+                  {details.readOnly ? (
+                    <p className="muted">{t("vault.conflict.newer")}</p>
+                  ) : (
+                    <div className="detail-actions">
+                      <button
+                        type="button"
+                        className="button button-sm"
+                        onClick={conflict.onKeep}
+                        disabled={readOnly}
+                        title={readOnlyTitle}
+                        {...ro.a11y}
+                        aria-label={t("vault.conflict.keepName", { site: entry.site })}
+                      >
+                        {t("vault.conflict.keep")}
+                      </button>
+                      <button
+                        type="button"
+                        className="button button-sm button-danger-ghost"
+                        onClick={conflict.onDelete}
+                        disabled={readOnly}
+                        title={readOnlyTitle}
+                        {...ro.a11y}
+                        aria-label={t("vault.conflict.deleteName", { site: entry.site })}
+                      >
+                        <TrashIcon /> {t("vault.conflict.delete")}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            ) : null}
             <dl className="details">
               {details.hasPassword ? (
                 <div className="detail">

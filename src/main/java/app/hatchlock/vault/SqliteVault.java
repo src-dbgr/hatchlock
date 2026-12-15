@@ -16,6 +16,7 @@ import app.hatchlock.message.InvalidInputException;
 import app.hatchlock.message.RefusedException;
 import app.hatchlock.password.Password;
 import app.hatchlock.password.PasswordPolicy;
+import app.hatchlock.sync.LocalMerge;
 import app.hatchlock.token.Token;
 import app.hatchlock.token.TokenCodec;
 import app.hatchlock.vault.Keyring.KeyId;
@@ -199,6 +200,12 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     private java.time.InstantSource wallClock = java.time.InstantSource.system();
     /** When the last re-entry opened the entries with the re-prompt flag; null: closed (also after every lock). */
     private Instant repromptOpened;
+    /**
+     * This device's id for this vault ({@link DeviceIdentity}), resolved at the first write; null: entries are
+     * written as a version without sync writes them (no {@code ext.sync}), which a later merge materialises.
+     */
+    private String deviceId;
+    private boolean deviceResolved;
 
     /** What an offered recovery code is for. */
     private enum Purpose {
@@ -622,6 +629,10 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         unlockReadOnly = null;
         recovering = false; // an unfinished recover flow is abandoned: nothing was written
         repromptOpened = null; // any lock ends the re-prompt window
+        if (fileLock != null) {
+            deviceResolved = false; // read again at the next write: the file may have been put back meanwhile
+            deviceId = null;
+        }
         unlockSerial = 0;
         discardPendingCode();
     }
@@ -3295,11 +3306,16 @@ public final class SqliteVault implements VaultService, AutoCloseable {
      * (14.4); on a failure the bytes are wiped and {@link AttachmentDamagedException} is thrown.
      */
     private void readAttachment(String key, AttachmentHeader header, byte[] content) {
+        readAttachment(repository, key, header, content);
+    }
+
+    /** {@link #readAttachment(String, AttachmentHeader, byte[])} from another file sealed under the same record key. */
+    private void readAttachment(VaultRepository from, String key, AttachmentHeader header, byte[] content) {
         int size = (int) header.size();
         boolean verified = false;
         try {
             int[] filled = {0};
-            repository.readChunks(key, header.chunks(), (n, record) -> {
+            from.readChunks(key, header.chunks(), (n, record) -> {
                 // every chunk but the last has 16 000 bytes, the last 1 to 16 000; together size (14.4 step 1)
                 int expected = n < header.chunks() - 1 ? AttachmentHeader.CHUNK_SIZE
                         : (int) (header.size() - (long) AttachmentHeader.CHUNK_SIZE * n);
@@ -3615,6 +3631,8 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         private byte[] newStateRecord;
         /** tests only ({@link #addRawSlotForTest}) */
         private boolean skipPolicy;
+        /** a merge: the file as this change would leave it is verified as an unlock verifies it before the commit */
+        private boolean verifyFirst;
 
         Entry insertGenerated(EntryDraft draft, Token token) {
             return insertGenerated(draft, token, true);
@@ -3780,10 +3798,26 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         }
 
         private void putEntry(StoredEntry entry, Map<String, byte[]> rows) {
+            entry = withSyncAfterEdit(entry);
             byte[] record = sealEntry(recordKey, entry);
             rows.put(entry.id().toString(), record);
             pendingEntries.put(entry.id().toString(), record);
             putEntries.put(entry.id(), entry);
+        }
+
+        /**
+         * An edited entry with its {@code ext.sync} (concept folder-sync 4.1): one more edit of this device on
+         * the vector of the entry as it was, {@code rev} the new one. Written only if the content changed (a new
+         * {@code rev}); a new entry has none (its vector is empty, which is what a merge would make of it).
+         */
+        private StoredEntry withSyncAfterEdit(StoredEntry entry) {
+            StoredEntry before = current(entry.id());
+            if (before == null || before.v2().rev() == entry.v2().rev() || device() == null) {
+                return entry;
+            }
+            JsonValue.Obj ext = LocalMerge.extAfterEdit(entryJson(before.v2()), entry.v2().ext(), entry.v2().rev(),
+                    device());
+            return LoginView.view(entry.id(), entry.v2().withExt(ext));
         }
 
         /**
@@ -3802,8 +3836,10 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             removedEntries.add(entry.id());
             entry.allSecrets().forEach(this::deleteSecret);
             v2.attachments().forEach(attachment -> deleteAttachment(attachment.toString()));
+            JsonValue.Obj ext = device() == null ? JsonValue.Obj.EMPTY
+                    : LocalMerge.tombstoneExt(entryJson(v2), v2.rev() + 1, device());
             byte[] tombstone = RecordCipher.seal(recordKey, Tombstone.aad(id),
-                    new Tombstone(Instant.now(), v2.rev() + 1, JsonValue.Obj.EMPTY).encode(), random);
+                    new Tombstone(Instant.now(), v2.rev() + 1, ext).encode(), random);
             write.insertedTombstones.put(id, tombstone);
             next = flushed().withTombstone(id, tombstone);
             putTombstones.put(id, tombstone);
@@ -3973,6 +4009,111 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             next = flushed().withState(newStateRecord);
         }
 
+        // ---- a merge (concept folder-sync 8.4): records the merge computed, written as they are
+
+        /** An entry row removed (its secrets and attachments are the caller's). */
+        void removeEntryRow(UUID id) {
+            write.deletedEntries.add(id.toString());
+            pendingEntries.put(id.toString(), null);
+            removedEntries.add(id);
+        }
+
+        /** An entry JSON of a merge result, checked by the reader rules and sealed as it is. */
+        void putMergedEntry(UUID id, byte[] json, boolean update) {
+            EntryV2 v2 = EntryV2Codec.decode(id, json);
+            byte[] record = RecordCipher.seal(recordKey, aad(id), json, random);
+            (update ? write.updatedEntries : write.insertedEntries).put(id.toString(), record);
+            pendingEntries.put(id.toString(), record);
+            putEntries.put(id, LoginView.view(id, v2));
+        }
+
+        /** A tombstone JSON of a merge result: new, or an existing one with another {@code ext.sync}. */
+        void putMergedTombstone(String id, byte[] json, boolean update) {
+            try {
+                Tombstone.parse(json);
+            } catch (IllegalArgumentException e) {
+                throw new VaultCorruptedException("A merged tombstone cannot be written: " + e.getMessage(), e);
+            }
+            byte[] record = RecordCipher.seal(recordKey, Tombstone.aad(id), json, random);
+            (update ? write.updatedTombstones : write.insertedTombstones).put(id, record);
+            next = flushed().withTombstone(id, record);
+            if (!update) {
+                putTombstones.put(id, record);
+            }
+        }
+
+        /** A secret of a merge result that the vault does not hold yet, sealed for its entry. */
+        void putMergedSecret(UUID entryId, UUID secretId, byte[] plaintext) {
+            byte[] record = RecordCipher.seal(recordKey, secretAad(entryId, secretId), plaintext, random);
+            write.insertedSecrets.put(secretId.toString(), record);
+            pendingSecrets.put(secretId.toString(), record);
+            putSecrets.put(secretId, record);
+        }
+
+        /** An attachment of a merge result with its id, header JSON and content (checked against its digest). */
+        void putMergedAttachment(UUID entryId, String id, byte[] headerJson, AttachmentHeader header, byte[] content) {
+            int chunks = header.chunks();
+            List<String> chunkIds = new ArrayList<>(chunks);
+            for (int n = 0; n < chunks; n++) {
+                int from = n * AttachmentHeader.CHUNK_SIZE;
+                int length = (int) Math.min(header.size() - from, AttachmentHeader.CHUNK_SIZE);
+                String chunk = AttachmentHeader.chunkId(id, n);
+                write.insertedChunks.put(chunk, RecordCipher.seal(recordKey, AttachmentHeader.chunkAad(id, n, chunks),
+                        content, from, length, random));
+                chunkIds.add(chunk);
+            }
+            next = flushed().withChunks(chunkIds);
+            byte[] record = RecordCipher.seal(recordKey, AttachmentHeader.aad(entryId, id), headerJson, random);
+            write.insertedAttachments.put(id, record);
+            next = flushed().withAttachment(id, record);
+            putAttachments.put(id, record);
+            putAttachmentHeaders.put(id, header);
+        }
+
+        /** An attachment header sealed anew for another entry (its chunks stay: their aad names only the attachment). */
+        void resealAttachmentHeader(UUID entryId, String id, byte[] headerJson) {
+            write.deletedAttachments.add(id);
+            byte[] record = RecordCipher.seal(recordKey, AttachmentHeader.aad(entryId, id), headerJson, random);
+            write.insertedAttachments.put(id, record);
+            next = flushed().withAttachment(id, record);
+            putAttachments.put(id, record);
+        }
+
+        /**
+         * Purges a conflict copy whose attachments moved to the entry it was split from: the entry row, its secrets
+         * and a tombstone (13.2), not its attachments.
+         */
+        void purgeKeepingAttachments(StoredEntry entry) {
+            EntryV2 v2 = entry.v2();
+            String id = entry.id().toString();
+            write.deletedEntries.add(id);
+            pendingEntries.put(id, null);
+            removedEntries.add(entry.id());
+            entry.allSecrets().forEach(this::deleteSecret);
+            JsonValue.Obj ext = device() == null ? JsonValue.Obj.EMPTY
+                    : LocalMerge.tombstoneExt(entryJson(v2), v2.rev() + 1, device());
+            byte[] tombstone = RecordCipher.seal(recordKey, Tombstone.aad(id),
+                    new Tombstone(Instant.now(), v2.rev() + 1, ext).encode(), random);
+            write.insertedTombstones.put(id, tombstone);
+            next = flushed().withTombstone(id, tombstone);
+            putTombstones.put(id, tombstone);
+        }
+
+        /** An attachment of the vault removed, with its chunks. */
+        void removeAttachment(String id) {
+            deleteAttachment(id);
+        }
+
+        /** Whether this change writes nothing at all. */
+        boolean writesNothing() {
+            return write.insertedEntries.isEmpty() && write.updatedEntries.isEmpty() && write.deletedEntries.isEmpty()
+                    && write.insertedSecrets.isEmpty() && write.deletedSecrets.isEmpty()
+                    && write.insertedTombstones.isEmpty() && write.updatedTombstones.isEmpty()
+                    && write.insertedAttachments.isEmpty() && write.deletedAttachments.isEmpty()
+                    && write.insertedChunks.isEmpty() && write.deletedChunks.isEmpty() && write.keyring == null
+                    && write.state == null && write.insertedSlots.isEmpty() && write.deletedSlots.isEmpty();
+        }
+
         void commit() {
             requireWritable();
             write.expectedManifest = manifestRecord;
@@ -3992,7 +4133,13 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             }
             Manifest committed = flushed().next();
             write.manifest = sealManifest(recordKey, committed);
+            if (verifyFirst) {
+                verifyWrite(write);
+            }
             repository.apply(write);
+            if (deviceId != null && fileLock != null) { // the high-water mark of this device's writes (3.3)
+                DeviceIdentity.recordGeneration(fileLock.syncConfig(), deviceId, committed.generation());
+            }
             // the transaction is committed: now the memory state follows
             if (!breachedIds.isEmpty()) {
                 // a leak found for a password says nothing about the next one: kept only while it is the same
@@ -4032,6 +4179,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 stateRecord = newStateRecord;
             }
             tombstoneRecords.putAll(putTombstones);
+            tombstoneRecords.putAll(write.updatedTombstones);
             for (String id : removedAttachments) {
                 attachmentRecords.remove(id);
                 attachmentHeaders.remove(id);
@@ -4142,6 +4290,70 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         Change write = new Change();
         write.putEntry(LoginView.view(id, change.apply(entries.get(id).v2())), write.write.updatedEntries);
         write.commit();
+    }
+
+    /** Test hook: the {@code ext} of an entry, of a tombstone, as canonical JSON text; null if there is none. */
+    synchronized String extForTest(UUID id) {
+        requireUnlocked();
+        StoredEntry entry = entries.get(id);
+        if (entry != null) {
+            return new String(entry.v2().ext().canonical(), java.nio.charset.StandardCharsets.UTF_8);
+        }
+        byte[] tombstone = tombstoneRecords.get(id.toString());
+        if (tombstone == null) {
+            return null;
+        }
+        return new String(JsonValue.parse(openRecord(recordKey, Tombstone.aad(id), tombstone, "A tombstone"), 64)
+                .get("ext").canonical(), java.nio.charset.StandardCharsets.UTF_8);
+    }
+
+    /**
+     * Test hook: every entry as a logical version: its JSON without {@code ext.sync}, every secret reference
+     * replaced by the SHA-256 of the secret and every attachment reference by the attachment's digest, so that a
+     * conflict copy (other ids) and the version it keeps compare equal.
+     */
+    synchronized java.util.Map<UUID, String> logicalEntriesForTest() {
+        requireUnlocked();
+        java.util.Map<UUID, String> out = new java.util.TreeMap<>();
+        for (StoredEntry entry : entries.values()) {
+            EntryV2 v2 = entry.v2().withExt(EntryV2Codec.withoutSync(entry.v2().ext()));
+            String json = new String(EntryV2Codec.encode(v2), java.nio.charset.StandardCharsets.UTF_8);
+            for (UUID secret : entry.allSecrets()) {
+                byte[] plaintext = openRecord(recordKey, secretAad(entry.id(), secret), secretRecords.get(secret), "A secret");
+                json = json.replace(secret.toString(), "S:" + java.util.HexFormat.of().formatHex(sha256(plaintext)));
+                wipe(plaintext);
+            }
+            for (UUID attachment : v2.attachments()) {
+                json = json.replace(attachment.toString(), "A:" + attachmentHeaders.get(attachment.toString()).digest());
+            }
+            out.put(entry.id(), json);
+        }
+        return out;
+    }
+
+    /** Test hook: a secret sealed anew under its id with other content (a crafted copy), manifest included. */
+    synchronized void replaceSecretForTest(UUID secretId, byte[] plaintext) {
+        requireUnlocked();
+        UUID owner = null;
+        for (StoredEntry entry : entries.values()) {
+            if (entry.allSecrets().contains(secretId)) {
+                owner = entry.id();
+            }
+        }
+        Change change = new Change();
+        change.deleteSecret(secretId);
+        byte[] record = RecordCipher.seal(recordKey, secretAad(owner, secretId), plaintext, random);
+        change.write.insertedSecrets.put(secretId.toString(), record);
+        change.pendingSecrets.put(secretId.toString(), record);
+        change.putSecrets.put(secretId, record);
+        change.removedSecrets.remove(secretId);
+        change.commit();
+    }
+
+    /** Test hook: the secret ids an entry refers to. */
+    synchronized List<UUID> secretIdsForTest(UUID id) {
+        requireUnlocked();
+        return entries.get(id).allSecrets();
     }
 
     /** Test hook: what the passes of {@link #bridgeHealth} may allocate per unlock. */
@@ -4364,6 +4576,544 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     }
 
     /** The canonical entry JSON version 2. */
+    // ------------------------------------------------------------------ sync: this device, the manual merge
+
+    /** This device's id for this vault ({@link DeviceIdentity}); null for an instance without a lock (tests). */
+    private String device() {
+        if (!deviceResolved) {
+            deviceResolved = true;
+            deviceId = fileLock == null || manifest == null ? null
+                    : DeviceIdentity.deviceId(fileLock.syncConfig(), manifest.generation(), random);
+        }
+        return deviceId;
+    }
+
+    /** Tests: this device's id for an instance without a lock. */
+    void useDeviceForTest(String id) {
+        deviceId = id;
+        deviceResolved = true;
+    }
+
+    /** The entry as the JSON value it is stored as (its canonical form, F7 §8.4). */
+    static JsonValue.Obj entryJson(EntryV2 v2) {
+        return JsonValue.parse(EntryV2Codec.encode(v2), 3 + EntryV2Codec.MAX_EXT_DEPTH);
+    }
+
+    private static final int MODEL_JSON_DEPTH = 64;
+
+    /**
+     * Merges a conflict copy of this vault into it (concept folder-sync 8.4, docs/sync-1.md section 5 with two
+     * inputs): a copy that a sync service set aside when two computers changed the vault at the same time, or
+     * any other copy of this vault made under its current key. The file is never changed: it is copied into a
+     * private temporary file first ({@code VACUUM INTO} through a read-only connection) and verified there as an
+     * unlock verifies the vault, with this vault's record key; then every attachment the vault does not hold is
+     * checked against its digest. Every version of every entry is kept: where the vault and the copy changed one
+     * entry differently, the later edit is the entry and the other becomes a conflict copy next to it. The
+     * result is verified as a whole and written in one transaction; any refusal writes nothing. Unlock methods
+     * are never taken from the copy. Merging the same copy again writes nothing.
+     *
+     * @throws RefusedException         {@link Code#MERGE_REFUSED} with a {@code reason}: {@code other-key} (made
+     *                                  under another key: re-keyed since, or another vault), {@code damaged}, or a
+     *                                  limit of the merged vault (docs/sync-1.md 5.4); nothing was written
+     * @throws IllegalArgumentException if the file is no vault file this version reads, or the vault itself
+     * @throws VaultTooNewException     if the file has a newer format
+     */
+    @Override
+    public synchronized MergeOutcome mergeCopy(Path source) {
+        requireUnlocked();
+        requireWritable();
+        Path from = source.toAbsolutePath().normalize();
+        try {
+            if (Files.exists(from) && Files.isSameFile(from, repository.file())) {
+                throw new IllegalArgumentException("That is the vault itself: choose a copy of it.");
+            }
+        } catch (java.io.IOException e) {
+            throw new VaultStorageException("Cannot read " + from + ": " + e.getMessage(), e);
+        }
+        VaultDirectory.requireReadableSource(from, "merge it");
+        Path temporary = mergeTemporary();
+        try {
+            new VaultRepository(from).backupTo(temporary);
+            VaultRepository copy = new VaultRepository(temporary, true);
+            try {
+                copy.requireIntact();
+            } catch (VaultCorruptedException e) {
+                throw mergeRefused("damaged", e);
+            }
+            return mergeFrom(copy);
+        } finally {
+            deleteQuietly(temporary);
+            deleteQuietly(temporary.resolveSibling(temporary.getFileName() + "-journal"));
+        }
+    }
+
+    // ---- resolving a conflict (concept folder-sync 9.2)
+
+    /** The conflict copy {@code id} and the entry it was split from; both writable. */
+    private StoredEntry[] conflictPair(UUID id) {
+        StoredEntry copy = trashable(id);
+        LocalMerge.CopyMark mark = LocalMerge.copyMark(copy.v2().ext());
+        if (mark == null) {
+            throw new RefusedException(Code.NOT_A_CONFLICT_COPY, "The entry \"" + copy.entry().draft().site()
+                    + "\" is not a conflict copy.", Map.of("title", copy.entry().draft().site()));
+        }
+        StoredEntry main = entries.get(UUID.fromString(mark.of()));
+        if (main != null) {
+            trashable(main.id());
+        }
+        return new StoredEntry[] {copy, main};
+    }
+
+    /**
+     * <i>Keep this version</i> of a conflict copy (concept folder-sync 9.2): the entry it was split from becomes the
+     * copy's content ({@code rev} + 1, its vector the join of both, so that neither version comes back from a
+     * merge), with the copy's secrets sealed anew for it and the copy's attachments moved to it (the entry's own
+     * attachments stay as well: nothing is lost); the copy is then purged. If the entry it was split from is gone
+     * (deleted since), the copy simply stays as an ordinary entry: its mark is removed.
+     *
+     * @return the entry that holds the kept version
+     */
+    @Override
+    public synchronized EntryDetails keepConflictVersion(UUID id) {
+        requireUnlocked();
+        requireWritable();
+        StoredEntry[] pair = conflictPair(id);
+        StoredEntry copy = pair[0];
+        StoredEntry main = pair[1];
+        JsonValue.Obj copyJson = entryJson(copy.v2());
+        Change change = new Change();
+        UUID target = main == null ? copy.id() : main.id();
+        Map<String, String> renamed = new HashMap<>();
+        List<byte[]> opened = new ArrayList<>();
+        try {
+            if (main != null) {
+                for (UUID secret : copy.allSecrets()) {
+                    byte[] plaintext = openRecord(recordKey, secretAad(copy.id(), secret), secretRecords.get(secret),
+                            "A secret");
+                    opened.add(plaintext);
+                    renamed.put(secret.toString(), change.insertSecretBytes(target, plaintext).toString());
+                }
+                main.allSecrets().forEach(change::deleteSecret);
+            }
+            JsonValue.Obj kept = LocalMerge.withoutSync(LocalMerge.mapSecrets(copyJson,
+                    secret -> renamed.getOrDefault(secret, secret)));
+            EntryV2 v2 = EntryV2Codec.decode(target, kept.canonical());
+            List<UUID> attachments = new ArrayList<>(v2.attachments());
+            if (main != null) {
+                for (UUID attachment : main.v2().attachments()) {
+                    if (!attachments.contains(attachment)) {
+                        attachments.add(attachment);
+                    }
+                }
+                if (attachments.size() > EntryV2Codec.MAX_ATTACHMENTS) {
+                    throw new InvalidInputException(Code.TOO_MANY_ATTACHMENTS, "Both versions hold "
+                            + attachments.size() + " attachments together, more than an entry can hold ("
+                            + EntryV2Codec.MAX_ATTACHMENTS + "). Delete attachments of one version first.",
+                            Map.of("max", EntryV2Codec.MAX_ATTACHMENTS));
+                }
+                for (UUID attachment : v2.attachments()) { // the header is sealed for its entry: anew for the target
+                    String key = attachment.toString();
+                    byte[] json = openRecord(recordKey, AttachmentHeader.aad(copy.id(), key), attachmentRecords.get(key),
+                            "An attachment header");
+                    change.resealAttachmentHeader(target, key, json);
+                }
+            }
+            long rev = (main == null ? copy.v2().rev() : main.v2().rev()) + 1;
+            JsonValue.Obj ext = EntryV2Codec.withoutSync(v2.ext());
+            if (device() != null) {
+                ext = main == null ? LocalMerge.extAfterEdit(copyJson, ext, rev, device())
+                        : LocalMerge.extAfterKeep(entryJson(main.v2()), copyJson, ext, rev, device());
+                if (main == null) { // the mark goes: the copy is an entry of its own now
+                    ext = LocalMerge.withoutCopyMark(ext);
+                }
+            }
+            EntryV2 next = new EntryV2(v2.kind(), v2.title(), v2.username(), v2.urls(), v2.token(), v2.secret(),
+                    v2.history(), v2.notes(), v2.fields(), attachments, v2.tags(), v2.favorite(), v2.expires(),
+                    v2.reprompt(), v2.trashed(), rev, main == null ? v2.created() : main.v2().created(), Instant.now(),
+                    ext, v2.crit());
+            byte[] json = EntryV2Codec.encode(next);
+            change.putMergedEntry(target, json, true);
+            if (main != null) {
+                change.purgeKeepingAttachments(copy);
+            }
+        } finally {
+            opened.forEach(SqliteVault::wipe);
+        }
+        change.commit();
+        return EntryDetails.of(entries.get(target));
+    }
+
+    /** <i>Delete this version</i> of a conflict copy (concept folder-sync 9.2): the copy is purged at once. */
+    @Override
+    public synchronized void deleteConflictVersion(UUID id) {
+        requireUnlocked();
+        requireWritable();
+        StoredEntry copy = conflictPair(id)[0];
+        Change change = new Change();
+        change.deleteEntry(copy);
+        change.commit();
+    }
+
+    /** A private temporary file for the copy: in the local {@code sync/tmp} folder, never in the vault folder. */
+    private Path mergeTemporary() {
+        Path folder = fileLock == null ? repository.file().getParent() : fileLock.syncConfig().getParent().resolve("tmp");
+        try {
+            if (!Files.isDirectory(folder)) {
+                try {
+                    Files.createDirectories(folder, java.nio.file.attribute.PosixFilePermissions.asFileAttribute(
+                            java.nio.file.attribute.PosixFilePermissions.fromString("rwx------")));
+                } catch (UnsupportedOperationException e) {
+                    Files.createDirectories(folder);
+                }
+            }
+        } catch (java.io.IOException e) {
+            throw new VaultStorageException("Cannot create the folder " + folder + ": " + e.getMessage(), e);
+        }
+        return folder.resolve(".merge-" + UUID.randomUUID() + ".tmp");
+    }
+
+    private static void deleteQuietly(Path file) {
+        try {
+            Files.deleteIfExists(file);
+        } catch (java.io.IOException | SecurityException ignored) {
+            // a temporary copy of encrypted data; the next merge uses another name
+        }
+    }
+
+    private static RefusedException mergeRefused(String reason, Throwable cause) {
+        String message = switch (reason) {
+            case "other-key" -> "The copy was made under another key (this vault was re-keyed since, or it is another"
+                    + " vault): it cannot be merged. Nothing was changed.";
+            case "damaged", "damaged-state" -> "The copy is damaged or does not belong to this vault. Nothing was changed.";
+            case "attachment-limit" -> "Together, the vault and the copy hold more than 32 MiB of attachments. Delete"
+                    + " attachments in the vault or in the copy first. Nothing was changed.";
+            case "keyring-full", "keyring-conflict" -> "The keys of the tokens imported into the vault and the copy do"
+                    + " not fit together. Nothing was changed.";
+            default -> "The merged vault would break a limit of the format (" + reason + "). Nothing was changed.";
+        };
+        return new RefusedException(Code.MERGE_REFUSED, message, Map.of("problem", reason), cause);
+    }
+
+    private MergeOutcome mergeFrom(VaultRepository copy) {
+        Metadata copyMeta;
+        try {
+            copyMeta = copy.loadMetadata().orElseThrow(() -> new IllegalArgumentException("The file is not a vault"));
+        } catch (VaultStorageException e) { // VaultCorruptedException included
+            throw mergeRefused("damaged", e);
+        }
+        if (!Arrays.equals(copyMeta.tokenSalt(), metadata.tokenSalt()) || !copyMeta.kdf().equals(metadata.kdf())) {
+            throw mergeRefused("other-key", null);
+        }
+        Loaded copied;
+        try {
+            Snapshot rows = copy.loadSnapshot7(record -> Manifest.counts7(openRecord(recordKey, Manifest.AAD, record,
+                    "The manifest of the copy")));
+            copied = verify7(recordKey, rows);
+        } catch (VaultCorruptedException e) {
+            throw mergeRefused("damaged", e);
+        }
+        // F7 §14.4 for every attachment the vault does not hold (concept 3.6 step 7): the manifest covers chunks
+        // by id only, so a changed chunk would pass it
+        for (Map.Entry<String, AttachmentHeader> header : copied.attachmentHeaders().entrySet()) {
+            if (!attachmentRecords.containsKey(header.getKey())) {
+                byte[] content = new byte[(int) header.getValue().size()];
+                try {
+                    readAttachment(copy, header.getKey(), header.getValue(), content);
+                } catch (AttachmentDamagedException | VaultCorruptedException e) {
+                    throw mergeRefused("damaged", e);
+                } finally {
+                    wipe(content);
+                }
+            }
+        }
+        if (device() == null) {
+            useDeviceForTest(app.hatchlock.sync.LocalMerge.newDeviceId(random)); // no local configuration
+        }
+        List<byte[]> plaintexts = new ArrayList<>();
+        try {
+            app.hatchlock.sync.SyncModel.Snapshot live = model(entries, secretRecords, tombstoneRecords,
+                    attachmentRecords, slots, slotMetas, stateRecord, manifest.generation(), metadata, plaintexts);
+            app.hatchlock.sync.SyncModel.Snapshot other = model(copied.entries(), copied.secrets(),
+                    copied.tombstones(), copied.attachments(), copied.slots(), copied.metas(), copied.stateRecord(), 0,
+                    copyMeta, plaintexts);
+            String ident = java.util.HexFormat.of().formatHex(sha256(copied.manifestRecord()));
+            KdfParameters kdfParameters = metadata.kdf();
+            app.hatchlock.sync.SyncModel.VaultParams params = new app.hatchlock.sync.SyncModel.VaultParams(
+                    java.util.HexFormat.of().formatHex(metadata.tokenSalt()), kdfParameters.memoryKiB(),
+                    kdfParameters.iterations(), kdfParameters.parallelism());
+            app.hatchlock.sync.SyncModel.MergeResult result = LocalMerge.mergeCopy(live, other, ident, params,
+                    device(), Instant.now().toString(), randomBytes(32));
+            if (result.refused() != null) {
+                throw mergeRefused(result.refused(), null);
+            }
+            if (!result.excluded().isEmpty()) {
+                String reason = result.excluded().getFirst().reason();
+                throw mergeRefused(reason.equals("damaged-state") ? "damaged" : reason, null);
+            }
+            return applyMerge(result, live, other, copy, copied);
+        } finally {
+            plaintexts.forEach(SqliteVault::wipe);
+        }
+    }
+
+    private static byte[] sha256(byte[] data) {
+        try {
+            return MessageDigest.getInstance("SHA-256").digest(data);
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /**
+     * A vault's records as the merge reads them (docs/sync-1.md, 4): entry, tombstone, header and state JSON,
+     * secret plaintexts (added to {@code plaintexts}, which the caller wipes), slots; no keyring (a merge joins
+     * keyrings here, {@link #mergeKeyrings}).
+     */
+    private app.hatchlock.sync.SyncModel.Snapshot model(Map<UUID, StoredEntry> entryMap, Map<UUID, byte[]> secrets,
+            Map<String, byte[]> tombstones, Map<String, byte[]> attachments, List<Slot> slotList,
+            Map<String, SlotMeta> metas, byte[] stateRec, long generation, Metadata meta, List<byte[]> plaintexts) {
+        java.util.TreeMap<String, JsonValue.Obj> entryJson = new java.util.TreeMap<>();
+        java.util.TreeMap<String, byte[]> secretPlain = new java.util.TreeMap<>();
+        java.util.TreeMap<String, JsonValue.Obj> headers = new java.util.TreeMap<>();
+        for (StoredEntry entry : entryMap.values()) {
+            entryJson.put(entry.id().toString(), entryJson(entry.v2()));
+            for (UUID secret : entry.allSecrets()) {
+                byte[] plaintext = openRecord(recordKey, secretAad(entry.id(), secret), secrets.get(secret), "A secret");
+                plaintexts.add(plaintext);
+                secretPlain.put(secret.toString(), plaintext);
+            }
+            for (UUID attachment : entry.v2().attachments()) {
+                String id = attachment.toString();
+                byte[] json = openRecord(recordKey, AttachmentHeader.aad(entry.id(), id), attachments.get(id),
+                        "An attachment header");
+                headers.put(id, JsonValue.parse(json, MODEL_JSON_DEPTH));
+            }
+        }
+        java.util.TreeMap<String, JsonValue.Obj> tombstoneJson = new java.util.TreeMap<>();
+        tombstones.forEach((id, record) -> tombstoneJson.put(id,
+                JsonValue.parse(openRecord(recordKey, Tombstone.aad(id), record, "A tombstone"), MODEL_JSON_DEPTH)));
+        List<app.hatchlock.sync.SyncModel.Slot> slotModel = new ArrayList<>();
+        for (Slot slot : slotList) {
+            SlotMeta slotMeta = metas.get(slot.idHex());
+            slotModel.add(new app.hatchlock.sync.SyncModel.Slot(slot.idHex(), slot.kind(),
+                    java.util.HexFormat.of().formatHex(slot.params()),
+                    slotMeta == null || slotMeta.created() == null ? null : slotMeta.created().toString()));
+        }
+        JsonValue.Obj stateJson = JsonValue.parse(openRecord(recordKey, VaultState.AAD, stateRec, "The vault state"),
+                MODEL_JSON_DEPTH);
+        return new app.hatchlock.sync.SyncModel.Snapshot(null, LocalMerge.epoch(meta.tokenSalt()), 0, null, generation,
+                entryJson, tombstoneJson, secretPlain, headers, slotModel, List.of(), stateJson);
+    }
+
+    /** Writes the merge result: only what differs from the vault, verified before the commit. */
+    private MergeOutcome applyMerge(app.hatchlock.sync.SyncModel.MergeResult result,
+                                    app.hatchlock.sync.SyncModel.Snapshot live,
+                                    app.hatchlock.sync.SyncModel.Snapshot other, VaultRepository copy, Loaded copied) {
+        byte[] kSync = java.util.HexFormat.of().parseHex(LocalMerge.syncId(result.state()));
+        Change change = new Change();
+        change.verifyFirst = true;
+        int added = 0;
+        int updated = 0;
+        int removed = 0;
+        Set<String> copyIds = new HashSet<>();
+        result.copies().forEach(c -> copyIds.add(c.id()));
+        try {
+            // entries (docs/sync-1.md 6, 7)
+            for (String id : live.entries().keySet()) {
+                if (!result.entries().containsKey(id)) {
+                    change.removeEntryRow(UUID.fromString(id));
+                    removed++;
+                }
+            }
+            for (Map.Entry<String, JsonValue.Obj> e : result.entries().entrySet()) {
+                JsonValue.Obj before = live.entries().get(e.getKey());
+                if (before != null && Arrays.equals(before.canonical(), e.getValue().canonical())) {
+                    continue;
+                }
+                change.putMergedEntry(UUID.fromString(e.getKey()), e.getValue().canonical(), before != null);
+                if (before == null) {
+                    added += copyIds.contains(e.getKey()) ? 0 : 1;
+                } else if (!LocalMerge.contentHash(before).equals(LocalMerge.contentHash(e.getValue()))) {
+                    updated++;
+                }
+            }
+            for (Map.Entry<String, JsonValue.Obj> t : result.tombstones().entrySet()) {
+                JsonValue.Obj before = live.tombstones().get(t.getKey());
+                if (before == null || !Arrays.equals(before.canonical(), t.getValue().canonical())) {
+                    change.putMergedTombstone(t.getKey(), t.getValue().canonical(), before != null);
+                }
+            }
+            // secrets and attachments follow their entries (docs/sync-1.md 7.5)
+            Map<String, String> secretOwners = new HashMap<>();
+            Map<String, String> attachmentOwners = new HashMap<>();
+            for (StoredEntry entry : entries.values()) {
+                entry.allSecrets().forEach(s -> secretOwners.put(s.toString(), entry.id().toString()));
+                entry.v2().attachments().forEach(a -> attachmentOwners.put(a.toString(), entry.id().toString()));
+            }
+            for (Map.Entry<String, app.hatchlock.sync.SyncModel.SecretOut> s : result.secrets().entrySet()) {
+                String owner = secretOwners.get(s.getKey());
+                if (owner == null) {
+                    change.putMergedSecret(UUID.fromString(s.getValue().entry()), UUID.fromString(s.getKey()),
+                            s.getValue().value());
+                } else if (!owner.equals(s.getValue().entry())) {
+                    throw mergeRefused("damaged", null);
+                }
+            }
+            for (String id : secretOwners.keySet()) {
+                if (!result.secrets().containsKey(id)) {
+                    change.deleteSecret(UUID.fromString(id));
+                }
+            }
+            for (Map.Entry<String, app.hatchlock.sync.SyncModel.AttachmentOut> a : result.attachments().entrySet()) {
+                String owner = attachmentOwners.get(a.getKey());
+                if (owner != null) {
+                    if (!owner.equals(a.getValue().entry())) {
+                        throw mergeRefused("damaged", null);
+                    }
+                    continue;
+                }
+                String source = a.getKey();
+                if (!other.attachments().containsKey(source)) {
+                    source = originalAttachment(a.getKey(), result.copies(), kSync, live, other);
+                }
+                VaultRepository from = live.attachments().containsKey(source) ? repository : copy;
+                byte[] headerJson = a.getValue().header().canonical();
+                AttachmentHeader header = AttachmentHeader.parse(headerJson);
+                byte[] content = new byte[(int) header.size()];
+                try {
+                    readAttachment(from, source, header, content);
+                    change.putMergedAttachment(UUID.fromString(a.getValue().entry()), a.getKey(), headerJson, header,
+                            content);
+                } catch (AttachmentDamagedException e) {
+                    throw mergeRefused("damaged", e);
+                } finally {
+                    wipe(content);
+                }
+            }
+            for (String id : attachmentOwners.keySet()) {
+                if (!result.attachments().containsKey(id)) {
+                    change.removeAttachment(id);
+                }
+            }
+            mergeKeyrings(change, copied.keyring());
+            if (!Arrays.equals(live.state().canonical(), result.state().canonical())) {
+                change.setState(VaultState.parse(result.state().canonical()));
+            }
+        } catch (VaultCorruptedException | IllegalArgumentException e) {
+            throw mergeRefused("damaged", e);
+        }
+        List<UUID> copies = result.copies().stream().map(c -> UUID.fromString(c.id())).toList();
+        int held = result.slots() == null ? 0 : result.slots().pending().size();
+        List<String> settings = new ArrayList<>();
+        for (String key : List.of("cardNumberHint", "browserAccess")) {
+            if (!Objects.equals(live.state().get(key), result.state().get(key))) {
+                settings.add(key);
+            }
+        }
+        if (change.writesNothing()) {
+            return new MergeOutcome(false, 0, 0, 0, List.of(), held, List.of());
+        }
+        try {
+            change.commit();
+        } catch (VaultCorruptedException e) {
+            throw mergeRefused("damaged", e);
+        }
+        return new MergeOutcome(true, added, updated, removed, copies, held, settings);
+    }
+
+    /** The attachment a conflict copy's attachment with a derived id was copied from (concept 4.3). */
+    private static String originalAttachment(String id, List<app.hatchlock.sync.SyncModel.Copy> copies, byte[] kSync,
+                                             app.hatchlock.sync.SyncModel.Snapshot live,
+                                             app.hatchlock.sync.SyncModel.Snapshot other) {
+        Set<String> known = new java.util.TreeSet<>(live.attachments().keySet());
+        known.addAll(other.attachments().keySet());
+        for (app.hatchlock.sync.SyncModel.Copy c : copies) {
+            for (String original : known) {
+                if (LocalMerge.derivedId(kSync, "copy-attachment", c.id(), original).equals(id)) {
+                    return original;
+                }
+            }
+        }
+        throw new VaultCorruptedException("Attachment " + id + " of the merge has no source");
+    }
+
+    /**
+     * The keyring of a merge: the vault's keys and those of the copy (F7 §15, docs/sync-1.md 9.6); the commit then
+     * keeps only the keys an entry needs. One key id with two keys is damage.
+     */
+    private void mergeKeyrings(Change change, byte[] copyKeyring) {
+        byte[] keys = Keyring.open(recordKey, keyringRecord);
+        byte[] theirs = Keyring.open(recordKey, copyKeyring);
+        Set<KeyId> ids = new HashSet<>(keyringIds);
+        boolean grew = false;
+        try {
+            for (int offset = 0; offset < theirs.length; offset += Keyring.ENTRY_LENGTH) {
+                KeyId id = Keyring.idAt(theirs, offset);
+                byte[] key = Arrays.copyOfRange(theirs, offset + Keyring.ENTRY_LENGTH - KeyDerivationFunction.KEY_LENGTH,
+                        offset + Keyring.ENTRY_LENGTH);
+                try (Secret own = Keyring.key(keys, id); Secret their = Secret.wrap(key)) {
+                    if (own != null) {
+                        if (!MessageDigest.isEqual(own.bytes(), their.bytes())) {
+                            throw mergeRefused("keyring-conflict", null);
+                        }
+                        continue;
+                    }
+                    if (keys.length / Keyring.ENTRY_LENGTH >= Keyring.MAX_KEYS) {
+                        throw mergeRefused("keyring-full", null);
+                    }
+                    byte[] extended = Keyring.append(keys, id, their);
+                    wipe(keys);
+                    keys = extended;
+                    ids.add(id);
+                    grew = true;
+                }
+            }
+            if (grew) {
+                change.setKeyring(Keyring.seal(recordKey, keys, random), ids);
+            }
+        } finally {
+            wipe(keys);
+            wipe(theirs);
+        }
+    }
+
+    /**
+     * Before a merge commits: the vault as the write would leave it, read from the file and the write together,
+     * verified exactly as an unlock verifies it (F7 §18.2, {@link #verify7}).
+     *
+     * @throws VaultCorruptedException if it does not verify; nothing is written
+     */
+    private void verifyWrite(VaultRepository.Write write) {
+        Snapshot now = loadSnapshot7(recordKey);
+        if (!Arrays.equals(now.manifest(), write.expectedManifest)) {
+            throw new VaultStorageException("The vault was changed by another program since it was unlocked; nothing"
+                    + " was written. Lock it and unlock it again.");
+        }
+        if (!write.insertedSlots.isEmpty() || !write.deletedSlots.isEmpty()) {
+            throw new IllegalStateException("A verified write changes no slot");
+        }
+        Map<String, byte[]> entryRows = new HashMap<>(now.entries());
+        write.deletedEntries.forEach(entryRows::remove);
+        entryRows.putAll(write.insertedEntries);
+        entryRows.putAll(write.updatedEntries);
+        Map<String, byte[]> secretRows = new HashMap<>(now.secrets());
+        write.deletedSecrets.forEach(secretRows::remove);
+        secretRows.putAll(write.insertedSecrets);
+        Map<String, byte[]> tombstoneRows = new HashMap<>(now.tombstones());
+        tombstoneRows.putAll(write.insertedTombstones);
+        tombstoneRows.putAll(write.updatedTombstones);
+        Map<String, byte[]> attachmentRows = new HashMap<>(now.attachments());
+        write.deletedAttachments.forEach(attachmentRows::remove);
+        attachmentRows.putAll(write.insertedAttachments);
+        List<String> chunkIds = new ArrayList<>(now.chunkIds());
+        chunkIds.removeAll(write.deletedChunks);
+        chunkIds.addAll(write.insertedChunks.keySet());
+        Snapshot after = new Snapshot(write.manifest, write.keyring != null ? write.keyring : now.keyring(), entryRows,
+                secretRows, write.state != null ? write.state : now.state(), now.slots(), now.metadata(), tombstoneRows,
+                attachmentRows, chunkIds);
+        verify7(recordKey, after);
+    }
+
     private byte[] sealEntry(Secret key, StoredEntry entry) {
         byte[] json = EntryV2Codec.encode(entry.v2());
         try {

@@ -3,7 +3,8 @@
 *Status: draft, December 2026 (revision 4: the final check folded in, 12.5; revision 3: a
 re-review, 12.4; revision 2: a second independent adversarial review, 12.3; revision 1: the
 author's attacker review and a first independent review, 12.1 and 12.2). The attacker review has no
-open high or critical finding. Not built. Section numbers of the form "DESIGN 9.4" refer to
+open high or critical finding. Phase 0 (specification) and phase 1 (merge engine and manual merge,
+section 14) are built; folder sync is not. Section numbers of the form "DESIGN 9.4" refer to
 [DESIGN.md](../../DESIGN.md), "F7 §16" to the specification
 [docs/vault-format-7.md](../vault-format-7.md), "EM2 9.1" to the concept
 [entry-model-2.md](entry-model-2.md) and "UR 15.5" to the concept
@@ -1550,9 +1551,12 @@ Small pull requests, each with its DESIGN.md, API.md, user-guide and SECURITY.md
 1. **Architecture.** Snapshots per device with a local live vault (recommended), or merging the
    conflict copies of a live vault kept in the synced folder (simpler set-up, but keeps every
    problem of section 2)?
+   *Decided (2026-12-15): snapshots per device with a local live vault; the merge of a live
+   vault's conflict copy stays the manual merge of 8.4.*
 2. **Entry-level conflicts with copies** (recommended), or a field-level three-way merge, which
    needs each device to keep the last merged version of every peer (a second local file per peer,
    about the size of the vault)?
+   *Decided (2026-12-15): entry-level conflicts with conflict copies.*
 3. **Tombstones and removed slot ids:** keep for ever (about 150 bytes and 35 bytes each), or drop
    once every active device has acknowledged them and a device that returns after that must join
    anew (phase 4)?
@@ -1567,15 +1571,55 @@ Small pull requests, each with its DESIGN.md, API.md, user-guide and SECURITY.md
    512 MiB per cycle, 128 MiB per snapshot, 64 removed slot ids before phase 4, 16 epochs?
 7. **Specification:** the merge rules as their own document docs/sync-1.md (recommended), or as a
    section of docs/vault-format-7.md?
+   *Decided (2026-12-15): their own document, docs/sync-1.md.*
 8. **Memory and transfer budget under the Epsilon GC:** accept a measured allocation per pull
    (about the snapshot's size) with the 80 % heap check and "restart to continue", or move
    verification of snapshots into a short-lived helper process (which would need the keys passed
    to it)? The budget includes heartbeats: N devices each pull N − 1 whole snapshots a day even
    when nothing changed (3.4), and each heartbeat uploads the whole file.
 9. **Non-interactive `hatch`:** never sync (recommended), or publish after a scripted write?
+   *Decided (2026-12-15): never sync. Its writes still maintain `ext.sync` (phase 1), and
+   `hatch vaults merge` needs a terminal.*
 10. **Conflict winner:** later `updated` (recommended) or "this device's version stays the main
     entry" (different on every device, so not deterministic; would need the copy to be chosen per
     device in the UI only)?
+    *Decided (2026-12-15): the later `updated`, then `rev`, then the content hash (5.2).*
+
+**Phase 1, decided where this text left room** (all on the conservative side: a spurious copy or a
+refusal rather than a lost edit or an applied change):
+
+* *Decided (2026-12-15):* the local sync configuration of phase 1 holds the device id and the
+  manifest generation of this device's last write (`sync/<sha256>.json`). A missing file, or one
+  that records a later generation than the vault's (the vault went back), gives a new device id
+  at the next write, so that no counter is reused (the restore detection of 3.3 without the
+  registry, which comes with phase 2). The separate high-water file, the sync index and the
+  registry come with phase 2.
+* *Decided (2026-12-15):* a sync-aware writer of phase 1 writes `ext.sync` on every change of an
+  entry's content and into the tombstone of every purge; a new entry carries none (its vector is
+  empty, which is what materialisation makes of it). Setting and slot changes record nothing in
+  the state key `sync`; materialisation (5.2, 5.8, 5.9) counts them at the next merge.
+* *Decided (2026-12-15):* the manual merge (8.4) refuses a copy made under another key with
+  "re-keyed since, or another vault" instead of asking for the copy's master passphrase: the
+  catch-up of 7.2 comes with phase 3, and the copy can still be taken in as a vault of its own
+  (`hatch vaults restore`).
+* *Decided (2026-12-15):* the manual merge creates the state key `sync` in the live vault if it
+  has none (a new sync id, the current epoch, the live slots, an empty registry, no setting
+  recorded, a publisher block with nothing published) and uses the live vault's sync id for
+  derived ids, also when the copy names another one: the user picked the file, and its records
+  opened with the vault's key. It records no sequence number and leaves `sync.pub` as it was.
+* *Decided (2026-12-15):* a copy's versions edited by a writer without sync since their last
+  vector are counted to a device id derived from the copy's manifest record (never this
+  device's), since the copy does not say who wrote it. Such a version is concurrent with any
+  other edit of the entry, which gives a copy, never a lost edit.
+* *Decided (2026-12-15):* any snapshot exclusion of 5.2 in the manual merge (damage, a secret
+  or attachment id with other content, a capacity limit) refuses the whole merge, since the copy
+  is its only peer; the refusal writes nothing.
+* *Decided (2026-12-15):* settings that no input recorded in `sync.lww` merge by the value-hash
+  tie of docs/sync-1.md 9.2, the same on every device, rather than "the live vault's stays";
+  the outcome of a merge names every setting that changed, so the user can check it.
+* *Decided (2026-12-15):* *Keep this version* (9.2) keeps the attachments of both versions on the
+  entry (a copy's list does not show which shared attachment the losing version had dropped),
+  and refuses with "too many attachments" if they are more than 10 together.
 11. **Re-key across devices:** is the confirmation step of 7.2 (step 5) and the user's choice
     between concurrent epochs (7.3) acceptable, or should a re-key on a synced vault first require
     every other device to be removed (simpler, and the devices join again afterwards)?

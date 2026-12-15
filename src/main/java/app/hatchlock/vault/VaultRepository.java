@@ -575,6 +575,8 @@ final class VaultRepository {
         final List<Slot> insertedSlots = new ArrayList<>();
         final List<byte[]> deletedSlots = new ArrayList<>();
         final Map<String, byte[]> insertedTombstones = new LinkedHashMap<>();
+        /** tombstones whose {@code ext.sync} a merge rewrote (concept folder-sync 5.5) */
+        final Map<String, byte[]> updatedTombstones = new LinkedHashMap<>();
         final Map<String, byte[]> insertedAttachments = new LinkedHashMap<>();
         final Set<String> deletedAttachments = new LinkedHashSet<>();
         final Map<String, byte[]> insertedChunks = new LinkedHashMap<>();
@@ -626,6 +628,7 @@ final class VaultRepository {
                 writeAll(connection, "INSERT INTO attachments (record, id) VALUES (?, ?)", write.insertedAttachments);
                 writeAll(connection, "INSERT INTO chunks (record, id) VALUES (?, ?)", write.insertedChunks);
                 writeAll(connection, "INSERT INTO tombstones (record, id) VALUES (?, ?)", write.insertedTombstones);
+                writeAll(connection, "UPDATE tombstones SET record = ? WHERE id = ?", write.updatedTombstones);
                 if (write.keyring != null) {
                     try (PreparedStatement update = connection.prepareStatement(
                             "UPDATE vault SET keyring_record = ? WHERE id = 1")) {
