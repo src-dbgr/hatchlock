@@ -1219,7 +1219,9 @@ final class ApiHandler implements HttpHandler {
              KeyFile newKeyFile = newKeyFileOf(frame, ReEntryFields.MASTER_FIELDS);
              Secret next = frame.passphrase(ReEntryFields.MASTER_FIELDS + 2, "new master passphrase")) {
             MasterPassphrase.requireStrongEnough(next);
-            checkLeaks(exchange, next);
+            if (!MasterPassphrase.same(reEntry.master().passphrase(), next)) {
+                checkLeaks(exchange, next); // not when only the key file changes: the master stays what it was
+            }
             vault.setMaster(reEntry.reEntry(), next, newKeyFile);
         }
         Http.sendNoContent(exchange);

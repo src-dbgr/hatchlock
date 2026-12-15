@@ -165,6 +165,16 @@ class PassphraseLeaksApiTest {
     }
 
     @Test
+    void addingAKeyFileKeepsTheMasterAndChecksNothing() throws Exception {
+        assertEquals(204, create(LEAKED, null).statusCode());
+        String keyFile = text(post("POST", "/api/keyfile/new", null, null));
+        HttpResponse<byte[]> changed = post("PUT", "/api/vault/master", breaches.toString(),
+                frame(M, "", LEAKED, "\u0001", keyFile, LEAKED));
+        assertEquals(204, changed.statusCode(), text(changed));
+        assertEquals(Optional.empty(), check(changed), "the master did not change");
+    }
+
+    @Test
     void aReKeyRefusesALeakedMasterInBothSteps() throws Exception {
         assertEquals(204, create(MASTER, null).statusCode());
         assertLeaked(post("POST", "/api/vault/rekey/new", breaches.toString(),
