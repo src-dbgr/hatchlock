@@ -304,6 +304,33 @@ class InstanceFileTest {
         }
     }
 
+    /**
+     * An older instance ({@code proto=1}) that fails its proof is the alarm, as under {@code proto=2}:
+     * something else answers on its port, so nothing is opened (concept 6.6, step 6).
+     */
+    @Test
+    void aFailedProofOfAnOlderInstanceIsTheAlarm() throws Exception {
+        Path folder = folder();
+        InstanceDirectory local = local();
+        String token = "T".repeat(43);
+        HttpServer impostor = plainServer();
+        impostor.createContext("/", exchange -> {
+            String proof = SessionToken.proof("U".repeat(43), exchange.getRequestHeaders().getFirst(WebServer.NONCE_HEADER));
+            byte[] body = ("{\"proof\":\"" + proof + "\",\"vault\":\"work\"}").getBytes(US_ASCII);
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        impostor.start();
+        try (VaultLock file = VaultLock.acquireFile(local.create().resolve(InstanceFile.id(folder) + ".lock"))) {
+            assertNotNull(file);
+            writePrivate(localFile(folder), "proto=1\nport=" + impostor.getAddress().getPort() + "\ntoken=" + token + "\n");
+            assertEquals(Lookup.of(Status.ALARM), InstanceFile.find(local, folder), "a wrong proof under proto=1");
+        } finally {
+            impostor.stop(0);
+        }
+    }
+
     /** A local file that someone else could have written is never used. */
     @Test
     void untrustworthyFilesAreRefused() throws Exception {

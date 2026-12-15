@@ -123,6 +123,16 @@ final class LoopbackListeners {
         throw new WebModeRefusedException(ExplanationPage.IPV6_LOOPBACK_MISSING, null);
     }
 
+    /**
+     * The IPv4-only case of step 3, also asked by a starter before it hands off to an instance
+     * whose file says {@code hosts=127.0.0.1} (section 6.6, step 5): Linux, no IPv6 stack
+     * ({@code /proc/net/if_inet6} absent) and {@code [::1]:0} cannot be bound, so {@code ::1}
+     * cannot appear without a reboot. False on every other system.
+     */
+    static boolean ipv6LoopbackAbsentForGood(Platform platform) {
+        return isLinux(platform.osName()) && !platform.ipv6StackPresent() && !platform.ipv6LoopbackBindable();
+    }
+
     static boolean isLinux(String osName) {
         return osName != null && osName.toLowerCase(Locale.ROOT).startsWith("linux");
     }

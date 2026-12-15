@@ -11,8 +11,6 @@ import app.hatchlock.vault.VaultStorageException;
 import java.io.IOException;
 import java.net.Inet6Address;
 import java.net.InetAddress;
-import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.URI;
 import java.net.UnknownHostException;
 import java.net.http.HttpClient;
@@ -314,7 +312,7 @@ public final class InstanceFile implements AutoCloseable {
         /** The folder is in use, but no instance answered as its file says (or there is no file yet). */
         NO_ANSWER,
         /**
-         * A {@code proto=2} instance failed a check: a wrong or missing proof on one of its
+         * An instance of a known {@code proto} failed a check: a wrong or missing proof on one of its
          * addresses, a timeout, or answers naming different vaults. Another program may listen
          * on its address, or it is overloaded; nothing is opened.
          */
@@ -358,16 +356,7 @@ public final class InstanceFile implements AutoCloseable {
 
             @Override
             public boolean ipv6LoopbackAbsentForGood() {
-                if (!System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).startsWith("linux")
-                        || Files.exists(Path.of("/proc/net/if_inet6"))) {
-                    return false;
-                }
-                try (ServerSocket socket = new ServerSocket()) {
-                    socket.bind(new InetSocketAddress(InetAddress.getByAddress(IPV6_LOOPBACK), 0));
-                    return false;
-                } catch (IOException e) {
-                    return true;
-                }
+                return LoopbackListeners.ipv6LoopbackAbsentForGood(LoopbackListeners.Platform.SYSTEM);
             }
         };
     }
@@ -537,12 +526,17 @@ public final class InstanceFile implements AutoCloseable {
         return Lookup.of(Status.NEWER);
     }
 
+    /**
+     * Hand-off to an older {@code proto=1} instance (127.0.0.1 only, challenge v1). As under
+     * {@code proto=2}, a failed check (a wrong or missing proof, no answer, a timeout) is the
+     * alarm: its lock is held, so something else may answer on its port.
+     */
     private static Lookup challenged(Address address) {
         return challenge(address.origin(), address, null)
                 .map(answer -> new Lookup(Status.RUNNING,
                         new Running(address.origin() + "/#token=" + address.token(), answer.vaultName().orElse(null),
                                 null, true)))
-                .orElse(Lookup.of(Status.NO_ANSWER));
+                .orElse(Lookup.of(Status.ALARM));
     }
 
     /**
@@ -591,15 +585,13 @@ public final class InstanceFile implements AutoCloseable {
             byte[] bytes = address.getAddress();
             boolean ipv4Loopback = Arrays.equals(bytes, new byte[] {127, 0, 0, 1});
             boolean ipv6Loopback = address instanceof Inet6Address ipv6 && ipv6.getScopeId() == 0
-                    && ipv6.getScopedInterface() == null && Arrays.equals(bytes, IPV6_LOOPBACK);
+                    && ipv6.getScopedInterface() == null && Arrays.equals(bytes, LoopbackListeners.ipv6Loopback().getAddress());
             if (!ipv4Loopback && !ipv6Loopback) {
                 return false;
             }
         }
         return true;
     }
-
-    private static final byte[] IPV6_LOOPBACK = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
 
     /**
      * Deletes the file and releases the lock. The file is compared and deleted while the lock is

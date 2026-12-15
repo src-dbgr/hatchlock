@@ -96,6 +96,18 @@ class LoopbackListenersTest {
                 "an IPv6 stack whose loopback has no ::1: it could appear later and be taken");
     }
 
+    /** A starter's question before a hand-off to {@code hosts=127.0.0.1} (6.6, step 5) is the instance's IPv4-only case. */
+    @Test
+    void theStarterAsksTheSameProbe() throws Exception {
+        assertTrue(LoopbackListeners.ipv6LoopbackAbsentForGood(platform("Linux", null, false, false)));
+        assertEquals(Plan.IPV4_ONLY, LoopbackListeners.plan(platform("Linux", null, false, false)));
+        assertFalse(LoopbackListeners.ipv6LoopbackAbsentForGood(platform("Linux", null, null, true)), "an IPv6 stack");
+        assertFalse(LoopbackListeners.ipv6LoopbackAbsentForGood(platform("Linux", null, true, false)), "::1 bindable");
+        for (String os : List.of("Mac OS X", "Windows 11")) {
+            assertFalse(LoopbackListeners.ipv6LoopbackAbsentForGood(platform(os, null, null, null)), "no probe on " + os);
+        }
+    }
+
     @Test
     void anIpv4OnlyJavaSettingRefusesWebModeEverywhere() {
         for (String os : List.of("Linux", "Mac OS X", "Windows 11")) {

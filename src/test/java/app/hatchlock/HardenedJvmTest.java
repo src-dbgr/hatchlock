@@ -277,8 +277,21 @@ class HardenedJvmTest {
     void flagsCarryTheLimitsOfTheWebServer() {
         assertTrue(HardenedJvm.FLAGS.contains("-Dsun.net.httpserver.drainAmount=0"), "a slow body never pins a thread");
         assertTrue(HardenedJvm.FLAGS.contains("-Dsun.net.httpserver.maxReqTime=10"));
-        assertTrue(HardenedJvm.FLAGS.contains("-Djdk.httpserver.maxConnections=16"));
+        assertTrue(HardenedJvm.FLAGS.contains("-Djdk.httpserver.maxConnections=32"));
         assertTrue(HardenedJvm.FLAGS.containsAll(app.hatchlock.web.JdkServerLimits.jvmOptions()));
+    }
+
+    /**
+     * The browser app holds both loopback addresses: the command line pins Java to both IP versions
+     * (it wins over the option variables but _JAVA_OPTIONS), and an IPv4-only Java is no weakening
+     * that refuses the start, since the browser app refuses on its own and the commands work.
+     */
+    @Test
+    void flagsPinBothIpVersionsWithoutRefusingTheCommands() {
+        assertTrue(HardenedJvm.FLAGS.contains("-Djava.net.preferIPv4Stack=false"));
+        assertEquals(HardenedJvm.IPV4_STACK_PIN, "-Djava.net.preferIPv4Stack=false");
+        assertFalse(HardenedJvm.checkedFlags().contains(HardenedJvm.IPV4_STACK_PIN));
+        assertEquals(HardenedJvm.FLAGS.size() - 1, HardenedJvm.checkedFlags().size());
     }
 
     /**

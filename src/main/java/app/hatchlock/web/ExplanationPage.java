@@ -21,7 +21,7 @@ public enum ExplanationPage {
             "could-not-find-a-free-address"),
     IPV4_ONLY_JAVA("IPv4-only Java setting",
             "Hatchlock does not start the browser app: the Java option java.net.preferIPv4Stack=true (for example"
-                    + " from JAVA_TOOL_OPTIONS or _JAVA_OPTIONS) keeps it from holding its IPv6 address (::1), which"
+                    + " from _JAVA_OPTIONS, which Hatchlock cannot override) keeps it from holding its IPv6 address (::1), which"
                     + " another program could then take. Remove the option and start again.",
             "ipv4-only-java-setting"),
     IPV6_LOOPBACK_MISSING("IPv6 loopback missing",
