@@ -38,6 +38,8 @@ screens that ask for a new master passphrase)
                                             Copyright (c) 2021 @zxcvbn-ts
   @zxcvbn-ts/language-common 4.2.0          MIT License, same repository and copyright
   @zxcvbn-ts/language-en 4.1.2              MIT License, same repository and copyright
+  @zxcvbn-ts/language-de 4.1.2              MIT License, same repository and copyright
+                                            (its dictionary only; its translations are not used)
   @zxcvbn-ts/dictionary-compression 3.0.1   MIT License, Copyright (c) 2024 zxcvbn-ts
   fastest-levenshtein 1.0.16                MIT License, Copyright (c) 2020 Kasper Unn Weihe
 

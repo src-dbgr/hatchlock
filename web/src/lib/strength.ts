@@ -1,8 +1,9 @@
 /**
  * Strength estimate of a new master passphrase with zxcvbn-ts, entirely in the browser: the
- * passphrase never leaves the page for it (the server only checks the minimum length, see
- * DESIGN.md §6.2). zxcvbn and its dictionaries (about 1.7 MB, 0.85 MB gzip) are loaded on
- * first use with a dynamic import, so they are not part of the main bundle.
+ * passphrase never leaves the page for it (DESIGN.md §6.2; the server checks the minimum length and,
+ * with a Pwned Passwords file, whether it leaked). zxcvbn and its dictionaries (common passwords,
+ * English and German words and names; about 2.6 MB, 1.3 MB gzip) are loaded on first use with a
+ * dynamic import, so they are not part of the main bundle.
  *
  * If they cannot be loaded, nothing is estimated (null): the app says so and accepts the
  * passphrase if it meets the minimum length, the only rule the server enforces anyway.
@@ -13,10 +14,10 @@
  * time to crack: that would depend on assumptions about the attacker's hardware.
  *
  * zxcvbn's warning and suggestions are its keys (e.g. "commonNames"): zxcvbn gets the keys themselves as its
- * "translations", and {@link hintText} shows each in the UI language from our catalog (`auth.zxcvbn.*`). zxcvbn's
- * own German pack (@zxcvbn-ts/language-de) is not used for this: it bundles German dictionaries (about 3.8 MB
- * unpacked) to translate some thirty sentences, and its texts would only arrive with them. The catalog keeps
- * the German hints in the lazily loaded German chunk, a few kilobytes, and switches with the language.
+ * "translations", and {@link hintText} shows each in the UI language from our catalog (`auth.zxcvbn.*`). Of
+ * zxcvbn's German pack (@zxcvbn-ts/language-de) only the dictionary is used, whatever the UI language (a
+ * German word is as easy to guess under an English UI); its translations are not: the catalog keeps the
+ * German hints in the lazily loaded German chunk and switches with the language.
  */
 
 import { en } from "../i18n/en";
@@ -158,15 +159,17 @@ let loading: Promise<Estimator | null> | null = null;
 export function loadEstimator(): Promise<Estimator | null> {
   loading ??= (async () => {
     try {
-      const [{ ZxcvbnFactory }, common, english] = await Promise.all([
+      const [{ ZxcvbnFactory }, common, english, german] = await Promise.all([
         import("@zxcvbn-ts/core"),
         import("@zxcvbn-ts/language-common"),
         import("@zxcvbn-ts/language-en"),
+        import("@zxcvbn-ts/language-de"),
       ]);
       const zxcvbn = new ZxcvbnFactory({
         translations: keysAsTranslations(),
         graphs: common.adjacencyGraphs,
-        dictionary: { ...common.dictionary, ...english.dictionary },
+        // the dictionary names differ by language ("commonWords-en", "commonWords-de"), so none replaces another
+        dictionary: { ...common.dictionary, ...english.dictionary, ...german.dictionary },
       });
       return (passphrase: string): StrengthEstimate => {
         const result = zxcvbn.check(passphrase);
