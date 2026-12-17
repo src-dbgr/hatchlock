@@ -43,19 +43,25 @@ public final class Commands {
                       Starts the vault in your browser. If it already runs for this vault folder,
                       the browser is opened at the running app instead.
                       --no-browser   only print the address, do not open the browser"""),
-            vaultCommand("init", Set.of("--print-recovery-code"), """
-                    hatch init [--keyfile <file>] [--print-recovery-code]
+            vaultCommand("init", Set.of("--print-recovery-code", "--breached"), """
+                    hatch init [--keyfile <file>] [--print-recovery-code] [--breached <file>]
                       Creates the vault, optionally protected with a key file (hatch keyfile new <file>),
                       and its recovery code: the only way back if you forget the master passphrase.
                       The code is shown once; you type two of its groups to confirm you have it.
                       --print-recovery-code   without a terminal: print the code to standard output
-                                              (else hatch init refuses there, as it could end up in a log)"""),
-            vaultCommand("recover", Set.of(), """
-                    hatch recover [--keyfile <file>]
+                                              (else hatch init refuses there, as it could end up in a log)
+                      --breached <file>       refuse a passphrase found in a downloaded copy of Have I
+                                              Been Pwned's Pwned Passwords (SHA-1, ordered by hash); the
+                                              file is searched in place, never loaded or sent"""),
+            vaultCommand("recover", Set.of("--breached"), """
+                    hatch recover [--keyfile <file>] [--breached <file>]
                       Forgot the master passphrase: type the recovery code, choose a new master
                       passphrase, and confirm the new recovery code you get. Both take effect together
                       at the end; until then nothing changes and the old code stays valid. No password
-                      changes. With a key file vault, give the key file to keep it."""),
+                      changes. With a key file vault, give the key file to keep it.
+                      --breached <file>   refuse a passphrase found in a downloaded copy of Have I
+                                          Been Pwned's Pwned Passwords (SHA-1, ordered by hash); the
+                                          file is searched in place, never loaded or sent"""),
             vaultCommand("recovery-code", Set.of("--trash-backups"), """
                     hatch recovery-code          show whether the vault has a recovery code (number, date)
                     hatch recovery-code new      a new code that replaces it (asks for the master passphrase;
@@ -221,8 +227,8 @@ public final class Commands {
                                              the same web address (default: skip)
                       --yes                  do not ask for confirmation"""),
             vaultCommand("export", new Needs("the file to write", 1),
-                    Set.of("--plain", "--yes", "--format", "--select", "--tag", "--favorites"), """
-                    hatch export <file> [--format json|csv] [--plain] [--yes]
+                    Set.of("--plain", "--yes", "--format", "--select", "--tag", "--favorites", "--breached"), """
+                    hatch export <file> [--format json|csv] [--plain] [--yes] [--breached <file>]
                       Writes ALL entries with their current passwords, encrypted with a
                       passphrase you choose (age format: open it with hatch import or age -d).
                       Readable only by you, never overwrites a file.
@@ -236,6 +242,9 @@ public final class Commands {
                       --plain        in plain text instead (asks you to type the vault name)
                       --yes          do not ask: for the vault name (--plain), or to confirm
                                      the entries of a selection
+                      --breached <file>  refuse an export passphrase found in a downloaded copy
+                                         of Have I Been Pwned's Pwned Passwords (SHA-1, ordered
+                                         by hash); not with --plain
                     hatch export <file> [--select <word> ...] [--tag <tag>] [--favorites] [--yes]
                       Writes only the chosen entries, e.g. to give some logins to someone:
                       complete and encrypted as above, chosen like hatch list does. It shows
@@ -250,13 +259,16 @@ public final class Commands {
                       The same as hatch export <file> --plain: ALL entries with their passwords
                       in plain text (Bitwarden CSV, readable only by you, never overwrites a file).
                       --yes   do not ask you to type the vault name"""),
-            vaultCommand("master", Set.of("--trash-backups"), """
-                    hatch master [--trash-backups]
+            vaultCommand("master", Set.of("--trash-backups", "--breached"), """
+                    hatch master [--trash-backups] [--breached <file>]
                       Changes the master passphrase. No password changes. Copies of the vault made
                       before still open with the old one: it lists them and offers to move them to
-                      the trash folder (--trash-backups: without asking)."""),
-            vaultCommand("rekey", Set.of("--new-keyfile", "--no-keyfile", "--trash-backups"), """
-                    hatch rekey [--new-keyfile <file> | --no-keyfile] [--trash-backups]
+                      the trash folder (--trash-backups: without asking).
+                      --breached <file>   refuse a passphrase found in a downloaded copy of Have I
+                                          Been Pwned's Pwned Passwords (SHA-1, ordered by hash); the
+                                          file is searched in place, never loaded or sent"""),
+            vaultCommand("rekey", Set.of("--new-keyfile", "--no-keyfile", "--trash-backups", "--breached"), """
+                    hatch rekey [--new-keyfile <file> | --no-keyfile] [--trash-backups] [--breached <file>]
                       Something leaked and a copy of the vault file may be elsewhere (sync, backups, a
                       lost laptop), or malware ran while it was unlocked: a new data key, a new master
                       passphrase and a new recovery code, in one step. Every password stays the same;
@@ -264,7 +276,10 @@ public final class Commands {
                       their sites. Copies from before still open with the old secrets. The key file
                       stays, unless --new-keyfile replaces it or --no-keyfile removes it. Vaults with
                       passkeys: re-key in the web app.
-                      --trash-backups   move the copies made before to the trash folder without asking"""),
+                      --trash-backups   move the copies made before to the trash folder without asking
+                      --breached <file> refuse a passphrase found in a downloaded copy of Have I
+                                        Been Pwned's Pwned Passwords (SHA-1, ordered by hash); the
+                                        file is searched in place, never loaded or sent"""),
             vaultCommand("slots", Set.of("--yes"), """
                     hatch slots                  the ways to unlock the vault: master passphrase, recovery code,
                                                  passkeys and devices (Touch ID or Face ID of the native apps)

@@ -46,5 +46,9 @@ export function confirmsVaultName(typed: string, vault: string): boolean {
  * something else (shown as a general form error), by its reason (docs/API.md, "Message codes").
  */
 export function isExportPassphraseError(err: { reason: string | null; data: Readonly<Record<string, unknown>> }): boolean {
-  return err.reason === "EXPORT_PASSPHRASE_TOO_SHORT" || (err.reason === "VALUE_REQUIRED" && err.data["what"] === "exportPassphrase");
+  return (
+    err.reason === "EXPORT_PASSPHRASE_TOO_SHORT"
+    || err.reason === "PASSPHRASE_BREACHED"
+    || (err.reason === "VALUE_REQUIRED" && err.data["what"] === "exportPassphrase")
+  );
 }

@@ -259,7 +259,16 @@ export interface RecoveryOffer {
   /** The two groups (1 to 11) to type back, ascending. */
   groups: [number, number];
   sequence: number;
+  /** The re-key offer only: the leak check of the new master passphrase. */
+  leakCheck?: LeakCheck;
 }
+
+/**
+ * The leak check of a new master or export passphrase against the remembered Pwned Passwords file (docs/API.md,
+ * "Leak check of a new passphrase"): none without a file, checked, or skipped because the file cannot be used
+ * (`problem` as in BREACH_FILE_INVALID). A passphrase found in the file is refused with PASSPHRASE_BREACHED.
+ */
+export type LeakCheck = { kind: "none" } | { kind: "checked" } | { kind: "skipped"; problem: string; file: string };
 
 /**
  * A re-entry (docs/API.md "Re-entry"): the master passphrase, and the key file text for a vault
@@ -653,6 +662,8 @@ export interface CsvImportResult {
 /** An export as the server sent it: the file bytes (zeroed by the caller after the download) and the entry count. */
 export interface ExportFile {
   bytes: Uint8Array<ArrayBuffer>;
+  /** The leak check of the export passphrase (none for a plain export). */
+  leakCheck: LeakCheck;
   entries: number;
   /** Values left out because they could not be opened (damaged), as "<title>: <label>"; empty if none. */
   skipped: string[];

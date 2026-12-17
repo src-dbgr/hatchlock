@@ -6,6 +6,7 @@ import app.hatchlock.crypto.KeyFile;
 import app.hatchlock.crypto.MasterPassphrase;
 import app.hatchlock.crypto.Scrypt;
 import app.hatchlock.crypto.Secret;
+import app.hatchlock.health.BreachList;
 import app.hatchlock.importer.CsvExport;
 import app.hatchlock.importer.BitwardenJsonExport;
 import app.hatchlock.importer.ImportFile;
@@ -270,7 +271,7 @@ public final class VaultCli {
             }
             switch (args.command()) {
                 case "init" -> init(args);
-                case "recover" -> recover();
+                case "recover" -> recover(args);
                 case "recovery-code" -> recoveryCode(args);
                 case "list" -> list(args);
                 case "tags" -> tags();
@@ -303,7 +304,7 @@ public final class VaultCli {
                 case "import-csv" -> importFile(args);
                 case "export" -> export(args, args.flag("--plain"));
                 case "export-csv" -> export(args, true);
-                case "master" -> changeMaster();
+                case "master" -> changeMaster(args);
                 case "keyfile" -> keyFile(args);
                 case "rekey" -> rekey(args);
                 case "rotation" -> rotation(args);
@@ -405,10 +406,18 @@ public final class VaultCli {
                     + " --print-recovery-code to print it anyway. Nothing was created." + noConsoleHint());
         }
         Prompts.requireHeapFor(vault.kdfParameters());
+        try (BreachList breaches = Prompts.breachList(args.value("--breached"))) {
+            init(print, breaches);
+        }
+        terminal.info("Vault created" + (keyFilePath == null ? "." : ", protected with the key file " + keyFilePath + "."));
+        terminal.info("Add an entry with: hatch add <site> --user <name>" + hint.option());
+    }
+
+    private void init(boolean print, BreachList breaches) throws WrongMasterException, WrongKeyFileException {
         terminal.info("Choose your master passphrase - several random words are best. For a suggestion: hatch passphrase");
         terminal.info("If you ever forget it, the recovery code you get next is the only way back.");
         try (KeyFile keyFile = keyFilePath == null ? null : KeyFile.read(keyFilePath);
-             Secret master = Prompts.newMaster(terminal);
+             Secret master = Prompts.newMaster(terminal, "Master passphrase:", "Repeat master passphrase:", breaches);
              RecoveryCodeOffer offer = vault.offerRecoveryCode(null)) {
             if (!interactive) {
                 create(master, keyFile, new RecoveryConfirmation.Printed());
@@ -418,8 +427,6 @@ public final class VaultCli {
                 confirmRecoveryCode(offer, confirmation -> create(master, keyFile, confirmation));
             }
         }
-        terminal.info("Vault created" + (keyFilePath == null ? "." : ", protected with the key file " + keyFilePath + "."));
-        terminal.info("Add an entry with: hatch add <site> --user <name>" + hint.option());
     }
 
     private void create(Secret master, KeyFile keyFile, RecoveryConfirmation confirmation) {
@@ -507,7 +514,13 @@ public final class VaultCli {
     }
 
     /** The recover flow of concept 13.5 ("forgot the master passphrase"): {@code hatch recover}. */
-    private void recover() throws WrongRecoveryCodeException, WrongMasterException, WrongKeyFileException {
+    private void recover(Arguments args) throws WrongRecoveryCodeException, WrongMasterException, WrongKeyFileException {
+        try (BreachList breaches = Prompts.breachList(args.value("--breached"))) {
+            recover(breaches);
+        }
+    }
+
+    private void recover(BreachList breaches) throws WrongRecoveryCodeException, WrongMasterException, WrongKeyFileException {
         if (vault.state() == VaultService.State.UNINITIALIZED) {
             throw new IllegalStateException(hint.noVaultMessage());
         }
@@ -537,7 +550,7 @@ public final class VaultCli {
         try (RecoveryCodeOffer next = offer) {
             terminal.info("The recovery code is right. Choose a new master passphrase - several random words are best."
                     + " For a suggestion: hatch passphrase");
-            try (Secret master = Prompts.newMaster(terminal, "New master passphrase:", "Repeat new master passphrase:");
+            try (Secret master = Prompts.newMaster(terminal, "New master passphrase:", "Repeat new master passphrase:", breaches);
                  KeyFile keyFile = recoveredKeyFile()) {
                 showRecoveryCode(next);
                 confirmRecoveryCode(next, confirmation -> {
@@ -790,7 +803,7 @@ public final class VaultCli {
         PasswordHealth health;
         try {
             if (file.isPresent()) {
-                breaches = app.hatchlock.health.BreachList.open(Path.of(file.get()));
+                breaches = app.hatchlock.health.BreachList.open(app.hatchlock.health.BreachList.localPath(file.get()));
             }
             unlock();
             health = vault.passwordHealth(breaches);
@@ -1950,6 +1963,14 @@ public final class VaultCli {
         if (selecting && args.value("--format").filter(f -> !f.equals("json")).isPresent()) {
             throw new IllegalArgumentException("A selection is always the complete export (JSON); leave out --format.");
         }
+        if (plain && args.value("--breached").isPresent()) {
+            throw new IllegalArgumentException("--breached checks the export passphrase, and a --plain export has none."
+                    + " Leave out one of them.");
+        }
+        Optional<String> breached = args.value("--breached");
+        try (BreachList checked = Prompts.breachList(breached)) {
+            // only opened here, so that a file that cannot be used is named before anything is asked for
+        }
         Path file = Path.of(args.positional().getFirst());
         boolean json = selecting || exportsJson(args, file);
         if (Files.exists(file, LinkOption.NOFOLLOW_LINKS)) {
@@ -1985,7 +2006,7 @@ public final class VaultCli {
             terminal.info(selecting
                     ? "Not your master passphrase: the other person needs it. Tell it another way than the file, e.g. in person or by phone."
                     : "Better not your master passphrase: you may need to tell it to someone or keep it with the file.");
-            try (Secret passphrase = newExportPassphrase()) {
+            try (Secret passphrase = newExportPassphrase(breached)) {
                 terminal.info("Encrypting (scrypt, " + (Scrypt.memoryBytes(exportLogN) >> 20) + " MiB) ...");
                 if (json) {
                     // streamed into the file: neither the JSON nor the age file is ever whole in memory
@@ -2088,8 +2109,11 @@ public final class VaultCli {
         return !(name.endsWith(".csv") || name.endsWith(".csv.age"));
     }
 
-    /** The export passphrase, asked twice, at least {@link AgeFile#MIN_PASSPHRASE_CHARACTERS} characters; not normalised. */
-    private Secret newExportPassphrase() {
+    /**
+     * The export passphrase, asked twice, at least {@link AgeFile#MIN_PASSPHRASE_CHARACTERS} characters; not normalised.
+     * With {@code --breached} one found in the Pwned Passwords file is refused.
+     */
+    private Secret newExportPassphrase(Optional<String> breached) {
         char[] first = terminal.readSecret("Export passphrase:");
         char[] second = null;
         try {
@@ -2100,6 +2124,9 @@ public final class VaultCli {
             Secret passphrase = AgeFile.passphrase(first);
             try {
                 AgeFile.requireStrongEnough(passphrase);
+                try (BreachList breaches = Prompts.breachList(breached)) {
+                    Prompts.requireNotLeaked(terminal, breaches, passphrase);
+                }
             } catch (IllegalArgumentException e) {
                 passphrase.close();
                 throw e;
@@ -2123,15 +2150,24 @@ public final class VaultCli {
      * Changes the master passphrase: the current one (with the key file, if the vault has one)
      * unlocks the vault, then the new one is entered twice. No password changes.
      */
-    private void changeMaster() throws WrongMasterException, WrongKeyFileException {
+    private void changeMaster(Arguments args) throws WrongMasterException, WrongKeyFileException {
         if (vault.state() == VaultService.State.UNINITIALIZED) {
             throw new IllegalStateException(hint.noVaultMessage());
         }
+        try (BreachList breaches = Prompts.breachList(args.value("--breached"))) {
+            changeMaster(breaches);
+        }
+        terminal.info("Master passphrase changed. No password changed" + (vault.requiresKeyFile() ? "; the key file stays the same." : "."));
+        terminal.warning("Backups and copies of the vault file made before still open with the old master passphrase.");
+        offerToTrashOldCopies();
+    }
+
+    private void changeMaster(BreachList breaches) throws WrongMasterException, WrongKeyFileException {
         try (Secret current = unlockWithMaster("Current master passphrase:");
              KeyFile keyFile = vault.requiresKeyFile() ? KeyFile.read(keyFilePath) : null) {
             terminal.info("Choose the new master passphrase - several random words are best; if you forget it, only the"
                     + " recovery code brings you back in. For a suggestion: hatch passphrase");
-            try (Secret next = Prompts.newMaster(terminal, "New master passphrase:", "Repeat new master passphrase:")) {
+            try (Secret next = Prompts.newMaster(terminal, "New master passphrase:", "Repeat new master passphrase:", breaches)) {
                 if (MasterPassphrase.same(current, next)) {
                     throw new SameMasterException(); // the vault refuses it too; here before the message below
                 }
@@ -2139,9 +2175,6 @@ public final class VaultCli {
                 vault.changeMaster(current, next, keyFile);
             }
         }
-        terminal.info("Master passphrase changed. No password changed" + (vault.requiresKeyFile() ? "; the key file stays the same." : "."));
-        terminal.warning("Backups and copies of the vault file made before still open with the old master passphrase.");
-        offerToTrashOldCopies();
     }
 
     /**
@@ -2166,6 +2199,13 @@ public final class VaultCli {
                     + slotSet.devices() + " device(s), which the command line cannot touch. Re-key it in the web app"
                     + " (hatch" + hint.option() + ", Security, \"Something leaked?\"). Nothing was changed.");
         }
+        try (BreachList breaches = Prompts.breachList(args.value("--breached"))) {
+            rekey(newKeyFilePath, noKeyFile, breaches);
+        }
+    }
+
+    private void rekey(Path newKeyFilePath, boolean noKeyFile, BreachList breaches) throws WrongMasterException,
+            WrongKeyFileException {
         REKEY_EXPLANATION.forEach(terminal::info);
         String answer;
         try {
@@ -2190,7 +2230,7 @@ public final class VaultCli {
             }
             terminal.info("Choose a new master passphrase: the current one may have leaked too. Several random words"
                     + " are best. For a suggestion: hatch passphrase");
-            try (Secret next = Prompts.newMaster(terminal, "New master passphrase:", "Repeat new master passphrase:")) {
+            try (Secret next = Prompts.newMaster(terminal, "New master passphrase:", "Repeat new master passphrase:", breaches)) {
                 if (MasterPassphrase.same(current, next)) {
                     throw new SameMasterException("A re-key needs a new master passphrase: this is the current one."
                             + " Nothing was changed.");

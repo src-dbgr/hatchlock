@@ -1,0 +1,196 @@
+// @vitest-environment jsdom
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it } from "vitest";
+import { parseSecretFrame } from "../lib/secretFrame";
+import { confirmRecoveryCode, createdMaster, formError, installMock, renderApp, SAMPLE_MASTER, text, toasts, waitForVault } from "./harness";
+
+const FILE = "/data/HIBP downloads/pwnedpasswords.txt";
+const LEAKED = "lemon river castle violin 77";
+
+const json = (status: number, value: unknown) =>
+  new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json" } });
+
+/** Answers the first request to this endpoint with PASSPHRASE_BREACHED, later ones as the mock does. */
+function refuseOnce(mock: ReturnType<typeof installMock>, method: string, path: string) {
+  let done = false;
+  mock.overrides.push((m, url) => {
+    if (done || m !== method || url !== path) return null;
+    done = true;
+    return json(400, { error: "Too weak", reason: "PASSPHRASE_BREACHED", count: 12 });
+  });
+}
+
+const REFUSED = "Too weak: this passphrase appears 12 times in your Pwned Passwords file of leaked passwords. Choose another one; “Suggest a passphrase” makes one.";
+const BETTER = "a much better passphrase";
+
+afterEach(() => localStorage.removeItem("hatchlock.breachFile"));
+
+describe("leak check of a new passphrase against the remembered Pwned Passwords file", () => {
+  it("says that nothing is checked without a file, and sends no file", async () => {
+    const mock = installMock({ initial: "uninitialized" });
+    const user = userEvent.setup();
+    renderApp();
+    await screen.findByRole("heading", { name: /Create vault/ });
+    expect(
+      screen.getByText("Not checked against leaked passwords: no Pwned Passwords file is set (see “Check passwords”)."),
+    ).toBeTruthy();
+    await user.type(screen.getByLabelText("Master passphrase"), SAMPLE_MASTER);
+    await user.type(screen.getByLabelText("Repeat master passphrase"), SAMPLE_MASTER);
+    await user.click(screen.getByRole("button", { name: "Next: your recovery code" }));
+    await confirmRecoveryCode(user);
+    await waitForVault();
+    expect(mock.callsTo("POST", "/api/vault")[0]!.headers.get("X-Breach-File")).toBeNull();
+  });
+
+  it("sends the remembered file along and shows the refusal of a leaked master at the passphrase", async () => {
+    localStorage.setItem("hatchlock.breachFile", FILE);
+    const mock = installMock({ initial: "uninitialized" });
+    let refused = false;
+    mock.overrides.push((method, url) => {
+      if (method !== "POST" || url !== "/api/vault" || refused) return null;
+      refused = true;
+      return json(400, { error: "Too weak", reason: "PASSPHRASE_BREACHED", count: 3645804 });
+    });
+    const user = userEvent.setup();
+    renderApp();
+    await screen.findByRole("heading", { name: /Create vault/ });
+    expect(screen.getByText("Checked against your Pwned Passwords file pwnedpasswords.txt when you continue.")).toBeTruthy();
+    await user.type(screen.getByLabelText("Master passphrase"), LEAKED);
+    await user.type(screen.getByLabelText("Repeat master passphrase"), LEAKED);
+    await user.click(screen.getByRole("button", { name: "Next: your recovery code" }));
+    await confirmRecoveryCode(user);
+    await waitFor(() =>
+      expect(formError()?.trim()).toBe(
+        "Too weak: this passphrase appears 3,645,804 times in your Pwned Passwords file of leaked passwords. Choose another one; “Suggest a passphrase” makes one.",
+      ),
+    );
+    const sent = mock.callsTo("POST", "/api/vault")[0]!;
+    expect(sent.headers.get("X-Breach-File")).toBe(encodeURIComponent(FILE));
+    expect(createdMaster(sent.body)).toBe(LEAKED);
+    // back at the passphrase; the code written down stays the one the server holds
+    expect(await screen.findByText(/^Your recovery code stays the same/)).toBeTruthy();
+    await user.clear(screen.getByLabelText("Master passphrase"));
+    await user.clear(screen.getByLabelText("Repeat master passphrase"));
+    await user.type(screen.getByLabelText("Master passphrase"), SAMPLE_MASTER);
+    await user.type(screen.getByLabelText("Repeat master passphrase"), SAMPLE_MASTER);
+    await user.click(screen.getByRole("button", { name: "Next: your recovery code" }));
+    await confirmRecoveryCode(user);
+    await waitForVault();
+    expect(mock.callsTo("POST", "/api/slots/recovery/new")).toHaveLength(1);
+    const [first, second] = mock.callsTo("POST", "/api/vault").map((c) => parseSecretFrame(c.body, 4).map(text));
+    expect(second!.slice(2)).toEqual(first!.slice(2)); // the same groups of the same code
+    expect(second![1]).toBe(SAMPLE_MASTER);
+  });
+
+  it("goes on when the file cannot be used, and says the check was skipped and why", async () => {
+    localStorage.setItem("hatchlock.breachFile", FILE);
+    const mock = installMock();
+    mock.overrides.push((method, url) =>
+      method === "PUT" && url === "/api/vault/master"
+        ? new Response(null, { status: 204, headers: { "X-Breach-Check": "skipped", "X-Breach-Check-Problem": "notAFile" } })
+        : null,
+    );
+    const user = userEvent.setup();
+    renderApp();
+    await waitForVault();
+    await user.click(screen.getByRole("button", { name: /Security/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Security" });
+    await user.click(within(dialog).getByRole("button", { name: "Change master passphrase" }));
+    await user.type(within(dialog).getByLabelText("Current master passphrase"), SAMPLE_MASTER);
+    await user.type(within(dialog).getByLabelText("New master passphrase"), "a much better passphrase");
+    await user.type(within(dialog).getByLabelText("Repeat new master passphrase"), "a much better passphrase");
+    await user.click(within(dialog).getByRole("button", { name: "Change master passphrase" }));
+    await waitFor(() =>
+      expect(toasts()).toContain(
+        `The leak check was skipped: ${FILE} is not a file. Choose the file again in “Check passwords”.`,
+      ),
+    );
+    expect(mock.callsTo("PUT", "/api/vault/master")[0]!.headers.get("X-Breach-File")).toBe(encodeURIComponent(FILE));
+  });
+
+  it("shows the refusal of a leaked new master in the recover flow at the passphrase, then goes on", async () => {
+    localStorage.setItem("hatchlock.breachFile", FILE);
+    const mock = installMock({ initial: "locked" });
+    refuseOnce(mock, "POST", "/api/recover/finish");
+    const user = userEvent.setup();
+    renderApp();
+    await screen.findByRole("heading", { name: /Unlock/ });
+    await user.click(screen.getByRole("button", { name: "Forgot your master passphrase?" }));
+    await user.type(await screen.findByLabelText("Recovery code"), mock.server.dir.current.currentRecoveryCode()!);
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+    await screen.findByRole("heading", { name: "Choose a new master passphrase" });
+    await user.type(screen.getByLabelText("New master passphrase"), LEAKED);
+    await user.type(screen.getByLabelText("Repeat new master passphrase"), LEAKED);
+    await user.click(screen.getByRole("button", { name: "Next: your new recovery code" }));
+    await confirmRecoveryCode(user);
+    await screen.findByRole("heading", { name: "Choose a new master passphrase" });
+    await waitFor(() => expect(formError()?.trim()).toBe(REFUSED));
+    expect(mock.callsTo("POST", "/api/recover/finish")[0]!.headers.get("X-Breach-File")).toBe(encodeURIComponent(FILE));
+    await user.clear(screen.getByLabelText("New master passphrase"));
+    await user.clear(screen.getByLabelText("Repeat new master passphrase"));
+    await user.type(screen.getByLabelText("New master passphrase"), BETTER);
+    await user.type(screen.getByLabelText("Repeat new master passphrase"), BETTER);
+    await user.click(screen.getByRole("button", { name: "Next: your new recovery code" }));
+    await confirmRecoveryCode(user);
+    await screen.findByRole("heading", { name: "Your vault is open again" });
+  });
+
+  it("shows the refusal of a leaked master in the re-key at the new passphrase", async () => {
+    localStorage.setItem("hatchlock.breachFile", FILE);
+    const mock = installMock();
+    refuseOnce(mock, "POST", "/api/vault/rekey/new");
+    const user = userEvent.setup();
+    renderApp();
+    await waitForVault();
+    await user.click(screen.getByRole("button", { name: /Security/ }));
+    const security = await screen.findByRole("dialog", { name: "Security" });
+    await user.click(within(security).getByRole("button", { name: "Something leaked…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Something leaked?" });
+    await user.click(within(dialog).getByRole("radio", { name: /A copy of the vault file may be elsewhere/ }));
+    await user.click(within(dialog).getByRole("button", { name: "Continue" }));
+    await user.type(within(dialog).getByLabelText("Current master passphrase"), SAMPLE_MASTER);
+    await user.type(within(dialog).getByLabelText("New master passphrase"), LEAKED);
+    await user.type(within(dialog).getByLabelText("Repeat new master passphrase"), LEAKED);
+    await user.click(within(dialog).getByRole("button", { name: "Continue to the new recovery code" }));
+    await waitFor(() => expect(formError()?.trim()).toBe(REFUSED));
+    expect(mock.callsTo("POST", "/api/vault/rekey/new")[0]!.headers.get("X-Breach-File")).toBe(encodeURIComponent(FILE));
+    expect(mock.callsTo("POST", "/api/vault/rekey")).toHaveLength(0);
+    expect(screen.getByRole("dialog", { name: "Something leaked?" })).toBeTruthy();
+  });
+
+  it("shows the refusal of a leaked export passphrase in the export dialog", async () => {
+    localStorage.setItem("hatchlock.breachFile", FILE);
+    const mock = installMock();
+    refuseOnce(mock, "POST", "/api/export/json-age");
+    const user = userEvent.setup();
+    renderApp();
+    await waitForVault();
+    await user.click(screen.getByRole("button", { name: "Import / Export" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Export…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Export entries" });
+    expect(within(dialog).getByText("Checked against your Pwned Passwords file pwnedpasswords.txt when you continue.")).toBeTruthy();
+    await user.type(within(dialog).getByLabelText("Export passphrase"), LEAKED);
+    await user.type(within(dialog).getByLabelText("Repeat export passphrase"), LEAKED);
+    await user.type(within(dialog).getByLabelText("Master passphrase"), SAMPLE_MASTER);
+    await user.click(within(dialog).getByRole("button", { name: "Export encrypted file" }));
+    await waitFor(() => expect(formError()?.trim()).toBe(REFUSED));
+    expect(mock.callsTo("POST", "/api/export/json-age")[0]!.headers.get("X-Breach-File")).toBe(encodeURIComponent(FILE));
+    expect(screen.getByRole("dialog", { name: "Export entries" })).toBeTruthy();
+  });
+
+  it("does not promise a check when only the key file may change", async () => {
+    localStorage.setItem("hatchlock.breachFile", FILE);
+    installMock();
+    const user = userEvent.setup();
+    renderApp();
+    await waitForVault();
+    localStorage.setItem("hatchlock.breachFile", "/data/other.txt"); // read again on use, not only when mounted
+    await user.click(screen.getByRole("button", { name: /Security/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Security" });
+    await user.click(within(dialog).getByRole("button", { name: "Change master passphrase" }));
+    expect(within(dialog).getByText("Checked against your Pwned Passwords file other.txt when you continue.")).toBeTruthy();
+    const note = within(dialog).getByText(/^Checked against your Pwned Passwords file/);
+    expect(within(dialog).getByLabelText("New master passphrase").getAttribute("aria-describedby")).toContain(note.id);
+  });
+});
