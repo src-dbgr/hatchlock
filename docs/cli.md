@@ -146,10 +146,16 @@ can add JVM options or undo these, so:
   `-javaagent` or `-Xbootclasspath/a:`), Hatchlock does not start and exits with code `1`: unset the
   variable for Hatchlock, for example `env -u _JAVA_OPTIONS hatch list` (Windows:
   `set _JAVA_OPTIONS=` in that console first).
+- Started from the desktop (Finder or Dock, the Start menu, a desktop entry),
+  where no message on standard error can be seen, the app opens a short page in
+  your browser instead that names the settings and variables (never their
+  values) and says where desktop apps get such variables on your system (for
+  example `launchctl setenv` on macOS).
 
 The browser connection (`hatchlock-bridge`, started by the browser) makes the same
 check: if a variable in the browser's environment undoes its hardening, the extension
-says "The connection to Hatchlock stopped." and the reason is in the browser's log.
+says "The connection to Hatchlock stopped." with the likely causes, Java option
+variables among them; the exact reason is in the browser's log.
 
 Running the jar directly needs a HotSpot JDK 25 with the `jdk.management` module (as
 in the usual JDK builds such as Temurin); OpenJ9 or a trimmed runtime without that

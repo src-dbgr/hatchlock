@@ -26,6 +26,7 @@ import app.hatchlock.vault.VaultService;
 import app.hatchlock.web.BridgeEndpoint;
 import app.hatchlock.web.BrowserLauncher;
 import app.hatchlock.web.InstanceFile;
+import app.hatchlock.web.WeakenedJvmPage;
 import app.hatchlock.web.WebServer;
 
 import java.io.IOException;
@@ -156,6 +157,10 @@ public final class Main {
         }
         // Started hardened (relaunched, or by a packaged launcher): the flags must also be in effect
         if (!HardenedJvm.verify(System.getenv(), System.err)) {
+            if (showsRefusalPage(arguments, System.getProperty("jpackage.app-path"))) {
+                // started from the desktop, where nobody sees standard error: say it in the browser (names only)
+                WeakenedJvmPage.show(HardenedJvm.weakenings(), JvmOptions.setVariables(System.getenv()));
+            }
             System.exit(1);
             return;
         }
@@ -165,6 +170,30 @@ public final class Main {
             System.err.println(coreDumps.warning());
         }
         System.exit(run(arguments));
+    }
+
+    /** The name of the packaged app's own launcher (without {@code .exe}), the one the desktop starts. */
+    static final String APP_LAUNCHER = "Hatchlock";
+
+    /**
+     * Whether a start that a weakened JVM refuses also shows why in the browser ({@link WeakenedJvmPage}): only the
+     * browser app started by the packaged app's own launcher (macOS Finder or Dock, the Windows Start menu, a Linux
+     * desktop entry; started without a console, so nobody would see standard error), never {@code hatch} or the jar,
+     * whose message on standard error is seen, and not with {@code --no-browser}.
+     *
+     * @param appPath the launcher that started this JVM ({@code jpackage.app-path}, set by a jpackage launcher), null
+     *                if not packaged
+     */
+    static boolean showsRefusalPage(Arguments arguments, String appPath) {
+        if (appPath == null || !arguments.command().isEmpty() || arguments.flag("--no-browser")) {
+            return false;
+        }
+        // the last part of the path, with either separator (Windows takes both)
+        String name = appPath.substring(Math.max(appPath.lastIndexOf('/'), appPath.lastIndexOf('\\')) + 1);
+        if (name.toLowerCase(java.util.Locale.ROOT).endsWith(".exe")) {
+            name = name.substring(0, name.length() - 4);
+        }
+        return name.equalsIgnoreCase(APP_LAUNCHER);
     }
 
     /** The version of this build (from the Maven project), "unknown" outside of a build. */

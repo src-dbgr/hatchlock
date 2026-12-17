@@ -3,6 +3,7 @@ package app.hatchlock;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
@@ -117,6 +118,54 @@ class HardenedJvmTest {
                 + " (DisableAttachMechanism)."), run.errors());
         assertTrue(run.values().isEmpty(), "nothing on standard output: " + run);
     }
+
+    /**
+     * The browser app started by the packaged app's own launcher (as from the Finder, the Dock, the Start menu or a
+     * desktop entry, where nobody sees standard error) with a flag undone: besides the line on standard error it
+     * opens a page in the browser. Here {@code open} and {@code xdg-open} are stubs that keep a copy of what they
+     * were asked to open. The page names the setting and the variable but holds no value, and the private file is
+     * gone afterwards. The same start through {@code hatch} opens nothing.
+     */
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    void theAppLauncherShowsTheRefusalInTheBrowser(@TempDir Path dir) throws Exception {
+        Path bin = Files.createDirectories(dir.resolve("bin"));
+        Path opened = dir.resolve("opened.txt");
+        Path copy = dir.resolve("page.html");
+        for (String opener : List.of("open", "xdg-open")) {
+            Path stub = bin.resolve(opener);
+            Files.writeString(stub, "#!/bin/sh\nprintf '%s\\n' \"$1\" > '" + opened + "'\ncp \"$1\" '" + copy + "'\n");
+            assertTrue(stub.toFile().setExecutable(true));
+        }
+        Map<String, String> environment = Map.of(
+                "_JAVA_OPTIONS", "-XX:-DisableAttachMechanism " + SECRET,
+                "PATH", bin + java.io.File.pathSeparator + System.getenv("PATH"));
+
+        Run hatch = run(launcher(dir.resolve("hatch")), Main.class.getName(), environment);
+        assertEquals(1, hatch.exitCode(), hatch.toString());
+        assertFalse(Files.exists(opened), "hatch prints the reason only");
+
+        Run app = run(launcher(dir.resolve(Main.APP_LAUNCHER)), Main.class.getName(), environment);
+        assertEquals(1, app.exitCode(), app.toString());
+        assertTrue(app.errors().contains("Hatchlock does not start: the hardening of its JVM was undone"
+                + " (DisableAttachMechanism). Java option variables are set in the environment (_JAVA_OPTIONS)"), app.errors());
+        Path page = Path.of(Files.readString(opened).strip());
+        assertTrue(page.getFileName().toString().startsWith("hatchlock-"), page.toString());
+        assertFalse(Files.exists(page), "the private file is deleted once the browser has read it");
+        String html = Files.readString(copy);
+        assertTrue(html.contains("<li><code>DisableAttachMechanism</code></li>"), html);
+        assertTrue(html.contains("<code>_JAVA_OPTIONS</code>"), html);
+        assertFalse(html.contains("s3cret") || html.contains("trustStorePassword"), "no value: " + html);
+        assertFalse(app.stdout().contains("s3cret"), app.stdout());
+    }
+
+    /** The hardening flags as a packaged launcher at {@code launcher} passes them. */
+    private static List<String> launcher(Path launcher) {
+        List<String> options = new ArrayList<>(HardenedJvm.FLAGS);
+        options.add("-Djpackage.app-path=" + launcher);
+        return options;
+    }
+
 
     /**
      * Options that load code or open the JVM, each set through a variable as a packaged launcher would apply it:
