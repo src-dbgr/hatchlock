@@ -138,3 +138,52 @@ describe("keep-alive", () => {
     await screen.findByRole("heading", { name: /Unlock/ });
   });
 });
+
+describe("the tab after the app is gone", () => {
+  it("retries once after about a second, then forgets the token and shows the stopped screen", async () => {
+    const mock = installMock();
+    renderApp();
+    await waitForVault();
+    expect(window.sessionStorage.getItem(TOKEN_KEY)).toBe("test-token");
+    const before = mock.callsTo("GET", "/api/state").length;
+    mock.server.quit = true; // no answer at all from now on
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await waitFor(() => expect(mock.callsTo("GET", "/api/state")).toHaveLength(before + 1));
+    expect(screen.getByRole("heading", { name: /Passwords/ })).toBeTruthy(); // not yet: the retry first
+    await screen.findByRole("heading", { name: "Hatchlock has stopped" }, { timeout: 3000 });
+    expect(mock.callsTo("GET", "/api/state")).toHaveLength(before + 2); // the request and one retry
+    expect(window.sessionStorage.getItem(TOKEN_KEY)).toBeNull();
+    expect(screen.queryByLabelText("Master passphrase")).toBeNull(); // no unlock form
+    expect(document.body.textContent).toMatch(/Start it again from your applications/);
+
+    const calls = mock.calls.length;
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    expect(mock.calls).toHaveLength(calls); // no further retry, no reload
+  });
+
+  it("keeps the tab when the retry gets an answer (a transient failure)", async () => {
+    const mock = installMock();
+    renderApp();
+    await waitForVault();
+    let failures = 1;
+    mock.overrides.push(() => {
+      if (failures > 0) {
+        failures--;
+        throw new TypeError("Failed to fetch");
+      }
+      return null;
+    });
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await screen.findByText("The connection to the app was interrupted. Try again.", {}, { timeout: 3000 });
+    expect(screen.getByRole("heading", { name: /Passwords/ })).toBeTruthy();
+    expect(window.sessionStorage.getItem(TOKEN_KEY)).toBe("test-token");
+  });
+});

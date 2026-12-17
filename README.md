@@ -46,7 +46,7 @@ them the vault file is useless.
 - **Recovery code** on paper for a forgotten master passphrase, and an optional **key file** as a second factor.
 - **Re-key** when something leaked: a new vault key in one step, every password unchanged, then a checklist of the passwords to change at their sites.
 - **Several vaults**, each with its own master passphrase; backups and encrypted exports.
-- **No network:** no account, no cloud, no update checks; the app listens only on `127.0.0.1`.
+- **No network:** no account, no cloud, no update checks; the app is reachable only from this computer, at `http://localhost`.
 
 ## Install
 
@@ -94,11 +94,51 @@ The [user guide](docs/user-guide.md) explains every step in detail.
 
 - **Argon2id** with 1 GiB of memory makes every guess of the master passphrase expensive; with a key file a stolen vault file alone is useless.
 - Everything in the vault is encrypted and authenticated; a manifest detects modified, rolled-back or deleted records.
-- The browser app listens only on `127.0.0.1`, needs a secret session token and uses a strict CSP. Secrets are wiped from memory after use.
+- The browser app listens only on the computer's own addresses (`127.0.0.1` and `::1`, both, so no other program can take one of them), needs a secret session token and uses a strict CSP. Secrets are wiped from memory after use.
 - No public-key cryptography, so nothing that a quantum computer's Shor's algorithm breaks.
 - **Not yet independently audited.** No program protects against malware already running on your computer.
 
 Details and all limits: [How it works and security](docs/security.md). Report vulnerabilities privately, see [SECURITY.md](SECURITY.md).
+
+## Troubleshooting
+
+When the browser app cannot start safely, Hatchlock opens a page that explains why and links here. The `hatch` commands keep working in every case.
+
+### Hatchlock has stopped
+
+The tab shows this when the app is no longer running (you quit it, or the computer restarted). Start Hatchlock again from your applications; it opens a new tab. The old tab does not reload by itself, so that no other program that might now use the same address can show a page there.
+
+### Could not find a free address
+
+The browser app runs at `http://localhost:<port>` and holds that port on both of the computer's own addresses, `127.0.0.1` and `::1`. After ten ports that were taken on one of them, it gives up rather than run on one address only. Try again in a moment. If it keeps happening, another program on this computer may be holding many ports; restarting the computer usually helps.
+
+### IPv4-only Java setting
+
+The Java option `java.net.preferIPv4Stack=true` keeps Hatchlock from holding `::1`, which another program could then take. Remove it from `JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS` or wherever it is set, and start again.
+
+### IPv6 loopback missing
+
+Linux only: the system has IPv6, but its loopback interface has no `::1` (usually `net.ipv6.conf.lo.disable_ipv6=1`). That address could appear while Hatchlock runs and be taken by another program, so the browser app does not start. Turn it back on with `sudo sysctl net.ipv6.conf.lo.disable_ipv6=0`, and make it permanent in your system's sysctl configuration (for example a file in `/etc/sysctl.d/`). A system without any IPv6 (booted with `ipv6.disable=1`) is fine.
+
+### localhost is not set up as expected
+
+Before it opens the browser, Hatchlock checks that the name `localhost` means only this computer: `127.0.0.1` and `::1`. Something else in the system's name resolution (for example an extra `localhost` line in the hosts file, such as `fe80::1%lo0` from older macOS versions, or a network setting) makes it refuse. Ask whoever manages the computer to restore the default `localhost` entries.
+
+### Another program is listening on this app's address
+
+A second start found Hatchlock running, but the program at its address could not prove that it is that Hatchlock, or did not answer in time. Nothing was opened. If Hatchlock is just busy, try again in a moment; if it persists, quit Hatchlock (or restart the computer) and start it again.
+
+### A newer Hatchlock is running
+
+A newer version is running for the same vault folder. Update this one, or quit the running one.
+
+### Hatchlock is running but cannot be reached safely
+
+The running instance's file, or the folder that holds it, is not private to your user account, or this start could not check it. Nothing in it is used. Quit Hatchlock and start it again.
+
+### Hatchlock must be restarted
+
+Linux only: the running Hatchlock holds `127.0.0.1` only, but this system now has the IPv6 address `::1` that another program could take. Quit Hatchlock and start it again; it then holds both.
 
 ## Development
 

@@ -51,9 +51,10 @@ import static java.nio.charset.StandardCharsets.UTF_8;
  * {@link InstanceDirectory}, never into the vault folder, which may be synced to other devices
  * and other people; nothing of an instance is written into the vault folder:
  * <pre>
- *   &lt;instance folder&gt;/&lt;id&gt;.instance    proto=1
+ *   &lt;instance folder&gt;/&lt;id&gt;.instance    proto=2
  *                                     port=53124
  *                                     token=&lt;43 base64url characters&gt;
+ *                                     hosts=127.0.0.1,::1
  *                                     folder=&lt;base64url of the vault folder's real path&gt;
  *   &lt;instance folder&gt;/&lt;id&gt;.lock        held by the running server (empty)
  * </pre>
@@ -79,16 +80,17 @@ import static java.nio.charset.StandardCharsets.UTF_8;
  * deleted.
  * <p>
  * <b>Protocol.</b> {@code proto} names the challenge and hand-off protocol. This version writes
- * {@code 1}: the server listens on {@code 127.0.0.1} only and proves that it knows the token by
- * answering a challenge with a random nonce with {@code HMAC-SHA-256(token, nonce)}
- * ({@code POST /api/instance}), which also names its open vault. As a starter it also knows
- * {@code 2}, which instances write once the app moves to {@code http://localhost}
- * (docs/concepts/unlock-and-recovery.md, section 6.6): the file adds
- * {@code hosts=127.0.0.1,::1} (or {@code hosts=127.0.0.1} on a Linux system without an IPv6
- * loopback), the instance answers challenge v2 ({@link SessionToken#proofV2}, bound to the
- * address it answers on) on every address listed, and both answers must name the same vault;
- * then {@code localhost} must resolve to loopback addresses only, and the browser opens
- * {@code http://localhost:<port>}. Any failed check opens nothing ({@link Status#ALARM},
+ * {@code 2} (docs/concepts/unlock-and-recovery.md, section 6.6): the app is on
+ * {@code http://localhost}, the file adds {@code hosts=127.0.0.1,::1} (or {@code hosts=127.0.0.1}
+ * on a Linux system without any IPv6 stack, {@link LoopbackListeners}), the instance answers
+ * challenge v2 ({@link SessionToken#proofV2}, bound to the address it answers on) on every address
+ * listed, and both answers must name the same vault; then {@code localhost} must resolve to
+ * loopback addresses only, and the browser opens {@code http://localhost:<port>}. As a starter it
+ * also knows {@code 1}, written by older versions: the server listens on {@code 127.0.0.1} only
+ * and proves that it knows the token by answering a challenge with a random nonce with
+ * {@code HMAC-SHA-256(token, nonce)} ({@code POST /api/instance}), which also names its open
+ * vault; its own page on {@code http://127.0.0.1:<port>} is opened and the start says that an
+ * older version runs. Any failed check opens nothing ({@link Status#ALARM},
  * {@link Status#LOCALHOST_UNEXPECTED}, {@link Status#RESTART}). The token itself is never sent
  * to the port, on any path. Lines {@code key=value} that this version does not know are
  * ignored; a {@code proto} it does not know means that a newer version runs. Whether an
@@ -96,9 +98,9 @@ import static java.nio.charset.StandardCharsets.UTF_8;
  */
 public final class InstanceFile implements AutoCloseable {
 
-    /** The protocol this version writes (and understands). */
-    static final String PROTO = "1";
-    /** The protocol of instances on {@code http://localhost}, which this version understands as a starter. */
+    /** The protocol of older instances on {@code http://127.0.0.1}, which this version understands as a starter. */
+    static final String PROTO_OLD = "1";
+    /** The protocol of instances on {@code http://localhost}, which this version writes. */
     static final String PROTO_LOCALHOST = "2";
     /** The {@code hosts=} values of {@link #PROTO_LOCALHOST}: both loopback addresses, or IPv4 only (Linux). */
     static final String HOSTS_DUAL = "127.0.0.1,::1";
@@ -168,10 +170,20 @@ public final class InstanceFile implements AutoCloseable {
      * @throws IOException if the local instance folder cannot be used or the lock cannot be taken
      */
     public static InstanceFile publish(Path folder, WebServer server) throws IOException {
-        return publish(InstanceDirectory.forCurrentUser(), folder, server.port(), server.sessionToken());
+        return publish(InstanceDirectory.forCurrentUser(), folder, server.port(), server.sessionToken(), server.hosts());
     }
 
+    /** For tests: an instance on both loopback addresses. */
     static InstanceFile publish(InstanceDirectory local, Path folder, int port, String token) throws IOException {
+        return publish(local, folder, port, token, HOSTS_DUAL);
+    }
+
+    /** @param hosts {@link #HOSTS_DUAL} or {@link #HOSTS_IPV4}, as the server is bound */
+    static InstanceFile publish(InstanceDirectory local, Path folder, int port, String token, String hosts)
+            throws IOException {
+        if (!HOSTS_DUAL.equals(hosts) && !HOSTS_IPV4.equals(hosts)) {
+            throw new IllegalArgumentException("hosts: " + hosts);
+        }
         String id = id(folder);
         Path directory;
         try {
@@ -182,8 +194,8 @@ public final class InstanceFile implements AutoCloseable {
         VaultLock lock = acquire(directory.resolve(id + LOCK_SUFFIX));
         try {
             deleteLeftoverTemporaryFiles(directory, id);
-            byte[] content = ("proto=" + PROTO + "\nport=" + port + "\ntoken=" + token + "\nfolder="
-                    + encodeFolder(folder) + "\n").getBytes(US_ASCII);
+            byte[] content = ("proto=" + PROTO_LOCALHOST + "\nport=" + port + "\ntoken=" + token + "\nhosts=" + hosts
+                    + "\nfolder=" + encodeFolder(folder) + "\n").getBytes(US_ASCII);
             Path file = directory.resolve(id + SUFFIX);
             Path temporary = directory.resolve(id + "-" + UUID.randomUUID() + ".tmp");
             try {
@@ -277,8 +289,14 @@ public final class InstanceFile implements AutoCloseable {
      * @param vaultName the vault it has open (a valid vault name), or null if it did not say
      * @param version   the version it named in its challenge answer after its proof verified
      *                  (information only), or null
+     * @param older     it is an older version ({@code proto=1}, on {@code http://127.0.0.1}): the
+     *                  start says so, as quitting it is needed to use this version
      */
-    public record Running(String url, String vaultName, String version) {
+    public record Running(String url, String vaultName, String version, boolean older) {
+        /** An instance of this protocol. */
+        public Running(String url, String vaultName, String version) {
+            this(url, vaultName, version, false);
+        }
     }
 
     /** What a second start found. */
@@ -506,7 +524,7 @@ public final class InstanceFile implements AutoCloseable {
         }
         String proto = fields.get().get("proto");
         Optional<Address> address = address(fields.get().get("port"), fields.get().get("token"));
-        if (proto.equals(PROTO)) {
+        if (proto.equals(PROTO_OLD)) {
             return address.map(InstanceFile::challenged).orElse(Lookup.of(Status.NO_ANSWER));
         }
         if (proto.equals(PROTO_LOCALHOST)) {
@@ -523,7 +541,7 @@ public final class InstanceFile implements AutoCloseable {
         return challenge(address.origin(), address, null)
                 .map(answer -> new Lookup(Status.RUNNING,
                         new Running(address.origin() + "/#token=" + address.token(), answer.vaultName().orElse(null),
-                                null)))
+                                null, true)))
                 .orElse(Lookup.of(Status.NO_ANSWER));
     }
 
@@ -643,7 +661,7 @@ public final class InstanceFile implements AutoCloseable {
     /** The content of a {@code proto=1} file: port and token, if both are valid. */
     static Optional<Address> readLocalFormat(String text) {
         return fields(text)
-                .filter(fields -> PROTO.equals(fields.get("proto")))
+                .filter(fields -> PROTO_OLD.equals(fields.get("proto")))
                 .flatMap(fields -> address(fields.get("port"), fields.get("token")));
     }
 

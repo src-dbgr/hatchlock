@@ -51,7 +51,7 @@ class WebServerTest {
     void start() throws IOException {
         vault = new InMemoryVault();
         server = WebServer.start(vault, new SecureRandom(), 600, "/web-test", null, NO_BUDGET);
-        base = "http://127.0.0.1:" + server.port();
+        base = "http://localhost:" + server.port();
         token = server.launchUrl().substring(server.launchUrl().indexOf("#token=") + "#token=".length());
     }
 
@@ -87,7 +87,7 @@ class WebServerTest {
     void pathTricksAndUnknownFilesAreNotServed() throws Exception {
         for (String path : new String[]{"/../pom.xml", "/%2e%2e/pom.xml", "/web-test/index.html", "/.hidden.js",
                 "/app.exe", "/missing.js", "/app/hatchlock/Main.class"}) {
-            assertEquals(404, rawRequest("GET " + path + " HTTP/1.1\r\nHost: 127.0.0.1:" + server.port() + "\r\n\r\n"), path);
+            assertEquals(404, rawRequest("GET " + path + " HTTP/1.1\r\nHost: localhost:" + server.port() + "\r\n\r\n"), path);
         }
     }
 
@@ -103,18 +103,19 @@ class WebServerTest {
     }
 
     @Test
-    void theStateNamesTheVersionOnlyWithTheSessionToken() throws Exception {
+    void theVersionIsNamedByTheStateWithTheTokenAndByTheChallenge() throws Exception {
         String version = app.hatchlock.Version.current().orElseThrow(); // the build filters version.properties
         assertTrue(version.matches("\\d+\\.\\d+\\.\\d+.*"), version);
         assertEquals(version, json(get("/api/state", true)).get("version").asText());
         HttpResponse<String> rejected = get("/api/state", false);
         assertEquals(403, rejected.statusCode());
         assertFalse(rejected.body().contains(version), rejected.body());
-        HttpResponse<String> instance = client.send(HttpRequest.newBuilder(URI.create(base + "/api/instance"))
+        HttpResponse<String> instance = client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/api/instance"))
                 .header("X-Spm-Nonce", "n".repeat(43)).POST(HttpRequest.BodyPublishers.noBody()).build(),
                 HttpResponse.BodyHandlers.ofString());
         assertEquals(200, instance.statusCode());
-        assertFalse(json(instance).has("version"), "not on the request without a token");
+        // the challenge names the version (concept 6.4: any local user may learn it, as the vault name)
+        assertEquals(version, json(instance).get("version").asText());
     }
 
     @Test
@@ -122,10 +123,10 @@ class WebServerTest {
         String auth = "Authorization: Bearer " + token + "\r\n";
         int port = server.port();
         assertEquals(403, rawRequest("GET /api/state HTTP/1.1\r\nHost: evil.example:" + port + "\r\n" + auth + "\r\n"), "DNS rebinding");
-        assertEquals(403, rawRequest("GET / HTTP/1.1\r\nHost: localhost:" + port + "\r\n\r\n"), "only the exact host");
-        assertEquals(403, rawRequest("GET /api/state HTTP/1.1\r\nHost: 127.0.0.1:" + port + "\r\nOrigin: https://evil.example\r\n" + auth + "\r\n"));
-        assertEquals(403, rawRequest("OPTIONS /api/state HTTP/1.1\r\nHost: 127.0.0.1:" + port + "\r\nOrigin: https://evil.example\r\n\r\n"));
-        assertEquals(200, rawRequest("GET /api/state HTTP/1.1\r\nHost: 127.0.0.1:" + port + "\r\nOrigin: http://127.0.0.1:" + port + "\r\n" + auth + "\r\n"));
+        assertEquals(403, rawRequest("GET / HTTP/1.1\r\nHost: 127.0.0.1:" + port + "\r\n\r\n"), "only the exact host");
+        assertEquals(403, rawRequest("GET /api/state HTTP/1.1\r\nHost: localhost:" + port + "\r\nOrigin: https://evil.example\r\n" + auth + "\r\n"));
+        assertEquals(403, rawRequest("OPTIONS /api/state HTTP/1.1\r\nHost: localhost:" + port + "\r\nOrigin: https://evil.example\r\n\r\n"));
+        assertEquals(200, rawRequest("GET /api/state HTTP/1.1\r\nHost: localhost:" + port + "\r\nOrigin: http://localhost:" + port + "\r\n" + auth + "\r\n"));
     }
 
     // ---- API behaviour ----
@@ -212,7 +213,7 @@ class WebServerTest {
         try (Socket socket = new Socket("127.0.0.1", server.port())) {
             socket.setSoTimeout(5_000);
             OutputStream out = socket.getOutputStream();
-            out.write(("POST /api/entries/stored HTTP/1.1\r\nHost: 127.0.0.1:" + server.port()
+            out.write(("POST /api/entries/stored HTTP/1.1\r\nHost: localhost:" + server.port()
                     + "\r\nAuthorization: Bearer " + token + "\r\nContent-Type: application/octet-stream\r\n"
                     + "Content-Length: " + oversize.length + "\r\n\r\n").getBytes(US_ASCII));
             out.write(oversize);
@@ -344,7 +345,7 @@ class WebServerTest {
         }
         server.close();
         server = WebServer.start(vault, new SecureRandom(), 600, "/web-test", keyPath, NO_BUDGET);
-        base = "http://127.0.0.1:" + server.port();
+        base = "http://localhost:" + server.port();
         token = server.launchUrl().substring(server.launchUrl().indexOf("#token=") + 7);
 
         assertTrue(json(get("/api/state", true)).get("keyFile").get("preloaded").asBoolean());
@@ -360,7 +361,7 @@ class WebServerTest {
         try (app.hatchlock.vault.SwitchableVault vaults = new app.hatchlock.vault.SwitchableVault(
                 new app.hatchlock.vault.VaultDirectory(dir), "vault", new app.hatchlock.FastTestKdf(), new SecureRandom())) {
             server = WebServer.start(vaults, new SecureRandom(), 600, "/web-test", null, NO_BUDGET);
-            base = "http://127.0.0.1:" + server.port();
+            base = "http://localhost:" + server.port();
             token = server.launchUrl().substring(server.launchUrl().indexOf("#token=") + 7);
 
             assertEquals("vault", json(get("/api/state", true)).get("vault").get("name").asText());
@@ -409,7 +410,7 @@ class WebServerTest {
         realVaults = new app.hatchlock.vault.SwitchableVault(new app.hatchlock.vault.VaultDirectory(dir), "vault",
                 new app.hatchlock.FastTestKdf(), new SecureRandom());
         server = WebServer.start(realVaults, new SecureRandom(), 600, "/web-test", preloadedKeyFile, NO_BUDGET);
-        base = "http://127.0.0.1:" + server.port();
+        base = "http://localhost:" + server.port();
         token = server.launchUrl().substring(server.launchUrl().indexOf("#token=") + 7);
         return realVaults;
     }
@@ -1111,7 +1112,7 @@ class WebServerTest {
     private void restart(WebServer replacement) {
         server.close();
         server = replacement;
-        base = "http://127.0.0.1:" + server.port();
+        base = "http://localhost:" + server.port();
         token = server.launchUrl().substring(server.launchUrl().indexOf("#token=") + 7);
     }
 
@@ -1343,7 +1344,7 @@ class WebServerTest {
         String wrong = "Authorization: Bearer " + "A".repeat(43) + "\r\n";
         for (int i = 0; i < 300; i++) {
             // no body: an unread one would make the server's close a TCP reset, which may eat the answer
-            int status = rawRequest("GET /api/entries HTTP/1.1\r\nHost: 127.0.0.1:" + server.port() + "\r\n"
+            int status = rawRequest("GET /api/entries HTTP/1.1\r\nHost: localhost:" + server.port() + "\r\n"
                     + wrong + "\r\n");
             if (status == 403) {
                 answered++;
@@ -1363,7 +1364,7 @@ class WebServerTest {
         assertEquals(200, instanceChallenge("n".repeat(43)).statusCode(), "so has the instance challenge");
 
         clock.addAndGet(TimeUnit.SECONDS.toNanos(1));
-        assertEquals(403, rawRequest("GET /api/entries HTTP/1.1\r\nHost: 127.0.0.1:" + server.port() + "\r\n"
+        assertEquals(403, rawRequest("GET /api/entries HTTP/1.1\r\nHost: localhost:" + server.port() + "\r\n"
                 + wrong + "\r\n"), "the bucket refills");
     }
 
@@ -1460,7 +1461,7 @@ class WebServerTest {
     }
 
     private HttpResponse<String> instanceChallenge(String nonce) throws Exception {
-        return client.send(HttpRequest.newBuilder(URI.create(base + "/api/instance"))
+        return client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/api/instance"))
                 .header("X-Spm-Nonce", nonce).POST(HttpRequest.BodyPublishers.noBody()).build(),
                 HttpResponse.BodyHandlers.ofString());
     }
@@ -1468,7 +1469,7 @@ class WebServerTest {
     /**
      * Requests beyond the rate are answered with 429 and the connection closed, so the JDK
      * server forgets them: a connection dropped without an answer stayed counted against its
-     * connection limit, and after 32 of them the server refused everything, token or not.
+     * connection limit, and once it was full the server refused everything, token or not.
      */
     @Test
     void requestsBeyondTheRateNeverWedgeTheServer() throws Exception {
@@ -1476,7 +1477,7 @@ class WebServerTest {
         restart(WebServer.start(vault, new SecureRandom(), 600, "/web-test", null, () -> false, clock::get));
         int limited = 0;
         for (int i = 0; i < 250; i++) {
-            int status = rawRequest("GET /api/entries HTTP/1.1\r\nHost: 127.0.0.1:" + server.port() + "\r\n\r\n");
+            int status = rawRequest("GET /api/entries HTTP/1.1\r\nHost: localhost:" + server.port() + "\r\n\r\n");
             assertTrue(status == 403 || status == 429, "status " + status);
             if (status == 429) {
                 limited++;
@@ -1497,7 +1498,7 @@ class WebServerTest {
             for (int i = 0; i < WebServer.THREADS * 2; i++) {
                 Socket socket = new Socket("127.0.0.1", server.port());
                 slow.add(socket);
-                socket.getOutputStream().write(("POST /api/entries HTTP/1.1\r\nHost: 127.0.0.1:" + server.port()
+                socket.getOutputStream().write(("POST /api/entries HTTP/1.1\r\nHost: localhost:" + server.port()
                         + "\r\nAuthorization: Bearer wrong\r\nContent-Length: 1000000\r\n\r\n").getBytes(US_ASCII));
                 socket.getOutputStream().flush(); // and the body never comes
             }
@@ -1520,18 +1521,20 @@ class WebServerTest {
     @Test
     void instanceChallengeProvesTheTokenWithoutRevealingIt() throws Exception {
         String nonce = "n".repeat(43);
-        HttpResponse<String> proof = client.send(HttpRequest.newBuilder(URI.create(base + "/api/instance"))
+        HttpResponse<String> proof = client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/api/instance"))
                 .header("X-Spm-Nonce", nonce).POST(HttpRequest.BodyPublishers.noBody()).build(),
                 HttpResponse.BodyHandlers.ofString());
         assertEquals(200, proof.statusCode(), "no session token needed");
-        assertEquals(SessionToken.proof(token, nonce), json(proof).path("proof").asText());
+        assertEquals(SessionToken.proofV2(token, nonce, "127.0.0.1:" + server.port()), json(proof).path("proof").asText(),
+                "challenge v2, bound to the listener");
         assertEquals("vault", json(proof).path("vault").asText(), "names the open vault: a second start needs no token");
         assertFalse(proof.body().contains(token));
-        assertNotEquals(SessionToken.proof(token, "m".repeat(43)), json(proof).path("proof").asText());
-        assertEquals(400, client.send(HttpRequest.newBuilder(URI.create(base + "/api/instance"))
+        assertNotEquals(SessionToken.proofV2(token, "m".repeat(43), "127.0.0.1:" + server.port()),
+                json(proof).path("proof").asText());
+        assertEquals(400, client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/api/instance"))
                 .header("X-Spm-Nonce", "short").POST(HttpRequest.BodyPublishers.noBody()).build(),
                 HttpResponse.BodyHandlers.ofString()).statusCode());
-        assertEquals(405, get("/api/instance", false).statusCode());
+        assertEquals(405, rawRequest("GET /api/instance HTTP/1.1\r\nHost: 127.0.0.1:" + server.port() + "\r\n\r\n"));
         assertEquals(403, rawRequest("POST /api/instance HTTP/1.1\r\nHost: evil.example\r\nX-Spm-Nonce: " + nonce
                 + "\r\nContent-Length: 0\r\n\r\n"), "Host is still checked");
     }

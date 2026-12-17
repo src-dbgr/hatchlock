@@ -346,6 +346,18 @@ function keyFileChoiceFields(choice: KeyFileChoice): FrameField[] {
 
 export const api = {
   state: async (): Promise<StateInfo> => json<StateInfo>(await request("GET", "/api/state")),
+  /**
+   * Whether the app answers at all (any status counts): the retry after a request that got no
+   * answer (lib/stopped). Asks for the state, which is no activity on the server.
+   */
+  answers: async (): Promise<boolean> => {
+    try {
+      await request("GET", "/api/state");
+      return true;
+    } catch (err) {
+      return !(err instanceof ApiError && err.kind === "network");
+    }
+  },
 
   /**
    * Creates the vault with the recovery code offered before (newRecoveryCode). Secret frame: key file

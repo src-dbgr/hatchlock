@@ -8,6 +8,7 @@ import { browserClipboardEnv, createSecretClipboard } from "./lib/clipboard";
 import { useI18n } from "./i18n";
 import { awayNotice, lockedMessage } from "./lib/format";
 import { RepromptCancelled } from "./lib/reprompt";
+import { forgetToken, isGone, leaveAfterQuit } from "./lib/stopped";
 import { TOKEN_KEY, bootstrapToken, browserTokenEnv, tokenFromHash } from "./lib/token";
 import { CreateVault } from "./screens/CreateVault";
 import { LoadingScreen, MessageScreen } from "./screens/MessageScreen";
@@ -64,6 +65,25 @@ export function App() {
   infoRef.current = info;
   // handleError re-reads the state for the restricted recover flow; refresh itself is defined below
   const refreshRef = useRef<(notice?: string | null) => Promise<void>>(async () => undefined);
+  /** Set while a request without an answer is being checked (one retry, lib/stopped). */
+  const checkingRef = useRef(false);
+  /** Set once the app is gone: nothing here asks it again. */
+  const stoppedRef = useRef(false);
+
+  /**
+   * The app is gone (or going): forget the token, so that a program that may take the address
+   * later never receives it, and show the static message. No further retry, no reload.
+   */
+  const stopped = useCallback(
+    (reason: FatalReason) => {
+      stoppedRef.current = true;
+      void clipboard.flush();
+      forgetToken(TOKEN_KEY);
+      setSessionToken(null);
+      setScreen({ kind: "fatal", reason });
+    },
+    [clipboard],
+  );
 
   const handleError = useCallback(
     (err: unknown) => {
@@ -85,16 +105,26 @@ export function App() {
           setScreen({ kind: "fatal", reason: "session" });
           return;
         case "shutdown":
-          setScreen({ kind: "fatal", reason: "shutdown" });
+          stopped("shutdown");
           return;
         case "network":
-          setScreen({ kind: "fatal", reason: "network" });
+          // no answer at all: one retry after about a second before the tab gives up (lib/stopped)
+          if (stoppedRef.current || checkingRef.current) return;
+          checkingRef.current = true;
+          void isGone(api.answers).then((gone) => {
+            checkingRef.current = false;
+            if (gone) {
+              stopped("network");
+            } else if (!stoppedRef.current) {
+              notify(t("app.network.interrupted"), "error");
+            }
+          });
           return;
         default:
           notify(err.message, "error");
       }
     },
-    [clipboard, notify, t],
+    [clipboard, notify, stopped, t],
   );
 
   const refresh = useCallback(
@@ -122,6 +152,7 @@ export function App() {
     const onHashChange = () => {
       if (tokenFromHash(window.location.hash) === null) return;
       if (adoptToken() === null) return;
+      stoppedRef.current = false; // a new session for this document
       setScreen((s) => (s.kind === "noToken" || s.kind === "fatal" || s.kind === "closed" ? { kind: "loading" } : s));
       void refresh();
     };
@@ -196,14 +227,17 @@ export function App() {
         return;
       }
     }
-    try {
-      window.sessionStorage.removeItem(TOKEN_KEY);
-    } catch {
-      // ignore
-    }
+    stoppedRef.current = true;
+    forgetToken(TOKEN_KEY);
     setSessionToken(null);
     setScreen({ kind: "closed" });
   }, [clipboard, handleError]);
+
+  // After Quit: the message for a few seconds, then about:blank, so a reload never reaches the port again.
+  useEffect(() => {
+    if (screen.kind !== "closed") return;
+    return leaveAfterQuit(window.location);
+  }, [screen.kind]);
 
   const refreshInfo = useCallback(async () => {
     try {
