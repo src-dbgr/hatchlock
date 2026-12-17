@@ -1,0 +1,17 @@
+{
+  "rules_version": "3.2.0",
+  "check_timeout_s": 300,
+  "protected_branches": [
+    "main",
+    "master"
+  ],
+  "check": "mvn -B -q test-compile",
+  "plan_approval": "user",
+  "invariants": [
+    {
+      "name": "full-verify",
+      "cmd": "mvn -B -q verify",
+      "timeout_s": 1500
+    }
+  ]
+}
