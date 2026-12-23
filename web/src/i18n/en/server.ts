@@ -66,6 +66,10 @@ export const server = {
   "server.KEY_FILE_INVALID.checksum": "The key file is damaged (its checksum does not match).",
   "server.KEY_FILE_UNREADABLE": "The key file {file} cannot be read.",
   "server.MASTER_TOO_SHORT": "The master passphrase needs at least {min} characters – better several random words.",
+  "server.PASSPHRASE_BREACHED": {
+    one: "Too weak: this passphrase appears {count} time in your Pwned Passwords file of leaked passwords. Choose another one; “Suggest a passphrase” makes one.",
+    other: "Too weak: this passphrase appears {count} times in your Pwned Passwords file of leaked passwords. Choose another one; “Suggest a passphrase” makes one.",
+  },
   "server.SAME_MASTER": "The new master passphrase is the same as the current one.",
   "server.MASTER_REQUIRED": "This token was created outside the vault; enter the master passphrase to import it.",
   "server.MASTER_RE_ENTRY_ONLY": "This version confirms sensitive actions with the master passphrase only.",

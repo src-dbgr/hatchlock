@@ -38,6 +38,30 @@ describe("passphrase strength (zxcvbn, in the browser)", () => {
   });
 });
 
+describe("German words (the dictionary of @zxcvbn-ts/language-de)", () => {
+  it("rates a German word lower than the common and English dictionaries alone would", async () => {
+    const [{ ZxcvbnFactory }, common, english] = await Promise.all([
+      import("@zxcvbn-ts/core"),
+      import("@zxcvbn-ts/language-common"),
+      import("@zxcvbn-ts/language-en"),
+    ]);
+    const withoutGerman = new ZxcvbnFactory({
+      graphs: common.adjacencyGraphs,
+      dictionary: { ...common.dictionary, ...english.dictionary },
+    });
+    for (const word of ["Bundesverfassungsgericht", "Schmetterling", "Streichholzschachtel"]) {
+      const before = withoutGerman.check(word).guessesLog10;
+      const now = (await estimateStrength(word))!.guessesLog10;
+      expect(now, word).toBeLessThan(before - 3);
+    }
+    // 24 letters were "Very strong" with English words only; one German word is too weak
+    expect(verdictFor(withoutGerman.check("Bundesverfassungsgericht").guessesLog10)).toBe("veryStrong");
+    expect(verdictFor((await estimateStrength("Bundesverfassungsgericht"))!.guessesLog10)).toBe("tooWeak");
+    // random German words stay strong: the dictionary rates words, not the language
+    expect(verdictFor((await estimateStrength("Kerze-Ufer-Schwefel-Fingerhut-Gleiter"))!.guessesLog10)).toBe("veryStrong");
+  });
+});
+
 describe("verdict bands", () => {
   it("has its boundaries at 10^8, 10^12 and 10^16 guesses", () => {
     expect(STRENGTH_BANDS).toEqual({ fair: 8, strong: 12, veryStrong: 16 });

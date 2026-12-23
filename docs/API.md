@@ -313,6 +313,7 @@ below are all the server sends (a test checks this list against the server and t
 | `OTP_PERIOD` | 400 | `min`, `max` | a period out of range |
 | `OTP_TOO_LONG` | 400 | `max` (bytes) | the URI is too long |
 | `OTP_VENDOR` | 400 |  | a vendor-specific code (the `encoder` parameter, e.g. Steam) |
+| `PASSPHRASE_BREACHED` | 400 | `count` | a new master or export passphrase is in the Pwned Passwords file the request names (`X-Breach-File`, see "Leak check of a new passphrase"); nothing changed |
 | `PASSWORD_EMPTY` | 400 |  | an empty password |
 | `PASSWORD_INVALID_CHARACTER` | 400 |  | a password with an invalid character |
 | `PASSWORD_TOO_LONG` | 400 | `max` | a password longer than a saved one may be |
@@ -575,6 +576,31 @@ compares its data key with the one it holds, in constant time: `401 WRONG_MASTER
 depends on the kind). The recovery code is never a re-entry: there is no kind for it, and a
 recovery code typed where the master is expected is just a wrong master.
 
+### Leak check of a new passphrase
+
+The requests that set a new master passphrase (`POST /api/vault`, `POST /api/recover/finish`,
+`PUT /api/vault/master`, `POST /api/vault/rekey/new`, `POST /api/vault/rekey`) or an export passphrase
+(`POST /api/export/age`, `/json-age`, `/selected`) take an optional request header:
+
+- `X-Breach-File` – the path of a downloaded Pwned Passwords file on this computer (SHA-1, ordered by hash,
+  as for `POST /api/health`), percent-encoded UTF-8 (`encodeURIComponent`). The web app sends the file that
+  *Check passwords* remembers.
+
+The server looks the new passphrase up in that file (`health/BreachList`: its UTF-8, as the key derivation
+receives it, never a string; nothing over the network), after the length rule and before anything else is
+done. Found: `400 PASSPHRASE_BREACHED` with `count`, the times it was seen; nothing changed. The answer to an
+accepted request says what happened:
+
+- `X-Breach-Check: checked` – the file was searched and the passphrase is not in it;
+- `X-Breach-Check: skipped` with `X-Breach-Check-Problem` (a `problem` of `BREACH_FILE_INVALID`: `notAFile`,
+  `ntlm`, `format`, `path`, `unreadable`) – the file could not be used; this never blocks the request.
+
+Without the header nothing is checked and neither header is answered; nor when the new master is the current one
+(`PUT /api/vault/master` changing only the key file; a re-key answers `400 SAME_MASTER` first). A network path
+(`\\host\share\…`, `//host/…`) is never opened: it counts as `path`, as in `POST /api/health`. The header lets
+a holder of the session token have the server open a local path and say whether it is a Pwned Passwords file:
+the same as `POST /api/health` already does, nothing more.
+
 ## Endpoints
 
 ### `POST /api/instance` – instance challenge (no session token)
@@ -706,12 +732,15 @@ frontend shows it and asks for the two groups it names. Body: secret frame
 passphrase, (3) and (4) the two groups of the offered code as typed (case, spaces, hyphens and
 the aliases O → 0, I/L → 1 do not matter). The frontend asks for the passphrase twice and
 compares the two locally, and refuses a passphrase that its strength estimate rates *Too weak*,
-fewer than about 10^8 guesses (DESIGN.md §6.2) – a rule of the frontend, not of the server. If
+fewer than about 10^8 guesses (DESIGN.md §6.2) – a rule of the frontend, not of the server. With
+`X-Breach-File` the server refuses a passphrase found in that Pwned Passwords file ("Leak check of
+a new passphrase"). If
 the user chose a key file, the frontend gets it from `POST /api/keyfile/new` first and lets the
 user save it.
 → `204` (vault created and unlocked) · `400` too short / invalid key file ·
 `400 RECOVERY_CODE_CONFIRMATION` (the groups do not match; the code stays offered) ·
-`409 RECOVERY_CODE_EXPIRED` (no code offered, or the vault was locked since) · `409` exists.
+`409 RECOVERY_CODE_EXPIRED` (no code offered, or the vault was locked since) · `409` exists ·
+`400 PASSPHRASE_BREACHED` (with `X-Breach-File`, see "Leak check of a new passphrase").
 Two Argon2id runs (master and recovery code), about 3 s.
 
 ### Recovery code
@@ -760,7 +789,8 @@ text, (3) the new master passphrase – then (4) and (5) the two groups of the n
 transaction removes the old master and recovery slots and writes the new ones; then the vault is
 `UNLOCKED`. No password changes. On a key-file vault the frontend keeps the key file (the user
 chooses it) unless the user explicitly removes it.
-→ `204` · `400` too short / `RECOVERY_CODE_CONFIRMATION` (nothing written, still `RECOVERING`) ·
+→ `204` · `400` too short / `PASSPHRASE_BREACHED` ("Leak check of a new passphrase") /
+`RECOVERY_CODE_CONFIRMATION` (nothing written, still `RECOVERING`) ·
 `409 RECOVERY_CODE_EXPIRED`. Cancelling is `POST /api/lock`: nothing changed, the old code and
 master still work.
 
@@ -849,8 +879,9 @@ passphrase"), puts it into both passphrase fields, shows it in plain text with
 a note to write it down (hidden again with the field's eye button, never in a
 live region), and drops every other reference. There is no
 endpoint that rates a passphrase: the strength estimate of a typed passphrase
-runs in the browser (DESIGN.md §6.2); the server only enforces
-`minMasterLength`.
+runs in the browser (DESIGN.md §6.2); the server enforces
+`minMasterLength` and, with `X-Breach-File`, refuses a passphrase found in that Pwned Passwords
+file ("Leak check of a new passphrase"); it does not rate strength.
 
 ### `PUT /api/vault/master` – a new master slot: master passphrase and key file
 Vault must be unlocked and writable. Replaces `POST /api/vault/master`, `PUT /api/vault/keyfile`
@@ -881,7 +912,8 @@ uses) and the key file stays the same, nothing would change: `400 SAME_MASTER` (
 passphrase is the same as the current one."), before any Argon2id run, whether or not the
 re-entry is right. Then the re-entry is checked (`401 WRONG_MASTER`, `401 WRONG_KEY_FILE`,
 `400 KEY_FILE_REQUIRED`). Choice 1 without a key file, a key file with choice 0 or 2, choice 2
-without `--keyfile`, or another choice byte: `400`. **No password changes**: the data key stays
+without `--keyfile`, or another choice byte: `400`. A new master is checked against the file of
+`X-Breach-File` before the re-entry ("Leak check of a new passphrase"). **No password changes**: the data key stays
 the same, only the master slot is new (one transaction). → `204` · `409 VAULT_READ_ONLY` ·
 `423` locked. Takes about 3 s (two Argon2id runs; one when only the key file changes). The
 command line (`hatch master`, `hatch keyfile on|off`) does the same.
@@ -902,7 +934,8 @@ Vault must be unlocked and writable. Body: secret frame with seven fields:
 7. consent, one byte: `0x01` the vault's passkey and device slots may be removed, `0x00` not.
 
 Checked in this order, nothing written: `minMasterLength` (`400`), the key file choice (`400`), a new master
-that is the re-entry's after NFC (`400 SAME_MASTER`, before any Argon2id run), passkey or device slots without
+that is the re-entry's after NFC (`400 SAME_MASTER`, before any Argon2id run), the leak check with
+`X-Breach-File` (`400 PASSPHRASE_BREACHED`, "Leak check of a new passphrase"), passkey or device slots without
 consent (`409 REKEY_REMOVES_SLOTS`), room in the keyring for the former data key (`409 REKEY_KEYRING_FULL`),
 then the re-entry (`401 WRONG_MASTER`, `401 WRONG_KEY_FILE`, `400 KEY_FILE_REQUIRED`). → `200` with a new
 recovery code exactly as `POST /api/slots/recovery/new` (the code as `text/plain`, `X-Recovery-Groups`,
@@ -1326,10 +1359,11 @@ passphrase (UTF-8, at least 12 characters, not normalised). → `200`,
 `application/octet-stream`: an age v1 file (https://age-encryption.org/v1)
 with one scrypt stanza, work factor 2^20 (`age -d` opens it).
 · `400` export passphrase empty or shorter than 12 characters (checked before
-the master) · `401 WRONG_MASTER` · `423` locked. Takes about 3 s (Argon2id,
+the master) · `400 PASSPHRASE_BREACHED` (with `X-Breach-File`, "Leak check of a new
+passphrase", also before the master) · `401 WRONG_MASTER` · `423` locked. Takes about 3 s (Argon2id,
 then scrypt). The frontend asks for the export passphrase twice and applies the
 strength rule of a new master passphrase (DESIGN.md §6.2), and recommends a
-passphrase other than the master; the server enforces only the length.
+passphrase other than the master; the server enforces the length and, with a file, the leak check.
 
 #### `POST /api/export/json-age` – complete, encrypted (recommended)
 As `POST /api/export/age` (same frame, checks and errors), with the complete JSON and the attachments inside the

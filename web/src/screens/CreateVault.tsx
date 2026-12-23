@@ -11,10 +11,11 @@ import { VaultSwitcher, type SwitcherHandle } from "../components/VaultSwitcher"
 import { useApp } from "../context";
 import { useI18n } from "../i18n";
 import { useApiKeepAlive } from "../lib/useKeepAlive";
+import { leakCheckNotice } from "../lib/leakCheck";
 import { keyFileBytesFromText } from "../lib/unlockFrame";
 
 export function CreateVault({ onCreated }: { onCreated: () => void }) {
-  const { info, handleError } = useApp();
+  const { info, notify, handleError } = useApp();
   const { t, rich } = useI18n();
   // while the code is written down, the user's activity keeps the server's idle lock from discarding it
   useApiKeepAlive(api.ping, handleError);
@@ -38,10 +39,16 @@ export function CreateVault({ onCreated }: { onCreated: () => void }) {
   const [offer, setOffer] = useState<RecoveryOffer | null>(null);
   const [offerNotice, setOfferNotice] = useState<string | null>(null);
   const checkedPassphrase = useRef<string | null>(null);
+  // The code step is shown; false with an offer kept after a leaked passphrase (the code stays the one written down).
+  const [onCode, setOnCode] = useState(false);
+  const [codeKept, setCodeKept] = useState(false);
 
-  const backToMaster = (message: string | null = null) => {
+  /** Back to the passphrase; `keepOffer` keeps the offered code (the server still holds it). */
+  const backToMaster = (message: string | null = null, keepOffer = false) => {
     checkedPassphrase.current = null;
-    setOffer(null);
+    if (!keepOffer) setOffer(null);
+    setOnCode(false);
+    setCodeKept(keepOffer);
     setOfferNotice(null);
     submitting.current = false;
     setBusy(false);
@@ -63,10 +70,18 @@ export function CreateVault({ onCreated }: { onCreated: () => void }) {
     };
     if (!checked.ok) return stop(checked.problem.message, checked.problem.kind === "mismatch" ? second : first);
     if (useKeyFile && keyText === null) return stop(t("auth.create.saveKeyFileFirst", { label: t("auth.keyFile.saved") }), null);
+    if (offer !== null) {
+      // a code was offered and written down before the passphrase was refused: it stays the same
+      checkedPassphrase.current = checked.passphrase;
+      setOfferNotice(t("auth.create.codeKept"));
+      setOnCode(true);
+      return;
+    }
     try {
       const next = await api.newRecoveryCode(null);
       checkedPassphrase.current = checked.passphrase; // exactly the value that was checked is sent
       setOffer(next);
+      setOnCode(true);
     } catch (err) {
       submitting.current = false;
       setBusy(false);
@@ -79,14 +94,17 @@ export function CreateVault({ onCreated }: { onCreated: () => void }) {
     const master = checkedPassphrase.current;
     if (master === null) return;
     const keyBytes = useKeyFile && keyText !== null ? keyFileBytesFromText(keyText) : null;
+    let leakCheck;
     try {
-      await api.createVault(master, keyBytes, groups);
+      leakCheck = await api.createVault(master, keyBytes, groups);
     } finally {
       keyBytes?.fill(0);
     }
     checkedPassphrase.current = null;
     passphrase.clear();
     onCreated();
+    const notice = leakCheckNotice(leakCheck);
+    if (notice !== null) notify(notice, "info");
   };
 
   const createFailed = async (err: unknown) => {
@@ -98,6 +116,9 @@ export function CreateVault({ onCreated }: { onCreated: () => void }) {
       } catch (next) {
         handleError(next);
       }
+    } else if (hasReason(err, "PASSPHRASE_BREACHED")) {
+      // nothing was created and the server keeps the offer: only the passphrase must change
+      backToMaster((err as ApiError).message, true);
     } else if (err instanceof ApiError && (err.kind === "invalid" || err.kind === "other")) {
       backToMaster(err.message);
     } else {
@@ -106,7 +127,7 @@ export function CreateVault({ onCreated }: { onCreated: () => void }) {
     }
   };
 
-  if (offer !== null) {
+  if (offer !== null && onCode) {
     return (
       <main className="auth-page">
         <div className="auth-brand">
@@ -195,6 +216,11 @@ export function CreateVault({ onCreated }: { onCreated: () => void }) {
           {error ? (
             <p id={errorId} className="form-error" role="alert">
               {error}
+            </p>
+          ) : null}
+          {codeKept && offer !== null ? (
+            <p className="notice" role="status">
+              {t("auth.create.codeKept")}
             </p>
           ) : null}
           <button
