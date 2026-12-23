@@ -121,7 +121,7 @@ app*):
   ML-KEM-768, its classical strength on either part. The vault file contains no public key:
   for the vault a device slot is a 32-byte device key like any other symmetric secret.
 - **No secret leaves the computer.** The browser reaches the app only over
-  `127.0.0.1`. There is no account, no server and no key exchange whose traffic could be
+  the loopback addresses (`http://localhost`, `127.0.0.1` and `::1`). There is no account, no server and no key exchange whose traffic could be
   recorded and decrypted later. A vault copy that you sync through a cloud service and
   that someone records today is, decrypted later, just a stolen vault file (next point).
 - **A vault file stolen today stays protected as before.** It is protected by the key

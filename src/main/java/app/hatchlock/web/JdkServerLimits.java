@@ -22,7 +22,8 @@ public final class JdkServerLimits {
     static final Map<String, String> LIMITS = Map.of(
             "sun.net.httpserver.maxReqTime", "10",
             "sun.net.httpserver.maxRspTime", "10",
-            "jdk.httpserver.maxConnections", "32",
+            // per server: the app runs two (127.0.0.1 and ::1), 32 connections in all
+            "jdk.httpserver.maxConnections", "16",
             "sun.net.httpserver.maxReqHeaders", "50",
             "sun.net.httpserver.drainAmount", "0");
 

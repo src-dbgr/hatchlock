@@ -186,6 +186,12 @@ folder open: update this one, or quit the running one. On Windows the browser ap
 option `sun.net.useExclusiveBind` is set to `false` (for example in `_JAVA_OPTIONS`): it lets another program
 listen on the app's address as well. Remove the option and start again.
 
+The browser app runs at `http://localhost:<port>` and holds that port on both `127.0.0.1` and `::1`. When it
+cannot start safely (no port free on both, the Java option `java.net.preferIPv4Stack=true`, a Linux loopback
+without `::1`, a `localhost` that does not mean only this computer), it prints the reason, opens a page that
+explains it, and the `hatch` commands keep working; the README's
+[Troubleshooting](../README.md#troubleshooting) has the fixes.
+
 ## The browser connection: `hatch browser`
 
 The Hatchlock browser extension reaches the running app through a small part of Hatchlock that the

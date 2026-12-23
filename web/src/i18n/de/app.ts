@@ -8,15 +8,15 @@ export const app: Translation<typeof source> = {
     "Diese Seite funktioniert nur in dem Tab, den die App für Sie öffnet. Starten Sie die App (oder starten Sie sie erneut, falls sie bereits läuft) und verwenden Sie den Tab, den sie öffnet.",
   "app.closed.title": "Die App wurde beendet",
   "app.closed.text":
-    "Der Tresor ist gesperrt. Sie können diesen Tab schliessen und die App wieder starten, wenn Sie sie brauchen.",
+    "Der Tresor ist gesperrt. Dieser Tab leert sich in wenigen Sekunden; starten Sie Hatchlock wieder über Ihre Programme, wenn Sie es brauchen.",
   "app.fatal.session.title": "Dieser Tab ist nicht mehr verbunden",
   "app.fatal.session.text":
     "Starten Sie die App erneut. Sie öffnet einen neuen Tab mit einer gültigen Sitzung; diesen hier können Sie schliessen.",
   "app.fatal.shutdown.title": "Die App wurde gestoppt",
   "app.fatal.shutdown.text": "Die App wird beendet und hat den Tresor gesperrt. Starten Sie sie erneut, um fortzufahren.",
-  "app.fatal.network.title": "Die App läuft nicht",
+  "app.fatal.network.title": "Hatchlock wurde beendet",
   "app.fatal.network.text":
-    "Dieser Tab erreicht die App nicht mehr. Starten Sie die App erneut; sie öffnet einen neuen Tab.",
+    "Starten Sie Hatchlock erneut über Ihre Programme. Dieser Tab verbindet sich nicht mehr mit der App; Sie können ihn schliessen.",
 
   "app.tooNew.needsVersion": "Hatchlock {version} oder neuer",
   "app.tooNew.needsNewer": "eine neuere Version von Hatchlock",
@@ -86,6 +86,7 @@ export const app: Translation<typeof source> = {
   "app.unlockFailure.wrongKeyFile": "Falsche Schlüsseldatei",
   "app.unlockFailure.wrongMaster": "Falsches Master-Passwort",
 
+  "app.network.interrupted": "Die Verbindung zur App wurde unterbrochen. Versuchen Sie es erneut.",
   "app.http.0": "Die App ist nicht erreichbar. Starten Sie die App erneut.",
   "app.http.400": "Ungültige Eingabe.",
   "app.http.401": "Falsches Master-Passwort.",
